@@ -27,14 +27,16 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - uses: android-actions/setup-android@v3
-      - name: SDK 组件
-        run: yes | sdkmanager "platforms;android-35" "build-tools;34.0.0" "platform-tools"
+        with:
+          packages: ""   # 跳过默认 packages（含已下线的 'tools'），下面显式装需要的
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: 同步后端与面板进安卓工程
         run: python tools/build_apk.py --sync-only
+      - name: SDK 组件
+        run: yes | sdkmanager "platforms;android-35" "build-tools;34.0.0" "platform-tools"
       - name: 构建 release APK
         working-directory: android
         run: |
@@ -77,7 +79,7 @@ jobs:
           workspaces: desktop-tauri/src-tauri
       - name: 后端依赖 + PyInstaller
         run: |
-          python -m pip install --quiet -r backend/requirements.txt pyinstaller
+          python -m pip install --quiet -r requirements.txt pyinstaller
           python -m PyInstaller --noconfirm --clean aicontrol-backend.spec
         working-directory: backend
       - name: 后端产物拷入 Tauri 资源
