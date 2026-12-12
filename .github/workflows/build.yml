@@ -124,4 +124,6 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*
+          # 产物在 artifact 内带 nsis/ dmg/ deb/ 子目录，glob 必须递归匹配
+          files: artifacts/**
+          overwrite: true
