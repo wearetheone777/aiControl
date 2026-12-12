@@ -1,0 +1,16 @@
+# 统一按 LF 入库（Windows 工作区是 CRLF，跨平台构建时行为一致）
+* text=auto eol=lf
+
+# Windows 批处理必须保持 CRLF（goto/label 在纯 LF 下会出错）
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.apk binary
+*.exe binary
+*.dmg binary
+*.pdb binary

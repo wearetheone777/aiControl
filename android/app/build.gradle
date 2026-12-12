@@ -1,0 +1,57 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+// buildPython 必须与目标 Python 同 minor 版本（由 tools/build_apk.py 通过 -PbuildPython 传入）
+// 变量名不能也叫 buildPython：Groovy 闭包会优先取到这个局部变量，遮蔽同名的 DSL 方法
+def buildPythonPath = project.findProperty("buildPython") ?: "python3"
+
+android {
+    namespace 'com.aicontrol.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.aicontrol.app"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+        // Chaquopy 仓库里 cryptography 的 cp312 wheel 只有这两个 ABI
+        ndk {
+            abiFilters(*(project.findProperty("abis") ?: "arm64-v8a,x86_64").split(","))
+        }
+        python {
+            version "3.12"
+            buildPython buildPythonPath
+            pip {
+                install "-r", "python-requirements.txt"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // 不做代码压缩：Chaquopy 按名字引用 Java 类，混淆会断链
+            minifyEnabled false
+            // 直接用调试证书签名：这是个人工具，自己装即可，不需要另配签名文件
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+}
+
+dependencies {
+    // 后台定时作业：进程被杀、设备休眠后由系统在下一个调度点把签到补上
+    implementation "androidx.work:work-runtime:2.9.1"
+}

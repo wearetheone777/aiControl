@@ -1,0 +1,68 @@
+"""数据库行 → API JSON。字段名与前端约定一致，迁移 Web 框架 / 数据层前后保持不变。"""
+from __future__ import annotations
+
+from . import db
+
+
+def account(a) -> dict:
+    return {
+        "id": a["id"], "platform": a["platform"], "alias": a["alias"], "status": a["status"],
+        "last_checkin_at": db.iso(a["last_checkin_at"]), "created_at": db.iso(a["created_at"]),
+    }
+
+
+def checkin(r) -> dict:
+    return {
+        "id": r["id"], "account_id": r["account_id"], "checkin_date": r["checkin_date"],
+        "result": r["result"], "gained_points": r["gained_points"],
+        "points_before": r["points_before"], "points_after": r["points_after"],
+        "streak_days": r["streak_days"], "detail_json": db.loads(r["detail_json"], {}),
+        "started_at": db.iso(r["started_at"]), "finished_at": db.iso(r["finished_at"]),
+    }
+
+
+def ledger(r) -> dict:
+    return {
+        "id": r["id"], "account_id": r["account_id"], "ts": db.iso(r["ts"]),
+        "change": r["change"], "balance_after": r["balance_after"],
+        "reason": r["reason"], "ref_id": r["ref_id"], "note": r["note"],
+    }
+
+
+def task(r) -> dict:
+    return {
+        "id": r["id"], "name": r["name"], "cron": r["cron"], "enabled": bool(r["enabled"]),
+        "adapter_actions": db.loads(r["adapter_actions"], []),
+        "last_run": db.iso(r["last_run"]), "next_run": db.iso(r["next_run"]),
+    }
+
+
+def task_run(r) -> dict:
+    return {
+        "id": r["id"], "task_id": r["task_id"], "status": r["status"], "log": r["log"],
+        "started_at": db.iso(r["started_at"]), "finished_at": db.iso(r["finished_at"]),
+    }
+
+
+def lottery(r) -> dict:
+    return {
+        "id": r["id"], "platform": r["platform"], "name": r["name"],
+        "cost_points": r["cost_points"], "enabled": bool(r["enabled"]),
+        "prizes": db.loads(r["prizes"], []),
+    }
+
+
+def lottery_record(r) -> dict:
+    return {
+        "id": r["id"], "lottery_id": r["lottery_id"], "account_id": r["account_id"],
+        "ts": db.iso(r["ts"]), "cost_points": r["cost_points"],
+        "won_points": r["won_points"], "prize": r["prize"],
+    }
+
+
+def notification(r) -> dict:
+    return {
+        "id": r["id"], "channel": r["channel"], "level": r["level"], "title": r["title"],
+        "payload": r["payload"], "status": r["status"], "error": r["error"],
+        "sent_at": db.iso(r["sent_at"]),
+    }

@@ -1,0 +1,10 @@
+# AI 签到管理平台 · Python 依赖
+# 约束：全部是纯 Python wheel，或 Chaquopy 包仓库提供安卓 wheel 的包（同一份后端要打进 APK）。
+starlette>=0.37
+uvicorn>=0.27          # 不用 [standard]：uvloop/httptools 没有安卓 wheel，这里也用不上
+httpx>=0.26
+apscheduler>=3.10
+tzlocal>=5.0
+tzdata>=2024.1         # 安卓系统不一定带时区数据库，显式带上
+cryptography>=42.0     # 凭据加密；安卓端用 Chaquopy 预编译的 42.0.8（见 android/app/requirements.txt）
+pytest>=8.0

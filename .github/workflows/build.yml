@@ -1,0 +1,121 @@
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: "Android ABI（逗号分隔）"
+        default: "arm64-v8a,x86_64"
+        type: string
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"   # 必须与 Chaquopy 目标 Python / desktop_main 冻结版本一致
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: android-actions/setup-android@v3
+      - name: SDK 组件
+        run: yes | sdkmanager "platforms;android-35" "build-tools;34.0.0" "platform-tools"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: 同步后端与面板进安卓工程
+        run: python tools/build_apk.py --sync-only
+      - name: 构建 release APK
+        working-directory: android
+        run: |
+          gradle assembleRelease --no-daemon --console=plain \
+            -PbuildPython="$(python -c 'import sys; print(sys.executable)')" \
+            -Pabis="${{ inputs.abi || 'arm64-v8a,x86_64' }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aiControl-android
+          path: android/app/build/outputs/apk/release/app-release.apk
+
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis
+          - os: macos-latest
+            bundles: app,dmg
+          - os: ubuntu-22.04
+            bundles: deb,appimage
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Linux 系统依赖（webkit2gtk）
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt update
+          sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-tauri/src-tauri
+      - name: 后端依赖 + PyInstaller
+        run: |
+          python -m pip install --quiet -r backend/requirements.txt pyinstaller
+          python -m PyInstaller --noconfirm --clean aicontrol-backend.spec
+        working-directory: backend
+      - name: 后端产物拷入 Tauri 资源
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await io.mkdirP('desktop-tauri/src-tauri/resources');
+            await io.rmRF('desktop-tauri/src-tauri/resources/aicontrol-backend');
+            await io.cp('backend/dist/aicontrol-backend',
+                        'desktop-tauri/src-tauri/resources/aicontrol-backend',
+                        { recursive: true });
+      - name: tauri build
+        working-directory: desktop-tauri
+        run: npx --yes @tauri-apps/cli@2 build --bundles ${{ matrix.bundles }}
+      - name: 收集安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: aiControl-${{ matrix.os }}
+          path: |
+            desktop-tauri/src-tauri/target/release/bundle/nsis/*.exe
+            desktop-tauri/src-tauri/target/release/bundle/dmg/*.dmg
+            desktop-tauri/src-tauri/target/release/bundle/macos/*.app
+            desktop-tauri/src-tauri/target/release/bundle/deb/*.deb
+            desktop-tauri/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
