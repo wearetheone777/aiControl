@@ -8,13 +8,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OWNER/aiControl/actions/workflows/build.yml"><img src="https://github.com/OWNER/aiControl/actions/workflows/build.yml/badge.svg" alt="build"/></a>
+  <a href="https://github.com/wearetheone777/aiControl/actions/workflows/build.yml"><img src="https://github.com/wearetheone777/aiControl/actions/workflows/build.yml/badge.svg" alt="build"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"/></a>
   <img src="https://img.shields.io/badge/python-3.10+-blue" alt="python"/>
   <img src="https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20linux%20%7C%20android-lightgrey" alt="platform"/>
 </p>
 
-> `OWNER` 替换为你的 GitHub 用户名后徽章即生效；预编译安装包在 [Releases](../../releases) 页（推送 `v*` tag 由 Actions 自动产出四平台产物）。
+> `wearetheone777` 替换为你的 GitHub 用户名后徽章即生效；预编译安装包在 [Releases](../../releases) 页（推送 `v*` tag 由 Actions 自动产出四平台产物）。
 
 ---
 
