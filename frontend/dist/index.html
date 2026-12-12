@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f6f7f9">
+<title>aiControl · AI 签到管理平台</title>
+<link rel="icon" type="image/png" href="/app-icon.png">
+<link rel="apple-touch-icon" href="/app-icon.png">
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark"><span data-icon="sparkles"></span></span>
+      <div class="brand-text"><b>aiControl</b><small>AI 签到管理平台</small></div>
+    </div>
+    <nav class="nav" id="nav" aria-label="主导航">
+      <p class="nav-label">监控</p>
+      <a class="nav-item active" data-page="dashboard" role="button" tabindex="0"><span data-icon="dashboard"></span><span class="nav-text">总览</span></a>
+      <a class="nav-item" data-page="accounts" role="button" tabindex="0"><span data-icon="user"></span><span class="nav-text">账号详情</span></a>
+      <a class="nav-item" data-page="credits" role="button" tabindex="0"><span data-icon="coins"></span><span class="nav-text">积分中心</span></a>
+      <p class="nav-label">自动化</p>
+      <a class="nav-item" data-page="tasks" role="button" tabindex="0"><span data-icon="tasks"></span><span class="nav-text">任务可视化</span></a>
+      <a class="nav-item" data-page="lottery" role="button" tabindex="0"><span data-icon="gift"></span><span class="nav-text">抽奖面板</span></a>
+      <a class="nav-item" data-page="settings" role="button" tabindex="0"><span data-icon="bell"></span><span class="nav-text">通知与平台</span></a>
+    </nav>
+    <div class="side-status" id="side-status"><span class="status-dot"></span><span class="status-text">服务运行中</span></div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div><h1 id="page-title">总览</h1><p id="page-sub">今日签到与积分全景</p></div>
+      <div class="actions">
+        <button id="btn-expire" class="btn" title="过期检查" aria-label="过期检查"><span data-icon="bell"></span><span class="btn-text">过期检查</span></button>
+        <button id="btn-checkin" class="btn primary" title="立即签到" aria-label="立即签到"><span data-icon="play"></span><span class="btn-text">立即签到</span></button>
+      </div>
+    </header>
+    <div id="content" class="content"></div>
+  </main>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="modal-root"></div>
+
+<script src="/js/icons.js"></script>
+<script src="/js/ui.js"></script>
+<script src="/js/api.js"></script>
+<script src="/js/pages/dashboard.js"></script>
+<script src="/js/pages/accounts.js"></script>
+<script src="/js/pages/credits.js"></script>
+<script src="/js/pages/tasks.js"></script>
+<script src="/js/pages/lottery.js"></script>
+<script src="/js/pages/settings.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>
