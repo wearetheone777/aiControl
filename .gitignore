@@ -27,8 +27,8 @@ desktop-tauri/node_modules/
 backend/dist/
 backend/build/
 
-# 打包输出
-dist/
+# 打包输出（仅根目录；frontend/dist 是面板源码必须入库）
+/dist/
 
 # 会话/工具状态
 .zcode/

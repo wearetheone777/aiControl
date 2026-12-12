@@ -1,0 +1,181 @@
+// 通用 UI 工具：转义、标签、时间、提示、弹窗、头像、趋势图
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const TAG_CLASS = {
+  ok: 'ok', success: 'ok', green: 'ok', sent: 'ok',
+  already: 'gray', skipped: 'gray', pending: 'gray', expired: 'gray', none: 'gray',
+  failed: 'failed', no_session: 'failed', red: 'failed',
+  orange: 'orange', warn: 'orange', partial: 'orange', notified: 'orange',
+  accent: 'accent', running: 'accent',
+};
+const TAG_TEXT = {
+  ok: '成功', already: '已签到', failed: '失败', no_session: '登录失效',
+  sent: '已发送', skipped: '已跳过', pending: '待发送', partial: '部分成功',
+  success: '成功', running: '运行中',
+};
+const tag = (status, text) =>
+  `<span class="tag ${TAG_CLASS[status] || 'gray'}">${esc(text ?? TAG_TEXT[status] ?? status)}</span>`;
+
+const pad = n => String(n).padStart(2, '0');
+const fmtDT = s => {
+  const d = s ? new Date(s) : null;
+  return d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` : '—';
+};
+
+let _toastTimer;
+function toast(msg, type = 'ok') {
+  const t = document.getElementById('toast');
+  t.className = 'toast' + (type === 'err' ? ' err' : '');
+  t.innerHTML = Icon(type === 'err' ? 'alert' : 'check', 16) + `<span>${esc(msg)}</span>`;
+  clearTimeout(_toastTimer);
+  // 用强制重排代替 rAF：页面在后台时 rAF 不触发，提示条会不出现
+  void t.offsetWidth;
+  t.classList.add('show');
+  _toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+const _onEsc = e => { if (e.key === 'Escape') closeModal(); };
+function openModal(title, body) {
+  const root = document.getElementById('modal-root');
+  root.innerHTML = `<div class="modal-mask"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    <div class="modal-h"><h3>${esc(title)}</h3><button class="icon-btn" data-close aria-label="关闭">${Icon('x', 16)}</button></div>
+    <div class="modal-b">${body}</div></div></div>`;
+  const mask = root.firstElementChild;
+  mask.addEventListener('mousedown', e => { if (e.target === mask) closeModal(); });
+  mask.querySelector('[data-close]').addEventListener('click', closeModal);
+  document.addEventListener('keydown', _onEsc);
+}
+function closeModal() {
+  document.getElementById('modal-root').innerHTML = '';
+  document.removeEventListener('keydown', _onEsc);
+}
+
+const AVATAR_COLORS = [['#edf1fe', '#4f6bf5'], ['#e6f6ed', '#16985a'], ['#fff1dc', '#d0770a'], ['#fdecec', '#e0474c'], ['#f1ecfe', '#7357d6'], ['#e4f5f8', '#0f8ba5']];
+function avatar(name, key = '') {
+  let h = 0;
+  for (const ch of (key || name || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const [bg, fg] = AVATAR_COLORS[h % AVATAR_COLORS.length];
+  return `<span class="avatar" style="background:${bg};color:${fg}">${esc((name || '?').trim().charAt(0))}</span>`;
+}
+
+function statCard(label, ico, tone, value, sub, danger) {
+  return `<div class="card stat">
+    <div class="stat-top"><span class="stat-label">${label}</span><span class="stat-ico ${tone || ''}">${Icon(ico, 16)}</span></div>
+    <div class="stat-value${danger ? ' danger' : ''}">${value}</div>
+    <div class="stat-sub">${sub}</div>
+  </div>`;
+}
+
+const emptyBlock = (text, ico = 'inbox') => `<div class="empty">${Icon(ico, 28)}<div>${esc(text)}</div></div>`;
+const emptyRow = (colspan, text) => `<tr><td colspan="${colspan}">${emptyBlock(text)}</td></tr>`;
+
+function skeleton(withStats) {
+  const block = h => `<div class="card skeleton" style="height:${h}px"></div>`;
+  return withStats
+    ? `<div class="stats">${block(118).repeat(4)}</div><div class="grid-2">${block(300)}${block(300)}</div>`
+    : `${block(120)}${block(320)}`;
+}
+
+async function withLoading(btn, fn) {
+  const html = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span><span class="btn-text">执行中…</span>';
+  try { return await fn(); }
+  finally { btn.disabled = false; btn.innerHTML = html; }
+}
+
+function cronText(cron) {
+  const p = String(cron || '').trim().split(/\s+/);
+  if (p.length === 5 && p[2] === '*' && p[3] === '*') {
+    const hm = `${pad(p[1])}:${pad(p[0])}`;
+    if (p[4] === '*') return `每天 ${hm}`;
+    if (p[4] === '1-5') return `工作日 ${hm}`;
+  }
+  return cron || '';
+}
+
+let _platforms = [];
+let _platformsReq;
+// 平台目录只请求一次；await 后 _platforms 即为数组
+function getPlatforms() {
+  _platformsReq ||= API.platforms().then(list => (_platforms = list));
+  return _platformsReq;
+}
+const platformName = key => {
+  const hit = _platforms.find(p => p.key === key);
+  return hit ? hit.name : key;
+};
+
+// 面积趋势图：按容器宽度绘制，悬停显示引导线与数值
+let _chartSeq = 0;
+function renderChart(root, pts) {
+  if (!root || !pts.length) return;
+  let lastW = 0;
+  const draw = () => {
+    const w = Math.max(280, Math.floor(root.clientWidth));
+    if (w === lastW) return;
+    lastW = w;
+    const H = 208, pl = 34, pr = 12, pt = 30, pb = 30;
+    const iw = w - pl - pr, ih = H - pt - pb, base = pt + ih;
+    const max = Math.max(1, ...pts.map(p => p.value));
+    const X = i => pl + (pts.length > 1 ? i * iw / (pts.length - 1) : iw / 2);
+    const Y = v => pt + ih - v / max * ih;
+    const P = pts.map((p, i) => [X(i), Y(p.value)]);
+    let line = `M${P[0][0]},${P[0][1]}`;
+    for (let i = 1; i < P.length; i++) {
+      const [x0, y0] = P[i - 1], [x1, y1] = P[i], cx = (x0 + x1) / 2;
+      line += ` C${cx},${y0} ${cx},${y1} ${x1},${y1}`;
+    }
+    const gid = 'cg' + (++_chartSeq);
+    const every = iw / pts.length < 48 ? 2 : 1;
+    const [lx, ly] = P[P.length - 1];
+    const parts = [
+      `<defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#4f6bf5" stop-opacity=".2"/><stop offset="1" stop-color="#4f6bf5" stop-opacity="0"/></linearGradient></defs>`,
+      `<line x1="${pl}" x2="${w - pr}" y1="${pt}" y2="${pt}" stroke="#f0f2f5" stroke-dasharray="3 5"/>`,
+      `<line x1="${pl}" x2="${w - pr}" y1="${base}" y2="${base}" stroke="#e9ebef"/>`,
+      `<text x="${pl - 10}" y="${pt + 4}" text-anchor="end" class="ax">${max}</text>`,
+      `<text x="${pl - 10}" y="${base + 4}" text-anchor="end" class="ax">0</text>`,
+      `<path d="${line} L${lx},${base} L${P[0][0]},${base} Z" fill="url(#${gid})"/>`,
+      `<path d="${line}" fill="none" stroke="#4f6bf5" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>`,
+      ...P.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3" fill="#fff" stroke="#aab7fb" stroke-width="2"/>`),
+      ...(pts[P.length - 1].value > 0 ? [`<circle cx="${lx}" cy="${ly}" r="10" fill="#4f6bf5" opacity=".14"/>`,
+        `<circle cx="${lx}" cy="${ly}" r="4.5" fill="#4f6bf5"/>`,
+        `<text x="${lx}" y="${ly - 14}" text-anchor="end" class="ax val">${pts[P.length - 1].value}</text>`] : []),
+      ...pts.map((p, i) => i % every ? '' : `<text x="${P[i][0]}" y="${H - 6}" text-anchor="middle" class="ax">${esc(p.label)}</text>`),
+      `<line class="guide" y1="${pt - 4}" y2="${base}" stroke="#b9c3fb" stroke-dasharray="3 4" opacity="0"/>`,
+      `<circle class="halo" r="10" fill="#4f6bf5" opacity="0"/>`,
+      `<circle class="hdot" r="4.5" fill="#fff" stroke="#4f6bf5" stroke-width="2.5" opacity="0"/>`,
+    ];
+    root.innerHTML = `<svg width="100%" height="100%">${parts.join('')}</svg><div class="chart-tip"></div>`;
+    const svg = root.querySelector('svg'), tip = root.querySelector('.chart-tip');
+    const guide = root.querySelector('.guide'), halo = root.querySelector('.halo'), hd = root.querySelector('.hdot');
+    svg.addEventListener('mousemove', ev => {
+      const r = svg.getBoundingClientRect();
+      const x = (ev.clientX - r.left) * w / r.width;
+      let idx = 0, best = Infinity;
+      P.forEach(([px], i) => { const d = Math.abs(px - x); if (d < best) { best = d; idx = i; } });
+      const [px, py] = P[idx];
+      guide.setAttribute('x1', px); guide.setAttribute('x2', px); guide.setAttribute('opacity', 1);
+      halo.setAttribute('cx', px); halo.setAttribute('cy', py); halo.setAttribute('opacity', .16);
+      hd.setAttribute('cx', px); hd.setAttribute('cy', py); hd.setAttribute('opacity', 1);
+      tip.innerHTML = `<b>${pts[idx].value}</b> 次成功 · ${esc(pts[idx].label)}`;
+      tip.style.left = Math.min(86, Math.max(14, px / w * 100)) + '%';
+      tip.style.top = py / H * 100 + '%';
+      tip.style.opacity = 1;
+    });
+    svg.addEventListener('mouseleave', () => {
+      [guide, halo, hd].forEach(n => n.setAttribute('opacity', 0));
+      tip.style.opacity = 0;
+    });
+  };
+  draw();
+  if (window.ResizeObserver) new ResizeObserver(draw).observe(root);
+}
+
+// 安卓返回键：有弹窗先关弹窗（原生壳在 onKeyDown 里调用 window.AIC.closeOverlay()）
+function closeOverlay() {
+  if (!document.querySelector('#modal-root .modal-mask')) return false;
+  closeModal();
+  return true;
+}
+window.AIC = { closeOverlay };
