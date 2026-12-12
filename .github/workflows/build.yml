@@ -105,7 +105,6 @@ jobs:
           path: |
             desktop-tauri/src-tauri/target/release/bundle/nsis/*.exe
             desktop-tauri/src-tauri/target/release/bundle/dmg/*.dmg
-            desktop-tauri/src-tauri/target/release/bundle/macos/*.app
             desktop-tauri/src-tauri/target/release/bundle/deb/*.deb
             desktop-tauri/src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
