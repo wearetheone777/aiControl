@@ -1,0 +1,5 @@
+plugins {
+    id 'com.android.application' version '8.7.3' apply false
+    // Chaquopy：把完整 CPython 3.12 打进 APK，后端代码原样运行（MIT）
+    id 'com.chaquo.python' version '17.2.0' apply false
+}

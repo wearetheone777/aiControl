@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标前景：与桌面端同一设计（日历卡片 + 蓝色顶栏 + 对勾 + AI 四角星），
+     全部元素放在 108 视口的 66dp 安全圆内，各启动器裁形不丢内容 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 挂环（下段被卡片盖住） -->
+    <path
+        android:pathData="M40,26.5 L40,38"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.6" />
+    <path
+        android:pathData="M68,26.5 L68,38"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.6" />
+
+    <!-- 白色卡片 -->
+    <path
+        android:pathData="M32.5,34 L75.5,34 A6.5,6.5 0 0 1 82,40.5 L82,75.5 A6.5,6.5 0 0 1 75.5,82 L32.5,82 A6.5,6.5 0 0 1 26,75.5 L26,40.5 A6.5,6.5 0 0 1 32.5,34 Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- 蓝色顶栏（上圆角，底边平） -->
+    <path
+        android:pathData="M26,40.5 A6.5,6.5 0 0 1 32.5,34 L75.5,34 A6.5,6.5 0 0 1 82,40.5 L82,47 L26,47 Z"
+        android:fillColor="#4F6BF5" />
+
+    <!-- 顶栏日期点 -->
+    <path android:pathData="M36,40.5 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" android:fillColor="#B3FFFFFF" />
+    <path android:pathData="M44,40.5 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" android:fillColor="#D9FFFFFF" />
+    <path android:pathData="M52,40.5 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" android:fillColor="#B3FFFFFF" />
+    <path android:pathData="M64,40.5 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" android:fillColor="#B3FFFFFF" />
+    <path android:pathData="M72,40.5 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" android:fillColor="#B3FFFFFF" />
+
+    <!-- 品牌蓝对勾 -->
+    <path
+        android:pathData="M38,64 L49,75 L70,54"
+        android:strokeColor="#4F6BF5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="6.6" />
+
+    <!-- AI 四角星 -->
+    <path
+        android:pathData="M76,20 L78.1,25.9 L84,28 L78.1,30.1 L76,36 L73.9,30.1 L68,28 L73.9,25.9 Z"
+        android:fillColor="#FFFFFF" />
+    <path
+        android:pathData="M84,37.5 L85.2,40.8 L88.5,42 L85.2,43.2 L84,46.5 L82.8,43.2 L79.5,42 L82.8,40.8 Z"
+        android:fillColor="#CCFFFFFF" />
+</vector>

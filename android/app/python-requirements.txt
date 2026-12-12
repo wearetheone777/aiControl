@@ -1,0 +1,10 @@
+# 安卓端 Python 依赖（Chaquopy 的 pip 解析）
+# 纯 Python 包来自 PyPI；含 C 扩展的包只能来自 Chaquopy 预编译仓库。
+# cryptography 固定 42.0.8：Chaquopy 仓库里最新的可用版本（API 与桌面端一致，仅用 Fernet）。
+starlette>=0.37
+uvicorn>=0.27
+httpx>=0.26
+APScheduler>=3.10
+tzlocal>=5.0
+tzdata>=2024.1
+cryptography==42.0.8

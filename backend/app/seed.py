@@ -1,0 +1,38 @@
+"""首次启动种子数据：示例账号、任务、抽奖活动。真实账号在面板里自行添加。
+
+AICTRL_SEED=0 可关闭（测试用）。
+"""
+from __future__ import annotations
+
+import json
+
+from . import config, db
+
+SAMPLES = [
+    ("doubao", "豆包-主号", {"points": 120, "signin_points": 10, "expire_in_days": 5, "expire_points": 50, "streak_days": 7}),
+    ("zhipu", "智谱清言-01", {"points": 300, "signin_points": 8, "expire_in_days": 20, "expire_points": 100, "streak_days": 12}),
+    ("trae", "Trae-工作号", {"points": 80, "signin_points": 15, "expire_in_days": 2, "expire_points": 30, "streak_days": 3}),
+    ("minimax", "MiniMax-测试", {"points": 200, "signin_points": 5, "expire_in_days": 45, "expire_points": 0, "streak_days": 1}),
+]
+
+
+def seed() -> None:
+    """已有账号则不重复写入。"""
+    if db.scalar("SELECT COUNT(*) FROM accounts"):
+        return
+    now = db.now()
+    with db.tx() as c:
+        for platform, alias, cred in SAMPLES:
+            c.execute("INSERT INTO accounts (platform, alias, status, credential_ref, created_at) VALUES (?,?,?,?,?)",
+                      (platform, alias, "active", json.dumps(cred, ensure_ascii=False), now))
+        for name, cron, actions in (
+            ("每日全平台签到", config.DEFAULT_MORNING_CRON, [{"platform": "all", "action": "checkin"}]),
+            ("午间补跑 + 过期检查", config.DEFAULT_MAKEUP_CRON,
+             [{"platform": "all", "action": "checkin"}, {"platform": "all", "action": "expire_check"}]),
+        ):
+            c.execute("INSERT INTO tasks (name, cron, enabled, adapter_actions, created_at) VALUES (?,?,1,?,?)",
+                      (name, cron, json.dumps(actions, ensure_ascii=False), now))
+        c.execute("INSERT INTO lotteries (platform, name, cost_points, enabled, prizes, created_at) VALUES (?,?,?,?,?,?)",
+                  ("doubao", "豆包每日抽奖", 10, 1, json.dumps([
+                      {"name": "谢谢参与", "weight": 60}, {"name": "+5 积分", "weight": 30},
+                      {"name": "+20 积分", "weight": 10}], ensure_ascii=False), now))
