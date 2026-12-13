@@ -18,7 +18,7 @@
 
 ---
 
-一个本机常驻的 AI 平台签到管理台：每日自动签到、积分流水与余额校准、过期红色预警（QQ 邮箱 + 飞书 + 系统通知）、cron 任务编排与断跑补跑、积分抽奖，并为国内主流 AI 平台预留可插拔适配器。
+一个本机常驻的 AI 平台签到管理台：每日自动签到、积分流水与余额校准、余额趋势与待办清单、cron 任务编排与阶梯补跑、WorkBuddy 成长中心、积分抽奖、异常告警与每日日报（邮件 / 飞书 / 企业微信 / 钉钉 / Telegram / PushPlus / Server酱 / Bark / Webhook），并为国内主流 AI 平台预留可插拔适配器。
 
 **一套 Python 后端跑遍四端**——不是重写四遍，是同一份代码分别装进 Tauri 壳、Chaquopy APK 和浏览器：
 
@@ -47,14 +47,18 @@
 
 手机宽度（≤600px）自动切换底部标签栏布局，APK 内即此形态：
 
-<img src="docs/screenshots/mobile.png" alt="移动端" width="900"/>
+<img src="docs/screenshots/mobile.png" alt="移动端" width="400"/>
 
 ## 核心能力
 
 - **签到引擎**：`probe → checkin → balance` 分层，账号+日期唯一键幂等（重复跑不重复加分），登录失效自动标记账号
 - **积分账本**：每笔流水记录增减与平台真实余额；余额对不上（在别处消费过）自动补一条 `adjust` 校准流水
-- **过期预警**：≤3 天紧急 / ≤7 天预警（阈值面板可调），同一笔积分只提醒一次；QQ 邮箱 HTML 邮件 + 飞书红色卡片 + 安卓系统通知三路推送
-- **任务编排**：cron 表达式、启停、执行日志；设备休眠/关机错过的任务，启动时自动补跑（当天 20 小时内），安卓端另有 WorkManager 定时唤醒
+- **过期预警**：≤3 天紧急 / ≤7 天预警（阈值面板可调），同一笔积分只提醒一次
+- **积分中心**：每天记一次平台真实余额（快照），总览和账号详情给余额趋势图（7 / 14 / 30 天）；平台不报过期日时按该平台公开的积分时效规则估算过期批次（Qoder 当日窗口、MiniMax 30 天、WorkBuddy 月底清零），估算的条目一律标"估算"，平台一旦上报真实过期日就以平台的为准
+- **待办**：总览一张待办卡，收登录失效、账号受限、今天没跑成、在等补跑、积分将过期、登录凭证将过期（含只有续期令牌快到期的情况）、没配通知渠道；日报里的"需要处理"用同一份口径
+- **通知与告警**：9 个渠道（QQ 邮箱、飞书、企业微信、钉钉、PushPlus、Server酱、Bark、Telegram、自定义 Webhook），可以同时配多个；登录失效、账号受限、签到没成功、登录凭证将过期、积分过期按事件开关，同一账号同一事件当天只发一次；每天一份日报（时间可调、可关，到点没开机就在下次启动时补发）。各渠道的请求格式按公开实现写成，只用本地回放和本机接收端验证过
+- **任务编排**：cron 表达式、启停、逐项执行日志；一个任务可组合签到、巡检补签、领任务奖励、成长中心、抽奖、刷新余额、过期检查。被限流或网络不通的项目按 5 / 15 / 30 / 60 分钟的阶梯自动补跑到当天截止（两项都可调），重启后补跑不丢；设备休眠/关机错过的任务，启动时自动补跑（当天 20 小时内），安卓端另有 WorkManager 定时唤醒
+- **成长中心（WorkBuddy）**：任务领奖、Buddy 旅行、补登卡、连登兑换、开盲盒逐项开关；不可逆的三项默认只查不做，任务里只能比全局设置更保守；每账号每日写请求上限。接口按公开实现写成，还没用真实账号联调
 - **抽奖面板**：活动配置、权重奖品池、一键抽奖、消耗/中奖记录
 - **凭据安全**：账号凭据与通知密钥 Fernet 加密落库；本地 API 带随机令牌，同机其他进程无法访问
 
@@ -91,9 +95,25 @@ adb install -r dist/aiControl-1.0.0-release.apk
 
 ## 通知配置
 
-推荐在「通知与平台」页直接填表保存（安卓端只能这样配）：SMTP 服务器/账号/授权码/收件人、飞书 Webhook 与加签密钥、紧急/预警阈值。密钥 Fernet 加密存库，界面只回显"已设置"。
+在「通知与平台」页按渠道填表保存（安卓端只能这样配），可以同时配置多个渠道，告警和日报会发到每一个配置了的渠道：
 
-桌面/浏览器模式也可用环境变量（面板保存过的项优先）：
+| 渠道 | 要填的 | 说明 |
+|---|---|---|
+| QQ 邮箱 | 发件账号、授权码、SMTP 服务器、端口、收件人（可选） | HTML 邮件；授权码在邮箱设置 → 账户 → 开启 SMTP 服务后生成，不是登录密码 |
+| 飞书机器人 | Webhook 地址、加签密钥（可选） | 群设置 → 群机器人 → 自定义机器人，发卡片消息 |
+| 企业微信 | Webhook 地址或 key | 群聊里添加的机器人，发 Markdown 消息 |
+| 钉钉群机器人 | access_token、加签密钥（可选） | 安全设置选「加签」时填加签密钥 |
+| PushPlus | token | 微信里收消息 |
+| Server酱 | SendKey | 微信里收消息，Server酱 Turbo 或 Server酱³ |
+| Bark | 推送地址或 device_key | iPhone 通知 |
+| Telegram | Bot Token、Chat ID、API 域名（可选）、代理（可选） | 国内网络一般要填代理或自建反代的 API 域名 |
+| 自定义 Webhook | 地址、Bearer Token（可选） | POST 一段 JSON（`source` / `event` / `level` / `title` / `text` / `lines` / `time`），回 2xx 即算成功 |
+
+每个渠道有「发送测试」。发送结果和失败原因都记在「通知记录」里，没配置的渠道记为"已跳过"。
+
+告警按事件开关：积分将过期、签到没成功、登录失效、账号受限、登录凭证将过期、日报。正常时安静——被限流、网络不通这类还会自动补跑的不报，等当天补跑结束仍没成才报；登录凭证只提醒不能自动续期的。日报默认 21:30，内容是当天签到情况、积分与余额、需要处理的事项；「查看今天的日报」只预览，「立即发送」马上发一份。
+
+密钥 Fernet 加密存库，界面只回显"已设置"。桌面/浏览器模式也可用环境变量配置邮箱和飞书（面板保存过的项优先）：
 
 ```bash
 AICTRL_SMTP_USER=你的QQ号@qq.com  AICTRL_SMTP_PASSWORD=邮箱授权码   # 不是登录密码
@@ -104,21 +124,22 @@ AICTRL_EXPIRE_CRITICAL_DAYS=3  AICTRL_EXPIRE_WARN_DAYS=7
 AICTRL_TZ=Asia/Shanghai  AICTRL_DRY_RUN=0  AICTRL_TOKEN=随机串
 ```
 
-QQ 邮箱授权码：邮箱设置 → 账户 → 开启 SMTP 服务生成。飞书：群设置 → 群机器人 → 自定义机器人。保存后点「发送测试」验证送达；未配置时通知记为 `skipped`，不影响其他功能。
+环境变量只管邮箱和飞书两项，其余渠道在面板里配。
 
 ## 平台适配器
 
-33 个国内主流 AI 平台已注册（面板内可见分级），**当前全部走 MockAdapter 演示全链路**——不虚报真实接口支持：
+32 个国内主流 AI 平台已注册，面板里分三档显示，**接入真实接口的只有 4 个**，其余走 MockAdapter 演示全链路：
 
-- **已验证（13）**：豆包、WorkBuddy、Trae、智谱清言、MiniMax、CodeArts、扣子、ima、Qoder、百度搭子等——有开源参考实现
-- **待验证（20）**：文心一言、通义千问、Kimi、DeepSeek、腾讯元宝、讯飞星火等——已预留适配器位
+- **已接入（4）**：Trae CN、WorkBuddy 国内版、Qoder（国内版 / 国际版）、百度搭子——签到接口按公开实现写成，还没用真实账号在平台上联调过
+- **待实装（9）**：豆包、智谱清言、MiniMax、CodeArts、ima、有道 LobsterAI、AS Studio、TeleAgent、AutoClaw——有开源实现可参考，还没有接入
+- **其他（19）**：文心一言、通义千问、Kimi、DeepSeek、腾讯元宝、讯飞星火等——没发现可靠实现，或平台本身没有签到活动
 
 接入真实平台：
 
-1. `backend/app/adapters/` 新建类，继承 `BaseAdapter`，实现 `probe/checkin/balance`（可选 `claim/reconcile/lottery`）
-2. `factory.py` 的 `get_adapter()` 按平台 key 注册
-3. 面板添加账号（凭据 JSON，自动加密）
-4. 单测覆盖后把 `registry.py` 该平台标 `verified=True`
+1. `backend/app/adapters/` 新建类，继承 `BaseAdapter`，实现 `probe/checkin/balance`（可选 `claim/reconcile/growth/lottery`）
+2. 在 `factory.py` 的 `REAL_ADAPTERS` 里登记；没登记的平台拿到的是 `UnimplementedAdapter`，示例凭据走 `MockAdapter`
+3. 面板添加账号（手填凭据、从本机客户端导入或浏览器登录，凭据自动加密）
+4. 用本地回放写单测（`tests/test_adapters.py`），并在 `registry.py` 里补上平台条目和说明
 
 纯 Python 适配器无需改安卓工程即可进 APK。机制调研融合了这些开源项目：
 
@@ -129,6 +150,7 @@ QQ 邮箱授权码：邮箱设置 → 账户 → 开启 SMTP 服务生成。飞�
 | `Minatoxiaohu/agent-auto-signin` | 纯 HTTP 适配器、幂等返回 |
 | `luoleiyong/TraeAutoCheckin` | Trae 凭据/token 刷新、多账号 |
 | `baidang201/agent-checkin-automation` | 只读 probe→幂等写→失败不重试 |
+| `Sitoi/dailycheckin` (MIT) | 飞书 / 企业微信 / 钉钉 / PushPlus / Server酱 / Bark / Telegram 的消息格式与成功判定 |
 
 ## 架构
 
@@ -140,7 +162,7 @@ aiControl/
 │   │   ├── services/         #   签到 / 积分 / 过期 / 通知 / 调度 / 设置
 │   │   └── api/              #   REST 路由
 │   ├── desktop_main.py       #   桌面入口（Tauri 壳子进程，AIC_READY 协议）
-│   └── tests/                #   27 项黑盒测试
+│   └── tests/                #   275 项测试
 ├── frontend/dist/            # 零构建原生 JS 面板（桌面/手机自适应）
 ├── desktop-tauri/src-tauri/  # Tauri 2 壳：Rust 管理后端进程 + 窗口 + NSIS
 ├── android/                  # Gradle + Chaquopy 壳：前台服务 + WebView + WorkManager
@@ -158,13 +180,14 @@ aiControl/
 
 ```bash
 cd backend && python -m pip install -r requirements.txt
-python -m pytest tests -q     # 27 项：签到幂等 / 余额校准 / 过期去重 / 通知留痕 /
-                              # 抽奖 / 补跑 / 面板设置存取 / API 令牌 / 嵌入式服务
+python -m pytest tests -q     # 275 项：签到幂等 / 余额校准与快照 / 余额趋势 / 待办清单 / 积分时效规则 /
+                              # 过期去重 / 各渠道请求体与当日去重 / 日报 / 任务与阶梯补跑 / 成长中心 /
+                              # 登录与凭据导入 / 抽奖 / 设置存取 / API 令牌
 ```
 
-已实测（Windows 11）：桌面端到端（壳→后端→窗口→令牌 401→强杀后 1s 回收→单实例转发）、NSIS 静默安装、APK 构建与内容校验、面板六页桌面 1280px / 手机 390px 渲染、通知配置保存校验清除、端口冲突顺延、启动补跑。
+已实测（Windows 11）：桌面端到端（壳→后端→窗口→令牌 401→强杀后 1s 回收→单实例转发）、NSIS 静默安装、APK 构建与内容校验、面板六页桌面 1280px / 手机 390px 渲染、通知配置保存校验清除、端口冲突顺延、启动补跑；P2 / P3 / P4 之后的改动（任务编排、成长中心设置、9 个通知渠道、日报预览与发送、告警触发与当日去重、余额快照与趋势图、待办清单、积分时效估算）只用本地回放和演示账号在浏览器模式下冒烟过。
 
-**已知边界**：APK 真机运行未验证（无可用设备/模拟器）；macOS/Linux 产物由 CI 生成、本机未跑；各端数据独立不互通（无同步）；release APK 使用调试证书签名；macOS 包未做公证。
+**已知边界**：APK 真机运行未验证（无可用设备/模拟器），P2 / P3 之后也没有重新构建过 APK 和桌面安装包；macOS/Linux 产物由 CI 生成、本机未跑；各端数据独立不互通（无同步）；release APK 使用调试证书签名；macOS 包未做公证。
 
 ## License
 
