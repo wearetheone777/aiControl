@@ -189,8 +189,11 @@ def on_upstream_error(pool: str, account_id: int, status: int, code: str = "", r
 
 
 def _until_morning(hour: int = 4) -> float:
+    """冷却到下一个 04:00：凌晨 0–4 点触发时是今天 04:00（不是明天），否则是明天 04:00。"""
     now = config.now()
-    target = (now + timedelta(days=1)).replace(hour=hour, minute=0, second=0, microsecond=0)
+    target = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
     return max(60.0, (target - now).total_seconds())
 
 

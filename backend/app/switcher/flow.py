@@ -1,0 +1,248 @@
+"""登录态切换的六步流程（§3.9）：预检 → 关客户端 → 备份当前 → 清残留并还原 → 重启校验 → 回滚。
+
+进度按步返回 [{stage, status, message}]，调用方（API）直接给面板显示，同时落任务日志。
+
+三条从参考实现（TraeWorkAssistant switcher/mod.rs，MIT）搬来、并在 §3.9 写明的硬规则：
+
+1. **防误覆盖守卫**：备份当前登录态回写账号槽之前，探测到的登录 uid 必须与标记一致；
+   不一致或探测不到就只保留 last 备份，不回写 —— 防止把别的账号的现场覆盖掉这个账号的快照。
+2. **快照无效回滚链**：主快照还原后校验不过 → 先试 .bak → 再不行还原 last 并重启。
+   校验超时只告警，不自动回滚。
+3. **失败先拉回客户端**：任何一步失败，只要客户端被关掉了，都尽力重启它再报错，
+   不把停在关机状态的现场丢给用户。
+
+流程里的进程与文件操作都通过可注入的钩子（stop_fn / start_fn / probe / verify），
+测试里替换成假实现，不打真实客户端。
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from ..channels import procs
+from . import identity, profiles
+from .profiles import ProfileError
+
+STAGES = ("precheck", "stop", "backup", "restore", "start", "verify", "rollback")
+
+
+def _steps() -> list[dict]:
+    return []
+
+
+def _emit(steps: list[dict], stage: str, status: str, message: str) -> None:
+    steps.append({"stage": stage, "status": status, "message": message})
+
+
+# ---------------------------------------------------------------- 步骤 2/5 的钩子
+
+def _default_stop(spec: dict) -> tuple[bool, str]:
+    """关客户端：先发关闭消息等 8 秒，仍不退再强杀（procs.quit 已含这两步）。"""
+    names = spec.get("process") or []
+    if not procs.alive(names):
+        return True, "客户端没有在运行"
+    ok = procs.quit(names)
+    return ok, "客户端已关闭" if ok else "客户端仍在运行（强制结束也没退），继续切换有风险"
+
+
+def _default_start(spec: dict) -> tuple[bool, str]:
+    """重启客户端：从定位配置的 exe 候选里找第一个存在的，无窗口拉起。
+
+    找不到可执行文件时返回失败：快照已经还原好了，客户端没拉起来只是需要用户手动打开，
+    调用方按"告警不阻断"处理。
+    """
+    from . import locator
+    exe = locator.exe_path(spec)
+    if not exe:
+        return False, "没找到客户端的可执行文件，请手动打开客户端"
+    try:
+        subprocess.Popen([exe], **procs.hidden_options())
+    except OSError as e:
+        return False, f"启动客户端失败：{e}"
+    return True, "客户端已启动"
+
+
+# ---------------------------------------------------------------- 步骤 4 的残留清理
+
+def clean_residue(spec: dict, live_dir: Path) -> list[str]:
+    """删掉切换前必须清掉的残留（锁文件、WAL），返回删掉的路径。"""
+    removed = []
+    for rel in spec.get("residue") or []:
+        target = live_dir / rel
+        if target.exists():
+            try:
+                target.unlink()
+                removed.append(rel)
+            except OSError:
+                pass
+    return removed
+
+
+# ---------------------------------------------------------------- 主流程
+
+def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
+           stop_fn=_default_stop, start_fn=_default_start,
+           probe_fn=identity.probe, verify_fn=identity.verify) -> dict:
+    """六步切换。返回 {"ok", "steps", "uid", "rolled_back", "message"}。
+
+    confirm 必须为 True（面板弹确认后才提交），否则直接拒绝——会关掉用户正在用的客户端。
+    """
+    steps = _steps()
+    live_dir = _live_dir(spec)
+    rolled_back = False
+    if confirm is not True:
+        _emit(steps, "precheck", "error", "切换会关闭并重启客户端，请在面板确认后再提交")
+        return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "未确认"}
+
+    # ── 1 预检：目标快照存在；确认客户端当前登录的是谁 ────────────────────────
+    info = profiles.probe(key, uid)
+    if not info["exists"]:
+        _emit(steps, "precheck", "error",
+              f"账号 {uid} 没有快照，请先在客户端登录该账号并点「为当前账号建档」")
+        return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "没有快照"}
+    marker = profiles.get_current(key)
+    live = probe_fn(spec)
+    _emit(steps, "precheck", "info" if live.logged_in else "warn",
+          f"客户端当前登录：{live.uid or '未识别（或未登录）'}"
+          + (f"，面板标记为 {marker}" if marker and marker != live.uid else ""))
+
+    # ── 2 关客户端 ──────────────────────────────────────────────────────────
+    stopped, stop_msg = stop_fn(spec)
+    _emit(steps, "stop", "ok" if stopped else "error", stop_msg)
+    if not stopped:
+        # 客户端还在跑的时候写它的登录态文件会撞文件锁、也可能被它自己再写回去：
+        # 不继续，直接失败（没有动过任何文件，不需要回滚）
+        return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False,
+                "message": f"{stop_msg}：请手动退出客户端后重试"}
+
+    # ── 3 备份当前：存为 last；探测 uid 与标记一致才回写账号槽 ───────────────
+    profiles.backup_last(key, live_dir, probed_uid=live.uid if live.logged_in else marker)
+    _emit(steps, "backup", "ok", "切换前的现场已备份到 last 快照")
+    if live.logged_in and live.uid == marker:
+        try:
+            profiles.save(key, live.uid, live_dir, meta={"probed_uid": live.uid})
+            _emit(steps, "backup", "ok", f"客户端当前登录的账号 {live.uid} 的登录态已回写其快照")
+        except ProfileError as e:
+            _emit(steps, "backup", "warn", f"回写账号 {live.uid} 的快照失败（不影响切换）：{e.message}")
+    elif live.logged_in and live.uid != marker:
+        _emit(steps, "backup", "warn",
+              f"探测到当前登录为 {live.uid}，与面板标记 {marker or '（空）'} 不一致，跳过回写账号槽，防止误覆盖")
+    else:
+        _emit(steps, "backup", "warn", "客户端当前没有可识别的登录会话，跳过回写账号槽")
+
+    # ── 4 清残留 + 还原目标快照 ────────────────────────────────────────────
+    removed = clean_residue(spec, live_dir)
+    if removed:
+        _emit(steps, "restore", "info", f"已清理残留文件：{'、'.join(removed)}")
+    try:
+        result = profiles.restore(key, uid, live_dir)
+        _emit(steps, "restore", "ok", f"已还原账号 {uid} 的快照（{result['files']} 个文件）")
+    except ProfileError as e:
+        # 快照无效（主快照与 .bak 都不可用）：先还原 last（= 切换前现场）再重启，
+        # 与 §3.9 第 6 步一致；restore 是先读全量再写，失败时 live 没被改过
+        _emit(steps, "restore", "error", f"还原快照失败：{e.message}")
+        try:
+            last = profiles.restore_last(key, live_dir)
+            _emit(steps, "rollback", "ok", f"已还原切换前的 last 快照（{last['files']} 个文件）")
+        except ProfileError as re:
+            _emit(steps, "rollback", "warn", f"last 快照也不可用：{re.message}")
+        return _fail(steps, uid, stop_fn, start_fn, spec,
+                     f"还原账号 {uid} 的快照失败：{e.message}")
+
+    # ── 5 重启客户端 ───────────────────────────────────────────────────────
+    started, start_msg = start_fn(spec)
+    _emit(steps, "start", "ok" if started else "warn", start_msg)
+
+    # ── 6 校验 + 回滚 ──────────────────────────────────────────────────────
+    result = verify_fn(spec, uid)
+    if result.uid == uid:
+        profiles.set_current(key, uid)
+        _emit(steps, "verify", "ok", f"校验通过：客户端当前登录的正是账号 {uid}")
+        return {"ok": True, "steps": steps, "uid": uid, "rolled_back": False,
+                "message": f"已切换至账号 {uid}"}
+    # 校验超时/不符：豆包这类没有校验的客户端只确认进程存活；其余告警但不算失败
+    _emit(steps, "verify", "warn",
+          f"{result.message}（快照已恢复、客户端已启动；如客户端显示不是账号 {uid}，请手动登录后重新建档）")
+    profiles.set_current(key, uid)
+    return {"ok": True, "steps": steps, "uid": uid, "rolled_back": False,
+            "message": f"已切换至账号 {uid}，但登录身份未确认，请打开客户端核对"}
+
+
+def _fail(steps: list[dict], uid: str, stop_fn, start_fn, spec: dict, message: str) -> dict:
+    """失败收尾：尽力拉回客户端（回滚快照也由调用方先做），返回失败结果。"""
+    started, _ = start_fn(spec)
+    _emit(steps, "rollback", "warn" if started else "error",
+          f"切换失败，已重启客户端；{message}" + ("" if started else "（客户端没拉起来，请手动打开）"))
+    return {"ok": False, "steps": steps, "uid": uid, "rolled_back": True, "message": message}
+
+
+def rollback(key: str, spec: dict, *, start_fn=_default_start, stop_fn=_default_stop) -> dict:
+    """一键回滚：把 last 快照还原回去并重启客户端。
+
+    客户端在运行的话先关掉（回滚也要避免写坏在跑的登录态）；关不掉就中止。
+    回滚成功后把面板标记恢复成 last 里记录的"切换前登录身份"（没有记录就保持原样）。
+    """
+    steps = _steps()
+    live_dir = _live_dir(spec)
+    names = spec.get("process") or []
+    if procs.alive(names):
+        stopped, msg = stop_fn(spec)
+        _emit(steps, "stop", "ok" if stopped else "error", msg)
+        if not stopped:
+            return {"ok": False, "steps": steps, "message": f"{msg}：请手动退出客户端后重试"}
+    try:
+        result = profiles.restore_last(key, live_dir)
+        _emit(steps, "restore", "ok", f"已从 last 快照回滚（{result['files']} 个文件）")
+    except ProfileError as e:
+        _emit(steps, "restore", "error", f"回滚失败：{e.message}")
+        return {"ok": False, "steps": steps, "message": e.message}
+    started, msg = start_fn(spec)
+    _emit(steps, "start", "ok" if started else "warn", msg)
+    previous = profiles.read_meta(key, "last").get("probed_uid") or ""
+    if previous:
+        profiles.set_current(key, previous)
+    return {"ok": True, "steps": steps, "message": "已回滚到切换前的登录态"}
+
+
+def save_current(key: str, uid: str, spec: dict, *,
+                 probe_fn=identity.probe, stop_fn=_default_stop, start_fn=_default_start) -> dict:
+    """建档：为"客户端当前登录的这个账号"建立/更新快照。
+
+    与切换不同，建档要先把客户端关掉再读（防止文件锁下拷贝缺文件生成坏快照），
+    关掉后探测到的 uid 必须与传入的 uid 一致才落盘（防误覆盖守卫）。
+    """
+    steps = _steps()
+    live_dir = _live_dir(spec)
+    stopped, msg = stop_fn(spec)
+    _emit(steps, "stop", "ok" if stopped else "error", msg)
+    if not stopped:
+        # 运行中的客户端还在写登录态文件：这时拷贝会缺文件、生成坏快照，直接拒绝
+        return {"ok": False, "steps": steps, "message": f"{msg}：请手动退出客户端后重试"}
+    live = probe_fn(spec)
+    if live.logged_in and live.uid != uid:
+        _emit(steps, "precheck", "error",
+              f"客户端当前登录的是 {live.uid}，与要建档的账号 {uid} 不一致，已拒绝建档（防止用别的账号的登录态覆盖这个账号的快照）")
+        _start_quiet(steps, start_fn, spec)
+        return {"ok": False, "steps": steps, "message": "当前登录与目标账号不一致"}
+    try:
+        result = profiles.save(key, uid, live_dir, meta={"probed_uid": live.uid or uid})
+        profiles.set_current(key, uid)
+        _emit(steps, "backup", "ok",
+              f"账号 {uid} 的快照已保存（{result['files']} 个文件，含两代备份）")
+    except ProfileError as e:
+        _emit(steps, "backup", "error", e.message)
+        _start_quiet(steps, start_fn, spec)
+        return {"ok": False, "steps": steps, "message": e.message}
+    _start_quiet(steps, start_fn, spec)
+    return {"ok": True, "steps": steps, "message": f"已为账号 {uid} 建档"}
+
+
+def _start_quiet(steps: list[dict], start_fn, spec: dict) -> None:
+    started, msg = start_fn(spec)
+    _emit(steps, "start", "ok" if started else "warn", msg)
+
+
+def _live_dir(spec: dict) -> Path:
+    return Path(procs.expand(str(spec.get("data_dir") or "")))

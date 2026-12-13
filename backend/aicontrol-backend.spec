@@ -12,7 +12,9 @@ a = Analysis(
     # 面板静态文件随包分发，运行时从 sys._MEIPASS/frontend/dist 读取
     datas=[(os.path.join("..", "frontend", "dist"), "frontend/dist"),
            # 客户端定位配置（可接管哪些客户端、怎么操作它们的界面）随包分发，运行时按 __file__ 找
-           (os.path.join("app", "channels", "specs"), os.path.join("app", "channels", "specs"))],
+           (os.path.join("app", "channels", "specs"), os.path.join("app", "channels", "specs")),
+           # 切换用客户端定位配置（登录态文件清单、残留文件、探测与校验方式）同样随包分发
+           (os.path.join("app", "switcher", "clients"), os.path.join("app", "switcher", "clients"))],
     hiddenimports=[
         "app.main",
         "app.api.accounts", "app.api.actions", "app.api.backup", "app.api.checkins", "app.api.dashboard",
@@ -36,6 +38,9 @@ a = Analysis(
         "app.gateway.internal", "app.gateway.config",
         "app.gateway.upstreams.workbuddy", "app.gateway.upstreams.trae",
         "app.gateway.upstreams.qoder", "app.gateway.upstreams.codearts",
+        # 登录态切换（P9）：快照库、六步流程、定位配置加载与身份探测按需 import
+        "app.api.switcher", "app.switcher.profiles", "app.switcher.flow", "app.switcher.locator",
+        "app.switcher.identity", "app.switcher.sync",
         # 浏览器登录：各平台的登录流程与公共部件（回调监听、调试协议、登录窗口）
         "app.services.login_service", "app.services.credential_service",
         "app.logins.base", "app.logins.manager", "app.logins.installation", "app.logins.trae",

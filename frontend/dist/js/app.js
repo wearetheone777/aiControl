@@ -6,6 +6,7 @@ const PAGES = {
   tasks: ['任务可视化', '自动化任务编排与执行记录', pageTasks],
   lottery: ['抽奖面板', '积分抽奖与中奖记录', pageLottery],
   gateway: ['API 网关', '账号池的兼容接口、Key 与用量', pageGateway],
+  switcher: ['客户端账号', '把本机客户端一键切到指定账号的登录态', pageSwitcher],
   settings: ['通知与平台', '通知通道配置与平台支持清单', pageSettings],
 };
 let current = 'dashboard';
@@ -303,6 +304,13 @@ const ACT = {
   }),
   // 本机登录态是加密信封时，从导入结果直接跳到「桌面能力」取密钥
   'goto-capabilities': () => { closeModal(); render('settings'); toast('在「桌面能力」卡片里点「获取密钥」'); },
+  // 客户端账号（P9 登录态切换）
+  'sw-snapshot': el => swSnapshot(el, el.dataset.key),
+  'sw-do-snapshot': el => swDoSnapshot(el, el.dataset.key),
+  'sw-switch': el => swSwitch(el, el.dataset.key, el.dataset.uid, el.dataset.name),
+  'sw-bind': el => swBind(el, el.dataset.key, el.dataset.uid),
+  'sw-do-bind': el => swDoBind(el, el.dataset.key, el.dataset.uid),
+  'sw-rollback': el => swRollback(el, el.dataset.key),
 };
 
 function setHealth(ok) {
@@ -393,4 +401,9 @@ document.getElementById('btn-expire').addEventListener('click', e => withLoading
 }));
 
 API.health().then(() => setHealth(true)).catch(() => setHealth(false));
+// 没有客户端可切换的宿主（安卓）不显示「客户端账号」入口；能力矩阵拿不到时保持隐藏
+API.capabilities().then(caps => {
+  const nav = document.getElementById('nav-switcher');
+  if (nav) nav.hidden = !(caps && caps.capabilities && caps.capabilities.login_switch);
+}).catch(() => {});
 render('dashboard');

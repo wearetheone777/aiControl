@@ -1,0 +1,135 @@
+"""客户端当前登录身份的探测与切换后校验（§3.9 第 1、5 步）。
+
+探测只读、不写、不解密以外的动作；能复用 P5 的读取函数就直接复用：
+  trae_storage    读 storage.json 的 tc 信封，从 accessToken 里取 uid
+  workbuddy_auth  读 auth 文件的 account.uid（明文，信封只影响 token 不影响 uid）
+  qoder_auth      解 auth.v1.dat，从 token 里取 uid
+  codebuddy_vscdb 登录真源在客户端加密 vscdb 里，工具侧读不出 → 未登录态（fail-open 返回空）
+  doubao_cookies  Chromium Cookie 解密链路没做，只确认登录态文件在 → 未登录态
+
+切换后校验与探测同源：客户端启动后会重写登录态文件，重读比对目标 uid；
+豆包没有切换后校验，只确认进程存活（§3.9 第 5 步）。
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from ..adapters import local
+from ..adapters.credentials import jwt_uid
+
+
+class ProbeResult:
+    def __init__(self, uid: str, logged_in: bool, message: str = ""):
+        self.uid = uid
+        self.logged_in = logged_in
+        self.message = message
+
+    def as_dict(self) -> dict:
+        return {"uid": self.uid, "logged_in": self.logged_in, "message": self.message}
+
+
+def probe(spec: dict, timeout: float | None = None) -> ProbeResult:
+    """探测这个客户端当前登录的账号。任何读取失败都归为未登录态，不抛异常。"""
+    method = str(spec.get("probe", {}).get("method") or "")
+    root = _live_dir(spec)
+    try:
+        if method == "trae_storage":
+            return _trae(root, spec)
+        if method == "workbuddy_auth":
+            return _workbuddy(root, spec)
+        if method == "qoder_auth":
+            return _qoder(root, spec)
+        if method == "codebuddy_vscdb":
+            return _codebuddy(root)
+        if method == "doubao_cookies":
+            return _doubao(root)
+    except Exception as e:  # 探测失败一律按未登录处理，切换流程按"没有登录会话"走
+        return ProbeResult("", False, f"探测失败（按未登录处理）：{e}")
+    return ProbeResult("", False, f"这台客户端的登录态探测方式没有实现：{method}")
+
+
+def verify(spec: dict, target_uid: str, timeout: float | None = None) -> ProbeResult:
+    """切换并重启客户端后，校验登录身份是不是目标账号。超时返回 uid=""。"""
+    method = str(spec.get("verify", {}).get("method") or "")
+    secs = float(spec.get("verify", {}).get("timeout") or timeout or 20)
+    deadline = time.monotonic() + secs
+    last = ProbeResult("", False, "校验超时")
+    while True:
+        last = probe(spec)
+        if last.uid and (method == "doubao_process" or last.uid == target_uid):
+            return last
+        if time.monotonic() >= deadline:
+            last.message = f"{secs:.0f} 秒内未确认登录身份（探测到：{last.uid or '未登录'}）"
+            return last
+        time.sleep(1.0)
+
+
+# ---------------------------------------------------------------- 各客户端
+
+def _trae(root: Path, spec: dict) -> ProbeResult:
+    path = root / "User" / "globalStorage" / "storage.json"
+    if not path.is_file():
+        return ProbeResult("", False, "没有 storage.json")
+    cred = local.read_trae(path)
+    uid = jwt_uid(cred.get("token") or "")
+    return ProbeResult(uid, bool(uid), "已读取 storage.json" if uid else "storage.json 里没有可识别的登录信息")
+
+
+def _workbuddy(root: Path, spec: dict) -> ProbeResult:
+    rel = str(spec.get("auth_file") or "auth\\workbuddy-desktop.info")
+    path = root / rel
+    if not path.is_file():
+        return ProbeResult("", False, f"没有 {rel}")
+    try:
+        cred = local.read_workbuddy(path)
+    except local.LocalImportError as e:
+        # token 是信封时没密钥读不出完整凭据，但 account.uid 是明文：直接从原 JSON 取
+        uid = _wb_uid_from_raw(path)
+        return ProbeResult(uid, bool(uid), f"登录态解密受限（{e}），uid 仍可读取" if uid else str(e))
+    uid = str(cred.get("uid") or "").strip()
+    return ProbeResult(uid, bool(uid), "已读取 auth 文件" if uid else "auth 文件里没有 uid")
+
+
+def _wb_uid_from_raw(path: Path) -> str:
+    """信封登录态下 account.uid 仍是明文，直接从原文件取，不需要密钥。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    account = data.get("account") if isinstance(data.get("account"), dict) else data
+    return str(account.get("uid") or "").strip() if isinstance(account, dict) else ""
+
+
+def _qoder(root: Path, spec: dict) -> ProbeResult:
+    edition = "intl" if str(spec.get("edition") or "") == "intl" else "cn"
+    # 国际版目录名是前缀匹配（com.qoder.app*），取最新的一个
+    import glob
+    dirs = sorted((Path(p) for p in glob.glob(str(root.parent / "com.qoder*")) if Path(p).is_dir()),
+                  key=lambda p: p.stat().st_mtime, reverse=True) if "com.qoder" in str(root.name) else [root]
+    for candidate in dirs or [root]:
+        try:
+            cred = local.read_qoder(candidate, edition)
+        except local.LocalImportError:
+            continue
+        uid = jwt_uid(cred.get("token") or "")
+        if uid:
+            return ProbeResult(uid, True, "已解出登录态")
+    return ProbeResult("", False, "Qoder 登录态解不出或没有登录")
+
+
+def _codebuddy(root: Path) -> ProbeResult:
+    # 登录真源在客户端加密 vscdb 内，工具侧读不出 → 按未登录（fail-open，不阻断切换）
+    return ProbeResult("", False, "CodeBuddy 的登录真源在客户端加密数据库里，工具侧无法读取（切换后以客户端界面为准）")
+
+
+def _doubao(root: Path) -> ProbeResult:
+    cookies = root / "Network" / "Cookies"
+    return ProbeResult("", bool(cookies.is_file()),
+                       "豆包的 Cookie 解密链路未做，只确认登录态文件存在" if cookies.is_file() else "没有 Cookies 文件")
+
+
+def _live_dir(spec: dict) -> Path:
+    from ..channels import procs
+    return Path(procs.expand(str(spec.get("data_dir") or "")))

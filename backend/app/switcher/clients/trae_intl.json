@@ -1,0 +1,24 @@
+{
+  "key": "trae_intl",
+  "name": "Trae 国际版",
+  "edition": "intl",
+  "platforms": ["trae"],
+  "layout": "icube",
+  "data_dir": "%APPDATA%\\Trae",
+  "exe": {
+    "win": ["%LOCALAPPDATA%\\Programs\\Trae\\Trae.exe"]
+  },
+  "process": ["Trae.exe", "Trae-app.exe"],
+  "files": [
+    "User\\globalStorage\\storage.json",
+    "User\\globalStorage\\state.vscdb",
+    "machineid",
+    "aha",
+    "Partitions\\trae-webview"
+  ],
+  "residue": ["code.lock", "state.vscdb-wal", "state.vscdb-shm"],
+  "probe": {"method": "trae_storage", "timeout": 10},
+  "verify": {"method": "trae_uid_log", "timeout": 20},
+  "verify_note": "20 秒内读 dynamicConfig.log 里的 uid 比对；国际版路径未在本机实测，装到机器后以覆盖配置校准",
+  "reference": "smart-open/TraeWorkAssistant switcher/icube.rs（MIT，2026-12 读取）"
+}

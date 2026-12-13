@@ -1,0 +1,101 @@
+"""登录态切换 API（P9）：客户端检出、当前登录、建档、切换、回滚、账号绑定。
+
+接口（§3.9）：
+  GET  /api/switcher/clients             检出哪些客户端、各自当前登录谁、已建档的账号
+  POST /api/switcher/snapshot            为当前登录的账号建档 {"client", "uid", "confirm": true}
+  POST /api/switcher/switch              切换 {"client", "uid", "confirm": true}，返回每一步进度
+  POST /api/switcher/rollback            一键回滚 {"client"}
+  POST /api/switcher/bind                把建档的 uid 绑定到账号库的账号 {"client", "uid", "account_id"}
+
+会关客户端、改客户端登录态文件的操作都要 confirm: true；只读接口（clients）不需要。
+"""
+from __future__ import annotations
+
+from .. import db
+from ..services import host
+from ..switcher import flow, identity, locator, profiles, sync
+from ..web import ApiError, endpoint, require_str
+
+
+@endpoint("/api/switcher/clients")
+def clients(request, body: dict):
+    """这台机器上可切换的客户端、当前登录身份、已建档账号。"""
+    if not host.capable("login_switch"):
+        return {"supported": False, "reason": "这台设备不支持登录态切换", "clients": []}
+    out = []
+    for key, spec in locator.all().items():
+        item = locator.public(spec)
+        if item["installed"]:
+            live = identity.probe(spec)
+            item["current"] = live.as_dict()
+        else:
+            item["current"] = {"uid": "", "logged_in": False, "message": "客户端未安装"}
+        item["marker"] = profiles.get_current(key)
+        item["slots"] = sync.slots(key)
+        out.append(item)
+    return {"supported": True, "clients": sorted(out, key=lambda c: c["key"])}
+
+
+@endpoint("/api/switcher/snapshot", methods=("POST",))
+def snapshot(request, body: dict):
+    """为客户端当前登录的账号建档（会把客户端关掉再读，防止文件锁下拷贝缺文件）。"""
+    if not host.capable("login_switch"):
+        raise ApiError(422, "这台设备不支持登录态切换")
+    key = require_str(body, "client")
+    uid = require_str(body, "uid")
+    if body.get("confirm") is not True:
+        raise ApiError(422, "建档要先关闭客户端（防止文件锁下拷贝出坏快照）：请确认后再提交")
+    spec = locator.get(key)
+    if spec is None:
+        raise ApiError(404, f"没有这个客户端的定位配置：{key}")
+    result = flow.save_current(key, uid, spec)
+    if result["ok"] and body.get("account_id"):
+        try:
+            sync.bind_account(int(body["account_id"]), key, uid)
+        except (TypeError, ValueError):
+            raise ApiError(422, "account_id 必须是整数") from None
+        except db.sqlite3.Error as e:
+            raise ApiError(422, f"绑定账号失败：{e}") from None
+    return result
+
+
+@endpoint("/api/switcher/switch", methods=("POST",))
+def switch(request, body: dict):
+    """切到指定账号：关闭 → 备份 → 清残留 → 还原 → 重启 → 校验，失败回滚。"""
+    if not host.capable("login_switch"):
+        raise ApiError(422, "这台设备不支持登录态切换")
+    key = require_str(body, "client")
+    uid = require_str(body, "uid")
+    spec = locator.get(key)
+    if spec is None:
+        raise ApiError(404, f"没有这个客户端的定位配置：{key}")
+    return flow.switch(key, uid, spec, confirm=body.get("confirm") is True)
+
+
+@endpoint("/api/switcher/rollback", methods=("POST",))
+def rollback(request, body: dict):
+    """把 last 快照还原回去并重启客户端（一键回滚到上一个账号）。"""
+    if not host.capable("login_switch"):
+        raise ApiError(422, "这台设备不支持登录态切换")
+    key = require_str(body, "client")
+    spec = locator.get(key)
+    if spec is None:
+        raise ApiError(404, f"没有这个客户端的定位配置：{key}")
+    return flow.rollback(key, spec)
+
+
+@endpoint("/api/switcher/bind", methods=("POST",))
+def bind(request, body: dict):
+    """把已建档的快照绑定到账号库里的账号（面板上选一个账号）。"""
+    key = require_str(body, "client")
+    uid = require_str(body, "uid")
+    try:
+        account_id = int(body.get("account_id"))
+    except (TypeError, ValueError):
+        raise ApiError(422, "account_id 必须是整数") from None
+    if db.one("SELECT id FROM accounts WHERE id = ?", (account_id,)) is None:
+        raise ApiError(404, "账号不存在")
+    if not profiles.probe(key, uid)["exists"]:
+        raise ApiError(404, f"账号 {uid} 在这个客户端下没有快照，请先建档")
+    sync.bind_account(account_id, key, uid)
+    return {"ok": True, "message": f"已绑定到账号 #{account_id}", "slots": sync.slots(key)}

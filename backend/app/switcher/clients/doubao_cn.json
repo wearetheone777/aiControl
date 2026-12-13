@@ -1,0 +1,28 @@
+{
+  "key": "doubao_cn",
+  "name": "豆包",
+  "edition": "cn",
+  "platforms": ["doubao"],
+  "layout": "chromium",
+  "data_dir": "%LOCALAPPDATA%\\Doubao\\User Data",
+  "exe": {
+    "win": ["%LOCALAPPDATA%\\Programs\\Doubao\\Doubao.exe"]
+  },
+  "process": ["Doubao.exe", "Doubao-app.exe"],
+  "files": [
+    "Local State",
+    "Last Version",
+    "saman_app_state",
+    "saman_shell_db_storage",
+    "Network\\Cookies",
+    "Local Storage\\leveldb",
+    "Session Storage",
+    "DoubaoStorage",
+    "Preferences"
+  ],
+  "residue": ["SingletonLock", "SingletonSocket"],
+  "probe": {"method": "doubao_cookies", "timeout": 10},
+  "verify": {"method": "doubao_process", "timeout": 20},
+  "verify_note": "没有切换后校验，只确认进程存活并提示用户核对；首次切换前要先向服务端确认快照的会话仍有效",
+  "reference": "smart-open/TraeWorkAssistant switcher/chromium.rs（MIT，2026-12 读取）"
+}

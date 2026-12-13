@@ -1,0 +1,20 @@
+{
+  "key": "codebuddy_intl",
+  "name": "CodeBuddy 国际版",
+  "edition": "intl",
+  "platforms": ["codebuddy"],
+  "layout": "icube",
+  "data_dir": "%APPDATA%\\CodeBuddy",
+  "exe": {
+    "win": ["%LOCALAPPDATA%\\Programs\\CodeBuddy\\CodeBuddy.exe"]
+  },
+  "process": ["CodeBuddy.exe", "CodeBuddy-app.exe"],
+  "files": [
+    "User\\globalStorage\\state.vscdb"
+  ],
+  "residue": ["code.lock", "state.vscdb-wal", "state.vscdb-shm"],
+  "probe": {"method": "codebuddy_vscdb", "timeout": 10},
+  "verify": {"method": "codebuddy_vscdb", "timeout": 20},
+  "verify_note": "登录真源在客户端加密 vscdb，与国内版是两套独立安装、登录态互不通用",
+  "reference": "smart-open/TraeWorkAssistant switcher/icube.rs（MIT，2026-12 读取）"
+}

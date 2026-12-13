@@ -96,4 +96,10 @@ const API = {
   updateGatewayKey: (id, body) => API.put('/api/gateway/keys/' + id, body),
   deleteGatewayKey: id => API.del('/api/gateway/keys/' + id),
   gatewayUsage: days => API.get('/api/gateway/usage?days=' + (days || 7)),
+  // 登录态切换：客户端检出、建档、切换、回滚、绑定账号
+  switcherClients: () => API.get('/api/switcher/clients'),
+  switcherSnapshot: body => API.post('/api/switcher/snapshot', body),
+  switcherSwitch: body => API.post('/api/switcher/switch', body),
+  switcherRollback: body => API.post('/api/switcher/rollback', body),
+  switcherBind: body => API.post('/api/switcher/bind', body),
 };
