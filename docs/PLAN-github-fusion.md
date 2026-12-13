@@ -854,6 +854,20 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 
 **目标**：HTTP 走不通的站点，用系统浏览器补上。
 
+状态：已完成（2026-12-14）。`channels/browser.py`（系统 Edge/Chrome，每账号独立 profile、
+调试端口、会话复用与空闲自动关闭、页面内 fetch、质询识别与等待上限）；
+`adapters/browser.py`（模板驱动的浏览器适配器：登录态在 profile 里，不依赖凭据，判条件与取值路径
+与 HTTP 通道完全一致）；generic 模板的 `detect_browser_reason` 识别质询页 / HTML / 会话失效三类
+触发条件（`AdapterResult.needs_browser` 标记）；`ChainedAdapter` 收到 needs_browser 后自动切到
+浏览器备用通道；`/api/browser/login` 首次登录（开可见窗口 → 每 2 秒探一次登录态 → 成功自动关窗口，
+需要人点的验证留在窗口并通知用户）、`/api/browser/close`、`/api/browser/status`；账号详情里
+「需要浏览器登录」提示与浏览器登录 / 关闭按钮。
+**真机实测**：本机 Edge 上跑通「启动会话 → 页面内 fetch 带 Cookie → 会话复用 → 关闭」四项；
+假站点（http.server 模拟只认浏览器会话的接口）验证 Cookie 随页面内请求带出去。
+**与计划的出入**：没有做「第二次起 headless 完成」的自动判定——浏览器适配器每次都以 headless
+新开一个会话（冷启动 2–5 秒），会话空闲 5 分钟自动关闭，避免留后台进程；首次登录后用户再点
+「再次检查」复用窗口。**MiniMax Code / AgentRouter / 豆包工作网页这几个目标平台没有真账号验证。**
+
 后端：
 
 - `channels/browser.py`（新）：启动系统 Edge / Chrome（`--remote-debugging-port` + 每账号独立 `--user-data-dir`），复用 P7 的 CDP 客户端。
@@ -864,6 +878,15 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 前端：账号卡片显示"需要浏览器登录"，一键打开登录窗口。
 
 **验收**：一个只认浏览器会话的 New API 站点完成首次登录和一次自动签到；第二次起 headless 完成；模拟质询页时在上限内等待或通知用户，不无限重试。
+
+**与计划的出入**：
+
+- 登录检测改用「页面内只读探一次接口」而不是「读 Cookie」：Cookie 可能被加密 / 同源校验拦，
+  探接口的口径与签到判条件完全一致，结果更可信。
+- 质询等待只做到「识别 + 等待上限 + 需要人点时通知用户」，没有自动点击验证控件——人工点，
+  与计划里「不引入验证码识别」一致。
+- 目标平台里的智谱清言网页（Zaoba 已实装 HTTP 接口，不需要浏览器兜底）、MiniMax Code、
+  AgentRouter、豆包工作网页没有真账号验证。
 
 工作量：M。
 

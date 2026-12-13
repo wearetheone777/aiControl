@@ -1412,7 +1412,10 @@ def test_host_form_and_capability_matrix(monkeypatch):
     monkeypatch.setattr(clients, "on_android", lambda: True)
     assert host.capable("gateway") is False               # 安卓默认不开网关
     monkeypatch.setattr(clients, "on_android", lambda: False)
-    assert host.capable("browser_fallback") is False      # 还没做：宿主再强也不可用
+    assert host.capable("browser_fallback") is True       # P10 起浏览器兜底可用
+    monkeypatch.setattr(clients, "on_android", lambda: True)
+    assert host.capable("browser_fallback") is False       # 安卓没有系统浏览器通道
+    monkeypatch.setattr(clients, "on_android", lambda: False)
     assert host.capable("unknown_key") is False
 
 

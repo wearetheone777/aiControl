@@ -31,6 +31,8 @@ async function pageAccounts() {
     else if (a.status === 'restricted') status = tag('restricted');
     else if (a.status !== 'active') status = tag('none', '已停用');
     else status = tag(a.today_result || 'none', a.today_result ? undefined : '未签到');
+    // 站点只认浏览器会话 / 弹了质询页：提示去浏览器里登录一次
+    if (a.needs_browser) status += ' ' + tag('orange', '需浏览器登录');
     const ok = (a.success_list || []).length, fail = (a.fail_list || []).length;
     // 已实装的平台不额外标注；其余写清楚处于哪一步，免得把演示数据当成真实签到
     const tier = a.real || !TIER_SHORT[a.tier] ? '' : ` · ${TIER_SHORT[a.tier]}`;
@@ -89,6 +91,16 @@ async function openAccountDetail(id) {
     <div class="local-import"><label class="field" style="margin:0;min-width:220px">签到通道${channelSelect(a.channel, info.options)}</label>
       <span class="hint" data-role="channel-hint">${esc((info.options.find(o => o.key === (a.channel || '')) || {}).hint || '')}</span>
       <button class="btn sm" data-act="save-channel" data-id="${a.id}">${Icon('check', 13)}保存通道</button></div>` : '';
+  // 浏览器兜底（P10）：有请求模板的自定义平台才有这个通道
+  const browserOpt = (info.options || []).find(o => o.key === 'browser');
+  const browserBox = browserOpt && browserOpt.available ? `
+    <div class="local-import">
+      <span class="hint">${a.needs_browser
+        ? '今天这次像是站点只认浏览器会话 / 弹了质询页：在打开的窗口里登录一次，再重跑签到。'
+        : '站点只认浏览器会话或弹质询页时，用系统 Edge / Chrome 带着浏览器登录态去签。'}</span>
+      <button class="btn sm" data-act="browser-login" data-id="${a.id}">${Icon('link', 13)}浏览器登录</button>
+      <button class="btn sm ghost" data-act="browser-close" data-id="${a.id}">关闭窗口</button></div>`
+    : (browserOpt ? `<p class="hint">${esc(browserOpt.reason || '浏览器通道不可用')}</p>` : '');
   openModal(`${a.alias} · 签到明细`, `
     <div class="summary">
       ${avatar(a.alias, a.platform)}
@@ -100,6 +112,7 @@ async function openAccountDetail(id) {
       </div>
     </div>
     ${channelBox}
+    ${browserBox}
     ${last ? `<p class="hint">最近一次没签成（${esc(last.date)}，${esc(TAG_TEXT[last.result] || last.result)}）：${esc((last.reason || []).join('；'))}</p>` : ''}
     ${validity}
     <div class="section-h"><span>余额趋势</span>
@@ -124,6 +137,41 @@ async function openScreenshot(path) {
     const r = await API.screenshot(path);
     openModal('通道留证截图', `<img alt="签到时的界面截图" style="max-width:100%;border-radius:8px" src="${r.image_url}">
       <p class="hint">${esc(path)} · 截图保留 7 天</p>`);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// 浏览器兜底（P10）：打开可见窗口让用户登录，后端等探到登录态后自动关窗口
+async function browserLogin(btn, id) {
+  if (!confirm('会打开一个浏览器窗口停在这个站点。在窗口里登录完成后，后端探测到登录态会自动关闭它。\n\n登录窗口会保持到探测到登录成功或超时。')) return;
+  try {
+    const r = await withLoading(btn, () => API.browserLogin({ account_id: id, wait_seconds: 90 }));
+    if (r.logged_in) {
+      toast(r.message);
+      closeModal();
+      await render(current);
+    } else {
+      openModal('浏览器登录', `<p class="hint">${esc(r.message)}</p>
+        <p class="hint">窗口保持打开，登录好之后点下面的「再次检查」；不想再用了就点「关闭窗口」。</p>
+        <div class="form-foot"><button class="btn ghost" data-act="browser-close" data-id="${id}">关闭窗口</button>
+          <button class="btn primary" data-act="browser-login-again" data-id="${id}">再次检查</button></div>`);
+    }
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function browserLoginAgain(btn, id) {
+  try {
+    const r = await withLoading(btn, () => API.browserLogin({ account_id: id, wait_seconds: 30 }));
+    if (r.logged_in) { toast(r.message); closeModal(); await render(current); }
+    else openModal('浏览器登录', `<p class="hint">${esc(r.message)}</p>
+      <div class="form-foot"><button class="btn primary" data-act="browser-login-again" data-id="${id}">再试一次</button></div>`);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function browserClose(btn, id) {
+  try {
+    const r = await withLoading(btn, () => API.browserClose(id));
+    toast(r.message);
+    closeModal();
   } catch (err) { toast(err.message, 'err'); }
 }
 

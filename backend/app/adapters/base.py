@@ -53,6 +53,7 @@ class AdapterResult:
     attempts: int = 1               # 本次调用实际发出的请求数
     retry_after: int = 0            # 秒；>0 表示"到点再试"，runner 不当场重试
     writes: int = 0                 # 本次调用发出的写请求数（会改变平台状态的那一类），成长中心的每日上限按它累计
+    needs_browser: bool = False     # HTTP 通道判断"改走浏览器还有戏"（§3.7 三种条件），runner/通道链据此启用兜底
 
 
 # ---- 成长中心 ----

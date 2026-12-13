@@ -102,4 +102,8 @@ const API = {
   switcherSwitch: body => API.post('/api/switcher/switch', body),
   switcherRollback: body => API.post('/api/switcher/rollback', body),
   switcherBind: body => API.post('/api/switcher/bind', body),
+  // 浏览器兜底（P10）：状态、首次登录、关闭会话
+  browserStatus: id => API.get('/api/browser/status?account_id=' + encodeURIComponent(id)),
+  browserLogin: body => API.post('/api/browser/login', body),
+  browserClose: id => API.post('/api/browser/close', { account_id: id }),
 };

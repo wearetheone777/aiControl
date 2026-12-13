@@ -45,6 +45,23 @@ ALLOWED_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 ALLOWED_STEPS = ("probe", "checkin", "balance")
 OPS = ("eq", "ne", "in", "gt", "lt", "exists", "truthy", "contains")
 _PLACEHOLDER = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
+# 浏览器兜底的触发特征（§3.7 条件②）：Cloudflare / Turnstile 质询页
+CHALLENGE_MARKERS = ("cdn-cgi/challenge-platform", "challenges.cloudflare.com", "turnstile")
+
+
+def detect_browser_reason(reply) -> str:
+    """HTTP 响应是否符合浏览器兜底的三类触发条件；不符合返回空串。
+
+    ① 质询页特征 → "challenge"；② 返回 HTML（接口改版 / 需要前端渲染）→ "html_response"；
+    ③ 登录失效由 _step 在 session 条件命中时标 "browser_session"（那种响应本身是 JSON）。
+    """
+    text = getattr(reply, "text", "") or ""
+    lowered = text.lower()
+    if any(marker in lowered for marker in CHALLENGE_MARKERS):
+        return "challenge"
+    if getattr(reply, "body", None) is None and text.lstrip().lower().startswith("<"):
+        return "html_response"
+    return ""
 
 
 class TemplateError(ValueError):
@@ -323,6 +340,15 @@ class GenericAdapter(HttpAdapter):
         form = render(step["form"], self.ctx) if isinstance(step.get("form"), dict) else None
         reply = self.send(method, url, headers, body, form)
 
+        # 浏览器兜底的两种"响应形状"：质询页 / HTML。先判它们，避免把登录页当成
+        # "没有等到的成功标志"，也让 runner 知道改走浏览器还有戏
+        browser_reason = detect_browser_reason(reply)
+        if browser_reason:
+            label = "人机验证页" if browser_reason == "challenge" else "HTML 页面（接口没有返回 JSON）"
+            return AdapterResult(result="failed", code=browser_reason, needs_browser=True,
+                                 message=f"平台返回了{label}；改走浏览器通道可能可以完成",
+                                 detail={"status": reply.status, "needs_browser": browser_reason})
+
         wanted = step.get("status")
         status_ok = reply.ok if wanted is None else reply.status in [int(s) for s in wanted]
         # 余额：模板写了路径就按路径取；没写就按常见字段名在响应里找
@@ -339,7 +365,7 @@ class GenericAdapter(HttpAdapter):
 
         if _all(step.get("session"), reply.body):
             return AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
-                                 message=f"登录态失效：{text}", detail=detail)
+                                 message=f"登录态失效：{text}", detail=detail, needs_browser=True)
         if name == "checkin" and _all(step.get("already"), reply.body):
             # 平台自己说了"今天已签"，就别再叠一句"今天已经签过了"
             return AdapterResult(result="already", points_after=points or 0,
