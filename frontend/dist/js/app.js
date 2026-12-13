@@ -203,6 +203,82 @@ const ACT = {
       await render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),
+  // 取 WorkBuddy 密钥要读客户端进程的内存、或临时把客户端启动一次：先让用户确认，再把 confirm 交给后端
+  'get-key': el => withLoading(el, async () => {
+    const channel = document.getElementById('key-channel')?.value || 'auto';
+    const how = channel === 'memory' ? '内存扫描' : channel === 'inspect' ? '--inspect' : '自动';
+    if (!confirm(`获取 WorkBuddy 密钥（${how}）：会读取 WorkBuddy 客户端进程的内存，或临时把客户端带调试口启动一次。\n只读，不改客户端的任何文件；杀毒软件可能对此提示。继续？`)) return;
+    const log = document.getElementById('key-log');
+    if (log) log.innerHTML = '<p class="hint">正在获取，内存扫描最长约 75 秒，--inspect 要等客户端起来…</p>';
+    let keep = '';
+    try {
+      const r = await API.getWorkbuddyKey({ confirm: true, channel });
+      const steps = (r.data.steps || []).map(step => `<li>${esc(step)}</li>`).join('');
+      keep = `<p class="hint">${r.ok ? '' : Icon('alert', 14) + ' '}${esc(r.message)}${r.data.elapsed ? ` · 用了 ${r.data.elapsed} 秒` : ''}</p>`
+        + (steps ? `<ul class="report-lines">${steps}</ul>` : '');
+      toast(r.message, r.ok ? 'ok' : 'err');
+    } catch (err) { toast(err.message, 'err'); }
+    // 缓存状态变了：重新取这一页，再把刚打出来的过程放回去
+    await render('settings');
+    const again = document.getElementById('key-log');
+    if (again && keep) again.innerHTML = keep;
+  }),
+  'clear-key': el => withLoading(el, async () => {
+    try { const r = await API.clearWorkbuddyKey(); toast(r.message); await render(current); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
+  'rpc-test': el => withLoading(el, async () => {
+    const log = document.getElementById('rpc-log');
+    if (log) log.innerHTML = '<p class="hint">正在握手…</p>';
+    try {
+      const r = await API.rpcTest();
+      const d = r.data || {};
+      const detail = d.today_checked_in == null ? ''
+        : ` · 今日${d.today_checked_in ? '已' : '未'}签到${d.streak_days != null ? `，连签 ${d.streak_days} 天` : ''}${d.total_credits != null ? `，加油站积分 ${d.total_credits}` : ''}`;
+      if (log) log.innerHTML = `<p class="hint">${r.ok ? '' : Icon('alert', 14) + ' '}${esc(r.message + detail)}${d.elapsed ? ` · ${d.elapsed} 秒` : ''}</p>`;
+      toast(r.message + detail, r.ok ? 'ok' : 'err');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'gui-refresh': el => withLoading(el, async () => {
+    let list;
+    try { list = await API.guiWindows(document.getElementById('gui-title')?.value || ''); }
+    catch (err) { return toast(err.message, 'err'); }
+    const select = document.getElementById('gui-window');
+    if (!select) return;
+    select.innerHTML = list.length ? list.map(w => `<option value="${w.hwnd}">${esc(w.title.slice(0, 60))} · ${esc(w.class)} · `
+      + `${w.rect[2] - w.rect[0]}×${w.rect[3] - w.rect[1]}${w.minimized ? ' · 最小化' : ''}</option>`).join('')
+      : '<option value="">没有匹配的窗口</option>';
+    toast(list.length ? `找到 ${list.length} 个窗口` : '没有匹配的窗口');
+  }),
+  'gui-click': el => withLoading(el, async () => {
+    const select = document.getElementById('gui-window');
+    if (!select || !select.value) return toast('先刷新并选中一个窗口', 'err');
+    const x = Number(document.getElementById('gui-x').value), y = Number(document.getElementById('gui-y').value);
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return toast('X / Y 是 0 到 1 之间的比例', 'err');
+    try {
+      const r = await API.guiTest({ hwnd: Number(select.value), x, y, activate: document.getElementById('gui-activate').checked });
+      const box = document.getElementById('gui-shot');
+      if (box) box.innerHTML = (r.data.screenshot
+        ? `<img alt="点击后的窗口截图" style="max-width:100%;border:1px solid var(--line);border-radius:8px;margin-top:6px" src="${r.data.screenshot}">`
+        : '') + `<p class="hint">点击位置：屏幕 (${r.data.point.join(', ')})。窗口没显示出来时截到的是黑屏。</p>`;
+      toast(r.message);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  // 签到记录里的留证截图
+  'shot': el => openScreenshot(el.dataset.arg),
+  // 账号详情里改签到通道
+  'save-channel': el => withLoading(el, async () => {
+    const select = document.getElementById('acct-channel');
+    if (!select) return;
+    try {
+      const r = await API.updateAccount(+el.dataset.id, { channel: select.value });
+      toast(`签到通道已设为「${r.channel_info.label}」`);
+      await render(current);
+      openAccountDetail(+el.dataset.id);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  // 本机登录态是加密信封时，从导入结果直接跳到「桌面能力」取密钥
+  'goto-capabilities': () => { closeModal(); render('settings'); toast('在「桌面能力」卡片里点「获取密钥」'); },
 };
 
 function setHealth(ok) {
@@ -222,9 +298,10 @@ modalRoot.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (el && ACT[el.dataset.act]) ACT[el.dataset.act](el);
 });
-// 弹窗里的联动：选平台后换凭据表单；任务编辑器里换了范围或勾了动作后，重新判断能勾的动作和成长中心子项
+// 弹窗里的联动：选平台后换凭据表单；换了签到通道就换说明；任务编辑器里换了范围或勾了动作后，重新判断能勾的动作和成长中心子项
 modalRoot.addEventListener('change', e => {
   if (e.target.dataset.change === 'add-platform') renderAddPlatform();
+  if (e.target.dataset.change === 'acct-channel') syncChannelHint();
   if (e.target.closest('#task-form')) syncTaskEditor();
 });
 modalRoot.addEventListener('input', e => { if (e.target.id === 'task-cron') syncCronHint(); });
@@ -235,6 +312,15 @@ content.addEventListener('submit', e => {
   ACT['save-notify'](e.target.querySelector('[type=submit]'));
 });
 content.addEventListener('change', async e => {
+  // 桌面能力里的通道开关：勾一下存一下，不用再点保存
+  const flag = e.target.closest('[data-cap-flag]');
+  if (flag) {
+    try {
+      await API.saveCapabilities({ [flag.dataset.capFlag]: flag.checked });
+      toast(flag.checked ? '已打开' : '已关闭');
+    } catch (err) { flag.checked = !flag.checked; toast(err.message, 'err'); }
+    return;
+  }
   const file = e.target.closest('#bk-file');
   if (file && file.files && file.files[0]) {
     const picked = file.files[0];

@@ -23,8 +23,10 @@ OK_RESULTS = ("ok", "already", "inactive")
 # 账号所在的平台没有这个动作（Trae 没有成长中心之类）：不是失败，当天也不用再试
 UNSUPPORTED = "unsupported"
 SETTLED_RESULTS = (*TERMINAL_RESULTS, UNSUPPORTED)
-# 配置问题：再试多少次结果都一样，补跑阶梯不再重试
-NO_RETRY_CODES = ("no_credential", "unimplemented", "intl")
+# 配置问题：再试多少次结果都一样，补跑阶梯不再重试。
+# 末尾几个是客户端通道的：没装客户端、宿主不支持、通道被关、客户端里登录的不是这个账号
+NO_RETRY_CODES = ("no_credential", "unimplemented", "intl", "client_missing", "unsupported_host", "channel_disabled",
+                  "channel_unsupported", "client_account_mismatch")
 
 
 def retryable(result: str, code: str = "") -> bool:

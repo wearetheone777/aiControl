@@ -56,6 +56,8 @@ def main() -> int:
         os.environ["AICTRL_TZ"] = args.tz
     if args.token:
         os.environ["AICTRL_TOKEN"] = args.token
+    # 宿主标记：能力矩阵据此区分桌面安装包与浏览器模式
+    os.environ.setdefault("AICTRL_HOST", "desktop")
 
     # PyInstaller 冻结模式：面板静态文件在解包目录里；开发模式用仓库路径
     frozen = getattr(sys, "frozen", False)

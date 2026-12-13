@@ -1,6 +1,27 @@
 // 账号详情、添加账号、凭据维护
 const EDITION_NAME = { cn: '国内版', intl: '国际版' };
 const TIER_SHORT = { B: '待实装', C: '需浏览器 / GUI', D: '待验证', none: '无签到机制' };
+// 签到通道：账号可以指定走哪条；'' 是自动（HTTP 优先，必要时按开关回退到本机客户端）
+const CHANNEL_NAME = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击' };
+
+// 通道下拉：不可选项留在列表里但标出原因，免得用户以为"没这个功能"。
+// 选项原样挂在容器上，切换时据此更新说明（弹窗里可能没有平台目录可查）
+function channelSelect(selected, options) {
+  return `<span class="channel-pick" data-channel-options="${esc(JSON.stringify(options || []))}">
+    <select id="acct-channel" data-change="acct-channel">${(options || []).map(o =>
+      `<option value="${esc(o.key)}"${(selected || '') === o.key ? ' selected' : ''}${o.available ? '' : ' disabled'}>${esc(o.label)}${o.available ? '' : '（不可用）'}</option>`).join('')}</select></span>`;
+}
+
+function syncChannelHint() {
+  const select = document.getElementById('acct-channel');
+  const hint = document.querySelector('#modal-root [data-role="channel-hint"]');
+  if (!select || !hint) return;
+  const wrap = select.closest('.channel-pick');
+  let options = [];
+  try { options = JSON.parse(wrap?.dataset.channelOptions || '[]'); } catch { options = []; }
+  const hit = options.find(o => o.key === select.value) || {};
+  hint.textContent = hit.available === false ? (hit.reason || '这台设备不支持') : (hit.hint || '');
+}
 
 async function pageAccounts() {
   const [accts] = await Promise.all([API.accounts(), getPlatforms()]);
@@ -13,9 +34,11 @@ async function pageAccounts() {
     const ok = (a.success_list || []).length, fail = (a.fail_list || []).length;
     // 已实装的平台不额外标注；其余写清楚处于哪一步，免得把演示数据当成真实签到
     const tier = a.real || !TIER_SHORT[a.tier] ? '' : ` · ${TIER_SHORT[a.tier]}`;
+    // 指定过通道的账号在名字下面标出来：经客户端签的用的是客户端里当前登录的账号，和凭据无关
+    const via = a.channel ? `<small>经${esc(CHANNEL_NAME[a.channel] || a.channel)}</small>` : '';
     const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
     return `<tr>
-      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${esc(a.platform_name || a.platform)}${esc(tier)}</small></div></div></td>
+      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${esc(a.platform_name || a.platform)}${esc(tier)}</small>${via}</div></div></td>
       <td>${status}</td>
       <td>${a.today_gained > 0 ? `<span class="pos">+${a.today_gained}</span>` : '<span class="muted">—</span>'}</td>
       <td class="num muted">${a.points_before ?? '—'}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${a.points_after ?? '—'}</b></td>
@@ -46,15 +69,26 @@ async function openAccountDetail(id) {
   const [accts, recs, actions, catalog] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true)]);
   const a = accts.find(x => x.id === id);
   if (!a) return toast('账号不存在', 'err');
-  const rows = recs.map(r => `<tr>
+  const rows = recs.map(r => {
+    const detail = r.detail_json || {};
+    // 经客户端通道的日子标出通道，并给一个看留证截图的入口
+    const via = detail.channel ? `<span class="chip" title="这次动作经的通道">${esc(CHANNEL_NAME[detail.channel] || detail.channel)}</span>` : '';
+    const shot = detail.screenshot ? `<button class="btn sm ghost" data-act="shot" data-arg="${esc(detail.screenshot)}">${Icon('file', 12)}截图</button>` : '';
+    return `<tr>
       <td class="num muted">${r.checkin_date}</td>
-      <td>${tag(r.result)}${r.attempts > 1 ? `<span class="muted" title="当天第 ${r.attempts} 次运行"> ×${r.attempts}</span>` : ''}</td>
+      <td>${tag(r.result)}${r.attempts > 1 ? `<span class="muted" title="当天第 ${r.attempts} 次运行"> ×${r.attempts}</span>` : ''}${via}</td>
       <td class="${r.gained_points > 0 ? 'pos' : 'muted'}">${r.gained_points > 0 ? '+' + r.gained_points : '—'}</td>
       <td class="num muted">${r.points_before}<span class="arrow">${Icon('arrow', 12)}</span><b class="after">${r.points_after}</b></td>
-      <td class="num muted">${r.streak_days} 天</td>
-    </tr>`).join('');
+      <td class="num muted">${r.streak_days} 天${shot ? `<span class="sep">·</span>${shot}` : ''}</td>
+    </tr>`;
+  }).join('');
   const last = (a.fail_list || [])[0];
   const validity = a.validity ? `<p class="hint">积分时效：${esc(a.validity.note || a.validity.kind)}。平台没报过期日时，过期提醒按这条规则估算。</p>` : '';
+  const info = a.channel_info || {};
+  const channelBox = (info.options || []).length > 1 ? `
+    <div class="local-import"><label class="field" style="margin:0;min-width:220px">签到通道${channelSelect(a.channel, info.options)}</label>
+      <span class="hint" data-role="channel-hint">${esc((info.options.find(o => o.key === (a.channel || '')) || {}).hint || '')}</span>
+      <button class="btn sm" data-act="save-channel" data-id="${a.id}">${Icon('check', 13)}保存通道</button></div>` : '';
   openModal(`${a.alias} · 签到明细`, `
     <div class="summary">
       ${avatar(a.alias, a.platform)}
@@ -65,6 +99,7 @@ async function openAccountDetail(id) {
         <div><span>成功 / 失败</span><b>${(a.success_list || []).length} / ${(a.fail_list || []).length}</b></div>
       </div>
     </div>
+    ${channelBox}
     ${last ? `<p class="hint">最近一次没签成（${esc(last.date)}，${esc(TAG_TEXT[last.result] || last.result)}）：${esc((last.reason || []).join('；'))}</p>` : ''}
     ${validity}
     <div class="section-h"><span>余额趋势</span>
@@ -81,6 +116,15 @@ async function openAccountDetail(id) {
       <tbody>${rows || emptyRow(5, '暂无签到记录')}</tbody>
     </table></div>`, true);
   drawBalanceTrend(a.id, 14);
+}
+
+// 留证截图：接口回的是 data URL（图片标签带不上访问令牌），所以取回来再塞进 img
+async function openScreenshot(path) {
+  try {
+    const r = await API.screenshot(path);
+    openModal('通道留证截图', `<img alt="签到时的界面截图" style="max-width:100%;border-radius:8px" src="${r.image_url}">
+      <p class="hint">${esc(path)} · 截图保留 7 天</p>`);
+  } catch (err) { toast(err.message, 'err'); }
 }
 
 // 账号详情里的余额趋势：切 7 / 14 / 30 天只重画这张图
@@ -253,8 +297,11 @@ function loginOptionsBox(p, target) {
 function renderAddPlatform() {
   const p = _platforms.find(x => x.key === document.getElementById('add-platform')?.value);
   if (!p) return;
+  const channels = (p.channels || []).length > 1 ? `
+    <label class="field" style="margin-top:12px">签到通道${channelSelect('', p.channels)}
+      <span class="hint" data-role="channel-hint">${esc((p.channels.find(o => o.key === '') || {}).hint || '')}</span></label>` : '';
   document.getElementById('add-platform-body').innerHTML = `
-    <p class="hint">${esc(platformSummary(p))}</p>${loginOptionsBox(p)}`;
+    <p class="hint">${esc(platformSummary(p))}</p>${loginOptionsBox(p)}${channels}`;
   document.getElementById('add-cred').innerHTML = credentialFields(p);
 }
 
@@ -306,9 +353,12 @@ async function scanLocal(btn) {
   const target = btn.dataset.target ? ` data-target="${btn.dataset.target}"` : '';
   out.innerHTML = items.map(i => {
     const detail = i.error || i.note || (i.edition ? `版本：${EDITION_NAME[i.edition] || esc(i.edition)}` : '');
+    // 加密信封 + 本机没密钥：给一个直接去「桌面能力」取密钥的入口，省得用户自己找
+    const needKey = !i.ready && i.needs_key
+      ? `<button class="btn sm primary" data-act="goto-capabilities">${Icon('zap', 13)}获取密钥</button>` : '';
     return `<div class="channel"><div class="row-main"><b>${esc(i.label)}</b><small>${esc(detail)}</small></div>
       ${i.ready ? tag('ok', '可导入') : tag('failed', '不可导入')}
-      ${i.ready ? `<button class="btn sm primary" data-act="import-local" data-source="${esc(i.source)}"${target}>导入</button>` : ''}</div>`;
+      ${i.ready ? `<button class="btn sm primary" data-act="import-local" data-source="${esc(i.source)}"${target}>导入</button>` : needKey}</div>`;
   }).join('');
 }
 
@@ -440,6 +490,8 @@ async function saveAccount(btn) {
   const alias = (document.getElementById('add-alias')?.value || '').trim();
   if (!alias) return toast('请填写账号名称', 'err');
   const body = { platform: platform.key, alias, credential_ref: credential || '' };
+  const channel = document.getElementById('acct-channel')?.value;
+  if (channel) body.channel = channel;
   try {
     const a = await withLoading(btn, () => API.addAccount(body));
     closeModal();

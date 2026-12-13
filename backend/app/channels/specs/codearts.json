@@ -1,0 +1,37 @@
+{
+  "key": "codearts",
+  "name": "CodeArts",
+  "platforms": ["codearts"],
+  "channel": "cdp",
+  "flow": "dom",
+  "verified": false,
+  "reference": "l-da-da/credit-board 的 auto-checkin/checkin.mjs 的 doCodeArts（2026-11-15 读取，MIT）",
+  "note": "点界面：左下角头像 →「活动福利」→ 第一项「每日签到领100积分」的「每日领取」；签过的条目会移进「已完成与已隐藏的活动」并显示「今日已领」。选择器和文案取自公开实现，没有对着真实客户端核对过。",
+  "exe": {
+    "win": ["%LOCALAPPDATA%\\Programs\\CodeArts\\CodeArts.exe", "%ProgramFiles%\\CodeArts\\CodeArts.exe"],
+    "mac": ["/Applications/CodeArts.app/Contents/MacOS/CodeArts"],
+    "linux": []
+  },
+  "process": ["CodeArts.exe"],
+  "port": 9534,
+  "page_url_match": "",
+  "ready_js": "!!document.querySelector('.user-avatar')",
+  "ready_timeout": 60,
+  "quit_after": false,
+  "viewport": [1440, 900],
+  "steps": [
+    {"label": "头像菜单", "skip_if": ".activity-welfare-item", "click_selector": ".user-avatar",
+     "wait_for": ".activity-welfare-item", "wait_timeout": 8, "wait": 1.2},
+    {"label": "活动福利", "click_selector": ".activity-welfare-item", "click_text": ["活动福利"],
+     "wait_for": ".welfare-activity-item, .welfare-hidden-section, .welfare-popup-header, .welfare-popup",
+     "wait_timeout": 12, "wait": 1.2},
+    {"label": "展开已完成与已隐藏的活动", "skip_if": ".welfare-hidden-section.is-expanded",
+     "click_selector": ".welfare-hidden-section__label", "click_text": ["已完成与已隐藏的活动"], "wait": 0.9}
+  ],
+  "state_js": "(() => { const items = [...document.querySelectorAll('.welfare-activity-item')]; const item = items.find(e => /每日签到/.test(e.innerText || '')) || null; let btn = null; if (item) { btn = [...item.querySelectorAll('button')].find(b => /领取|签到/.test(b.innerText || '') && b.getBoundingClientRect().width > 16) || null; } const hidden = document.querySelector('.welfare-hidden-section'); const hiddenText = hidden ? (hidden.innerText || '') : ''; const bodyText = document.body ? (document.body.innerText || '') : ''; const signed = /每日签到[\\s\\S]{0,40}今日已领/.test(hiddenText) || /每日签到[\\s\\S]{0,40}今日已领/.test(bodyText) || (!!item && !btn && /今日已领|已领取/.test(item.innerText || '')); const r = btn ? btn.getBoundingClientRect() : null; return { signed: signed, btn: r ? { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } : null, text: (item ? item.innerText : '').slice(0, 200) }; })()",
+  "keywords": {
+    "already": "今日已领（活动福利里显示）",
+    "success": "已点击「每日领取」，回读显示今日已领",
+    "fail": ["领取失败", "请先登录", "活动已结束", "账号异常"]
+  }
+}

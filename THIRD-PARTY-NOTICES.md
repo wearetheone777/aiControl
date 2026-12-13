@@ -23,6 +23,9 @@ aiControl 的平台适配器是照着下面这些开源项目**独立实现**的
 | `backend/app/logins/trae.py` | ChenLun-dev/Trae-Checkin | MIT（按仓库声明） | 浏览器登录的授权页与本机回调流程 |
 | `backend/app/adapters/workbuddy.py` | [Maquer/workbuddy-checkin](https://github.com/Maquer/workbuddy-checkin)、[88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) | MIT（按各仓库声明） | 签到链路、成长中心各项的接口与"先查再做"的判定 |
 | `backend/app/adapters/qoder.py` | 88lin/workbuddy-auto-signin（`qoder_signin.py`）、[wallechfox/qoder-checkin](https://github.com/wallechfox/qoder-checkin) | MIT（按各仓库声明） | 活动列表 → 逐个领取的链路、活动窗口与结果码 |
+| `backend/app/channels/keys.py`（WorkBuddy 信封与 wbipc） | [gaoren7716-lab/gaoren-workbuddy-checkin](https://github.com/gaoren7716-lab/gaoren-workbuddy-checkin)（`main`，2026-10-07） | MIT | AtRestEncryption 信封的字段布局、密钥派生（SHA-256 取前 32 字节）与 keyId 算法、field 框架的 AAD 构造（54 字节）、GCM 计数器起点、wbipc 的帧格式与四步握手、证明值的 HMAC 构造、`broker/GetPipe` 与 `http.fetch` 的参数约束、进程内存扫描的读取顺序与用 keyId 校验候选密钥的思路 |
+| `backend/app/channels/keys.py`（`--inspect` 取密钥） | [LiSeafood/AiCheckin](https://github.com/LiSeafood/AiCheckin)（`main`，2026-10-11）的 `extract_wbkey.mjs` | MIT | 用 `--inspect` 让客户端自己交出密钥的做法、`loggerGet()` 的绑定名与 `atRestSecretKey` 字段、"客户端已在运行时 --inspect 不生效"这条约束、DPAPI 被拦时改走 PowerShell `ProtectedData` 的退路 |
+| `backend/app/channels/cdp.py`、`backend/app/channels/takeover.py`、`backend/app/channels/specs/*.json` | [l-da-da/credit-board](https://github.com/l-da-da/credit-board)（`main`，2026-11-15）的 `auto-checkin/cdp.mjs`、`checkin.mjs`；[BorisSun0424-boop/zaoba](https://github.com/BorisSun0424-boop/zaoba)（`307517b`）的 `src/adapters/clientApp.js` | MIT | CDP 的 target 选择、`Runtime.evaluate` 参数、按元素中心发 `Input.dispatchMouseEvent`、用 `Emulation.setDeviceMetricsOverride` 固定视口、`window.wb.account.checkinStatus()` / `checkin()` 的接口名与返回字段、接管客户端的完整流程（端口已开就接管、单实例锁的重试、等页面与等就绪、用完按配置退出）、CodeArts 的界面阶梯与选择器 |
 | `backend/app/adapters/badazi.py`、`backend/app/adapters/local.py`（百度搭子部分） | [baidang201/agent-checkin-automation](https://github.com/baidang201/agent-checkin-automation)、[Minatoxiaohu/agent-auto-signin](https://github.com/Minatoxiaohu/agent-auto-signin) | 前者 MIT；**后者未核实**（见下） | 登录积分的状态查询与领取链路、桌面端加密 Cookie 罐的格式 |
 
 关于 `Minatoxiaohu/agent-auto-signin` 的许可证：调研文档（`docs/PLAN-github-fusion.md`）把它记为
@@ -35,10 +38,14 @@ aiControl 的平台适配器是照着下面这些开源项目**独立实现**的
 其余按各仓库声明）：
 
 ```
-best2207/doubao-checkin        Copyright (c) 2026 yuw868349-commits
-L0NE-6/LobsterAI-AutoCheckin   Copyright (c) 2026 L0NE-6
-BorisSun0424-boop/zaoba        Copyright (c) 2026 Boris
+best2207/doubao-checkin                 Copyright (c) 2026 yuw868349-commits
+L0NE-6/LobsterAI-AutoCheckin            Copyright (c) 2026 L0NE-6
+BorisSun0424-boop/zaoba                Copyright (c) 2026 Boris
+gaoren7716-lab/gaoren-workbuddy-checkin Copyright (c) 2026 gaoren
+LiSeafood/AiCheckin                     Copyright (c) 2026 LiSeafood
 ```
+
+`l-da-da/credit-board` 的 LICENSE 为标准 MIT（版权行按仓库原文），本项目只取其 CDP 用法与接口事实，代码为独立实现。
 
 `L0NE-6/LobsterAI-AutoCheckin` 另有 `NOTICE.md`（使用边界与转载声明）：该项目由 L0NE-6 维护，
 不得删除署名、不得冒充作者或其官方渠道、不得用于凭据滥用与恶意分发；遵守 LICENSE 并保留版权与许可的前提下，
@@ -91,4 +98,5 @@ SOFTWARE.
 | 项目 | 许可证 | 结论 |
 |---|---|---|
 | [jiang7f/checkin-agentrouter](https://github.com/jiang7f/checkin-agentrouter)（`b5b552f`） | MIT | 整条链路是浏览器自动化（GitHub OAuth 登录后在页面里操作），没有可移植的 HTTP 签到接口，所以 P6 没有实装 AgentRouter |
+| `GitOfUser/workbuddy-checkin` | 无许可证 | 界面点击的另一种做法（固定坐标表）；本项目的 GUI 通道优先用无障碍树里的文字定位、其次才是比例坐标，没有采用它的坐标表 |
 | zaoba 的 `src/adapters/minimax.js` | MIT | 同样是浏览器点击流程，没有 HTTP 接口可移植，P6 没有实装 MiniMax Code |

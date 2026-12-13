@@ -1,0 +1,270 @@
+"""通道选择：一个账号的动作走哪条通道，以及走不通时怎么回退。
+
+四条通道，后三条都用本机客户端（宿主不支持时自动排除，见 services/host.py）：
+  http  用账号库里保存的凭据直接调平台接口（P1 起的适配器）；
+  rpc   让运行中的 WorkBuddy 客户端用它自己的登录态代发请求（wbipc），不接触凭据；
+  cdp   带调试端口接管客户端，在它的界面里调它自己的签到接口，每次截图留证；
+  gui   按窗口比例坐标 / 无障碍树文字点击（底层能力已有，还没有接具体客户端）。
+
+每个账号可以指定通道（accounts.channel），默认 auto：
+  · 平台只有客户端通道（C 级）→ 直接用它；
+  · 平台有 HTTP 适配器 → 先走 HTTP。遇到登录失效、渠道拦截、没填凭据这三种结果时，
+    - 账号根本没填凭据：改走客户端（不然这个账号什么都做不了）；
+    - 其余情况要用户打开"HTTP 走不通时改走本机客户端"（默认关）才回退。
+  冷却、普通失败不回退：那是网络或平台的问题，客户端走一样的网络；也不借回退做"失败重试"。
+回退只切换一次、后期的动作都留在切过去的通道上，并把原先那条通道的结论记在 detail["fallback_from"]。
+"""
+from __future__ import annotations
+
+import base64
+
+from .. import db, security
+from ..adapters.base import AdapterResult, BaseAdapter
+from ..adapters import client as client_adapters
+from ..adapters.factory import REAL_ADAPTERS
+from ..adapters.factory import get_adapter
+from ..adapters.registry import custom_keys
+from ..adapters.workbuddy import WorkBuddyRpcAdapter
+from ..channels import ChannelError, clients, evidence, keys, takeover
+from ..channels import gui as gui_channel
+from . import host
+
+AUTO = ""
+CHANNEL_NAMES = {"http": "HTTP 接口", "rpc": "客户端代发", "cdp": "客户端接管", "gui": "界面点击"}
+# HTTP 通道的这几种结果，改走本机客户端还有戏
+FALLBACK_RESULTS = ("channel_blocked", "no_session", "no_credential")
+# 备用通道"现在用不了"的结果码：换下一条备用通道，都不行就回到 HTTP 的结论
+UNUSABLE_CODES = ("rpc_unavailable", "client_missing", "unsupported_host", "running_no_port", "launch_failed",
+                  "port_timeout", "no_page", "not_ready", "channel_unsupported")
+AUTO_HINT = ("有 HTTP 适配器的平台先走 HTTP；只有客户端通道的平台直接用客户端。"
+             "账号没填凭据时自动改走本机客户端，其余情况在「桌面能力」里打开回退开关才回退。")
+
+
+class BlockedAdapter(BaseAdapter):
+    """账号指定的通道在这台宿主上用不了：每个动作都如实说明原因。配置问题，补跑不再重试。"""
+
+    channel = "none"
+    verified = False
+    capabilities = ()
+
+    def __init__(self, platform_key: str, code: str, message: str):
+        super().__init__()
+        self.platform_key, self.platform_name = platform_key, platform_key
+        self.code, self.message = code, message
+
+    def _blocked(self) -> AdapterResult:
+        return AdapterResult(result="failed", code=self.code, message=self.message)
+
+    probe = checkin = balance = _blocked
+
+
+class ChainedAdapter:
+    """HTTP 优先，必要时切到备用通道。probe / checkin / balance 会触发切换，其余动作一律走 HTTP。
+
+    allow=False 时只记录不切换：账号有凭据而回退开关没开，结论就停在 HTTP 那条通道上。
+    """
+
+    def __init__(self, primary: BaseAdapter, backups: list, allow: bool = True):
+        self.primary = self.active = primary
+        self._backups = list(backups)
+        self.allow = allow
+        self.history: list[dict] = []
+
+    def __getattr__(self, name):
+        return getattr(self.active, name)          # channel、platform_name、capabilities…… 都跟着当前通道走
+
+    def _chain(self, method: str) -> AdapterResult:
+        first = getattr(self.active, method)()
+        if first.result not in FALLBACK_RESULTS or not self._backups or not self.allow:
+            return first
+        while self._backups:
+            candidate = None
+            try:
+                candidate = self._backups.pop(0)()
+                out = getattr(candidate, method)()
+            except Exception as e:                 # 备用通道自己出错：记下来换下一条，不掩盖 HTTP 的结论
+                self.history.append({"channel": getattr(candidate, "channel", "?"),
+                                     "code": getattr(e, "code", type(e).__name__), "message": str(e)[:160]})
+                # 客户端通道可能已经把客户端拉起来了：异常穿出时也要放掉，别留一个开着调试端口的进程
+                release = getattr(candidate, "_release", None)
+                if release is not None:
+                    release()
+                continue
+            if out.result == "failed" and out.code in UNUSABLE_CODES:
+                self.history.append({"channel": candidate.channel, "code": out.code, "message": out.message[:160]})
+                continue
+            self.active = candidate
+            out.detail["fallback_from"] = {"channel": self.primary.channel, "result": first.result, "code": first.code,
+                                           "message": first.message[:160]}
+            out.detail.setdefault("channel", candidate.channel)
+            return out
+        if self.history:
+            first.detail["fallback_failed"] = list(self.history)
+        return first
+
+    def probe(self) -> AdapterResult:
+        return self._chain("probe")
+
+    def checkin(self) -> AdapterResult:
+        return self._chain("checkin")
+
+    def balance(self) -> AdapterResult:
+        return self._chain("balance")
+
+
+# ---------------------------------------------------------------- 目录
+def _specs(platform: str, channel: str) -> list[dict]:
+    return [spec for spec in clients.for_platform(platform)
+            if spec.get("channel") == channel and host.capable(channel)]
+
+
+def rpc_spec(platform: str) -> dict | None:
+    """声明了 wbipc 的客户端配置；宿主不支持代发时返回 None。"""
+    if not host.capable("rpc"):
+        return None
+    return next((spec for spec in clients.for_platform(platform) if spec.get("rpc") == "wbipc"), None)
+
+
+def cdp_spec(platform: str) -> dict | None:
+    if not host.capable("cdp"):
+        return None
+    return next(iter(_specs(platform, "cdp")), None)
+
+
+def has_http(platform: str) -> bool:
+    return platform in REAL_ADAPTERS or platform in custom_keys()
+
+
+def options(platform: str) -> list[dict]:
+    """这个平台的账号在这台宿主上能选哪些通道。面板的"签到通道"下拉据此渲染。"""
+    out = [{"key": AUTO, "label": "自动", "hint": AUTO_HINT, "available": True, "reason": ""}]
+    out.append({"key": "http", "label": CHANNEL_NAMES["http"], "hint": "用账号库里保存的凭据直接调平台接口",
+                "available": has_http(platform),
+                "reason": "" if has_http(platform) else "这个平台还没有 HTTP 适配器，只能经本机客户端"})
+    unsupported = "这台设备不支持接管桌面客户端：桌面安装包或浏览器模式才可用"
+    for spec in clients.for_platform(platform):
+        channel = spec.get("channel") or "cdp"
+        if channel == "cdp":
+            out.append({"key": "cdp", "label": f"{CHANNEL_NAMES['cdp']}（{spec['name']}）",
+                        "hint": (spec.get("note") or "") + ("定位配置来自公开实现，没有对着真实客户端核对过。"
+                                                            if not spec.get("verified") else ""),
+                        "available": host.capable("cdp"),
+                        "reason": "" if host.capable("cdp") else unsupported,
+                        "verified": bool(spec.get("verified"))})
+        if spec.get("rpc") == "wbipc":
+            out.append({"key": "rpc", "label": CHANNEL_NAMES["rpc"],
+                        "hint": f"让运行中的 {spec['name']} 客户端用它自己的登录态发请求；用的是客户端里当前登录的账号",
+                        "available": host.capable("rpc"), "reason": "" if host.capable("rpc") else unsupported})
+    return out
+
+
+def check_choice(platform: str, channel: str) -> None:
+    """账号要指定的通道是否可选；不可选时抛 ValueError。"""
+    if channel == AUTO:
+        return
+    hit = next((item for item in options(platform) if item["key"] == channel), None)
+    if hit is None:
+        raise ValueError(f"这个平台不能用「{CHANNEL_NAMES.get(channel, channel)}」通道")
+    if not hit["available"]:
+        raise ValueError(hit["reason"] or f"这台设备不支持「{CHANNEL_NAMES[channel]}」通道")
+
+
+class _LazyRpc:
+    """第一次发请求时才去读通道描述文件：客户端没在运行时得到的是"通道用不了"的结果，而不是构造适配器时就抛异常。"""
+
+    def __init__(self):
+        self._client = None
+
+    def http(self, *args, **kwargs):
+        if self._client is None:
+            self._client = keys.WbipcClient(*keys.load_endpoint())
+        return self._client.http(*args, **kwargs)
+
+
+# ---------------------------------------------------------------- 构造
+def build(a, dry_run: bool = False):
+    """给一个账号造适配器。所有"拿账号去跑动作"的地方都从这里拿，不要再直接调 factory.get_adapter。"""
+    platform = a["platform"]
+    preferred = a["channel"] if "channel" in a.keys() else AUTO
+    credential = security.decrypt(a["credential_ref"])
+    has_credential = bool(credential and credential.strip())
+    label = f"{platform}-a{a['id']}"
+
+    def http():
+        # 模块级的 get_adapter：服务层测试在这里换成带回放器的工厂
+        return get_adapter(platform, credential=credential, dry_run=dry_run)
+
+    def cdp_adapter(spec: dict):
+        return client_adapters.build(spec, credential=credential, dry_run=dry_run,
+                             evidence=lambda png, action: evidence.save(png, f"{label}-{action}"),
+                             takeover_factory=lambda s: takeover.Takeover(s, restart_running=host.flag("channel_restart")))
+
+    def rpc_adapter():
+        return WorkBuddyRpcAdapter(rpc=_LazyRpc(), dry_run=dry_run)
+
+    if preferred == "http":
+        return http()
+    if preferred in CHANNEL_NAMES:
+        try:
+            check_choice(platform, preferred)
+        except ValueError as e:
+            return BlockedAdapter(platform, "channel_unsupported", str(e))
+        if preferred == "rpc":
+            return rpc_adapter()
+        return cdp_adapter(_specs(platform, preferred)[0])
+    backups: list = []
+    if rpc_spec(platform) is not None:
+        backups.append(rpc_adapter)
+    for spec in _specs(platform, "cdp"):
+        backups.append(lambda spec=spec: cdp_adapter(spec))
+    if not has_http(platform):
+        # C 级平台：没有 HTTP 适配器，只能靠客户端；客户端也没有时照旧返回"尚未实装"
+        return backups[0]() if backups else http()
+    if not backups:
+        return http()
+    allow = not has_credential or host.flag("channel_fallback")
+    return ChainedAdapter(http(), backups, allow=allow)
+
+
+def describe(a) -> dict:
+    """账号概况里的通道信息：指定了哪条、能选哪些。"""
+    preferred = a["channel"] if "channel" in a.keys() else AUTO
+    return {"preferred": preferred, "label": "自动" if not preferred else CHANNEL_NAMES.get(preferred, preferred),
+            "options": options(a["platform"])}
+
+
+def save_choice(account_id: int, channel: str) -> dict:
+    row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    if not row:
+        raise LookupError(account_id)
+    check_choice(row["platform"], channel)
+    db.update("accounts", account_id, {"channel": channel})
+    return describe(db.one("SELECT * FROM accounts WHERE id = ?", (account_id,)))
+
+
+def gui_windows(title: str = "") -> list[dict]:
+    """面板的"界面点击"校准用：列窗口。这台宿主不支持时如实返回空。"""
+    if not host.capable("gui"):
+        return []
+    return gui_channel.windows(title=title)
+
+
+def gui_test(hwnd: int, x: float, y: float, activate: bool) -> dict:
+    """校准：按比例坐标点一下指定窗口并截图。
+
+    activate 为真时先把窗口置前、用真实鼠标点（会动用户当前的焦点和鼠标，要已解锁的桌面）；
+    否则把鼠标消息直接投给那个窗口，不动焦点，窗口被挡住也能点。
+    """
+    if not host.capable("gui"):
+        raise ValueError("这台设备不支持界面点击")
+    if activate:
+        if not gui_channel.interactive():
+            raise ValueError("当前不在已解锁的桌面会话里，点不了；锁屏或后台服务里不能用界面点击")
+        if not gui_channel.foreground(hwnd):
+            raise ValueError("没能把窗口置到前台：系统或安全软件拦住了，或者桌面被锁")
+    try:
+        point = gui_channel.click(hwnd, x, y, post=not activate)
+    except ChannelError as e:
+        raise ValueError(e.message) from None
+    png = gui_channel.capture(hwnd)
+    return {"point": list(point), "screenshot": "data:image/png;base64," + base64.b64encode(png).decode("ascii") if png else ""}

@@ -18,6 +18,7 @@ from app import config, db, security
 from app.adapters.factory import get_adapter
 from app.db import init_db, reset_data
 from app.main import app
+from app.services import channel_service
 from app.services import checkin_service as cs, credential_service as creds, growth_policy, runner
 from app.services import task_service as ts
 
@@ -79,10 +80,9 @@ def clock(monkeypatch):
 
 
 def route_all(monkeypatch, fake):
-    """编排、凭据服务、runner 里构造出来的每个适配器都走回放器。"""
+    """编排、凭据服务、runner 里构造出来的每个适配器都走回放器：它们统一经 channel_service 构造，换这一处就够。"""
     factory = lambda platform, credential, dry_run: get_adapter(platform, credential, dry_run, transport=fake)  # noqa: E731
-    for module in (cs, creds, runner):
-        monkeypatch.setattr(module, "get_adapter", factory)
+    monkeypatch.setattr(channel_service, "get_adapter", factory)
 
 
 def add(platform, cred, alias=None):

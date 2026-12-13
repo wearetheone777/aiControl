@@ -6,12 +6,11 @@ import json
 from .. import db, security
 from ..adapters.base import AdapterResult
 from ..adapters.credentials import days_left, jwt_exp, timestamp
-from ..adapters.factory import get_adapter
-from . import checkin_service as cs
+from . import channel_service, checkin_service as cs
 
 
 def _adapter(a):
-    return get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]), dry_run=True)
+    return channel_service.build(a, dry_run=True)
 
 
 def _public(res) -> dict:

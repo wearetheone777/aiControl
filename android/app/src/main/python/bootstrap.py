@@ -12,6 +12,9 @@ import time
 FALLBACK_TZ = "Asia/Shanghai"
 START_TIMEOUT = 60  # 秒：低端机上首次导入依赖可能较慢
 
+# 宿主标记：后端的能力矩阵（app/services/host.py）据此判断"这是安卓"，隐藏桌面专属入口
+os.environ.setdefault("AICTRL_HOST", "android")
+
 _lock = threading.Lock()
 _run_lock = threading.Lock()
 _args = None            # (data_dir, www_dir, tz, port, token)

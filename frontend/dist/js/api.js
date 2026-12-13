@@ -79,4 +79,13 @@ const API = {
   exportBackup: passphrase => API.post('/api/backup/export', { passphrase }),
   previewBackup: (file, passphrase) => API.post('/api/backup/preview', { file, passphrase }),
   importBackup: (file, passphrase, mode) => API.post('/api/backup/import', { file, passphrase, mode }),
+  // 桌面能力：宿主能力矩阵与通道开关、WorkBuddy 密钥、客户端代发自检、留证截图、界面点击校准
+  capabilities: () => API.get('/api/capabilities'),
+  saveCapabilities: body => API.put('/api/capabilities', body),
+  getWorkbuddyKey: body => API.post('/api/host/workbuddy-key', body),
+  clearWorkbuddyKey: () => API.del('/api/host/workbuddy-key'),
+  rpcTest: () => API.post('/api/host/rpc-test'),
+  screenshot: path => API.get('/api/screenshots?path=' + encodeURIComponent(path)),
+  guiWindows: title => API.get('/api/host/gui/windows?title=' + encodeURIComponent(title || '')),
+  guiTest: body => API.post('/api/host/gui/test', body),
 };

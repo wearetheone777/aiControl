@@ -17,11 +17,12 @@ from __future__ import annotations
 import json
 from datetime import datetime, time, timedelta
 
-from .. import config, db, security
+from .. import config, db
 from ..adapters import registry
 from ..adapters.base import (GROWTH_ITEMS, OK_RESULTS, SETTLED_RESULTS, TERMINAL_RESULTS, UNSUPPORTED,
                              AdapterResult)
-from ..adapters.factory import REAL_ADAPTERS, get_adapter
+from ..adapters.factory import REAL_ADAPTERS
+from . import channel_service
 from . import checkin_service as cs
 from . import growth_policy
 from .locks import account_lock
@@ -43,7 +44,9 @@ ACTION_HINTS = {
 DONE_RESULTS = (*OK_RESULTS, UNSUPPORTED)
 # 落库 detail 的白名单：适配器往 detail 里放了别的东西（比如整段响应）也不会进库
 _DETAIL_KEYS = ("points", "actionable", "notes", "failures", "earlier", "prize", "campaigns", "today_checked_in",
-                "today_credits", "edition", "expires_at", "expires_in_days", "gained_source")
+                "today_credits", "edition", "expires_at", "expires_in_days", "gained_source",
+                # 通道：这次动作经的是哪条通道、从哪条回退过来的、留证截图
+                "channel", "fallback_from", "fallback_failed", "screenshot", "client_account")
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
 _CAPABILITY = {"balance_sync": "balance", "reconcile": "checkin"}   # 动作名和适配器能力名不一致的在这里对应
@@ -173,8 +176,7 @@ def run_action(account_id: int, action: str, opts: dict | None = None, *, only_p
             return [_balance_sync(a, rows.get(""), todays, only_pending)]
         if action == "lottery":
             return _lottery(a, opts, rows, todays, force)
-        adapter = get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]),
-                              dry_run=config.DRY_RUN)
+        adapter = channel_service.build(a, dry_run=config.DRY_RUN)
         if not _capable(adapter, action):
             return [_unit(a, action, result=UNSUPPORTED, code="unsupported",
                           message=f"{adapter.platform_name} 没有「{ACTION_NAMES[action]}」，已跳过")]
@@ -206,8 +208,7 @@ def _balance_sync(a, row, todays: str, only_pending: bool) -> dict:
     """只读回读余额：平台余额和本地记录不一致（在别处消费过）就补一条校准流水，并登记即将过期的积分。"""
     if only_pending and row and row["result"] == "ok":
         return _from_record(a, row, skipped=True)
-    adapter = get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]),
-                          dry_run=config.DRY_RUN)
+    adapter = channel_service.build(a, dry_run=config.DRY_RUN)
     if not _capable(adapter, "balance_sync"):
         return _unit(a, "balance_sync", result=UNSUPPORTED, code="unsupported",
                      message=f"{adapter.platform_name} 没有余额接口，按本地流水记账")

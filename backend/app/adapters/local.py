@@ -2,7 +2,8 @@
 
 各客户端的凭据格式（参考实现的许可证见仓库根目录的 THIRD-PARTY-NOTICES.md）：
   Trae       L0NE-6/Trae-AutoCheckin          storage.json 的 icubeAuth（AES-128-CBC，盐值常量取自该实现）
-  WorkBuddy  Maquer/workbuddy-checkin、88lin/workbuddy-auto-signin   auth 目录下的明文 JSON 凭据
+  WorkBuddy  Maquer/workbuddy-checkin、88lin/workbuddy-auto-signin   auth 目录下的明文 JSON 凭据；
+             客户端 5.6.2 起 token 是 AES-256-GCM 信封，要先拿到客户端内嵌的密钥（见 channels/keys.py）
   Qoder      88lin/workbuddy-auto-signin      auth.v1.dat（v10 + AES-256-GCM，密钥由 DPAPI 保护）
   百度搭子    Minatoxiaohu/agent-auto-signin    auth.json + .cookie-key（AES-256-GCM）
   有道 LobsterAI  L0NE-6/LobsterAI-AutoCheckin  lobsterai.sqlite 的 kv 表（明文 JSON）
@@ -26,11 +27,20 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from ..channels import keys
 from .credentials import jwt_uid, pick
 
 
 class LocalImportError(Exception):
-    """本机没有可用的登录态，或者格式读不了。"""
+    """本机没有可用的登录态，或者格式读不了。
+
+    needs_key / key_id：登录态是加密信封、而本机还没有对应密钥时带上，面板据此显示"获取密钥"的入口。
+    """
+
+    def __init__(self, message: str, needs_key: bool = False, key_id: str = ""):
+        super().__init__(message)
+        self.needs_key = needs_key
+        self.key_id = key_id
 
 
 PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "youdao")
@@ -142,7 +152,7 @@ _WB_AUTH_DIR = ("CodeBuddyExtension", "Data", "Public", "auth")
 _WB_AUTH_FILES = ("workbuddy-desktop.info", "workbuddy-desktop-ai.info", "Tencent-Cloud.coding-copilot.info")
 
 
-def _workbuddy_auth_files() -> list[Path]:
+def workbuddy_auth_files() -> list[Path]:
     folder = _env_dir("LOCALAPPDATA", "AppData", "Local").joinpath(*_WB_AUTH_DIR)
     if not folder.is_dir():
         return []
@@ -150,21 +160,72 @@ def _workbuddy_auth_files() -> list[Path]:
     return sorted(p for p in (folder / name for name in names) if p.is_file())
 
 
-def read_workbuddy(path: Path) -> dict:
+def _wb_auth_of(data) -> dict:
+    if not isinstance(data, dict):
+        return {}
+    auth = data.get("auth") if isinstance(data.get("auth"), dict) else data
+    return auth if isinstance(auth, dict) else {}
+
+
+def workbuddy_envelope_info(path: Path) -> dict | None:
+    """只看结构：这份登录态里的 accessToken 是不是加密信封。返回 {"encrypted", "key_id"}；
+    文件读不了、或里面根本没有 accessToken（可能还没登录）返回 None。不解密任何内容。"""
+    try:
+        auth = _wb_auth_of(_read_json(path))
+    except LocalImportError:
+        return None
+    token = auth.get("accessToken")
+    if isinstance(token, str) and token:
+        return {"encrypted": False, "key_id": ""}
+    if not keys.looks_encrypted(token):
+        return None
+    try:
+        return {"encrypted": True, "key_id": keys.peek(token)["key_id"]}
+    except keys.EnvelopeError:
+        return {"encrypted": True, "key_id": ""}
+
+
+def _wb_open(field, secret: str | None) -> str:
+    """登录态里的一个字段：明文原样返回；信封就用已有的密钥解开（读和扫描都只 env / 缓存这两个来源，
+    不在这里触发内存扫描或 --inspect —— 那两个要用户在面板上逐次确认）。"""
+    if isinstance(field, str):
+        return field
+    if not keys.looks_encrypted(field):
+        return ""
+    try:
+        key_id = keys.peek(field)["key_id"]
+    except keys.EnvelopeError:
+        raise LocalImportError("登录态里的加密信封格式无法识别") from None
+    secret = secret or keys.available_secret(key_id)[0]
+    if not secret:
+        raise LocalImportError(
+            "登录态是加密信封（客户端 5.6.2 起），要先取得客户端内嵌的密钥："
+            "在「通知与平台 → 桌面能力」里点「获取密钥」，或用环境变量 AICTRL_WB_ATREST_KEY 提供",
+            needs_key=True, key_id=key_id)
+    try:
+        return keys.open_envelope(field["envelope"], secret)
+    except keys.EnvelopeError as e:
+        raise LocalImportError(f"登录态解不开：{e.message}", needs_key=True, key_id=key_id) from None
+
+
+def read_workbuddy(path: Path, secret: str | None = None) -> dict:
     data = _read_json(path)
     if not isinstance(data, dict):
         raise LocalImportError("凭据文件不是 JSON 对象")
-    auth = data.get("auth") if isinstance(data.get("auth"), dict) else data
+    auth = _wb_auth_of(data)
     account = data.get("account") if isinstance(data.get("account"), dict) else data
-    if isinstance(auth.get("accessToken"), dict):
-        raise LocalImportError("accessToken 是加密信封（新版客户端），要客户端内嵌的密钥才能解开，暂不支持自动导入")
-    token = pick(auth, "accessToken", "token")
+    token = _wb_open(auth.get("accessToken", auth.get("token")), secret)
     if not token:
         raise LocalImportError("凭据文件里没有 accessToken，可能尚未登录")
     domain = pick(auth, "domain")
     intl = domain.lower() == "workbuddy.ai" or domain.lower().endswith(".workbuddy.ai")
-    nickname, uid = pick(account, "nickname"), pick(account, "uid", "userId")
-    cred = {"accessToken": token, "refreshToken": pick(auth, "refreshToken", "refresh_token"),
+    # 昵称也可能是信封；解不开不影响导入，只是没有显示名
+    try:
+        nickname = _wb_open(account.get("nickname"), secret) if isinstance(account, dict) else ""
+    except LocalImportError:
+        nickname = ""
+    uid = pick(account, "uid", "userId") if isinstance(account, dict) else ""
+    cred = {"accessToken": token, "refreshToken": _wb_open(auth.get("refreshToken", auth.get("refresh_token")), secret),
             "domain": domain, "uid": uid, "enterpriseId": pick(account, "enterpriseId"),
             "nickname": nickname, "edition": "intl" if intl else "cn"}
     expires = auth.get("expiresAt")
@@ -397,7 +458,7 @@ def _candidates(platform: str) -> list[tuple]:
         return [("cn", f"Trae（{p.parents[2].name}）", str(p), (lambda p=p: read_trae(p)))
                 for p in _trae_storage_files()]
     if platform == "workbuddy":
-        return [("cn", p.stem, str(p), (lambda p=p: read_workbuddy(p))) for p in _workbuddy_auth_files()]
+        return [("cn", p.stem, str(p), (lambda p=p: read_workbuddy(p))) for p in workbuddy_auth_files()]
     if platform == "qoder":
         return [(edition, f"Qoder {'国际版' if edition == 'intl' else '国内版'}（{root.name}）", str(root),
                  (lambda root=root, edition=edition: read_qoder(root, edition)))
@@ -414,15 +475,18 @@ def _candidates(platform: str) -> list[tuple]:
 
 
 def scan(platform: str) -> list[dict]:
-    """列出本机可导入的登录态。只做只读检查，返回项里不带任何密钥。"""
+    """列出本机可导入的登录态。只做只读检查，返回项里不带任何密钥。
+
+    登录态是加密信封而本机还没有密钥时，这一项带 needs_key / key_id：面板据此给出「获取密钥」的入口。
+    """
     items = []
     for edition, label, source, reader in _candidates(platform):
         item = {"platform": platform, "edition": edition, "label": label, "source": source,
-                "ready": True, "error": "", "note": ""}
+                "ready": True, "error": "", "note": "", "needs_key": False, "key_id": ""}
         try:
             cred = reader()
         except LocalImportError as e:
-            item.update(ready=False, error=str(e))
+            item.update(ready=False, error=str(e), needs_key=e.needs_key, key_id=e.key_id)
         except Exception as e:  # 客户端改格式时的兜底：如实报告，不让整个列表失败
             item.update(ready=False, error=f"读取失败（{type(e).__name__}: {e}）")
         else:

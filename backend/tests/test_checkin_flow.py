@@ -19,6 +19,7 @@ from app.adapters import local, qoder
 from app.adapters.factory import get_adapter
 from app.db import init_db, reset_data
 from app.main import app
+from app.services import channel_service
 from app.services import checkin_service as cs, credential_service as creds, task_service as ts
 
 STATUS = ("POST", "/trae/api/v2/ug/checkin_credits/status")
@@ -58,10 +59,9 @@ def client():
 
 
 def route_all(monkeypatch, fake):
-    """编排和接口里构造出来的每个适配器都走回放器。"""
+    """编排和接口里构造出来的每个适配器都走回放器：账号的适配器统一由 channel_service 构造，换这一处就够。"""
     factory = lambda platform, credential, dry_run: get_adapter(platform, credential, dry_run, transport=fake)
-    monkeypatch.setattr(cs, "get_adapter", factory)
-    monkeypatch.setattr(creds, "get_adapter", factory)
+    monkeypatch.setattr(channel_service, "get_adapter", factory)
 
 
 def add(platform, cred, alias=None):
