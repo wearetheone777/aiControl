@@ -1,7 +1,7 @@
 """面板内可改的运行配置：数据库里保存的值优先，其次环境变量。
 
-安卓 App 没有环境变量可设，QQ 邮箱 / 飞书 / 预警阈值只能在这里配；桌面端两种方式等价。
-密码、Webhook、加签密钥用 data/.secret.key 加密后落库，对外只返回"是否已设置"。
+安卓 App 没有环境变量可设，通知渠道、预警阈值只能在这里配；桌面端两种方式等价。
+密码、Webhook、加签密钥等用 data/.secret.key 加密后落库，对外只返回"是否已设置"。
 """
 from __future__ import annotations
 
@@ -10,12 +10,31 @@ import re
 
 from .. import config, db, security
 
-TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to")
-SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret")
-# 整数键 → 允许的最小值
-INT_KEYS = {"smtp_port": 1, "expire_warn_days": 0, "expire_critical_days": 0}
+TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_api_host", "telegram_proxy",
+             "daily_report_time")
+SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhook", "dingtalk_access_token",
+               "dingtalk_secret", "pushplus_token", "serverchan_sendkey", "bark_url", "telegram_token",
+               "webhook_url", "webhook_token")
+# 整数键 → 允许的取值范围
+RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critical_days": (0, 3650),
+          "cred_warn_days": (1, 90)}
 
+DEFAULT_REPORT_TIME = "21:30"
+# 告警开关。一组可以管几个事件：积分过期分紧急、预警两级，但只关一起关
+EVENT_GROUPS = (
+    {"key": "expire", "name": "积分将过期", "hint": "剩余天数到了紧急 / 预警阈值时提醒，同一笔只提醒一次"},
+    {"key": "checkin_failed", "name": "签到没成功",
+     "hint": "要人处理的失败当场报；还会自动补跑的等当天补跑结束仍没成才报"},
+    {"key": "no_session", "name": "登录失效", "hint": "账号需要重新登录，同一账号当天只报一次"},
+    {"key": "restricted", "name": "账号受限", "hint": "平台限制了账号，任务不再调度它"},
+    {"key": "cred_expiring", "name": "登录凭证将过期", "hint": "不能自动续期的登录凭证快到期时提醒"},
+    {"key": "daily_report", "name": "日报", "hint": "每天一份当天汇总；全部正常时也只有这一条"},
+)
+_ALL_GROUPS = [group["key"] for group in EVENT_GROUPS]
+
+_EMPTY = lambda: ""  # noqa: E731
 _DEFAULTS = {
+    **{key: _EMPTY for key in (*TEXT_KEYS, *SECRET_KEYS)},
     "smtp_host": lambda: config.SMTP_HOST,
     "smtp_port": lambda: config.SMTP_PORT,
     "smtp_user": lambda: config.SMTP_USER,
@@ -25,6 +44,24 @@ _DEFAULTS = {
     "feishu_secret": lambda: config.FEISHU_SECRET,
     "expire_warn_days": lambda: config.EXPIRE_WARN_DAYS,
     "expire_critical_days": lambda: config.EXPIRE_CRITICAL_DAYS,
+    "cred_warn_days": lambda: 7,
+    "daily_report_time": lambda: DEFAULT_REPORT_TIME,
+}
+
+# 填了值的文本 / 密钥键要过的格式检查：(正则, 不合法时的提示)
+_PATTERNS = {
+    "feishu_webhook": (r"^https://\S+$", "飞书 Webhook 必须是 https:// 地址"),
+    "wecom_webhook": (r"^(https://\S+|[0-9A-Za-z_-]{8,})$", "企业微信机器人填 Webhook 地址（https://）或 key"),
+    "dingtalk_access_token": (r"^[0-9A-Za-z]+$", "钉钉机器人的 access_token 只含字母和数字"),
+    "pushplus_token": (r"^\S+$", "PushPlus token 不能带空格"),
+    "serverchan_sendkey": (r"^[0-9A-Za-z-]{10,}$", "Server 酱 SendKey 格式不对（SCT… 或 sctp…t…）"),
+    "bark_url": (r"^(https?://\S+|[0-9A-Za-z_-]+)$", "Bark 填推送地址（http(s)://…）或 device_key"),
+    "telegram_token": (r"^[0-9]+:[0-9A-Za-z_-]+$", "Telegram Bot Token 的格式是「数字:字母数字」"),
+    "telegram_chat_id": (r"^(-?[0-9]+|@[0-9A-Za-z_]{5,})$", "Telegram Chat ID 填数字（群组是负数）或 @频道用户名"),
+    "telegram_api_host": (r"^[0-9A-Za-z.-]+(:[0-9]{1,5})?$", "Telegram API 域名只写主机名，不带 https://"),
+    "telegram_proxy": (r"^(https?|socks5)://\S+$", "代理地址要以 http:// 或 socks5:// 开头"),
+    "webhook_url": (r"^https?://\S+$", "Webhook 地址要以 http:// 或 https:// 开头"),
+    "daily_report_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "日报时间要是「HH:MM」形式"),
 }
 
 
@@ -54,8 +91,38 @@ def expire_days() -> tuple[int, int]:
     return int(get("expire_warn_days")), int(get("expire_critical_days"))
 
 
+def cred_warn_days() -> int:
+    return int(get("cred_warn_days"))
+
+
+def enabled_events() -> set[str]:
+    """开着的告警组。没设置过就是全开。"""
+    saved = db.scalar("SELECT value FROM settings WHERE key = 'notify_events'")
+    if saved is None:
+        return set(_ALL_GROUPS)
+    try:
+        value = json.loads(saved)
+    except ValueError:
+        return set(_ALL_GROUPS)
+    return {v for v in value if v in _ALL_GROUPS} if isinstance(value, list) else set(_ALL_GROUPS)
+
+
+def report_time() -> tuple[int, int]:
+    """日报时间的（时, 分）。库里存了不合法的值（手工改过库）时回落到默认。"""
+    try:
+        hour, _, minute = str(get("daily_report_time") or DEFAULT_REPORT_TIME).partition(":")
+        hour, minute = int(hour), int(minute)
+        if not (0 <= hour < 24 and 0 <= minute < 60):
+            raise ValueError
+    except ValueError:
+        return int(DEFAULT_REPORT_TIME[:2]), int(DEFAULT_REPORT_TIME[3:])
+    return hour, minute
+
+
 def public() -> dict:
     s, (webhook, feishu_secret), (warn, critical) = smtp(), feishu(), expire_days()
+    hour, minute = report_time()
+    enabled = enabled_events()
     return {
         "smtp_host": s["host"], "smtp_port": s["port"], "smtp_user": s["user"], "mail_to": s["mail_to"],
         "smtp_password_set": bool(s["password"]),
@@ -63,6 +130,9 @@ def public() -> dict:
         "smtp_configured": bool(s["user"] and s["password"]),
         "feishu_configured": bool(webhook),
         "expire_warn_days": warn, "expire_critical_days": critical,
+        "cred_warn_days": cred_warn_days(),
+        "daily_report_time": f"{hour:02d}:{minute:02d}",
+        "events": {group["key"]: group["key"] in enabled for group in EVENT_GROUPS},
     }
 
 
@@ -78,25 +148,38 @@ def update(patch: dict) -> dict:
         value = value.strip()
         plain[key] = value  # 格式校验要用明文，落库才是密文
         data[key] = security.encrypt(value) if (key in SECRET_KEYS and value) else value
-    for key, low in INT_KEYS.items():
+    for key, (low, high) in RANGES.items():
         if key not in patch:
             continue
         value = patch[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
             raise ValueError(f"{key} 必须是整数")
         value = int(value)
-        if value < low or (key == "smtp_port" and value > 65535) or (key != "smtp_port" and value > 3650):
+        if not low <= value <= high:
             raise ValueError(f"{key} 超出取值范围")
         data[key] = value
+    if "notify_events" in patch:
+        value = patch["notify_events"]
+        if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+            raise ValueError("notify_events 必须是字符串数组")
+        unknown = [v for v in value if v not in _ALL_GROUPS]
+        if unknown:
+            raise ValueError(f"未知的告警类型：{'、'.join(unknown)}")
+        data["notify_events"] = sorted(set(value), key=_ALL_GROUPS.index)
 
     warn = data.get("expire_warn_days", get("expire_warn_days"))
     critical = data.get("expire_critical_days", get("expire_critical_days"))
     if critical > warn:
         raise ValueError("紧急阈值不能大于预警阈值")
-    if plain.get("feishu_webhook") and not re.match(r"^https://", plain["feishu_webhook"]):
-        raise ValueError("飞书 Webhook 必须是 https:// 地址")
+    for key, value in plain.items():
+        pattern, tip = _PATTERNS.get(key, (None, ""))
+        if value and pattern and not re.match(pattern, value):
+            raise ValueError(tip)
     if plain.get("mail_to") and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", plain["mail_to"]):
         raise ValueError("收件邮箱格式不正确")
+    if "daily_report_time" in data:
+        hour, _, minute = data["daily_report_time"].partition(":")
+        data["daily_report_time"] = f"{int(hour):02d}:{int(minute):02d}"
 
     if data:
         with db.tx() as c:

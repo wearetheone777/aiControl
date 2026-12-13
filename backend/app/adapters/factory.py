@@ -1,11 +1,74 @@
-"""按平台构造适配器；未实装真实接口时统一回落到 MockAdapter（跑通链路）。"""
+"""按平台构造适配器。
+
+有真实实现的平台走对应适配器（HTTP 直连）。其余平台只有在凭据明确是演示数据时才用
+MockAdapter 跑通链路；拿着真实凭据去签一个还没实装的平台，会如实返回"尚未实装"，
+不再伪造签到成功。transport 只给测试注入用（httpx.MockTransport）。
+"""
 from __future__ import annotations
-from .base import BaseAdapter
-from .mock import MockAdapter
+
+import json
+
 from . import registry
+from .base import AdapterResult, BaseAdapter
+from .badazi import DumateAdapter
+from .mock import MockAdapter
+from .qoder import QoderAdapter
+from .trae import TraeAdapter
+from .workbuddy import WorkBuddyAdapter
+
+REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
+    TraeAdapter.platform_key: TraeAdapter,
+    WorkBuddyAdapter.platform_key: WorkBuddyAdapter,
+    QoderAdapter.platform_key: QoderAdapter,
+    DumateAdapter.platform_key: DumateAdapter,
+}
+
+# MockAdapter 认的状态键；凭据里出现任何一个就是演示数据
+_MOCK_KEYS = {"mock", "points", "signin_points", "fail", "no_session", "streak_days", "expire_in_days", "expire_points"}
 
 
-def get_adapter(platform_key: str, credential: str | None = None, dry_run: bool = False) -> BaseAdapter:
-    # 真实适配器接入点：在此处按 platform_key 注册具体类。
-    # 目前所有平台统一用 MockAdapter 演示完整链路，避免虚报真实接口支持。
-    return MockAdapter(platform_key=platform_key, credential=credential, dry_run=dry_run)
+class UnimplementedAdapter(BaseAdapter):
+    """平台还没有真实实现：每个动作都如实返回"未实装"。"""
+
+    channel = "tbd"
+    verified = False
+    capabilities = ()
+
+    def __init__(self, platform_key: str = "", credential: str | None = None, dry_run: bool = False):
+        super().__init__(credential, dry_run)
+        self.platform_key = platform_key
+        self.platform_name = registry.platform_name(platform_key)
+
+    def _todo(self, action: str) -> AdapterResult:
+        return AdapterResult(result="no_entry", code="unimplemented",
+                             message=f"{self.platform_name} 的{action}尚未实装")
+
+    def probe(self) -> AdapterResult:
+        return self._todo("登录态检查")
+
+    def checkin(self) -> AdapterResult:
+        return self._todo("签到")
+
+
+def is_mock_credential(credential: str | None, strict: bool = False) -> bool:
+    """凭据是不是演示数据。已实装真实签到的平台必须显式写 "mock": true 才走演示，
+    免得把真凭据误判成演示；其余平台凭据里出现任何一个演示键就算。"""
+    if not credential or not credential.strip():
+        return False
+    try:
+        data = json.loads(credential)
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    return data.get("mock") is True if strict else bool(_MOCK_KEYS & data.keys())
+
+
+def get_adapter(platform_key: str, credential: str | None = None, dry_run: bool = False,
+                transport=None) -> BaseAdapter:
+    if is_mock_credential(credential, strict=platform_key in REAL_ADAPTERS):
+        return MockAdapter(platform_key=platform_key, credential=credential, dry_run=dry_run)
+    adapter = REAL_ADAPTERS.get(platform_key)
+    if adapter is not None:
+        return adapter(credential=credential, dry_run=dry_run, transport=transport)
+    return UnimplementedAdapter(platform_key=platform_key, credential=credential, dry_run=dry_run)

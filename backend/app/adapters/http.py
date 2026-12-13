@@ -1,0 +1,204 @@
+"""真实适配器共用的 JSON-over-HTTP 客户端：统一超时、JSON 解析、信封取值、网络错误。
+
+不做重试：失败不盲目重试是运行纪律，何时再试由 runner 按冷却时间决定。
+transport 可注入（测试用 httpx.MockTransport），不注入就走真实网络。
+"""
+from __future__ import annotations
+
+import json
+import os
+import ssl
+
+import certifi
+import httpx
+
+from .base import AdapterResult, BaseAdapter
+from .credentials import CredentialError, load
+
+DEFAULT_TIMEOUT = 20.0
+_ENVELOPES = ("data", "result", "resp", "response")
+_NO_BODY = object()
+NETWORK_RETRY_AFTER = 300
+_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
+class NetworkError(Exception):
+    """请求没有送达（断网、超时、DNS 失败）。和"服务端返回了错误"分开处理。"""
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """TLS 校验用的上下文：整个进程只建一次，所有请求共用。
+
+    根证书来源与 httpx 的默认做法完全一致（SSL_CERT_FILE / SSL_CERT_DIR / certifi），校验强度不变。
+    建一次要加载整份根证书，在 Windows 上实测 0.7 秒以上；每个适配器、每次登录都各建一次的话，
+    点"浏览器登录"要先等两秒才弹浏览器。
+    """
+    global _SSL_CONTEXT
+    if _SSL_CONTEXT is None:
+        if os.environ.get("SSL_CERT_FILE"):
+            _SSL_CONTEXT = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+        elif os.environ.get("SSL_CERT_DIR"):
+            _SSL_CONTEXT = ssl.create_default_context(capath=os.environ["SSL_CERT_DIR"])
+        else:
+            _SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+    return _SSL_CONTEXT
+
+
+def dig(obj, key, default=None):
+    """在可能被 data / result / resp / response 包裹的响应里找字段。"""
+    if isinstance(obj, dict):
+        if key in obj and obj[key] is not None:
+            return obj[key]
+        for env in _ENVELOPES:
+            if env in obj and isinstance(obj[env], dict):
+                found = dig(obj[env], key)
+                if found is not None:
+                    return found
+    return default
+
+
+class Reply:
+    """一次 HTTP 响应：状态码 + 解析后的 JSON（解析不了时 body 为 None）。"""
+
+    def __init__(self, status: int, body, text: str = ""):
+        self.status = status
+        self.body = body
+        self.text = text
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+    @property
+    def dict(self) -> dict:
+        return self.body if isinstance(self.body, dict) else {}
+
+    def business_code(self):
+        """JSON 体里的业务码；没有就返回 None。不要用它兜底 HTTP 状态，两者含义不同。"""
+        return self.dict.get("code")
+
+    def business_ok(self) -> bool:
+        """HTTP 2xx 且业务码为 0 或缺省（{code, msg, data} 信封的平台都适用）。"""
+        code = self.business_code()
+        return self.ok and (code is None or code == 0)
+
+    def dig(self, key, default=None):
+        return dig(self.body, key, default)
+
+    def error(self, limit: int = 160) -> str:
+        """排错用的一段话：业务 msg / message，否则响应片段。"""
+        for key in ("msg", "message"):
+            value = self.dict.get(key)
+            if isinstance(value, dict):
+                value = value.get("global")
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:limit]
+        return " ".join(self.text.split())[:limit] or f"HTTP {self.status}"
+
+
+class JsonClient:
+    def __init__(self, transport=None, timeout: float = DEFAULT_TIMEOUT):
+        # transport 既可以是 httpx 的 Transport，也可以是一个处理函数（测试里直接写回放逻辑）
+        if transport is not None and not isinstance(transport, httpx.BaseTransport):
+            transport = httpx.MockTransport(transport)
+        self._client = httpx.Client(transport=transport, timeout=timeout, verify=_ssl_context())
+
+    def request(self, method: str, url: str, headers: dict | None = None, json_body=_NO_BODY) -> Reply:
+        kwargs = {} if json_body is _NO_BODY else {"json": json_body}
+        try:
+            resp = self._client.request(method, url, headers=headers, **kwargs)
+        except httpx.HTTPError as e:
+            raise NetworkError(f"{type(e).__name__}: {e}") from None
+        text = resp.text
+        try:
+            body = json.loads(text) if text else None
+        except ValueError:
+            body = None
+        return Reply(resp.status_code, body, text)
+
+    def get(self, url: str, headers: dict | None = None) -> Reply:
+        return self.request("GET", url, headers)
+
+    def post(self, url: str, headers: dict | None = None, json_body=_NO_BODY) -> Reply:
+        return self.request("POST", url, headers, json_body)
+
+
+class HttpAdapter(BaseAdapter):
+    """HTTP 适配器的公共骨架：解析凭据、统计请求数、把两类异常翻成统一结果。"""
+
+    channel = "http"
+    verified = True
+
+    def __init__(self, credential: str | None = None, dry_run: bool = False, transport=None):
+        super().__init__(credential, dry_run)
+        self.http = JsonClient(transport)
+        self.cred: dict = {}
+        self.credential_update: dict = {}    # 续期后要回写账号库的新凭据字段
+        self._requests = 0
+
+    def prepare(self) -> None:
+        """把凭据 JSON 整理成实例属性；缺关键字段时抛 CredentialError。"""
+        self.cred = load(self.credential)
+
+    def send(self, method: str, url: str, headers: dict | None = None, json_body=_NO_BODY) -> Reply:
+        self._requests += 1
+        return self.http.request(method, url, headers, json_body)
+
+    def _guard(self, action):
+        """统一出口：凭据问题 / 网络问题翻成结果；续期产生的新凭据挂到 detail 带回 runner。"""
+        try:
+            self.prepare()
+            result = action()
+        except CredentialError as e:
+            return AdapterResult(result="failed", code="no_credential", message=f"凭据不可用：{e}")
+        except NetworkError as e:
+            return AdapterResult(result="cooldown", code="network", retry_after=NETWORK_RETRY_AFTER,
+                                 message=f"网络不可达，稍后自动重试（{e}）",
+                                 attempts=max(self._requests, 1))
+        result.attempts = max(self._requests, 1)
+        if self.credential_update:
+            result.detail.setdefault("credential_update", dict(self.credential_update))
+        return result
+
+    def probe(self) -> AdapterResult:
+        return self._guard(self._probe)
+
+    def checkin(self) -> AdapterResult:
+        return self._guard(self._checkin)
+
+    def balance(self) -> AdapterResult:
+        return self._guard(self._balance)
+
+    def claim(self, max_writes: int | None = None) -> AdapterResult:
+        return self._guard(lambda: self._claim(max_writes if max_writes is not None else 10 ** 9))
+
+    def refresh(self) -> AdapterResult:
+        """手动续期入口；适配器没有续期能力时如实说明。"""
+        return self._guard(self._refresh_manual)
+
+    # 子类实现
+    def _probe(self) -> AdapterResult:
+        raise NotImplementedError
+
+    def _checkin(self) -> AdapterResult:
+        raise NotImplementedError
+
+    def _claim(self, max_writes: int) -> AdapterResult:
+        raise NotImplementedError
+
+    def _balance(self) -> AdapterResult:
+        return AdapterResult(result="no_entry", message=f"{self.platform_name} 没有余额接口，按本地流水记账")
+
+    def _with_balance(self, result: AdapterResult) -> AdapterResult:
+        """成功 / 已签后补一次余额；拿不到（包括断网）不影响已经确认的签到结论。"""
+        try:
+            balance = self._balance()
+        except NetworkError:
+            return result
+        if balance.result == "ok":
+            result.points_after = balance.points_after
+            result.detail["points"] = balance.points_after
+        return result
+
+    def _refresh_manual(self) -> AdapterResult:
+        return AdapterResult(result="no_entry", message=f"{self.platform_name} 不支持自动续期，请在客户端重新登录后更新凭据")

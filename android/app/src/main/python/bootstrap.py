@@ -92,27 +92,32 @@ def stop() -> None:
 
 
 def next_due() -> int:
-    """最早的下一个任务调度时间（epoch 秒）；没有启用的任务返回 0。原生壳据此排后台作业。"""
+    """最早的下一个调度时间（epoch 秒）：任务、补跑或日报；都没有返回 0。原生壳据此排后台作业。"""
     if not status()["running"]:
         return 0
     from datetime import datetime
-
-    from app import db
-    from app.config import TIMEZONE
     from zoneinfo import ZoneInfo
 
-    row = db.one("SELECT MIN(next_run) AS n FROM tasks WHERE enabled = 1 AND next_run IS NOT NULL")
-    if not row or not row["n"]:
-        return 0
-    local = datetime.fromisoformat(row["n"].replace(" ", "T"))
+    from app.config import TIMEZONE
+    from app.services.task_service import scheduler
+
+    local = scheduler.next_run()
+    if local is None:
+        from app import db
+
+        row = db.one("SELECT MIN(next_run) AS n FROM tasks WHERE enabled = 1 AND next_run IS NOT NULL")
+        if not row or not row["n"]:
+            return 0
+        local = datetime.fromisoformat(row["n"].replace(" ", "T"))
     return int(local.replace(tzinfo=ZoneInfo(TIMEZONE)).timestamp())
 
 
 def run_due() -> str:
-    """后台作业入口：同步补跑今天错过的任务，并做一次过期检查。返回一行摘要。"""
+    """后台作业入口：同步补跑今天错过的任务，做一次到期检查，日报到点没发就补发。返回一行摘要。"""
     if not status()["running"]:
         return "服务未运行，跳过"
     from app.services import checkin_service as cs
+    from app.services import notifier
     from app.services import task_service as ts
 
     with _run_lock:
@@ -125,4 +130,6 @@ def run_due() -> str:
                 ran.append(f"error({e})")
         # 过期检查每天至少扫一次，不依赖任务里是否配了这一步；同一笔积分只提醒一次
         exp = cs.check_expiries(do_notify=True)
-    return f"补跑 {len(ran)} 个任务 [{' '.join(ran)}] 紧急{len(exp['critical'])} 预警{len(exp['warn'])}"
+        # 日报时间已经过了、今天还没发过的，开机晚了在这里补上
+        report = notifier.report_if_due()
+    return f"补跑 {len(ran)} 个任务 [{' '.join(ran)}] 紧急{len(exp['critical'])} 预警{len(exp['warn'])} 日报{report['status']}"

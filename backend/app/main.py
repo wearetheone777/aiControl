@@ -25,7 +25,7 @@ from .web import TokenMiddleware
 from .web import routes as api_routes
 
 # 路由在导入各 API 模块时注册，必须先导入再取
-from .api import accounts, checkins, dashboard, lottery, notify, tasks  # noqa: F401
+from .api import accounts, actions, checkins, dashboard, login, lottery, notify, tasks  # noqa: F401
 
 
 def static_dir() -> Path | None:

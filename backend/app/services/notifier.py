@@ -1,37 +1,98 @@
-"""通知器：QQ 邮箱 SMTP(HTML) + 飞书自定义机器人卡片。
+"""通知：渠道插件 + 事件 + 当日去重 + 日报。
 
-发送时写 notifications 表记录；未配置凭据时标 skipped（不报错，面板可见）。
+出问题才发，正常时安静：
+  - 告警按事件发：登录失效、账号受限、签到没成功、积分将过期、登录凭证将过期。同一账号的同一事件
+    当天只发一次，几个任务先后碰到同一个问题也不刷屏。被限流、网络不通这类还会自动补跑的不算问题，
+    等当天补跑结束仍没成才报。
+  - 每个配置了的渠道各发一份；一个都没配时记一条 skipped，面板里能看到"有告警但没地方发"。
+  - 安卓上另发一条系统通知。
+  - 每天在设定的时间发一份当天汇总（日报），可关；到点时没开机，下次启动补发。
+
+渠道全是纯 HTTP（邮箱走 SMTP），不引入新依赖。各渠道的请求格式对照 Sitoi/dailycheckin（MIT）。
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import html as html_lib
 import json
+import re
 import smtplib
 import time
+import urllib.parse
+from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 from .. import config, db
-from . import settings as settings
+from ..adapters import registry
+from . import device, settings
+
+TRANSPORT = None      # 测试里换成 httpx.MockTransport
+# 飞书卡片标题栏、邮件标题的颜色
+_COLORS = {"critical": ("red", "#d00"), "warn": ("orange", "#c96a00"), "info": ("blue", "#333")}
+_WEEKDAYS = "一二三四五六日"
+_CHECKIN_LABEL = {"cooldown": "等自动补跑", "failed": "没签成", "device_rejected": "设备号被占",
+                  "channel_blocked": "被平台拦截"}
+_LEDGER_LABEL = {"signin": "签到", "growth": "成长中心", "claim": "任务奖励", "lottery": "抽奖", "adjust": "余额校准"}
 
 
-def _record(channel: str, title: str, payload: str, status: str, error: str = "", level: str = "warn") -> None:
-    db.insert("notifications", {
-        "channel": channel, "level": level, "title": title, "payload": payload[:500],
-        "status": status, "error": error[:500],
-        "sent_at": db.now() if status == "sent" else None})
+class SendError(Exception):
+    """渠道回了"没发出去"。消息就是渠道给的错误说明。"""
+
+
+# ------------------------------------------------------------------ 消息与各格式的正文
+def message(title: str, lines, level: str = "warn", **extra) -> dict:
+    """一条通知：标题、若干行说明、级别（info / warn / critical）。extra 里可以带 html / card 覆盖默认排版。"""
+    return {"title": title, "lines": [str(line) for line in lines if line], "level": level, **extra}
+
+
+def plain(msg: dict) -> str:
+    return "\n".join([msg["title"], *msg["lines"]])
+
+
+def _escape_md(text: str) -> str:
+    return re.sub(r"([*`~])", r"\\\1", text)
+
+
+def _md(msg: dict) -> str:
+    return "\n".join(f"- {_escape_md(line)}" for line in msg["lines"])
+
+
+def build_html(msg: dict) -> str:
+    """邮件正文：标题 + 逐条列表。msg 里带了 html 就用它（过期预警是一张表）。"""
+    body = msg.get("html") or ("<ul style='padding-left:18px;margin:10px 0'>" + "".join(
+        f"<li style='margin:4px 0'>{html_lib.escape(line)}</li>" for line in msg["lines"]) + "</ul>")
+    return (f"<div style='font-family:Arial,sans-serif'>"
+            f"<h2 style='color:{_COLORS.get(msg['level'], _COLORS['info'])[1]}'>{html_lib.escape(msg['title'])}</h2>"
+            f"{body}<p style='color:#888'>由 aiControl 自动发送 · {config.now():%Y-%m-%d %H:%M}</p></div>")
+
+
+def build_card(msg: dict) -> dict:
+    """飞书 interactive 卡片：标题栏颜色随级别，正文逐条。msg 里带了 card 就用它。"""
+    if msg.get("card"):
+        return msg["card"]
+    elements = [{"tag": "div", "text": {"tag": "lark_md", "content": html_lib.escape(line)}} for line in msg["lines"]]
+    elements.append({"tag": "note", "elements": [{"tag": "plain_text",
+                                                  "content": f"aiControl · {config.now():%Y-%m-%d %H:%M}"}]})
+    return {"msg_type": "interactive",
+            "card": {"header": {"title": {"tag": "plain_text", "content": msg["title"]},
+                                "color": _COLORS.get(msg["level"], _COLORS["info"])[0]},
+                     "elements": elements}}
 
 
 def build_expire_html(rows: list[dict]) -> str:
     """过期预警 HTML 邮件正文"""
-    trs = "".join(
-        f"<tr><td>{r.get('alias','')}</td><td>{r.get('platform','')}</td>"
-        f"<td style='color:#d00;font-weight:bold'>{r.get('points',0)}</td>"
-        f"<td>{r.get('expire_at','')}</td><td style='color:#d00'>{r.get('days_left','')} 天</td></tr>"
-        for r in rows
-    )
+    def cell(row):
+        est = "<span style='color:#888'>（估算）</span>" if row.get("estimated") else ""
+        return (f"<td>{html_lib.escape(str(row.get('alias', '')))}</td>"
+                f"<td>{html_lib.escape(str(row.get('platform', '')))}</td>"
+                f"<td style='color:#d00;font-weight:bold'>{int(row.get('points', 0) or 0)}</td>"
+                f"<td>{html_lib.escape(str(row.get('expire_at', '')))}{est}</td>"
+                f"<td style='color:#d00'>{int(row.get('days_left', 0) or 0)} 天</td>")
+
+    trs = "".join(f"<tr>{cell(r)}</tr>" for r in rows)
     return (
         "<div style='font-family:Arial,sans-serif'><h2 style='color:#d00'>积分即将过期提醒</h2>"
         "<p>以下 AI 账号积分即将过期，请尽快使用：</p>"
@@ -44,10 +105,14 @@ def build_expire_html(rows: list[dict]) -> str:
 def build_expire_card(rows: list[dict], level: str = "warn") -> dict:
     """飞书 interactive 卡片（红色 header + 明细字段）"""
     color = "red" if level == "critical" else "orange"
-    elements = [{"tag": "div", "text": {"tag": "lark_md",
-                 "content": f"**{r.get('alias','')}**（{r.get('platform','')}）："
-                            f"<font color='red'>{r.get('points',0)} 积分</font> 将于 {r.get('expire_at','')} 过期，剩余 {r.get('days_left','')} 天"}}
-                for r in rows]
+
+    def line(row):
+        est = "（过期日按平台规则估算）" if row.get("estimated") else ""
+        return (f"**{html_lib.escape(str(row.get('alias', '')))}**（{html_lib.escape(str(row.get('platform', '')))}）："
+                f"<font color='red'>{int(row.get('points', 0) or 0)} 积分</font> 将于 {row.get('expire_at', '')} 过期，"
+                f"剩余 {int(row.get('days_left', 0) or 0)} 天{est}")
+
+    elements = [{"tag": "div", "text": {"tag": "lark_md", "content": line(r)}} for r in rows]
     elements.append({"tag": "note", "elements": [{"tag": "plain_text",
                      "content": f"aiControl · {config.now():%Y-%m-%d %H:%M}"}]})
     return {
@@ -59,56 +124,528 @@ def build_expire_card(rows: list[dict], level: str = "warn") -> dict:
     }
 
 
+def expire_message(targets: list[dict], level: str) -> dict:
+    lines = [f"{t['alias']}（{t['platform']}）：{t['points']} 积分将于 {t['expire_at']} 过期，剩余 {t['days_left']} 天"
+             + ("（过期日按平台积分时效规则估算）" if t.get("estimated") else "")
+             for t in targets[:10]]
+    if len(targets) > 10:
+        lines.append(f"另有 {len(targets) - 10} 项")
+    return message(f"积分过期预警：{len(targets)} 项即将过期", lines, level,
+                   html=build_expire_html(targets), card=build_expire_card(targets, level))
+
+
+# ------------------------------------------------------------------ 发送与落库
+def _post(url: str, *, json_body=None, data=None, headers=None, proxy=None, transport=None):
+    """发一个 POST，返回 (状态码, 响应原文, 响应里的 JSON 对象；不是 JSON 就是空字典)。网络异常原样抛出。"""
+    import httpx
+
+    if transport is not None and not isinstance(transport, httpx.BaseTransport):
+        transport = httpx.MockTransport(transport)
+    with httpx.Client(timeout=10, transport=transport or TRANSPORT,
+                      proxy=None if (transport or TRANSPORT) else proxy) as cli:
+        reply = cli.post(url, json=json_body, data=data, headers=headers)
+    try:
+        body = reply.json()
+    except ValueError:
+        body = {}
+    return reply.status_code, reply.text, body if isinstance(body, dict) else {}
+
+
+def _sign(secret: str, timestamp) -> str:
+    """HMAC-SHA256（密钥和待签串都是 "{时间戳}\\n{密钥}"）的 Base64：飞书和钉钉的加签都是这个算法。"""
+    string_to_sign = f"{timestamp}\n{secret}"
+    return base64.b64encode(hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()).decode("utf-8")
+
+
+def _stamp(status: str):
+    """发送成功和失败都记下时间（面板的时间列）；没配置而跳过的没有可记的时间点。"""
+    return db.now() if status in ("sent", "failed") else None
+
+
+def _insert(c, channel: str, msg: dict, status: str, error: str, key: str) -> int:
+    cur = c.execute(
+        "INSERT INTO notifications (channel, level, title, payload, status, error, event, dedup_key, sent_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (channel, msg["level"], msg["title"], plain(msg)[:500], status, error[:500], msg.get("event", ""), key,
+         _stamp(status)))
+    return int(cur.lastrowid)
+
+
+def _record(channel: str, msg: dict, status: str, error: str, key: str, row_id: int | None = None) -> None:
+    if row_id:
+        db.update("notifications", row_id, {"status": status, "error": error[:500], "sent_at": _stamp(status)})
+    else:
+        with db.tx() as c:
+            _insert(c, channel, msg, status, error, key)
+
+
+class Channel:
+    """一个通知渠道。子类只要给出设置项并实现 send()；落库、未配置、异常都由 deliver() 统一处理。"""
+    key = ""
+    name = ""
+    icon = "bell"
+    hint = ""
+    # (设置键, 标签, 占位提示)
+    fields: tuple[tuple[str, str, str], ...] = ()
+    # 这些键都有值才算配置好
+    required: tuple[str, ...] = ()
+
+    def configured(self) -> bool:
+        return all(settings.get(key) for key in self.required)
+
+    def public(self) -> dict:
+        """给面板：配置状态和每个设置项（密钥只给是否已设置）。"""
+        return {"key": self.key, "name": self.name, "icon": self.icon, "hint": self.hint,
+                "configured": self.configured(),
+                "fields": [{"key": key, "label": label, "placeholder": placeholder,
+                            "secret": key in settings.SECRET_KEYS,
+                            "type": "number" if key in settings.RANGES else "text",
+                            "set": bool(settings.get(key)),
+                            **({} if key in settings.SECRET_KEYS else {"value": settings.get(key)})}
+                           for key, label, placeholder in self.fields]}
+
+    def send(self, msg: dict, transport=None) -> str:
+        """真正发出去，返回一句结果说明；没发出去抛 SendError 或网络异常。"""
+        raise NotImplementedError
+
+    def deliver(self, msg: dict, *, event: str = "", dedup_key: str = "", row_id: int | None = None,
+                transport=None) -> dict:
+        """发一条并落一条记录。没配置记 skipped，不报错（面板里能看到）。"""
+        msg = {**msg, "event": event}
+        if not self.configured():
+            note = f"{self.name}未配置"
+            _record(self.key, msg, "skipped", note, dedup_key, row_id)
+            return {"ok": False, "status": "skipped", "message": note}
+        try:
+            note = self.send(msg, transport)
+        except Exception as e:
+            error = str(e) if isinstance(e, SendError) else f"{type(e).__name__}: {e}"
+            _record(self.key, msg, "failed", error, dedup_key, row_id)
+            return {"ok": False, "status": "failed", "message": error}
+        _record(self.key, msg, "sent", "", dedup_key, row_id)
+        return {"ok": True, "status": "sent", "message": note}
+
+
+class EmailChannel(Channel):
+    key, name, icon = "email", "QQ 邮箱", "mail"
+    hint = "HTML 邮件，适合放日报和带明细的预警"
+    fields = (("smtp_user", "发件账号", "12345@qq.com"),
+              ("smtp_password", "授权码", "QQ 邮箱生成的 SMTP 授权码（不是登录密码）"),
+              ("mail_to", "收件人（可选）", "留空发给自己"),
+              ("smtp_host", "SMTP 服务器", "smtp.qq.com"),
+              ("smtp_port", "端口", "465"))
+    required = ("smtp_user", "smtp_password")
+
+    def send(self, msg: dict, transport=None) -> str:
+        s = settings.smtp()
+        mail = MIMEMultipart("alternative")
+        mail["Subject"] = msg["title"]
+        mail["From"] = config.MAIL_FROM or s["user"]
+        mail["To"] = msg.get("to") or s["mail_to"] or s["user"]
+        mail.attach(MIMEText(build_html(msg), "html", "utf-8"))
+        with smtplib.SMTP_SSL(s["host"], s["port"], timeout=10) as srv:
+            srv.login(s["user"], s["password"])
+            srv.sendmail(mail["From"], [mail["To"]], mail.as_string())
+        return "邮件已发送"
+
+
+class FeishuChannel(Channel):
+    key, name, icon = "feishu", "飞书机器人", "message"
+    hint = "群里的自定义机器人，发卡片消息；机器人开了签名校验就填加签密钥"
+    fields = (("feishu_webhook", "Webhook 地址", "https://open.feishu.cn/open-apis/bot/v2/hook/…"),
+              ("feishu_secret", "加签密钥（可选）", "机器人开启签名校验时填写"))
+    required = ("feishu_webhook",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        webhook, secret = settings.feishu()
+        card = build_card(msg)
+        body = dict(card)
+        if secret:
+            ts = int(time.time())
+            body["timestamp"], body["sign"] = str(ts), _sign(secret, ts)
+        status, text, reply = _post(webhook, json_body=body, transport=transport)
+        if status != 200 or reply.get("code", 0) != 0:
+            raise SendError(text[:200])
+        return "飞书消息已发送"
+
+
+class WecomChannel(Channel):
+    key, name, icon = "wecom", "企业微信", "users"
+    hint = "群聊里添加的机器人，发 Markdown 消息"
+    fields = (("wecom_webhook", "Webhook 地址或 key", "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=… 或只填 key"),)
+    required = ("wecom_webhook",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        value = settings.get("wecom_webhook")
+        url = value if "://" in value else f"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={value}"
+        color = "info" if msg["level"] == "info" else "warning"
+        content = f'# <font color="{color}">{msg["title"]}</font>\n' + _md(msg)
+        status, text, reply = _post(url, json_body={"msgtype": "markdown", "markdown": {"content": content}},
+                                    transport=transport)
+        if status != 200 or reply.get("errcode", 1) != 0:
+            raise SendError(reply.get("errmsg") or text[:200])
+        return "企业微信消息已发送"
+
+
+class DingTalkChannel(Channel):
+    key, name, icon = "dingtalk", "钉钉群机器人", "bell"
+    hint = "群里的自定义机器人；安全设置选「加签」时填加签密钥"
+    fields = (("dingtalk_access_token", "access_token", "Webhook 地址里 access_token= 后面那一串"),
+              ("dingtalk_secret", "加签密钥（可选）", "机器人安全设置选「加签」时填写"))
+    required = ("dingtalk_access_token",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        url = f"https://oapi.dingtalk.com/robot/send?access_token={settings.get('dingtalk_access_token')}"
+        if settings.get("dingtalk_secret"):
+            ts = str(round(time.time() * 1000))
+            url += f"&timestamp={ts}&sign={urllib.parse.quote_plus(_sign(settings.get('dingtalk_secret'), ts))}"
+        content = f"### {msg['title']}\n\n" + _md(msg)
+        status, text, reply = _post(url, json_body={"msgtype": "markdown", "markdown": {"title": msg["title"], "text": content}},
+                                    headers={"Charset": "UTF-8"}, transport=transport)
+        if status != 200 or reply.get("errcode", 1) != 0:
+            raise SendError(reply.get("errmsg") or text[:200])
+        return "钉钉消息已发送"
+
+
+class PushPlusChannel(Channel):
+    key, name, icon = "pushplus", "PushPlus", "zap"
+    hint = "微信里收消息：pushplus.plus 上申请一个 token"
+    fields = (("pushplus_token", "token", "pushplus.plus 上复制的 token"),)
+    required = ("pushplus_token",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        status, text, reply = _post(
+            "https://www.pushplus.plus/send",
+            json_body={"token": settings.get("pushplus_token"), "title": msg["title"],
+                       "content": f"## {msg['title']}\n\n{_md(msg)}", "template": "markdown"},
+            transport=transport)
+        if status != 200 or reply.get("code") != 200:
+            raise SendError(reply.get("msg") or text[:200])
+        return "PushPlus 消息已发送"
+
+
+class ServerChanChannel(Channel):
+    key, name, icon = "serverchan", "Server 酱", "zap"
+    hint = "微信里收消息：填 Server 酱 Turbo 或 Server 酱³ 的 SendKey"
+    fields = (("serverchan_sendkey", "SendKey", "SCT… 或 sctp…t…"),)
+    required = ("serverchan_sendkey",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        key = settings.get("serverchan_sendkey")
+        # SendKey 以 sctp<数字>t 开头的是 Server 酱³，每个用户有自己的数字子域名；其余走 Turbo
+        uid = re.match(r"^sctp(\d+)t", key)
+        url = (f"https://{uid.group(1)}.push.ft07.com/send/{key}.send" if uid
+               else f"https://sctapi.ftqq.com/{key}.send")
+        status, text, reply = _post(url, data={"title": msg["title"], "desp": f"### {msg['title']}\n\n{_md(msg)}"},
+                                    transport=transport)
+        if status != 200 or reply.get("code", 0) != 0:
+            raise SendError(reply.get("message") or reply.get("error") or text[:200])
+        return "Server 酱消息已发送"
+
+
+class BarkChannel(Channel):
+    key, name, icon = "bark", "Bark", "phone"
+    hint = "iPhone 上的 Bark App：填 App 里复制的推送地址，或只填 device_key（用官方服务器）"
+    fields = (("bark_url", "推送地址或 device_key", "https://api.day.app/你的device_key"),)
+    required = ("bark_url",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        value = settings.get("bark_url").rstrip("/")
+        url = value if "://" in value else f"https://api.day.app/{value}"
+        status, text, reply = _post(
+            url, json_body={"title": msg["title"], "body": "\n".join(msg["lines"]), "group": "aiControl",
+                            "level": "timeSensitive" if msg["level"] == "critical" else "active"},
+            transport=transport)
+        if status != 200 or reply.get("code") != 200:
+            raise SendError(reply.get("message") or text[:200])
+        return "Bark 消息已发送"
+
+
+class TelegramChannel(Channel):
+    key, name, icon = "telegram", "Telegram", "send"
+    hint = "机器人给指定聊天发消息。国内网络一般要填代理，或者自建反代的 API 域名"
+    fields = (("telegram_token", "Bot Token", "找 @BotFather 创建机器人后拿到，形如 123456789:AA…"),
+              ("telegram_chat_id", "Chat ID", "纯数字；发到群组时是负数，也可以填 @频道用户名"),
+              ("telegram_api_host", "API 域名（可选）", "默认 api.telegram.org；自建反代时填"),
+              ("telegram_proxy", "代理（可选）", "http://127.0.0.1:7890"))
+    required = ("telegram_token", "telegram_chat_id")
+
+    def send(self, msg: dict, transport=None) -> str:
+        host = settings.get("telegram_api_host") or "api.telegram.org"
+        text = "\n".join([f"<b>{html_lib.escape(msg['title'])}</b>", *(html_lib.escape(line) for line in msg["lines"])])
+        status, raw, reply = _post(
+            f"https://{host}/bot{settings.get('telegram_token')}/sendMessage",
+            json_body={"chat_id": settings.get("telegram_chat_id"), "text": text, "parse_mode": "HTML",
+                       "disable_web_page_preview": True},
+            proxy=settings.get("telegram_proxy") or None, transport=transport)
+        if status != 200 or reply.get("ok") is not True:
+            raise SendError(reply.get("description") or raw[:200])
+        return "Telegram 消息已发送"
+
+
+class WebhookChannel(Channel):
+    key, name, icon = "webhook", "自定义 Webhook", "link"
+    hint = "POST 一段 JSON 到你的地址（n8n、Home Assistant、自己的服务都行）"
+    fields = (("webhook_url", "地址", "https://example.com/hook"),
+              ("webhook_token", "Bearer Token（可选）", "填了就随请求头发 Authorization: Bearer …"))
+    required = ("webhook_url",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        headers = {"Authorization": f"Bearer {settings.get('webhook_token')}"} if settings.get("webhook_token") else {}
+        status, text, _ = _post(
+            settings.get("webhook_url"),
+            json_body={"source": "aiControl", "event": msg.get("event", ""), "level": msg["level"],
+                       "title": msg["title"], "text": plain(msg), "lines": list(msg["lines"]),
+                       "time": config.now().isoformat(timespec="seconds")},
+            headers=headers, transport=transport)
+        if not 200 <= status < 300:
+            raise SendError(f"HTTP {status}：{text[:160]}")
+        return "Webhook 已调用"
+
+
+CHANNELS = (EmailChannel(), FeishuChannel(), WecomChannel(), DingTalkChannel(), PushPlusChannel(),
+            ServerChanChannel(), BarkChannel(), TelegramChannel(), WebhookChannel())
+
+
+def channel(key: str) -> Channel | None:
+    return next((ch for ch in CHANNELS if ch.key == key), None)
+
+
+def channel_settings() -> list[dict]:
+    return [ch.public() for ch in CHANNELS]
+
+
+def test_message(name: str) -> dict:
+    return message("aiControl 测试通知", [f"「{name}」通道已连通。收到这条消息说明配置可用。"], "info")
+
+
 def _card_title(card: dict) -> str:
     return card.get("card", {}).get("header", {}).get("title", {}).get("content", "飞书通知")
 
 
 def send_email(subject: str, html: str, to: str | None = None) -> dict:
-    s = settings.smtp()
-    if not s["user"] or not s["password"]:
-        _record("email", subject, html, "skipped", "SMTP 未配置")
-        return {"ok": False, "status": "skipped", "message": "SMTP 未配置"}
-    try:
-        msg = MIMEMultipart("alternative")
-        msg["Subject"] = subject
-        msg["From"] = config.MAIL_FROM or s["user"]
-        msg["To"] = to or s["mail_to"] or s["user"]
-        msg.attach(MIMEText(html, "html", "utf-8"))
-        with smtplib.SMTP_SSL(s["host"], s["port"], timeout=10) as srv:
-            srv.login(s["user"], s["password"])
-            srv.sendmail(msg["From"], [msg["To"]], msg.as_string())
-        _record("email", subject, html, "sent")
-        return {"ok": True, "status": "sent", "message": "邮件已发送"}
-    except Exception as e:
-        _record("email", subject, html, "failed", str(e))
-        return {"ok": False, "status": "failed", "message": str(e)}
-
-
-def _feishu_sign(secret: str, timestamp: int) -> str:
-    string_to_sign = f"{timestamp}\n{secret}"
-    hmac_code = hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()
-    return base64.b64encode(hmac_code).decode("utf-8")
+    """按现成的 HTML 发邮件。"""
+    return channel("email").deliver(message(subject, [], "info", html=html, to=to))
 
 
 def send_feishu(card: dict) -> dict:
-    payload = json.dumps(card, ensure_ascii=False)
-    webhook, feishu_secret = settings.feishu()
-    if not webhook:
-        _record("feishu", _card_title(card), payload, "skipped", "飞书 webhook 未配置")
-        return {"ok": False, "status": "skipped", "message": "飞书 webhook 未配置"}
-    try:
-        import httpx
-        body = dict(card)
-        if feishu_secret:
-            ts = int(time.time())
-            body["timestamp"] = str(ts)
-            body["sign"] = _feishu_sign(feishu_secret, ts)
-        with httpx.Client(timeout=10) as cli:
-            r = cli.post(webhook, json=body)
-            ok = r.status_code == 200 and r.json().get("code", 0) == 0
-        _record("feishu", _card_title(card), payload, "sent" if ok else "failed",
-                "" if ok else r.text)
-        return {"ok": ok, "status": "sent" if ok else "failed", "message": r.text[:200]}
-    except Exception as e:
-        _record("feishu", _card_title(card), payload, "failed", str(e))
-        return {"ok": False, "status": "failed", "message": str(e)}
+    """按现成的卡片发飞书。"""
+    return channel("feishu").deliver(message(_card_title(card), [], "info", card=card))
+
+
+# ------------------------------------------------------------------ 事件
+def event_enabled(event: str) -> bool:
+    """积分过期的两个事件归「积分将过期」一个开关管。"""
+    group = "expire" if event.startswith("expire_") else event
+    return group in settings.enabled_events()
+
+
+def daily_key(event: str, account_id=None, day: str | None = None) -> str:
+    return f"{event}|{account_id or 0}|{day or config.today().isoformat()}"
+
+
+def emit(event: str, msg: dict, *, account_id: int | None = None, dedup_key: str | None = None,
+         always: bool = False) -> dict:
+    """把一件事发到所有配置了的渠道。
+
+    dedup_key  传 None 按"事件 + 账号 + 今天"去重（同一账号同一事件当天只发一次）；传 "" 不去重；
+               也可以自己给一个（比如凭证过期按剩余天数分档，每档只发一次）。
+    always     跳过"这个事件关着"的检查，面板上手动发日报用。
+    返回 {"status": sent | failed | skipped | deduped | disabled, "sent": 是否至少发到一个渠道, "channels": 各渠道结果}。
+    """
+    if not always and not event_enabled(event):
+        return {"status": "disabled", "sent": False, "channels": {}}
+    msg = {**msg, "event": event}
+    key = daily_key(event, account_id) if dedup_key is None else dedup_key
+    channels = [ch for ch in CHANNELS if ch.configured()]
+    # 认领和插记录在同一个写事务里：两个任务同时碰到同一个问题时也只发一次
+    with db.tx() as c:
+        if key and c.execute("SELECT 1 FROM notifications WHERE dedup_key = ? AND status IN ('sent', 'skipped', 'pending')",
+                             (key,)).fetchone():
+            return {"status": "deduped", "sent": False, "channels": {}}
+        if not channels:
+            _insert(c, "none", msg, "skipped", "没有配置通知渠道", key)
+            rows = {}
+        else:
+            rows = {ch.key: _insert(c, ch.key, msg, "pending", "", key) for ch in channels}
+    results = {ch.key: ch.deliver(msg, event=event, dedup_key=key, row_id=rows[ch.key]) for ch in channels}
+    if event != "daily_report" and msg["lines"]:
+        device.notify(msg["title"], "\n".join(msg["lines"])[:300])     # 安卓系统通知；桌面端静默跳过
+    sent = any(r["ok"] for r in results.values())
+    return {"status": "sent" if sent else ("failed" if channels else "skipped"), "sent": sent, "channels": results}
+
+
+def account_event(event: str, a, reason: str = "") -> dict:
+    """账号出了要人处理的事：登录失效 / 账号受限。"""
+    kind, advice = {
+        "no_session": ("登录失效", "的登录态已经失效，任务不会再调度它。请到「账号详情」重新登录或更新凭据。"),
+        "restricted": ("账号受限", "被平台限制了，任务不会再调度它。请先到平台上确认账号状态。"),
+    }[event]
+    lines = [f"{a['alias']}（{registry.platform_name(a['platform'])}）{advice}"]
+    if reason:
+        lines.append(f"平台返回：{reason}")
+    return emit(event, message(f"{kind}：{a['alias']}", lines, "critical"), account_id=a["id"])
+
+
+_FAILED_TITLES = {"channel_blocked": "请求被平台拦截", "device_rejected": "设备号已被占用"}
+
+
+def failed_event(a, items: list[tuple[str, str]], *, result: str = "failed", exhausted: bool = False) -> dict:
+    """一个账号有动作没做成。items 是 [(动作名, 原因)]；exhausted 表示今天的自动补跑已经结束。"""
+    lines = [f"{label}：{reason}" for label, reason in items[:6]]
+    if len(items) > 6:
+        lines.append(f"另有 {len(items) - 6} 项")
+    if exhausted:
+        lines.append("今天的自动补跑已经结束，需要手动处理。")
+    return emit("checkin_failed", message(f"{_FAILED_TITLES.get(result, '签到没成功')}：{a['alias']}", lines),
+                account_id=a["id"])
+
+
+def check_credentials(do_notify: bool = True) -> list[dict]:
+    """到期后会断掉登录态的凭证，返回名单；do_notify 时逐个发告警。
+
+    两类都算：没有续期令牌的（accessToken 一到期就失效），以及有续期令牌但令牌本身也有寿命的。
+    按剩余天数分三档（1 天内 / 3 天内 / 更久），每档每个账号只报一次：越临近越提醒，但不天天刷屏。
+    """
+    from . import credential_service as creds
+    limit = settings.cred_warn_days()
+    warned = []
+    for a in db.all("SELECT * FROM accounts WHERE status = 'active' ORDER BY id"):
+        risk = creds.expiry_risk_detail(a)
+        days = risk["days_left"] if risk else None
+        if days is None or days > limit:
+            continue
+        warned.append({"account_id": a["id"], "alias": a["alias"], "days_left": days, "kind": risk["kind"]})
+        if not do_notify:
+            continue
+        name = f"{a['alias']}（{registry.platform_name(a['platform'])}）"
+        gone = days <= 0
+        what = "续期令牌" if risk["kind"] == "refresh" else "登录凭证"
+        why = ("凭据里带了续期令牌，但续期令牌自己也要到期" if risk["kind"] == "refresh"
+               else "而且凭据里没有可用的续期凭据")
+        emit("cred_expiring", message(
+            f"{what}{'已过期' if gone else f'还有 {days} 天过期'}：{a['alias']}",
+            [f"{name}的{what}{'已经过期' if gone else f'将在 {days} 天内过期'}，{why}，"
+             f"{'签到会失败' if gone else '过期后签到会失败'}。",
+             "请到「账号详情」重新登录或重新导入，更新凭据。"],
+            "critical" if days <= 1 else "warn"),
+            account_id=a["id"], dedup_key=f"cred_expiring|{a['id']}|{'1' if days <= 1 else '3' if days <= 3 else 'more'}")
+    return warned
+
+
+# ------------------------------------------------------------------ 日报
+def report_message(now: datetime | None = None) -> dict:
+    """当天汇总：签到、积分、要处理的事、即将过期的积分。全部正常时只有一行"一切正常"。"""
+    from . import checkin_service as cs
+    from . import credential_service as creds
+
+    now = now or config.now()
+    today = now.date().isoformat()
+    accounts = db.all("SELECT * FROM accounts ORDER BY id")
+    active = [a for a in accounts if a["status"] == "active"]
+    by_id = {a["id"]: a for a in accounts}
+    label = lambda a: f"{a['alias']}（{registry.platform_name(a['platform'])}）"  # noqa: E731
+
+    todo: list[str] = []
+    level = "info"
+    for status, name in (("expired", "登录失效"), ("restricted", "账号受限")):
+        names = [a["alias"] for a in accounts if a["status"] == status]
+        if names:
+            todo.append(f"{name}：" + "、".join(names[:6]) + (f" 等 {len(names)} 个" if len(names) > 6 else ""))
+            level = "critical"
+
+    recs = db.all("SELECT account_id, result, detail_json FROM checkin_records WHERE checkin_date = ?", (today,))
+    done = sum(1 for r in recs if r["result"] == "ok")
+    already = sum(1 for r in recs if r["result"] == "already")
+    waiting = failed = 0
+    for r in recs:
+        if r["result"] in ("ok", "already", "inactive", "no_session"):
+            continue
+        if r["result"] == "cooldown":
+            waiting += 1
+        else:
+            failed += 1
+            level = "warn"
+        todo.append(f"{_CHECKIN_LABEL.get(r['result'], '没签成')}：{label(by_id[r['account_id']])}"
+                    f"——{db.loads(r['detail_json'], {}).get('message', '')}")
+    idle = sum(1 for a in active if a["id"] not in {r["account_id"] for r in recs})
+
+    others = db.all(
+        "SELECT r.action, r.target, r.result, r.detail_json, a.alias, a.platform FROM action_records r "
+        "JOIN accounts a ON a.id = r.account_id WHERE r.checkin_date = ? "
+        "AND r.result NOT IN ('ok', 'already', 'inactive', 'unsupported', 'no_session', 'dry_run') ORDER BY r.id",
+        (today,))
+    for r in others[:4]:
+        detail = db.loads(r["detail_json"], {})
+        todo.append(f"{detail.get('name') or r['target'] or r['action']} "
+                    f"{'等自动补跑' if r['result'] == 'cooldown' else '没做成'}：{label(r)}——{detail.get('message', '')}")
+
+    for a in active:
+        risk = creds.expiry_risk_detail(a)
+        days = risk["days_left"] if risk else None
+        if days is not None and days <= settings.cred_warn_days():
+            what = "续期令牌" if risk["kind"] == "refresh" else "登录凭证"
+            why = "续期令牌到期后要重新登录" if risk["kind"] == "refresh" else "不会自动续期"
+            todo.append(f"{what}{'已过期' if days <= 0 else f'还有 {days} 天过期'}：{label(a)}（{why}）")
+            level = "critical" if days <= 1 else (level if level == "critical" else "warn")
+
+    lines = [f"签到：成功 {done}" + (f" · 本来已签 {already}" if already else "")
+             + (f" · 等自动补跑 {waiting}" if waiting else "") + (f" · 没签成 {failed}" if failed else "")
+             + (f" · 今天没跑 {idle}" if idle else "") + f"（共 {len(active)} 个启用账号）"]
+    gains = {r["reason"]: int(r["n"]) for r in db.all(
+        "SELECT reason, SUM(change) AS n FROM point_ledgers WHERE substr(ts, 1, 10) = ? GROUP BY reason", (today,))}
+    total = sum(gains.values())
+    parts = "、".join(f"{_LEDGER_LABEL.get(reason, reason)} {'+' if n > 0 else ''}{n}"
+                     for reason, n in sorted(gains.items()) if n and reason != "adjust")
+    if gains.get("adjust"):
+        parts += f"、余额校准 {'+' if gains['adjust'] > 0 else ''}{gains['adjust']}"
+    # 余额优先用快照（平台真实值），从没取到过余额的账号退回本地流水
+    from . import credit_service as credits
+    known = [credits.latest_balance(a["id"]) for a in active]
+    known = [value if value is not None else cs.last_known_points(a["id"])[1]
+             for a, value in zip(active, known)]
+    balance = sum(known)
+    lines.append(f"今日积分：{'+' if total > 0 else ''}{total}" + (f"（{parts}）" if parts else "")
+                 + f"，当前余额合计 {balance}")
+
+    if todo:
+        lines.append("需要处理：")
+        lines.extend(todo[:10])
+        if len(todo) > 10:
+            lines.append(f"另有 {len(todo) - 10} 项，详见面板")
+    else:
+        lines.append("一切正常，没有需要处理的事项。")
+
+    warn_days, _ = settings.expire_days()
+    expiring = [e for e in cs.expiry_list() if 0 <= e["days_left"] <= warn_days]
+    if expiring:
+        est = sum(1 for e in expiring if e["estimated"])
+        lines.append(f"即将过期的积分：{len(expiring)} 项共 {sum(e['points'] for e in expiring)} 分（{warn_days} 天内"
+                     + (f"，其中 {est} 项按平台积分时效规则估算" if est else "") + "）——"
+                     + "；".join(f"{e['alias']} {e['points']} 分 {e['days_left']} 天后" for e in expiring[:3])
+                     + ("…" if len(expiring) > 3 else ""))
+
+    growth = db.all("SELECT target, detail_json, SUM(gained_points) AS n FROM action_records "
+                    "WHERE checkin_date = ? AND action = 'growth' GROUP BY target ORDER BY MIN(id)", (today,))
+    got = [f"{db.loads(r['detail_json'], {}).get('name') or r['target']} +{int(r['n'])}" for r in growth if r["n"]]
+    if got:
+        lines.append("成长中心：" + "、".join(got))
+    return message(f"aiControl 日报 · {now:%m-%d} 周{_WEEKDAYS[now.weekday()]}", lines, level)
+
+
+def daily_report(now: datetime | None = None, force: bool = False) -> dict:
+    """发今天的日报。每个渠道每天一份；force 用于面板上的"立即发送"。"""
+    now = now or config.now()
+    key = f"daily_report|0|{now:%Y-%m-%d}" + (f"|{time.time_ns()}" if force else "")
+    return emit("daily_report", report_message(now), dedup_key=key, always=force)
+
+
+def report_if_due(now: datetime | None = None) -> dict:
+    """到点了吗：日报时间已过、今天还没发过就发（开机晚了补发）；没到点或已经发过什么都不做。"""
+    now = now or config.now()
+    if not event_enabled("daily_report"):
+        return {"status": "disabled", "sent": False, "channels": {}}
+    hour, minute = settings.report_time()
+    if (now.hour, now.minute) < (hour, minute):
+        return {"status": "not_due", "sent": False, "channels": {}}
+    return daily_report(now)

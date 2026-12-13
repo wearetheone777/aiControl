@@ -4,8 +4,10 @@ from __future__ import annotations
 from datetime import timedelta
 
 from .. import config, db
-from ..adapters.registry import PLATFORMS
+from ..adapters.factory import REAL_ADAPTERS
+from ..adapters.registry import PLATFORMS, TIER_LABELS
 from ..services import checkin_service as cs
+from ..services import credit_service as credit_service
 from ..web import endpoint
 
 
@@ -34,14 +36,15 @@ def dashboard(request, body: dict):
         "today": {
             "success": sum(1 for r in recs if r["result"] == "ok"),
             "already": sum(1 for r in recs if r["result"] == "already"),
-            "failed": sum(1 for r in recs if r["result"] in ("failed", "no_session")),
+            "failed": sum(1 for r in recs if r["result"] in cs.PROBLEM_RESULTS),
             "gained_points": sum(r["gained_points"] for r in recs),
             "ledger_points": int(today_points),
         },
         "expiring": {
             "count": len(expiring),
             "points_7d": sum(e["points"] for e in expiring if e["days_left"] <= 7),
-            "items": [{k: e[k] for k in ("account_id", "alias", "points", "expire_at", "days_left", "level")}
+            "items": [{k: e[k] for k in ("account_id", "alias", "points", "expire_at", "days_left", "level",
+                                          "estimated")}
                       for e in expiring[:10]],
         },
         "trend": trend,
@@ -53,6 +56,15 @@ def dashboard(request, body: dict):
     }
 
 
+@endpoint("/api/dashboard/todos")
+def dashboard_todos(request, body: dict):
+    """待办清单：登录失效、账号受限、今天没跑成、在等补跑、积分将过期、凭证将过期、没配通知渠道。"""
+    return credit_service.todos()
+
+
 @endpoint("/api/dashboard/platforms")
 def platforms(request, body: dict):
-    return [{"key": key, **meta} for key, meta in PLATFORMS.items()]
+    """平台目录：带分级说明、本版本是否已实装、各版本有无签到活动、添加账号要填的凭据字段。"""
+    return [{"key": key, **meta, "tier_label": TIER_LABELS.get(meta.get("tier"), ""),
+             "real": key in REAL_ADAPTERS, "local_import": bool(meta.get("local_import"))}
+            for key, meta in PLATFORMS.items()]

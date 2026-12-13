@@ -1,0 +1,233 @@
+"""Qoder 每日 Credits 适配器：国内版与国际版是同一套接口，只差域名和登录态来源。
+
+链路来自 88lin/workbuddy-auto-signin 的 qoder_signin.py 与 wallechfox/qoder-checkin（均为 MIT）：
+GET 活动列表 → 对可领取（CLAIMABLE）的活动逐个 POST 领取 → 汇总到账数额。
+活动每天 10:00（UTC+8）刷新、领取后 30 天有效、不能补领，所以"还没到点"和"活动没下发"
+都不算终态，到点再查；只有当天很晚了仍然没有活动才记为 inactive。
+
+凭据 JSON：
+  {"token": "<accessToken>", "edition": "cn" | "intl", "refresh_token": "可选",
+   "machine_id": "可选，登录态目录里的 auth.machine-id",
+   "machine_token" / "machine_code" / "machine_type": "可选，本机客户端生成的设备风控标识",
+   "machine_os": "可选，如 x86_64_windows", "hostname": "可选", "version": "可选"}
+设备标识只用本机客户端已有的值，不生成。国际版每台设备每天只能领一个账号。
+"""
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timedelta, timezone
+
+from .base import AdapterResult
+from .credentials import CredentialError, expiry_detail, jwt_exp, pick, timestamp
+from .http import HttpAdapter
+
+BASE_URLS = {"cn": "https://openapi.qoder.com.cn", "intl": "https://openapi.qoder.sh"}
+CAMPAIGNS_PATH = "/sash/api/v1/me/campaigns"
+REFRESH_PATH = "/api/v1/deviceToken/refresh"
+BASE_HEADERS = {"Accept": "application/json", "User-Agent": "Qoder/claim", "Cosy-ClientType": "10"}
+# 风控头：缺 Cosy-ClientType 服务端会返回空的活动列表；机器标识由本机已安装的客户端提供
+_RISK_HEADERS = (("machine_token", "Cosy-MachineToken"), ("machine_code", "Cosy-MachineCode"),
+                 ("machine_type", "Cosy-MachineType"), ("machine_id", "Cosy-MachineId"),
+                 ("machine_os", "Cosy-MachineOS"), ("hostname", "Cosy-MachineHostname"),
+                 ("version", "Cosy-Version"))
+ELIGIBILITY_HINT = "每日 100 Credits 适用于试用期及个人付费订阅用户（国内版另支持有效会员卡）"
+TZ_CN = timezone(timedelta(hours=8))
+WINDOW_OPEN = (10, 5)          # 活动 10:00 刷新，留 5 分钟给服务端下发
+LAST_RETRY_HOUR = 23           # 到这个点还没有活动，当天就按 inactive 收尾
+DAY = 24 * 3600
+_SAFE_ID = re.compile(r"^[A-Za-z0-9._~-]+$")
+
+
+def _number(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return float(value)
+
+
+def _amount(campaign) -> float:
+    benefit = campaign.get("benefit") if isinstance(campaign, dict) else None
+    return _number(benefit.get("amount")) if isinstance(benefit, dict) else 0.0
+
+
+def _now_cn() -> datetime:
+    return datetime.fromtimestamp(time.time(), TZ_CN)
+
+
+def _seconds_until(hour: int, minute: int) -> int:
+    """到今天（UTC+8）指定时刻还有多少秒；已过则返回 0。"""
+    now = _now_cn()
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return max(int((target - now).total_seconds()), 0)
+
+
+def select_campaigns(payload, now: float) -> dict:
+    """把活动列表分成：发币活动 / 进行中的 / 可领取的 / 本窗口已领的。"""
+    rows = payload.get("campaigns") if isinstance(payload, dict) else None
+    benefit = [c for c in (rows or []) if isinstance(c, dict) and c.get("actionType") == "CLAIM_BENEFIT"]
+    active = []
+    for c in benefit:
+        start, end = c.get("startAt"), c.get("endAt")
+        if isinstance(start, (int, float)) and now < start:
+            continue
+        if isinstance(end, (int, float)) and now >= end:
+            continue
+        active.append(c)
+    return {
+        "benefit": benefit,
+        "active": active,
+        "todo": [c for c in active if c.get("claimStatus") == "CLAIMABLE"],
+        "claimed": [c for c in active if c.get("claimStatus") == "CLAIMED"],
+    }
+
+
+class QoderAdapter(HttpAdapter):
+    platform_key = "qoder"
+    platform_name = "Qoder"
+    capabilities = ("probe", "checkin", "balance")
+
+    def prepare(self) -> None:
+        super().prepare()
+        self.edition = pick(self.cred, "edition").lower() or "cn"
+        if self.edition not in BASE_URLS:
+            raise CredentialError("edition 只能是 cn 或 intl")
+        self.token = pick(self.cred, "token", "accessToken", "access_token")
+        self.refresh_token = pick(self.cred, "refresh_token", "refreshToken")
+        if not self.token and not self.refresh_token:
+            raise CredentialError("缺少 token（accessToken）")
+        self.base = pick(self.cred, "base_url") or BASE_URLS[self.edition]
+        # 浏览器登录拿到的是 dt- 开头的设备令牌（不是 JWT）：过期时间看凭据里记下的 expires_at
+        self.expires_at = jwt_exp(self.token) or timestamp(self.cred.get("expires_at") or self.cred.get("expiresAt"))
+        self.platform_name = "Qoder" if self.edition == "cn" else "Qoder 国际版"
+
+    def _headers(self) -> dict:
+        headers = {**BASE_HEADERS, "Authorization": f"Bearer {self.token}"}
+        for key, name in _RISK_HEADERS:
+            value = pick(self.cred, key)
+            if value:
+                headers[name] = value
+        return headers
+
+    def _refresh(self) -> bool:
+        if not self.refresh_token:
+            return False
+        reply = self.send("POST", self.base + REFRESH_PATH, dict(BASE_HEADERS),
+                          {"refresh_token": self.refresh_token})
+        token = pick(reply.dict, "token", "accessToken", "access_token")
+        if not (reply.ok and token):
+            return False
+        self.token = token
+        self.refresh_token = pick(reply.dict, "refreshToken", "refresh_token") or self.refresh_token
+        self.expires_at = jwt_exp(self.token)
+        self.credential_update = {"token": self.token, "refresh_token": self.refresh_token}
+        return True
+
+    def _campaigns(self):
+        return self.send("GET", self.base + CAMPAIGNS_PATH, self._headers())
+
+    def _auth_error(self, reply) -> AdapterResult:
+        if reply.status == 403:
+            # 会话有效但被拒绝：多半是账号不符合活动资格
+            return AdapterResult(result="inactive", code="403",
+                                 message=f"服务端拒绝查询活动（HTTP 403）：{ELIGIBILITY_HINT}")
+        return AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
+                             message=f"登录态失效（HTTP {reply.status}），请打开对应版本的 Qoder 桌面端重新登录后更新凭据")
+
+    def _rate_limited(self, reply) -> AdapterResult:
+        return AdapterResult(result="cooldown", code=str(reply.status), retry_after=60 if reply.status == 429 else 300,
+                             message=f"服务端限流或异常（HTTP {reply.status}），稍后自动重试")
+
+    def _fetch(self, allow_refresh: bool = True):
+        """取活动列表；401 且有 refreshToken 时续期一次再取。返回 (reply, 已鉴权失败)。"""
+        reply = self._campaigns()
+        if reply.status == 401 and allow_refresh and self.refresh_token and self._refresh():
+            reply = self._campaigns()
+        return reply
+
+    def _probe(self) -> AdapterResult:
+        reply = self._fetch()
+        if reply.status in (401, 403):
+            return self._auth_error(reply)
+        if not (reply.ok and isinstance(reply.body, dict)):
+            return AdapterResult(result="cooldown", code=str(reply.status), retry_after=300,
+                                 message=f"活动列表查询失败（HTTP {reply.status} {reply.error(100)}），稍后自动重试")
+        return AdapterResult(result="ok", message=f"登录态正常（{self.platform_name}）",
+                             detail={**expiry_detail(self.expires_at), "edition": self.edition,
+                                     "campaigns": len(reply.body.get("campaigns") or [])})
+
+    def _nothing_to_claim(self, picked: dict) -> AdapterResult:
+        """没有可领取的活动：区分"没到点 / 还没下发 / 今天确实没有"。"""
+        hour = _now_cn().hour
+        wait = _seconds_until(*WINDOW_OPEN)
+        if wait:
+            return AdapterResult(result="cooldown", code="not_open", retry_after=wait,
+                                 message="每日 Credits 活动 10:00（UTC+8）刷新，到点再领")
+        if hour < LAST_RETRY_HOUR:
+            if picked["benefit"]:
+                states = "、".join(f"{c.get('campaignKey') or c.get('campaignId')}={c.get('claimStatus')}"
+                                  for c in picked["benefit"][:5])
+                return AdapterResult(result="cooldown", code="pending", retry_after=1800,
+                                     message=f"活动存在但当前不可领取（{states}），稍后再试")
+            return AdapterResult(result="cooldown", code="not_delivered", retry_after=3600,
+                                 message="活动列表里还没有可领取的 Credits（可能尚未下发），稍后再试")
+        return AdapterResult(result="inactive", code="no_campaign",
+                             message=f"今日没有可领取的 Credits 活动（未开放、已结束或账号不符合资格）。{ELIGIBILITY_HINT}")
+
+    def _claim_all(self, todo: list) -> AdapterResult:
+        total, keys, failures = 0.0, [], []
+        for campaign in todo:
+            campaign_id = str(campaign.get("campaignId") or "")
+            key = str(campaign.get("campaignKey") or campaign_id or "?")
+            if not _SAFE_ID.match(campaign_id):
+                failures.append(f"{key}: 活动 ID 格式异常")
+                continue
+            reply = self.send("POST", f"{self.base}{CAMPAIGNS_PATH}/{campaign_id}/claim", self._headers())
+            if reply.status in (401, 403):
+                return self._auth_error(reply)
+            if reply.status == 429 or reply.status >= 500:
+                failures.append(f"{key}: HTTP {reply.status}")
+                continue
+            data = reply.dict.get("data") if isinstance(reply.dict.get("data"), dict) else reply.dict
+            if reply.ok and isinstance(data, dict) and data.get("status") == "CLAIMED":
+                total += _amount(data) or _amount(campaign)
+                keys.append(key)
+            else:
+                failures.append(f"{key}: {reply.error(100)}")
+        gained = int(round(total))
+        detail = {"campaigns": keys, "failures": failures}
+        if failures and not keys:
+            return AdapterResult(result="failed", code="claim_failed",
+                                 message="领取失败：" + "；".join(failures), detail=detail)
+        message = f"签到成功 +{gained} Credits" if gained else "签到成功"
+        if keys:
+            message += f"（{'、'.join(keys)}）"
+        if failures:
+            message += f"；另有 {len(failures)} 个活动领取失败"
+        return AdapterResult(result="ok", gained_points=gained, message=message, detail=detail)
+
+    def _checkin(self) -> AdapterResult:
+        reply = self._fetch()
+        if reply.status in (401, 403):
+            return self._auth_error(reply)
+        if reply.status == 429 or reply.status >= 500:
+            return self._rate_limited(reply)
+        if not (reply.ok and isinstance(reply.body, dict)):
+            return AdapterResult(result="failed", code=str(reply.status),
+                                 message=f"查询活动失败：HTTP {reply.status} {reply.error(120)}")
+        picked = select_campaigns(reply.body, time.time())
+        if picked["todo"]:
+            if self.dry_run:
+                amount = int(round(sum(_amount(c) for c in picked["todo"])))
+                return AdapterResult(result="dry_run", message=f"dry_run：可领取 {amount} Credits，未发起领取")
+            return self._claim_all(picked["todo"])
+        if picked["claimed"]:
+            return AdapterResult(result="already", message="今日已领取 Credits")
+        return self._nothing_to_claim(picked)
+
+    def _refresh_manual(self) -> AdapterResult:
+        if not self.refresh_token:
+            return AdapterResult(result="failed", code="no_refresh_token", message="凭据里没有 refresh_token，无法续期")
+        if self._refresh():
+            return AdapterResult(result="ok", code="0", message="token 已续期，新凭据已写回账号")
+        return AdapterResult(result="no_session", session_valid=False,
+                             message="续期失败：服务端拒绝了 refresh_token，请打开 Qoder 桌面端重新登录后更新凭据")

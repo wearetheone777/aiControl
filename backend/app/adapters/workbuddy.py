@@ -1,0 +1,893 @@
+"""WorkBuddy / CodeBuddy 每日签到与成长中心适配器。
+
+签到链路来自 Maquer/workbuddy-checkin 与 88lin/workbuddy-auto-signin（均为 MIT）：
+查状态 → 未签才领取 → 回查确认 → 查余额；accessToken 过期前用 refreshToken 续期并回写账号库。
+国内版有每日签到；国际版（domain 是 workbuddy.ai）没有签到活动，签到返回 inactive，余额仍可查。
+
+成长中心（任务领奖、Buddy 旅行、补登卡、连登兑换、开盲盒）的接口与判定来自
+88lin/workbuddy-auto-signin 的 run_growth（MIT）：先查再做、每次运行里不可逆的动作只做一次、
+状态认不出来就不动。代码为独立实现。错误分类（11140 账号受限、11-128 渠道拦截、企业号 403）
+取自 L0NE-6/WorkBuddy-Daily 的公开源码，只采用接口与错误码这类事实。
+参考实现里用小程序请求头的那条"多端任务"通道、以及消耗能量的"开 Buddy 盲盒"没有做。
+
+凭据 JSON 与客户端 auth 文件同构，扁平或嵌套（auth / account）都认：
+  {"accessToken": "...", "refreshToken": "...", "expiresAt": 0, "domain": "...",
+   "uid": "...", "enterpriseId": "...", "nickname": "..."}
+"""
+from __future__ import annotations
+
+import math
+import re
+import time
+import uuid
+from dataclasses import replace
+from datetime import date
+
+from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult
+from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick
+from .http import HttpAdapter, NetworkError, dig
+
+CN_ENDPOINT = "https://copilot.tencent.com"
+INTL_ENDPOINT = "https://www.workbuddy.ai"
+STATUS_PATHS = ("/v2/billing/meter/checkin-activity-status", "/v2/billing/meter/checkin-status")
+CLAIM_PATH = "/v2/billing/meter/daily-checkin"
+RESOURCE_PATH = "/billing/meter/get-user-resource-summary"
+REFRESH_PATH = "/v2/plugin/auth/token/refresh"
+REFRESH_MARGIN = 5 * 24 * 3600     # 过期前 5 天就续期：服务端可能提前撤销旧 token
+SESSION_DEAD_MARKERS = ("Offline user session not found", "12153")
+CLIENT_UA = "CLI/2.63.2 CodeBuddy/2.63.2"
+_IN_FLIGHT_MESSAGES = ("请求处理中", "请求处理中，请勿重复操作")
+_ALREADY_MESSAGE = re.compile(
+    r"^(?:您|你)?(?:今日|今天)?(?:已经|已)(?:签到(?:过)?|签过|打卡(?:过)?)(?:了)?(?:$|[。！!，,；;\s])")
+# 平台把请求整体拒掉的两种业务码
+RESTRICTED_CODE = 11140           # 账号受限（要同时带明确的受限文案；这个码也承载模型级限流）
+CHANNEL_CODE = "11-128"           # 渠道指纹拦截：只接受官方客户端发出的请求
+_RATE_WORDS = ("rate limit", "rate-limit", "too many requests", "usage limit", "请求过于频繁", "限流")
+_RESTRICTED_WORDS = ("request illegal", "account restricted", "account is restricted",
+                     "account has been restricted", "restricted account", "account illegal", "unusual activity",
+                     "账号受限", "账号被限制", "账号存在异常行为", "账号异常", "账号非法", "账户受限",
+                     "账户被限制", "账户异常", "已被限制使用")
+
+# ---- 成长中心（88lin/workbuddy-auto-signin 的 run_growth）----
+GROWTH_BASE = "/v2/activity/growth"
+LEVEL_TASKS_PATH = "/activity/growth/tasks"   # 等级任务在旧前缀下，没有 /v2；接口不存在的账号回 400 / 404
+ACCEPT_BATCH = 20                              # 接单接口一批最多带 20 个任务码
+MAKEUP_MAX_PER_RUN = 1                         # 补登卡一轮最多用一张
+MAKEUP_ACTIVITY_START = date(2026, 6, 17)      # 补登活动的上线日，之前的日子不在可补范围内
+# 连登兑换三档：(档位标识, /redeem/summary 的状态字段前缀, 展示名, 天数)。
+# tier 传的是档位标识字符串；天数只在标识被判为不认识时用来再提交一次
+REDEEM_TIERS = (("7d", "starter", "入门", 7), ("14d", "advanced", "进阶", 14), ("28d", "legendary", "巅峰", 28))
+_REDEEM_REWARDS = {"7d": "+2 能量 +1 补登卡 +1 次抽奖", "14d": "+50 积分 +3 能量 +1 补登卡 +1 次抽奖",
+                   "28d": "+150 积分 +5 能量 +1 补登卡 +1 次抽奖"}
+_SAFE_CODE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")   # 任务码要拼进请求路径，只放行这类字符
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _int(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return int(round(value))
+
+
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _text(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def refusal_kind(reply) -> str:
+    """"channel"（渠道指纹被拦）/ "restricted"（账号受限）/ ""。
+
+    11140 这个码也承载模型级限流，所以必须同时带明确的受限文案才算账号受限；
+    只读结构化的错误字段，不扫描整段响应正文。
+    """
+    message = " ".join(_text(dig(reply.body, key)) for key in ("msg", "message", "displayMsg", "displayTips")).lower()
+    code = reply.business_code()
+    if code == CHANNEL_CODE or any(m in message for m in ("unapproved channel", "illegal api invocation", "渠道限制")):
+        return "channel"
+    if code in (RESTRICTED_CODE, str(RESTRICTED_CODE)) and message:
+        if any(m in message for m in _RATE_WORDS):
+            return ""
+        return "restricted" if any(m in message for m in _RESTRICTED_WORDS) else ""
+    return ""
+
+
+def refused(kind: str) -> AdapterResult:
+    """渠道拦截和账号受限都是当天的终态：再试也不会过，反复触发还可能加重风控。"""
+    if kind == "channel":
+        return AdapterResult(result="channel_blocked", code=CHANNEL_CODE,
+                             message="平台拦截了本次请求（11-128：只接受官方客户端发出的请求）；当天不再重试")
+    return AdapterResult(result="restricted", code=str(RESTRICTED_CODE),
+                         message="账号受限（11140）：请在 WorkBuddy 客户端里确认账号状态")
+
+
+def enterprise_denied(reply) -> bool:
+    """企业版账号没有个人成长体系：成长接口一律 403，签到接口回 400 code 10001「企业账号不支持该操作」。"""
+    if reply.status == 403:
+        return ("growth system" in reply.text or "personal user" in reply.text
+                or ("成长" in reply.text and "个人" in reply.text))
+    return (reply.status == 400 and reply.business_code() == 10001
+            and ("企业" in reply.text or "enterprise" in reply.text.lower()))
+
+
+def _client_token() -> str:
+    """兑换、抽奖接口要求的防重放 token：服务端只拿它做幂等去重，缺了会直接 400。"""
+    return f"u-{uuid.uuid4()}"
+
+
+def makeup_candidates(streak_body, heat_body) -> list[str]:
+    """从活跃日历里找出可以补登的日子：当月、今天之前、活动上线之后、活跃分为 0，且还没补过。最近的在前。
+
+    /streak 的 makeup_dates 是已经补过的日子，不能当待办清单；真正的断点来自 /heatmap 里 score == 0 的日期。
+    今天用 heatmap.today 里的服务端日期，免得本机时区把月初算错。日历缺项不当作 0 分，
+    结构对不上就抛 ValueError——补登卡有限，不能靠猜去消耗。
+    """
+    def parse(value, what: str) -> date:
+        if not isinstance(value, str) or not _DATE.match(value):
+            raise ValueError(f"{what}格式无效")
+        return date.fromisoformat(value)
+
+    today = dig(heat_body, "today")
+    if not isinstance(today, dict):
+        raise ValueError("活跃日历缺少服务端日期")
+    today = parse(today.get("date"), "服务端日期")
+    launch = parse(dig(streak_body, "launch_date"), "活动上线日")
+    streak = dig(streak_body, "streak")
+    if not isinstance(streak, dict):
+        raise ValueError("连登状态格式无效")
+    made_up = streak.get("makeup_dates", [])
+    if not isinstance(made_up, list):
+        raise ValueError("已补登记录格式无效")
+    made_up = {parse(value, "已补登日期") for value in made_up}
+    cells = dig(heat_body, "cells")
+    if not isinstance(cells, list):
+        raise ValueError("活跃日历缺少日期列表")
+    scores: dict[date, float] = {}
+    for cell in cells:
+        if not isinstance(cell, dict):
+            raise ValueError("活跃日历记录格式无效")
+        day, score = parse(cell.get("date"), "日历日期"), cell.get("score")
+        if not _number(score) or not math.isfinite(score) or score < 0:
+            raise ValueError("活跃日历分数无效")
+        if day in scores and scores[day] != score:
+            raise ValueError("活跃日历同一日期的记录冲突")
+        scores[day] = score
+    start = max(today.replace(day=1), launch, MAKEUP_ACTIVITY_START)
+    return sorted((day.isoformat() for day, score in scores.items()
+                   if start <= day < today and score == 0 and day not in made_up), reverse=True)
+
+
+class _Stop(Exception):
+    """内部控制流：登录失效、渠道拦截、账号受限、被服务端拒绝。当前子项记下 result，后面的子项不再执行。"""
+
+    def __init__(self, result: AdapterResult):
+        super().__init__(result.message)
+        self.result = result
+
+
+class WorkBuddyAdapter(HttpAdapter):
+    platform_key = "workbuddy"
+    platform_name = "WorkBuddy"
+    capabilities = ("probe", "checkin", "balance", "claim", "growth")
+
+    def prepare(self) -> None:
+        super().prepare()
+        # 嵌套对象里的同名字段优先，扁平字段作补充
+        auth = {**self.cred, **nested(self.cred, "auth")}
+        account = {**self.cred, **nested(self.cred, "account")}
+        self.access = pick(auth, "accessToken", "access_token", "token")
+        self.refresh_token = pick(auth, "refreshToken", "refresh_token")
+        self.domain = pick(auth, "domain").lower()
+        self.uid = pick(account, "uid", "userId")
+        self.enterprise_id = pick(account, "enterpriseId")
+        self.nickname = pick(account, "nickname", "name")
+        if not self.access:
+            raise CredentialError("缺少 accessToken")
+        expires = auth.get("expiresAt")
+        if isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires > 0:
+            self.expires_at = float(expires)
+        else:
+            self.expires_at = jwt_exp(self.access)   # 凭据没写 expiresAt 时，从 JWT 的 exp 里读
+        intl_domain = self.domain == "workbuddy.ai" or self.domain.endswith(".workbuddy.ai")
+        self.intl = intl_domain or pick(self.cred, "edition") == "intl"
+        self.endpoint = pick(self.cred, "endpoint") or (INTL_ENDPOINT if self.intl else CN_ENDPOINT)
+        self._session_dead = False
+
+    def _headers(self) -> dict:
+        headers = {"Authorization": f"Bearer {self.access}", "Accept": "application/json",
+                   "Content-Type": "application/json", "User-Agent": CLIENT_UA}
+        if self.uid:
+            headers["X-User-Id"] = self.uid
+        if self.enterprise_id:
+            headers["X-Enterprise-Id"] = self.enterprise_id
+            headers["X-Tenant-Id"] = self.enterprise_id
+        if self.domain:
+            headers["X-Domain"] = self.domain
+        return headers
+
+    def _refresh(self) -> bool:
+        """用 refreshToken 换新 accessToken。会话被服务端下线（12153）时记下，不再重试。"""
+        if not self.refresh_token:
+            return False
+        headers = {"X-Refresh-Token": self.refresh_token, "X-Auth-Refresh-Source": "workbuddy",
+                   "Accept": "application/json", "Content-Type": "application/json", "User-Agent": CLIENT_UA}
+        if self.enterprise_id:
+            headers["X-Enterprise-Id"] = self.enterprise_id
+        reply = self.send("POST", self.endpoint + REFRESH_PATH, headers, {})
+        if reply.status in (401, 403) or any(m in reply.text for m in SESSION_DEAD_MARKERS):
+            self._session_dead = True
+            return False
+        access = pick(reply.dict, "accessToken", "access_token", "token")
+        if not (reply.ok and access):
+            return False
+        self.access = access
+        self.refresh_token = pick(reply.dict, "refreshToken", "refresh_token") or self.refresh_token
+        self.domain = pick(reply.dict, "domain").lower() or self.domain
+        expires_in = _int(reply.dict.get("expiresIn"))
+        if expires_in > 0:
+            self.expires_at = time.time() + expires_in
+        if not self.uid:
+            self.uid = jwt_uid(self.access)
+        self.credential_update = {"accessToken": self.access, "refreshToken": self.refresh_token,
+                                  "domain": self.domain, "expiresAt": self.expires_at}
+        if self.uid:
+            self.credential_update["uid"] = self.uid
+        return True
+
+    def _token_due(self) -> bool:
+        return bool(self.expires_at) and time.time() + REFRESH_MARGIN > self.expires_at
+
+    def _status_once(self):
+        """主端点不通再试备用端点。返回 (状态 dict | None, "auth" | "dead" | "channel" | "restricted" | "other" | None, reply)。"""
+        last = None
+        for path in STATUS_PATHS:
+            reply = self.send("POST", self.endpoint + path, self._headers(), {})
+            last = reply
+            # 会话已被服务端下线、渠道拦截、账号受限：续期都救不回来，先于 401 判断，免得白发一次续期请求
+            kind = "dead" if any(m in reply.text for m in SESSION_DEAD_MARKERS) else refusal_kind(reply)
+            if kind:
+                self._session_dead = kind == "dead"
+                return None, kind, reply
+            if reply.business_ok():
+                status = self._normalize(reply.body)
+                if status["today_checked_in"] is not None:
+                    return status, None, reply
+            if reply.status in (401, 403):
+                return None, "auth", reply
+        return None, "other", last
+
+    @staticmethod
+    def _normalize(body) -> dict:
+        """字段可能放在 data 里也可能放在根上，snake_case 与 camelCase 都认。"""
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+
+        def first(*keys):
+            for source in (data, body):
+                for key in keys:
+                    if key in source and source[key] is not None:
+                        return source[key]
+            return None
+
+        def flag(*keys):
+            value = first(*keys)
+            return None if value is None else bool(value)
+
+        def text(*keys):
+            value = first(*keys)
+            return value.strip() if isinstance(value, str) else ""
+
+        return {
+            "active": flag("active", "Active"),
+            "today_checked_in": flag("today_checked_in", "todayCheckedIn"),
+            "streak_days": _int(first("streak_days", "streakDays")),
+            "daily_credit": _int(first("daily_credit", "dailyCredit")),
+            "today_credit": _int(first("today_credit", "todayCredit")),
+            "total_credits": _int(first("total_credits", "totalCredits")),
+            "activity_name": text("activity_name", "activityName"),
+        }
+
+    def _status(self):
+        """查状态；鉴权失败且有 refreshToken 时续期一次再查。"""
+        status, error, reply = self._status_once()
+        if error == "auth" and self.refresh_token and self._refresh():
+            status, error, reply = self._status_once()
+        return status, error, reply
+
+    def _status_error(self, error: str | None, reply) -> AdapterResult | None:
+        if error is None:
+            return None
+        if error == "dead":
+            return AdapterResult(result="no_session", session_valid=False, code="12153",
+                                 message="会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据")
+        if error in ("channel", "restricted"):
+            return refused(error)
+        if error == "auth":
+            return AdapterResult(result="no_session", session_valid=False, code=str(reply.status if reply else 401),
+                                 message="登录态失效且续期失败，请重新登录 WorkBuddy 后更新凭据")
+        return AdapterResult(result="cooldown", code=str(reply.status if reply else 0), retry_after=300,
+                             message=f"签到状态查询失败（{reply.error() if reply else '无响应'}），稍后自动重试")
+
+    def _probe(self) -> AdapterResult:
+        if self._token_due() and not self._refresh() and self._session_dead:
+            return self._status_error("dead", None)
+        status, error, reply = self._status()
+        failed = self._status_error(error, reply)
+        if failed:
+            return failed
+        checked = status["today_checked_in"]
+        return AdapterResult(result="ok", message=f"登录态正常，今日{'已' if checked else '未'}签到",
+                             detail={**expiry_detail(self.expires_at), "edition": "intl" if self.intl else "cn",
+                                     "today_checked_in": checked, "today_credits": status["today_credit"]})
+
+    def _checkin(self) -> AdapterResult:
+        if self.intl:
+            return AdapterResult(result="inactive", code="intl",
+                                 message="WorkBuddy 国际版没有每日签到活动")
+        if self._token_due():
+            self._refresh()
+        status, error, reply = self._status()
+        failed = self._status_error(error, reply)
+        if failed:
+            return failed
+        if status["today_checked_in"]:
+            return self._with_balance(AdapterResult(result="already", streak_days=status["streak_days"],
+                                                     message="今日已签到"))
+        if status["active"] is False:
+            return AdapterResult(result="inactive", message="签到活动未开启")
+        if self.dry_run:
+            return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起领取")
+
+        reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
+        blocked = refusal_kind(reply)
+        if not blocked and reply.status in (401, 403) and self.refresh_token and self._refresh():
+            reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
+            blocked = refusal_kind(reply)
+        if blocked:
+            # 渠道拦截、账号受限都早于"登录失效"判断：它们续期也救不回来，也不该把账号标成过期
+            return refused(blocked)
+        if reply.status in (401, 403) or any(m in reply.text for m in SESSION_DEAD_MARKERS):
+            return AdapterResult(result="no_session", session_valid=False, code=str(reply.business_code() or reply.status),
+                                 message="登录态失效，请重新登录 WorkBuddy 后更新凭据")
+        if enterprise_denied(reply):
+            return AdapterResult(result="inactive", code="10001", message="企业版账号不支持每日签到")
+        if reply.status == 429:
+            message = str(reply.dict.get("msg") or "").strip()
+            in_flight = message in _IN_FLIGHT_MESSAGES
+            return AdapterResult(result="cooldown", code=str(reply.business_code() or reply.status), retry_after=60,
+                                 message="领取正在处理中，稍后回查确认" if in_flight else "请求过于频繁（429），稍后自动重试")
+        if reply.status >= 500:
+            return AdapterResult(result="cooldown", code=str(reply.status), retry_after=300,
+                                 message=f"服务端异常（HTTP {reply.status}），稍后自动重试")
+        if not reply.business_ok():
+            message = str(reply.dig("msg") or reply.dict.get("message") or "").strip()
+            if _ALREADY_MESSAGE.match(message):
+                return self._with_balance(AdapterResult(result="already", code=str(reply.business_code()),
+                                                         message="今日已签到"))
+            return AdapterResult(result="failed", code=str(reply.business_code()),
+                                 message=f"领取失败：code={reply.business_code()} {reply.error(120)}")
+
+        # 领取接口回了成功，以回查到的状态为准（和参考实现一致，避免把处理中记成已签）
+        status, error, reply = self._status()
+        if error or not status["today_checked_in"]:
+            return AdapterResult(result="cooldown", code="unconfirmed", retry_after=120,
+                                 message="领取已提交，回查尚未确认到账，稍后自动确认")
+        gained = status["today_credit"] or status["daily_credit"]
+        return self._with_balance(AdapterResult(result="ok", gained_points=gained, streak_days=status["streak_days"],
+                                                 message="签到成功（已回查确认）"))
+
+    def _balance(self) -> AdapterResult:
+        reply = self.send("POST", self.endpoint + RESOURCE_PATH, self._headers(), {})
+        points = reply.dig("TotalCredits") if reply.business_ok() else None
+        if not isinstance(points, (int, float)) or isinstance(points, bool) or points < 0:
+            return AdapterResult(result="failed", code=str(reply.business_code() or reply.status),
+                                 message=f"余额查询失败（{reply.error(100)}）")
+        points = _int(points)
+        return AdapterResult(result="ok", points_before=points, points_after=points,
+                             message="余额查询成功", detail={"points": points})
+
+    def _refresh_manual(self) -> AdapterResult:
+        if not self.refresh_token:
+            return AdapterResult(result="failed", code="no_refresh_token", message="凭据里没有 refreshToken，无法续期")
+        if self._refresh():
+            return AdapterResult(result="ok", code="0", message="accessToken 已续期，新凭据已写回账号")
+        if self._session_dead:
+            return AdapterResult(result="no_session", session_valid=False, code="12153",
+                                 message="会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据")
+        return AdapterResult(result="failed", message="续期失败：服务端拒绝了 refreshToken，请重新登录后更新凭据")
+
+    # ------------------------------------------------------------------ 成长中心
+    def claim(self, max_writes: int | None = None) -> AdapterResult:
+        """只领任务奖励：不接新任务、不碰旅行和其余子项（给"领任务奖励"这个单独的动作用）。"""
+        return self.growth({"tasks": "auto"}, max_writes, claim_only=True)["tasks"]
+
+    def growth(self, items: dict[str, str], max_writes: int | None = None, claim_only: bool = False) -> dict[str, AdapterResult]:
+        """逐项执行成长中心，每项一个结果。
+
+        items 是 {子项: off | inspect | auto}：inspect 只发查询，auto 才发写请求；max_writes 限这次调用最多发多少个
+        写请求（None 不限）。一项中途遇到登录失效 / 渠道拦截 / 账号受限 / 被服务端拒绝时，后面的子项记同一个结果、不再执行。
+        dry_run 下全部按 inspect 跑。
+        """
+        wanted = [key for key in GROWTH_ITEMS if items.get(key, "off") != "off"]
+        if not wanted:
+            return {}
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {key: AdapterResult(result="failed", code="no_credential", message=f"凭据不可用：{e}")
+                    for key in wanted}
+        if self.intl:
+            return {key: AdapterResult(result=UNSUPPORTED, code="intl",
+                                       message="WorkBuddy 国际版的成长中心接口尚未接入，本项不执行")
+                    for key in wanted}
+        modes = {key: "inspect" if self.dry_run else items[key] for key in wanted}
+        self._writes_left = 10 ** 9 if max_writes is None else max(0, int(max_writes))
+        self.writes = 0
+        out: dict[str, AdapterResult] = {}
+        steps = {
+            "tasks": lambda mode: self._task_rewards(mode, accept=not claim_only),
+            "travel": self._travel,
+            "makeup_card": self._makeup,
+            "streak_exchange": self._redeem,
+            "blind_box": self._blind_box,
+        }
+        try:
+            if self._token_due() and not self._refresh() and self._session_dead:
+                raise _Stop(self._status_error("dead", None))
+            for key in wanted:
+                out[key] = steps[key](modes[key])
+            self._refresh_balance(out)
+        except _Stop as stop:
+            for key in wanted[len(out):]:
+                out[key] = replace(stop.result)
+        except NetworkError as e:
+            for key in wanted[len(out):]:
+                out[key] = AdapterResult(result="cooldown", code="network", retry_after=300,
+                                         message=f"网络不可达，稍后自动重试（{e}）")
+        for res in out.values():
+            res.attempts = max(self._requests, 1)
+            if self.credential_update:
+                res.detail.setdefault("credential_update", dict(self.credential_update))
+            if self.dry_run and res.detail.get("actionable"):
+                res.result = "dry_run"
+                res.message = "dry_run：" + res.message.replace("（只查不做）", "，未发起写请求")
+        return out
+
+    def _refresh_balance(self, out: dict[str, AdapterResult]) -> None:
+        """有积分到账时回读一次余额，挂到最后一个有到账的子项上；读不到不影响已经拿到的结论。"""
+        gained = [res for res in out.values() if res.gained_points > 0]
+        if not gained:
+            return
+        try:
+            balance = self._balance()
+        except NetworkError:
+            return
+        if balance.result == "ok":
+            gained[-1].points_after = balance.points_after
+            gained[-1].detail["points"] = balance.points_after
+
+    # ---- 成长中心的请求骨架 ----
+    def _g_call(self, method: str, path: str, body: dict | None = None, benign: tuple[int, ...] = ()):
+        """成长中心的一次请求。
+
+        401 且续期成功时原样重发一次（被拒的那一次服务端没有处理过，不算重试写操作）。之后仍然 401 / 403、
+        渠道拦截、账号受限、会话被下线，都抛 _Stop 终止本轮；benign 里的状态码是调用方预料之中的，交给它判断。
+        """
+        url = self.endpoint + path
+        for _attempt in range(2):
+            headers = self._headers()      # 续期后 accessToken 变了，每次都要重新拼请求头
+            reply = self.send(method, url, headers, body) if body is not None else self.send(method, url, headers)
+            if reply.status != 401 or not self.refresh_token or not self._refresh():
+                break
+        if reply.status not in benign:
+            self._g_check(reply)
+        return reply
+
+    def _g_check(self, reply) -> None:
+        kind = "dead" if any(m in reply.text for m in SESSION_DEAD_MARKERS) else refusal_kind(reply)
+        if kind:
+            self._session_dead = kind == "dead"
+            raise _Stop(self._status_error(kind, reply))
+        if reply.status == 403 and enterprise_denied(reply):
+            raise _Stop(AdapterResult(result="inactive", code="enterprise",
+                                      message="企业版账号没有个人成长中心，成长中心不执行"))
+        if reply.status in (401, 403):
+            # 403 只说明这次操作被拒（权限或活动条件），不能据此判断登录过期；两种都终止本轮，等下一轮再试
+            if reply.status == 401:
+                raise _Stop(AdapterResult(result="no_session", session_valid=False, code="401",
+                                          message="登录态失效且续期失败，请重新登录 WorkBuddy 后更新凭据"))
+            raise _Stop(AdapterResult(result="failed", code="403",
+                                      message=f"服务端拒绝了本次操作（HTTP 403）：{reply.error(120)}"))
+
+    def _g_write(self, path: str, body: dict, benign: tuple[int, ...] = ()):
+        """发一个会改变平台状态的请求。今日写请求额度已用完时返回 None，不发请求。"""
+        if self._writes_left <= 0:
+            return None
+        reply = self._g_call("POST", path, body, benign)
+        self._writes_left -= 1
+        self.writes += 1
+        self._item_writes += 1
+        return reply
+
+    @staticmethod
+    def _failed(reply, label: str) -> AdapterResult:
+        """一个接口没成功：限流和服务端异常稍后重试，其余按失败（同一轮里不再重试这个写操作）。"""
+        code = str(reply.business_code() or reply.status)
+        if reply.status == 429 or reply.status >= 500:
+            return AdapterResult(result="cooldown", code=code, retry_after=60 if reply.status == 429 else 300,
+                                 message=f"{label}失败（HTTP {reply.status}），稍后自动重试")
+        return AdapterResult(result="failed", code=code, message=f"{label}失败：{reply.error(120)}")
+
+    def _capped(self) -> AdapterResult:
+        return AdapterResult(result="cooldown", code="write_cap",
+                             message="成长中心今日的写请求已达上限，其余操作明天继续")
+
+    # ---- 子项内的记账 ----
+    def _begin(self) -> None:
+        self._gain, self._notes, self._failures = 0, [], []
+        self._item_writes, self._done = 0, False
+
+    def _note(self, text: str) -> None:
+        self._notes.append(text)
+
+    def _inspect(self, summary: str) -> AdapterResult:
+        """有事情可做，但这一项是只查不做。"""
+        return self._outcome(AdapterResult(result="already", message=f"{summary}（只查不做）", detail={"actionable": True}))
+
+    def _outcome(self, result: AdapterResult) -> AdapterResult:
+        """把这一项累计的到账积分、写请求数和明细挂到结果上，明细拼进 message。"""
+        result.gained_points, result.writes = self._gain, self._item_writes
+        result.detail.update(notes=list(self._notes), failures=list(self._failures))
+        notes, more = self._notes[:6], max(0, len(self._notes) - 6)
+        parts = ["；".join(notes) + (f" 等 {len(self._notes)} 项" if more else "")]
+        if self._failures:
+            parts.append(f"{len(self._failures)} 项没成功：" + "；".join(self._failures[:3]))
+        tail = "；".join(p for p in parts if p)
+        if tail:
+            result.message += "：" + tail
+        return result
+
+    # ---- 任务领奖 ----
+    @staticmethod
+    def _status_of(task: dict) -> str:
+        return str(task.get("accept_status") or task.get("status") or "").lower()
+
+    @classmethod
+    def _claimable(cls, task: dict) -> bool:
+        """已完成且未领。以 accept_status 为准；状态字段延迟翻转时看进度是否达标。"""
+        status = cls._status_of(task)
+        if task.get("locked") or task.get("claimed") or status in ("claimed", "locked"):
+            return False
+        progress = task.get("progress") if isinstance(task.get("progress"), dict) else {}
+        target, current = _int(progress.get("target")), _int(progress.get("current"))
+        return status == "completed" or (target > 0 and current >= target)
+
+    def _take_reward(self, path: str, fallback_credit, title: str) -> AdapterResult | None:
+        """领一份任务奖励。返回 None 表示领到了或本来就已领过；被限流 / 服务端异常 / 写请求额度用完时返回对应结果。"""
+        reply = self._g_write(path, {})
+        if reply is None:
+            return self._capped()
+        if reply.status == 429 or reply.status >= 500:
+            return self._failed(reply, f"领任务奖「{title}」")
+        if not reply.business_ok() or not isinstance(reply.body, dict):
+            self._failures.append(f"「{title}」{reply.error(100)}")
+            return None
+        self._done = True
+        if reply.dig("already_claimed"):
+            self._note(f"「{title}」已领过")
+            return None
+        credit = reply.dig("credit")
+        got = _int(credit) if _number(credit) else _int(fallback_credit)
+        self._gain += got
+        self._note(f"「{title}」+{got} 积分")
+        return None
+
+    def _task_rewards(self, mode: str, accept: bool = True) -> AdapterResult:
+        self._begin()
+        reply = self._g_call("GET", GROWTH_BASE + "/tasks")
+        if not reply.business_ok():
+            return self._failed(reply, "查任务列表")
+        tasks = [t for t in (dig(reply.body, "tasks") or [])
+                 if isinstance(t, dict) and _SAFE_CODE.match(str(t.get("task_code") or ""))]
+        titles = {t["task_code"]: _text(t.get("title")) or t["task_code"] for t in tasks}
+        rewards = [t for t in tasks if self._claimable(t)]
+        fresh = [t["task_code"] for t in tasks if not t.get("locked") and self._status_of(t) == "not_accepted"]
+        if mode != "auto":
+            summary = f"可领任务奖 {len(rewards)} 项" if rewards else "没有可领的任务奖励"
+            if accept and fresh:
+                summary += f"，{len(fresh)} 项任务待接单"
+            return self._inspect(summary) if rewards or (accept and fresh) else self._outcome(
+                AdapterResult(result="already", message="没有可领的任务奖励"))
+
+        # 先领奖（纯收益），再接单：写请求额度不够时至少把到手的奖励领掉
+        for task in rewards:
+            code, title = task["task_code"], titles[task["task_code"]]
+            stopped = self._take_reward(f"{GROWTH_BASE}/tasks/{code}/claim", task.get("reward_credit"), title)
+            if stopped:
+                return self._outcome(stopped)
+        # 等级任务：旧前缀下的另一份任务表，同样只补领已完成未领的
+        levels = self._g_call("GET", LEVEL_TASKS_PATH, None, benign=(400, 404))
+        if levels.business_ok() and isinstance(dig(levels.body, "tasks"), list):
+            for task in dig(levels.body, "tasks"):
+                if not isinstance(task, dict) or not self._claimable(task):
+                    continue
+                code = str(task.get("code") or task.get("task_code") or "")
+                if not _SAFE_CODE.match(code):
+                    continue
+                stopped = self._take_reward(f"{LEVEL_TASKS_PATH}/{code}/claim",
+                                            task.get("reward_credit"), _text(task.get("title")) or code)
+                if stopped:
+                    return self._outcome(stopped)
+        if accept:
+            for i in range(0, len(fresh), ACCEPT_BATCH):
+                batch = fresh[i:i + ACCEPT_BATCH]
+                reply = self._g_write(GROWTH_BASE + "/tasks/accept", {"task_codes": batch})
+                if stopped := self._accept_result(reply, batch, titles):
+                    return self._outcome(stopped)
+        if self._failures and not self._notes:
+            return self._outcome(AdapterResult(result="failed", code="claim_failed", message="任务领奖没有成功的项"))
+        if not self._notes:
+            return self._outcome(AdapterResult(result="already", message="没有可领的任务奖励"))
+        return self._outcome(AdapterResult(result="ok", code="0", message="任务领奖完成"))
+
+    def _accept_result(self, reply, batch: list[str], titles: dict) -> AdapterResult | None:
+        """处理一次接单的响应；写请求额度用完时返回 write_cap。"""
+        if reply is None:
+            return self._capped()
+        if reply.status == 429 or reply.status >= 500:
+            return self._failed(reply, "接任务单")
+        results = dig(reply.body, "results") if reply.business_ok() else None
+        if not isinstance(results, list):
+            results = [{"task_code": code, "status": "ok" if reply.business_ok() else "error"} for code in batch]
+        accepted = [r.get("task_code") for r in results if isinstance(r, dict) and r.get("status") != "error"]
+        if accepted:
+            self._done = True
+            self._note("接下任务 " + "、".join(f"「{titles.get(code, code)}」" for code in accepted))
+        for row in results:
+            if isinstance(row, dict) and row.get("status") == "error":
+                self._failures.append(f"接任务「{titles.get(row.get('task_code'), row.get('task_code'))}」"
+                                      f"{_text(row.get('message'))}")
+        return None
+
+    # ---- Buddy 旅行 ----
+    @staticmethod
+    def _travel_eta(reply) -> str:
+        location = reply.dig("location")
+        name = location.get("name") if isinstance(location, dict) else None
+        text = f"Buddy 旅行中（{name if isinstance(name, str) and name else '?'})"
+        arrive, now = reply.dig("arrive_at"), reply.dig("server_now")
+        try:
+            left = float(arrive) - float(now)
+        except (TypeError, ValueError, OverflowError):
+            return text
+        if not math.isfinite(left):
+            return text
+        if left <= 0:
+            return text + "，已到达待领取"
+        minutes = int(round(left / 60))
+        return text + (f"，约 {max(1, minutes)} 分钟后回" if minutes < 60 else f"，约 {left / 3600:.1f} 小时后回")
+
+    def _travel(self, mode: str) -> AdapterResult:
+        self._begin()
+        reply = self._g_call("GET", GROWTH_BASE + "/buddy/travel/status")
+        state = reply.dig("state")
+        if not reply.business_ok():
+            return self._failed(reply, "查旅行状态")
+        if state not in ("idle", "traveling", "arrived"):
+            # 状态认不出来就不动 Buddy：派出会覆盖旅行记录
+            return AdapterResult(result="failed", code="travel_state",
+                                 message=f"旅行状态无法识别（{state!r}），本轮不派 Buddy")
+
+        if state == "traveling":
+            return self._outcome(AdapterResult(result="already", message=self._travel_eta(reply)))
+        if state == "arrived":
+            if mode != "auto":
+                return self._inspect("Buddy 已带回礼物，可以领取")
+            claim = self._g_write(GROWTH_BASE + "/buddy/travel/claim", {"record_id": reply.dig("record_id")})
+            if claim is None:
+                return self._outcome(self._capped())
+            reward = claim.dig("reward_credit")
+            if claim.business_ok() and _number(reward):
+                self._done = True
+                self._gain += _int(reward)
+                self._note(f"领旅行礼物 +{_int(reward)} 积分")
+                state = "idle"      # 确认领到之后才允许派出
+            elif claim.status == 429 or claim.status >= 500:
+                return self._outcome(self._failed(claim, "领旅行礼物"))
+            else:
+                # 没领到就不派 Buddy，免得覆盖还没领的礼物
+                return self._outcome(AdapterResult(
+                    result="failed", code=str(claim.business_code() or claim.status),
+                    message=f"领旅行礼物失败：{claim.error(100)}"))
+
+        if state == "idle" and bool(reply.dig("daily_limit_reached")):
+            self._note("今日旅行名额已用完")
+        elif state == "idle":
+            if mode != "auto":
+                return self._inspect("Buddy 空闲，可以派出")
+            config = self._g_call("GET", GROWTH_BASE + "/buddy/travel/config")
+            if not config.business_ok():
+                return self._outcome(self._failed(config, "查旅行配置"))
+            locations = dig(config.body, "locations")
+            first = locations[0] if isinstance(locations, list) and locations and isinstance(locations[0], dict) else None
+            if not first or first.get("id") is None:
+                return self._outcome(AdapterResult(result="failed", code="no_location",
+                                                    message="旅行配置里没有可去的地点，本轮不派 Buddy"))
+            depart = self._g_write(GROWTH_BASE + "/buddy/travel/depart", {"location_id": first["id"]}, benign=(403,))
+            if depart is None:
+                return self._outcome(self._capped())
+            message = _text(depart.dig("msg"))
+            if depart.status == 403 and message.lower() == "no active buddy":
+                return self._outcome(AdapterResult(result="inactive", code="no_buddy",
+                                                    message="还没有领养 Buddy：在 WorkBuddy 里领养一次之后才会自动派出"))
+            self._g_check(depart)
+            if depart.status == 429 or depart.status >= 500:
+                return self._outcome(self._failed(depart, "派 Buddy"))
+            if not depart.business_ok():
+                return self._outcome(AdapterResult(
+                    result="failed", code=str(depart.business_code() or depart.status),
+                    message=f"派 Buddy 失败：{depart.error(100)}"))
+            location = depart.dig("location")
+            name = location.get("name") if isinstance(location, dict) else None
+            hours = depart.dig("duration_hours") or (location.get("duration_hours") if isinstance(location, dict) else None)
+            self._done = True
+            self._note(f"派 Buddy 去{name if isinstance(name, str) and name else '?'}"
+                       + (f"（{hours} 小时后回）" if hours is not None else ""))
+        return self._outcome(AdapterResult(result="ok" if self._done else "already",
+                                            message="Buddy 旅行已处理" if self._done else "旅行无需处理"))
+
+    # ---- 补登卡 ----
+    def _makeup(self, mode: str) -> AdapterResult:
+        self._begin()
+        streak = self._g_call("GET", GROWTH_BASE + "/streak")
+        if not streak.business_ok():
+            return self._failed(streak, "查连登状态")
+        cards_obj = dig(streak.body, "makeup_cards")   # 余额兼容 {"balance": 2} 与 2 两种形状
+        cards = _int(cards_obj.get("balance")) if isinstance(cards_obj, dict) else _int(cards_obj)
+        if cards <= 0:
+            streak_days = dig(streak.body, "streak")
+            days = _int(streak_days.get("days")) if isinstance(streak_days, dict) else 0
+            return self._outcome(AdapterResult(result="already", message=f"没有补登卡（已连登 {days} 天）"))
+        heat = self._g_call("GET", GROWTH_BASE + "/heatmap")
+        if not heat.business_ok():
+            return self._failed(heat, "查补登日历")
+        try:
+            dates = makeup_candidates(streak.body, heat.body)
+        except ValueError as e:
+            return self._outcome(AdapterResult(result="failed", code="makeup_data",
+                                                message=f"补登数据异常，本轮不补登：{e}"))
+        if not dates:
+            return self._outcome(AdapterResult(result="already",
+                                                message=f"本月没有需要补登的日子（补登卡 {cards} 张）"))
+        if mode != "auto":
+            return self._inspect(f"可补登 {len(dates)} 天（最近的是 {dates[0]}）")
+        # 每轮最多用一张；最近的断点优先，好尽早恢复当前连登
+        target = dates[0]
+        used = self._g_write(GROWTH_BASE + "/makeup-cards/use", {"target_date": target}, benign=(400,))
+        if used is None:
+            return self._outcome(self._capped())
+        message = _text(used.dig("msg"))
+        if used.status == 400 and message.lower() == "date is not broken, no makeup needed":
+            # 查询之后被客户端或另一轮补上了，属正常竞争
+            return self._outcome(AdapterResult(result="already", message=f"{target} 已活跃或已补登，无需再补"))
+        self._g_check(used)
+        if not used.business_ok():
+            return self._outcome(AdapterResult(
+                result="failed", code=str(used.business_code() or used.status),
+                message=f"补登 {target} 失败：{message or used.error(100)}"))
+        left_obj = dig(used.body, "makeup_cards")
+        left = cards - MAKEUP_MAX_PER_RUN
+        if isinstance(left_obj, dict) and _number(left_obj.get("balance")):
+            left = _int(left_obj["balance"])
+        elif _number(left_obj):
+            left = _int(left_obj)
+        self._done = True
+        self._note(f"补登 {target}（剩 {left} 张卡）" + (f"，另有 {len(dates) - 1} 天可补" if len(dates) > 1 else ""))
+        return self._outcome(AdapterResult(result="ok", message="补登完成"))
+
+    # ---- 连登兑换 ----
+    @staticmethod
+    def _reward_desc(body, tier: str) -> str:
+        """兑换到的奖励：优先用服务端实发的 *_granted 字段，读不到才回落到官方文案。"""
+        bits = []
+        for key, unit in (("credit_granted", "积分"), ("energy_granted", "能量"),
+                          ("cards_granted", "补登卡"), ("chances_granted", "次抽奖")):
+            amount = _int(dig(body, key))
+            if amount:
+                bits.append(f"+{amount} {unit}")
+        return "（" + " ".join(bits) + "）" if bits else f"（{_REDEEM_REWARDS.get(tier, '奖励已到账')}）"
+
+    def _redeem(self, mode: str) -> AdapterResult:
+        self._begin()
+        reply = self._g_call("GET", GROWTH_BASE + "/redeem/summary")
+        if not reply.business_ok():
+            return self._failed(reply, "查连登兑换")
+        labels = {"claimed": "已兑换", "locked": "未解锁"}
+        open_tiers = []
+        for tier, key, label, days in REDEEM_TIERS:
+            status = reply.dig(f"{key}_status")
+            status = str(status).lower() if status is not None else ""
+            if not status:
+                continue        # 字段缺失同样跳过：接口改版时不该对三档无脑提交
+            if status in labels:
+                self._note(f"「{label}」{labels[status]}")
+            else:
+                open_tiers.append((tier, label, days))
+        if not open_tiers:
+            return self._outcome(AdapterResult(result="already", message="没有可兑换的连登档位"))
+        if mode != "auto":
+            return self._inspect("可兑换 " + "、".join(f"「{label}」" for _tier, label, _days in open_tiers))
+        for tier, label, days in open_tiers:
+            body = {"tier": tier, "client_token": _client_token()}
+            reply = self._g_write(GROWTH_BASE + "/redeem", body, benign=(400, 403))
+            if reply is None:
+                return self._outcome(self._capped())
+            message = _text(reply.dig("msg"))
+            low = message.lower()
+            if reply.status == 400 and "tier" in low and any(w in low for w in ("unknown", "unsupported", "invalid")):
+                # 档位标识被判为不认识：这是参数校验阶段的拒绝，服务端没有兑换任何东西，换成天数再提交一次
+                reply = self._g_write(GROWTH_BASE + "/redeem", {"tier": days, "client_token": _client_token()}, benign=(400, 403))
+                if reply is None:
+                    return self._outcome(self._capped())
+                message = _text(reply.dig("msg"))
+            # 403「连登天数不足」是常态，要先于"被服务端拒绝"判断，否则未解锁的档位会终止整轮
+            if reply.status == 403 and "不足" in message:
+                self._note(f"「{label}」未解锁（连登天数不足）")
+                continue
+            self._g_check(reply)
+            if reply.status == 429 or reply.status >= 500:
+                return self._outcome(self._failed(reply, f"连登兑换「{label}」"))
+            if not reply.ok:
+                self._failures.append(f"「{label}」{message or reply.error(100)}")
+                continue
+            self._done = True
+            self._gain += _int(reply.dig("credit_granted"))
+            self._note(f"连登兑换「{label}」{self._reward_desc(reply.body, tier)}")
+        if self._done:
+            return self._outcome(AdapterResult(result="ok", message="连登兑换完成"))
+        if self._failures:
+            return self._outcome(AdapterResult(result="failed", code="redeem_failed", message="连登兑换没有成功的档位"))
+        return self._outcome(AdapterResult(result="already", message="连登档位都未解锁"))
+
+    # ---- 开盲盒 ----
+    @staticmethod
+    def _no_chance(reply) -> bool:
+        """抽奖失败只是因为没有次数：这是常态，不是故障。"""
+        message = _text(reply.dig("msg")).lower()
+        if reply.status != 400 or not message:
+            return False
+        if "insufficient" in message or "not enough" in message:
+            return "chance" in message or "balance" in message
+        return "no chance" in message
+
+    def _blind_box(self, mode: str) -> AdapterResult:
+        self._begin()
+        reply = self._g_call("GET", GROWTH_BASE + "/lottery/chances")
+        if not reply.business_ok():
+            return self._failed(reply, "查抽奖机会")
+        chances = _int(reply.dig("balance"))
+        if chances <= 0:
+            return self._outcome(AdapterResult(result="already", message="没有抽奖机会"))
+        if mode != "auto":
+            return self._inspect(f"有 {chances} 次抽奖机会")
+        # 一轮只开一次：这条写路径不可逆，剩下的机会留给下一次
+        draw = self._g_write(GROWTH_BASE + "/lottery/draw", {"client_token": _client_token()}, benign=(400,))
+        if draw is None:
+            return self._outcome(self._capped())
+        if self._no_chance(draw):
+            return self._outcome(AdapterResult(result="already", message="抽奖机会已用完"))
+        self._g_check(draw)
+        if draw.status == 429 or draw.status >= 500:
+            return self._outcome(self._failed(draw, "开盲盒"))
+        if not draw.ok:
+            return self._outcome(AdapterResult(
+                result="failed", code=str(draw.business_code() or draw.status),
+                message=f"开盲盒失败：{_text(draw.dig('msg')) or draw.error(100)}"))
+        prize = draw.dig("prize_name") or draw.dig("prize") or "未知"
+        prize = prize if isinstance(prize, str) else str(prize)
+        if draw.dig("need_address") or draw.dig("require_address"):
+            prize += "（实物奖，请到成长中心填写收件信息）"
+        self._done = True
+        self._note(f"开盲盒获得：{prize}" + (f"，还剩 {chances - 1} 次机会下次再开" if chances > 1 else ""))
+        return self._outcome(AdapterResult(result="ok", message="开盲盒完成"))

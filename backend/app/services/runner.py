@@ -1,0 +1,308 @@
+"""任务动作的统一入口：run_action(account_id, action, opts)。
+
+落地融合计划（docs/PLAN-github-fusion.md §3.2）的状态机和五条运行纪律：
+  1. 先查后领     写请求前先查状态，已签 / 已领的不再发写请求（各适配器内部保证）；
+  2. 回读确认     成功以领取后的回查或回读的余额为准，不以 HTTP 200 为准；
+  3. 失败不硬重试  一次运行里每个账号每个动作只提交一次；"已提交未确认"的下一轮先查状态，
+                 平台说还没签成才再提交；何时再试由 task_service 的补跑阶梯按 retry_after 决定；
+  4. 冷却按账号   冷却时间记在那一个账号的动作记录上，不影响同任务的其他账号；
+  5. 凭据只进不出  落库的 detail 按白名单裁剪，请求头和响应体不进库、不进日志。
+
+每日幂等：action_records 以（账号, 日期, 动作, 目标）唯一。当天已有终态结果的直接返回、不再发请求；
+非终态（冷却、失败）在补跑里重试，并原地更新同一条记录。签到仍走 checkin_records。
+成长中心的"只查不做"不落记录：它只是查询，没有需要幂等的写操作，也不该挡住同一天之后的自动执行。
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, time, timedelta
+
+from .. import config, db, security
+from ..adapters import registry
+from ..adapters.base import (GROWTH_ITEMS, OK_RESULTS, SETTLED_RESULTS, TERMINAL_RESULTS, UNSUPPORTED,
+                             AdapterResult)
+from ..adapters.factory import REAL_ADAPTERS, get_adapter
+from . import checkin_service as cs
+from . import growth_policy
+from .locks import account_lock
+
+ACCOUNT_ACTIONS = ("checkin", "reconcile", "balance_sync", "claim", "growth", "lottery")
+GLOBAL_ACTIONS = ("expire_check",)
+ACTION_NAMES = {"checkin": "签到", "reconcile": "巡检补签", "balance_sync": "刷新余额", "claim": "领任务奖励",
+                "growth": "成长中心", "lottery": "抽奖", "expire_check": "过期检查"}
+ACTION_HINTS = {
+    "checkin": "每日签到；当天已经签成的账号不会再发领取请求",
+    "reconcile": "对还没签成的账号再走一遍签到，适合放在晚上兜底（签到本身幂等）",
+    "balance_sync": "只读：回读平台余额、校准本地流水，并登记即将过期的积分",
+    "claim": "领取已完成任务的奖励，不接新任务",
+    "growth": "按「通知与平台」里的逐项开关执行成长中心；任务里可以再指定子项",
+    "lottery": "给该账号所在平台已启用的抽奖活动各抽一次",
+    "expire_check": "扫描即将过期的积分并按阈值去重通知（对全部账号生效，不看账号范围）",
+}
+# 当天算"了结"的结果：成功的终态，加上平台根本没有这个动作
+DONE_RESULTS = (*OK_RESULTS, UNSUPPORTED)
+# 落库 detail 的白名单：适配器往 detail 里放了别的东西（比如整段响应）也不会进库
+_DETAIL_KEYS = ("points", "actionable", "notes", "failures", "earlier", "prize", "campaigns", "today_checked_in",
+                "today_credits", "edition", "expires_at", "expires_in_days", "gained_source")
+_LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
+               "VALUES (?,?,?,?,?,?,?)")
+_CAPABILITY = {"balance_sync": "balance", "reconcile": "checkin"}   # 动作名和适配器能力名不一致的在这里对应
+
+
+def _unit(a, action: str, target: str = "", target_name: str = "", **fields) -> dict:
+    unit = {"account_id": a["id"] if a else None, "alias": a["alias"] if a else "", "platform": a["platform"] if a else "",
+            "action": action, "target": target,
+            "target_name": target_name or GROWTH_ITEMS.get(target, {}).get("name", ACTION_NAMES.get(action, action)),
+            "result": "failed", "gained_points": 0, "writes": 0, "attempts": 1, "code": "", "retry_after": 0,
+            "message": "", "skipped": False, "detail": {}}
+    unit.update(fields)
+    return unit
+
+
+def _retry_seconds(res) -> int:
+    """多久之后才值得再试：适配器给了就用它的；写请求额度用完的，等到第二天额度重置。"""
+    if res.retry_after:
+        return int(res.retry_after)
+    if res.code == "write_cap":
+        now = config.now()
+        return int((datetime.combine(now.date() + timedelta(days=1), time.min) - now).total_seconds())
+    return 0
+
+
+def _unit_finish(unit: dict, res) -> dict:
+    unit.update(result=res.result, gained_points=int(res.gained_points or 0), writes=int(res.writes or 0),
+                code=str(res.code or ""), message=res.message, retry_after=_retry_seconds(res),
+                detail={key: res.detail[key] for key in _DETAIL_KEYS if key in res.detail})
+    return unit
+
+
+def _from_record(a, row, skipped: bool = False) -> dict:
+    detail = db.loads(row["detail_json"], {})
+    return _unit(a, row["action"], row["target"], detail.get("name", ""), result=row["result"],
+                 gained_points=row["gained_points"], writes=row["writes"], attempts=row["attempts"],
+                 code=row["code"], retry_after=int(detail.get("retry_after") or 0),
+                 message=detail.get("message", ""), skipped=skipped, detail=detail)
+
+
+def _after(a, res) -> None:
+    """动作结果的副作用：续期拿到的新凭据回写账号库；登录失效、账号受限如实标记并发告警。"""
+    if res.detail.get("credential_update"):
+        cs.save_credential(a, res.detail["credential_update"])
+    if res.result == "no_session" and not res.session_valid:
+        cs.mark_status(a, "expired", res.message)
+    elif res.result == "restricted":
+        cs.mark_restricted(a["id"])
+
+
+def _save(a, existing, todays: str, action: str, target: str, name: str, res, attempts: int, *, ledger: bool = True) -> None:
+    """写入或原地更新当天那一条记录；有积分到账就记流水，带回读余额时按平台余额校准。"""
+    detail = {key: res.detail[key] for key in _DETAIL_KEYS if res.detail.get(key) not in (None, [], "")}
+    if existing:
+        # 同一天多次运行：前几次的明细收进 earlier，别被最新一次盖掉
+        old = db.loads(existing["detail_json"], {})
+        earlier = [*(old.get("earlier") or []), *(old.get("notes") or [])]
+        if earlier:
+            detail["earlier"] = earlier[-12:]
+    detail.update(message=res.message, retry_after=_retry_seconds(res), name=name)
+    gained, writes = int(res.gained_points or 0), int(res.writes or 0)
+    has_ledger, local = cs.last_known_points(a["id"])
+    reported = res.points_after if res.points_after else None
+    with db.tx() as c:
+        if ledger and not config.DRY_RUN:
+            now = db.now()
+            if gained > 0:
+                ref = f"{action}:{a['id']}:{todays}:{target}:{attempts}"
+                if not c.execute("SELECT 1 FROM point_ledgers WHERE ref_id = ?", (ref,)).fetchone():
+                    c.execute(_LEDGER_SQL, (a["id"], now, gained, local + gained, action, ref,
+                                            f"{registry.platform_name(a['platform'])} {name}"))
+            if reported is not None and reported != local + gained:
+                # 第一次拿到平台余额时只记基准（change 记 0），之后才记差值
+                c.execute(_LEDGER_SQL, (a["id"], now, 0 if not has_ledger else reported - local - gained, reported,
+                                        "adjust", f"adjust:{action}:{a['id']}:{todays}:{target}:{attempts}", "余额校准"))
+            cs.register_expiry(c, a["id"], res.detail)
+            if reported is not None:
+                from . import credit_service as credits
+                credits.snapshot(a["id"], reported, "reported", c=c)
+        values = {"result": res.result,
+                  "gained_points": (existing["gained_points"] if existing else 0) + gained,
+                  "writes": (existing["writes"] if existing else 0) + writes,
+                  "attempts": attempts, "code": str(res.code or ""),
+                  "detail_json": json.dumps(detail, ensure_ascii=False), "finished_at": db.now()}
+        if existing:
+            sets = ", ".join(f"{key} = ?" for key in values)
+            c.execute(f"UPDATE action_records SET {sets} WHERE id = ?", (*values.values(), existing["id"]))
+        else:
+            db.insert("action_records", {"account_id": a["id"], "checkin_date": todays, "action": action,
+                                         "target": target, "started_at": db.now(), **values})
+    if ledger and not config.DRY_RUN:
+        # 有进账就多出一批会过期的积分：按平台规则补估算条目（只算这一个账号）
+        from . import credit_service as credits
+        credits.apply_expiry_rules(a["id"])
+
+
+def _store(a, existing, todays: str, action: str, target: str, name: str, res, *, ledger: bool = True) -> dict:
+    """跑完一个每日幂等的动作：落记录并返回结果。当天已有记录时是第 attempts 次尝试。"""
+    attempts = (existing["attempts"] or 1) + 1 if existing else 1
+    _after(a, res)
+    _save(a, existing, todays, action, target, name, res, attempts, ledger=ledger)
+    return _unit_finish(_unit(a, action, target, name), res)
+
+
+# ------------------------------------------------------------------ 对外入口
+def run_action(account_id: int, action: str, opts: dict | None = None, *, only_pending: bool = False,
+               force: bool = False) -> list[dict]:
+    """对一个账号执行一个账号级动作，返回"账号 × 动作目标"粒度的结果列表（成长中心一个子项一条）。
+
+    only_pending  补跑用：当天已经了结的直接返回，刷新余额成功过的也不再查；
+    force         面板上手动执行用：不理会当天已有的结论再跑一遍（适配器内部仍然先查状态）。
+    """
+    if action not in ACCOUNT_ACTIONS:
+        raise ValueError(f"不是账号级动作：{action}")
+    opts = opts or {}
+    a = cs.get_account(account_id)
+    if not a:
+        return [_unit(None, action, result="failed", code="no_account", message="账号不存在")]
+    with account_lock(account_id):
+        if action in ("checkin", "reconcile"):
+            return [_checkin(a, action)]
+        todays = config.today().isoformat()
+        rows = {row["target"]: row for row in db.all(
+            "SELECT * FROM action_records WHERE account_id = ? AND checkin_date = ? AND action = ?",
+            (a["id"], todays, action))}
+        if action == "balance_sync":
+            return [_balance_sync(a, rows.get(""), todays, only_pending)]
+        if action == "lottery":
+            return _lottery(a, opts, rows, todays, force)
+        adapter = get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]),
+                              dry_run=config.DRY_RUN)
+        if not _capable(adapter, action):
+            return [_unit(a, action, result=UNSUPPORTED, code="unsupported",
+                          message=f"{adapter.platform_name} 没有「{ACTION_NAMES[action]}」，已跳过")]
+        used = db.scalar("SELECT COALESCE(SUM(writes), 0) FROM action_records WHERE account_id = ? AND checkin_date = ?",
+                         (a["id"], todays)) or 0
+        budget = max(0, growth_policy.get()["daily_write_cap"] - int(used))
+        if action == "claim":
+            row = rows.get("")
+            if row and row["result"] in SETTLED_RESULTS and not force:
+                return [_from_record(a, row, skipped=True)]
+            return [_store(a, row, todays, "claim", "", ACTION_NAMES["claim"], adapter.claim(budget))]
+        return _growth(a, adapter, opts, rows, todays, budget, force)
+
+
+def _capable(adapter, action: str) -> bool:
+    return _CAPABILITY.get(action, action) in adapter.capabilities
+
+
+def _checkin(a, action: str) -> dict:
+    """签到和巡检补签都走 run_checkin：它本来就是幂等的（当天有终态就不再发请求）。"""
+    todays = config.today().isoformat()
+    before = db.one("SELECT result FROM checkin_records WHERE account_id = ? AND checkin_date = ?", (a["id"], todays))
+    unit = {**cs.run_checkin(a["id"]), "action": action, "target": "", "target_name": ACTION_NAMES[action],
+            "writes": 0, "skipped": bool(before and before["result"] in TERMINAL_RESULTS), "detail": {}}
+    return unit
+
+
+def _balance_sync(a, row, todays: str, only_pending: bool) -> dict:
+    """只读回读余额：平台余额和本地记录不一致（在别处消费过）就补一条校准流水，并登记即将过期的积分。"""
+    if only_pending and row and row["result"] == "ok":
+        return _from_record(a, row, skipped=True)
+    adapter = get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]),
+                          dry_run=config.DRY_RUN)
+    if not _capable(adapter, "balance_sync"):
+        return _unit(a, "balance_sync", result=UNSUPPORTED, code="unsupported",
+                     message=f"{adapter.platform_name} 没有余额接口，按本地流水记账")
+    return _store(a, row, todays, "balance_sync", "", ACTION_NAMES["balance_sync"], adapter.balance())
+
+
+def _lottery(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict]:
+    """定时抽奖：给该账号所在平台每个启用中的抽奖活动各抽一次（每天每个活动一次）。"""
+    wanted = opts.get("lottery_id")
+    if wanted is not None:
+        found = db.one("SELECT * FROM lotteries WHERE id = ?", (int(wanted),))
+        lotteries = [found] if found else []
+    else:
+        lotteries = db.all("SELECT * FROM lotteries WHERE platform = ? AND enabled = 1 ORDER BY id", (a["platform"],))
+    if not lotteries:
+        return [_unit(a, "lottery", result="inactive", message="这个平台没有启用中的抽奖活动")]
+    units = []
+    for lot in lotteries:
+        target, name = str(lot["id"]), f"{lot['name']}（#{lot['id']}）"
+        row = rows.get(target)
+        if row and row["result"] in SETTLED_RESULTS and not force:
+            units.append(_from_record(a, row, skipped=True))
+            continue
+        r = cs.run_lottery(a["id"], lot)
+        if r.get("ok"):
+            res = AdapterResult(result="ok", gained_points=int(r["won_points"] or 0) - int(r["cost_points"] or 0),
+                                message=r["message"], detail={"prize": r["prize"]})
+        elif r.get("result") == "no_entry":
+            res = AdapterResult(result=UNSUPPORTED, code="no_entry", message=r["message"])
+        elif r.get("message") == "积分不足":
+            res = AdapterResult(result="inactive", code="no_points", message="积分不足，没有抽奖")
+        else:
+            res = AdapterResult(result="failed", message=r.get("message", ""))
+        # 抽奖的积分流水由 run_lottery 自己记，这里只记动作记录
+        units.append(_store(a, row, todays, "lottery", target, name, res, ledger=False))
+    return units
+
+
+def _growth(a, adapter, opts: dict, rows: dict, todays: str, budget: int, force: bool) -> list[dict]:
+    named = growth_policy.modes(opts.get("items"))     # 任务点名的子项；不点名就按全局设置里没关的全部
+    plan = {key: mode for key, mode in named.items() if mode != "off"} if named else \
+        {key: mode for key, mode in growth_policy.get()["items"].items() if mode != "off"}
+    units: dict[str, dict] = {}
+    live = []
+    for key, mode in plan.items():
+        row = rows.get(key)
+        if mode != "inspect" and row and row["result"] in SETTLED_RESULTS and not force:
+            units[key] = _from_record(a, row, skipped=True)
+        else:
+            live.append((key, row))
+    if live:
+        results = adapter.growth({key: plan[key] for key, _ in live}, budget)
+        for key, row in live:
+            name = GROWTH_ITEMS[key]["name"]
+            res = results.get(key) or AdapterResult(result="failed", code="no_result",
+                                                    message=f"适配器没有返回「{name}」的结果")
+            if plan[key] == "inspect":
+                _after(a, res)
+                units[key] = _unit_finish(_unit(a, "growth", key, name), res)
+            else:
+                units[key] = _store(a, row, todays, "growth", key, name, res)
+    return [units[key] for key in plan]
+
+
+# ------------------------------------------------------------------ 目录与校验
+# 不由适配器决定能不能做的动作：抽奖看的是该平台有没有启用中的活动，过期检查对全部账号生效
+UNGATED_ACTIONS = ("lottery", *GLOBAL_ACTIONS)
+
+
+def catalog() -> dict:
+    """动作目录和成长中心设置：面板的任务编辑器、成长中心设置据此渲染。
+
+    platforms  接入了这个动作的已实装平台；None 表示不看适配器（见 UNGATED_ACTIONS），哪个平台都能选。
+    """
+    actions = [{"key": key, "name": ACTION_NAMES[key], "hint": ACTION_HINTS[key],
+                "scope": "global" if key in GLOBAL_ACTIONS else "account",
+                "platforms": None if key in UNGATED_ACTIONS else
+                sorted(platform for platform, cls in REAL_ADAPTERS.items() if _capable(cls, key))}
+               for key in (*ACCOUNT_ACTIONS, *GLOBAL_ACTIONS)]
+    return {"actions": actions, "growth": growth_policy.public()}
+
+
+def check_action_options(action: str, opts) -> None:
+    """校验任务里一个动作带的选项；不合法时抛 ValueError。"""
+    if opts is None:
+        return
+    if not isinstance(opts, dict):
+        raise ValueError("动作的 options 必须是对象")
+    allowed = {"growth": {"items"}, "lottery": {"lottery_id"}}.get(action, set())
+    unknown = set(opts) - allowed
+    if unknown:
+        raise ValueError(f"「{ACTION_NAMES.get(action, action)}」不认识这些选项：{'、'.join(sorted(unknown))}")
+    if action == "growth" and opts:
+        growth_policy.modes(opts.get("items"))
+    if action == "lottery" and "lottery_id" in opts:
+        value = opts["lottery_id"]
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("lottery_id 必须是正整数")

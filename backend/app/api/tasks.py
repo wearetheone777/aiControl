@@ -1,11 +1,13 @@
-"""任务可视化 API。"""
+"""任务可视化 API：任务的增删改查、立即运行、补跑的取消，以及各次运行的动作结果。"""
 from __future__ import annotations
 
 import json
 
 from .. import db
+from ..adapters import registry
 from ..serialize import task as task_json, task_run as task_run_json
-from ..services.task_service import run_task, scheduler, validate_cron
+from ..services import runner
+from ..services.task_service import TaskBusy, normalize_options, public_options, run_task, scheduler, validate_cron
 from ..web import ApiError, endpoint, path_int
 
 
@@ -14,6 +16,38 @@ def _get_task(task_id: int):
     if not task:
         raise ApiError(404, "任务不存在")
     return task
+
+
+def _task_out(task) -> dict:
+    return {**task_json(task), "options": public_options(task)}
+
+
+def _validated_actions(actions) -> str:
+    """校验任务的动作清单，返回可落库的 JSON。只保留认识的字段。"""
+    if not isinstance(actions, list) or not all(isinstance(a, dict) for a in actions):
+        raise ApiError(422, "adapter_actions 必须是对象数组")
+    cleaned = []
+    for action in actions:
+        act = action.get("action", "checkin")
+        if act not in (*runner.ACCOUNT_ACTIONS, *runner.GLOBAL_ACTIONS):
+            raise ApiError(422, f"未知动作：{act}")
+        platform = action.get("platform", "all")
+        if not isinstance(platform, str) or not (platform in ("all", "") or platform in registry.PLATFORMS):
+            raise ApiError(422, f"未知平台：{platform}")
+        item = {"platform": platform, "action": act}
+        if "account_id" in action:
+            value = action["account_id"]
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ApiError(422, "account_id 必须是正整数")
+            item["account_id"] = value
+        if action.get("options"):
+            try:
+                runner.check_action_options(act, action["options"])
+            except ValueError as e:
+                raise ApiError(422, str(e))
+            item["options"] = action["options"]
+        cleaned.append(item)
+    return json.dumps(cleaned, ensure_ascii=False)
 
 
 def _validated(body: dict, *, partial: bool) -> dict:
@@ -31,10 +65,12 @@ def _validated(body: dict, *, partial: bool) -> dict:
             raise ApiError(422, str(e))
         cols["cron"] = body["cron"]
     if not partial or "adapter_actions" in body:
-        actions = body.get("adapter_actions") or []
-        if not isinstance(actions, list) or not all(isinstance(a, dict) for a in actions):
-            raise ApiError(422, "adapter_actions 必须是对象数组")
-        cols["adapter_actions"] = json.dumps(actions, ensure_ascii=False)
+        cols["adapter_actions"] = _validated_actions(body.get("adapter_actions") or [])
+    if not partial or "options" in body:
+        try:
+            cols["options_json"] = json.dumps(normalize_options(body.get("options")), ensure_ascii=False)
+        except ValueError as e:
+            raise ApiError(422, str(e))
     if not partial or "enabled" in body:
         enabled = body.get("enabled", True)
         if not isinstance(enabled, bool):
@@ -46,10 +82,10 @@ def _validated(body: dict, *, partial: bool) -> dict:
 @endpoint("/api/tasks", methods=("GET", "POST"))
 def tasks(request, body: dict):
     if request.method == "GET":
-        return [task_json(r) for r in db.all("SELECT * FROM tasks ORDER BY id")]
+        return [_task_out(r) for r in db.all("SELECT * FROM tasks ORDER BY id")]
     task_id = db.insert("tasks", {**_validated(body, partial=False), "created_at": db.now()})
     scheduler.reload()  # next_run 由调度器回写
-    return task_json(_get_task(task_id))
+    return _task_out(_get_task(task_id))
 
 
 @endpoint("/api/tasks/jobs/now")
@@ -62,7 +98,7 @@ def task_detail(request, body: dict):
     task_id = path_int(request, "task_id")
     _get_task(task_id)
     if request.method == "GET":
-        return task_json(_get_task(task_id))
+        return _task_out(_get_task(task_id))
     if request.method == "DELETE":
         with db.tx() as c:
             c.execute("DELETE FROM task_runs WHERE task_id = ?", (task_id,))
@@ -73,19 +109,33 @@ def task_detail(request, body: dict):
     if changes:
         db.update("tasks", task_id, changes)
     scheduler.reload()
-    return task_json(_get_task(task_id))
+    return _task_out(_get_task(task_id))
 
 
 @endpoint("/api/tasks/{task_id}/run", methods=("POST",))
 def run_now(request, body: dict):
     task_id = path_int(request, "task_id")
     _get_task(task_id)
-    r = run_task(task_id)
-    return {"ok": r["status"] in ("success", "partial"), "message": f"执行完成：{r['status']}", "data": r}
+    try:
+        r = run_task(task_id)
+    except TaskBusy:
+        raise ApiError(409, "任务正在运行，等上一次跑完再试")
+    pending = f"，{r['pending']} 项将于 {r['retry_at'][11:16]} 补跑" if r["retry_at"] else ""
+    return {"ok": r["status"] in ("success", "partial"), "message": f"执行完成：{r['status']}{pending}", "data": r}
+
+
+@endpoint("/api/tasks/{task_id}/retry", methods=("DELETE",))
+def cancel_retry(request, body: dict):
+    """取消还没到点的补跑。"""
+    task_id = path_int(request, "task_id")
+    _get_task(task_id)
+    scheduler.cancel_retry(task_id)
+    return _task_out(_get_task(task_id))
 
 
 @endpoint("/api/tasks/{task_id}/runs")
 def list_runs(request, body: dict):
     task_id = path_int(request, "task_id")
+    _get_task(task_id)
     rows = db.all("SELECT * FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 50", (task_id,))
     return [task_run_json(r) for r in rows]

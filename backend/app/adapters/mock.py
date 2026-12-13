@@ -7,7 +7,7 @@ credential 约定（JSON 字符串，可选）：
 from __future__ import annotations
 import json
 from datetime import date, timedelta
-from .base import BaseAdapter, AdapterResult
+from .base import BaseAdapter, AdapterResult, GROWTH_ITEMS
 from . import registry
 from .. import config
 
@@ -17,7 +17,10 @@ class MockAdapter(BaseAdapter):
     platform_name = "Mock 演示"
     channel = "mock"
     verified = True
-    capabilities = ("probe", "checkin", "claim", "balance", "reconcile", "lottery")
+    capabilities = ("probe", "checkin", "claim", "balance", "reconcile", "lottery", "growth")
+    # 成长中心演示值：子项 → (自动执行时发几个写请求, 到账积分)
+    GROWTH_DEMO = {"tasks": (2, 15), "travel": (2, 20), "makeup_card": (1, 0),
+                   "streak_exchange": (1, 50), "blind_box": (1, 10)}
 
     def __init__(self, platform_key: str = "mock", credential: str | None = None, dry_run: bool = False):
         super().__init__(credential=credential, dry_run=dry_run)
@@ -68,11 +71,33 @@ class MockAdapter(BaseAdapter):
             detail={"succeeded": [self.platform_name], "failed": []},
         )
 
-    def claim(self) -> AdapterResult:
-        before = int(self.state.get("points", 100))
-        gain = 5 if not self.dry_run else 0
-        return AdapterResult(result="ok", points_before=before, points_after=before + gain,
-                             gained_points=gain, message="领取任务奖励成功" + ("（dry_run）" if self.dry_run else ""))
+    def claim(self, max_writes: int | None = None) -> AdapterResult:
+        return self.growth({"tasks": "auto"}, max_writes)["tasks"]
+
+    def growth(self, items: dict[str, str], max_writes: int | None = None) -> dict[str, AdapterResult]:
+        """和真实适配器同一套规则：inspect 只查、auto 才扣写请求额度，额度不够记 write_cap。"""
+        out = {}
+        left = None if max_writes is None else max(0, int(max_writes))
+        for key, mode in items.items():
+            name = GROWTH_ITEMS[key]["name"]
+            if mode == "off":
+                continue
+            if self.state.get("no_session"):
+                out[key] = AdapterResult(result="no_session", session_valid=False, message="登录态失效")
+            elif self.state.get("fail"):
+                out[key] = AdapterResult(result="failed", message=f"模拟{name}失败")
+            elif mode == "inspect":
+                out[key] = AdapterResult(result="already", message=f"{name}：有可处理的内容（只查不做）",
+                                         detail={"actionable": True})
+            elif left is not None and self.GROWTH_DEMO[key][0] > left:
+                out[key] = AdapterResult(result="cooldown", code="write_cap",
+                                         message="成长中心今日的写请求已达上限，其余操作明天继续")
+            else:
+                need, gain = self.GROWTH_DEMO[key]
+                left = left - need if left is not None else None
+                out[key] = AdapterResult(result="ok", gained_points=0 if self.dry_run else gain, writes=need,
+                                         message=f"{name}成功" + ("（dry_run）" if self.dry_run else ""))
+        return out
 
     def balance(self) -> AdapterResult:
         pts = int(self.state.get("points", 100))

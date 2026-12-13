@@ -13,12 +13,23 @@ a = Analysis(
     datas=[(os.path.join("..", "frontend", "dist"), "frontend/dist")],
     hiddenimports=[
         "app.main",
-        "app.api.accounts", "app.api.checkins", "app.api.dashboard",
-        "app.api.lottery", "app.api.notify", "app.api.tasks",
+        "app.api.accounts", "app.api.actions", "app.api.checkins", "app.api.dashboard",
+        "app.api.login", "app.api.lottery", "app.api.notify", "app.api.tasks",
         "app.adapters.mock", "app.adapters.registry",
+        # 真实签到适配器：工厂按平台名查表构造，静态分析看不到，显式列出防漏
+        "app.adapters.base", "app.adapters.factory", "app.adapters.http", "app.adapters.credentials",
+        "app.adapters.trae", "app.adapters.workbuddy", "app.adapters.qoder", "app.adapters.badazi",
+        "app.adapters.local",
+        # 任务体系：动作入口、成长中心设置、按账号的执行锁；积分中心的快照 / 趋势 / 待办
+        "app.services.runner", "app.services.growth_policy", "app.services.locks", "app.services.credit_service",
+        # 浏览器登录：各平台的登录流程与公共部件（回调监听、调试协议、登录窗口）
+        "app.services.login_service", "app.services.credential_service",
+        "app.logins.base", "app.logins.manager", "app.logins.installation", "app.logins.trae",
+        "app.logins.qoder", "app.logins.workbuddy", "app.logins.cdp", "app.logins.browser",
         # APScheduler / uvicorn 按字符串动态导入，显式列出防漏
+        # （3.11 起 executors/default.py 并入了 base.py，旧名字会让打包多一条"找不到"的告警）
         "apscheduler.triggers.cron", "apscheduler.triggers.date", "apscheduler.jobstores.memory",
-        "apscheduler.executors.default",
+        "apscheduler.executors.base", "apscheduler.executors.pool",
         "uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto",
         "uvicorn.protocols.websockets.auto", "uvicorn.lifespan.on",
         "tzlocal", "tzdata",

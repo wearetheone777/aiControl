@@ -1,0 +1,413 @@
+"""从本机已登录的客户端读取登录态，生成适配器用的凭据。全部只读：不修改、不移动客户端的任何文件。
+
+各客户端的凭据格式（参考实现均为 MIT 许可）：
+  Trae       L0NE-6/Trae-AutoCheckin          storage.json 的 icubeAuth（AES-128-CBC，盐值常量取自该实现）
+  WorkBuddy  Maquer/workbuddy-checkin、88lin/workbuddy-auto-signin   auth 目录下的明文 JSON 凭据
+  Qoder      88lin/workbuddy-auto-signin      auth.v1.dat（v10 + AES-256-GCM，密钥由 DPAPI 保护）
+  百度搭子    Minatoxiaohu/agent-auto-signin    auth.json + .cookie-key（AES-256-GCM）
+只在桌面端有意义：安卓端没有这些目录，scan 会如实返回"未安装"。
+"""
+from __future__ import annotations
+
+import base64
+import ctypes
+import hashlib
+import json
+import os
+import platform as _platform
+import re
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from .credentials import jwt_uid, pick
+
+
+class LocalImportError(Exception):
+    """本机没有可用的登录态，或者格式读不了。"""
+
+
+PLATFORMS = ("trae", "workbuddy", "qoder", "badazi")
+DUMATE_COOKIE_HOST = "console.bce.baidu.com"
+DUMATE_CSRF_COOKIE = "bce-user-info"
+
+
+def _env_dir(name: str, *tail: str) -> Path:
+    value = os.environ.get(name)
+    return Path(value) if value else Path.home().joinpath(*tail)
+
+
+def _read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise LocalImportError(f"文件不存在：{path}") from None
+    except (OSError, ValueError) as e:
+        raise LocalImportError(f"读取 {path.name} 失败（{type(e).__name__}）") from None
+
+
+# ---------------------------------------------------------------- Trae
+# 客户端把登录信息加密后放在 storage.json 的这个键下；头部 6 字节区分两套盐值
+_TRAE_STORAGE_KEY = "iCubeAuthInfo://icube.cloudide"
+_TRAE_DEVICE_KEY = "iCubeAuthInfo://icube-dc:"
+_TRAE_HEADER = bytes([0x74, 0x63, 0x05, 0x10, 0x00, 0x00])
+_TRAE_HEADER_PRIVATE = bytes([18, 57, 32, 32, 2, 3])
+_SALT_A = bytes([82, 9, 106, 213, 48, 54, 165, 56, 191, 64, 163, 158, 129, 243, 215, 251,
+                 124, 227, 57, 130, 155, 47, 255, 135, 52, 142, 67, 68, 196, 222, 233, 203,
+                 84, 123, 148, 50, 166, 194, 35, 61, 238, 76, 149, 11, 66, 250, 195, 78,
+                 8, 46, 161, 102, 40, 217, 36, 178, 118, 91, 162, 73, 109, 139, 209, 37])
+_SALT_B = bytes([31, 221, 168, 51, 136, 7, 199, 49, 177, 18, 16, 89, 39, 128, 236, 95,
+                 96, 81, 127, 169, 25, 181, 74, 13, 45, 229, 122, 159, 147, 201, 156, 239,
+                 160, 224, 59, 77, 174, 42, 245, 176, 200, 235, 187, 60, 131, 83, 153, 97,
+                 23, 43, 4, 126, 186, 119, 214, 38, 225, 105, 20, 99, 85, 33, 12, 125])
+_SALT_C = bytes([191, 192, 216, 250, 122, 246, 220, 97, 31, 254, 98, 27, 8, 72, 71, 176,
+                 135, 99, 96, 18, 127, 101, 203, 104, 211, 102, 191, 125, 37, 72, 150, 156,
+                 51, 229, 121, 35, 17, 153, 141, 177, 110, 131, 150, 128, 172, 255, 254, 6,
+                 18, 140, 55, 62, 236, 249, 135, 64, 135, 12, 117, 4, 89, 149, 168, 209])
+_SALT_D = bytes([246, 204, 26, 232, 232, 70, 129, 109, 223, 146, 169, 242, 23, 241, 105, 145,
+                 50, 196, 165, 42, 254, 120, 3, 54, 244, 207, 209, 85, 53, 6, 138, 106,
+                 175, 148, 31, 204, 186, 186, 165, 182, 87, 142, 49, 10, 39, 110, 26, 154,
+                 86, 56, 173, 125, 18, 64, 198, 225, 99, 99, 83, 82, 191, 134, 76, 170])
+_SALTS = {_TRAE_HEADER: bytes(a ^ b for a, b in zip(_SALT_A, _SALT_B)),
+          _TRAE_HEADER_PRIVATE: bytes(a ^ b for a, b in zip(_SALT_C, _SALT_D))}
+_TRAE_APP_DIRS = ("Trae CN", "TRAE SOLO CN", "TRAE SOLO", "Trae")
+_DEVICE_ID = re.compile(r"^\d{12,20}$")
+
+
+def _decrypt_icube(value: str) -> str:
+    """布局：6 字节头 + 32 字节随机数 + AES-128-CBC(64 字节 SHA-512 + 明文)。"""
+    try:
+        buf = base64.b64decode(value)
+    except (ValueError, TypeError):
+        raise LocalImportError("登录信息不是合法的 base64") from None
+    salt = _SALTS.get(buf[:6])
+    if salt is None:
+        raise LocalImportError("登录信息的加密类型无法识别（客户端可能更新了格式）")
+    key_iv = hashlib.sha512(hashlib.sha512(buf[6:38]).digest() + salt).digest()
+    decryptor = Cipher(algorithms.AES(key_iv[:16]), modes.CBC(key_iv[16:32])).decryptor()
+    decrypted = decryptor.update(buf[38:]) + decryptor.finalize()
+    stored_hash, plaintext = decrypted[:64], decrypted[64:]
+    pad = plaintext[-1] if plaintext else 0
+    if 1 <= pad <= 16:
+        plaintext = plaintext[:-pad]
+    else:
+        plaintext = plaintext.rstrip(b"\x00").rstrip()
+    if stored_hash != hashlib.sha512(plaintext).digest():
+        raise LocalImportError("登录信息解密后校验不通过")
+    return plaintext.decode("utf-8")
+
+
+def _trae_storage_files() -> list[Path]:
+    base = _env_dir("APPDATA", "AppData", "Roaming")
+    return [p for p in (base.joinpath(name, "User", "globalStorage", "storage.json") for name in _TRAE_APP_DIRS)
+            if p.is_file()]
+
+
+def read_trae(path: Path) -> dict:
+    storage = _read_json(path)
+    value = str(storage.get(_TRAE_STORAGE_KEY) or "").strip()
+    if not value:
+        raise LocalImportError("storage.json 里没有登录信息，请先在 Trae 客户端登录")
+    try:
+        data = json.loads(value) if value.startswith("{") else json.loads(_decrypt_icube(value))
+    except ValueError:
+        raise LocalImportError("登录信息解密后不是合法 JSON") from None
+    token = pick(data, "accessToken", "token", "access_token")
+    if not token:
+        raise LocalImportError("登录信息里没有 accessToken")
+    device_id = ""
+    for key, stored in storage.items():
+        # 设备号写在键名里（iCubeAuthInfo://icube-dc:<数字>），也兼容写在值里的写法
+        candidate = key[len(_TRAE_DEVICE_KEY):].strip() if key.startswith(_TRAE_DEVICE_KEY) else ""
+        if not _DEVICE_ID.match(candidate) and key.rstrip(":") == _TRAE_DEVICE_KEY.rstrip(":"):
+            candidate = str(stored or "").strip()
+        if _DEVICE_ID.match(candidate):
+            device_id = candidate
+            break
+    cred = {"token": token, "device_id": device_id, "edition": "cn",
+            "refresh_token": pick(data, "refreshToken", "refresh_token")}
+    if not device_id:
+        cred["_note"] = "没在 storage.json 里找到设备号，签到可能被限流（9074）"
+    return cred
+
+
+# ---------------------------------------------------------------- WorkBuddy
+_WB_AUTH_DIR = ("CodeBuddyExtension", "Data", "Public", "auth")
+_WB_AUTH_FILES = ("workbuddy-desktop.info", "workbuddy-desktop-ai.info", "Tencent-Cloud.coding-copilot.info")
+
+
+def _workbuddy_auth_files() -> list[Path]:
+    folder = _env_dir("LOCALAPPDATA", "AppData", "Local").joinpath(*_WB_AUTH_DIR)
+    if not folder.is_dir():
+        return []
+    names = {p.name for p in folder.glob("workbuddy*.json")} | set(_WB_AUTH_FILES)
+    return sorted(p for p in (folder / name for name in names) if p.is_file())
+
+
+def read_workbuddy(path: Path) -> dict:
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        raise LocalImportError("凭据文件不是 JSON 对象")
+    auth = data.get("auth") if isinstance(data.get("auth"), dict) else data
+    account = data.get("account") if isinstance(data.get("account"), dict) else data
+    if isinstance(auth.get("accessToken"), dict):
+        raise LocalImportError("accessToken 是加密信封（新版客户端），要客户端内嵌的密钥才能解开，暂不支持自动导入")
+    token = pick(auth, "accessToken", "token")
+    if not token:
+        raise LocalImportError("凭据文件里没有 accessToken，可能尚未登录")
+    domain = pick(auth, "domain")
+    intl = domain.lower() == "workbuddy.ai" or domain.lower().endswith(".workbuddy.ai")
+    nickname, uid = pick(account, "nickname"), pick(account, "uid", "userId")
+    cred = {"accessToken": token, "refreshToken": pick(auth, "refreshToken", "refresh_token"),
+            "domain": domain, "uid": uid, "enterpriseId": pick(account, "enterpriseId"),
+            "nickname": nickname, "edition": "intl" if intl else "cn"}
+    expires = auth.get("expiresAt")
+    if isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires > 0:
+        cred["expiresAt"] = expires
+    cred["_label"] = nickname or f"WorkBuddy {uid or path.name}"
+    return cred
+
+
+# ---------------------------------------------------------------- Qoder
+_QODER_GLOBS = {"cn": "com.qodercn.app*", "intl": "com.qoder.app*"}
+_QODER_AUTH_FILE = "auth.v1.dat"
+_QODER_STATE_FILE = "Local State"
+_UMID_RELATIVE = ("resources", "umid", "runtime-info.exe")
+
+
+def _qoder_auth_dirs(edition: str) -> list[Path]:
+    import glob
+    base = _env_dir("APPDATA", "AppData", "Roaming")
+    try:
+        return sorted((Path(p) for p in glob.glob(str(base / _QODER_GLOBS[edition])) if Path(p).is_dir()),
+                      key=os.path.getmtime, reverse=True)
+    except OSError:
+        return []
+
+
+class _DataBlob(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
+
+
+def _dpapi_unprotect(data: bytes) -> bytes:
+    """DPAPI 解密：只有"加密时的那个 Windows 用户、且已登录桌面"才解得开。"""
+    if sys.platform != "win32":
+        raise LocalImportError("Qoder 的登录态由 Windows DPAPI 保护，只能在 Windows 上读取")
+    buffer = ctypes.create_string_buffer(data, len(data))
+    source = _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
+    target = _DataBlob()
+    if not ctypes.windll.crypt32.CryptUnprotectData(
+            ctypes.byref(source), None, None, None, None, 0x01, ctypes.byref(target)):
+        raise LocalImportError(f"DPAPI 解不开密钥（{ctypes.WinError()}）：需要在登录过该客户端的同一个 Windows 用户下运行")
+    try:
+        return ctypes.string_at(target.pbData, target.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(target.pbData)
+
+
+def read_qoder(root: Path, edition: str) -> dict:
+    """auth.v1.dat = "v10" + 12 字节 nonce + AES-256-GCM(密文 + 16 字节 tag)；密钥在 Local State 里，由 DPAPI 保护。"""
+    auth_file, state_file = root / _QODER_AUTH_FILE, root / _QODER_STATE_FILE
+    if not auth_file.is_file():
+        raise LocalImportError(f"目录里没有 {_QODER_AUTH_FILE}")
+    try:
+        raw = auth_file.read_bytes()
+    except OSError as e:
+        raise LocalImportError(f"读取 {_QODER_AUTH_FILE} 失败（{type(e).__name__}）") from None
+    if raw[:3] != b"v10":
+        raise LocalImportError(f"{_QODER_AUTH_FILE} 格式无法识别")
+    if len(raw) < 3 + 12 + 16:
+        raise LocalImportError(f"{_QODER_AUTH_FILE} 过短，可能正被客户端改写，请稍后重试")
+    crypt = _read_json(state_file).get("os_crypt")
+    if not isinstance(crypt, dict):
+        raise LocalImportError(f"{_QODER_STATE_FILE} 里缺少 os_crypt 配置")
+    try:
+        key_blob = base64.b64decode(crypt.get("encrypted_key") or "")
+    except (ValueError, TypeError):
+        key_blob = b""
+    if key_blob[:5] != b"DPAPI":
+        raise LocalImportError(f"{_QODER_STATE_FILE} 的 os_crypt 结构变了")
+    try:
+        key = _dpapi_unprotect(key_blob[5:])
+        session = json.loads(AESGCM(key).decrypt(raw[3:15], raw[15:], None).decode("utf-8"))
+    except LocalImportError:
+        raise
+    except Exception as e:
+        raise LocalImportError(f"解密登录态失败（{type(e).__name__}），请打开 Qoder 重新登录一次") from None
+    token = pick(session, "token", "accessToken", "access_token")
+    if not token:
+        raise LocalImportError("解密成功，但会话里没有 token")
+    cred = {"token": token, "edition": edition, "refresh_token": pick(session, "refreshToken", "refresh_token")}
+    machine_id_file = root / "auth.machine-id"
+    try:
+        if machine_id := machine_id_file.read_text(encoding="utf-8").strip():
+            cred["machine_id"] = machine_id
+    except OSError:
+        pass
+    cred["_label"] = f"Qoder {'国际版' if edition == 'intl' else '国内版'} {jwt_uid(token) or root.name}".strip()
+    return cred
+
+
+def qoder_machine_id(edition: str) -> str:
+    """本机 Qoder 客户端写在 auth.machine-id 里的设备号；没装或没登录过返回空串。只读。"""
+    for root in _qoder_auth_dirs(edition):
+        try:
+            value = (root / "auth.machine-id").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return ""
+
+
+def _umid_candidates(edition: str) -> list[Path]:
+    products = ("Qoder",) if edition == "intl" else ("Qoder CN", "Qoder")
+    bases = (_env_dir("LOCALAPPDATA", "AppData", "Local") / "Programs",
+             Path(os.environ.get("ProgramFiles") or r"C:\Program Files"),
+             Path(os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)"))
+    return [base.joinpath(product, *_UMID_RELATIVE) for product in products for base in bases]
+
+
+def _umid_identity(edition: str) -> dict:
+    """设备风控标识由本机客户端自带的组件生成：运行它取结果，不自己造。组件找不到就返回空。"""
+    exe = next((p for p in _umid_candidates(edition) if p.is_file()), None)
+    identity: dict = {}
+    if exe is None:
+        return identity
+    try:
+        manifest = json.loads((exe.parent.parent / "build-manifest.json").read_text(encoding="utf-8"))
+        if isinstance(manifest, dict) and manifest.get("productVersion"):
+            identity["version"] = str(manifest["productVersion"])
+    except (OSError, ValueError):
+        pass
+    try:
+        proc = subprocess.run([str(exe), "--account-stdin"], input=b"", capture_output=True, timeout=15,
+                              cwd=str(exe.parent), creationflags=0x08000000 if sys.platform == "win32" else 0)
+    except (OSError, subprocess.SubprocessError):
+        return identity
+    # 组件把结果打成多行，取最后一行非空的 JSON
+    for line in reversed(proc.stdout.decode("utf-8", "replace").splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            for source, target in (("machineToken", "machine_token"), ("machineCode", "machine_code"),
+                                   ("machineType", "machine_type")):
+                if data.get(source):
+                    identity[target] = str(data[source])
+        break
+    return identity
+
+
+# ---------------------------------------------------------------- 百度搭子
+def dumate_dir(auth_dir: str | None = None) -> Path:
+    return Path(auth_dir) if auth_dir else _env_dir("APPDATA", "AppData", "Roaming") / "qianfan-desktop-app"
+
+
+def cookie_header(cookies: list, host: str = DUMATE_COOKIE_HOST, csrf_name: str = DUMATE_CSRF_COOKIE) -> tuple[str, str]:
+    """挑出能发给 host 的 Cookie 拼成请求头，并取出 csrftoken（去掉包着的引号）。"""
+    parts, csrf = [], ""
+    for item in cookies:
+        if not isinstance(item, dict) or not item.get("value"):
+            continue
+        domain = str(item.get("domain") or "").lstrip(".")
+        if domain and not (host == domain or host.endswith("." + domain)):
+            continue
+        parts.append(f"{item['name']}={item['value']}")
+        if item.get("name") == csrf_name:
+            csrf = str(item["value"]).strip("\"'")
+    return "; ".join(parts), csrf
+
+
+def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
+    """解密桌面端的 Cookie 罐：auth.json 里是 base64(iv12 + tag16 + 密文)，密钥在同目录的 .cookie-key。"""
+    base = dumate_dir(auth_dir)
+    auth_file, key_file = base / "auth.json", base / ".cookie-key"
+    if not (auth_file.is_file() and key_file.is_file()):
+        raise LocalImportError(f"未找到百度搭子登录凭据（查找目录：{base}）。请先登录桌面端，或用 auth_dir 指定数据目录")
+    auth = _read_json(auth_file)
+    # 顶层 cookies 是当前账号；没有就取第一个带 encryptedCookies 的档案
+    encrypted = (auth.get("cookies") if isinstance(auth, dict) else None) or next(
+        (p.get("encryptedCookies") for p in (auth.get("accountProfiles") or []) if isinstance(p, dict)), None)
+    if not encrypted:
+        raise LocalImportError("auth.json 里没有加密的 Cookie，请重新登录百度搭子桌面端")
+    try:
+        blob = base64.b64decode(encrypted)
+        cookies = json.loads(AESGCM(key_file.read_bytes()).decrypt(blob[:12], blob[28:] + blob[12:28], None))
+    except LocalImportError:
+        raise
+    except Exception as e:
+        raise LocalImportError(f"解密登录凭据失败（{type(e).__name__}），请重新登录百度搭子桌面端") from None
+    if not isinstance(cookies, list):
+        raise LocalImportError("Cookie 载荷不是数组，格式可能已变更")
+    cookie, csrf = cookie_header(cookies)
+    if not cookie:
+        raise LocalImportError("没有能用于 console.bce.baidu.com 的 Cookie，请重新登录百度搭子桌面端")
+    return cookie, csrf
+
+
+# ---------------------------------------------------------------- 对外接口
+def _candidates(platform: str) -> list[tuple]:
+    """(版本, 显示名, 来源标识, 读取函数)。来源标识用于导入时按同一个文件再读一遍。"""
+    if platform == "trae":
+        return [("cn", f"Trae（{p.parents[2].name}）", str(p), (lambda p=p: read_trae(p)))
+                for p in _trae_storage_files()]
+    if platform == "workbuddy":
+        return [("cn", p.stem, str(p), (lambda p=p: read_workbuddy(p))) for p in _workbuddy_auth_files()]
+    if platform == "qoder":
+        return [(edition, f"Qoder {'国际版' if edition == 'intl' else '国内版'}（{root.name}）", str(root),
+                 (lambda root=root, edition=edition: read_qoder(root, edition)))
+                for edition in ("cn", "intl") for root in _qoder_auth_dirs(edition)]
+    if platform == "badazi":
+        base = dumate_dir()
+        # 运行时才解密 Cookie（客户端刷新后自动跟上），所以这里只验证能不能读
+        return [("cn", "百度搭子", str(base), lambda: (read_dumate_cookies(), {"local": True, "edition": "cn"})[1])
+                ] if base.is_dir() else []
+    raise LocalImportError(f"{platform} 不支持从本机客户端导入")
+
+
+def scan(platform: str) -> list[dict]:
+    """列出本机可导入的登录态。只做只读检查，返回项里不带任何密钥。"""
+    items = []
+    for edition, label, source, reader in _candidates(platform):
+        item = {"platform": platform, "edition": edition, "label": label, "source": source,
+                "ready": True, "error": "", "note": ""}
+        try:
+            cred = reader()
+        except LocalImportError as e:
+            item.update(ready=False, error=str(e))
+        except Exception as e:  # 客户端改格式时的兜底：如实报告，不让整个列表失败
+            item.update(ready=False, error=f"读取失败（{type(e).__name__}: {e}）")
+        else:
+            item["label"] = cred.get("_label") or label
+            item["edition"] = cred.get("edition", edition)
+            item["note"] = cred.get("_note", "")
+        items.append(item)
+    return items
+
+
+def credential_for(platform: str, source: str) -> tuple[str, str, str]:
+    """按 scan 结果里的 source 再读一遍，返回 (凭据 JSON 字符串, 版本, 显示名)。不在扫描结果里就报错。"""
+    for edition, label, path, reader in _candidates(platform):
+        if path != source:
+            continue
+        cred = reader()
+        name = cred.pop("_label", None) or label
+        cred.pop("_note", None)
+        if platform == "qoder":
+            # 设备风控标识在导入时才取：要运行客户端自带的组件，不适合放在只读的扫描里
+            cred.update(_umid_identity(cred.get("edition", edition)))
+            if sys.platform == "win32":
+                arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(_platform.machine().lower(), "x86_64")
+                cred.setdefault("machine_os", f"{arch}_windows")
+                cred.setdefault("hostname", socket.gethostname())
+        return json.dumps(cred, ensure_ascii=False), cred.get("edition", edition), name
+    raise LocalImportError("没有找到这个来源，请重新扫描")
