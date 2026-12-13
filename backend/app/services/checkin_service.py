@@ -357,7 +357,7 @@ def account_overview(account_id: int) -> dict | None:
         return None
     todays = config.today()
     recs = db.all(
-        "SELECT checkin_date, result, gained_points, points_before, points_after, streak_days, detail_json "
+        "SELECT checkin_date, result, gained_points, points_before, points_after, streak_days, code, detail_json "
         "FROM checkin_records WHERE account_id = ? ORDER BY checkin_date DESC", (account_id,))
     today_rec = next((r for r in recs if r["checkin_date"] == todays.isoformat()), None)
     has_ledger, points_now = last_known_points(account_id)
@@ -388,6 +388,10 @@ def account_overview(account_id: int) -> dict | None:
         "has_credential": bool(a["credential_ref"]),
         "today_result": today_rec["result"] if today_rec else None,
         "today_gained": today_rec["gained_points"] if today_rec else 0,
+        # 今天这次失败是不是"浏览器兜底可能救得回来"（面板据此显示「需要浏览器登录」）
+        "needs_browser": bool(today_rec and today_rec["result"] == "failed" and (
+            today_rec["code"] in ("challenge", "html_response")
+            or (db.loads(today_rec["detail_json"], {}) or {}).get("needs_browser"))),
         "points_before": today_rec["points_before"] if today_rec else None,
         "points_after": points_now,
         "total_days": len({r["checkin_date"] for r in recs if r["result"] == "ok"}),

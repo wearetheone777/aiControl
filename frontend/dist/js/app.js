@@ -311,6 +311,10 @@ const ACT = {
   'sw-bind': el => swBind(el, el.dataset.key, el.dataset.uid),
   'sw-do-bind': el => swDoBind(el, el.dataset.key, el.dataset.uid),
   'sw-rollback': el => swRollback(el, el.dataset.key),
+  // 浏览器兜底（P10）
+  'browser-login': el => browserLogin(el, el.dataset.id),
+  'browser-login-again': el => browserLoginAgain(el, el.dataset.id),
+  'browser-close': el => browserClose(el, el.dataset.id),
 };
 
 function setHealth(ok) {

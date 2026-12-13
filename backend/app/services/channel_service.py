@@ -20,22 +20,28 @@ import base64
 
 from .. import db, security
 from ..adapters.base import AdapterResult, BaseAdapter
+from ..adapters import browser as browser_adapters
 from ..adapters import client as client_adapters
-from ..adapters.factory import REAL_ADAPTERS
+from ..adapters.factory import REAL_ADAPTERS, custom_template
 from ..adapters.factory import get_adapter
 from ..adapters.registry import custom_keys
+from ..adapters import registry
 from ..adapters.workbuddy import WorkBuddyRpcAdapter
 from ..channels import ChannelError, clients, evidence, keys, takeover
+from ..channels import browser as browser_channel
 from ..channels import gui as gui_channel
 from . import host
 
 AUTO = ""
-CHANNEL_NAMES = {"http": "HTTP 接口", "rpc": "客户端代发", "cdp": "客户端接管", "gui": "界面点击"}
+CHANNEL_NAMES = {"http": "HTTP 接口", "rpc": "客户端代发", "cdp": "客户端接管", "gui": "界面点击",
+                 "browser": "浏览器"}
 # HTTP 通道的这几种结果，改走本机客户端还有戏
 FALLBACK_RESULTS = ("channel_blocked", "no_session", "no_credential")
 # 备用通道"现在用不了"的结果码：换下一条备用通道，都不行就回到 HTTP 的结论
 UNUSABLE_CODES = ("rpc_unavailable", "client_missing", "unsupported_host", "running_no_port", "launch_failed",
-                  "port_timeout", "no_page", "not_ready", "channel_unsupported")
+                  "port_timeout", "no_page", "not_ready", "channel_unsupported",
+                  "browser_not_installed", "browser_launch_failed", "browser_fetch_failed", "browser_closed",
+                  "browser_login_required")
 AUTO_HINT = ("有 HTTP 适配器的平台先走 HTTP；只有客户端通道的平台直接用客户端。"
              "账号没填凭据时自动改走本机客户端，其余情况在「桌面能力」里打开回退开关才回退。")
 
@@ -62,12 +68,17 @@ class ChainedAdapter:
     """HTTP 优先，必要时切到备用通道。probe / checkin / balance 会触发切换，其余动作一律走 HTTP。
 
     allow=False 时只记录不切换：账号有凭据而回退开关没开，结论就停在 HTTP 那条通道上。
+    browser_backups 是浏览器备用通道（§3.7）：HTTP 返回 needs_browser 时启用，
+    与本机客户端那条链无关（浏览器用自己的 profile，不会打断正在用的客户端）。
     """
 
-    def __init__(self, primary: BaseAdapter, backups: list, allow: bool = True):
+    def __init__(self, primary: BaseAdapter, backups: list, allow: bool = True,
+                 browser_backups: list | None = None, allow_browser: bool = True):
         self.primary = self.active = primary
         self._backups = list(backups)
+        self._browser_backups = list(browser_backups or [])
         self.allow = allow
+        self.allow_browser = allow_browser
         self.history: list[dict] = []
 
     def __getattr__(self, name):
@@ -75,12 +86,15 @@ class ChainedAdapter:
 
     def _chain(self, method: str) -> AdapterResult:
         first = getattr(self.active, method)()
-        if first.result not in FALLBACK_RESULTS or not self._backups or not self.allow:
+        client_ok = first.result in FALLBACK_RESULTS and self.allow
+        browser_ok = first.needs_browser and self.allow_browser
+        if not client_ok and not browser_ok:
             return first
-        while self._backups:
+        candidates = (self._backups + self._browser_backups) if client_ok else list(self._browser_backups)
+        while candidates:
             candidate = None
             try:
-                candidate = self._backups.pop(0)()
+                candidate = candidates.pop(0)()
                 out = getattr(candidate, method)()
             except Exception as e:                 # 备用通道自己出错：记下来换下一条，不掩盖 HTTP 的结论
                 self.history.append({"channel": getattr(candidate, "channel", "?"),
@@ -141,6 +155,14 @@ def options(platform: str) -> list[dict]:
     out.append({"key": "http", "label": CHANNEL_NAMES["http"], "hint": "用账号库里保存的凭据直接调平台接口",
                 "available": has_http(platform),
                 "reason": "" if has_http(platform) else "这个平台还没有 HTTP 适配器，只能经本机客户端"})
+    if custom_template(platform) is not None:
+        installed = browser_channel.installed()
+        out.append({"key": "browser", "label": CHANNEL_NAMES["browser"],
+                    "hint": "用系统 Edge / Chrome 打开站点、带着浏览器登录态调接口；站点只认浏览器会话时用",
+                    "available": host.capable("browser_fallback") and installed,
+                    "reason": "" if host.capable("browser_fallback") and installed
+                              else ("这台设备不支持浏览器通道" if not host.capable("browser_fallback")
+                                    else "这台机器上没有 Edge / Chrome")})
     unsupported = "这台设备不支持接管桌面客户端：桌面安装包或浏览器模式才可用"
     for spec in clients.for_platform(platform):
         channel = spec.get("channel") or "cdp"
@@ -194,6 +216,15 @@ def build(a, dry_run: bool = False):
         # 模块级的 get_adapter：服务层测试在这里换成带回放器的工厂
         return get_adapter(platform, credential=credential, dry_run=dry_run)
 
+    def browser_adapter():
+        template = custom_template(platform)
+        if template is None:
+            return BlockedAdapter(platform, "channel_unsupported",
+                                  f"{platform} 没有可复用的请求模板，浏览器通道暂不可用")
+        return browser_adapters.BrowserSiteAdapter(
+            credential=credential, dry_run=dry_run, template=template, platform_key=platform,
+            platform_name=registry.platform_name(platform), account_id=a["id"])
+
     def cdp_adapter(spec: dict):
         return client_adapters.build(spec, credential=credential, dry_run=dry_run,
                              evidence=lambda png, action: evidence.save(png, f"{label}-{action}"),
@@ -204,6 +235,12 @@ def build(a, dry_run: bool = False):
 
     if preferred == "http":
         return http()
+    if preferred == "browser":
+        try:
+            check_choice(platform, preferred)
+        except ValueError as e:
+            return BlockedAdapter(platform, "channel_unsupported", str(e))
+        return browser_adapter()
     if preferred in CHANNEL_NAMES:
         try:
             check_choice(platform, preferred)
@@ -217,13 +254,20 @@ def build(a, dry_run: bool = False):
         backups.append(rpc_adapter)
     for spec in _specs(platform, "cdp"):
         backups.append(lambda spec=spec: cdp_adapter(spec))
+    browser_backups: list = []
+    if custom_template(platform) is not None and host.capable("browser_fallback") and browser_channel.installed():
+        browser_backups.append(browser_adapter)
     if not has_http(platform):
         # C 级平台：没有 HTTP 适配器，只能靠客户端；客户端也没有时照旧返回"尚未实装"
-        return backups[0]() if backups else http()
-    if not backups:
+        if backups:
+            return backups[0]()
+        if browser_backups:
+            return browser_backups[0]()
+        return http()
+    if not backups and not browser_backups:
         return http()
     allow = not has_credential or host.flag("channel_fallback")
-    return ChainedAdapter(http(), backups, allow=allow)
+    return ChainedAdapter(http(), backups, allow=allow, browser_backups=browser_backups)
 
 
 def describe(a) -> dict:

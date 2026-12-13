@@ -17,7 +17,7 @@ import sys
 
 from .. import db
 from ..adapters import local
-from ..channels import clients, gui, keys
+from ..channels import browser, clients, gui, keys
 
 DESKTOP, BROWSER, ANDROID = "desktop", "browser", "android"
 FLAGS = {
@@ -41,9 +41,9 @@ CAPABILITIES = {
     "login_switch": ("登录态切换", "把本机客户端切到指定账号"),
     "gateway": ("OpenAI 兼容网关", "把账号池的额度以 OpenAI / Anthropic / Codex 兼容协议暴露给本机其他工具，"
                           "路径前缀 /gateway，默认关闭"),
-    "browser_fallback": ("浏览器兜底", "HTTP 走不通的站点用系统浏览器补上"),
+    "browser_fallback": ("浏览器兜底", "站点只认浏览器会话、返回质询页或 HTML 时，用系统 Edge / Chrome 补上"),
 }
-LATER = ("browser_fallback",)      # 后续期才做：宿主再强也不可用
+LATER = ()      # 后续期才做的能力：宿主再强也不可用（当前没有）
 
 
 def form() -> str:
@@ -69,6 +69,7 @@ def capable(name: str) -> bool:
         "screenshots": not android,
         "login_switch": windows and not android,
         "gateway": not android,
+        "browser_fallback": not android,
     }.get(name, False)
 
 
@@ -134,6 +135,15 @@ def key_state(installed_clients: list[dict] | None = None) -> dict:
     return state
 
 
+def browser_state() -> dict:
+    """浏览器兜底通道：本机有没有 Edge / Chrome、profile 根目录、正在运行的会话数。"""
+    supported = capable("browser_fallback")
+    exe = browser.find_exe() if supported else None
+    return {"supported": supported, "installed": exe is not None, "exe": exe or "",
+            "profiles_dir": str(browser.profile_dir(0).parent),
+            "sessions": len(browser.active_sessions())}
+
+
 def snapshot() -> dict:
     """GET /api/capabilities 的返回。"""
     caps = capabilities()
@@ -148,6 +158,7 @@ def snapshot() -> dict:
         "clients": present,
         "workbuddy_key": key_state(present),
         "rpc": rpc_state(),
+        "browser": browser_state(),
     }
 
 

@@ -316,6 +316,13 @@ class Page(_Connection):
             time.sleep(interval)
             waited += interval
 
+    def navigate(self, url: str, timeout: float | None = None) -> str:
+        """导航到指定地址，返回主框架的 frameId（不等加载完成，调用方自己 wait_for 判据）。"""
+        result = self.call("Page.navigate", {"url": url}, timeout)
+        if result.get("errorText"):
+            raise CdpError(f"导航到 {url} 失败：{result['errorText']}")
+        return str(result.get("frameId") or "")
+
     def text(self, limit: int = 20000) -> str:
         """页面可见文字（截断），用来判断"点了之后界面有没有变化"。"""
         return (self.eval("(document.body && document.body.innerText) || ''") or "")[:limit]
