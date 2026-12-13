@@ -15,9 +15,9 @@ from . import config
 _local = threading.local()
 
 # 业务表，清空顺序为子表在前（settings 是面板保存的配置，测试间同样要清）
-TABLES = ("notifications", "lottery_records", "lotteries", "action_records", "point_expiries",
-          "balance_snapshots", "point_ledgers", "task_runs", "checkin_records", "tasks", "accounts",
-          "custom_platforms", "settings")
+TABLES = ("gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries", "action_records",
+          "point_expiries", "balance_snapshots", "point_ledgers", "task_runs", "checkin_records", "tasks",
+          "accounts", "custom_platforms", "settings")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -171,6 +171,41 @@ CREATE TABLE IF NOT EXISTS custom_platforms (
     created_at DATETIME,
     updated_at DATETIME
 );
+-- 网关 Key：主 Key 全池可用；子 Key 可以设日请求配额与账号白名单。只存哈希，不存明文
+CREATE TABLE IF NOT EXISTS gateway_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'sub',
+    key_hash TEXT NOT NULL UNIQUE,
+    key_hint TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    daily_limit INTEGER NOT NULL DEFAULT 0,
+    allow_accounts TEXT NOT NULL DEFAULT '[]',
+    created_at DATETIME,
+    last_used DATETIME
+);
+-- 网关用量：每次上游调用一条（换号重试各记一条），面板按日 / 池 / 模型 / 账号聚合
+CREATE TABLE IF NOT EXISTS gateway_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts DATETIME,
+    pool TEXT NOT NULL,
+    model TEXT NOT NULL,
+    account_id INTEGER,
+    key_id INTEGER,
+    protocol TEXT NOT NULL DEFAULT 'openai',
+    stream INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    code TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    credits REAL NOT NULL DEFAULT 0,
+    ms INTEGER NOT NULL DEFAULT 0,
+    ttft_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_gateway_usage_ts ON gateway_usage(ts);
+CREATE INDEX IF NOT EXISTS ix_gateway_usage_pool_ts ON gateway_usage(pool, ts);
 """
 
 

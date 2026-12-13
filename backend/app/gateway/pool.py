@@ -1,0 +1,337 @@
+"""选号、并发、冷却与熔断、会话粘连。
+
+规则（§3.10）：候选账号要已启用、未冷却、余额高于保留阈值；默认"最早过期优先"，可切"余额最多"或轮询；
+单账号并发默认 1；一个请求最多换号 3 次；同一会话在几分钟内粘在同一账号；首字已经发给调用方后不再换号。
+
+错误处置成一张表：401 标凭据失效并换号；429 按 Retry-After 冷却（缺省 60 秒）；5xx 连续 3 次熔断，
+30 分钟起指数翻倍、封顶 6 小时；余额耗尽冷却到次日 04:00；403 / 11140 禁用账号并告警；
+11128（渠道指纹拦截）停止本次请求、整个池冷却 10 分钟、告警——换号换模型都没用，也不去改写请求绕过它。
+
+冷却与熔断状态存在 settings 表里（`gateway_state`），进程重启后还在：刚重启就重新撞一遍风控没有意义。
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import timedelta
+
+from .. import config, db, security
+from ..adapters.credentials import timestamp
+from . import config as gw
+
+STATE_KEY = "gateway_state"
+BREAKER_TRIPS = 3              # 连续几次 5xx 后熔断
+BREAKER_BASE = 30 * 60         # 熔断起步 30 分钟
+BREAKER_MAX = 6 * 3600         # 封顶 6 小时
+POOL_BLOCK_SECONDS = 10 * 60   # 11128 之后整池冷却
+DEFAULT_COOLDOWN = 60          # 429 没给 Retry-After 时
+BALANCE_EXHAUSTED = "balance"  # 冷却到次日 04:00 的那一类
+
+_lock = threading.RLock()
+_state: dict | None = None
+_inflight: dict[int, int] = {}          # account_id -> 正在跑的请求数（进程内）
+
+
+# ---------------------------------------------------------------- 状态存取
+def _load() -> dict:
+    global _state
+    if _state is not None:
+        return _state
+    row = db.one("SELECT value FROM settings WHERE key = ?", (STATE_KEY,))
+    try:
+        data = security.decrypt(row["value"]) if row and row["value"] else "{}"
+        loaded = json.loads(data or "{}")
+    except Exception:
+        loaded = {}
+    _state = loaded if isinstance(loaded, dict) else {}
+    _state.setdefault("accounts", {})
+    _state.setdefault("pools", {})
+    _state.setdefault("sticky", {})
+    return _state
+
+
+def _save() -> None:
+    import json
+    value = json.dumps(_load(), ensure_ascii=False)
+    with db.tx() as c:
+        c.execute("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                  (STATE_KEY, security.encrypt(value), db.now()))
+
+
+def _reset() -> None:
+    """测试用：丢掉进程内缓存。"""
+    global _state
+    with _lock:
+        _state = None
+        _inflight.clear()
+
+
+def _now() -> float:
+    return time.time()
+
+
+# ---------------------------------------------------------------- 冷却与熔断
+def account_state(account_id: int) -> dict:
+    return dict(_load()["accounts"].get(str(account_id)) or {})
+
+
+def pool_state(pool: str) -> dict:
+    return dict(_load()["pools"].get(pool) or {})
+
+
+def account_ready(account_id: int) -> tuple[bool, float]:
+    """(现在能不能用, 还要等多久秒)。"""
+    state = account_state(account_id)
+    until = float(state.get("until") or 0)
+    if until > _now():
+        return False, until - _now()
+    return True, 0.0
+
+
+def pool_ready(pool: str) -> tuple[bool, float]:
+    until = float(pool_state(pool).get("until") or 0)
+    if until > _now():
+        return False, until - _now()
+    return True, 0.0
+
+
+def _next_failure(pool: str, account_id: int, kind: str, seconds: float) -> float:
+    """记一次失败，返回实际生效的冷却秒数（熔断时比传进来的长）。"""
+    state = _load()
+    entry = state["accounts"].setdefault(str(account_id), {})
+    entry["until"] = _now() + seconds
+    entry["reason"] = kind
+    if kind == "5xx":
+        count = int(entry.get("errors") or 0) + 1
+        entry["errors"] = count
+        if count >= BREAKER_TRIPS:
+            trips = int(entry.get("trips") or 0)
+            backoff = min(BREAKER_BASE * (2 ** trips), BREAKER_MAX)
+            entry["trips"] = trips + 1
+            entry["until"] = _now() + backoff
+            entry["reason"] = "breaker"
+            entry["errors"] = 0
+            pool_state = state["pools"].setdefault(pool, {})
+            pool_state["trips"] = int(pool_state.get("trips") or 0) + 1
+            seconds = backoff
+    _save()
+    return seconds
+
+
+def block_pool(pool: str, seconds: float, reason: str) -> None:
+    state = _load()
+    entry = state["pools"].setdefault(pool, {})
+    entry["until"] = max(float(entry.get("until") or 0), _now() + seconds)
+    entry["reason"] = reason
+    _save()
+
+
+def note_success(account_id: int, pool: str) -> None:
+    """一次成功就把失败计数与熔断状态清掉：恢复是自动的，不需要人工解锁。"""
+    state = _load()
+    if str(account_id) in state["accounts"]:
+        state["accounts"].pop(str(account_id), None)
+        state["pools"].get(pool, {}).pop("trips", None)
+        _save()
+
+
+def on_upstream_error(pool: str, account_id: int, status: int, code: str = "", retry_after: float = 0.0,
+                      message: str = "", balance_exhausted: bool = False) -> dict:
+    """按 §3.10 的表处置一次上游错误，返回给调用层的决定。
+
+    返回 {"switch": 要不要换号, "disable": 标记账号受限, "expire": 标记登录失效,
+    "alert": 告警种类, "cooldown": 实际生效秒数, "retryable": 值不值得再试}
+    """
+    with _lock:
+        if code == "11128" or "request illegal" in message.lower() or "渠道限制" in message:
+            block_pool(pool, POOL_BLOCK_SECONDS, "11128")
+            return {"switch": False, "disable": False, "alert": "gateway_blocked",
+                    "cooldown": POOL_BLOCK_SECONDS, "retryable": False}
+        if status == 401 or code in ("12153", "TOKEN_EXPIRE"):
+            applied = _next_failure(pool, account_id, "auth", DEFAULT_COOLDOWN)
+            return {"switch": True, "disable": False, "expire": True, "alert": "no_session",
+                    "cooldown": applied, "retryable": True}
+        if status == 429:
+            # Retry-After 钳在 [60 秒, 7 天]：上游给 0 或给一个离谱的值都不该照单全收
+            seconds = float(retry_after or DEFAULT_COOLDOWN)
+            applied = _next_failure(pool, account_id, "429", min(max(seconds, 60.0), 7 * 86400))
+            return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
+        if status == 403 or code == "11140":
+            # 账号级限制：冷却到最长（等同禁用一天），并让上层把账号标成受限
+            _next_failure(pool, account_id, "restricted", 24 * 3600)
+            return {"switch": True, "disable": True, "alert": "restricted", "cooldown": 24 * 3600,
+                    "retryable": False}
+        if balance_exhausted:
+            applied = _next_failure(pool, account_id, BALANCE_EXHAUSTED, _until_morning())
+            return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
+        if code == "empty" or status == 599:
+            applied = _next_failure(pool, account_id, "empty", DEFAULT_COOLDOWN)
+            return {"switch": True, "disable": False, "alert": "gateway_empty", "cooldown": applied,
+                    "retryable": True}
+        if status >= 500:
+            applied = _next_failure(pool, account_id, "5xx", DEFAULT_COOLDOWN)
+            return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
+        if status == 404:
+            applied = _next_failure(pool, account_id, "not_found", DEFAULT_COOLDOWN)
+            return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
+        if 400 <= status < 500:
+            # 其余客户端类错误：账号冷却十分钟；模型/参数类问题换号也救不回来，不再重试
+            applied = _next_failure(pool, account_id, "client", 600)
+            return {"switch": True, "disable": False, "alert": "", "cooldown": applied,
+                    "retryable": code not in ("4001", "model_unregistered", "no_credential")}
+        return {"switch": False, "disable": False, "alert": "", "cooldown": 0, "retryable": False}
+
+
+def _until_morning(hour: int = 4) -> float:
+    now = config.now()
+    target = (now + timedelta(days=1)).replace(hour=hour, minute=0, second=0, microsecond=0)
+    return max(60.0, (target - now).total_seconds())
+
+
+# ---------------------------------------------------------------- 候选与选号
+def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[dict]:
+    """这个池现在能用的账号，按选号策略排好序。"""
+    from ..services import checkin_service as cs
+
+    strategy = gw.get("gateway_strategy")
+    keep = int(gw.get("gateway_keep_balance") or 0)
+    rows = db.all("SELECT * FROM accounts WHERE platform = ? AND status = 'active' ORDER BY id", (pool,))
+    out = []
+    for a in rows:
+        if not _allowed_by_key(key_row, a["id"]):
+            continue
+        ready, _wait = account_ready(a["id"])
+        if not ready:
+            continue
+        if not cs.REAL_ADAPTERS.get(pool) or not _has_token(a):
+            continue
+        has_ledger, balance = cs.last_known_points(a["id"])
+        if has_ledger and balance < keep:
+            continue
+        busy = _inflight.get(a["id"], 0) >= int(gw.get("gateway_account_concurrency") or 1)
+        out.append({"id": a["id"], "alias": a["alias"], "platform": pool, "balance": balance,
+                    "expires_at": _expiry(a), "model": model, "busy": busy,
+                    "inflight": _inflight.get(a["id"], 0)})
+    if strategy == "balance":
+        out.sort(key=lambda item: (-item["balance"], item["id"]))
+    elif strategy == "round":
+        offset = int(_load().get("round", {}).get(pool, 0)) % max(len(out), 1)
+        out = out[offset:] + out[:offset]
+    else:                                       # expire：先用水位接近的、没有到期时间的排最后
+        out.sort(key=lambda item: (item["expires_at"] or float("inf"), -item["balance"], item["id"]))
+    return out
+
+
+def _has_token(a) -> bool:
+    """账号有没有可用的 accessToken：没有就别让它进候选（选上也只会立刻失败一次）。"""
+    from .upstreams.base import load_common
+    try:
+        return bool(load_common(a).token)
+    except Exception:
+        return False
+
+
+def _expiry(a) -> float:
+    """账号凭据里 accessToken 的到期时间：'最早过期优先'按它排。"""
+    try:
+        cred = json.loads(security.decrypt(a["credential_ref"]) or "{}")
+    except Exception:
+        return 0.0
+    if not isinstance(cred, dict):
+        return 0.0
+    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
+    value = auth.get("expiresAt") or auth.get("expires_at") or 0
+    return timestamp(value) if value else 0.0
+
+
+def _allowed_by_key(key_row, account_id: int) -> bool:
+    if not key_row:
+        return True
+    from . import keys
+    return keys.allows_account(key_row, account_id)
+
+
+def pick(pool: str, key_row: dict | None = None, model: str = "", session_key: str = "") -> dict | None:
+    """选一个账号；命中会话粘连时优先用粘住的那个（还可用才用）。"""
+    with _lock:
+        ready, _wait = pool_ready(pool)
+        if not ready:
+            return None
+        sticky = _load()["sticky"].get(session_key) if session_key else None
+        if sticky and _usable(sticky, pool, key_row):
+            return {"id": int(sticky["account_id"]), "alias": "", "platform": pool, "sticky": True}
+        options = candidates(pool, key_row, model)
+        if not options:
+            return None
+        # 全都在跑时不直接拒绝：取在途最少的一个降级顶上（参考实现的 busy_fallback）
+        free = [item for item in options if not item.get("busy")]
+        chosen = free[0] if free else min(options, key=lambda item: (item["inflight"], item["id"]))
+        if session_key:
+            _load()["sticky"][session_key] = {"account_id": chosen["id"], "pool": pool, "until": _now()
+                                              + int(gw.get("gateway_sticky_minutes") or 0) * 60}
+            _trim_sticky()
+            _save()
+        if gw.get("gateway_strategy") == "round":
+            _load().setdefault("round", {})[pool] = int(_load()["round"].get(pool, 0)) + 1
+            _save()
+        return chosen
+
+
+def _usable(sticky, pool: str, key_row) -> bool:
+    if sticky.get("pool") != pool or float(sticky.get("until") or 0) < _now():
+        return False
+    account_id = int(sticky.get("account_id") or 0)
+    row = db.one("SELECT status, platform FROM accounts WHERE id = ?", (account_id,))
+    if not row or row["status"] != "active" or row["platform"] != pool:
+        return False
+    ready, _wait = account_ready(account_id)
+    return bool(ready and _allowed_by_key(key_row, account_id))
+
+
+def _trim_sticky() -> None:
+    sticky = _load()["sticky"]
+    for key, value in list(sticky.items()):
+        if float(value.get("until") or 0) < _now():
+            sticky.pop(key, None)
+
+
+def acquire(account_id: int) -> bool:
+    """占一个并发名额；满了返回 False（上层换下一个账号）。"""
+    limit = int(gw.get("gateway_account_concurrency") or 1)
+    with _lock:
+        if _inflight.get(account_id, 0) >= limit:
+            return False
+        _inflight[account_id] = _inflight.get(account_id, 0) + 1
+        return True
+
+
+def release(account_id: int) -> None:
+    with _lock:
+        left = _inflight.get(account_id, 0) - 1
+        if left > 0:
+            _inflight[account_id] = left
+        else:
+            _inflight.pop(account_id, None)
+
+
+def status() -> dict:
+    """面板要看的状态：每个池的可用账号数、正在冷却的账号、被冷却的池。"""
+    with _lock:
+        state = _load()
+        pools = {}
+        for pool in gw.get("gateway_pool_order"):
+            ready, wait = pool_ready(pool)
+            pools[pool] = {"ready": ready, "retry_after": int(wait), "reason": pool_state(pool).get("reason", ""),
+                           "available": len(candidates(pool)), "total": int(db.scalar(
+                               "SELECT COUNT(*) FROM accounts WHERE platform = ?", (pool,)) or 0)}
+        cooling = []
+        for text, entry in state["accounts"].items():
+            until = float(entry.get("until") or 0)
+            if until > _now():
+                row = db.one("SELECT alias FROM accounts WHERE id = ?", (int(text),))
+                cooling.append({"account_id": int(text), "alias": (row or {}).get("alias") or f"#{text}",
+                                "reason": entry.get("reason", ""), "retry_after": int(until - _now())})
+        return {"pools": pools, "cooling": cooling, "inflight": dict(_inflight),
+                "strategy": gw.get("gateway_strategy"), "keep_balance": gw.get("gateway_keep_balance")}

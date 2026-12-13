@@ -5,6 +5,7 @@ const PAGES = {
   credits: ['积分中心', '流水明细与过期预警', pageCredits],
   tasks: ['任务可视化', '自动化任务编排与执行记录', pageTasks],
   lottery: ['抽奖面板', '积分抽奖与中奖记录', pageLottery],
+  gateway: ['API 网关', '账号池的兼容接口、Key 与用量', pageGateway],
   settings: ['通知与平台', '通知通道配置与平台支持清单', pageSettings],
 };
 let current = 'dashboard';
@@ -266,6 +267,29 @@ const ACT = {
   }),
   // 签到记录里的留证截图
   'shot': el => openScreenshot(el.dataset.arg),
+  // 网关
+  'save-gateway': el => saveGateway(el),
+  'gw-new-key': () => openNewKey(),
+  'gw-create-key': el => createKey(el),
+  'gw-add-route': () => {
+    const box = document.getElementById('gw-routes');
+    box.insertAdjacentHTML('beforeend', '<div class="field-row" data-route-row><input data-rm placeholder="模型名" maxlength="60">'
+      + '<input data-rp placeholder="池，如 workbuddy" maxlength="20"></div>');
+    box.lastElementChild.querySelector('[data-rm]').focus();
+  },
+  'gw-toggle-key': el => withLoading(el, async () => {
+    try {
+      await API.updateGatewayKey(el.dataset.id, { enabled: el.dataset.on === '1' });
+      toast(el.dataset.on === '1' ? 'Key 已启用' : 'Key 已禁用');
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'gw-del-key': el => {
+    if (!confirm(`删除网关 Key「${el.dataset.label}」？正在用它的工具会立刻连不上。`)) return;
+    API.deleteGatewayKey(el.dataset.id).then(() => { toast('已删除'); return render(current); })
+      .catch(err => toast(err.message, 'err'));
+  },
+  'gw-days': el => { _usageDays = +el.dataset.arg; render(current); },
   // 账号详情里改签到通道
   'save-channel': el => withLoading(el, async () => {
     const select = document.getElementById('acct-channel');

@@ -28,6 +28,8 @@ EVENT_GROUPS = (
     {"key": "no_session", "name": "登录失效", "hint": "账号需要重新登录，同一账号当天只报一次"},
     {"key": "restricted", "name": "账号受限", "hint": "平台限制了账号，任务不再调度它"},
     {"key": "cred_expiring", "name": "登录凭证将过期", "hint": "不能自动续期的登录凭证快到期时提醒"},
+    {"key": "gateway", "name": "网关被拦或空响应",
+     "hint": "上游按请求指纹拦截（11128）或回了 200 空内容时提醒；前者会让该池冷却 10 分钟"},
     {"key": "daily_report", "name": "日报", "hint": "每天一份当天汇总；全部正常时也只有这一条"},
 )
 _ALL_GROUPS = [group["key"] for group in EVENT_GROUPS]

@@ -436,7 +436,7 @@ def send_feishu(card: dict) -> dict:
 # ------------------------------------------------------------------ 事件
 def event_enabled(event: str) -> bool:
     """积分过期的两个事件归「积分将过期」一个开关管。"""
-    group = "expire" if event.startswith("expire_") else event
+    group = "expire" if event.startswith("expire_") else ("gateway" if event.startswith("gateway_") else event)
     return group in settings.enabled_events()
 
 

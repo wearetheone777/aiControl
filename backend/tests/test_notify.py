@@ -572,7 +572,7 @@ def test_notify_settings_roundtrip():
         "notify_events": ["daily_report", "no_session", "no_session"]})
     assert out["daily_report_time"] == "09:05" and out["cred_warn_days"] == 14
     assert out["events"] == {"expire": False, "checkin_failed": False, "no_session": True, "restricted": False,
-                             "cred_expiring": False, "daily_report": True}
+                             "cred_expiring": False, "gateway": False, "daily_report": True}
     channels = {c["key"]: c for c in notifier.channel_settings()}
     assert all(channels[k]["configured"] for k in
                ("wecom", "dingtalk", "pushplus", "serverchan", "bark", "telegram", "webhook"))
@@ -618,7 +618,7 @@ def test_notify_config_and_test_api(client, wire):
                                                    "bark", "telegram", "webhook"]
     assert cfg["events"]["daily_report"] is True and cfg["daily_report_time"] == "21:30"
     assert [g["key"] for g in cfg["event_groups"]] == ["expire", "checkin_failed", "no_session", "restricted",
-                                                       "cred_expiring", "daily_report"]
+                                                       "cred_expiring", "gateway", "daily_report"]
     saved = client.put("/api/notify/config", json={"webhook_url": "https://hooks.example.com/aic", "webhook_token": "s3cret"})
     assert saved.status_code == 200 and "s3cret" not in saved.text
     assert next(c for c in saved.json()["channels"] if c["key"] == "webhook")["configured"] is True

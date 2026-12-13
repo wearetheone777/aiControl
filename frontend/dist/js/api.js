@@ -88,4 +88,12 @@ const API = {
   screenshot: path => API.get('/api/screenshots?path=' + encodeURIComponent(path)),
   guiWindows: title => API.get('/api/host/gui/windows?title=' + encodeURIComponent(title || '')),
   guiTest: body => API.post('/api/host/gui/test', body),
+  // API 网关：设置与状态、Key 管理、用量
+  gateway: () => API.get('/api/gateway'),
+  saveGateway: body => API.put('/api/gateway', body),
+  gatewayKeys: () => API.get('/api/gateway/keys'),
+  createGatewayKey: body => API.post('/api/gateway/keys', body),
+  updateGatewayKey: (id, body) => API.put('/api/gateway/keys/' + id, body),
+  deleteGatewayKey: id => API.del('/api/gateway/keys/' + id),
+  gatewayUsage: days => API.get('/api/gateway/usage?days=' + (days || 7)),
 };

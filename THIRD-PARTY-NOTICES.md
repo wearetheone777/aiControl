@@ -26,6 +26,7 @@ aiControl 的平台适配器是照着下面这些开源项目**独立实现**的
 | `backend/app/channels/keys.py`（WorkBuddy 信封与 wbipc） | [gaoren7716-lab/gaoren-workbuddy-checkin](https://github.com/gaoren7716-lab/gaoren-workbuddy-checkin)（`main`，2026-10-07） | MIT | AtRestEncryption 信封的字段布局、密钥派生（SHA-256 取前 32 字节）与 keyId 算法、field 框架的 AAD 构造（54 字节）、GCM 计数器起点、wbipc 的帧格式与四步握手、证明值的 HMAC 构造、`broker/GetPipe` 与 `http.fetch` 的参数约束、进程内存扫描的读取顺序与用 keyId 校验候选密钥的思路 |
 | `backend/app/channels/keys.py`（`--inspect` 取密钥） | [LiSeafood/AiCheckin](https://github.com/LiSeafood/AiCheckin)（`main`，2026-10-11）的 `extract_wbkey.mjs` | MIT | 用 `--inspect` 让客户端自己交出密钥的做法、`loggerGet()` 的绑定名与 `atRestSecretKey` 字段、"客户端已在运行时 --inspect 不生效"这条约束、DPAPI 被拦时改走 PowerShell `ProtectedData` 的退路 |
 | `backend/app/channels/cdp.py`、`backend/app/channels/takeover.py`、`backend/app/channels/specs/*.json` | [l-da-da/credit-board](https://github.com/l-da-da/credit-board)（`main`，2026-11-15）的 `auto-checkin/cdp.mjs`、`checkin.mjs`；[BorisSun0424-boop/zaoba](https://github.com/BorisSun0424-boop/zaoba)（`307517b`）的 `src/adapters/clientApp.js` | MIT | CDP 的 target 选择、`Runtime.evaluate` 参数、按元素中心发 `Input.dispatchMouseEvent`、用 `Emulation.setDeviceMetricsOverride` 固定视口、`window.wb.account.checkinStatus()` / `checkin()` 的接口名与返回字段、接管客户端的完整流程（端口已开就接管、单实例锁的重试、等页面与等就绪、用完按配置退出）、CodeArts 的界面阶梯与选择器 |
+| `backend/app/gateway/`（四个上游、选号与冷却、Key 与用量） | [smart-open/TraeWorkAssistant](https://github.com/smart-open/TraeWorkAssistant)（`main`，2026-12-13）的 `src-tauri/src/api_server/`、`src-tauri/src/tasks/` | MIT | 四个上游的端点与请求头集合、WorkBuddy 的请求体改写规则（流式强制、role 归一、同角色合并、tool_choice 归一、会话三头缺一即 11128）、Trae 的 `llm_utils_chat` 字段与 `event:output/token_usage/done/error` 事件、Qoder 的编码-签名流程（三段轮转 + 自定义字母表 + AES/RSA/MD5 + `Bearer COSY.<payload>.<sig>`）、CodeArts 的 `SDK-HMAC-SHA256` 正则请求构造、错误分类与冷却/熔断口径 |
 | `backend/app/adapters/badazi.py`、`backend/app/adapters/local.py`（百度搭子部分） | [baidang201/agent-checkin-automation](https://github.com/baidang201/agent-checkin-automation)、[Minatoxiaohu/agent-auto-signin](https://github.com/Minatoxiaohu/agent-auto-signin) | 前者 MIT；**后者未核实**（见下） | 登录积分的状态查询与领取链路、桌面端加密 Cookie 罐的格式 |
 
 关于 `Minatoxiaohu/agent-auto-signin` 的许可证：调研文档（`docs/PLAN-github-fusion.md`）把它记为
@@ -43,6 +44,7 @@ L0NE-6/LobsterAI-AutoCheckin            Copyright (c) 2026 L0NE-6
 BorisSun0424-boop/zaoba                Copyright (c) 2026 Boris
 gaoren7716-lab/gaoren-workbuddy-checkin Copyright (c) 2026 gaoren
 LiSeafood/AiCheckin                     Copyright (c) 2026 LiSeafood
+smart-open/TraeWorkAssistant            Copyright (c) 2026 朱天伟
 ```
 
 `l-da-da/credit-board` 的 LICENSE 为标准 MIT（版权行按仓库原文），本项目只取其 CDP 用法与接口事实，代码为独立实现。

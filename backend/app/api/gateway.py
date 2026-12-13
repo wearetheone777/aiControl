@@ -1,0 +1,88 @@
+"""网关管理 API：开关与设置、Key 增删改、池状态、用量统计。
+
+这里不替用户发真实对话请求做"连通性测试"——那会消耗账号额度。要看通不通，
+`GET /api/gateway` 里的池状态会给出可用账号数、正在冷却的账号与整池冷却原因。
+"""
+from __future__ import annotations
+
+from ..gateway import keys as gw_keys
+from ..gateway import pool, usage
+from ..gateway import config as gw
+from ..gateway.upstreams import base as upstreams
+from ..web import ApiError, endpoint, path_int, query_int
+
+
+@endpoint("/api/gateway", methods=("GET", "PUT"))
+def gateway(request, body: dict):
+    if request.method == "GET":
+        return status()
+    try:
+        gw.update(body or {})
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    return status()
+
+
+@endpoint("/api/gateway/keys", methods=("GET", "POST"))
+def gateway_keys(request, body: dict):
+    if request.method == "GET":
+        return gw_keys.list_keys()
+    try:
+        key_id, secret = gw_keys.generate(str(body.get("label") or ""), str(body.get("kind") or "sub"),
+                                          int(body.get("daily_limit") or 0), body.get("allow_accounts") or [])
+    except (ValueError, TypeError) as e:
+        raise ApiError(422, str(e)) from None
+    return {"ok": True, "id": key_id, "key": secret, "message": "已生成 Key：只显示这一次，库里存的是哈希",
+            "data": gw_keys.get(key_id)}
+
+
+@endpoint("/api/gateway/keys/{key_id}", methods=("PUT", "DELETE"))
+def gateway_key(request, body: dict):
+    key_id = path_int(request, "key_id")
+    if request.method == "DELETE":
+        try:
+            gw_keys.delete(key_id)
+        except LookupError:
+            raise ApiError(404, "Key 不存在") from None
+        return {"ok": True, "message": "已删除该 Key；它的历史用量保留"}
+    try:
+        return gw_keys.update(key_id, body or {})
+    except LookupError:
+        raise ApiError(404, "Key 不存在") from None
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+
+
+@endpoint("/api/gateway/usage")
+def gateway_usage(request, body: dict):
+    days = min(max(query_int(request, "days") or 7, 1), 90)
+    dimension = str(request.query_params.get("dimension") or "pool")
+    return {"days": days, "totals": usage.totals(days), "by_pool": usage.by(days, "pool"),
+            "by_model": usage.by(days, "model"), "by_account": usage.by(days, "account"),
+            "by_key": usage.by(days, "key"), "daily": usage.daily(days), "recent": usage.recent(30)}
+
+
+@endpoint("/api/gateway/errors")
+def gateway_errors(request, body: dict):
+    return usage.recent(min(max(query_int(request, "limit") or 50, 1), 200), status="failed")
+
+
+def status() -> dict:
+    """面板要看的网关全貌。"""
+    settings = gw.public()
+    state = pool.status()
+    return {"enabled": gw.enabled(), "settings": settings["settings"], "strategies": settings["strategies"],
+            "defaults": settings["defaults"], "ranges": settings["ranges"],
+            "base_url": f"http://{_host()}/gateway", "loopback": settings["loopback"],
+            "pools": state["pools"], "cooling": state["cooling"], "inflight": state["inflight"],
+            "strategy": state["strategy"], "keep_balance": state["keep_balance"],
+            "registered": upstreams.available_pools(),
+            "keys": gw_keys.list_keys(), "totals": usage.totals(7),
+            "needs_key": (not settings["loopback"]) and not gw_keys.has_any()}
+
+
+def _host() -> str:
+    from .. import config
+    host = str(getattr(config, "LISTEN_HOST", "127.0.0.1") or "127.0.0.1")
+    port = int(getattr(config, "LISTEN_PORT", 0) or 0)
+    return f"{host}:{port}" if port else host

@@ -9,6 +9,7 @@ import threading
 
 import uvicorn
 
+from . import config
 from .main import app
 
 DEFAULT_PORT = 8123
@@ -22,6 +23,8 @@ def start(host: str = "127.0.0.1", port: int = DEFAULT_PORT, log_level: str = "i
     global _server, _thread
     if _server is not None and not _server.should_exit:
         return _server
+    config.LISTEN_HOST = host
+    config.LISTEN_PORT = int(port or 0)
     _server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level=log_level,
                                             access_log=False))
     _thread = threading.Thread(target=_server.run, name="aiControl-server", daemon=True)
@@ -38,9 +41,11 @@ def port() -> int | None:
     if not started():
         return None
     try:
-        return int(_server.servers[0].sockets[0].getsockname()[1])
+        actual = int(_server.servers[0].sockets[0].getsockname()[1])
     except (AttributeError, IndexError):
         return None
+    config.LISTEN_PORT = actual          # 网关要给自己的 Base URL
+    return actual
 
 
 def failed() -> bool:

@@ -39,10 +39,11 @@ CAPABILITIES = {
     "process_keys": ("进程密钥", "解开 WorkBuddy 5.6.2+ 加密保存的登录态（内存扫描 / --inspect，逐次确认）"),
     "screenshots": ("截图留证", "每次经客户端通道的操作截一张图，保留 7 天"),
     "login_switch": ("登录态切换", "把本机客户端切到指定账号"),
-    "gateway": ("OpenAI 兼容网关", "把账号池的额度以兼容接口暴露给本机其他工具"),
+    "gateway": ("OpenAI 兼容网关", "把账号池的额度以 OpenAI / Anthropic / Codex 兼容协议暴露给本机其他工具，"
+                          "路径前缀 /gateway，默认关闭"),
     "browser_fallback": ("浏览器兜底", "HTTP 走不通的站点用系统浏览器补上"),
 }
-LATER = ("login_switch", "gateway", "browser_fallback")      # 后续期才做：宿主再强也不可用
+LATER = ("login_switch", "browser_fallback")      # 后续期才做：宿主再强也不可用
 
 
 def form() -> str:
@@ -66,6 +67,7 @@ def capable(name: str) -> bool:
         "gui": windows and not android,
         "process_keys": windows and not android,
         "screenshots": not android,
+        "gateway": not android,
     }.get(name, False)
 
 
