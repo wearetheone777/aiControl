@@ -18,7 +18,7 @@
 
 ---
 
-一个本机常驻的 AI 平台签到管理台：每日自动签到、积分流水与余额校准、余额趋势与待办清单、cron 任务编排与阶梯补跑、WorkBuddy 成长中心、积分抽奖、异常告警与每日日报（邮件 / 飞书 / 企业微信 / 钉钉 / Telegram / PushPlus / Server酱 / Bark / Webhook），并为国内主流 AI 平台预留可插拔适配器。
+一个本机常驻的 AI 平台签到管理台：每日自动签到、积分流水与余额校准、余额趋势与待办清单、cron 任务编排与阶梯补跑、WorkBuddy 成长中心、积分抽奖、异常告警与每日日报（邮件 / 飞书 / 企业微信 / 钉钉 / Telegram / PushPlus / Server酱 / Bark / Webhook），并为国内主流 AI 平台预留可插拔适配器。自建签到站、New API 中转站这类只有 HTTP 接口的平台，在面板里填一份请求模板就能接入；账号、设置和自定义平台可以导出口令加密的备份，换机器时还原。
 
 **一套 Python 后端跑遍四端**——不是重写四遍，是同一份代码分别装进 Tauri 壳、Chaquopy APK 和浏览器：
 
@@ -60,6 +60,9 @@
 - **任务编排**：cron 表达式、启停、逐项执行日志；一个任务可组合签到、巡检补签、领任务奖励、成长中心、抽奖、刷新余额、过期检查。被限流或网络不通的项目按 5 / 15 / 30 / 60 分钟的阶梯自动补跑到当天截止（两项都可调），重启后补跑不丢；设备休眠/关机错过的任务，启动时自动补跑（当天 20 小时内），安卓端另有 WorkManager 定时唤醒
 - **成长中心（WorkBuddy）**：任务领奖、Buddy 旅行、补登卡、连登兑换、开盲盒逐项开关；不可逆的三项默认只查不做，任务里只能比全局设置更保守；每账号每日写请求上限。接口按公开实现写成，还没用真实账号联调
 - **抽奖面板**：活动配置、权重奖品池、一键抽奖、消耗/中奖记录
+- **添加账号**：按平台列出要填的凭据字段。Trae、WorkBuddy、Qoder、百度搭子、有道 LobsterAI 可以从本机客户端导入登录态（只读客户端文件）；Trae、Qoder、WorkBuddy、百度搭子、豆包可以浏览器登录，登录后凭据自动写进账号。有道 LobsterAI 的令牌到期前自动续期
+- **自定义平台**：一份请求模板（`base_url` + `probe` / `checkin` / `balance` 三个步骤，每步写 method / path / headers / body 和成功、已签、登录失效的判定条件）描述一个签到站，保存后和内置平台一样加账号、跑任务。只允许 https，回环、链路本地、组播、保留段地址一律拒掉，内网地址放行；模板里的 `{字段}` 从凭据取值，另有 `{today}` / `{date}` / `{ts}` / `{unix}`
+- **备份与还原**：账号凭据、通知等设置、自定义平台导出成一个口令加密的 JSON 文件（口令经 PBKDF2 派生密钥，与本机密钥无关，可以跨机搬运）。导入前先预览会新增、跳过多少，本机缺哪些平台；合并模式只补本机没有的，覆盖模式先清空
 - **凭据安全**：账号凭据与通知密钥 Fernet 加密落库；本地 API 带随机令牌，同机其他进程无法访问
 
 ## 快速开始
@@ -91,7 +94,7 @@ adb install -r dist/aiControl-1.0.0-release.apk
 
 首次运行自动建 `backend/.venv` 并装依赖，打开 **http://127.0.0.1:8123**。参数：`--port`（被占自动顺延）、`--data-dir`、`--tz`、`--no-browser`。
 
-首次启动自动建库并写入示例数据（4 账号 / 2 任务 / 1 抽奖），面板即刻可玩。
+首次启动自动建库并写入示例数据（2 账号 / 2 任务 / 1 抽奖，都是演示账号），面板即刻可玩。
 
 ## 通知配置
 
@@ -128,13 +131,44 @@ AICTRL_TZ=Asia/Shanghai  AICTRL_DRY_RUN=0  AICTRL_TOKEN=随机串
 
 ## 平台适配器
 
-32 个国内主流 AI 平台已注册，面板里分三档显示，**接入真实接口的只有 4 个**，其余走 MockAdapter 演示全链路：
+32 个国内主流 AI 平台已注册，面板按级别分组显示，**接入真实接口的有 7 个**，其余走 MockAdapter 演示全链路：
 
-- **已接入（4）**：Trae CN、WorkBuddy 国内版、Qoder（国内版 / 国际版）、百度搭子——签到接口按公开实现写成，还没用真实账号在平台上联调过
-- **待实装（9）**：豆包、智谱清言、MiniMax、CodeArts、ima、有道 LobsterAI、AS Studio、TeleAgent、AutoClaw——有开源实现可参考，还没有接入
-- **其他（19）**：文心一言、通义千问、Kimi、DeepSeek、腾讯元宝、讯飞星火等——没发现可靠实现，或平台本身没有签到活动
+- **已接入（7）**：Trae CN、WorkBuddy 国内版、Qoder（国内版 / 国际版）、百度搭子、豆包、有道 LobsterAI、智谱清言——签到接口按公开实现写成，**都还没有用真实账号在平台上联调过**。智谱清言的 token 约 24 小时过期，不自动续期；有道 LobsterAI 只报签到结果，不记余额
+- **待实装（1）**：MiniMax——参考实现是浏览器自动化，要等浏览器兜底通道
+- **需浏览器 / GUI（5）**：CodeArts、ima、TeleAgent、AS Studio、AutoClaw
+- **待验证（15）**：扣子、讯飞星火、秘塔 AI、天工、百川、360 智脑、知乎直答、夸克、海螺 AI、可灵、即梦、Midjourney、ChatGPT、Claude、Gemini——没发现可靠实现
+- **无签到机制（4）**：文心一言、Kimi、通义千问、腾讯元宝（签到只在手机 App）
 
-接入真实平台：
+### 自定义平台
+
+自建签到站、New API 中转站这类只有 HTTP 接口的平台不用写代码：在「通知与平台」页的「自定义平台」里新建，填一份请求模板。
+
+```json
+{
+  "base_url": "https://newapi.example.com",
+  "headers": {"Authorization": "Bearer {token}"},
+  "steps": {
+    "probe":   {"method": "GET", "path": "/api/user/", "points": "data.quota"},
+    "checkin": {"method": "POST", "path": "/api/sign_in",
+                "success": [{"path": "message", "eq": "success"}],
+                "already": [{"path": "message", "eq": "already sign in"}],
+                "gained": "data.quota"},
+    "balance": {"method": "GET", "path": "/api/user/", "points": "data.quota"}
+  }
+}
+```
+
+- 平台的 `fields` 里声明账号要填的凭据字段（例如 `[{"key": "token", "label": "令牌", "secret": true}]`），模板里的 `{token}` 就从凭据取值；另有 `{today}` / `{date}`（当天）、`{ts}`、`{unix}`（秒级时间戳）
+- 步骤可以只给其中几个：没有 `checkin` 的平台只读余额，`probe` 缺省时用 `balance` 代替
+- 判定条件每条是 `{"path", "op", "value"}`，`op` 支持 `eq / ne / in / gt / lt / exists / truthy / contains`；接口通了但成功、已签哪组都不符合时记失败，原因里带上平台返回的内容
+- `points` 不写时按常见字段名（`quota`、`balance`、`points`、`credits`、`left_score` 等）在响应里自动认余额，保存后点「测试」核对认出来的数对不对（「测试」只查不签）
+- 地址限制：只允许 https；主机名解析到回环、链路本地、组播、保留段的直接拒掉，内网地址放行（自建网关常在局域网里）。校验是"检查时解析"，挡不住 DNS 重绑定，要绝对隔离请靠出站防火墙
+
+### 备份与迁移
+
+「通知与平台」页最下面的「备份与迁移」：填一个口令，导出账号凭据、通知设置和自定义平台（一个 JSON 文件）。还原时选好备份文件，先点「先看内容」预览会新增、跳过多少，再选"只补本机没有的"（默认）或"覆盖还原"（先清空）导入。口令只用来派生密钥（PBKDF2），文件里没有口令本身，也和本机的 `.secret.key` 无关，所以可以搬到另一台机器还原；忘了口令，这份备份就打不开。数据目录换过机器时，有些凭据在本机就解不开，这些账号照样会导出，但导出、预览、导入结果里都会提示还原后要重新填写凭据。
+
+接入内置平台：
 
 1. `backend/app/adapters/` 新建类，继承 `BaseAdapter`，实现 `probe/checkin/balance`（可选 `claim/reconcile/growth/lottery`）
 2. 在 `factory.py` 的 `REAL_ADAPTERS` 里登记；没登记的平台拿到的是 `UnimplementedAdapter`，示例凭据走 `MockAdapter`
@@ -146,11 +180,15 @@ AICTRL_TZ=Asia/Shanghai  AICTRL_DRY_RUN=0  AICTRL_TOKEN=随机串
 | 项目 | 借鉴机制 |
 |---|---|
 | `l-da-da/credit-board` (MIT) | probe→checkin→claim→balance 分层、能力标记 |
-| `BorisSun0424-boop/zaoba` (MIT) | 主跑+补跑调度、dry-run、登录态持久化 |
+| `BorisSun0424-boop/zaoba` (MIT) | 主跑+补跑调度、dry-run、登录态持久化；智谱清言的签到接口与 `X-Sign` 本地签名算法 |
+| `best2207/doubao-checkin` (MIT) | 豆包活动接口的客户端信封参数、签到链路与结果码 |
+| `L0NE-6/LobsterAI-AutoCheckin` (MIT) | 有道 LobsterAI 的签到链路、refreshToken 续期、桌面端登录态库的位置 |
 | `Minatoxiaohu/agent-auto-signin` | 纯 HTTP 适配器、幂等返回 |
 | `luoleiyong/TraeAutoCheckin` | Trae 凭据/token 刷新、多账号 |
 | `baidang201/agent-checkin-automation` | 只读 probe→幂等写→失败不重试 |
 | `Sitoi/dailycheckin` (MIT) | 飞书 / 企业微信 / 钉钉 / PushPlus / Server酱 / Bark / Telegram 的消息格式与成功判定 |
+
+各项目的许可证、版权声明和具体用到了什么，见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；`Minatoxiaohu/agent-auto-signin` 的许可证没有核实，只采用了接口路径这类事实。
 
 ## 架构
 
@@ -159,10 +197,10 @@ aiControl/
 ├── backend/                  # 唯一后端（纯 Python，无编译依赖）
 │   ├── app/                  #   Starlette + 标准库 sqlite3 + APScheduler
 │   │   ├── adapters/         #   平台适配器层（可插拔）
-│   │   ├── services/         #   签到 / 积分 / 过期 / 通知 / 调度 / 设置
+│   │   ├── services/         #   签到 / 积分 / 过期 / 通知 / 调度 / 设置 / 自定义平台 / 备份
 │   │   └── api/              #   REST 路由
 │   ├── desktop_main.py       #   桌面入口（Tauri 壳子进程，AIC_READY 协议）
-│   └── tests/                #   275 项测试
+│   └── tests/                #   355 项测试
 ├── frontend/dist/            # 零构建原生 JS 面板（桌面/手机自适应）
 ├── desktop-tauri/src-tauri/  # Tauri 2 壳：Rust 管理后端进程 + 窗口 + NSIS
 ├── android/                  # Gradle + Chaquopy 壳：前台服务 + WebView + WorkManager
@@ -180,14 +218,15 @@ aiControl/
 
 ```bash
 cd backend && python -m pip install -r requirements.txt
-python -m pytest tests -q     # 275 项：签到幂等 / 余额校准与快照 / 余额趋势 / 待办清单 / 积分时效规则 /
+python -m pytest tests -q     # 355 项：签到幂等 / 余额校准与快照 / 余额趋势 / 待办清单 / 积分时效规则 /
                               # 过期去重 / 各渠道请求体与当日去重 / 日报 / 任务与阶梯补跑 / 成长中心 /
-                              # 登录与凭据导入 / 抽奖 / 设置存取 / API 令牌
+                              # 登录与凭据导入 / 抽奖 / 设置存取 / API 令牌 /
+                              # 自定义平台模板与地址限制 / 备份导出预览导入 / 豆包·LobsterAI·智谱清言回放
 ```
 
-已实测（Windows 11）：桌面端到端（壳→后端→窗口→令牌 401→强杀后 1s 回收→单实例转发）、NSIS 静默安装、APK 构建与内容校验、面板六页桌面 1280px / 手机 390px 渲染、通知配置保存校验清除、端口冲突顺延、启动补跑；P2 / P3 / P4 之后的改动（任务编排、成长中心设置、9 个通知渠道、日报预览与发送、告警触发与当日去重、余额快照与趋势图、待办清单、积分时效估算）只用本地回放和演示账号在浏览器模式下冒烟过。
+已实测（Windows 11）：桌面端到端（壳→后端→窗口→令牌 401→强杀后 1s 回收→单实例转发）、NSIS 静默安装、APK 构建与内容校验、面板六页桌面 1280px / 手机 390px 渲染、通知配置保存校验清除、端口冲突顺延、启动补跑；P2 / P3 / P4 之后的改动（任务编排、成长中心设置、9 个通知渠道、日报预览与发送、告警触发与当日去重、余额快照与趋势图、待办清单、积分时效估算）只用本地回放和演示账号在浏览器模式下冒烟过。P5 / P6 的改动里，自定义平台和加密备份对着本机起的 https 假平台实测过（成功 / 已签 / 失败判定、回环地址和 http 模板被拒、备份导进另一个空库后账号能签到、面板里的预览与导入）；添加账号表单、本机客户端导入的扫描入口、老库演示账号的升级在浏览器模式下冒烟过。豆包、有道 LobsterAI、智谱清言三个适配器和豆包的浏览器登录只用本地回放和假的登录窗口测过。
 
-**已知边界**：APK 真机运行未验证（无可用设备/模拟器），P2 / P3 之后也没有重新构建过 APK 和桌面安装包；macOS/Linux 产物由 CI 生成、本机未跑；各端数据独立不互通（无同步）；release APK 使用调试证书签名；macOS 包未做公证。
+**已知边界**：APK 真机运行未验证（无可用设备/模拟器），P2 / P3 之后也没有重新构建过 APK 和桌面安装包；macOS/Linux 产物由 CI 生成、本机未跑；各端数据独立不互通（无同步）；release APK 使用调试证书签名；macOS 包未做公证。另外三条：7 个适配器都没有在真实平台上联调过；智谱清言的 token 约 24 小时过期，不自动续期；自定义平台的地址校验挡不住 DNS 重绑定。
 
 ## License
 

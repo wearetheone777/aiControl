@@ -101,6 +101,12 @@ def jwt_uid(token: str) -> str:
     return ""
 
 
+def jwt_claim(token: str, name: str) -> str:
+    """JWT payload 里的某个字段（转成字符串）；不是 JWT 或没有这个字段返回空串。"""
+    value = _jwt_payload(token).get(name)
+    return str(value).strip() if value is not None and str(value).strip() else ""
+
+
 def days_left(expires_at: float) -> int | None:
     """距过期还有多少天（向上取整）；未知过期时间返回 None。"""
     if not expires_at:

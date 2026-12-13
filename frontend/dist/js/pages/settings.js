@@ -102,9 +102,161 @@ function growthForm(growth) {
     </div>`;
 }
 
+// 自定义平台：请求模板驱动的通用适配器（自建服务 / New API 中转站）
+const STEP_NAME = { probe: '登录态检查', checkin: '签到', balance: '余额' };
+const SAMPLE_TEMPLATE = {
+  base_url: 'https://newapi.example.com',
+  headers: { Authorization: 'Bearer {token}' },
+  steps: {
+    probe: { method: 'GET', path: '/api/user', points: 'data.quota', session: [{ path: 'code', eq: 401 }] },
+    checkin: { method: 'POST', path: '/api/sign_in', body: { day: '{today}' },
+      success: [{ path: 'code', eq: 0 }], already: [{ path: 'msg', contains: '已签' }], gained: 'data.award' },
+    balance: { method: 'GET', path: '/api/user', points: 'data.quota' },
+  },
+};
+
+function platformCard(list) {
+  const row = p => `<div class="channel">
+    <div class="row-main"><b>${esc(p.name)}<span class="chip mono" style="margin-left:6px">${esc(p.key)}</span>
+      ${p.accounts ? tag('accent', p.accounts + ' 个账号') : tag('gray', '没有账号')}</b>
+      <small>${esc(p.note || '')} · ${(p.steps || []).map(s => STEP_NAME[s] || s).join('、') || '没有可用步骤'}</small></div>
+    <span style="display:flex;gap:6px">
+      <button class="btn sm ghost" data-act="test-platform" data-arg="${esc(p.key)}">${Icon('link', 13)}测试</button>
+      <button class="btn sm ghost" data-act="edit-platform" data-arg="${esc(p.key)}">${Icon('file', 13)}编辑</button>
+      <button class="btn sm ghost" data-act="del-platform" data-arg="${esc(p.key)}" data-name="${esc(p.name)}">${Icon('x', 13)}删除</button></span>
+  </div>`;
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">自定义平台</span>
+      <span class="card-hint">用请求模板接自建签到站、New API 中转站</span>
+      <button class="btn sm primary card-h-actions" data-act="new-platform">${Icon('zap', 14)}新建平台</button></div>
+    <div class="card-b">${list.length ? list.map(row).join('') : emptyBlock('还没有自定义平台', 'link')}
+      <p class="hint">模板只允许 https，且不能指向本机或链路本地地址（内网自建服务可以）。凭据字段决定「添加账号」里要填什么，
+        模板里的 <code>{字段}</code> 就从那里取值，另有 <code>{today}</code> / <code>{ts}</code> / <code>{unix}</code>。
+        余额字段 <code>points</code> 可以不写，会按常见字段名（quota、balance、credits 等）自动认，配完先点「测试」核对。</p></div>
+  </div>`;
+}
+
+function platformFieldRow(f = {}) {
+  return `<div class="field-row" data-field-row>
+    <input data-fk value="${esc(f.key || '')}" placeholder="字段名，如 token" maxlength="40" aria-label="字段名">
+    <input data-fl value="${esc(f.label || '')}" placeholder="显示名称，如 accessToken" maxlength="40" aria-label="显示名称">
+    <label class="check tight"><input data-fs type="checkbox"${f.secret ? ' checked' : ''}><span>密钥</span></label>
+    <label class="check tight"><input data-fr type="checkbox"${f.required === false ? '' : ' checked'}><span>必填</span></label>
+    <button class="btn sm ghost" type="button" data-act="pf-del-field">${Icon('x', 13)}</button>
+  </div>`;
+}
+
+async function openPlatformEditor(key) {
+  let p = { key: '', name: '', note: '', fields: [{ key: 'token', label: 'accessToken', secret: true, required: true }], template: SAMPLE_TEMPLATE };
+  if (key) { try { p = await API.customPlatform(key); } catch (err) { return toast(err.message, 'err'); } }
+  openModal(key ? `编辑自定义平台 · ${p.name}` : '新建自定义平台', `
+    <div class="form-grid">
+      <label class="field">平台标识<input id="pf-key" value="${esc(p.key)}" maxlength="24" ${key ? 'disabled' : ''} placeholder="小写字母开头，如 newapi"></label>
+      <label class="field">显示名称<input id="pf-name" value="${esc(p.name)}" maxlength="40" placeholder="自建网关"></label>
+    </div>
+    <label class="field">说明<input id="pf-note" value="${esc(p.note || '')}" maxlength="200" placeholder="面板上给自己看的备注"></label>
+    <div class="section-h"><span>凭据字段</span>
+      <button class="btn sm ghost" type="button" data-act="pf-add-field">${Icon('zap', 13)}加一个字段</button></div>
+    <div id="pf-fields">${p.fields.map(platformFieldRow).join('') || platformFieldRow()}</div>
+    <label class="field">请求模板（JSON）<textarea id="pf-template" class="mono-area" rows="16" spellcheck="false">${esc(JSON.stringify(p.template, null, 2))}</textarea></label>
+    <div class="form-foot stick"><span class="hint">保存后在「添加账号」里就能选它；模板不合法会被拒绝并说明哪里不对。</span>
+      <button class="btn primary" type="button" data-act="pf-save" data-key="${esc(key || '')}">${Icon('check', 14)}保存平台</button></div>`, true);
+}
+
+function collectPlatformForm() {
+  const fields = [...document.querySelectorAll('#pf-fields [data-field-row]')].map(row => ({
+    key: row.querySelector('[data-fk]').value.trim(),
+    label: row.querySelector('[data-fl]').value.trim(),
+    secret: row.querySelector('[data-fs]').checked,
+    required: row.querySelector('[data-fr]').checked,
+  })).filter(f => f.key);
+  let template;
+  try { template = JSON.parse(document.querySelector('#pf-template').value); }
+  catch (err) { throw new Error('请求模板不是合法 JSON：' + err.message); }
+  return { key: document.querySelector('#pf-key').value.trim(), name: document.querySelector('#pf-name').value.trim(),
+    note: document.querySelector('#pf-note').value.trim(), fields, template };
+}
+
+async function savePlatform(btn) {
+  let body;
+  try { body = collectPlatformForm(); } catch (err) { return toast(err.message, 'err'); }
+  const key = btn.dataset.key;
+  try {
+    await withLoading(btn, () => (key ? API.updatePlatform(key, body) : API.createPlatform(body)));
+    toast(key ? '自定义平台已保存' : '自定义平台已创建');
+    closeModal();
+    // 新建 / 改名后平台目录变了：先重新取，「添加账号」的下拉和「平台支持」才跟得上
+    await getPlatforms(true);
+    render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function openPlatformTest(key) {
+  let p;
+  try { p = await API.customPlatform(key); } catch (err) { return toast(err.message, 'err'); }
+  const inputs = (p.fields || []).map(f => `<label class="field">${esc(f.label || f.key)}
+    <input data-cred="${esc(f.key)}" type="${f.secret ? 'password' : 'text'}" autocomplete="off"></label>`).join('');
+  openModal(`测试模板 · ${p.name}`, `
+    <p class="hint">填一份凭据，按模板试跑一遍。签到只查不做——不会真的领取。</p>
+    <div class="form-grid">${inputs}</div>
+    <div id="pf-result"></div>
+    <div class="form-foot stick"><span class="hint">请求会真的发到你填的地址，请确认那是你自己的服务。</span>
+      <button class="btn primary" data-act="run-platform-test" data-arg="${esc(key)}">${Icon('link', 14)}开始测试</button></div>`);
+}
+
+async function runPlatformTest(btn) {
+  const cred = {};
+  document.querySelectorAll('#modal-root [data-cred]').forEach(el => { if (el.value.trim()) cred[el.dataset.cred] = el.value.trim(); });
+  if (!Object.keys(cred).length) return toast('先填一份凭据', 'err');
+  const box = document.getElementById('pf-result');
+  box.innerHTML = '<p class="hint">正在按模板发请求…</p>';
+  try {
+    const r = await withLoading(btn, () => API.testPlatform(btn.dataset.arg, { credential: JSON.stringify(cred), action: 'all' }));
+    box.innerHTML = `<div class="section-h"><span>结果</span></div>` + Object.entries(r.data.steps).map(([step, out]) => `
+      <div class="channel"><div class="row-main"><b>${STEP_NAME[step] || step}${tag(out.result === 'unsupported' ? 'gray' : out.result, out.result)}</b>
+        <small>${esc(out.message || '')}${out.points != null ? ` · 余额 ${out.points}` : ''}${out.gained ? ` · 到账 ${out.gained}` : ''}</small></div></div>`).join('')
+      + `<p class="hint">${esc(r.message)}</p>`;
+  } catch (err) { box.innerHTML = `<p class="hint">${Icon('alert', 14)} ${esc(err.message)}</p>`; }
+}
+
+// 备份：口令加密的账号 / 设置 / 自定义平台快照，可在另一台机器还原
+let _backupFile = null;
+
+function backupCard() {
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台</span></div>
+    <div class="card-b">
+      <label class="field" style="max-width:340px">备份口令<input id="bk-pass" type="password" autocomplete="new-password" placeholder="导出和导入要用同一个口令"></label>
+      <div class="form-foot" style="margin-top:12px"><span class="hint">口令只用来派生密钥（PBKDF2-SHA256 + 随机盐），文件里不存口令；忘了口令这份备份就再也打不开。</span>
+        <button class="btn" data-act="export-backup">${Icon('send', 14)}导出备份文件</button></div>
+      <div class="section-h"><span>导入还原</span></div>
+      <label class="field" style="max-width:420px">备份文件<input id="bk-file" type="file" accept="application/json,.json"></label>
+      <div class="check-grid">
+        <label class="check"><input type="radio" name="bk-mode" value="merge" checked><span><b>只补本机没有的</b><small>同名账号、已有设置保留本机版本</small></span></label>
+        <label class="check"><input type="radio" name="bk-mode" value="replace"><span><b>覆盖还原</b><small>先清空本机账号、设置与自定义平台</small></span></label>
+      </div>
+      <div id="bk-preview"></div>
+      <div class="form-foot"><span class="hint" id="bk-file-hint">${_backupFile ? '已选文件：' + esc(_backupFile.name || '备份文件') : '还没选文件。'}</span>
+        <span style="display:flex;gap:8px"><button class="btn" data-act="preview-backup">先看内容</button>
+          <button class="btn primary" data-act="import-backup">${Icon('refresh', 14)}导入还原</button></span></div>
+    </div>
+  </div>`;
+}
+
+function backupSummary(info) {
+  return `<div class="backup-nums">
+    <span>账号<b>${info.accounts}</b><small>新增 ${info.accounts_new} · 同名 ${info.accounts_same}</small></span>
+    <span>设置<b>${info.settings}</b><small>本机没有的 ${info.settings_new}</small></span>
+    <span>自定义平台<b>${info.custom_platforms}</b><small>新增 ${info.custom_platforms_new}</small></span>
+    <span>导出时间<b class="sm">${esc((info.created_at || '').slice(0, 16).replace('T', ' ')) || '—'}</b>
+      <small>${info.missing_platforms.length ? '缺平台：' + info.missing_platforms.join('、') : '平台齐全'}</small></span>
+  </div>${info.unreadable_credentials ? `<p class="hint">${Icon('alert', 14)} 有 ${info.unreadable_credentials} 个账号的凭据在导出的机器上就解不开（多半是数据目录换过机器、没带上 .secret.key），还原后这些账号要重新填写凭据。</p>` : ''}`;
+}
+
 async function pageSettings() {
-  const [cfg, notes, catalog] = await Promise.all([
-    API.notifyConfig(), API.notifications(_noteFilter), getActions(true), getPlatforms()]);
+  const [cfg, notes, catalog, , custom] = await Promise.all([
+    API.notifyConfig(), API.notifications(_noteFilter), getActions(true), getPlatforms(),
+    API.customPlatforms().catch(() => [])]);
   const real = _platforms.filter(p => p.real);
   const pending = _platforms.filter(p => p.verified && !p.real);
   const rest = _platforms.filter(p => !p.verified);
@@ -118,6 +270,8 @@ async function pageSettings() {
           <button class="btn primary" type="submit">${Icon('check', 14)}保存通知设置</button></span></div>
     </form>
     ${notesTable(notes, cfg.channels)}
+    ${platformCard(custom)}
+    ${backupCard()}
     ${growthForm(catalog.growth)}
     <div class="card">
       <div class="card-h"><span class="card-title">平台支持</span><span class="card-hint">可真实签到 ${real.length} · 待实装 ${pending.length} · 其他 ${rest.length}</span></div>

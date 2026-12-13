@@ -2,15 +2,18 @@
 
 只走 HTTP 黑盒，不依赖内部实现；数据准备也尽量走接口。
 """
+import json
 import os
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"  # 不写入示例数据，每条用例自己造数据
 
 import pytest
+from helpers import demo
 from starlette.testclient import TestClient
 
 from app.main import app
+from app import db
 from app.db import init_db, reset_data
 
 CRED = '{"points": 100, "signin_points": 12, "expire_in_days": 2, "expire_points": 30}'
@@ -26,7 +29,9 @@ def client():
 
 
 def make_account(c, alias="测试号", cred=CRED, platform="doubao"):
-    r = c.post("/api/accounts", json={"platform": platform, "alias": alias, "credential_ref": cred})
+    # 演示数据统一在这里补上显式标记：豆包、智谱清言已实装真实签到，不带 "mock": true 不会走演示适配器
+    r = c.post("/api/accounts", json={"platform": platform, "alias": alias,
+                                      "credential_ref": json.dumps(demo(json.loads(cred)))})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -118,6 +123,31 @@ def test_account_crud(client):
     assert client.delete(f"/api/accounts/{a['id']}").status_code == 404
     # 凭据不明文回传
     assert "credential" not in {k for k in got if k != "has_credential"}
+
+
+def test_account_with_history_can_be_deleted(client):
+    """签过到的账号带着余额快照和流水，照样要能删（回归：快照表的外键曾让删除报 500）。"""
+    a = make_account(client)
+    db.insert("balance_snapshots", {"account_id": a["id"], "day": TODAY, "balance": 100, "source": "checkin",
+                                    "ts": db.now()})
+    db.insert("point_ledgers", {"account_id": a["id"], "ts": db.now(), "change": 12, "balance_after": 112,
+                                "reason": "signin"})
+
+    assert client.delete(f"/api/accounts/{a['id']}").json()["ok"] is True
+    for table in ("balance_snapshots", "point_ledgers", "checkin_records", "point_expiries", "action_records"):
+        assert db.scalar(f"SELECT COUNT(*) FROM {table} WHERE account_id = ?", (a["id"],)) == 0
+
+
+def test_account_delete_covers_every_account_foreign_key(client):
+    """按真实表结构守住：新加一张带 account_id 外键的表、删账号却忘了清它时，这里先红，而不是线上 500。"""
+    from app.api.accounts import ACCOUNT_ROW_TABLES
+
+    tables = {row["name"] for row in db.all("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    referencing = {name for name in tables
+                   if any(fk["table"] == "accounts" for fk in db.all(f"PRAGMA foreign_key_list({name})"))}
+    # 老库升级上来的表可能没建外键（如 point_expiries），所以是包含关系；反过来清单里的表都必须真实存在
+    assert referencing <= set(ACCOUNT_ROW_TABLES)
+    assert set(ACCOUNT_ROW_TABLES) <= tables
 
 
 def test_account_validation(client):

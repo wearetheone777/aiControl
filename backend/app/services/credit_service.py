@@ -138,7 +138,7 @@ def _last_known(known: dict[str, int], day: str) -> int | None:
 
 # ---------------------------------------------------------------- 积分时效规则
 def rule_for(platform: str) -> dict | None:
-    meta = registry.PLATFORMS.get(platform) or {}
+    meta = registry.get_platform(platform) or {}
     rule = meta.get("validity")
     return rule if isinstance(rule, dict) else None
 
@@ -200,9 +200,8 @@ def apply_expiry_rules(account_id: int | None = None) -> dict:
                 estimated.append({"account_id": a["id"], "alias": a["alias"], "expire_at": exp_day, "points": points,
                                   "kind": rule.get("kind"), "note": rule.get("note", "")})
     return {"estimated": estimated, "removed": removed,
-            "platforms": {key: rule for key, rule in
-                          ((p, registry.PLATFORMS[p]["validity"]) for p in registry.PLATFORMS
-                           if registry.PLATFORMS[p].get("validity"))}}
+            "platforms": {key: meta["validity"] for key, meta in registry.all_platforms().items()
+                          if isinstance(meta.get("validity"), dict)}}
 
 
 # ---------------------------------------------------------------- 待办清单

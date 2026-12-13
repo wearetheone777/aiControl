@@ -11,17 +11,32 @@ import json
 from . import registry
 from .base import AdapterResult, BaseAdapter
 from .badazi import DumateAdapter
+from .doubao import DoubaoAdapter
+from .generic import GenericAdapter
+from .lobsterai import LobsterAiAdapter
 from .mock import MockAdapter
 from .qoder import QoderAdapter
 from .trae import TraeAdapter
 from .workbuddy import WorkBuddyAdapter
+from .zhipu import ZhipuAdapter
 
 REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     TraeAdapter.platform_key: TraeAdapter,
     WorkBuddyAdapter.platform_key: WorkBuddyAdapter,
     QoderAdapter.platform_key: QoderAdapter,
     DumateAdapter.platform_key: DumateAdapter,
+    DoubaoAdapter.platform_key: DoubaoAdapter,
+    LobsterAiAdapter.platform_key: LobsterAiAdapter,
+    ZhipuAdapter.platform_key: ZhipuAdapter,
 }
+
+
+def custom_template(platform_key: str) -> dict | None:
+    """面板里配的自定义平台的模板；内置平台返回 None。services 层依赖 adapters，这里延迟导入避免成环。"""
+    if platform_key not in registry.custom_keys():
+        return None
+    from ..services import custom_service
+    return custom_service.template_for(platform_key)
 
 # MockAdapter 认的状态键；凭据里出现任何一个就是演示数据
 _MOCK_KEYS = {"mock", "points", "signin_points", "fail", "no_session", "streak_days", "expire_in_days", "expire_points"}
@@ -66,9 +81,14 @@ def is_mock_credential(credential: str | None, strict: bool = False) -> bool:
 
 def get_adapter(platform_key: str, credential: str | None = None, dry_run: bool = False,
                 transport=None) -> BaseAdapter:
-    if is_mock_credential(credential, strict=platform_key in REAL_ADAPTERS):
+    template = custom_template(platform_key)
+    known = platform_key in REAL_ADAPTERS or template is not None
+    if is_mock_credential(credential, strict=known):
         return MockAdapter(platform_key=platform_key, credential=credential, dry_run=dry_run)
     adapter = REAL_ADAPTERS.get(platform_key)
     if adapter is not None:
         return adapter(credential=credential, dry_run=dry_run, transport=transport)
+    if template is not None:
+        return GenericAdapter(credential=credential, dry_run=dry_run, transport=transport, template=template,
+                              platform_key=platform_key, platform_name=registry.platform_name(platform_key))
     return UnimplementedAdapter(platform_key=platform_key, credential=credential, dry_run=dry_run)

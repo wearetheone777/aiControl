@@ -71,6 +71,15 @@ function statCard(label, ico, tone, value, sub, danger) {
 }
 
 const emptyBlock = (text, ico = 'inbox') => `<div class="empty">${Icon(ico, 28)}<div>${esc(text)}</div></div>`;
+
+// 备份文件下载：不经过后端二次跳转，直接在前端把 JSON 存成文件
+function downloadJson(name, obj) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
 const emptyRow = (colspan, text) => `<tr><td colspan="${colspan}">${emptyBlock(text)}</td></tr>`;
 
 function skeleton(withStats) {
@@ -100,9 +109,11 @@ function cronText(cron) {
 
 let _platforms = [];
 let _platformsReq;
-// 平台目录只请求一次；await 后 _platforms 即为数组
-function getPlatforms() {
-  _platformsReq ||= API.platforms().then(list => (_platforms = list));
+// 平台目录：内置平台不变，自定义平台增删改 / 备份导入后会变，改过之后用 getPlatforms(true) 重新取
+function getPlatforms(refresh = false) {
+  if (refresh || !_platformsReq) {
+    _platformsReq = API.platforms().then(list => (_platforms = list)).catch(err => { _platformsReq = null; throw err; });
+  }
   return _platformsReq;
 }
 const platformName = key => {

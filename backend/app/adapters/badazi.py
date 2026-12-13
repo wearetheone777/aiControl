@@ -1,6 +1,7 @@
 """百度搭子（DuMate / 千帆桌面端）每日登录积分适配器。
 
-链路来自 Minatoxiaohu/agent-auto-signin 与 baidang201/agent-checkin-automation（均为 MIT）：
+链路来自 baidang201/agent-checkin-automation（MIT）与 Minatoxiaohu/agent-auto-signin（许可证未核实，
+见仓库根目录的 THIRD-PARTY-NOTICES.md）：
 GET 查询签到状态 → 未发才 POST 领取 → 领取没回成功时回查一次（服务端对已领取是幂等的）。
 凭据 JSON 二选一：
   {"cookie": "...", "csrf": "..."}         手填：console.bce.baidu.com 的 Cookie 与 csrftoken

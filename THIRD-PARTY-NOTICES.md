@@ -1,0 +1,94 @@
+# 第三方声明 / Third-Party Notices
+
+aiControl 的平台适配器是照着下面这些开源项目**独立实现**的（Python），没有复制它们的源码文件；
+接口路径、请求格式、状态判定这些事实来自对它们源码的阅读。各项目的著作权归原作者所有，
+按原许可证（多为 MIT）的要求，在这里保留版权声明与许可说明。
+
+本文件分三类，区别在于我们实际用了什么：
+
+1. **移植了逻辑**：接口链路、请求格式、结果判定按该项目实现，对应代码见表一。
+2. **只核对了请求格式 / 只提炼设计**：读了源码或文档，只采用事实与设计思路，对应代码见表二。
+3. **调研时阅读、没有采用**：见表三。
+
+---
+
+## 表一：移植了逻辑的项目
+
+| 本仓库代码 | 参考项目 | 许可证 | 用到的内容 |
+|---|---|---|---|
+| `backend/app/adapters/doubao.py`、`backend/app/services/login_service.py`（豆包登录） | [best2207/doubao-checkin](https://github.com/best2207/doubao-checkin)（`eb43215`） | MIT | 活动接口的客户端信封参数、额度流水 → 上报点击 → 签到 → 复核的链路、`710010702` 的处理、任务奖励的领取条件、会话类 Cookie 清单 |
+| `backend/app/adapters/lobsterai.py`、`backend/app/adapters/local.py`（有道 LobsterAI 部分） | [L0NE-6/LobsterAI-AutoCheckin](https://github.com/L0NE-6/LobsterAI-AutoCheckin)（`2a39d3a`） | MIT，另有 `NOTICE.md` | 投放位 → 活动上下文 → `check_in` → 回读确认的链路、客户端版本号的取法、refreshToken 续期请求、桌面端登录态库的位置与表结构 |
+| `backend/app/adapters/zhipu.py` | [BorisSun0424-boop/zaoba](https://github.com/BorisSun0424-boop/zaoba)（`307517b`）的 `src/adapters/zhipu.js` | MIT | `daily_login_score` / `member_info` 两个接口、`X-Sign` 的本地签名算法（含时间戳校验位）、业务码含义、积分的 1/100 精度 |
+| `backend/app/adapters/trae.py` | [L0NE-6/Trae-AutoCheckin](https://github.com/L0NE-6/Trae-AutoCheckin)、[ChenLun-dev/Trae-Checkin](https://github.com/ChenLun-dev/Trae-Checkin) | MIT（按各仓库声明） | 签到链路与结果码 |
+| `backend/app/logins/trae.py` | ChenLun-dev/Trae-Checkin | MIT（按仓库声明） | 浏览器登录的授权页与本机回调流程 |
+| `backend/app/adapters/workbuddy.py` | [Maquer/workbuddy-checkin](https://github.com/Maquer/workbuddy-checkin)、[88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) | MIT（按各仓库声明） | 签到链路、成长中心各项的接口与"先查再做"的判定 |
+| `backend/app/adapters/qoder.py` | 88lin/workbuddy-auto-signin（`qoder_signin.py`）、[wallechfox/qoder-checkin](https://github.com/wallechfox/qoder-checkin) | MIT（按各仓库声明） | 活动列表 → 逐个领取的链路、活动窗口与结果码 |
+| `backend/app/adapters/badazi.py`、`backend/app/adapters/local.py`（百度搭子部分） | [baidang201/agent-checkin-automation](https://github.com/baidang201/agent-checkin-automation)、[Minatoxiaohu/agent-auto-signin](https://github.com/Minatoxiaohu/agent-auto-signin) | 前者 MIT；**后者未核实**（见下） | 登录积分的状态查询与领取链路、桌面端加密 Cookie 罐的格式 |
+
+关于 `Minatoxiaohu/agent-auto-signin` 的许可证：调研文档（`docs/PLAN-github-fusion.md`）把它记为
+“NOASSERTION，未读 LICENSE 原文”，P6 期间三次尝试克隆该仓库都没能连上，所以这里不替它声明许可证。
+只采用接口路径、请求格式这类事实，不复制它的代码。
+
+### 版权声明
+
+上面标注 MIT 的项目，其 LICENSE 开头的版权行如下（P6 期间克隆核对过的四个仓库按 LICENSE 原文记录，
+其余按各仓库声明）：
+
+```
+best2207/doubao-checkin        Copyright (c) 2026 yuw868349-commits
+L0NE-6/LobsterAI-AutoCheckin   Copyright (c) 2026 L0NE-6
+BorisSun0424-boop/zaoba        Copyright (c) 2026 Boris
+```
+
+`L0NE-6/LobsterAI-AutoCheckin` 另有 `NOTICE.md`（使用边界与转载声明）：该项目由 L0NE-6 维护，
+不得删除署名、不得冒充作者或其官方渠道、不得用于凭据滥用与恶意分发；遵守 LICENSE 并保留版权与许可的前提下，
+允许正常使用、修改和分享。aiControl 与该项目及其作者没有任何关联，这里的实现独立维护。
+
+### MIT 许可证全文
+
+```
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 表二：只核对了请求格式 / 只提炼了设计
+
+| 本仓库代码 | 参考项目 | 用到的内容 |
+|---|---|---|
+| `backend/app/logins/qoder.py`、`backend/app/logins/workbuddy.py` | [techysy/CreditDaddy](https://github.com/techysy/CreditDaddy)（`authDevice.js`、`workbuddyAuth.js`） | 设备授权与 state 轮询登录的请求格式；代码为独立实现 |
+| `backend/app/adapters/registry.py` 的积分时效规则 | zaoba 的 `docs/CREDITS.md`（AI 积分活动与时效对照表，2026-10-31 核验） | Qoder 当日窗口、MiniMax 30 天、WorkBuddy 月底清零；没有向平台核实，面板和通知里都标“估算” |
+| `backend/app/adapters/generic.py`（自定义平台模板） | [qd-today/qd](https://github.com/qd-today/qd)、[luoyechenfei/ai-checkin](https://github.com/luoyechenfei/ai-checkin) | “用请求模板描述一个签到站”的设计、常见积分字段名；没有采用它们的模板格式 |
+| `backend/app/services/backup_service.py` | [Ginkgoooo/newapi-auto-checkin](https://github.com/Ginkgoooo/newapi-auto-checkin) | 配置导入导出分“覆盖 / 合并”两种模式的设计 |
+| `backend/app/services/notifier.py`、`backend/app/adapters/workbuddy.py`（成长中心的开关） | [Sitoi/dailycheckin](https://github.com/Sitoi/dailycheckin)、[qingzhu-ai-public/workbuddy-account-manager-public](https://github.com/qingzhu-ai-public/workbuddy-account-manager-public) | 多通知渠道的统一抽象；“不可逆动作只查不做”、写请求日上限的设计 |
+| `backend/app/adapters/base.py` 的结果状态机 | [3338320742zh-collab/wb-trae-checkin](https://github.com/3338320742zh-collab/wb-trae-checkin)、[l-da-da/credit-board](https://github.com/l-da-da/credit-board) | probe → checkin → balance 的分层、结果码与“失败不盲目重试”的约定 |
+
+这些仓库里有的许可证不是标准的商业友好许可证，或没有许可证文件，所以**只采用事实与设计思路，不复制代码**；
+完整的调研记录见 `docs/PLAN-github-fusion.md` §2。
+
+---
+
+## 表三：P6 调研时阅读、没有采用
+
+| 项目 | 许可证 | 结论 |
+|---|---|---|
+| [jiang7f/checkin-agentrouter](https://github.com/jiang7f/checkin-agentrouter)（`b5b552f`） | MIT | 整条链路是浏览器自动化（GitHub OAuth 登录后在页面里操作），没有可移植的 HTTP 签到接口，所以 P6 没有实装 AgentRouter |
+| zaoba 的 `src/adapters/minimax.js` | MIT | 同样是浏览器点击流程，没有 HTTP 接口可移植，P6 没有实装 MiniMax Code |

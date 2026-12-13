@@ -11,7 +11,7 @@ os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testda
 os.environ["AICTRL_SEED"] = "0"
 
 import pytest
-from helpers import Fake
+from helpers import Fake, demo
 from starlette.testclient import TestClient
 
 from app import config, db, security
@@ -88,7 +88,7 @@ def route_all(monkeypatch, fake):
 def add(platform, cred, alias=None):
     return db.insert("accounts", {
         "platform": platform, "alias": alias or f"{platform}-号", "status": "active",
-        "credential_ref": security.encrypt(json.dumps(cred)), "created_at": db.now()})
+        "credential_ref": security.encrypt(json.dumps(demo(cred))), "created_at": db.now()})
 
 
 def task_row(actions, **extra):
@@ -308,7 +308,7 @@ def test_reconcile_is_another_idempotent_checkin_pass(client):
     # 早上失败的账号，凭据修好之后由巡检补上
     broken = add("doubao", {**DEMO, "fail": True}, alias="失败号")
     assert runner.run_action(broken, "checkin")[0]["result"] == "failed"
-    db.update("accounts", broken, {"credential_ref": json.dumps(DEMO)})
+    db.update("accounts", broken, {"credential_ref": json.dumps(demo(DEMO))})
     unit = runner.run_action(broken, "reconcile")[0]
     assert (unit["result"], unit["skipped"]) == ("ok", False) and len(ledger()) == 2
 
@@ -316,8 +316,8 @@ def test_reconcile_is_another_idempotent_checkin_pass(client):
 def test_balance_sync_calibrates_the_local_ledger(client):
     account_id = add("doubao", {**DEMO, "expire_in_days": 5, "expire_points": 40})
     cs.run_checkin(account_id)                                            # 本地余额 110
-    db.update("accounts", account_id, {"credential_ref": json.dumps(
-        {"points": 90, "expire_in_days": 2, "expire_points": 40})})       # 在别处花掉 20，且过期日提前了
+    db.update("accounts", account_id, {"credential_ref": json.dumps(demo(
+        {"points": 90, "expire_in_days": 2, "expire_points": 40}))})       # 在别处花掉 20，且过期日提前了
     unit = runner.run_action(account_id, "balance_sync")[0]
     assert (unit["result"], unit["detail"]["points"]) == ("ok", 90)
     assert ledger() == [(10, "signin", 110), (-20, "adjust", 90)]
@@ -423,8 +423,9 @@ def test_action_catalog(client):
     cat = client.get("/api/actions").json()
     actions = {a["key"]: a for a in cat["actions"]}
     assert list(actions) == ["checkin", "reconcile", "balance_sync", "claim", "growth", "lottery", "expire_check"]
-    assert actions["growth"]["platforms"] == ["workbuddy"] and actions["claim"]["platforms"] == ["workbuddy"]
-    assert actions["checkin"]["platforms"] == ["badazi", "qoder", "trae", "workbuddy"]
+    assert actions["growth"]["platforms"] == ["workbuddy"]
+    assert actions["claim"]["platforms"] == ["doubao", "workbuddy"]
+    assert actions["checkin"]["platforms"] == ["badazi", "doubao", "qoder", "trae", "workbuddy", "youdao", "zhipu"]
     # 补签走的就是签到；抽奖看有没有启用的活动、过期检查是全局的：这两个不看适配器
     assert actions["reconcile"]["platforms"] == actions["checkin"]["platforms"]
     assert actions["lottery"]["platforms"] is None and actions["expire_check"]["platforms"] is None

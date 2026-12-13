@@ -75,16 +75,36 @@ PLATFORMS: dict[str, dict] = {
             {"key": "csrf", "label": "csrftoken（取自 bce-user-info 这个 Cookie 的值）"},
         ],
     },
+    "doubao": {
+        "name": "豆包", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "国内版每日签到，另可领取活动任务奖励", "local_import": False,
+        "login": {"kind": "cookie", "hint": "弹出一个独立的浏览器窗口，登录豆包网页版后自动读取登录态。"},
+        "fields": [
+            {"key": "cookie", "label": "Cookie（www.doubao.com，至少要有 sessionid）", "secret": True, "required": True,
+             "wide": True},
+        ],
+    },
+    "youdao": {
+        "name": "有道 LobsterAI", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "每日签到；建议从桌面端导入登录态，到期前自动续期", "local_import": True,
+        "fields": [
+            {"key": "accessToken", "label": "accessToken", "secret": True, "required": True},
+            {"key": "refreshToken", "label": "refreshToken（可选，用于自动续期）", "secret": True},
+            {"key": "clientVersion", "label": "客户端版本号（可选，活动查不到时指定）"},
+        ],
+    },
+    "zhipu": {
+        "name": "智谱清言", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "每日登录积分；token 约 24 小时过期，本版本不自动续期，过期后要更新凭据", "local_import": False,
+        "fields": [
+            {"key": "token", "label": "token（Cookie 里的 chatglm_token）", "secret": True, "required": True},
+            {"key": "device_id", "label": "设备 ID（可选，默认从 token 里取）"},
+        ],
+    },
     # ---- B：有参考实现，待实装 ----
-    "doubao":   {"name": "豆包",           "verified": True, "tier": "B", "channel": "http", "editions": _CN_ONLY,
-                 "note": "国内版每日签到（参考实现：best2207/doubao-checkin）"},
     "minimax":  {"name": "MiniMax",        "verified": True, "tier": "B", "channel": "http",
                  "note": "MiniMax Code，设备授权登录",
                  "validity": {"kind": "rolling", "days": 30, "note": "每笔积分 30 天内有效"}},
-    "zhipu":    {"name": "智谱清言",        "verified": True, "tier": "B", "channel": "http",
-                 "note": "纯接口 + 本地签名（参考实现：zaoba）"},
-    "youdao":   {"name": "有道 LobsterAI",  "verified": True, "tier": "B", "channel": "http",
-                 "note": "LobsterAI，HTTP 接口签到"},
     # ---- C：要走 CDP / GUI 通道，或只读 ----
     "codearts": {"name": "CodeArts",       "verified": True, "tier": "C", "channel": "gui",   "note": "GUI 签到"},
     "ima":      {"name": "ima",            "verified": True, "tier": "C", "channel": "gui",   "note": "GUI / 巡检"},
@@ -113,19 +133,37 @@ PLATFORMS: dict[str, dict] = {
     "gemini":        {"name": "Gemini",       "verified": False, "tier": "D", "channel": "tbd", "note": "仅用量查询"},
 }
 
-TIER_LABELS = {"A": "已实装", "B": "待实装", "C": "需浏览器 / GUI", "D": "待验证", "none": "无签到机制"}
+TIER_LABELS = {"A": "已实装", "B": "待实装", "C": "需浏览器 / GUI", "D": "待验证", "none": "无签到机制",
+               "X": "自定义平台"}
+
+# 用户在面板里配的自定义平台（模板驱动）。由 custom_service 在启动 / 增删后刷新进来，
+# 这样所有查平台元数据的地方（账号校验、总览目录、平台名）都能一并看到它们。
+_CUSTOM: dict[str, dict] = {}
+
+
+def set_custom(entries: dict) -> None:
+    _CUSTOM.clear()
+    _CUSTOM.update(entries or {})
+
+
+def custom_keys() -> set:
+    return set(_CUSTOM)
+
+
+def all_platforms() -> dict:
+    return {**PLATFORMS, **_CUSTOM}
 
 
 def get_platform(key: str) -> Optional[dict]:
-    return PLATFORMS.get(key)
+    return all_platforms().get(key)
 
 
 def platform_name(key: str) -> str:
-    p = PLATFORMS.get(key)
+    p = get_platform(key)
     return p["name"] if p else key
 
 
 def has_checkin(key: str, edition: str = "cn") -> bool:
     """该平台指定版本是否有每日签到活动；没登记版本的平台按国内版处理。"""
-    editions = (PLATFORMS.get(key) or {}).get("editions") or _CN_ONLY
+    editions = (get_platform(key) or {}).get("editions") or _CN_ONLY
     return bool((editions.get(edition) or editions.get("cn") or {}).get("checkin"))

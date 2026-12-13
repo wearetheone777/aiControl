@@ -171,7 +171,9 @@ function platformSummary(p) {
   const editions = Object.entries(p.editions || {});
   const name = keys => keys.map(k => EDITION_NAME[k] || k).join('、');
   const notes = [];
-  if (p.real) {
+  // 自定义平台没有"国内版 / 国际版"一说，目录里给它补的默认 editions 不写进提示
+  if (p.custom) notes.push('自定义平台：按面板里配置的请求模板发请求，改了模板下次签到就生效');
+  else if (p.real) {
     const withCheckin = editions.filter(([, v]) => v.checkin).map(([k]) => k);
     const without = editions.filter(([, v]) => !v.checkin).map(([k]) => k);
     if (withCheckin.length) notes.push(`${name(withCheckin)}有每日签到，可以自动领取`);

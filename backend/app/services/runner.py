@@ -277,15 +277,26 @@ def _growth(a, adapter, opts: dict, rows: dict, todays: str, budget: int, force:
 UNGATED_ACTIONS = ("lottery", *GLOBAL_ACTIONS)
 
 
+def _supported_actions() -> dict[str, tuple]:
+    """每个平台支持哪些动作：内置适配器看类属性，自定义平台看模板里配了哪些步骤。"""
+    out = {platform: tuple(cls.capabilities) for platform, cls in REAL_ADAPTERS.items()}
+    for platform, meta in registry.all_platforms().items():
+        if meta.get("custom"):
+            out[platform] = tuple(meta.get("capabilities") or ())
+    return out
+
+
 def catalog() -> dict:
     """动作目录和成长中心设置：面板的任务编辑器、成长中心设置据此渲染。
 
     platforms  接入了这个动作的已实装平台；None 表示不看适配器（见 UNGATED_ACTIONS），哪个平台都能选。
     """
+    supported = _supported_actions()
     actions = [{"key": key, "name": ACTION_NAMES[key], "hint": ACTION_HINTS[key],
                 "scope": "global" if key in GLOBAL_ACTIONS else "account",
                 "platforms": None if key in UNGATED_ACTIONS else
-                sorted(platform for platform, cls in REAL_ADAPTERS.items() if _capable(cls, key))}
+                sorted(platform for platform, caps in supported.items()
+                       if _CAPABILITY.get(key, key) in caps)}
                for key in (*ACCOUNT_ACTIONS, *GLOBAL_ACTIONS)]
     return {"actions": actions, "growth": growth_policy.public()}
 

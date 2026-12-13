@@ -16,7 +16,7 @@ os.environ["AICTRL_SEED"] = "0"
 
 import httpx
 import pytest
-from helpers import Fake, jwt
+from helpers import Fake, demo, jwt
 from starlette.testclient import TestClient
 
 from app import config, db, security
@@ -75,7 +75,7 @@ def clock(monkeypatch):
 def add(platform, cred, alias="测试号"):
     return db.insert("accounts", {
         "platform": platform, "alias": alias, "status": "active",
-        "credential_ref": security.encrypt(json.dumps(cred)), "created_at": db.now()})
+        "credential_ref": security.encrypt(json.dumps(demo(cred))), "created_at": db.now()})
 
 
 def task(actions, options=None):

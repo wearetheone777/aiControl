@@ -9,6 +9,8 @@ from ..services.checkin_service import account_overview
 from ..web import ApiError, endpoint, optional_str, path_int, require_str
 
 ACCOUNT_STATUSES = ("active", "disabled")
+# 删账号时要一起清掉的表：这些表的 account_id 都是 NOT NULL 外键，漏掉任何一张，删除就会撞外键约束
+ACCOUNT_ROW_TABLES = ("checkin_records", "action_records", "point_ledgers", "point_expiries", "balance_snapshots")
 
 
 @endpoint("/api/accounts", methods=("GET", "POST"))
@@ -17,7 +19,7 @@ def accounts(request, body: dict):
         return [account_overview(r["id"]) for r in db.all("SELECT id FROM accounts ORDER BY id")]
 
     platform = require_str(body, "platform")
-    if platform not in registry.PLATFORMS:
+    if registry.get_platform(platform) is None:
         raise ApiError(422, f"未知平台：{platform}")
     alias = require_str(body, "alias")
     status = body.get("status") or "active"
@@ -84,7 +86,7 @@ def account_detail(request, body: dict):
 
     if request.method == "DELETE":
         with db.tx() as c:
-            for table in ("checkin_records", "action_records", "point_ledgers", "point_expiries"):
+            for table in ACCOUNT_ROW_TABLES:
                 c.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
             c.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id = ?", (account_id,))
             c.execute("DELETE FROM accounts WHERE id = ?", (account_id,))

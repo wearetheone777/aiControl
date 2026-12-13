@@ -32,7 +32,7 @@ def _validated_actions(actions) -> str:
         if act not in (*runner.ACCOUNT_ACTIONS, *runner.GLOBAL_ACTIONS):
             raise ApiError(422, f"未知动作：{act}")
         platform = action.get("platform", "all")
-        if not isinstance(platform, str) or not (platform in ("all", "") or platform in registry.PLATFORMS):
+        if not isinstance(platform, str) or not (platform in ("all", "") or registry.get_platform(platform)):
             raise ApiError(422, f"未知平台：{platform}")
         item = {"platform": platform, "action": act}
         if "account_id" in action:

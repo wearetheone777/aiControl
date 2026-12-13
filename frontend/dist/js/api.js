@@ -69,4 +69,14 @@ const API = {
   testChannel: key => API.post('/api/notify/test', { channel: key }),
   reportPreview: () => API.get('/api/notify/report'),
   sendReport: () => API.post('/api/notify/report'),
+  // 自定义平台（请求模板）与加密备份
+  customPlatforms: () => API.get('/api/platforms'),
+  customPlatform: key => API.get('/api/platforms/' + encodeURIComponent(key)),
+  createPlatform: body => API.post('/api/platforms', body),
+  updatePlatform: (key, body) => API.put('/api/platforms/' + encodeURIComponent(key), body),
+  deletePlatform: key => API.del('/api/platforms/' + encodeURIComponent(key)),
+  testPlatform: (key, body) => API.post('/api/platforms/' + encodeURIComponent(key) + '/test', body),
+  exportBackup: passphrase => API.post('/api/backup/export', { passphrase }),
+  previewBackup: (file, passphrase) => API.post('/api/backup/preview', { file, passphrase }),
+  importBackup: (file, passphrase, mode) => API.post('/api/backup/import', { file, passphrase, mode }),
 };

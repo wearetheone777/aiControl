@@ -13,15 +13,18 @@ a = Analysis(
     datas=[(os.path.join("..", "frontend", "dist"), "frontend/dist")],
     hiddenimports=[
         "app.main",
-        "app.api.accounts", "app.api.actions", "app.api.checkins", "app.api.dashboard",
-        "app.api.login", "app.api.lottery", "app.api.notify", "app.api.tasks",
+        "app.api.accounts", "app.api.actions", "app.api.backup", "app.api.checkins", "app.api.dashboard",
+        "app.api.login", "app.api.lottery", "app.api.notify", "app.api.platforms", "app.api.tasks",
         "app.adapters.mock", "app.adapters.registry",
         # 真实签到适配器：工厂按平台名查表构造，静态分析看不到，显式列出防漏
         "app.adapters.base", "app.adapters.factory", "app.adapters.http", "app.adapters.credentials",
         "app.adapters.trae", "app.adapters.workbuddy", "app.adapters.qoder", "app.adapters.badazi",
-        "app.adapters.local",
-        # 任务体系：动作入口、成长中心设置、按账号的执行锁；积分中心的快照 / 趋势 / 待办
+        "app.adapters.doubao", "app.adapters.lobsterai", "app.adapters.zhipu",
+        "app.adapters.local", "app.adapters.generic",
+        # 任务体系：动作入口、成长中心设置、按账号的执行锁；积分中心的快照 / 趋势 / 待办；
+        # 自定义平台与加密备份由面板按需调用，同样列出来防漏
         "app.services.runner", "app.services.growth_policy", "app.services.locks", "app.services.credit_service",
+        "app.services.custom_service", "app.services.backup_service",
         # 浏览器登录：各平台的登录流程与公共部件（回调监听、调试协议、登录窗口）
         "app.services.login_service", "app.services.credential_service",
         "app.logins.base", "app.logins.manager", "app.logins.installation", "app.logins.trae",
