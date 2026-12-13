@@ -1,5 +1,8 @@
 """首次启动种子数据：示例账号、任务、抽奖活动。真实账号在面板里自行添加。
 
+示例账号用的是演示凭据（Mock），用来走通签到 → 积分 → 过期 → 通知整条链路，名字里带"演示"。
+已实装真实签到的平台（Trae、WorkBuddy、Qoder、百度搭子）不放示例，免得和真账号混淆。
+
 AICTRL_SEED=0 可关闭（测试用）。
 """
 from __future__ import annotations
@@ -9,10 +12,10 @@ import json
 from . import config, db
 
 SAMPLES = [
-    ("doubao", "豆包-主号", {"points": 120, "signin_points": 10, "expire_in_days": 5, "expire_points": 50, "streak_days": 7}),
-    ("zhipu", "智谱清言-01", {"points": 300, "signin_points": 8, "expire_in_days": 20, "expire_points": 100, "streak_days": 12}),
-    ("trae", "Trae-工作号", {"points": 80, "signin_points": 15, "expire_in_days": 2, "expire_points": 30, "streak_days": 3}),
-    ("minimax", "MiniMax-测试", {"points": 200, "signin_points": 5, "expire_in_days": 45, "expire_points": 0, "streak_days": 1}),
+    ("doubao", "豆包-演示", {"points": 120, "signin_points": 10, "expire_in_days": 5, "expire_points": 50, "streak_days": 7}),
+    ("zhipu", "智谱清言-演示", {"points": 300, "signin_points": 8, "expire_in_days": 20, "expire_points": 100, "streak_days": 12}),
+    ("codearts", "CodeArts-演示", {"points": 80, "signin_points": 15, "expire_in_days": 2, "expire_points": 30, "streak_days": 3}),
+    ("minimax", "MiniMax-演示", {"points": 200, "signin_points": 5, "expire_in_days": 45, "expire_points": 0, "streak_days": 1}),
 ]
 
 

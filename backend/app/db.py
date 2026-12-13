@@ -15,8 +15,8 @@ from . import config
 _local = threading.local()
 
 # 业务表，清空顺序为子表在前（settings 是面板保存的配置，测试间同样要清）
-TABLES = ("notifications", "lottery_records", "lotteries", "point_expiries", "point_ledgers",
-          "task_runs", "checkin_records", "tasks", "accounts", "settings")
+TABLES = ("notifications", "lottery_records", "lotteries", "action_records", "point_expiries",
+          "balance_snapshots", "point_ledgers", "task_runs", "checkin_records", "tasks", "accounts", "settings")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS checkin_records (
     detail_json TEXT,
     started_at DATETIME,
     finished_at DATETIME,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    code TEXT NOT NULL DEFAULT '',
     UNIQUE (account_id, checkin_date)
 );
 CREATE INDEX IF NOT EXISTS ix_checkin_records_date ON checkin_records(checkin_date);
@@ -61,7 +63,39 @@ CREATE TABLE IF NOT EXISTS point_expiries (
     expire_at DATE NOT NULL,
     notified_flags TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'pending',
+    -- source：reported 是平台上报的过期日，rule 是按平台积分时效规则估算的（面板要标注）
+    -- ref_id：rule 条目的幂等键（rule:账号:过期日），重算时原地更新而不是叠加分
+    source TEXT NOT NULL DEFAULT 'reported',
+    ref_id TEXT NOT NULL DEFAULT '',
     UNIQUE (account_id, expire_at, points)
+);
+-- 余额快照：每个账号每天一条（当天再取到余额就更新），余额趋势图只读这张表
+CREATE TABLE IF NOT EXISTS balance_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    day DATE NOT NULL,
+    balance INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'checkin',
+    ts DATETIME,
+    UNIQUE (account_id, day)
+);
+-- 签到之外的动作（领任务奖励、成长中心、抽奖、刷新余额）：与 checkin_records 分开记。
+-- 账号 + 日期 + 动作 + 目标 唯一，所以每个账号每天每个动作目标只有一条，补跑时原地更新
+CREATE TABLE IF NOT EXISTS action_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    checkin_date DATE NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL,
+    gained_points INTEGER NOT NULL DEFAULT 0,
+    writes INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    code TEXT NOT NULL DEFAULT '',
+    detail_json TEXT,
+    started_at DATETIME,
+    finished_at DATETIME,
+    UNIQUE (account_id, checkin_date, action, target)
 );
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,17 +103,24 @@ CREATE TABLE IF NOT EXISTS tasks (
     cron TEXT NOT NULL DEFAULT '0 8 * * *',
     enabled INTEGER NOT NULL DEFAULT 1,
     adapter_actions TEXT NOT NULL DEFAULT '[]',
+    options_json TEXT NOT NULL DEFAULT '',
     last_run DATETIME,
     next_run DATETIME,
+    retry_at DATETIME,
+    retry_step INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME
 );
 CREATE TABLE IF NOT EXISTS task_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id INTEGER NOT NULL REFERENCES tasks(id),
     status TEXT NOT NULL DEFAULT 'running',
+    kind TEXT NOT NULL DEFAULT 'schedule',
+    step INTEGER NOT NULL DEFAULT 0,
     log TEXT NOT NULL DEFAULT '',
+    results_json TEXT NOT NULL DEFAULT '[]',
     started_at DATETIME,
-    finished_at DATETIME
+    finished_at DATETIME,
+    retry_at DATETIME
 );
 CREATE TABLE IF NOT EXISTS lotteries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,6 +140,7 @@ CREATE TABLE IF NOT EXISTS lottery_records (
     won_points INTEGER NOT NULL DEFAULT 0,
     prize TEXT NOT NULL DEFAULT ''
 );
+-- event 是事件类型，dedup_key 用来当日去重：同一个键已有发过 / 待发的记录就不再发
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     channel TEXT NOT NULL,
@@ -107,7 +149,9 @@ CREATE TABLE IF NOT EXISTS notifications (
     payload TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
     error TEXT NOT NULL DEFAULT '',
-    sent_at DATETIME
+    sent_at DATETIME,
+    event TEXT NOT NULL DEFAULT '',
+    dedup_key TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -132,6 +176,46 @@ def conn() -> sqlite3.Connection:
 
 def init_db() -> None:
     conn().executescript(SCHEMA)
+    migrate()
+
+
+# 老库升级：CREATE TABLE IF NOT EXISTS 不会改已有的表，后来新增的列在这里补
+_MIGRATIONS = (
+    ("checkin_records", "attempts", "INTEGER NOT NULL DEFAULT 1"),
+    ("checkin_records", "code", "TEXT NOT NULL DEFAULT ''"),
+    ("tasks", "options_json", "TEXT NOT NULL DEFAULT ''"),
+    ("tasks", "retry_at", "DATETIME"),
+    ("tasks", "retry_step", "INTEGER NOT NULL DEFAULT 0"),
+    ("task_runs", "kind", "TEXT NOT NULL DEFAULT 'schedule'"),
+    ("task_runs", "step", "INTEGER NOT NULL DEFAULT 0"),
+    ("task_runs", "results_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("task_runs", "retry_at", "DATETIME"),
+    ("notifications", "event", "TEXT NOT NULL DEFAULT ''"),
+    ("notifications", "dedup_key", "TEXT NOT NULL DEFAULT ''"),
+    ("point_expiries", "source", "TEXT NOT NULL DEFAULT 'reported'"),
+    ("point_expiries", "ref_id", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def migrate() -> list[str]:
+    """给已有的表补上新增的列，返回实际补了哪些列（"表.列"）。幂等，每次启动都跑。"""
+    applied = []
+    c = conn()
+    for table, column, ddl in _MIGRATIONS:
+        existing = {row["name"] for row in c.execute(f"PRAGMA table_info({table})")}
+        if existing and column not in existing:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+            applied.append(f"{table}.{column}")
+    # 索引放在补列之后建：老库的 notifications 表一开始没有 dedup_key 列
+    tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "notifications" in tables:
+        c.execute("CREATE INDEX IF NOT EXISTS ix_notifications_dedup ON notifications(dedup_key)")
+    if "balance_snapshots" in tables:
+        c.execute("CREATE INDEX IF NOT EXISTS ix_balance_snapshots_day ON balance_snapshots(day)")
+    if "point_expiries" in tables:
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ix_point_expiries_ref ON point_expiries(account_id, ref_id) "
+                  "WHERE ref_id != ''")
+    return applied
 
 
 def reset_data() -> None:

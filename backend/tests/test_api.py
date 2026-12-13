@@ -180,8 +180,9 @@ def test_expire_scan_levels_and_dedup(client):
     make_account(client, alias="紧急", cred='{"points": 100, "signin_points": 3, "expire_in_days": 2, "expire_points": 30}')
     make_account(client, alias="预警", platform="zhipu",
                  cred='{"points": 100, "signin_points": 3, "expire_in_days": 5, "expire_points": 40}')
+    # trae 已实装真实签到：演示凭据必须显式写 "mock": true 才会走 MockAdapter
     make_account(client, alias="尚早", platform="trae",
-                 cred='{"points": 100, "signin_points": 3, "expire_in_days": 20, "expire_points": 50}')
+                 cred='{"mock": true, "points": 100, "signin_points": 3, "expire_in_days": 20, "expire_points": 50}')
     client.post("/api/checkins/run")
 
     exp = client.get("/api/credits/expiries").json()
@@ -230,9 +231,10 @@ def test_tasks_create_run_logs(client):
 
     upd = client.put(f"/api/tasks/{t['id']}", json={"enabled": False}).json()
     assert upd["enabled"] is False
-    assert client.get("/api/tasks/jobs/now").json()["jobs"] == []
+    jobs = lambda: [j["id"] for j in client.get("/api/tasks/jobs/now").json()["jobs"]]  # noqa: E731
+    assert jobs() == ["report"]                      # 任务的作业没了，只剩内置的日报作业
     client.put(f"/api/tasks/{t['id']}", json={"enabled": True})
-    assert len(client.get("/api/tasks/jobs/now").json()["jobs"]) == 1
+    assert jobs() == ["report", f"task_{t['id']}"]
 
     assert client.delete(f"/api/tasks/{t['id']}").json()["ok"] is True
     assert client.post("/api/tasks/999999/run").status_code == 404

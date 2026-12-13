@@ -1,22 +1,44 @@
-"""任务执行与调度：APScheduler cron 触发，执行记录入库，可手动立即运行。
+"""任务执行与调度：APScheduler cron 触发，执行记录入库，可手动立即运行，没做完的按阶梯补跑。
 
-设备会在调度时间休眠、关机或被系统杀掉（笔记本合盖、安卓省电），所以有两层保障：
+设备会在调度时间休眠、关机或被系统杀掉（笔记本合盖、安卓省电），所以有三层保障：
   1. 进程还活着但定时器被挂起 → misfire_grace_time 让唤醒后仍补跑；
-  2. 进程当时没在运行 → 下次启动时找出"今天已过点但没跑"的任务立即补跑。
+  2. 进程当时没在运行 → 下次启动时找出"今天已过点但没跑"的任务立即补跑；
+  3. 跑了但没做完（被限流、网络不通、服务端异常）→ 按任务的补跑阶梯（默认 5 / 15 / 30 / 60 分钟后各一次）
+     只跑当天还没有结论的账号和动作，过了当天截止时间（默认 22:00）或阶梯用完就停。
+补跑时间记在 tasks.retry_at 里，进程重启后接着补。
 """
 from __future__ import annotations
 
+import json
+import re
+import threading
 from datetime import datetime, time, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from .. import config, db
-from ..adapters import registry
+from ..adapters.base import retryable
 from . import checkin_service as cs
-from . import device
+from . import device, notifier, runner, settings
 
 MISFIRE_GRACE = 20 * 3600  # 错过后多久之内仍然补跑（秒）。每日签到当天任何时候开机都应该补上，而不是跳到明天
+DEFAULT_STAGGER = [5, 15, 30, 60]   # 补跑阶梯：每一轮距上一轮的分钟数
+DEFAULT_DEADLINE = "22:00"          # 当天过了这个时刻不再补跑
+MAX_STAGGER_STEPS = 12
+REPORT_CHECK_DELAY = 20   # 启动 / 改设置后隔多少秒检查一次"日报时间已过但今天还没发"
+_CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_task_locks: dict[int, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+class TaskBusy(RuntimeError):
+    """同一个任务上一次还没跑完。"""
+
+
+def _task_lock(task_id: int) -> threading.Lock:
+    with _locks_guard:
+        return _task_locks.setdefault(task_id, threading.Lock())
 
 
 def _log(run_id: int, line: str) -> None:
@@ -24,69 +46,227 @@ def _log(run_id: int, line: str) -> None:
                       (f"[{config.now():%H:%M:%S}] {line}\n", run_id))
 
 
-def run_task(task_id: int) -> dict:
-    """执行一个任务的全部 adapter_actions。"""
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat(timespec="seconds") if value else None
+
+
+def _wait_text(seconds: int) -> str:
+    minutes = max(1, -(-int(seconds) // 60))
+    return f"{minutes // 60} 小时 {minutes % 60} 分钟" if minutes >= 120 else f"{minutes} 分钟"
+
+
+# ------------------------------------------------------------------ 重试策略
+def normalize_options(value) -> dict:
+    """校验任务的重试策略并整理成可落库的形状；不合法时抛 ValueError。
+
+    stagger 是每一轮补跑距上一轮的分钟数，deadline 是当天停止补跑的时刻。
+    """
+    value = {} if value is None else value
+    if not isinstance(value, dict):
+        raise ValueError("options 必须是对象")
+    unknown = set(value) - {"stagger", "deadline"}
+    if unknown:
+        raise ValueError(f"未知的任务选项：{'、'.join(sorted(unknown))}")
+    stagger = value.get("stagger", list(DEFAULT_STAGGER))
+    if not isinstance(stagger, list) or not 1 <= len(stagger) <= MAX_STAGGER_STEPS:
+        raise ValueError(f"stagger 要是 1–{MAX_STAGGER_STEPS} 个分钟数组成的数组")
+    for minutes in stagger:
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= 720:
+            raise ValueError("stagger 里的每一项都要是 1–720 的整数（分钟）")
+    deadline = value.get("deadline", DEFAULT_DEADLINE)
+    if not isinstance(deadline, str) or not _CLOCK.match(deadline):
+        raise ValueError('deadline 要是 "HH:MM" 形式的时间')
+    return {"stagger": list(stagger), "deadline": deadline}
+
+
+def public_options(task) -> dict:
+    """给面板的重试策略（deadline 是 "HH:MM"）；库里存的值不合法（手工改过库）时回落到默认值。"""
+    try:
+        return normalize_options(db.loads(task["options_json"], None))
+    except ValueError:
+        return normalize_options(None)
+
+
+def task_options(task) -> dict:
+    """任务实际生效的重试策略，供执行时用。"""
+    saved = public_options(task)
+    return {"stagger": saved["stagger"], "deadline": time.fromisoformat(saved["deadline"])}
+
+
+def plan_retry(options: dict, retry_after: list[int], now: datetime, step: int) -> datetime | None:
+    """下一轮补跑的时间；返回 None 表示今天不再补。step 是已经补过的次数。
+
+    每一轮距上一轮至少隔 stagger[step] 分钟；平台给了冷却时间的（Trae 的 9074 要等 55 分钟、Qoder 没到开窗时间）
+    取两者里更晚的那个，免得冷却期内又去发请求。
+    """
+    stagger = options["stagger"]
+    if not retry_after or step >= len(stagger):
+        return None
+    at = now + timedelta(seconds=max(stagger[step] * 60, max(retry_after)))
+    return at if at < datetime.combine(now.date(), options["deadline"]) else None
+
+
+# ------------------------------------------------------------------ 执行
+def _account_ids(action: dict) -> list[int]:
+    acct_id = action.get("account_id")
+    if acct_id:
+        return [acct_id] if cs.get_account(acct_id) else []
+    platform = action.get("platform", "") or ""
+    if platform in ("all", ""):
+        return [r["id"] for r in db.all("SELECT id FROM accounts WHERE status = 'active' ORDER BY id")]
+    return [r["id"] for r in db.all(
+        "SELECT id FROM accounts WHERE platform = ? AND status = 'active' ORDER BY id", (platform,))]
+
+
+def _classify(unit: dict) -> str:
+    """done（当天了结）/ pending（等补跑）/ fail（要人处理）。"""
+    if unit["result"] in runner.DONE_RESULTS:
+        return "done"
+    return "pending" if retryable(unit["result"], unit.get("code", "")) else "fail"
+
+
+def _label(unit: dict) -> str:
+    return f"{runner.ACTION_NAMES[unit['action']]}·{unit['target_name']}" if unit["target"] else unit["target_name"]
+
+
+def _alert_failures(units: list[dict], retry_at) -> None:
+    """任务跑完后的告警：要人处理的失败当场报；还会自动补跑的，等今天不再补了仍没成才报。
+
+    被限流、网络不通这类先不打扰，补跑成功就当没发生过。登录失效和账号受限在结果产生的地方就报了，这里不重复。
+    """
+    stuck: dict[int, list[dict]] = {}
+    for unit in units:
+        if not unit["account_id"] or unit["result"] in ("no_session", "restricted"):
+            continue
+        state = _classify(unit)
+        if state == "fail" or (state == "pending" and retry_at is None):
+            stuck.setdefault(unit["account_id"], []).append(unit)
+    for group in stuck.values():
+        first = group[0]
+        notifier.failed_event({"id": first["account_id"], "alias": first["alias"], "platform": first["platform"]},
+                              [(_label(u), u["message"]) for u in group], result=first["result"],
+                              exhausted=retry_at is None and any(_classify(u) == "pending" for u in group))
+
+
+def _log_unit(run_id: int, unit: dict, kind: str) -> None:
+    if unit.get("skipped"):
+        # 当天已有结论、这次没再跑：积分是早先那次拿到的，这里不再写，免得看成又拿了一遍
+        mark, gained = "SKIP", ""
+    else:
+        gained = f"（+{unit['gained_points']}）" if unit["gained_points"] > 0 else ""
+        # dry_run 和"只查不做但查到了可做的事"都记 DRY：这一项没有真的执行
+        dry = unit["result"] == "dry_run" or (unit["result"] == "already" and unit.get("detail", {}).get("actionable"))
+        mark = "DRY" if dry else {"done": "OK", "pending": "WAIT", "fail": "FAIL"}[kind]
+    wait = f"，{_wait_text(unit['retry_after'])}后可再试" if kind == "pending" and unit["retry_after"] else ""
+    _log(run_id, f"[{mark}] {unit['alias']}/{unit['platform']} {_label(unit)}: {unit['message']}{gained}{wait}")
+
+
+def run_task(task_id: int, kind: str = "schedule", step: int = 0, wait: bool = False) -> dict:
+    """执行一个任务的全部动作，返回这次运行的汇总。
+
+    kind 是 schedule（定时 / 手动）或 retry（补跑）；step 是这是第几次补跑。
+    同一个任务不并发跑：wait=True 时等上一个结束（调度作业用），否则抛 TaskBusy（面板的"立即运行"）。
+    """
     task = db.one("SELECT * FROM tasks WHERE id = ?", (task_id,))
     if not task:
         raise LookupError(f"任务不存在: {task_id}")
-    run_id = db.insert("task_runs", {"task_id": task_id, "status": "running", "log": "",
-                                     "started_at": db.now()})
-    _log(run_id, f"开始任务: {task['name']}")
-    ok, total, failed = 0, 0, 0
-    for action in db.loads(task["adapter_actions"], []):
-        platform = action.get("platform", "")
-        act = action.get("action", "checkin")
-        acct_id = action.get("account_id")
+    lock = _task_lock(task_id)
+    if not lock.acquire(wait):
+        raise TaskBusy(task_id)
+    try:
+        return _run(task, kind, step)
+    finally:
+        lock.release()
 
+
+def _run(task, kind: str, step: int) -> dict:
+    task_id = task["id"]
+    options = task_options(task)
+    stagger = options["stagger"]
+    retry_run = kind == "retry"
+    run_id = db.insert("task_runs", {"task_id": task_id, "status": "running", "kind": kind, "step": step,
+                                     "log": "", "results_json": "[]", "started_at": db.now()})
+    head = f"第 {step}/{len(stagger)} 次补跑" if retry_run else "开始任务"
+    _log(run_id, f"{head}: {task['name']}")
+    units: list[dict] = []
+    ok = failed = total = skipped = 0
+    for action in db.loads(task["adapter_actions"], []):
+        act = action.get("action", "checkin")
         if act == "expire_check":
+            if retry_run:
+                continue        # 过期检查对全部账号生效，首次运行已经查过
             total += 1
             r = cs.check_expiries(do_notify=True)
-            if r["email"] and r["email"].get("status") == "failed":
+            broken = [f"{key}：{res['message']}" for key, res in r["channels"].items() if res["status"] == "failed"]
+            if broken:
                 failed += 1
-                _log(run_id, f"[FAIL] 过期检查: {r['email'].get('message', '')}")
+                _log(run_id, f"[FAIL] 过期检查: 通知没发出去 " + "；".join(broken))
             else:
                 ok += 1
-                _log(run_id, f"[OK] 过期检查: 紧急{len(r['critical'])} 预警{len(r['warn'])}")
+                cred = f" 凭证{len(r['cred_expiring'])}" if r["cred_expiring"] else ""
+                _log(run_id, f"[OK] 过期检查: 紧急{len(r['critical'])} 预警{len(r['warn'])}{cred}")
             continue
 
-        if acct_id:
-            account_ids = [acct_id] if cs.get_account(acct_id) else []
-        elif platform in ("all", ""):
-            account_ids = [r["id"] for r in db.all("SELECT id FROM accounts WHERE status = 'active'")]
-        else:
-            account_ids = [r["id"] for r in db.all(
-                "SELECT id FROM accounts WHERE platform = ? AND status = 'active'", (platform,))]
-        if not account_ids:
-            _log(run_id, f"无匹配账号: platform={platform} account_id={acct_id}")
+        if act not in runner.ACCOUNT_ACTIONS:
+            _log(run_id, f"[FAIL] 未知动作：{act}")
             failed += 1
-            continue
-        for account_id in account_ids:
             total += 1
-            acc = cs.get_account(account_id)
+            continue
+        account_ids = _account_ids(action)
+        if not account_ids:
+            _log(run_id, f"[FAIL] 无匹配账号: platform={action.get('platform', '')} account_id={action.get('account_id')}")
+            failed += 1
+            total += 1
+            continue
+
+        for account_id in account_ids:
             try:
-                if act == "checkin":
-                    r = cs.run_checkin(account_id)
-                else:
-                    r = {"result": "skipped", "message": f"未知 action={act}"}
-                if r.get("result") in ("ok", "already"):
+                results = runner.run_action(account_id, act, action.get("options"), only_pending=retry_run)
+            except Exception as e:  # 单个账号出错不影响其余账号；错误原样留给日志
+                account = cs.get_account(account_id) or {}
+                results = [{"account_id": account_id, "alias": account["alias"] if account else "",
+                            "platform": account["platform"] if account else "", "action": act, "target": "",
+                            "target_name": runner.ACTION_NAMES[act], "result": "failed", "code": "exception",
+                            "gained_points": 0, "writes": 0, "attempts": 1, "retry_after": 0,
+                            "message": f"{type(e).__name__}: {e}", "skipped": False, "detail": {}}]
+            for unit in results:
+                units.append(unit)
+                state = _classify(unit)
+                if unit.get("skipped"):
+                    skipped += 1
+                    if retry_run:
+                        continue        # 补跑只汇报这次真正又跑了一遍的
+                total += 1
+                if state == "done":
                     ok += 1
-                    _log(run_id, f"[OK] {acc['alias']}/{acc['platform']} {act}: {r.get('message', '')}")
                 else:
                     failed += 1
-                    _log(run_id, f"[FAIL] {acc['alias']}/{acc['platform']} {act}: "
-                                 f"{r.get('message', r.get('result', ''))}")
-            except Exception as e:
-                failed += 1
-                _log(run_id, f"[ERR] {acc['alias']}/{acc['platform']}: {e}")
+                _log_unit(run_id, unit, state)
 
     status = "success" if failed == 0 else ("partial" if ok else "failed")
+    tail = f"（另有 {skipped} 项当天已有结论，未重复执行）" if skipped else ""
+    _log(run_id, f"完成: 成功{ok} 失败{failed} 共{total}{tail}")
+
+    pending = [unit["retry_after"] for unit in units if _classify(unit) == "pending"]
+    retry_at = plan_retry(options, pending, config.now(), step)
+    if pending:
+        if retry_at:
+            _log(run_id, f"待补跑 {len(pending)} 项：{retry_at:%H:%M} 做第 {step + 1}/{len(stagger)} 次补跑")
+        elif step < len(stagger):
+            _log(run_id, f"还有 {len(pending)} 项没完成，已过补跑截止时间 {options['deadline']:%H:%M}，今天不再补跑")
+        else:
+            _log(run_id, f"还有 {len(pending)} 项没完成，补跑次数已用完")
     with db.tx() as c:
-        c.execute("UPDATE task_runs SET status = ?, finished_at = ? WHERE id = ?", (status, db.now(), run_id))
-        c.execute("UPDATE tasks SET last_run = ? WHERE id = ?", (db.now(), task_id))
-    _log(run_id, f"完成: 成功{ok} 失败{failed} 共{total}")
-    run = db.one("SELECT * FROM task_runs WHERE id = ?", (run_id,))
-    return {"task_id": task_id, "status": status, "ok": ok, "failed": failed,
-            "log": run["log"], "run_id": run_id}
+        c.execute("UPDATE task_runs SET status = ?, finished_at = ?, results_json = ?, retry_at = ? WHERE id = ?",
+                  (status, db.now(), json.dumps(units, ensure_ascii=False), _iso(retry_at), run_id))
+        c.execute("UPDATE tasks SET last_run = ?, retry_at = ?, retry_step = ? WHERE id = ?",
+                  (db.now(), _iso(retry_at), step + 1 if retry_at else 0, task_id))
+    scheduler.schedule_retry(task_id, retry_at)
+    _alert_failures(units, retry_at)
+
+    return {"task_id": task_id, "status": status, "ok": ok, "failed": failed, "total": total, "pending": len(pending),
+            "skipped": skipped, "kind": kind, "step": step, "retry_at": _iso(retry_at), "results": units,
+            "log": db.one("SELECT log FROM task_runs WHERE id = ?", (run_id,))["log"], "run_id": run_id}
 
 
 def validate_cron(cron: str) -> CronTrigger:
@@ -138,10 +318,10 @@ class Scheduler:
             self._running = False
 
     def reload(self):
-        """从数据库重建全部启用任务的 cron 作业，并回写下次运行时间。"""
+        """从数据库重建全部启用任务的 cron 作业和待执行的补跑，并回写下次运行时间。"""
         self.sched.remove_all_jobs()
-        for task in db.all("SELECT id, cron, enabled FROM tasks ORDER BY id"):
-            next_run = None
+        for task in db.all("SELECT id, cron, enabled, retry_at, retry_step FROM tasks ORDER BY id"):
+            next_run, retry_at = None, None
             if task["enabled"]:
                 try:
                     job = self.sched.add_job(
@@ -151,9 +331,81 @@ class Scheduler:
                     next_run = job.next_run_time.replace(tzinfo=None).isoformat()
                 except ValueError:
                     next_run = None
-            db.update("tasks", task["id"], {"next_run": next_run})
+                retry_at = self._restore_retry(task)
+            changes = {"next_run": next_run}
+            if retry_at != task["retry_at"]:
+                # 只在补跑确实作废时清掉它：正在运行的任务可能刚写上新的补跑时间，不能被这里盖掉
+                changes["retry_at"] = retry_at
+            db.update("tasks", task["id"], changes)
         # 安卓端：后台作业的时间点要跟着新的调度时间走（桌面端无此钩子，静默跳过）
         device.reschedule()
+        self._restore_report()
+
+    def _restore_report(self) -> str | None:
+        """日报：按设置里的时间挂当天的 cron 作业，返回下次运行时间（日报关着就是 None）。
+
+        再排一个 20 秒后的一次性检查：开机时已经过了日报时间、今天还没发过的，由它补发（发过的话什么都不做）。
+        """
+        if not notifier.event_enabled("daily_report"):
+            return None
+        hour, minute = settings.report_time()
+        job = self.sched.add_job(self._report_job, CronTrigger(hour=hour, minute=minute, timezone=config.TIMEZONE),
+                                 id="report", replace_existing=True, misfire_grace_time=MISFIRE_GRACE, coalesce=True)
+        self.sched.add_job(self._report_job, "date", run_date=config.now() + timedelta(seconds=REPORT_CHECK_DELAY),
+                           id="report_check", replace_existing=True)
+        return job.next_run_time.replace(tzinfo=None).isoformat()
+
+    def next_run(self) -> datetime | None:
+        """常驻作业里最早的一个运行时间（安卓壳据此排后台唤醒）；没有作业返回 None。
+
+        启动后那一次性的日报补发检查不算：它的作用只是"开机晚了把日报补上"，不值得为此唤醒设备。
+        """
+        times = [job.next_run_time.replace(tzinfo=None) for job in self.sched.get_jobs()
+                 if job.next_run_time and job.id != "report_check"]
+        return min(times) if times else None
+
+    @staticmethod
+    def _report_job():
+        notifier.report_if_due()
+
+    def _restore_retry(self, task) -> str | None:
+        """把库里记着的待补跑重新挂上调度：还是今天的就接着补（已经过点的立即补），别的日期遗留的作废。"""
+        raw = task["retry_at"]
+        if not raw:
+            return None
+        try:
+            at = datetime.fromisoformat(raw.replace(" ", "T"))
+        except ValueError:
+            return None
+        if at.date() != config.today():
+            return None
+        if self._running:
+            self._add_retry_job(task["id"], max(at, config.now()))
+        return raw
+
+    def _add_retry_job(self, task_id: int, when: datetime):
+        self.sched.add_job(self._retry_job, "date", args=[task_id], run_date=when, id=f"retry_{task_id}",
+                           replace_existing=True, misfire_grace_time=MISFIRE_GRACE, coalesce=True)
+
+    def schedule_retry(self, task_id: int, when: datetime | None) -> None:
+        """run_task 规划完下一轮补跑后调用（时间本身已经写进 tasks.retry_at，重启后靠它恢复）。"""
+        if not self._running:
+            return          # 调度器没启动（命令行、测试）：只留库里的记录，下次启动时补
+        if when:
+            self._add_retry_job(task_id, when)
+        else:
+            self.remove_retry_job(task_id)
+
+    def cancel_retry(self, task_id: int) -> None:
+        db.update("tasks", task_id, {"retry_at": None, "retry_step": 0})
+        self.remove_retry_job(task_id)
+
+    def remove_retry_job(self, task_id: int) -> None:
+        if self._running:
+            try:
+                self.sched.remove_job(f"retry_{task_id}")
+            except Exception:
+                pass    # 本来就没有待执行的补跑
 
     def catch_up(self) -> list[int]:
         """启动时补跑错过的任务（在调度线程里立即执行，不阻塞启动）。"""
@@ -168,11 +420,16 @@ class Scheduler:
     def _job(self, task_id: int):
         task = db.one("SELECT enabled FROM tasks WHERE id = ?", (task_id,))
         if task and task["enabled"]:
-            run_task(task_id)
+            run_task(task_id, wait=True)
 
+    def _retry_job(self, task_id: int):
+        task = db.one("SELECT enabled, retry_step FROM tasks WHERE id = ?", (task_id,))
+        if task and task["enabled"]:
+            run_task(task_id, kind="retry", step=task["retry_step"] or 1, wait=True)
     def list_jobs(self):
-        return sorted(({"id": j.id, "next_run": db.iso(str(j.next_run_time))} for j in self.sched.get_jobs()),
-                      key=lambda x: x["id"])
+        # 启动后那一次性的日报补发检查是内部动作，不算进面板的作业清单
+        return sorted(({"id": j.id, "next_run": db.iso(str(j.next_run_time))} for j in self.sched.get_jobs()
+                       if j.id != "report_check"), key=lambda x: x["id"])
 
 
 scheduler = Scheduler()

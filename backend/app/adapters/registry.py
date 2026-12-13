@@ -1,49 +1,119 @@
-"""平台注册中心：每个 AI 平台一个条目；有参考实现的标 verified，否则占位待验证。
+"""平台注册中心：每个 AI 平台一个条目。
 
-平台分级来自 GitHub 调研（2026-12）：
-  verified=True  -> 有可参考的开源实现（HTTP/CDP/GUI），可实装 adapter
-  verified=False -> 未发现可信通用签到仓库，预留插件位，面板显示"待验证"
+字段含义：
+  verified  有可参考的开源实现（面板沿用这个标记）
+  tier      融合计划（docs/PLAN-github-fusion.md §2.3）的分级：
+              A  已实装真实适配器      B  有参考实现，待实装
+              C  要走 CDP / GUI 通道   D  本轮未发现实现
+              none 平台本身没有签到机制
+  editions  客户端 × 版本：各版本是否有每日活动（国内版 / 国际版的接口和令牌互不通用）
+  fields    添加账号时要填的凭据字段，前端据此渲染表单
+  local_import  能否从本机已登录的客户端直接导入登录态
+  validity  该平台积分的时效规则（平台不报过期日时用来估算）：
+              daily 当日窗口 / rolling 每笔 N 天 / month_end 月底清零
+
+"本版本是否带真实适配器"不写在这里，由 factory.REAL_ADAPTERS 派生，避免循环依赖。
 """
 from __future__ import annotations
+
 from typing import Optional
 
+_CN = {"label": "国内版", "checkin": True}
+_CN_ONLY = {"cn": _CN}
+_BOTH = {"cn": _CN, "intl": {"label": "国际版", "checkin": True}}
+_INTL_NO_CHECKIN = {"cn": _CN, "intl": {"label": "国际版", "checkin": False}}
+
 PLATFORMS: dict[str, dict] = {
-    # ---- 有参考实现：优先实装 ----
-    "doubao":        {"name": "豆包",           "verified": True,  "channel": "cdp",   "note": "credit-board CDP/GUI 签到"},
-    "workbuddy":     {"name": "WorkBuddy",      "verified": True,  "channel": "http",  "note": "checkinStatus()/checkin() CDP + HTTP"},
-    "trae":          {"name": "Trae CN",        "verified": True,  "channel": "http",  "note": "本地凭据/token 刷新/多账号 deviceId"},
-    "zhipu":         {"name": "智谱清言",        "verified": True,  "channel": "http",  "note": "页面加载接口 + 本地签名"},
-    "minimax":       {"name": "MiniMax",        "verified": True,  "channel": "http",  "note": "MiniMax Code HTTP 接口"},
-    "codearts":      {"name": "CodeArts",       "verified": True,  "channel": "gui",   "note": "GUI 签到"},
-    "coze":          {"name": "扣子 Coze",      "verified": True,  "channel": "gui",   "note": "GUI 签到"},
-    "ima":           {"name": "ima",            "verified": True,  "channel": "gui",   "note": "GUI/巡检"},
-    "qoder":         {"name": "Qoder",          "verified": True,  "channel": "http",  "note": "每日 Credits/福利中心"},
-    "badazi":        {"name": "百度搭子",        "verified": True,  "channel": "http",  "note": "HTTP 接口签到"},
-    "teleagent":     {"name": "TeleAgent",      "verified": True,  "channel": "http",  "note": "HTTP 接口签到"},
-    "astudio":       {"name": "AS Studio",      "verified": True,  "channel": "gui",   "note": "仅保证登录/只读余额"},
-    "autoclaw":      {"name": "AutoClaw",       "verified": True,  "channel": "http",  "note": "只读余额"},
-    # ---- 待验证插件位 ----
-    "wenxin":        {"name": "文心一言",        "verified": False, "channel": "tbd",   "note": "未发现可信通用签到仓库"},
-    "qianwen":       {"name": "通义千问",        "verified": False, "channel": "tbd",   "note": "未发现可信通用签到仓库"},
-    "kimi":          {"name": "Kimi",           "verified": False, "channel": "tbd",   "note": "仅有额度查询，无签到"},
-    "deepseek":      {"name": "DeepSeek",       "verified": False, "channel": "tbd",   "note": "未发现签到仓库"},
-    "yuanbao":       {"name": "腾讯元宝",        "verified": False, "channel": "tbd",   "note": "App 福利中心入口，网页未确认"},
-    "xinghuo":       {"name": "讯飞星火",        "verified": False, "channel": "tbd",   "note": "待验证"},
-    "secret":        {"name": "秘塔 AI",        "verified": False, "channel": "tbd",   "note": "待验证"},
-    "tiangong":      {"name": "天工",           "verified": False, "channel": "tbd",   "note": "待验证"},
-    "baichuan":      {"name": "百川",           "verified": False, "channel": "tbd",   "note": "待验证"},
-    "360zhinao":     {"name": "360 智脑",       "verified": False, "channel": "tbd",   "note": "待验证"},
-    "youdao":        {"name": "有道",           "verified": False, "channel": "tbd",   "note": "待验证"},
-    "zhihu":         {"name": "知乎直答",        "verified": False, "channel": "tbd",   "note": "待验证"},
-    "quark":         {"name": "夸克",           "verified": False, "channel": "tbd",   "note": "待验证"},
-    "hailuo":        {"name": "海螺 AI",        "verified": False, "channel": "tbd",   "note": "待验证"},
-    "keling":        {"name": "可灵",           "verified": False, "channel": "tbd",   "note": "待验证"},
-    "jimeng":        {"name": "即梦",           "verified": False, "channel": "tbd",   "note": "待验证"},
-    "midjourney":    {"name": "Midjourney",     "verified": False, "channel": "tbd",   "note": "仅订阅，无签到"},
-    "chatgpt":       {"name": "ChatGPT",        "verified": False, "channel": "tbd",   "note": "仅用量查询"},
-    "claude":        {"name": "Claude",         "verified": False, "channel": "tbd",   "note": "仅用量查询"},
-    "gemini":        {"name": "Gemini",         "verified": False, "channel": "tbd",   "note": "仅用量查询"},
+    # ---- A：已实装真实适配器 ----
+    "trae": {
+        "name": "Trae CN", "verified": True, "tier": "A", "channel": "http", "editions": _INTL_NO_CHECKIN,
+        "note": "国内版每日签到；一个设备号每天只能签一个账号", "local_import": True,
+        "login": {"kind": "oauth", "needs": ["device_id"],
+                  "hint": "官方授权页登录后自动跳回本机。设备号要用装过 Trae 客户端的机器上的那个：浏览器登录不会注册设备。"},
+        "fields": [
+            {"key": "token", "label": "accessToken", "secret": True, "required": True},
+            {"key": "device_id", "label": "设备号（客户端在服务端注册过的那个）", "required": True},
+            {"key": "refresh_token", "label": "refreshToken（可选）", "secret": True},
+        ],
+    },
+    "workbuddy": {
+        "name": "WorkBuddy", "verified": True, "tier": "A", "channel": "http", "editions": _INTL_NO_CHECKIN,
+        "note": "国内版每日签到；国际版没有签到活动，只能查余额", "local_import": True,
+        "validity": {"kind": "month_end", "note": "月底清零（活动另有截止时间时以活动为准）"},
+        "login": {"kind": "device", "editions": True,
+                  "hint": "打开 WorkBuddy 登录页，登录后自动读取登录态；国内版、国际版要分别登录。"},
+        "fields": [
+            {"key": "accessToken", "label": "accessToken", "secret": True, "required": True},
+            {"key": "refreshToken", "label": "refreshToken（可选，用于自动续期）", "secret": True},
+            {"key": "uid", "label": "uid"},
+            {"key": "enterpriseId", "label": "enterpriseId"},
+            {"key": "domain", "label": "domain（workbuddy.ai 结尾即国际版）"},
+        ],
+    },
+    "qoder": {
+        "name": "Qoder", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
+        "note": "国内版、国际版都有每日 100 Credits；国际版每台设备每天限领一个账号", "local_import": True,
+        "validity": {"kind": "daily", "note": "当日窗口：当天没用完的 Credits 会清零"},
+        "login": {"kind": "device", "editions": True,
+                  "hint": "打开 Qoder 设备授权页，选择账号授权后自动完成；国内版、国际版要分别登录。"},
+        "fields": [
+            {"key": "token", "label": "accessToken", "secret": True, "required": True},
+            {"key": "edition", "label": "版本", "type": "select", "options": ["cn", "intl"], "required": True},
+            {"key": "refresh_token", "label": "refreshToken（可选）", "secret": True},
+            {"key": "machine_id", "label": "machine-id（可选，设备标识）"},
+            {"key": "machine_token", "label": "machineToken（可选，设备风控标识）", "secret": True},
+            {"key": "machine_code", "label": "machineCode（可选）"},
+            {"key": "machine_type", "label": "machineType（可选）"},
+        ],
+    },
+    "badazi": {
+        "name": "百度搭子 DuMate", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "每日登录积分 500；建议直接从本机桌面端导入登录态", "local_import": True,
+        "login": {"kind": "cookie", "hint": "弹出一个独立的浏览器窗口，登录百度账号后自动读取登录态。"},
+        "fields": [
+            {"key": "cookie", "label": "Cookie（console.bce.baidu.com）", "secret": True, "required": True, "wide": True},
+            {"key": "csrf", "label": "csrftoken（取自 bce-user-info 这个 Cookie 的值）"},
+        ],
+    },
+    # ---- B：有参考实现，待实装 ----
+    "doubao":   {"name": "豆包",           "verified": True, "tier": "B", "channel": "http", "editions": _CN_ONLY,
+                 "note": "国内版每日签到（参考实现：best2207/doubao-checkin）"},
+    "minimax":  {"name": "MiniMax",        "verified": True, "tier": "B", "channel": "http",
+                 "note": "MiniMax Code，设备授权登录",
+                 "validity": {"kind": "rolling", "days": 30, "note": "每笔积分 30 天内有效"}},
+    "zhipu":    {"name": "智谱清言",        "verified": True, "tier": "B", "channel": "http",
+                 "note": "纯接口 + 本地签名（参考实现：zaoba）"},
+    "youdao":   {"name": "有道 LobsterAI",  "verified": True, "tier": "B", "channel": "http",
+                 "note": "LobsterAI，HTTP 接口签到"},
+    # ---- C：要走 CDP / GUI 通道，或只读 ----
+    "codearts": {"name": "CodeArts",       "verified": True, "tier": "C", "channel": "gui",   "note": "GUI 签到"},
+    "ima":      {"name": "ima",            "verified": True, "tier": "C", "channel": "gui",   "note": "GUI / 巡检"},
+    "teleagent": {"name": "TeleAgent",     "verified": True, "tier": "C", "channel": "http",  "note": "HTTP 接口签到，待验证"},
+    "astudio":  {"name": "AS Studio",      "verified": True, "tier": "C", "channel": "gui",   "note": "登录即发放，只读余额"},
+    "autoclaw": {"name": "AutoClaw",       "verified": True, "tier": "C", "channel": "http",  "note": "只读余额"},
+    # ---- D：本轮未发现实现 ----
+    "coze":          {"name": "扣子 Coze",   "verified": False, "tier": "D", "channel": "tbd", "note": "未发现签到实现"},
+    "wenxin":        {"name": "文心一言",     "verified": False, "tier": "none", "channel": "tbd", "note": "平台无签到机制"},
+    "kimi":          {"name": "Kimi",         "verified": False, "tier": "none", "channel": "tbd", "note": "平台无签到机制，仅有额度查询"},
+    "qianwen":       {"name": "通义千问",     "verified": False, "tier": "none", "channel": "tbd", "note": "平台无签到机制"},
+    "yuanbao":       {"name": "腾讯元宝",     "verified": False, "tier": "none", "channel": "tbd", "note": "签到只在手机 App，网页未确认"},
+    "xinghuo":       {"name": "讯飞星火",     "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "secret":        {"name": "秘塔 AI",      "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "tiangong":      {"name": "天工",         "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "baichuan":      {"name": "百川",         "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "360zhinao":     {"name": "360 智脑",     "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "zhihu":         {"name": "知乎直答",     "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "quark":         {"name": "夸克",         "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "hailuo":        {"name": "海螺 AI",      "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "keling":        {"name": "可灵",         "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "jimeng":        {"name": "即梦",         "verified": False, "tier": "D", "channel": "tbd", "note": "待验证"},
+    "midjourney":    {"name": "Midjourney",   "verified": False, "tier": "D", "channel": "tbd", "note": "仅订阅，无签到"},
+    "chatgpt":       {"name": "ChatGPT",      "verified": False, "tier": "D", "channel": "tbd", "note": "仅用量查询"},
+    "claude":        {"name": "Claude",       "verified": False, "tier": "D", "channel": "tbd", "note": "仅用量查询"},
+    "gemini":        {"name": "Gemini",       "verified": False, "tier": "D", "channel": "tbd", "note": "仅用量查询"},
 }
+
+TIER_LABELS = {"A": "已实装", "B": "待实装", "C": "需浏览器 / GUI", "D": "待验证", "none": "无签到机制"}
 
 
 def get_platform(key: str) -> Optional[dict]:
@@ -53,3 +123,9 @@ def get_platform(key: str) -> Optional[dict]:
 def platform_name(key: str) -> str:
     p = PLATFORMS.get(key)
     return p["name"] if p else key
+
+
+def has_checkin(key: str, edition: str = "cn") -> bool:
+    """该平台指定版本是否有每日签到活动；没登记版本的平台按国内版处理。"""
+    editions = (PLATFORMS.get(key) or {}).get("editions") or _CN_ONLY
+    return bool((editions.get(edition) or editions.get("cn") or {}).get("checkin"))

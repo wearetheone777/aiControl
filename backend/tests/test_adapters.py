@@ -1,0 +1,463 @@
+"""真实适配器与本机登录态导入的测试：用 httpx.MockTransport 回放各平台的响应形状，不联网。
+
+响应形状取自参考实现的 README 与源码（均为 MIT）：
+  Trae       L0NE-6/Trae-AutoCheckin
+  WorkBuddy  Maquer/workbuddy-checkin、88lin/workbuddy-auto-signin
+  Qoder      88lin/workbuddy-auto-signin、wallechfox/qoder-checkin
+  百度搭子    Minatoxiaohu/agent-auto-signin、baidang201/agent-checkin-automation
+"""
+import base64
+import ctypes
+import hashlib
+import json
+import os
+import sys
+import time
+from datetime import datetime
+
+os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
+os.environ["AICTRL_SEED"] = "0"
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from app.adapters import local, qoder, trae, workbuddy
+from app.adapters.factory import get_adapter
+
+NOW = time.time()
+
+
+from helpers import Fake, b64, jwt  # noqa: E402  放在设置环境变量之后导入
+
+
+# ---------------------------------------------------------------- Trae
+TRAE_STATUS = ("POST", "/trae/api/v2/ug/checkin_credits/status")
+TRAE_CLAIM = ("POST", "/trae/api/v2/ug/checkin_credits/claim")
+TRAE_ENTITLE = ("POST", "/trae/api/v2/pay/user_current_entitlement_list")
+TRAE_CRED = {"token": "t1", "device_id": "1234567890123456"}
+UNCHECKED = {"code": 0, "checked_in": False, "credits": 200, "enable": True}
+CHECKED = {"code": 0, "checked_in": True, "credits": 0, "enable": True}
+ENTITLE = {"code": 0, "data": {"usage_summary": {"total_amount": 1200, "consumed_amount": 200}}}
+
+
+def trae_adapter(fake, **cred):
+    return get_adapter("trae", credential=json.dumps({**TRAE_CRED, **cred}), transport=fake)
+
+
+def test_trae_checkin_claims_then_confirms_by_recheck():
+    fake = Fake({TRAE_STATUS: [(200, UNCHECKED), (200, CHECKED)],
+                 TRAE_CLAIM: [(200, {"code": 0, "data": {"points": 200}})],
+                 TRAE_ENTITLE: [(200, ENTITLE)]})
+    res = trae_adapter(fake).checkin()
+    assert (res.result, res.gained_points, res.points_after, res.code) == ("ok", 200, 1000, "0")
+    # 状态 → 领取 → 用同一个设备号回查 → 余额
+    assert fake.paths() == [TRAE_STATUS[1], TRAE_CLAIM[1], TRAE_STATUS[1], TRAE_ENTITLE[1]]
+    assert fake.headers()["authorization"] == "Cloud-IDE-JWT t1"
+    assert fake.headers()["x-device-id"] == "1234567890123456"
+    assert json.loads(fake.requests[1][4]) == {}
+
+
+def test_trae_claim_code_zero_without_flip_is_not_counted_as_success():
+    # 当日已签过的账号，领取接口对任何设备号都回 code=0：只认回查结果
+    fake = Fake({TRAE_STATUS: [(200, UNCHECKED)], TRAE_CLAIM: [(200, {"code": 0})]})
+    res = trae_adapter(fake).checkin()
+    assert res.result == "cooldown" and res.retry_after == trae.COOLDOWN_SECONDS and res.gained_points == 0
+
+
+@pytest.mark.parametrize("code,result", [(9004, "already"), (9095, "device_rejected"),
+                                         (9074, "cooldown"), (1001, "no_session")])
+def test_trae_claim_codes(code, result):
+    fake = Fake({TRAE_STATUS: [(200, UNCHECKED)], TRAE_CLAIM: [(200, {"code": code})],
+                 TRAE_ENTITLE: [(200, ENTITLE)]})
+    res = trae_adapter(fake).checkin()
+    assert res.result == result
+    assert res.session_valid is (result != "no_session")
+
+
+def test_trae_does_not_claim_when_already_checked_in():
+    fake = Fake({TRAE_STATUS: [(200, CHECKED)], TRAE_ENTITLE: [(200, ENTITLE)]})
+    res = trae_adapter(fake).checkin()
+    assert res.result == "already" and TRAE_CLAIM[1] not in fake.paths()
+
+
+def test_trae_inactive_when_checkin_not_enabled():
+    fake = Fake({TRAE_STATUS: [(200, {**UNCHECKED, "enable": False})]})
+    assert trae_adapter(fake).checkin().result == "inactive"
+    assert fake.paths() == [TRAE_STATUS[1]]
+
+
+def test_trae_does_not_claim_when_status_unavailable():
+    fake = Fake({TRAE_STATUS: [(503, "busy")]})
+    res = trae_adapter(fake).checkin()
+    assert res.result == "cooldown"
+    assert fake.paths() == [TRAE_STATUS[1]]
+
+
+def test_trae_probe_reports_dead_session():
+    fake = Fake({TRAE_STATUS: [(200, {"code": 1001, "message": "unauthorized"})]})
+    res = trae_adapter(fake).probe()
+    assert res.result == "no_session" and res.session_valid is False and res.code == "1001"
+
+
+def test_trae_balance_falls_back_to_entitlement_packs():
+    body = {"data": {"user_entitlement_pack_list": [
+        {"entitlement_base_info": {"quota": {"credits_limit": 500}}, "usage": {"credits_amount": 100}},
+        {"entitlement_base_info": {"quota": {"credits_limit": 300}}, "usage": {"credits_amount": 300}}]}}
+    fake = Fake({TRAE_ENTITLE: [(200, body)]})
+    assert trae_adapter(fake).balance().points_after == 400
+
+
+def test_trae_international_edition_has_no_checkin():
+    fake = Fake({})
+    assert trae_adapter(fake, edition="intl").checkin().result == "inactive"
+    assert fake.requests == []
+
+
+def test_network_failure_is_retryable():
+    fake = Fake({TRAE_STATUS: [(0, httpx.ConnectError("boom"))]})
+    res = trae_adapter(fake).checkin()
+    assert (res.result, res.code, res.retry_after) == ("cooldown", "network", 300)
+
+
+def test_missing_credential_is_a_configuration_problem():
+    res = get_adapter("trae", credential='{"device_id": "1"}').checkin()
+    assert (res.result, res.code) == ("failed", "no_credential")
+    assert get_adapter("trae", credential="not json").checkin().code == "no_credential"
+
+
+# ---------------------------------------------------------------- WorkBuddy
+WB_STATUS = ("POST", "/v2/billing/meter/checkin-activity-status")
+WB_STATUS_FALLBACK = ("POST", "/v2/billing/meter/checkin-status")
+WB_CLAIM = ("POST", "/v2/billing/meter/daily-checkin")
+WB_RESOURCE = ("POST", "/billing/meter/get-user-resource-summary")
+WB_REFRESH = ("POST", "/v2/plugin/auth/token/refresh")
+WB_CRED = {"accessToken": jwt(exp=int(NOW) + 10 * 86400), "refreshToken": "r1", "uid": "u1", "domain": "codebuddy.cn"}
+WB_OPEN = {"code": 0, "data": {"active": True, "today_checked_in": False, "daily_credit": 100, "streak_days": 3}}
+WB_DONE = {"code": 0, "data": {"active": True, "today_checked_in": True, "daily_credit": 100,
+                               "today_credit": 100, "streak_days": 3}}
+WB_TOTAL = {"code": 0, "data": {"TotalCredits": 1234}}
+WB_REFRESHED = {"accessToken": "new-access", "refreshToken": "new-refresh", "expiresIn": 3600, "domain": "codebuddy.cn"}
+
+
+def wb_adapter(fake, **cred):
+    return get_adapter("workbuddy", credential=json.dumps({**WB_CRED, **cred}), transport=fake)
+
+
+def test_workbuddy_checkin_success_and_balance():
+    fake = Fake({WB_STATUS: [(200, WB_OPEN), (200, WB_DONE)], WB_CLAIM: [(200, {"code": 0})],
+                 WB_RESOURCE: [(200, WB_TOTAL)]})
+    res = wb_adapter(fake).checkin()
+    assert (res.result, res.gained_points, res.streak_days, res.points_after) == ("ok", 100, 3, 1234)
+    assert fake.requests[0][1] == "copilot.tencent.com"
+    assert fake.paths() == [WB_STATUS[1], WB_CLAIM[1], WB_STATUS[1], WB_RESOURCE[1]]
+    assert fake.headers()["authorization"] == f"Bearer {WB_CRED['accessToken']}"
+    assert fake.headers()["x-user-id"] == "u1"
+
+
+def test_workbuddy_skips_claim_when_already_checked_in():
+    fake = Fake({WB_STATUS: [(200, WB_DONE)], WB_RESOURCE: [(200, WB_TOTAL)]})
+    res = wb_adapter(fake).checkin()
+    assert res.result == "already" and WB_CLAIM[1] not in fake.paths()
+
+
+def test_workbuddy_treats_already_message_as_already():
+    fake = Fake({WB_STATUS: [(200, WB_OPEN)], WB_CLAIM: [(400, {"code": 40001, "msg": "今日已签到"})],
+                 WB_RESOURCE: [(200, WB_TOTAL)]})
+    assert wb_adapter(fake).checkin().result == "already"
+
+
+def test_workbuddy_claim_in_flight_is_retried_later():
+    fake = Fake({WB_STATUS: [(200, WB_OPEN)], WB_CLAIM: [(429, {"code": 10001, "msg": "请求处理中"})]})
+    res = wb_adapter(fake).checkin()
+    assert (res.result, res.retry_after) == ("cooldown", 60)
+
+
+def test_workbuddy_inactive_when_activity_closed():
+    fake = Fake({WB_STATUS: [(200, {"code": 0, "data": {"active": False, "today_checked_in": False}})]})
+    assert wb_adapter(fake).checkin().result == "inactive"
+
+
+def test_workbuddy_refreshes_token_on_401_and_reports_new_credential():
+    fake = Fake({WB_STATUS: [(401, {"code": 401}), (200, WB_OPEN), (200, WB_DONE)], WB_CLAIM: [(200, {"code": 0})],
+                 WB_RESOURCE: [(200, WB_TOTAL)], WB_REFRESH: [(200, WB_REFRESHED)]})
+    res = wb_adapter(fake).checkin()
+    assert res.result == "ok"
+    assert res.detail["credential_update"]["accessToken"] == "new-access"
+    assert res.detail["credential_update"]["refreshToken"] == "new-refresh"
+    assert fake.paths()[:3] == [WB_STATUS[1], WB_REFRESH[1], WB_STATUS[1]]
+    assert fake.headers(1)["x-refresh-token"] == "r1"
+    assert fake.headers(3)["authorization"] == "Bearer new-access"
+
+
+def test_workbuddy_renews_token_before_it_expires():
+    expired = jwt(exp=int(NOW) - 60)
+    fake = Fake({WB_STATUS: [(200, {"code": 0, "data": {"active": False, "today_checked_in": False}})],
+                 WB_REFRESH: [(200, WB_REFRESHED)]})
+    res = wb_adapter(fake, accessToken=expired).checkin()
+    assert res.result == "inactive" and fake.paths()[0] == WB_REFRESH[1]
+
+
+def test_workbuddy_dead_session_is_not_retried():
+    fake = Fake({WB_STATUS: [(401, {"code": 12153, "msg": "Offline user session not found"})]})
+    res = wb_adapter(fake).checkin()
+    assert (res.result, res.code, res.session_valid) == ("no_session", "12153", False)
+    assert WB_REFRESH[1] not in fake.paths()
+
+
+def test_workbuddy_falls_back_to_second_status_endpoint():
+    fake = Fake({WB_STATUS: [(404, "not found")], WB_STATUS_FALLBACK: [(200, {"active": True, "todayCheckedIn": False})]})
+    res = wb_adapter(fake).probe()
+    assert res.result == "ok" and res.detail["today_checked_in"] is False
+
+
+def test_workbuddy_international_edition_has_no_checkin_but_has_balance():
+    fake = Fake({WB_RESOURCE: [(200, WB_TOTAL)]})
+    adapter = wb_adapter(fake, domain="workbuddy.ai")
+    assert adapter.checkin().result == "inactive"
+    assert fake.requests == []
+    assert adapter.balance().points_after == 1234
+    assert fake.requests[0][1] == "www.workbuddy.ai"
+
+
+def test_workbuddy_accepts_nested_credential_shape():
+    nested = {"auth": {"accessToken": WB_CRED["accessToken"], "refreshToken": "r2", "domain": "codebuddy.cn"},
+              "account": {"uid": "u9", "enterpriseId": "e1"}}
+    fake = Fake({WB_STATUS: [(200, WB_OPEN), (200, WB_DONE)], WB_CLAIM: [(200, {"code": 0})],
+                 WB_RESOURCE: [(200, WB_TOTAL)]})
+    assert get_adapter("workbuddy", credential=json.dumps(nested), transport=fake).checkin().result == "ok"
+    assert fake.headers()["x-enterprise-id"] == "e1" and fake.headers()["x-tenant-id"] == "e1"
+
+
+# ---------------------------------------------------------------- Qoder
+QD_CAMPAIGNS = ("GET", "/sash/api/v1/me/campaigns")
+QD_CLAIM = ("POST", "/sash/api/v1/me/campaigns/c-1/claim")
+QD_CRED = {"token": "q1", "edition": "cn", "machine_token": "mt"}
+QD_CLAIMED = {"data": {"status": "CLAIMED", "benefit": {"amount": 100}}}
+
+
+def campaign(status):
+    return {"campaignId": "c-1", "campaignKey": "daily", "actionType": "CLAIM_BENEFIT", "claimStatus": status,
+            "startAt": int(NOW) - 3600, "endAt": int(NOW) + 20 * 3600, "benefit": {"kind": "CREDITS", "amount": 100}}
+
+
+def qoder_adapter(fake, **cred):
+    return get_adapter("qoder", credential=json.dumps({**QD_CRED, **cred}), transport=fake)
+
+
+def at(monkeypatch, hour, minute=0):
+    monkeypatch.setattr(qoder, "_now_cn", lambda: datetime(2026, 12, 13, hour, minute, tzinfo=qoder.TZ_CN))
+
+
+def test_qoder_claims_claimable_campaigns():
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMABLE")]})], QD_CLAIM: [(200, QD_CLAIMED)]})
+    res = qoder_adapter(fake).checkin()
+    assert (res.result, res.gained_points) == ("ok", 100)
+    assert res.detail["campaigns"] == ["daily"]
+    assert fake.requests[0][1] == "openapi.qoder.com.cn"
+    headers = fake.headers(1)
+    assert headers["authorization"] == "Bearer q1" and headers["cosy-clienttype"] == "10"
+    assert headers["cosy-machinetoken"] == "mt"
+
+
+def test_qoder_already_claimed_sends_no_claim():
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMED")]})]})
+    res = qoder_adapter(fake).checkin()
+    assert res.result == "already" and fake.paths() == [QD_CAMPAIGNS[1]]
+
+
+def test_qoder_before_window_is_retried_not_finished(monkeypatch):
+    at(monkeypatch, 9, 0)
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]})
+    res = qoder_adapter(fake).checkin()
+    assert res.result == "cooldown" and 3600 < res.retry_after <= 3900
+
+
+def test_qoder_campaign_not_delivered_yet_is_retried(monkeypatch):
+    at(monkeypatch, 11, 0)
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]})
+    res = qoder_adapter(fake).checkin()
+    assert (res.result, res.code, res.retry_after) == ("cooldown", "not_delivered", 3600)
+
+
+def test_qoder_locked_campaign_is_retried_with_reason(monkeypatch):
+    at(monkeypatch, 15, 0)
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("LOCKED")]})]})
+    res = qoder_adapter(fake).checkin()
+    assert res.result == "cooldown" and "daily=LOCKED" in res.message
+
+
+def test_qoder_late_without_campaigns_is_inactive(monkeypatch):
+    at(monkeypatch, 23, 30)
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]})
+    assert qoder_adapter(fake).checkin().result == "inactive"
+
+
+@pytest.mark.parametrize("status,result", [(401, "no_session"), (403, "inactive"), (429, "cooldown"), (502, "cooldown")])
+def test_qoder_http_status_mapping(status, result):
+    fake = Fake({QD_CAMPAIGNS: [(status, {})]})
+    assert qoder_adapter(fake).checkin().result == result
+
+
+def test_qoder_claim_not_confirmed_is_failure():
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMABLE")]})],
+                 QD_CLAIM: [(200, {"data": {"status": "PENDING"}})]})
+    res = qoder_adapter(fake).checkin()
+    assert res.result == "failed" and res.gained_points == 0
+
+
+def test_qoder_international_edition_uses_its_own_host():
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]})
+    res = qoder_adapter(fake, edition="intl").checkin()
+    assert res.result == "cooldown" and fake.requests[0][1] == "openapi.qoder.sh"
+
+
+def test_qoder_dry_run_never_claims():
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMABLE")]})]})
+    res = get_adapter("qoder", credential=json.dumps(QD_CRED), dry_run=True, transport=fake).checkin()
+    assert res.result == "dry_run" and fake.paths() == [QD_CAMPAIGNS[1]]
+
+
+# ---------------------------------------------------------------- 百度搭子
+DM_INFO = ("GET", "/api/dumate/points/loginBonusInfo")
+DM_CLAIM = ("POST", "/api/dumate/points/loginBonus")
+DM_CRED = {"cookie": "BDUSS=abc; bce-user-info=\"csrf1\"", "csrf": "csrf1"}
+DM_OPEN = {"code": 0, "success": True, "result": {"hasIssued": False, "totalPoints": 1500, "signInDays": ["d1"]}}
+
+
+def dumate_adapter(fake, **cred):
+    return get_adapter("badazi", credential=json.dumps({**DM_CRED, **cred}), transport=fake)
+
+
+def test_dumate_claim_reports_server_amount():
+    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})]})
+    res = dumate_adapter(fake).checkin()
+    assert (res.result, res.gained_points) == ("ok", 500)
+    assert fake.paths() == [DM_INFO[1], DM_CLAIM[1]]
+    assert fake.headers(1)["cookie"] == DM_CRED["cookie"] and fake.headers(1)["csrftoken"] == "csrf1"
+
+
+def test_dumate_claim_without_amount_uses_documented_daily_points():
+    # 服务端有时只回 true：布尔不能当成 1 积分，按参考实现标注的每日 500 记
+    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": True})]})
+    res = dumate_adapter(fake).checkin()
+    assert (res.result, res.gained_points, res.detail["gained_source"]) == ("ok", 500, "documented_daily_points")
+
+
+def test_dumate_skips_claim_when_already_issued():
+    fake = Fake({DM_INFO: [(200, {"code": 0, "success": True, "result": {"hasIssued": True}})]})
+    assert dumate_adapter(fake).checkin().result == "already"
+
+
+@pytest.mark.parametrize("reply", [(401, {}), (403, {}), (200, {"code": "Unauthorized"})])
+def test_dumate_session_invalid(reply):
+    fake = Fake({DM_INFO: [reply]})
+    res = dumate_adapter(fake).checkin()
+    assert res.result == "no_session" and res.session_valid is False
+
+
+def test_dumate_rechecks_after_failed_claim():
+    fake = Fake({DM_INFO: [(200, DM_OPEN), (200, {"code": 0, "success": True, "result": {"hasIssued": True}})],
+                 DM_CLAIM: [(500, {"success": False, "message": "server error"})]})
+    assert dumate_adapter(fake).checkin().result == "already"
+
+
+def test_dumate_failed_claim_with_relogin_hint():
+    fake = Fake({DM_INFO: [(200, DM_OPEN), (200, DM_OPEN)],
+                 DM_CLAIM: [(400, {"success": False, "message": {"global": "登录已过期，请重新登录"}})]})
+    res = dumate_adapter(fake).checkin()
+    assert res.result == "no_session" and "重新登录" in res.message
+
+
+def test_dumate_reads_encrypted_cookie_jar_from_local_client(tmp_path):
+    key, iv = os.urandom(32), os.urandom(12)
+    cookies = [{"name": "BDUSS", "value": "abc", "domain": ".baidu.com"},
+               {"name": "bce-user-info", "value": "\"csrf1\"", "domain": "console.bce.baidu.com"},
+               {"name": "other", "value": "x", "domain": "example.com"}]
+    sealed = AESGCM(key).encrypt(iv, json.dumps(cookies).encode(), None)
+    (tmp_path / ".cookie-key").write_bytes(key)
+    (tmp_path / "auth.json").write_text(json.dumps({"cookies": b64(iv + sealed[-16:] + sealed[:-16])}), encoding="utf-8")
+    cookie, csrf = local.read_dumate_cookies(str(tmp_path))
+    assert cookie == "BDUSS=abc; bce-user-info=\"csrf1\"" and csrf == "csrf1"
+    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})]})
+    res = get_adapter("badazi", credential=json.dumps({"local": True, "auth_dir": str(tmp_path)}), transport=fake).checkin()
+    assert res.result == "ok"
+
+
+# ---------------------------------------------------------------- 本机导入
+def encrypt_icube(plain: str, header: bytes) -> str:
+    """local._decrypt_icube 的逆运算，用来造一份和客户端同格式的 storage.json。"""
+    random = os.urandom(32)
+    key_iv = hashlib.sha512(hashlib.sha512(random).digest() + local._SALTS[header]).digest()
+    data = hashlib.sha512(plain.encode()).digest() + plain.encode()
+    data += bytes([16 - len(data) % 16]) * (16 - len(data) % 16)
+    encryptor = Cipher(algorithms.AES(key_iv[:16]), modes.CBC(key_iv[16:32])).encryptor()
+    return b64(header + random + encryptor.update(data) + encryptor.finalize())
+
+
+def test_import_trae_decrypts_storage_and_finds_device_id(tmp_path):
+    session = {"accessToken": "trae-token", "refreshToken": "trae-refresh"}
+    (tmp_path / "storage.json").write_text(json.dumps({
+        local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER),
+        "iCubeAuthInfo://icube-dc:1234567890123456": "1"}), encoding="utf-8")
+    cred = local.read_trae(tmp_path / "storage.json")
+    assert (cred["token"], cred["refresh_token"], cred["device_id"]) == ("trae-token", "trae-refresh", "1234567890123456")
+
+
+def test_import_workbuddy_reads_plain_credentials(tmp_path):
+    path = tmp_path / "workbuddy-desktop.info"
+    path.write_text(json.dumps({"auth": {"accessToken": "wb", "refreshToken": "r", "domain": "codebuddy.cn"},
+                                "account": {"uid": "u1", "nickname": "小明"}}), encoding="utf-8")
+    cred = local.read_workbuddy(path)
+    assert cred["accessToken"] == "wb" and cred["edition"] == "cn" and cred["_label"] == "小明"
+
+
+def test_import_workbuddy_reports_encrypted_envelope(tmp_path):
+    path = tmp_path / "workbuddy-desktop.info"
+    path.write_text(json.dumps({"auth": {"accessToken": {"$wbEncrypted": 1, "envelope": "e"}}, "account": {"uid": "u1"}}),
+                     encoding="utf-8")
+    with pytest.raises(local.LocalImportError, match="加密信封"):
+        local.read_workbuddy(path)
+
+
+def test_scan_and_import_round_trip_without_leaking_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    base = tmp_path / "qianfan-desktop-app"
+    base.mkdir()
+    key, iv = os.urandom(32), os.urandom(12)
+    sealed = AESGCM(key).encrypt(iv, json.dumps([{"name": "BDUSS", "value": "secret-cookie", "domain": ".baidu.com"}]).encode(), None)
+    (base / ".cookie-key").write_bytes(key)
+    (base / "auth.json").write_text(json.dumps({"cookies": b64(iv + sealed[-16:] + sealed[:-16])}), encoding="utf-8")
+
+    items = local.scan("badazi")
+    assert [(i["ready"], i["source"]) for i in items] == [(True, str(base))]
+    assert "secret-cookie" not in json.dumps(items)       # 扫描结果里不带密钥
+    credential, edition, label = local.credential_for("badazi", str(base))
+    # 入库的凭据只是一个"运行时读本机 Cookie 罐"的标记，不含 Cookie 本身
+    assert json.loads(credential) == {"local": True, "edition": "cn"} and edition == "cn" and label
+    assert local.scan("trae") == []                        # 没装客户端就如实返回空
+
+
+def dpapi_protect(data: bytes) -> bytes:
+    buffer = ctypes.create_string_buffer(data, len(data))
+    source = local._DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
+    target = local._DataBlob()
+    assert ctypes.windll.crypt32.CryptProtectData(
+        ctypes.byref(source), None, None, None, None, 0x01, ctypes.byref(target))
+    try:
+        return ctypes.string_at(target.pbData, target.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(target.pbData)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
+def test_import_qoder_decrypts_auth_store(tmp_path):
+    key, nonce = os.urandom(32), os.urandom(12)
+    sealed = AESGCM(key).encrypt(nonce, json.dumps({"token": "q-token", "refreshToken": "qr"}).encode(), None)
+    (tmp_path / "auth.v1.dat").write_bytes(b"v10" + nonce + sealed)
+    (tmp_path / "Local State").write_text(json.dumps({"os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(key))}}),
+                                             encoding="utf-8")
+    (tmp_path / "auth.machine-id").write_text("mid-1", encoding="utf-8")
+    cred = local.read_qoder(tmp_path, "intl")
+    assert (cred["token"], cred["refresh_token"], cred["edition"], cred["machine_id"]) == ("q-token", "qr", "intl", "mid-1")

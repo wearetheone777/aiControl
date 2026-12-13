@@ -17,6 +17,7 @@ def checkin(r) -> dict:
         "result": r["result"], "gained_points": r["gained_points"],
         "points_before": r["points_before"], "points_after": r["points_after"],
         "streak_days": r["streak_days"], "detail_json": db.loads(r["detail_json"], {}),
+        "attempts": r["attempts"], "code": r["code"],
         "started_at": db.iso(r["started_at"]), "finished_at": db.iso(r["finished_at"]),
     }
 
@@ -34,12 +35,24 @@ def task(r) -> dict:
         "id": r["id"], "name": r["name"], "cron": r["cron"], "enabled": bool(r["enabled"]),
         "adapter_actions": db.loads(r["adapter_actions"], []),
         "last_run": db.iso(r["last_run"]), "next_run": db.iso(r["next_run"]),
+        "retry_at": db.iso(r["retry_at"]),
     }
 
 
 def task_run(r) -> dict:
     return {
-        "id": r["id"], "task_id": r["task_id"], "status": r["status"], "log": r["log"],
+        "id": r["id"], "task_id": r["task_id"], "status": r["status"], "kind": r["kind"], "step": r["step"],
+        "log": r["log"], "results": db.loads(r["results_json"], []), "retry_at": db.iso(r["retry_at"]),
+        "started_at": db.iso(r["started_at"]), "finished_at": db.iso(r["finished_at"]),
+    }
+
+
+def action_record(r) -> dict:
+    return {
+        "id": r["id"], "account_id": r["account_id"], "checkin_date": r["checkin_date"],
+        "action": r["action"], "target": r["target"], "result": r["result"],
+        "gained_points": r["gained_points"], "writes": r["writes"], "attempts": r["attempts"],
+        "code": r["code"], "detail_json": db.loads(r["detail_json"], {}),
         "started_at": db.iso(r["started_at"]), "finished_at": db.iso(r["finished_at"]),
     }
 
@@ -64,5 +77,5 @@ def notification(r) -> dict:
     return {
         "id": r["id"], "channel": r["channel"], "level": r["level"], "title": r["title"],
         "payload": r["payload"], "status": r["status"], "error": r["error"],
-        "sent_at": db.iso(r["sent_at"]),
+        "sent_at": db.iso(r["sent_at"]), "event": r["event"], "dedup_key": r["dedup_key"],
     }

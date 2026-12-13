@@ -1,33 +1,33 @@
-"""通知记录、通知配置与测试发送 API。"""
+"""通知记录、通知配置、测试发送、日报 API。"""
 from __future__ import annotations
 
 from .. import db
 from ..serialize import notification as notification_json
 from ..services import notifier
 from ..services import settings as settings
+from ..services.task_service import scheduler
 from ..web import ApiError, endpoint
 
 
 @endpoint("/api/notify")
 def list_notifications(request, body: dict):
-    rows = db.all("SELECT * FROM notifications ORDER BY id DESC LIMIT 100")
+    """通知记录，新的在前。event 留空是全部，alerts 是除日报、测试外的告警，其余按事件名精确筛。"""
+    event = request.query_params.get("event", "")
+    where, params = {"": ("", ()), "alerts": ("WHERE event NOT IN ('daily_report', 'test')", ())}.get(
+        event, ("WHERE event = ?", (event,)))
+    rows = db.all(f"SELECT * FROM notifications {where} ORDER BY id DESC LIMIT 200", params)
     return [notification_json(r) for r in rows]
 
 
-@endpoint("/api/notify/test-email", methods=("POST",))
-def test_email(request, body: dict):
-    r = notifier.send_email(
-        "aiControl 测试邮件",
-        "<h3>aiControl 通知测试</h3><p>如果你看到这封邮件，QQ 邮箱通道已连通。</p>")
-    return {"ok": r["ok"], "message": r["message"], "data": r}
+def _config() -> dict:
+    """配置 + 渠道的设置项清单（面板按它渲染每个渠道的表单）+ 告警开关。"""
+    return {**settings.public(), "channels": notifier.channel_settings(),
+            "event_groups": [dict(group) for group in settings.EVENT_GROUPS]}
 
 
-@endpoint("/api/notify/test-feishu", methods=("POST",))
-def test_feishu(request, body: dict):
-    card = {"msg_type": "interactive", "card": {
-        "header": {"title": {"tag": "plain_text", "content": "aiControl 测试通知"}, "color": "blue"},
-        "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": "飞书通道已连通"}}]}}
-    r = notifier.send_feishu(card)
+def _test(key: str) -> dict:
+    channel = notifier.channel(key)
+    r = channel.deliver(notifier.test_message(channel.name), event="test")
     return {"ok": r["ok"], "message": r["message"], "data": r}
 
 
@@ -36,7 +36,41 @@ def notify_config(request, body: dict):
     """GET 读取当前生效配置（密钥只返回是否已设置）；PUT 保存，返回保存后的配置。"""
     if request.method == "PUT":
         try:
-            return settings.update(body)
+            settings.update(body)
         except ValueError as e:
             raise ApiError(422, str(e)) from None
-    return settings.public()
+        scheduler.reload()      # 日报的时间、开关可能变了
+    return _config()
+
+
+@endpoint("/api/notify/test", methods=("POST",))
+def test_channel(request, body: dict):
+    """给一个渠道发测试消息：{"channel": "wecom"}。"""
+    key = body.get("channel") or "email"
+    if key not in {channel.key for channel in notifier.CHANNELS}:
+        raise ApiError(422, f"未知渠道：{key}")
+    return _test(key)
+
+
+@endpoint("/api/notify/test-email", methods=("POST",))
+def test_email(request, body: dict):
+    return _test("email")
+
+
+@endpoint("/api/notify/test-feishu", methods=("POST",))
+def test_feishu(request, body: dict):
+    return _test("feishu")
+
+
+@endpoint("/api/notify/report", methods=("GET", "POST"))
+def report(request, body: dict):
+    """GET 只看今天的日报内容；POST 立即发一份（不等日报时间，也不管今天发没发过）。"""
+    msg = notifier.report_message()
+    data = {"title": msg["title"], "lines": msg["lines"], "text": notifier.plain(msg), "level": msg["level"]}
+    if request.method == "GET":
+        return {"ok": True, "message": "日报预览", "data": data}
+    r = notifier.daily_report(force=True)
+    broken = [f"{notifier.channel(key).name}：{res['message']}" for key, res in r["channels"].items() if not res["ok"]]
+    message = ("日报已发送" if r["sent"] else "没有配置通知渠道" if not r["channels"]
+               else "日报没发出去：" + "；".join(broken))
+    return {"ok": r["sent"], "message": message, "data": {**data, "channels": r["channels"]}}

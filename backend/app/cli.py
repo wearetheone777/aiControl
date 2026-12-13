@@ -1,0 +1,131 @@
+"""命令行入口：不开面板也能扫描本机登录态、导入账号、签到。和面板共用同一个数据库。
+
+在 backend/ 目录下运行：
+  python -m app.cli scan <platform>                                  列出本机可导入的登录态（不显示密钥）
+  python -m app.cli import <platform> --source <来源> [--alias 名字]   导入成一个账号
+  python -m app.cli accounts                                         列出账号
+  python -m app.cli probe <账号ID>                                   测试连接（只读，不签到）
+  python -m app.cli checkin <账号ID>                                 给一个账号签到
+  python -m app.cli checkin --all                                    给全部启用中的账号签到
+platform 取 trae / workbuddy / qoder / badazi。数据目录默认 backend/data，可用 AICTRL_DATA_DIR 改。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime
+
+from . import db, security
+from .adapters import local, registry
+from .services import checkin_service as cs, credential_service as creds
+
+
+def emit(value) -> None:
+    print(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def cmd_scan(args) -> int:
+    items = local.scan(args.platform)
+    if not items:
+        print(f"没有在本机找到 {registry.platform_name(args.platform)} 的登录态：请确认已安装客户端并登录过。")
+        return 1
+    for item in items:
+        state = "可导入" if item["ready"] else f"不可导入：{item['error']}"
+        print(f"[{state}] {item['label']}  来源：{item['source']}" + (f"  提示：{item['note']}" if item["note"] else ""))
+    return 0 if any(i["ready"] for i in items) else 1
+
+
+def cmd_import(args) -> int:
+    try:
+        credential, _edition, label = local.credential_for(args.platform, args.source)
+    except local.LocalImportError as e:
+        print(f"导入失败：{e}")
+        return 1
+    new_id = db.insert("accounts", {
+        "platform": args.platform, "alias": args.alias or label, "status": "active",
+        "credential_ref": security.encrypt(credential),
+        "created_at": db.now()})
+    overview = cs.account_overview(new_id)
+    print(f"已导入账号 #{new_id}：{overview['alias']}（{overview['platform_name']}）")
+    print(f"下一步：python -m app.cli probe {new_id}")
+    return 0
+
+
+def cmd_accounts(_args) -> int:
+    rows = db.all("SELECT id, platform, alias, status FROM accounts ORDER BY id")
+    if not rows:
+        print("还没有账号。")
+    for row in rows:
+        real = "已实装" if row["platform"] in cs.REAL_ADAPTERS else registry.TIER_LABELS.get(
+            (registry.get_platform(row["platform"]) or {}).get("tier"), "")
+        print(f"#{row['id']:<4} {row['alias']:<20} {registry.platform_name(row['platform']):<14} "
+              f"{row['status']:<8} {real}")
+    return 0
+
+
+def cmd_probe(args) -> int:
+    try:
+        emit(creds.probe_account(args.account_id))
+    except LookupError:
+        print(f"账号不存在：{args.account_id}")
+        return 1
+    return 0
+
+
+def cmd_checkin(args) -> int:
+    if args.all:
+        ids = [r["id"] for r in db.all("SELECT id FROM accounts WHERE status = 'active' ORDER BY id")]
+    elif args.account_id is not None:
+        ids = [args.account_id]
+    else:
+        print("请指定账号 ID，或用 --all")
+        return 2
+    results = []
+    for account_id in ids:
+        try:
+            r = cs.run_checkin(account_id)
+        except Exception as e:  # 单个账号出错不影响其余账号；错误原样留给调用方
+            r = {"account_id": account_id, "result": "failed", "message": f"{type(e).__name__}: {e}"}
+        results.append(r)
+        retry = f"（{r.get('retry_after', 0) // 60} 分钟后可再试）" if r.get("retry_after") else ""
+        print(f"{datetime.now():%H:%M:%S} [{r['result']}] {r.get('alias', '')} "
+              f"+{r.get('gained_points', 0)} {r.get('message', '')}{retry}")
+    if args.json:
+        emit(results)
+    return 0 if all(r["result"] in ("ok", "already", "inactive") for r in results) else 1
+
+
+def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):     # Windows 控制台默认 GBK，统一成 UTF-8 免得中文报错
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    parser = argparse.ArgumentParser(prog="python -m app.cli", description="aiControl 命令行：导入登录态、签到")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("scan", help="列出本机可导入的登录态")
+    p.add_argument("platform", choices=local.PLATFORMS)
+    p.set_defaults(fn=cmd_scan)
+    p = sub.add_parser("import", help="把本机登录态导入成账号")
+    p.add_argument("platform", choices=local.PLATFORMS)
+    p.add_argument("--source", required=True, help="scan 输出里的“来源”路径")
+    p.add_argument("--alias", help="账号显示名")
+    p.set_defaults(fn=cmd_import)
+    sub.add_parser("accounts", help="列出账号").set_defaults(fn=cmd_accounts)
+    p = sub.add_parser("probe", help="测试连接（只读）")
+    p.add_argument("account_id", type=int)
+    p.set_defaults(fn=cmd_probe)
+    p = sub.add_parser("checkin", help="签到")
+    p.add_argument("account_id", type=int, nargs="?")
+    p.add_argument("--all", action="store_true", help="全部启用中的账号")
+    p.add_argument("--json", action="store_true", help="同时输出 JSON")
+    p.set_defaults(fn=cmd_checkin)
+
+    args = parser.parse_args(argv)
+    db.init_db()
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,9 @@
 """签到编排与积分记账。
 
 原则：每日幂等（账号 + 日期唯一）、probe → checkin → balance、失败不盲目重试、全部留痕。
+幂等只认终态：签上了、本来就签过、平台没有活动。失败 / 冷却 / 登录失效都不算，
+同一天的补跑会重试，并原地更新同一条记录（attempts 加一），不会出现"早上失败、
+中午补跑却报已签到"。
 """
 from __future__ import annotations
 
@@ -10,12 +13,17 @@ from datetime import date, timedelta
 
 from .. import config, db, security
 from ..adapters import registry
-from ..adapters.factory import get_adapter
+from ..adapters.base import OK_RESULTS, TERMINAL_RESULTS
+from ..adapters.credentials import merge_update
+from ..adapters.factory import REAL_ADAPTERS, get_adapter
 from ..serialize import account as account_json
 from . import settings as settings
+from .locks import account_lock
 
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
+# 需要人看一眼的结果：面板的失败清单、总览的失败计数都按这个集合算（冷却也在其中，否则"还没到点"的账号会凭空消失）
+PROBLEM_RESULTS = ("failed", "no_session", "no_entry", "device_rejected", "restricted", "channel_blocked", "cooldown")
 
 
 def get_account(account_id: int):
@@ -30,9 +38,9 @@ def last_known_points(account_id: int) -> tuple[bool, int]:
 
 
 def _calc_streak(account_id: int) -> int:
-    """从本地签到记录推算连续天数（适配器没有上报时的兜底）。"""
+    """从本地签到记录推算连续天数（适配器没有上报时的兜底）。在客户端自己签过、这里记成"已签"的日子也算。"""
     days = {r[0] for r in db.all(
-        "SELECT DISTINCT checkin_date FROM checkin_records WHERE account_id = ? AND result = 'ok'",
+        "SELECT DISTINCT checkin_date FROM checkin_records WHERE account_id = ? AND result IN ('ok', 'already')",
         (account_id,))}
     streak, d = 0, config.today()
     while d.isoformat() in days:
@@ -41,8 +49,63 @@ def _calc_streak(account_id: int) -> int:
     return streak
 
 
+def save_credential(a, patch: dict) -> None:
+    """适配器续期后产生的新凭据合回账号库并重新加密；refreshToken 多为一次性轮换，不回写下次就失效。"""
+    try:
+        current = json.loads(security.decrypt(a["credential_ref"]) or "{}")
+    except ValueError:
+        current = {}
+    merged = merge_update(current if isinstance(current, dict) else {}, patch)
+    db.update("accounts", a["id"], {
+        "credential_ref": security.encrypt(json.dumps(merged, ensure_ascii=False)),
+        "last_checkin_at": db.now()})
+
+
+def mark_status(a, status: str, reason: str = "") -> None:
+    """账号状态变成失效 / 受限：记下来并发告警。已经是这个状态的不重复报。"""
+    if a["status"] == status:
+        return
+    db.update("accounts", a["id"], {"status": status})
+    from . import notifier
+    notifier.account_event("no_session" if status == "expired" else "restricted", a, reason)
+
+
+def mark_restricted(account_id: int) -> None:
+    """平台明确说账号受限（如 WorkBuddy 的 11140）：标记后任务不再调度它，测试连接通过时自动恢复。"""
+    a = get_account(account_id)
+    if a:
+        mark_status(a, "restricted")
+
+
+def _record_detail(res, platform_name: str) -> dict:
+    """落库的 detail：成功 / 失败清单（面板沿用）加原始 message，补跑和排错都要用。"""
+    detail = dict(res.detail)
+    ok = res.result in ("ok", "already")
+    problem = res.message if res.result in ("failed", "no_session", "no_entry", "device_rejected") else ""
+    detail.setdefault("succeeded", [platform_name] if ok else [])
+    detail.setdefault("failed", [problem] if problem else [])
+    detail["message"] = res.message
+    if res.retry_after:
+        detail["retry_after"] = res.retry_after
+    return detail
+
+
+def _outcome(base: dict, res, gained: int = 0, before: int = 0, after: int = 0, attempts: int = 1) -> dict:
+    return {**base, "result": res.result, "gained_points": gained, "points_before": before,
+            "points_after": after, "message": res.message, "code": res.code, "attempts": attempts,
+            "retry_after": res.retry_after}
+
+
 def run_checkin(account_id: int) -> dict:
-    """对单个账号执行签到。幂等：同一天已有记录直接返回 already。"""
+    """对单个账号执行签到。当天已有终态结果直接返回；否则执行并写入 / 更新当天那一条记录。
+
+    同一个账号串行执行：refreshToken 是一次性轮换，并发续期会互相作废。
+    """
+    with account_lock(account_id):
+        return _run_checkin(account_id)
+
+
+def _run_checkin(account_id: int) -> dict:
     a = get_account(account_id)
     base = {"account_id": account_id, "platform": a["platform"] if a else "",
             "alias": a["alias"] if a else ""}
@@ -51,54 +114,79 @@ def run_checkin(account_id: int) -> dict:
                 "points_after": 0, "message": "账号不存在"}
 
     todays = config.today().isoformat()
-    existing = db.one("SELECT points_before, points_after FROM checkin_records "
-                      "WHERE account_id = ? AND checkin_date = ?", (account_id, todays))
-    if existing:
-        return {**base, "result": "already", "gained_points": 0,
+    existing = db.one("SELECT * FROM checkin_records WHERE account_id = ? AND checkin_date = ?",
+                      (account_id, todays))
+    if existing and existing["result"] in TERMINAL_RESULTS:
+        # 签上了按"已签到"返回；没有活动 / 设备被占则原样返回当时的结论，不包装成成功
+        done = existing["result"] == "ok"
+        return {**base, "result": "already" if done else existing["result"], "gained_points": 0,
                 "points_before": existing["points_before"], "points_after": existing["points_after"],
-                "message": "今日已签到（幂等跳过）"}
+                "message": "今日已签到（幂等跳过）" if done else db.loads(existing["detail_json"], {}).get("message", ""),
+                "attempts": existing["attempts"]}
+    attempts = (existing["attempts"] or 1) + 1 if existing else 1
 
     adapter = get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]),
                           dry_run=config.DRY_RUN)
     started = db.now()
 
+    def keep_credential(res) -> None:
+        if res.detail.get("credential_update"):
+            save_credential(a, res.detail["credential_update"])
+
+    def no_session(res) -> dict:
+        keep_credential(res)
+        detail = _record_detail(res, adapter.platform_name)
+        _write_record(a, existing, todays, started, res, detail, 0, 0, 0, 0, attempts)
+        mark_status(a, "expired", res.message)
+        return _outcome(base, res, attempts=attempts)
+
     # probe：登录态检查；失效则只记账并标记账号，不触发签到
     probe = adapter.probe()
     if probe.result == "no_session":
-        db.insert("checkin_records", {
-            "account_id": account_id, "checkin_date": todays, "result": "no_session",
-            "detail_json": json.dumps({"succeeded": [], "failed": ["登录态失效"]}, ensure_ascii=False),
-            "started_at": started, "finished_at": db.now()})
-        db.update("accounts", account_id, {"status": "expired"})
-        return {**base, "result": "no_session", "gained_points": 0, "points_before": 0,
-                "points_after": 0, "message": probe.message}
+        return no_session(probe)
+    if probe.result == "restricted":
+        mark_restricted(account_id)
+    keep_credential(probe)
 
     # 签到前积分：优先平台上报值，否则用本地最近已知余额
     bal = adapter.balance()
+    keep_credential(bal)
     reported = bal.detail.get("points")
     has_ledger, local_before = last_known_points(account_id)
-    points_before = int(reported) if reported is not None else local_before
+    points_before = int(reported) if isinstance(reported, (int, float)) else local_before
 
     res = adapter.checkin()
-    points_after = res.points_after if res.points_after else points_before
-    gained = max(0, points_after - points_before) if res.result == "ok" else 0
-    streak = res.streak_days or _calc_streak(account_id)
-    detail = (res.detail if res.result != "failed"
-              else {"succeeded": [], "failed": [res.message or "签到失败"]})
+    if res.result == "no_session":
+        return no_session(res)
+    if res.result == "restricted":
+        mark_restricted(account_id)
+    keep_credential(res)
+    # 适配器明确给了到账数额就用它（余额查不到的平台也能记账）；否则按前后余额差算
+    if res.result == "ok":
+        gained = res.gained_points or max(0, (res.points_after or points_before) - points_before)
+    else:
+        gained = 0
+    points_after = res.points_after or points_before + gained
+    # 连续天数口径：平台报了连续天数就用平台的；没报就按本机签到记录推算，
+    # 推算出来的只是"这台机器见过的连续天数"，面板要标成"本期累计"，不能当平台连登说。
+    # 今天的记录这会儿还没落库，签成了要自己算上这一天。
+    reported_streak = int(res.streak_days or 0)
+    local_streak = _calc_streak(account_id) + (1 if res.result in OK_RESULTS else 0)
+    streak = reported_streak or local_streak
+    detail = _record_detail(res, adapter.platform_name)
+    detail["streak_source"] = "reported" if reported_streak else "local"
 
     with db.tx() as c:
-        rec_id = db.insert("checkin_records", {
-            "account_id": account_id, "checkin_date": todays, "result": res.result,
-            "gained_points": gained, "points_before": points_before, "points_after": points_after,
-            "streak_days": streak, "detail_json": json.dumps(detail, ensure_ascii=False),
-            "started_at": started, "finished_at": db.now()})
+        rec_id = _write_record(a, existing, todays, started, res, detail, gained, points_before, points_after,
+                               streak, attempts)
         if not config.DRY_RUN:
             now = db.now()
             # 余额校准：平台余额与本地记录不一致（例如在别处消费过），先补一条 adjust 流水，
             # 让流水的 balance_after 始终等于平台真实余额
+            adjust_ref = f"adjust:{account_id}:{todays}:{rec_id}:{attempts}"
             if has_ledger and reported is not None and points_before != local_before:
                 c.execute(_LEDGER_SQL, (account_id, now, points_before - local_before, points_before,
-                                        "adjust", f"adjust:{account_id}:{todays}:{rec_id}", "余额校准"))
+                                        "adjust", adjust_ref, "余额校准"))
             if gained > 0:
                 ref = f"signin:{account_id}:{todays}"
                 if not c.execute("SELECT 1 FROM point_ledgers WHERE ref_id = ?", (ref,)).fetchone():
@@ -106,23 +194,48 @@ def run_checkin(account_id: int) -> dict:
                                             registry.platform_name(a["platform"])))
             elif has_ledger and points_after != points_before:
                 c.execute(_LEDGER_SQL, (account_id, now, points_after - points_before, points_after,
-                                        "adjust", f"adjust:{account_id}:{todays}:{rec_id}", "余额校准"))
+                                        "adjust", adjust_ref, "余额校准"))
 
-        # 登记过期积分（同一账号 / 过期日 / 积分只登记一次）
-        exp_at, exp_pts = bal.detail.get("expire_at"), int(bal.detail.get("expire_points", 0) or 0)
-        if exp_at and exp_pts > 0:
-            try:
-                date.fromisoformat(exp_at)
-            except (TypeError, ValueError):
-                pass
-            else:
-                c.execute("INSERT OR IGNORE INTO point_expiries "
-                          "(account_id, points, expire_at, notified_flags, status) VALUES (?,?,?,'{}','pending')",
-                          (account_id, exp_pts, exp_at))
+        register_expiry(c, account_id, bal.detail)
+        register_expiry(c, account_id, res.detail)
         c.execute("UPDATE accounts SET last_checkin_at = ? WHERE id = ?", (db.now(), account_id))
 
-    return {**base, "result": res.result, "gained_points": gained, "points_before": points_before,
-            "points_after": points_after, "message": res.message}
+    if not config.DRY_RUN:
+        from . import credit_service as credits
+        # 余额快照：平台回读过就记平台值，只有本地推算时标 local（趋势图按此判断这天是不是观测值）
+        credits.snapshot(account_id, points_after, "reported" if res.points_after or bal.detail.get("points") else "local")
+        credits.apply_expiry_rules(account_id)
+
+    return {**_outcome(base, res, gained, points_before, points_after, attempts), "streak_days": streak,
+            "streak_source": detail["streak_source"]}
+
+
+def register_expiry(c, account_id: int, detail: dict) -> None:
+    """把平台上报的"即将过期积分"登记进 point_expiries（同一账号 / 过期日 / 积分只登记一次）。"""
+    exp_at, exp_pts = detail.get("expire_at"), int(detail.get("expire_points", 0) or 0)
+    if not (exp_at and exp_pts > 0):
+        return
+    try:
+        date.fromisoformat(exp_at)
+    except (TypeError, ValueError):
+        return
+    c.execute("INSERT OR IGNORE INTO point_expiries "
+              "(account_id, points, expire_at, notified_flags, status, source, ref_id) VALUES (?,?,?,'{}','pending','reported','')",
+              (account_id, exp_pts, exp_at))
+
+
+def _write_record(a, existing, todays: str, started: str, res, detail: dict,
+                  gained: int, before: int, after: int, streak: int, attempts: int) -> int:
+    """插入当天记录；当天已有非终态记录则原地更新。账号 + 日期唯一，所以每个账号每天只有一条。"""
+    values = {"result": res.result, "gained_points": gained, "points_before": before, "points_after": after,
+              "streak_days": streak, "detail_json": json.dumps(detail, ensure_ascii=False),
+              "code": str(res.code or ""), "attempts": attempts, "finished_at": db.now()}
+    if existing:
+        sets = ", ".join(f"{k} = ?" for k in values)
+        db.conn().execute(f"UPDATE checkin_records SET {sets} WHERE id = ?", (*values.values(), existing["id"]))
+        return existing["id"]
+    head = {"account_id": a["id"], "checkin_date": todays, "started_at": started}
+    return db.insert("checkin_records", {**head, **values})
 
 
 def expire_level(days_left: int) -> str:
@@ -138,7 +251,7 @@ def expiry_list() -> list[dict]:
     """未标记过期的过期积分，附带账号信息、剩余天数与分级。"""
     today = config.today()
     rows = db.all(
-        "SELECT e.id, e.account_id, e.points, e.expire_at, e.notified_flags, e.status, "
+        "SELECT e.id, e.account_id, e.points, e.expire_at, e.notified_flags, e.status, e.source, "
         "       a.alias, a.platform "
         "FROM point_expiries e JOIN accounts a ON a.id = e.account_id "
         "WHERE e.status != 'expired' ORDER BY e.expire_at")
@@ -150,18 +263,22 @@ def expiry_list() -> list[dict]:
             "platform": e["platform"], "platform_name": registry.platform_name(e["platform"]),
             "points": e["points"], "expire_at": e["expire_at"], "days_left": days_left,
             "level": expire_level(days_left), "notified_flags": db.loads(e["notified_flags"], {}),
+            # source=rule 的条目是本机按平台积分时效规则估的，不是平台说的
+            "source": e["source"] if "source" in e.keys() else "reported",
+            "estimated": (e["source"] if "source" in e.keys() else "reported") == "rule",
             "status": e["status"]})
     return out
 
 
 def check_expiries(do_notify: bool = True) -> dict:
-    """过期预警：扫描即将过期积分，按阈值去重后发 QQ 邮箱 + 飞书。
+    """到期检查：扫描即将过期的积分，按阈值去重后发到各通知渠道；顺带看一眼快过期的登录凭证。
 
     通知分级：≤ 紧急阈值（默认 3 天）紧急，≤ 预警阈值（默认 7 天）预警；同一笔只提醒一次。
     阈值可在面板改。安卓端再补一条系统通知。
     """
-    from .device import notify as device_notify
-    from .notifier import build_expire_card, build_expire_html, send_email, send_feishu
+    from . import notifier
+    from . import credit_service as credits
+    credits.apply_expiry_rules()          # 平台没报过期日的，先按规则把估算条目补齐再扫
     warn_days, critical_days = settings.expire_days()
     critical, warn = [], []
     for e in expiry_list():
@@ -184,31 +301,37 @@ def check_expiries(do_notify: bool = True) -> dict:
                   {"notified_flags": json.dumps(flags), "status": "notified"})
         (critical if level == "critical" else warn).append({
             "alias": e["alias"], "platform": e["platform_name"], "points": e["points"],
-            "expire_at": e["expire_at"], "days_left": e["days_left"],
+            "expire_at": e["expire_at"], "days_left": e["days_left"], "estimated": e["estimated"],
             "account_id": e["account_id"], "expiry_id": e["id"]})
 
-    results = {"critical": critical, "warn": warn, "email": None, "feishu": None}
+    results = {"critical": critical, "warn": warn, "email": None, "feishu": None, "channels": {}, "sent": False,
+               "cred_expiring": notifier.check_credentials(do_notify=do_notify)}
     targets = critical or warn
     if targets and do_notify:
-        title = f"积分过期预警：{len(targets)} 项即将过期"
-        results["email"] = send_email(title, build_expire_html(targets))
-        results["feishu"] = send_feishu(build_expire_card(targets, "critical" if critical else "warn"))
-        device_notify(title, "；".join(
-            f"{t['alias']} {t['points']} 积分 {t['days_left']} 天后过期" for t in targets[:3])
-            + (f" 等 {len(targets)} 项" if len(targets) > 3 else ""))
+        level = "critical" if critical else "warn"
+        out = notifier.emit(f"expire_{level}", notifier.expire_message(targets, level), dedup_key="")
+        results.update(channels=out["channels"], sent=out["sent"])
+        for key in ("email", "feishu"):      # 老字段：面板过期检查按钮还在看这两个渠道的结果
+            channel = notifier.channel(key)
+            results[key] = out["channels"].get(key) or {
+                "ok": False, "status": "skipped" if not channel.configured() else "disabled",
+                "message": f"{channel.name}未配置" if not channel.configured() else "积分过期提醒已关闭"}
     return results
 
 
 def run_lottery(account_id: int, lottery) -> dict:
-    """抽奖：扣积分 → adapter.lottery() → 记流水与中奖记录。"""
+    """抽奖：扣积分 → adapter.lottery() → 记流水与中奖记录。返回值带 result（适配器的原始结果），任务要靠它分类。"""
     a = get_account(account_id)
     adapter = get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]),
                           dry_run=config.DRY_RUN)
     before = last_known_points(account_id)[1]
     cost = int(lottery["cost_points"] or 0)
     if not config.DRY_RUN and before < cost:
-        return {"ok": False, "message": "积分不足", "points_before": before}
+        return {"ok": False, "result": "failed", "message": "积分不足", "points_before": before}
     res = adapter.lottery({"prizes": db.loads(lottery["prizes"], []), "name": lottery["name"]})
+    if res.result == "no_entry":
+        # 平台没有抽奖接口：不扣积分，也不记中奖
+        return {"ok": False, "result": "no_entry", "message": res.message, "points_before": before}
     prize = res.detail.get("prize", res.message)
     gain = res.gained_points
     after = before - cost + gain
@@ -221,7 +344,7 @@ def run_lottery(account_id: int, lottery) -> dict:
             c.execute("INSERT INTO lottery_records (lottery_id, account_id, ts, cost_points, won_points, prize) "
                       "VALUES (?,?,?,?,?,?)",
                       (lottery["id"], account_id, now, cost, gain, prize))
-    return {"ok": True, "prize": prize, "cost_points": cost, "won_points": gain,
+    return {"ok": True, "result": res.result, "prize": prize, "cost_points": cost, "won_points": gain,
             "points_before": before, "points_after": after, "message": res.message}
 
 
@@ -242,15 +365,21 @@ def account_overview(account_id: int) -> dict | None:
     # 连续天数以适配器上报值为准（含接入前已有的连续记录）；仅当最近一次签到在 2 天内、
     # 连续未被中断时采用，否则回落到本地记录推算
     streak = _calc_streak(account_id)
+    streak_source = "local"
     latest = recs[0] if recs else None
     if latest and latest["streak_days"] and (todays - date.fromisoformat(latest["checkin_date"])).days <= 1:
         streak = latest["streak_days"]
+        streak_source = (db.loads(latest["detail_json"], {}) or {}).get("streak_source", "reported")
 
+    from . import credit_service as credits
+    snapshot = credits.latest_balance(account_id)
     meta = registry.get_platform(a["platform"]) or {}
     return {
         **account_json(a),
         "platform_name": registry.platform_name(a["platform"]),
         "verified": bool(meta.get("verified", False)),
+        "tier": meta.get("tier", "D"),
+        "real": a["platform"] in REAL_ADAPTERS,
         "has_credential": bool(a["credential_ref"]),
         "today_result": today_rec["result"] if today_rec else None,
         "today_gained": today_rec["gained_points"] if today_rec else 0,
@@ -258,9 +387,14 @@ def account_overview(account_id: int) -> dict | None:
         "points_after": points_now,
         "total_days": len({r["checkin_date"] for r in recs if r["result"] == "ok"}),
         "streak_days": streak,
+        # local 表示这台机器按签到记录数出来的，面板要写"本期累计"而不是"连续"
+        "streak_source": streak_source,
+        # 余额来源：snapshot 是平台回读到的真实余额快照，ledger 只是本地流水推算
+        "balance_source": "snapshot" if snapshot is not None else ("ledger" if has_ledger else "none"),
+        "validity": credits.rule_for(a["platform"]),
         "success_list": [{"date": r["checkin_date"], "gained": r["gained_points"]}
                          for r in recs if r["result"] == "ok"][:30],
         "fail_list": [{"date": r["checkin_date"], "result": r["result"],
                        "reason": (db.loads(r["detail_json"], {}) or {}).get("failed", [])}
-                      for r in recs if r["result"] in ("failed", "no_session")][:30],
+                      for r in recs if r["result"] in PROBLEM_RESULTS][:30],
     }

@@ -1,4 +1,4 @@
-"""统一签到适配器接口。
+"""统一适配器接口与结果状态机（docs/PLAN-github-fusion.md §3.2）。
 
 融合调研项目的能力划分：
   probe()      -> 是否登录/登录态有效（credit-board / baidang201 的只读探测）
@@ -7,24 +7,71 @@
   claim()      -> 领取任务/奖励，与签到分离
   balance()    -> 只读余额，不写操作
   reconcile()  -> 巡检补签（baidang201 巡检兜底）
-所有方法返回统一 CheckinResult-like dict，禁止盲目重试（runner 层控制）。
+  growth()     -> 成长中心，逐项执行、逐项返回结果
+所有方法返回统一 AdapterResult，禁止盲目重试（runner 层控制）。
 """
 from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any
+
+# ---- 结果状态 ----
+# 当日终态：再跑结果也不会变，runner 据此做每日幂等（失败、冷却、登录失效都不是终态，补跑会重试）
+TERMINAL_RESULTS = ("ok", "already", "inactive", "device_rejected", "restricted", "channel_blocked")
+# 计入"成功"的终态：ok / already 是签上了，inactive 是平台本来就没有活动
+OK_RESULTS = ("ok", "already", "inactive")
+# 账号所在的平台没有这个动作（Trae 没有成长中心之类）：不是失败，当天也不用再试
+UNSUPPORTED = "unsupported"
+SETTLED_RESULTS = (*TERMINAL_RESULTS, UNSUPPORTED)
+# 配置问题：再试多少次结果都一样，补跑阶梯不再重试
+NO_RETRY_CODES = ("no_credential", "unimplemented", "intl")
+
+
+def retryable(result: str, code: str = "") -> bool:
+    """补跑阶梯要不要再试：冷却（限流、网络、待确认）和未知失败要；终态、登录失效、凭据配置问题不要。"""
+    if result == "cooldown":
+        return True
+    return result == "failed" and str(code or "") not in NO_RETRY_CODES
 
 
 @dataclass
 class AdapterResult:
-    result: str = "failed"          # ok/already/failed/no_session/no_entry/disabled
+    # ok/already/inactive/failed/cooldown/device_rejected/restricted/channel_blocked/
+    # no_session/no_entry/unsupported/dry_run
+    result: str = "failed"
     points_before: int = 0
     points_after: int = 0
+    # 适配器确知本次到账数额时直接给出；余额查不到的平台也能按这个数记账
     gained_points: int = 0
     message: str = ""
     detail: dict = field(default_factory=dict)
     session_valid: bool = True
     streak_days: int = 0
+    code: str = ""                  # 平台业务码或 HTTP 状态，落库便于排错
+    attempts: int = 1               # 本次调用实际发出的请求数
+    retry_after: int = 0            # 秒；>0 表示"到点再试"，runner 不当场重试
+    writes: int = 0                 # 本次调用发出的写请求数（会改变平台状态的那一类），成长中心的每日上限按它累计
+
+
+# ---- 成长中心 ----
+# 子项模式：off 不跑；inspect 只发查询、不发写请求；auto 才执行写操作
+GROWTH_MODES = ("off", "inspect", "auto")
+# 子项目录，键的顺序就是执行顺序（先领奖励，再动不可逆的）。max_writes 是一次运行里这一项最多发几个写请求
+GROWTH_ITEMS: dict[str, dict] = {
+    "tasks": {"name": "任务领奖", "default": "auto", "irreversible": False, "max_writes": None,
+              "hint": "领取已完成任务的奖励，并接下还没接的任务；不伪造任务进度"},
+    "travel": {"name": "Buddy 旅行", "default": "auto", "irreversible": False, "max_writes": 2,
+               "hint": "领回已到达的旅行礼物，Buddy 空闲时派去第一个地点"},
+    "makeup_card": {"name": "补登卡", "default": "inspect", "irreversible": True, "max_writes": 1,
+                    "hint": "用补登卡补上本月断签的日子，每次运行最多用一张"},
+    "streak_exchange": {"name": "连登兑换", "default": "inspect", "irreversible": True, "max_writes": 3,
+                        "hint": "兑换已解锁的连登档位（入门 7 天 / 进阶 14 天 / 巅峰 28 天）"},
+    "blind_box": {"name": "开盲盒", "default": "inspect", "irreversible": True, "max_writes": 1,
+                  "hint": "用掉一次抽奖机会，每次运行最多开一次"},
+}
+# 每个账号每天在成长中心最多发多少个写请求（任务和手动执行共用这一个额度）
+DEFAULT_WRITE_CAP = 20
+MAX_WRITE_CAP = 200
 
 
 class BaseAdapter(ABC):
@@ -46,7 +93,8 @@ class BaseAdapter(ABC):
     def checkin(self) -> AdapterResult:
         return AdapterResult(result="no_entry", message="该平台签到方法未实装")
 
-    def claim(self) -> AdapterResult:
+    def claim(self, max_writes: int | None = None) -> AdapterResult:
+        """领任务奖励。max_writes 是这次调用还能发多少个写请求；None 表示不限。"""
         return AdapterResult(result="no_entry", message="该平台领奖方法未实装")
 
     def balance(self) -> AdapterResult:
@@ -54,6 +102,11 @@ class BaseAdapter(ABC):
 
     def reconcile(self) -> AdapterResult:
         return AdapterResult(result="no_entry", message="该平台巡检方法未实装")
+
+    def growth(self, items: dict[str, str], max_writes: int | None = None) -> dict[str, AdapterResult]:
+        """成长中心：items 是 {子项: 模式}，逐项返回结果。没有成长中心的平台每个子项都是 unsupported。"""
+        return {key: AdapterResult(result=UNSUPPORTED, code="unsupported",
+                                   message=f"{self.platform_name} 没有成长中心") for key in items}
 
     def lottery(self, lottery: dict | None = None) -> AdapterResult:
         return AdapterResult(result="no_entry", message="该平台抽奖方法未实装")
