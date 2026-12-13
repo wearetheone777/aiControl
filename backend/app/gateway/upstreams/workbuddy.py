@@ -171,8 +171,9 @@ class WorkBuddyUpstream:
         if status == 429:
             return UpstreamError(f"账号被限流：{message}", status=429, code=code or "429", retry_after=retry_after,
                                  upstream_status=status)
-        if code == NON_STREAM_CODE:
-            return UpstreamError(f"上游拒绝了这个请求（11101）：{message}", status=400, code=code,
+        if code in (NON_STREAM_CODE, "11102") or "service info not found" in message:
+            # 模型名/参数问题：账号健康，不换号也不冷却
+            return UpstreamError(f"上游不接受这个请求（{code}）：{message}", status=400, code=code or NON_STREAM_CODE,
                                  upstream_status=status)
         if status >= 500:
             return UpstreamError(f"上游异常（HTTP {status}）：{message}", status=502, code=str(status),

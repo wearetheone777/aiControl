@@ -78,6 +78,7 @@ class Chunk:
     """上游事件翻成内部增量。"""
 
     text: str = ""
+    reasoning: str = ""                            # 思考链增量：模型可能只出思考不出正文
     tool: dict | None = None                       # {"index","id","name","arguments_delta"}
     usage: dict | None = None                      # {"input","output","cached","credits"}
     finish: str = ""                               # stop / tool_calls / length
@@ -95,11 +96,19 @@ class Accumulator:
     finish: str = ""
     started: float = field(default_factory=time.monotonic)
     first_token_ms: int = 0
+    reasoning: list = field(default_factory=list)
+    saw_frame: bool = False      # 收到过任何有效数据帧（有收尾帧或用量就不算"空响应"）
 
     def add(self, chunk: Chunk) -> None:
+        streamed = chunk.text or chunk.reasoning or chunk.tool
+        if chunk.text or chunk.reasoning or chunk.tool or chunk.usage or chunk.finish:
+            self.saw_frame = True
+        if streamed and not self.first_token_ms:
+            # 首字耗时 = 第一个有效增量（含思考链）到达的时刻，只出思考的模型才不会虚高
+            self.first_token_ms = int((time.monotonic() - self.started) * 1000)
+        if chunk.reasoning:
+            self.reasoning.append(chunk.reasoning)
         if chunk.text:
-            if not self.text and not self.first_token_ms:
-                self.first_token_ms = int((time.monotonic() - self.started) * 1000)
             self.text.append(chunk.text)
         if chunk.tool:
             index = int(chunk.tool.get("index") or 0)
@@ -118,6 +127,10 @@ class Accumulator:
     @property
     def content(self) -> str:
         return "".join(self.text)
+
+    @property
+    def thinking(self) -> str:
+        return "".join(self.reasoning)
 
     @property
     def tool_calls(self) -> list:
@@ -312,11 +325,18 @@ def session_key_of(body: dict, messages: list) -> str:
 
 # ---------------------------------------------------------------- 出口：OpenAI
 def openai_completion(request: ChatRequest, acc: Accumulator, model: str, created: int | None = None) -> dict:
+    message = acc.assistant_message().as_openai()
+    if acc.thinking:
+        message["reasoning_content"] = acc.thinking      # 只出思考的模型：正文为空但思考要还给调用方
     return {"id": f"chatcmpl-{int(time.time() * 1000)}", "object": "chat.completion",
             "created": created or int(time.time()), "model": model,
-            "choices": [{"index": 0, "finish_reason": acc.finish_reason,
-                         "message": acc.assistant_message().as_openai()}],
+            "choices": [{"index": 0, "finish_reason": acc.finish_reason, "message": message}],
             "usage": _usage_of(acc, request)}
+
+
+def openai_reasoning_chunk(model: str, text: str, created: int) -> str:
+    """思考链增量：非标准字段，不认识它的客户端会原样忽略。"""
+    return openai_chunk(model, {"reasoning_content": text}, "", None, created)
 
 
 def openai_chunk(model: str, delta: dict, finish: str = "", usage: dict | None = None, created: int | None = None) -> str:
@@ -350,6 +370,8 @@ def openai_error(message: str) -> str:
 # ---------------------------------------------------------------- 出口：Anthropic
 def anthropic_message(model: str, acc: Accumulator, usage: dict) -> dict:
     content = []
+    if acc.thinking:
+        content.append({"type": "thinking", "thinking": acc.thinking, "signature": ""})
     if acc.content:
         content.append({"type": "text", "text": acc.content})
     for call in acc.tool_calls:
@@ -385,6 +407,11 @@ def anthropic_start(model: str) -> str:
                                        "content_block": {"type": "text", "text": ""}})
 
 
+def anthropic_thinking_delta(text: str) -> str:
+    return _sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                        "delta": {"type": "thinking_delta", "thinking": text}})
+
+
 def anthropic_text(model: str, text: str) -> str:
     return _sse("content_block_delta", {"type": "content_block_delta", "index": 0,
                                         "delta": {"type": "text_delta", "text": text}})
@@ -416,6 +443,9 @@ def anthropic_error(message: str) -> str:
 # ---------------------------------------------------------------- 出口：Codex Responses
 def codex_response(model: str, acc: Accumulator, usage: dict, response_id: str) -> dict:
     output = []
+    if acc.thinking:
+        output.append({"type": "reasoning", "id": f"rs_{response_id}",
+                       "summary": [{"type": "summary_text", "text": acc.thinking}]})
     if acc.content:
         output.append({"type": "message", "role": "assistant",
                        "content": [{"type": "output_text", "text": acc.content, "annotations": []}]})
@@ -430,6 +460,12 @@ def codex_created(model: str, response_id: str) -> str:
     return _sse("response.created", {"type": "response.created",
                                      "response": {"id": response_id, "object": "response", "model": model,
                                                   "status": "in_progress", "output": []}})
+
+
+def codex_reasoning_delta(response_id: str, text: str) -> str:
+    return _sse("response.reasoning_summary_text.delta",
+                {"type": "response.reasoning_summary_text.delta", "item_id": response_id,
+                 "output_index": 0, "summary_index": 0, "delta": text})
 
 
 def codex_text_delta(response_id: str, index: int, text: str) -> str:
@@ -477,7 +513,8 @@ def usage_numbers(usage: dict) -> dict:
             # 缓存命中各家用名不同：OpenAI 的 cached_tokens、Trae/Qoder 的 cache_read_token
             "cached": int(usage.get("cached") or usage.get("cached_tokens") or details.get("cached_tokens")
                           or usage.get("cache_read_token") or usage.get("cache_read_input_tokens") or 0),
-            "credits": float(usage.get("credits") or 0) if isinstance(usage.get("credits"), (int, float)) else 0.0}
+            "credits": float(usage.get("credits") or usage.get("credit") or 0)
+                       if isinstance(usage.get("credits") or usage.get("credit"), (int, float)) else 0.0}
 
 
 def sse_line(data: str) -> str:

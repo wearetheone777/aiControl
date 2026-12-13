@@ -242,9 +242,7 @@ class TraeParser(StreamParser):
         if event in ("output", "thought"):
             chunk = Chunk()
             chunk.text = str(payload.get("response") or payload.get("thought") or "")
-            reasoning = str(payload.get("reasoning_content") or "")
-            if reasoning and not chunk.text:
-                chunk.text = ""              # 思考内容不作为正文下发，只保留可见输出
+            chunk.reasoning = str(payload.get("reasoning_content") or "")
             for index, call in enumerate(payload.get("tool_calls") or []):
                 if not isinstance(call, dict):
                     continue
@@ -252,7 +250,7 @@ class TraeParser(StreamParser):
                 chunk.tool = {"index": int(call.get("index", index) or 0), "id": call.get("id") or "",
                               "name": function.get("name") or "",
                               "arguments_delta": function.get("arguments") or ""}
-            return [chunk] if (chunk.text or chunk.tool) else []
+            return [chunk] if (chunk.text or chunk.reasoning or chunk.tool) else []
         if event == "token_usage":
             return [Chunk(usage=usage_numbers(payload))]
         if event in ("done", "turn_completion"):

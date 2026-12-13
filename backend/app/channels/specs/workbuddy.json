@@ -13,7 +13,7 @@
     "mac": ["/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"],
     "linux": []
   },
-  "process": ["WorkBuddy.exe", "WorkBuddyAI.exe", "CodeBuddy.exe"],
+  "process": ["WorkBuddy.exe", "WorkBuddy-app.exe", "WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "CodeBuddy.exe"],
   "port": 9533,
   "launch_timeout": 90,
   "page_url_match": "index.html",

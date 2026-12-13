@@ -275,6 +275,7 @@ def _openai_chunks(data: dict) -> list:
         first = choices[0] if isinstance(choices[0], dict) else {}
         delta = first.get("delta") if isinstance(first.get("delta"), dict) else {}
         chunk.text = str(delta.get("content") or "")
+        chunk.reasoning = str(delta.get("reasoning_content") or "")
         for index, call in enumerate(delta.get("tool_calls") or []):
             if not isinstance(call, dict):
                 continue
@@ -287,7 +288,7 @@ def _openai_chunks(data: dict) -> list:
         numbers = usage_numbers(data["usage"])
         numbers["credits"] = float(data["usage"].get("credits") or data["usage"].get("credit") or 0)
         chunk.usage = numbers
-    return [chunk] if (chunk.text or chunk.tool or chunk.finish or chunk.usage) else []
+    return [chunk] if (chunk.text or chunk.reasoning or chunk.tool or chunk.finish or chunk.usage) else []
 
 
 register(QoderUpstream)

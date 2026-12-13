@@ -124,6 +124,51 @@ def test_session_key_prefers_caller_id_then_hashes_first_user_message():
 
 
 # ---------------------------------------------------------------- 聚合与出口
+def test_reasoning_only_stream_is_not_an_empty_response():
+    """只出思考、正文为空的模型（混元 hy4 那类）：要正常返回并把思考链交给调用方，不能记成空响应失败。"""
+    import httpx
+    from app.gateway import config as gw
+
+    class Stream(httpx.AsyncByteStream):
+        def __init__(self, *chunks):
+            self.chunks = chunks
+
+        async def __aiter__(self):
+            for chunk in self.chunks:
+                yield chunk
+
+    def frame(payload):
+        return ("data: " + json.dumps(payload, ensure_ascii=False) + chr(10) * 2).encode()
+
+    account()
+    frames = (
+        frame({"choices": [{"delta": {"content": "", "reasoning_content": "思考"}}]}),
+        frame({"choices": [{"delta": {"content": "答复"}, "finish_reason": "stop"}],
+               "usage": {"prompt_tokens": 5, "completion_tokens": 7, "credit": 0.03}}),
+        ("data: [DONE]" + chr(10) * 2).encode(),
+    )
+
+    async def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stream(*frames))
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(gw_server, "make_client",
+                  lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw))
+    enable()
+    with TestClient(app) as api:
+        out = api.post("/gateway/v1/chat/completions", json=body(stream=False))
+        with api.stream("POST", "/gateway/v1/chat/completions", json=body(stream=True)) as resp:
+            streamed = "".join(resp.iter_text())
+    message = out.json()["choices"][0]["message"]
+    assert message["content"] == "答复" and message["reasoning_content"] == "思考"
+    assert out.json()["usage"]["total_tokens"] == 12
+    assert "reasoning_content" in streamed and "data: [DONE]" in streamed
+    rows = db.all("SELECT status, credits FROM gateway_usage ORDER BY id")
+    assert [r["status"] for r in rows] == ["ok", "ok"]          # 两条都不该被判成空响应
+    assert rows[1]["credits"] == 0.03                           # credit（单数）也要读到
+    patch.undo()
+
+
 def test_accumulator_merges_text_tool_and_usage():
     acc = internal.Accumulator()
     acc.add(internal.Chunk(text="你"))

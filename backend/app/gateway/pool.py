@@ -25,6 +25,8 @@ BREAKER_TRIPS = 3              # 连续几次 5xx 后熔断
 BREAKER_BASE = 30 * 60         # 熔断起步 30 分钟
 BREAKER_MAX = 6 * 3600         # 封顶 6 小时
 POOL_BLOCK_SECONDS = 10 * 60   # 11128 之后整池冷却
+# 模型/参数类错误：账号是健康的，冷却它没有意义（参考实现把 4001 归为 ErrKind::None）
+MODEL_PROBLEM_CODES = ("4001", "11102", "model_unregistered", "no_credential", "invalid_request")
 DEFAULT_COOLDOWN = 60          # 429 没给 Retry-After 时
 BALANCE_EXHAUSTED = "balance"  # 冷却到次日 04:00 的那一类
 
@@ -176,6 +178,8 @@ def on_upstream_error(pool: str, account_id: int, status: int, code: str = "", r
         if status == 404:
             applied = _next_failure(pool, account_id, "not_found", DEFAULT_COOLDOWN)
             return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
+        if code in MODEL_PROBLEM_CODES or status == 404 and code == "404":
+            return {"switch": False, "disable": False, "alert": "", "cooldown": 0, "retryable": False}
         if 400 <= status < 500:
             # 其余客户端类错误：账号冷却十分钟；模型/参数类问题换号也救不回来，不再重试
             applied = _next_failure(pool, account_id, "client", 600)
