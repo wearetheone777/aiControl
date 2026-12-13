@@ -246,7 +246,7 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
             pool.release(account_id)
         if error is not None:
             return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, error)
-        if not acc.content and not acc.tool_calls:
+        if not acc.saw_frame:
             return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
                                upstreams.UpstreamError("上游返回了空内容", status=599, code="empty"))
         pool.note_success(account_id, pool_name)
@@ -381,6 +381,8 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
                 if chunk.done:
                     continue
                 acc.add(chunk)
+                if chunk.reasoning:
+                    yield _emit_reasoning(protocol, chunk.reasoning, req, created, response_id)
                 if chunk.text:
                     sent_any = True
                     yield _emit_text(protocol, chunk.text, req, created, response_id)
@@ -392,24 +394,35 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
                         yield frame
         for chunk in parser.finish():
             acc.add(chunk)
+            if chunk.reasoning:
+                yield _emit_reasoning(protocol, chunk.reasoning, req, created, response_id)
             if chunk.text:
                 yield _emit_text(protocol, chunk.text, req, created, response_id)
         if failed:
             yield _stream_failure(protocol, failed, req, acc, created, response_id)
-        elif not sent_any and not acc.content and not acc.tool_calls:
+        elif not acc.saw_frame:
             yield _stream_failure(protocol, "上游返回了空内容", req, acc, created, response_id)
         else:
             yield _emit_end(protocol, req, acc, created, response_id)
     finally:
         pool.release(account_id)
         await _close(ctx_holder, client, task)
-        if failed or (not sent_any and not acc.content and not acc.tool_calls):
+        if failed or not acc.saw_frame:
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "failed",
                          "stream", failed or "上游返回了空内容", ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms)
         else:
             pool.note_success(account_id, pool_name)
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "ok",
                          usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms)
+
+
+def _emit_reasoning(protocol: str, text: str, req, created: int, response_id: str) -> str:
+    """思考链增量：模型可能只出思考不出正文，不下发的话调用方会以为卡住。"""
+    if protocol == "anthropic":
+        return internal.anthropic_thinking_delta(text)
+    if protocol == "codex":
+        return internal.codex_reasoning_delta(response_id, text)
+    return internal.openai_reasoning_chunk(req.model, text, created)
 
 
 def _emit_text(protocol: str, text: str, req, created: int, response_id: str) -> str:

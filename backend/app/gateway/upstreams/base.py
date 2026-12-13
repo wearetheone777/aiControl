@@ -123,6 +123,7 @@ def openai_delta_chunk(line: str) -> Chunk | None:
         first = choices[0] if isinstance(choices[0], dict) else {}
         delta = first.get("delta") if isinstance(first.get("delta"), dict) else {}
         chunk.text = str(delta.get("content") or "")
+        chunk.reasoning = str(delta.get("reasoning_content") or "")
         for index, call in enumerate(delta.get("tool_calls") or []):
             if not isinstance(call, dict):
                 continue
@@ -135,7 +136,7 @@ def openai_delta_chunk(line: str) -> Chunk | None:
     if isinstance(usage, dict):
         from ..internal import usage_numbers
         chunk.usage = usage_numbers(usage)
-    return chunk if (chunk.text or chunk.tool or chunk.finish or chunk.usage) else None
+    return chunk if (chunk.text or chunk.reasoning or chunk.tool or chunk.finish or chunk.usage) else None
 
 
 def sse_lines(response_lines):

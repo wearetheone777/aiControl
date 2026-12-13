@@ -52,7 +52,8 @@ _FRAMING_FIELD = 2
 # 环境变量里直接给密钥（不想走内存扫描 / inspect 的用户）
 ENV_KEYS = ("AICTRL_WB_ATREST_KEY", "WORKBUDDY_ATREST_KEY")
 # 客户端进程名（国内版 / 国际版 / 旧名）
-PROCS = ("WorkBuddy.exe", "WorkBuddyAI.exe", "CodeBuddy.exe")
+# 实测：安装目录里的主程序叫 WorkBuddy.exe，运行时的进程名却是 WorkBuddy-app.exe（5.12.3 本机核对）
+PROCS = ("WorkBuddy.exe", "WorkBuddy-app.exe", "WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "CodeBuddy.exe")
 
 # ---- 内存扫描 ----
 SCAN_BUDGET_MB = 768
