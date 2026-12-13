@@ -1,0 +1,37 @@
+{
+  "key": "workbuddy",
+  "name": "WorkBuddy",
+  "platforms": ["workbuddy"],
+  "channel": "cdp",
+  "flow": "js",
+  "rpc": "wbipc",
+  "verified": false,
+  "reference": "l-da-da/credit-board 的 auto-checkin/checkin.mjs（2026-11-15 读取，MIT）；接管流程参照 BorisSun0424-boop/zaoba 的 clientApp.js",
+  "note": "调客户端自己的签到接口 window.wb.account.checkinStatus() / checkin()（侧边栏「立即领取」背后是同一个调用）。签到卡片只是底部活动轮播里的一张，靠点界面很不稳，所以不走点击。2026-12-13 在本机 WorkBuddy 5.12.3 上只读实测过：接管后 checkinStatus() 可用，读到今日已签、连签天数与积分；checkin() 当天已签、没有发过写请求，仍未实测",
+  "exe": {
+    "win": ["%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe", "%LOCALAPPDATA%\\Programs\\WorkBuddyAI\\WorkBuddyAI.exe"],
+    "mac": ["/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"],
+    "linux": []
+  },
+  "process": ["WorkBuddy.exe", "WorkBuddyAI.exe", "CodeBuddy.exe"],
+  "port": 9533,
+  "launch_timeout": 90,
+  "page_url_match": "index.html",
+  "page_timeout": 40,
+  "ready_js": "!!(window.wb && window.wb.account && window.wb.account.checkinStatus)",
+  "ready_timeout": 60,
+  "quit_after": true,
+  "identity_js": "",
+  "actions": {
+    "status": {"js": "(async () => { try { return await window.wb.account.checkinStatus(); } catch (e) { return { __error: String((e && e.message) || e) }; } })()"},
+    "claim": {"js": "(async () => { try { return await window.wb.account.checkin(); } catch (e) { return { __error: String((e && e.message) || e) }; } })()"}
+  },
+  "mapping": {
+    "active": "active",
+    "checked_in": "todayCheckedIn",
+    "streak_days": "streakDays",
+    "today_credit": "todayCredit",
+    "points": "totalCredits",
+    "gained": "credit"
+  }
+}

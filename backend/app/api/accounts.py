@@ -4,6 +4,7 @@ from __future__ import annotations
 from .. import db, security
 from ..adapters import local, registry
 from ..adapters.local import LocalImportError
+from ..services import channel_service
 from ..services import credential_service as creds
 from ..services.checkin_service import account_overview
 from ..web import ApiError, endpoint, optional_str, path_int, require_str
@@ -30,7 +31,24 @@ def accounts(request, body: dict):
         "platform": platform, "alias": alias, "status": status,
         "credential_ref": security.encrypt(credential) if credential else "",
         "created_at": db.now()})
+    if "channel" in body:
+        _save_channel(new_id, body["channel"])
     return account_overview(new_id)
+
+
+def _save_channel(account_id: int, channel) -> None:
+    """账号的签到通道：空串是自动；其余必须是这个平台在这台宿主上能选的。"""
+    row = db.one("SELECT platform FROM accounts WHERE id = ?", (account_id,))
+    if row is None:
+        raise ApiError(404, "账号不存在")
+    channel = channel or ""
+    if not isinstance(channel, str):
+        raise ApiError(422, "channel 必须是字符串")
+    try:
+        channel_service.check_choice(row["platform"], channel)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    db.update("accounts", account_id, {"channel": channel})
 
 
 @endpoint("/api/accounts/import", methods=("POST",))
@@ -110,6 +128,8 @@ def account_detail(request, body: dict):
             changes["status"] = "active"
     if changes:
         db.update("accounts", account_id, changes)
+    if "channel" in body:
+        _save_channel(account_id, body["channel"])
     return account_overview(account_id)
 
 

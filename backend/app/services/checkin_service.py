@@ -15,8 +15,9 @@ from .. import config, db, security
 from ..adapters import registry
 from ..adapters.base import OK_RESULTS, TERMINAL_RESULTS
 from ..adapters.credentials import merge_update
-from ..adapters.factory import REAL_ADAPTERS, get_adapter
+from ..adapters.factory import REAL_ADAPTERS
 from ..serialize import account as account_json
+from . import channel_service
 from . import settings as settings
 from .locks import account_lock
 
@@ -78,8 +79,11 @@ def mark_restricted(account_id: int) -> None:
 
 
 def _record_detail(res, platform_name: str) -> dict:
-    """落库的 detail：成功 / 失败清单（面板沿用）加原始 message，补跑和排错都要用。"""
-    detail = dict(res.detail)
+    """落库的 detail：成功 / 失败清单（面板沿用）加原始 message，补跑和排错都要用。
+
+    续期产生的新凭据不能进来：这张表经 /api/checkins 原样返回，也会进备份。
+    """
+    detail = {key: value for key, value in res.detail.items() if key != "credential_update"}
     ok = res.result in ("ok", "already")
     problem = res.message if res.result in ("failed", "no_session", "no_entry", "device_rejected") else ""
     detail.setdefault("succeeded", [platform_name] if ok else [])
@@ -125,8 +129,7 @@ def _run_checkin(account_id: int) -> dict:
                 "attempts": existing["attempts"]}
     attempts = (existing["attempts"] or 1) + 1 if existing else 1
 
-    adapter = get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]),
-                          dry_run=config.DRY_RUN)
+    adapter = channel_service.build(a, dry_run=config.DRY_RUN)
     started = db.now()
 
     def keep_credential(res) -> None:
@@ -322,8 +325,7 @@ def check_expiries(do_notify: bool = True) -> dict:
 def run_lottery(account_id: int, lottery) -> dict:
     """抽奖：扣积分 → adapter.lottery() → 记流水与中奖记录。返回值带 result（适配器的原始结果），任务要靠它分类。"""
     a = get_account(account_id)
-    adapter = get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]),
-                          dry_run=config.DRY_RUN)
+    adapter = channel_service.build(a, dry_run=config.DRY_RUN)
     before = last_known_points(account_id)[1]
     cost = int(lottery["cost_points"] or 0)
     if not config.DRY_RUN and before < cost:
@@ -376,6 +378,8 @@ def account_overview(account_id: int) -> dict | None:
     meta = registry.get_platform(a["platform"]) or {}
     return {
         **account_json(a),
+        # 签到通道：指定了哪条、这台宿主上还能选哪些
+        "channel_info": channel_service.describe(a),
         "platform_name": registry.platform_name(a["platform"]),
         "verified": bool(meta.get("verified", False)),
         "tier": meta.get("tier", "D"),

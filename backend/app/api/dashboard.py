@@ -6,6 +6,7 @@ from datetime import timedelta
 from .. import config, db
 from ..adapters.factory import REAL_ADAPTERS
 from ..adapters.registry import TIER_LABELS, all_platforms
+from ..services import channel_service
 from ..services import checkin_service as cs
 from ..services import credit_service as credit_service
 from ..web import endpoint
@@ -64,10 +65,12 @@ def dashboard_todos(request, body: dict):
 
 @endpoint("/api/dashboard/platforms")
 def platforms(request, body: dict):
-    """平台目录：带分级说明、本版本是否已实装、各版本有无签到活动、添加账号要填的凭据字段。
+    """平台目录：带分级说明、本版本是否已实装、各版本有无签到活动、添加账号要填的凭据字段、
+    这台宿主上能选的签到通道。
 
     自定义平台（面板里配的请求模板）跟在内置平台后面，tier=X、real=True。
     """
     return [{"key": key, **meta, "tier_label": TIER_LABELS.get(meta.get("tier"), ""),
-             "real": key in REAL_ADAPTERS or bool(meta.get("custom")), "local_import": bool(meta.get("local_import"))}
+             "real": key in REAL_ADAPTERS or bool(meta.get("custom")), "local_import": bool(meta.get("local_import")),
+             "channels": channel_service.options(key)}
             for key, meta in all_platforms().items()]

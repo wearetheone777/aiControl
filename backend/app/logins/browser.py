@@ -7,14 +7,13 @@
 from __future__ import annotations
 
 import os
-import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from ..channels.cdp import Cdp, CdpError, free_port
 from .base import FAILED, OK, PENDING, LoginError, LoginFlow
-from .cdp import Cdp, CdpError
 
 _WINDOW_FLAGS = ("--no-first-run", "--no-default-browser-check", "--new-window")
 
@@ -33,12 +32,6 @@ def browser_candidates() -> list[Path]:
 
 def find_browser() -> str | None:
     return next((str(p) for p in browser_candidates() if p.is_file()), None)
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def launch_browser(exe: str, port: int, profile_dir: Path, url: str) -> subprocess.Popen:

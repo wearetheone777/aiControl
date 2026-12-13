@@ -253,10 +253,96 @@ function backupSummary(info) {
   </div>${info.unreadable_credentials ? `<p class="hint">${Icon('alert', 14)} 有 ${info.unreadable_credentials} 个账号的凭据在导出的机器上就解不开（多半是数据目录换过机器、没带上 .secret.key），还原后这些账号要重新填写凭据。</p>` : ''}`;
 }
 
+// ---------------------------------------------------------------- 桌面能力（通道层）
+// 宿主能力矩阵：这台设备支持哪些通道、各客户端检没检出、WorkBuddy 密钥是否就绪。
+// 安卓上没有桌面客户端，后端回的矩阵全是"不支持"，整张卡片不显示
+const FORM_NAME = { desktop: '桌面安装包', browser: '浏览器模式', android: '安卓 App' };
+const OS_NAME = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
+
+function capabilityRow(key, caps) {
+  const meta = caps.labels[key];
+  const state = meta.later ? tag('gray', '后续版本') : caps.capabilities[key] ? tag('ok', '可用') : tag('none', '这台设备不支持');
+  return `<div class="channel"><div class="row-main"><b>${esc(meta.name)}${state}</b><small>${esc(meta.hint)}</small></div></div>`;
+}
+
+function clientState(c) {
+  if (!c.supported) return tag('none', '这台设备不支持');
+  if (!c.installed) return tag('gray', '未安装');
+  if (c.listening) return tag('ok', '调试端口已开');
+  return c.running ? tag('orange', '运行中 · 没开调试端口') : tag('accent', '已安装');
+}
+
+function desktopCard(caps) {
+  if (!caps || caps.host.android) return '';
+  const h = caps.host, key = caps.workbuddy_key;
+  const where = `${FORM_NAME[h.form] || h.form} · ${OS_NAME[h.os] || h.os}${caps.capabilities.gui ? (h.interactive ? ' · 桌面已解锁' : ' · 桌面未解锁') : ''}`;
+  const flags = Object.entries(caps.flag_info).map(([name, info]) => `
+    <label class="check"><input type="checkbox" data-cap-flag="${name}"${caps.flags[name] ? ' checked' : ''}>
+      <span><b>${esc(info.name)}</b><small>${esc(info.hint)}</small></span></label>`).join('');
+  const clients = caps.clients.length ? caps.clients.map(c => `<div class="channel">
+      <div class="row-main"><b>${esc(c.name)}${c.version ? `<span class="chip mono" style="margin-left:6px">${esc(c.version)}</span>` : ''}
+        ${clientState(c)}${c.verified ? '' : tag('orange', '未用真实客户端核对')}</b>
+      <small>${esc(c.note || '')}${c.exe ? ` · ${esc(c.exe)}` : ''}</small></div></div>`).join('')
+    : emptyBlock('还没有可接管的客户端配置', 'link');
+  const keyBox = !caps.capabilities.process_keys ? '' : `
+    <div class="section-h"><span>WorkBuddy 密钥</span><span class="card-hint">客户端 5.6.2 起登录态是加密信封，导入前要先取得客户端内嵌的密钥</span></div>
+    <div class="backup-nums">
+      <span>本机缓存<b>${key.cached ? '已就绪' : '没有'}</b>
+        <small>${key.cached ? `${esc(key.source)} · ${esc((key.saved_at || '').slice(0, 16).replace('T', ' '))}` : '获取后经 Windows DPAPI 加密存在本机，换机器或换系统用户失效'}</small></span>
+      <span>本机登录态<b>${key.login_states.encrypted} 份加密</b>
+        <small>${key.envelope_key_ids.length ? 'keyId ' + esc(key.envelope_key_ids.join('、')) : '没有加密的登录态'}${key.login_states.plain ? ` · ${key.login_states.plain} 份明文` : ''}</small></span>
+      <span>状态<b>${key.needed ? tag('orange', '需要获取') : key.matches ? tag('ok', '对得上') : tag('none', '—')}</b>
+        <small>${!key.client_installed ? '没装 WorkBuddy 客户端' : key.client_running ? '客户端正在运行：走内存扫描' : '客户端没在运行：走 --inspect（会临时启动一次）'}</small></span>
+    </div>
+    <div class="local-import">
+      <label class="field" style="margin:0;min-width:280px">获取方式<select id="key-channel">
+        <option value="auto">自动（按客户端是否在运行选）</option>
+        <option value="memory">内存扫描（客户端在运行时）</option>
+        <option value="inspect">--inspect（客户端没在运行时）</option></select></label>
+      <button class="btn primary" data-act="get-key">${Icon('zap', 14)}获取密钥</button>
+      ${key.on_disk ? `<button class="btn" data-act="clear-key">清除缓存</button>` : ''}
+      <span class="hint">会读取客户端进程的内存，或临时把客户端带调试口启动一次：只读，不改客户端的任何文件。杀毒软件可能对此提示，需要时把 aiControl 加进白名单。</span>
+      <div class="scan-result" id="key-log"></div>
+    </div>`;
+  const rpcBox = !caps.capabilities.rpc ? '' : `
+    <div class="section-h"><span>客户端代发自检</span><span class="card-hint">${esc(caps.rpc.message)}</span></div>
+    <div class="local-import"><button class="btn" data-act="rpc-test">${Icon('link', 14)}让客户端查一次签到状态</button>
+      <span class="hint">只握手并做一次只读查询，不签到。要账号的「签到通道」选了「客户端代发」才会用它签到，并且要求 WorkBuddy 客户端一直在运行。</span>
+      <div class="scan-result" id="rpc-log"></div></div>`;
+  const guiBox = !caps.capabilities.gui ? '' : `
+    <div class="section-h"><span>界面点击校准</span><span class="card-hint">给没有调试端口的界面定坐标；比例按窗口客户区算，换分辨率和缩放不用改</span></div>
+    <div class="local-import">
+      <input id="gui-title" placeholder="窗口标题关键字" style="max-width:200px" aria-label="窗口标题关键字">
+      <button class="btn" data-act="gui-refresh">${Icon('refresh', 14)}刷新窗口列表</button>
+      <select id="gui-window" style="min-width:260px;max-width:100%"><option value="">先刷新窗口列表</option></select>
+      <label class="field" style="margin:0;max-width:104px">X 比例<input id="gui-x" type="number" min="0" max="1" step="0.05" value="0.5"></label>
+      <label class="field" style="margin:0;max-width:104px">Y 比例<input id="gui-y" type="number" min="0" max="1" step="0.05" value="0.5"></label>
+      <label class="check tight"><input id="gui-activate" type="checkbox"><span>先置前，用真实鼠标点</span></label>
+      <button class="btn primary" data-act="gui-click">${Icon('search', 14)}点击并截图</button>
+      <span class="hint">默认只把鼠标消息投给选中的窗口，不动你当前的焦点；勾上「置前」会抢焦点。这一期还没有客户端走界面点击，这里是校准工具。</span>
+      <div class="scan-result" id="gui-shot"></div>
+    </div>`;
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">桌面能力</span><span class="card-hint">${esc(where)}</span></div>
+    <div class="card-b">
+      <p class="hint">除 HTTP 接口外的能力都依赖这台电脑上的客户端或系统接口。账号可以在「账号详情」里指定签到通道；这里的两个开关决定什么时候自动改走客户端。</p>
+      <div class="check-grid">${Object.keys(caps.labels).map(key => capabilityRow(key, caps)).join('')}</div>
+      <div class="section-h" style="margin-top:18px"><span>通道开关</span></div>
+      <div class="check-grid">${flags}</div>
+      <div class="section-h" style="margin-top:18px"><span>可接管的客户端</span>
+        <span class="card-hint">定位配置在 app/channels/specs/，客户端改版后可在数据目录的 channel-clients/ 里覆盖</span></div>
+      ${clients}
+      ${keyBox}${rpcBox}${guiBox}
+    </div>
+  </div>`;
+}
+
 async function pageSettings() {
-  const [cfg, notes, catalog, , custom] = await Promise.all([
+  const [cfg, notes, catalog, , custom, caps] = await Promise.all([
     API.notifyConfig(), API.notifications(_noteFilter), getActions(true), getPlatforms(),
-    API.customPlatforms().catch(() => [])]);
+    API.customPlatforms().catch(() => []),
+    // 旧后端没有这个接口：没有桌面能力卡片也不影响这一页的其他部分
+    API.capabilities().catch(() => null)]);
   const real = _platforms.filter(p => p.real);
   const pending = _platforms.filter(p => p.verified && !p.real);
   const rest = _platforms.filter(p => !p.verified);
@@ -270,6 +356,7 @@ async function pageSettings() {
           <button class="btn primary" type="submit">${Icon('check', 14)}保存通知设置</button></span></div>
     </form>
     ${notesTable(notes, cfg.channels)}
+    ${desktopCard(caps)}
     ${platformCard(custom)}
     ${backupCard()}
     ${growthForm(catalog.growth)}

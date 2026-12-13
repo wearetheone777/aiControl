@@ -1,0 +1,159 @@
+"""宿主能力矩阵：当前这台机器、这种运行形态下，哪些能力可用。接口是 GET /api/capabilities。
+
+同一个后端跑在三种地方：桌面安装包（Tauri，desktop_main.py 拉起）、浏览器模式（python run.py）、
+安卓 App（Chaquopy）。多数扩展能力依赖桌面客户端或系统接口，安卓上没有：
+面板据这里的返回隐藏入口，通道选择（services/channel_service.py）跳过宿主不支持的动作，
+不让用户点了才知道"这台设备做不了"。
+
+两项通道相关的开关也存这里（settings 表，面板"桌面能力"卡片里改）：
+  channel_fallback  HTTP 走不通时（登录失效 / 渠道拦截 / 没有凭据）改走本机客户端，默认关；
+  channel_restart   客户端在运行但没开调试端口时自动重启它来接管，默认关 —— 重启会打断正在用的客户端。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+from .. import db
+from ..adapters import local
+from ..channels import clients, gui, keys
+
+DESKTOP, BROWSER, ANDROID = "desktop", "browser", "android"
+FLAGS = {
+    "channel_fallback": {"name": "HTTP 走不通时改走本机客户端",
+                         "hint": "登录失效、被渠道拦截（11-128）、账号没有填凭据这三种情况，改由本机已登录的客户端去签到。"
+                                 "冷却和普通失败不会触发。客户端通道没有用过真实账号核对，建议先手动试一次。"},
+    "channel_restart": {"name": "客户端没开调试端口时自动重启",
+                        "hint": "接管要求客户端带着调试端口启动；它已经在运行时默认只提示、不动它。"
+                                "打开后 aiControl 会先退出它再重新启动，签完保持运行 —— 会打断正在进行的对话。"},
+}
+
+# 能力键 → (名称, 说明)；值为 False 的几项是后面几期才做的，先列出来，面板显示"后续版本"
+CAPABILITIES = {
+    "http": ("HTTP 接口", "用账号库里加密保存的凭据直接调平台接口"),
+    "local_import": ("读本机客户端登录态", "只读这台电脑上已登录客户端的登录文件，免手填凭据"),
+    "cdp": ("接管客户端（CDP）", "带调试端口启动客户端，在它的界面里调它自己的签到接口；窗口最小化也能跑"),
+    "rpc": ("客户端代发（wbipc）", "让运行中的 WorkBuddy 客户端用它自己的登录态发请求，aiControl 不接触凭据"),
+    "gui": ("界面点击", "按窗口比例坐标或无障碍树里的文字点击，给没有调试端口的界面用；需要已解锁的桌面"),
+    "process_keys": ("进程密钥", "解开 WorkBuddy 5.6.2+ 加密保存的登录态（内存扫描 / --inspect，逐次确认）"),
+    "screenshots": ("截图留证", "每次经客户端通道的操作截一张图，保留 7 天"),
+    "login_switch": ("登录态切换", "把本机客户端切到指定账号"),
+    "gateway": ("OpenAI 兼容网关", "把账号池的额度以兼容接口暴露给本机其他工具"),
+    "browser_fallback": ("浏览器兜底", "HTTP 走不通的站点用系统浏览器补上"),
+}
+LATER = ("login_switch", "gateway", "browser_fallback")      # 后续期才做：宿主再强也不可用
+
+
+def form() -> str:
+    """运行形态：desktop / browser / android。"""
+    if clients.on_android():
+        return ANDROID
+    return DESKTOP if os.environ.get("AICTRL_HOST") == DESKTOP else BROWSER
+
+
+def capable(name: str) -> bool:
+    """这项能力在当前宿主上能不能用。"""
+    if name in LATER:
+        return False
+    android = form() == ANDROID
+    windows = sys.platform == "win32"
+    return {
+        "http": True,
+        "local_import": not android,
+        "cdp": not android,
+        "rpc": not android,
+        "gui": windows and not android,
+        "process_keys": windows and not android,
+        "screenshots": not android,
+    }.get(name, False)
+
+
+def capabilities() -> dict[str, bool]:
+    return {name: capable(name) for name in CAPABILITIES}
+
+
+def flag(name: str) -> bool:
+    if name not in FLAGS:
+        raise KeyError(name)
+    row = db.one("SELECT value FROM settings WHERE key = ?", (name,))
+    return bool(json.loads(row["value"])) if row else False
+
+
+def set_flag(name: str, value: bool) -> None:
+    if name not in FLAGS:
+        raise KeyError(name)
+    with db.tx() as c:
+        c.execute("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                  (name, json.dumps(bool(value)), db.now()))
+
+
+def flags() -> dict:
+    return {name: flag(name) for name in FLAGS}
+
+
+def client_list() -> list[dict]:
+    """可接管的客户端在这台机器上的状态。"""
+    out = []
+    for spec in clients.all().values():
+        item = clients.public(spec)
+        item.update(supported=capable(spec.get("channel") or "cdp"), rpc=spec.get("rpc") or "")
+        out.append(item)
+    return sorted(out, key=lambda item: item["key"])
+
+
+def key_state(installed_clients: list[dict] | None = None) -> dict:
+    """WorkBuddy 密钥：缓存有没有、本机登录态是不是加密信封、对不对得上。不读密钥以外的任何内容。"""
+    state = keys.cache_info()
+    key_ids: set[str] = set()
+    encrypted = plain = 0
+    for path in local.workbuddy_auth_files():
+        info = local.workbuddy_envelope_info(path)
+        if info is None:
+            continue
+        if info["encrypted"]:
+            encrypted += 1
+            key_ids.add(info["key_id"])
+        else:
+            plain += 1
+    wanted = sorted(key_ids)
+    present = installed_clients if installed_clients is not None else client_list()
+    state.update(
+        supported=capable("process_keys"),
+        login_states={"encrypted": encrypted, "plain": plain},
+        envelope_key_ids=wanted,
+        # 登录态是信封、而缓存里没有对应 keyId 的密钥时才需要取
+        needed=bool(wanted) and not any(keys.available_secret(k)[0] for k in wanted),
+        matches=bool(state["cached"]) and bool(wanted) and state["key_id"] in wanted,
+        client_installed=any(item["key"] == "workbuddy" and item["installed"] for item in present),
+        client_running=keys.client_running())
+    return state
+
+
+def snapshot() -> dict:
+    """GET /api/capabilities 的返回。"""
+    caps = capabilities()
+    present = client_list()
+    return {
+        "host": {"form": form(), "os": sys.platform, "windows": sys.platform == "win32",
+                 "android": form() == ANDROID, "interactive": gui.interactive()},
+        "capabilities": caps,
+        "labels": {name: {"name": title, "hint": hint, "later": name in LATER} for name, (title, hint) in CAPABILITIES.items()},
+        "flags": flags(),
+        "flag_info": FLAGS,
+        "clients": present,
+        "workbuddy_key": key_state(present),
+        "rpc": rpc_state(),
+    }
+
+
+def rpc_state() -> dict:
+    """客户端代发通道当前能不能用：客户端在运行并写出了通道描述文件。"""
+    if not capable("rpc"):
+        return {"supported": False, "available": False, "message": "这台设备不支持"}
+    try:
+        endpoint, _ticket = keys.load_endpoint()
+    except keys.SourceError as e:
+        return {"supported": True, "available": False, "message": e.message}
+    return {"supported": True, "available": True, "endpoint": endpoint, "message": "客户端在运行，可以代发"}

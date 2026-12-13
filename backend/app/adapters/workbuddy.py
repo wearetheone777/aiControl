@@ -13,19 +13,26 @@
 凭据 JSON 与客户端 auth 文件同构，扁平或嵌套（auth / account）都认：
   {"accessToken": "...", "refreshToken": "...", "expiresAt": 0, "domain": "...",
    "uid": "...", "enterpriseId": "...", "nickname": "..."}
+
+文件末尾的 WorkBuddyRpcAdapter 是同一条签到链路的另一条通道：请求不自己发，交给运行中的
+WorkBuddy 客户端经它的本机 RPC（wbipc）代发，用的是客户端当前登录的账号，不接触任何凭据。
 """
 from __future__ import annotations
 
+import base64
+import json
 import math
 import re
 import time
 import uuid
 from dataclasses import replace
 from datetime import date
+from urllib.parse import parse_qsl, urlsplit
 
+from ..channels import keys
 from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult
 from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick
-from .http import HttpAdapter, NetworkError, dig
+from .http import _NO_BODY, HttpAdapter, NetworkError, Reply, dig
 
 CN_ENDPOINT = "https://copilot.tencent.com"
 INTL_ENDPOINT = "https://www.workbuddy.ai"
@@ -371,11 +378,12 @@ class WorkBuddyAdapter(HttpAdapter):
         # 领取接口回了成功，以回查到的状态为准（和参考实现一致，避免把处理中记成已签）
         status, error, reply = self._status()
         if error or not status["today_checked_in"]:
-            return AdapterResult(result="cooldown", code="unconfirmed", retry_after=120,
+            return AdapterResult(result="cooldown", code="unconfirmed", retry_after=120, writes=1,
                                  message="领取已提交，回查尚未确认到账，稍后自动确认")
         gained = status["today_credit"] or status["daily_credit"]
+        # writes=1：领取是一个写请求，客户端代发和 CDP 通道也按同一个口径报
         return self._with_balance(AdapterResult(result="ok", gained_points=gained, streak_days=status["streak_days"],
-                                                 message="签到成功（已回查确认）"))
+                                                 writes=1, message="签到成功（已回查确认）"))
 
     def _balance(self) -> AdapterResult:
         reply = self.send("POST", self.endpoint + RESOURCE_PATH, self._headers(), {})
@@ -891,3 +899,85 @@ class WorkBuddyAdapter(HttpAdapter):
         self._done = True
         self._note(f"开盲盒获得：{prize}" + (f"，还剩 {chances - 1} 次机会下次再开" if chances > 1 else ""))
         return self._outcome(AdapterResult(result="ok", message="开盲盒完成"))
+
+
+class _RpcFailure(Exception):
+    """代发通道自己出了问题（客户端没运行、握手失败），和平台的业务错误分开。"""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+class WorkBuddyRpcAdapter(WorkBuddyAdapter):
+    """经运行中的 WorkBuddy 客户端代发请求（wbipc 通道，见 channels/keys.py 的协议说明）。
+
+    请求路径、判定都和 HTTP 通道一样，只是 send() 把请求交给客户端去发：鉴权头由客户端用自己的
+    登录态附加，这里不带也不存任何凭据，所以用哪个账号由客户端里登录的是谁决定。
+    事实来源：gaoren7716-lab/gaoren-workbuddy-checkin（MIT）。没有对着真实客户端联调过。
+
+    只保留签到三件事（登录态检查、签到、余额）：成长中心那套接口没有经代发验证过，不走这条通道。
+    """
+
+    channel = "rpc"
+    capabilities = ("probe", "checkin", "balance")
+
+    def __init__(self, rpc=None, dry_run: bool = False):
+        super().__init__(credential=None, dry_run=dry_run)
+        self.rpc = rpc if rpc is not None else keys.WbipcClient(*keys.load_endpoint())
+
+    def prepare(self) -> None:
+        # 这条通道没有凭据：把基类要用的属性置空，免得 prepare() 报"缺少 accessToken"
+        self.cred = {}
+        self.access = self.refresh_token = self.domain = self.uid = self.enterprise_id = self.nickname = ""
+        self.expires_at = 0.0
+        self.intl = False
+        self.endpoint = CN_ENDPOINT                      # 只用到路径部分，域名由客户端决定
+        self._session_dead = False
+
+    def _headers(self) -> dict:
+        # 代发只允许 content-type / accept 这两个头，其余的客户端不收
+        return {"Accept": "application/json", "Content-Type": "application/json"}
+
+    def _token_due(self) -> bool:
+        return False
+
+    def _refresh(self) -> bool:
+        return False
+
+    def _status_error(self, error: str | None, reply) -> AdapterResult | None:
+        if error in ("dead", "auth"):
+            return AdapterResult(result="no_session", session_valid=False,
+                                 code="12153" if error == "dead" else str(reply.status if reply else 401),
+                                 message="WorkBuddy 客户端里的登录已失效，请在客户端里重新登录")
+        return super()._status_error(error, reply)
+
+    def _guard(self, action):
+        try:
+            return super()._guard(action)
+        except _RpcFailure as e:
+            return AdapterResult(result="failed", code=e.code, message=e.message, attempts=max(self._requests, 1))
+
+    def send(self, method: str, url: str, headers: dict | None = None, json_body=_NO_BODY,
+             form: dict | None = None) -> Reply:
+        self._requests += 1
+        parts = urlsplit(url)
+        try:
+            reply = self.rpc.http(method, parts.path, body=None if json_body is _NO_BODY else json_body,
+                                  query=dict(parse_qsl(parts.query)))
+        except keys.SourceError as e:
+            raise _RpcFailure("rpc_unavailable", e.message) from None
+        except keys.WbipcError as e:
+            raise _RpcFailure("rpc_error", f"客户端代发失败（{e.code}）：{e.message}") from None
+        except (OSError, ValueError) as e:
+            raise _RpcFailure("rpc_error", f"客户端代发失败（{type(e).__name__}）") from None
+        try:
+            raw = base64.b64decode(reply.get("body_b64") or "")
+        except (ValueError, TypeError):
+            raw = b""
+        text = raw.decode("utf-8", "replace")
+        try:
+            body = json.loads(text) if text else None
+        except ValueError:
+            body = None
+        return Reply(int(reply.get("status") or 0), body, text)

@@ -8,6 +8,8 @@ def account(a) -> dict:
     return {
         "id": a["id"], "platform": a["platform"], "alias": a["alias"], "status": a["status"],
         "last_checkin_at": db.iso(a["last_checkin_at"]), "created_at": db.iso(a["created_at"]),
+        # 签到通道：'' 自动 / http / rpc / cdp / gui
+        "channel": a["channel"] if "channel" in a.keys() else "",
     }
 
 

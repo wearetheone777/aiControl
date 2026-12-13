@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     status TEXT NOT NULL DEFAULT 'active',
     credential_ref TEXT NOT NULL DEFAULT '',
     last_checkin_at DATETIME,
-    created_at DATETIME
+    created_at DATETIME,
+    -- 签到通道：'' 自动 / http / rpc / cdp / gui（见 services/channel_service.py）
+    channel TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS checkin_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -205,6 +207,7 @@ _MIGRATIONS = (
     ("notifications", "dedup_key", "TEXT NOT NULL DEFAULT ''"),
     ("point_expiries", "source", "TEXT NOT NULL DEFAULT 'reported'"),
     ("point_expiries", "ref_id", "TEXT NOT NULL DEFAULT ''"),
+    ("accounts", "channel", "TEXT NOT NULL DEFAULT ''"),
 )
 
 
