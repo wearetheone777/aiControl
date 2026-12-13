@@ -404,7 +404,8 @@ def test_failure_after_deadline_alerts_right_away(hook, clock):
     assert "今天的自动补跑已经结束" in body(hook)["text"]
 
 
-def test_alert_failures_groups_by_account_and_skips_pending():
+def test_alert_failures_groups_by_account_and_skips_pending(clock):
+    clock["t"] = datetime(2026, 12, 13, 8, 0)      # 固定日期：dedup_key 里的日期跟着时钟走
     def unit(account_id, alias, result, action="checkin", target="", **extra):
         return {"account_id": account_id, "alias": alias, "platform": "doubao", "action": action, "target": target,
                 "target_name": "盲盒" if target else "签到", "result": result, "code": "", "message": f"{result} 原因",
@@ -464,7 +465,8 @@ def test_daily_report_is_sent_once_a_day_after_its_time(hook, clock):
     assert notes() == [("daily_report", "webhook", "sent")] and body(hook, 1)["event"] == "daily_report"   # 第 0 个是登录失效告警
 
 
-def test_daily_report_lists_what_went_wrong():
+def test_daily_report_lists_what_went_wrong(clock):
+    clock["t"] = datetime(2026, 12, 13, 8, 0)      # 签到记录与日报都按这个时刻的"今天"算
     add("doubao", {"points": 100, "fail": True}, alias="没签成")
     add("doubao", {"points": 80, "expire_in_days": 2, "expire_points": 20}, alias="已签")
     ts.run_task(task([{"platform": "all", "action": "checkin"}]))

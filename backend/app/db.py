@@ -15,9 +15,9 @@ from . import config
 _local = threading.local()
 
 # 业务表，清空顺序为子表在前（settings 是面板保存的配置，测试间同样要清）
-TABLES = ("gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries", "action_records",
-          "point_expiries", "balance_snapshots", "point_ledgers", "task_runs", "checkin_records", "tasks",
-          "accounts", "custom_platforms", "settings")
+TABLES = ("account_profiles", "gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries",
+          "action_records", "point_expiries", "balance_snapshots", "point_ledgers", "task_runs", "checkin_records",
+          "tasks", "accounts", "custom_platforms", "settings")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -206,6 +206,19 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
 );
 CREATE INDEX IF NOT EXISTS ix_gateway_usage_ts ON gateway_usage(ts);
 CREATE INDEX IF NOT EXISTS ix_gateway_usage_pool_ts ON gateway_usage(pool, ts);
+-- 客户端登录态绑定：账号库里的账号 ↔ 某个客户端的某个快照 uid（P9 登录态切换）。
+-- 一个账号在一个客户端下只能绑一个快照；换绑更新 uid
+CREATE TABLE IF NOT EXISTS account_profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    client_key TEXT NOT NULL,
+    uid TEXT NOT NULL DEFAULT '',
+    snapshot_dir TEXT NOT NULL DEFAULT '',
+    files INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME,
+    updated_at DATETIME,
+    UNIQUE (account_id, client_key)
+);
 """
 
 

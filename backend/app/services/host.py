@@ -43,7 +43,7 @@ CAPABILITIES = {
                           "路径前缀 /gateway，默认关闭"),
     "browser_fallback": ("浏览器兜底", "HTTP 走不通的站点用系统浏览器补上"),
 }
-LATER = ("login_switch", "browser_fallback")      # 后续期才做：宿主再强也不可用
+LATER = ("browser_fallback",)      # 后续期才做：宿主再强也不可用
 
 
 def form() -> str:
@@ -67,6 +67,7 @@ def capable(name: str) -> bool:
         "gui": windows and not android,
         "process_keys": windows and not android,
         "screenshots": not android,
+        "login_switch": windows and not android,
         "gateway": not android,
     }.get(name, False)
 

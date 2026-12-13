@@ -1,0 +1,19 @@
+{
+  "key": "workbuddy_intl",
+  "name": "WorkBuddy 国际版",
+  "edition": "intl",
+  "platforms": ["workbuddy"],
+  "layout": "authfile",
+  "data_dir": "%LOCALAPPDATA%\\CodeBuddyExtension\\Data\\Public",
+  "auth_file": "auth\\workbuddy-desktop-ai.info",
+  "exe": {
+    "win": ["%LOCALAPPDATA%\\Programs\\WorkBuddyAI\\WorkBuddyAI.exe"]
+  },
+  "process": ["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "CodeBuddy.exe"],
+  "files": ["auth\\workbuddy-desktop-ai.info"],
+  "residue": ["auth\\.logged-out"],
+  "probe": {"method": "workbuddy_auth", "timeout": 10},
+  "verify": {"method": "workbuddy_snapshot", "timeout": 30},
+  "verify_note": "国际版客户端的 auth 文件布局是另一种变体，本机未实测；路径以覆盖配置校准",
+  "reference": "smart-open/TraeWorkAssistant switcher/authfile.rs（MIT，2026-12 读取）"
+}

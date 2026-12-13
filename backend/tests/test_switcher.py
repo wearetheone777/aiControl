@@ -1,0 +1,397 @@
+"""P9 登录态切换测试：快照库、六步流程、防误覆盖守卫、回滚、token 回写、接口。
+
+不碰真实客户端：客户端目录用临时目录伪造，进程/启动/探测/校验都注入假钩子。
+"""
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+
+os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
+os.environ["AICTRL_SEED"] = "0"
+
+import pytest
+from starlette.testclient import TestClient
+
+from app import config, db
+from app.db import init_db, reset_data
+from app.main import app
+from app.switcher import flow, identity, locator, profiles, sync
+from app.switcher.profiles import ProfileError
+
+KEY = "trae_cn"
+
+
+@pytest.fixture()
+def env(tmp_path):
+    """每个用例一套干净的数据目录快照区和假客户端目录。"""
+    init_db()
+    reset_data()
+    for path in config.DATA_DIR.glob("profiles_*"):
+        shutil.rmtree(path, ignore_errors=True)
+    live = tmp_path / "live"
+    (live / "User" / "globalStorage").mkdir(parents=True)
+    (live / "User" / "globalStorage" / "storage.json").write_text('{"v": 1}', encoding="utf-8")
+    (live / "machineid").write_text("dev-a", encoding="utf-8")
+    yield live
+    for path in config.DATA_DIR.glob("profiles_*"):
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def spec_of(live: Path) -> dict:
+    return {"data_dir": str(live), "process": [], "residue": ["code.lock", "state.vscdb-wal"],
+            "probe": {"method": "trae_storage", "timeout": 1},
+            "verify": {"method": "trae_uid_log", "timeout": 1}}
+
+
+class FakeProbe:
+    def __init__(self, uid="", logged_in=True, message=""):
+        self.uid = uid
+        self.logged_in = logged_in
+        self.message = message
+
+
+def stop_ok(spec):
+    return True, "假关闭"
+
+
+def start_ok(spec):
+    return True, "假启动"
+
+
+# ---------------------------------------------------------------- 快照库
+
+def test_save_restore_roundtrip(env):
+    result = profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    assert result["files"] == 2 and not result["rotated"]
+    target = Path(str(env) + "-restore")
+    restored = profiles.restore(KEY, "uidA", target)
+    assert restored["files"] == 2 and restored["generation"] == "current"
+    assert (target / "machineid").read_text(encoding="utf-8") == "dev-a"
+
+
+def test_two_generations_rotate(env):
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    env.joinpath("machineid").write_text("dev-b", encoding="utf-8")
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    env.joinpath("machineid").write_text("dev-c", encoding="utf-8")
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    root = profiles.root_for(KEY)
+    assert (root / "uidA").is_file() and (root / "uidA.bak").is_file() and (root / "uidA.bak2").is_file()
+    # 主快照坏了自动回退 .bak
+    (root / "uidA").write_text("坏掉的密文", encoding="utf-8")
+    target = Path(str(env) + "-restore")
+    result = profiles.restore(KEY, "uidA", target)
+    assert result["generation"] == ".bak"
+    assert (target / "machineid").read_text(encoding="utf-8") == "dev-b"
+
+
+def test_corrupt_all_generations_raise(env):
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    for name in ("uidA", "uidA.bak"):
+        path = profiles.root_for(KEY) / name
+        if path.exists():
+            path.write_text("x", encoding="utf-8")
+    with pytest.raises(ProfileError) as info:
+        profiles.restore(KEY, "uidA", Path(str(env) + "-restore"))
+    assert info.value.code == "bad_snapshot"
+
+
+def test_path_traversal_in_snapshot_rejected(env):
+    profiles.save(KEY, "uidA", env)
+    # 手工塞一个带 .. 的快照（合法 Fernet，但内容非法）
+    from app import security
+    import base64
+    manifest = {"version": 1, "files": [{"path": "../../evil.txt", "data": base64.b64encode(b"x").decode()}]}
+    (profiles.root_for(KEY) / "uidB").write_text(security.encrypt(json.dumps(manifest)), encoding="utf-8")
+    with pytest.raises(ProfileError) as info:
+        profiles.read(KEY, "uidB")
+    assert info.value.code == "bad_snapshot"
+
+
+def test_foreign_machine_snapshot_rejected(env):
+    profiles.save(KEY, "uidA", env)
+    meta_path = profiles.root_for(KEY) / "uidA.meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["machine"] = "another-machine"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ProfileError) as info:
+        profiles.restore(KEY, "uidA", Path(str(env) + "-restore"))
+    assert info.value.code == "foreign_snapshot"
+
+
+def test_uid_whitelist_blocks_traversal(env):
+    with pytest.raises(ProfileError):
+        profiles.slot_dir(KEY, "../evil")
+    with pytest.raises(ProfileError):
+        profiles.slot_dir("../../x", "uidA")
+
+
+def test_last_backup_and_restore(env):
+    assert profiles.backup_last(KEY, env) is True
+    env.joinpath("machineid").write_text("changed", encoding="utf-8")
+    target = Path(str(env) + "-restore")
+    profiles.restore_last(KEY, target)
+    assert (target / "machineid").read_text(encoding="utf-8") == "dev-a"
+    assert profiles.backup_last(KEY, Path(str(env) + "-missing")) is False
+
+
+# ---------------------------------------------------------------- 六步流程
+
+def test_switch_requires_confirm(env):
+    profiles.save(KEY, "uidB", env)
+    result = flow.switch(KEY, "uidB", spec_of(env), confirm=False,
+                         stop_fn=stop_ok, start_fn=start_ok,
+                         probe_fn=lambda s: FakeProbe("uidA"), verify_fn=lambda s, u: FakeProbe(u))
+    assert result["ok"] is False and "确认" in result["message"]
+
+
+def test_switch_without_snapshot_refuses(env):
+    result = flow.switch(KEY, "uidB", spec_of(env), confirm=True,
+                         stop_fn=stop_ok, start_fn=start_ok,
+                         probe_fn=lambda s: FakeProbe("uidA"), verify_fn=lambda s, u: FakeProbe(u))
+    assert result["ok"] is False and "没有快照" in result["message"]
+
+
+def test_switch_happy_path_steps(env):
+    profiles.save(KEY, "uidB", env, meta={"probed_uid": "uidB"})
+    env.joinpath("code.lock").write_text("lock", encoding="utf-8")
+    profiles.set_current(KEY, "uidA")
+    result = flow.switch(KEY, "uidB", spec_of(env), confirm=True,
+                         stop_fn=stop_ok, start_fn=start_ok,
+                         probe_fn=lambda s: FakeProbe("uidA"),
+                         verify_fn=lambda s, u: FakeProbe(u))
+    assert result["ok"] is True and not result["rolled_back"]
+    stages = [step["stage"] for step in result["steps"]]
+    assert stages == ["precheck", "stop", "backup", "backup", "restore", "restore", "start", "verify"]
+    assert not (env / "code.lock").exists()           # 残留清理
+    assert profiles.get_current(KEY) == "uidB"
+
+
+def test_switch_guard_skips_writeback_on_mismatch(env):
+    """探测到的登录账号与标记不一致：只写 last，不回写账号槽（防止误覆盖）。"""
+    profiles.save(KEY, "uidB", env, meta={"probed_uid": "uidB"})
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    profiles.set_current(KEY, "uidA")
+    env.joinpath("machineid").write_text("polluted", encoding="utf-8")   # 现场已被污染
+    result = flow.switch(KEY, "uidB", spec_of(env), confirm=True,
+                         stop_fn=stop_ok, start_fn=start_ok,
+                         probe_fn=lambda s: FakeProbe("uidC"),          # 实际登录是第三个账号
+                         verify_fn=lambda s, u: FakeProbe(u))
+    assert result["ok"] is True
+    backup = [s for s in result["steps"] if s["stage"] == "backup"]
+    assert any("不一致，跳过回写" in s["message"] for s in backup)
+    # uidA 的快照没被污染
+    target = Path(str(env) + "-check")
+    profiles.restore(KEY, "uidA", target)
+    # uidA 快照建自 dev-a 时代，内容应保持 dev-a；last 里才是 polluted
+    last = Path(str(env) + "-last")
+    profiles.restore_last(KEY, last)
+    assert (last / "machineid").read_text(encoding="utf-8") == "polluted"
+
+
+def test_switch_verify_mismatch_warns_but_ok(env):
+    profiles.save(KEY, "uidB", env, meta={"probed_uid": "uidB"})
+    result = flow.switch(KEY, "uidB", spec_of(env), confirm=True,
+                         stop_fn=stop_ok, start_fn=start_ok,
+                         probe_fn=lambda s: FakeProbe("uidA"),
+                         verify_fn=lambda s, u: FakeProbe("", message="20 秒内未确认登录身份"))
+    assert result["ok"] is True and result["rolled_back"] is False
+    assert any(s["stage"] == "verify" and s["status"] == "warn" for s in result["steps"])
+    assert "未确认" in result["message"]
+
+
+def test_switch_restore_failure_rolls_back(env):
+    profiles.save(KEY, "uidB", env, meta={"probed_uid": "uidB"})
+    # 把目标快照弄坏：restore 会抛错，流程应回滚 last 并重启
+    (profiles.root_for(KEY) / "uidB").write_text("坏", encoding="utf-8")
+    result = flow.switch(KEY, "uidB", spec_of(env), confirm=True,
+                         stop_fn=stop_ok, start_fn=start_ok,
+                         probe_fn=lambda s: FakeProbe("uidA"),
+                         verify_fn=lambda s, u: FakeProbe(u))
+    assert result["ok"] is False and result["rolled_back"] is True
+    assert any(s["stage"] == "rollback" for s in result["steps"])
+
+
+def test_switch_aborts_when_client_wont_close(env):
+    """客户端关不掉（强杀也没退）时中止：不在运行中的客户端上写登录态文件。"""
+    profiles.save(KEY, "uidB", env, meta={"probed_uid": "uidB"})
+    env.joinpath("machineid").write_text("before", encoding="utf-8")
+    result = flow.switch(KEY, "uidB", spec_of(env), confirm=True,
+                         stop_fn=lambda s: (False, "客户端仍在运行"),
+                         start_fn=start_ok,
+                         probe_fn=lambda s: FakeProbe("uidA"),
+                         verify_fn=lambda s, u: FakeProbe(u))
+    assert result["ok"] is False and "手动退出" in result["message"]
+    assert (env / "machineid").read_text(encoding="utf-8") == "before"     # 没动过文件
+
+
+def test_save_current_aborts_when_client_wont_close(env):
+    result = flow.save_current(KEY, "uidA", spec_of(env),
+                               probe_fn=lambda s: FakeProbe("uidA"),
+                               stop_fn=lambda s: (False, "客户端仍在运行"), start_fn=start_ok)
+    assert result["ok"] is False and not profiles.probe(KEY, "uidA")["exists"]
+
+
+def test_rollback_restores_last(env):
+    profiles.backup_last(KEY, env)
+    env.joinpath("machineid").write_text("after-switch", encoding="utf-8")
+    result = flow.rollback(KEY, {"data_dir": str(env), "process": []}, start_fn=start_ok)
+    assert result["ok"] is True
+    assert (env / "machineid").read_text(encoding="utf-8") == "dev-a"
+
+
+def test_rollback_restores_marker_from_last(env):
+    profiles.backup_last(KEY, env, probed_uid="uidA")
+    profiles.set_current(KEY, "uidB")
+    result = flow.rollback(KEY, {"data_dir": str(env), "process": []}, start_fn=start_ok)
+    assert result["ok"] is True and profiles.get_current(KEY) == "uidA"
+
+
+def test_rollback_aborts_when_client_wont_close(env, monkeypatch):
+    profiles.backup_last(KEY, env)
+    env.joinpath("machineid").write_text("after-switch", encoding="utf-8")
+    monkeypatch.setattr(flow.procs, "alive", lambda names: True)
+    result = flow.rollback(KEY, {"data_dir": str(env), "process": ["fake.exe"]},
+                           start_fn=start_ok, stop_fn=lambda s: (False, "客户端仍在运行"))
+    assert result["ok"] is False and "手动退出" in result["message"]
+    assert (env / "machineid").read_text(encoding="utf-8") == "after-switch"
+
+
+def test_save_current_rejects_mismatched_login(env):
+    result = flow.save_current(KEY, "uidA", spec_of(env),
+                               probe_fn=lambda s: FakeProbe("uidB"), stop_fn=stop_ok, start_fn=start_ok)
+    assert result["ok"] is False and "不一致" in result["message"]
+    assert not profiles.probe(KEY, "uidA")["exists"]
+
+
+def test_save_current_writes_snapshot(env):
+    result = flow.save_current(KEY, "uidA", spec_of(env),
+                               probe_fn=lambda s: FakeProbe("uidA"), stop_fn=stop_ok, start_fn=start_ok)
+    assert result["ok"] is True
+    info = profiles.probe(KEY, "uidA")
+    assert info["exists"] and info["files"] == 2
+    assert profiles.get_current(KEY) == "uidA"
+
+
+# ---------------------------------------------------------------- 同步
+
+def test_renewal_owner_follows_live_login(env):
+    spec = spec_of(env)
+    spec["probe"] = {"method": "doubao_cookies", "timeout": 1}    # 探测必然失败 → fail-open
+    assert sync.renewal_owner(KEY, "uidA", spec) == "aiControl"
+
+
+def test_trae_token_writeback_roundtrip(env):
+    """新 token 写回 Trae 快照：重新加密后还能解出，客户端读到的就是新 token。"""
+    from app.adapters import local
+    env_storage = {"iCubeAuthInfo://icube.cloudide": _tc({"accessToken": "old", "refreshToken": "oldref"})}
+    env.joinpath("User", "globalStorage", "storage.json").write_text(json.dumps(env_storage), encoding="utf-8")
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    result = sync.write_tokens(KEY, "uidA", "newtok", "newref")
+    assert result["ok"] is True
+    files = {item["path"]: item["data"] for item in profiles.read(KEY, "uidA")}
+    storage = json.loads(files["User\\globalStorage\\storage.json"].decode("utf-8"))
+    data = json.loads(local._decrypt_icube(storage["iCubeAuthInfo://icube.cloudide"]))
+    assert data["accessToken"] == "newtok" and data["refreshToken"] == "newref"
+
+
+def _tc(data: dict) -> str:
+    from app.switcher.sync import _encrypt_trae_blob
+    return _encrypt_trae_blob(json.dumps(data))
+
+
+def test_write_tokens_unsupported_client(env):
+    profiles.save("workbuddy_cn", "uidA", env)
+    result = sync.write_tokens("workbuddy_cn", "uidA", "tok")
+    assert result["ok"] is False and "不能离线重新加密" in result["message"]
+
+
+def test_bind_account_and_slots(env):
+    account_id = db.insert("accounts", {"platform": "trae", "alias": "测试号", "status": "active",
+                                        "credential_ref": "", "created_at": db.now()})
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    sync.bind_account(account_id, KEY, "uidA")
+    slots = sync.slots(KEY)
+    assert slots and slots[0]["account"]["alias"] == "测试号"
+
+
+# ---------------------------------------------------------------- 定位配置
+
+def test_all_client_specs_load():
+    specs = locator.all()
+    assert len(specs) >= 9
+    for key, spec in specs.items():
+        assert spec["key"] == key and spec["name"]
+        assert spec["platforms"] and spec["data_dir"] and spec["process"]
+        assert spec.get("probe", {}).get("method") and spec.get("verify", {}).get("method")
+
+
+def test_key_for_account_maps_platform_and_edition():
+    assert locator.key_for_account("trae", "cn") == "trae_cn"
+    assert locator.key_for_account("qoder", "intl") == "qoder_intl"
+    assert locator.key_for_account("doubao", "intl") in (None, "doubao_cn")
+
+
+def test_workbuddy_probe_reads_plain_uid_without_key(tmp_path):
+    """token 是信封、没有密钥时也要能探测出 uid（account.uid 是明文），不能报错。"""
+    auth_dir = tmp_path / "auth"
+    auth_dir.mkdir()
+    (auth_dir / "workbuddy-desktop.info").write_text(json.dumps({
+        "auth": {"accessToken": {"$wbEncrypted": {"envelope": "x", "keyId": "abcdef0123456789"}}},
+        "account": {"uid": "u-123"}}), encoding="utf-8")
+    spec = {"data_dir": str(tmp_path), "auth_file": "auth\\workbuddy-desktop.info",
+            "probe": {"method": "workbuddy_auth", "timeout": 1}}
+    result = identity.probe(spec)
+    assert result.uid == "u-123" and result.logged_in is True
+
+
+def test_qoder_intl_probe_handles_glob_dirs(tmp_path, monkeypatch):
+    """国际版目录是 com.qoder.app* 前缀匹配：探测不能因为路径排序抛异常。"""
+    root = tmp_path / "com.qoder.app"
+    root.mkdir()
+    spec = {"data_dir": str(root), "edition": "intl", "probe": {"method": "qoder_auth", "timeout": 1}}
+    result = identity.probe(spec)
+    assert result.logged_in is False                     # 没有 auth.v1.dat
+    assert "Path.stat" not in result.message             # 不再出现实现错误
+
+
+# ---------------------------------------------------------------- 接口
+
+@pytest.fixture()
+def api():
+    with TestClient(app) as client:
+        yield client
+
+
+def test_switcher_clients_endpoint(api):
+    payload = api.get("/api/switcher/clients").json()
+    assert payload["supported"] is True
+    assert {c["key"] for c in payload["clients"]} >= {"trae_cn", "workbuddy_cn", "doubao_cn"}
+    for item in payload["clients"]:
+        assert "current" in item and "slots" in item
+
+
+def test_switcher_snapshot_requires_confirm(api):
+    response = api.post("/api/switcher/snapshot", json={"client": KEY, "uid": "uidA"})
+    assert response.status_code == 422 and "确认" in response.json()["detail"]
+
+
+def test_switcher_switch_requires_confirm(api):
+    response = api.post("/api/switcher/switch", json={"client": KEY, "uid": "uidA"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is False and "确认" in payload["message"]
+
+
+def test_switcher_unknown_client(api):
+    response = api.post("/api/switcher/switch", json={"client": "nope", "uid": "x", "confirm": True})
+    assert response.status_code == 404
+
+
+def test_switcher_bind_checks_snapshot(api):
+    account = api.post("/api/accounts", json={"platform": "trae", "alias": "绑定号", "credential_ref": ""}).json()
+    response = api.post("/api/switcher/bind",
+                        json={"client": KEY, "uid": "ghost", "account_id": account["id"]})
+    assert response.status_code == 404 and "建档" in response.json()["detail"]

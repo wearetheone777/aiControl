@@ -1,0 +1,23 @@
+{
+  "key": "qoder_work_cn",
+  "name": "Qoder Work 国内版",
+  "edition": "cn",
+  "platforms": ["qoder"],
+  "layout": "electron-root",
+  "data_dir": "%APPDATA%\\com.qodercn.app.stable",
+  "exe": {
+    "win": ["%LOCALAPPDATA%\\Programs\\Qoder Work\\Qoder Work.exe"]
+  },
+  "process": ["Qoder Work.exe", "QoderWork.exe", "QoderWork-app.exe"],
+  "files": [
+    "auth.v1.dat",
+    "Local State",
+    "Network\\Cookies",
+    "auth.machine-id"
+  ],
+  "residue": ["code.lock", "state.vscdb-wal", "state.vscdb-shm"],
+  "probe": {"method": "qoder_work_cookies", "timeout": 10},
+  "verify": {"method": "qoder_work_cookies", "timeout": 20},
+  "verify_note": "根级 Chromium 会话，与 IDE 两套独立登录态；Cookies 缺失仅告警",
+  "reference": "smart-open/TraeWorkAssistant switcher/electron_root.rs（MIT，2026-12 读取）"
+}

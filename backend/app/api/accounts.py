@@ -11,7 +11,8 @@ from ..web import ApiError, endpoint, optional_str, path_int, require_str
 
 ACCOUNT_STATUSES = ("active", "disabled")
 # 删账号时要一起清掉的表：这些表的 account_id 都是 NOT NULL 外键，漏掉任何一张，删除就会撞外键约束
-ACCOUNT_ROW_TABLES = ("checkin_records", "action_records", "point_ledgers", "point_expiries", "balance_snapshots")
+ACCOUNT_ROW_TABLES = ("checkin_records", "action_records", "point_ledgers", "point_expiries", "balance_snapshots",
+                      "account_profiles")
 
 
 @endpoint("/api/accounts", methods=("GET", "POST"))

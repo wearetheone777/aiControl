@@ -1,0 +1,23 @@
+{
+  "key": "qoder_cn",
+  "name": "Qoder 国内版 IDE",
+  "edition": "cn",
+  "platforms": ["qoder"],
+  "layout": "icube",
+  "data_dir": "%APPDATA%\\QoderCN",
+  "exe": {
+    "win": ["%LOCALAPPDATA%\\Programs\\Qoder CN\\Qoder CN.exe"]
+  },
+  "process": ["Qoder.exe", "Qoder CN.exe", "Qoder-app.exe"],
+  "files": [
+    "User\\globalStorage\\state.vscdb",
+    "auth.v1.dat",
+    "Local State",
+    "auth.machine-id"
+  ],
+  "residue": ["code.lock", "state.vscdb-wal", "state.vscdb-shm"],
+  "probe": {"method": "qoder_auth", "timeout": 10},
+  "verify": {"method": "qoder_auth", "timeout": 20},
+  "verify_note": "解出当前登录 id 比对；每账号一个 device_profile.machine_id，随快照还原",
+  "reference": "smart-open/TraeWorkAssistant switcher/icube.rs（MIT，2026-12 读取）"
+}

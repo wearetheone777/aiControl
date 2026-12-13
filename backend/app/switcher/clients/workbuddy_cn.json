@@ -1,0 +1,20 @@
+{
+  "key": "workbuddy_cn",
+  "name": "WorkBuddy 国内版",
+  "edition": "cn",
+  "platforms": ["workbuddy"],
+  "layout": "authfile",
+  "data_dir": "%LOCALAPPDATA%\\CodeBuddyExtension\\Data\\Public",
+  "auth_file": "auth\\workbuddy-desktop.info",
+  "exe": {
+    "win": ["%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe",
+            "%LOCALAPPDATA%\\Programs\\WorkBuddyAI\\WorkBuddyAI.exe"]
+  },
+  "process": ["WorkBuddy.exe", "WorkBuddy-app.exe", "WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "CodeBuddy.exe"],
+  "files": ["auth\\workbuddy-desktop.info"],
+  "residue": ["auth\\.logged-out"],
+  "probe": {"method": "workbuddy_auth", "timeout": 10},
+  "verify": {"method": "workbuddy_snapshot", "timeout": 30},
+  "verify_note": "30 秒内看 storage\\skeleton\\account-snapshot.json 的 primary.uid 比对",
+  "reference": "smart-open/TraeWorkAssistant switcher/authfile.rs（MIT，2026-12 读取）"
+}
