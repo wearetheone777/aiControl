@@ -1,0 +1,501 @@
+"""三种入口的请求归一、上游事件的统一表示、三种出口的渲染。
+
+内部只有一套中间格式：ChatRequest（进）与 Chunk（出）。上游只管把自己的事件翻成 Chunk，
+出口只管把 Chunk 翻成各协议要求的事件序列——新增一个上游或一种协议都不用改另一边。
+
+为什么要归一化：OpenAI 的 messages、Anthropic 的 system 独立参数、Codex Responses 的 input items
+形状都不一样；工具声明的字段名也不同（OpenAI 的 function.name、Anthropic 的 name/input_schema）。
+统一成 Message / Tool 之后，上游适配层拿到的是同一种结构，各家要求的差别（比如 WorkBuddy 要求
+首条必须是 system、Trae 要求把 parameters 转成字符串）就在上游里就地处理。
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+
+PROTOCOLS = ("openai", "anthropic", "codex")
+TEXT_TYPES = ("text", "input_text", "output_text", "text/plain")
+
+
+class BadRequest(ValueError):
+    """调用方的请求本身有问题：直接回 400，不换号也不重试。"""
+
+
+@dataclass
+class Message:
+    role: str                      # system / user / assistant / tool
+    content: str = ""
+    name: str = ""
+    tool_calls: list = field(default_factory=list)   # [{"id","name","arguments"}]
+    tool_call_id: str = ""
+
+    def as_openai(self) -> dict:
+        out: dict = {"role": self.role, "content": self.content}
+        if self.name:
+            out["name"] = self.name
+        if self.tool_calls:
+            out["tool_calls"] = [{"id": c.get("id") or f"call_{i}", "type": "function",
+                                  "function": {"name": c.get("name") or "",
+                                               "arguments": c.get("arguments") or "{}"}}
+                                 for i, c in enumerate(self.tool_calls)]
+        if self.tool_call_id:
+            out["tool_call_id"] = self.tool_call_id
+        return out
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str = ""
+    parameters: dict = field(default_factory=dict)
+
+
+@dataclass
+class ChatRequest:
+    model: str = ""
+    pool: str = ""                                  # 模型名前缀指定的池，空表示按默认顺序
+    messages: list = field(default_factory=list)
+    tools: list = field(default_factory=list)
+    temperature: float | None = None
+    max_tokens: int | None = None
+    stream: bool = False
+    session_key: str = ""
+    protocol: str = "openai"
+    raw: dict = field(default_factory=dict)
+
+    @property
+    def system(self) -> list:
+        return [m for m in self.messages if m.role == "system"]
+
+    @property
+    def rest(self) -> list:
+        return [m for m in self.messages if m.role != "system"]
+
+
+@dataclass
+class Chunk:
+    """上游事件翻成内部增量。"""
+
+    text: str = ""
+    tool: dict | None = None                       # {"index","id","name","arguments_delta"}
+    usage: dict | None = None                      # {"input","output","cached","credits"}
+    finish: str = ""                               # stop / tool_calls / length
+    error: str = ""
+    done: bool = False
+
+
+@dataclass
+class Accumulator:
+    """把增量合起来：非流式响应要用它出完整消息，用量表也从这里取 token 数。"""
+
+    text: list = field(default_factory=list)
+    tools: dict = field(default_factory=dict)       # index -> {"id","name","arguments"}
+    usage: dict = field(default_factory=dict)
+    finish: str = ""
+    started: float = field(default_factory=time.monotonic)
+    first_token_ms: int = 0
+
+    def add(self, chunk: Chunk) -> None:
+        if chunk.text:
+            if not self.text and not self.first_token_ms:
+                self.first_token_ms = int((time.monotonic() - self.started) * 1000)
+            self.text.append(chunk.text)
+        if chunk.tool:
+            index = int(chunk.tool.get("index") or 0)
+            slot = self.tools.setdefault(index, {"id": "", "name": "", "arguments": ""})
+            for key in ("id", "name"):
+                if chunk.tool.get(key):
+                    slot[key] = chunk.tool[key]
+            slot["arguments"] += chunk.tool.get("arguments_delta") or ""
+        if chunk.usage:
+            for key, value in chunk.usage.items():
+                if value:
+                    self.usage[key] = value
+        if chunk.finish:
+            self.finish = chunk.finish
+
+    @property
+    def content(self) -> str:
+        return "".join(self.text)
+
+    @property
+    def tool_calls(self) -> list:
+        return [dict(self.tools[k], index=k) for k in sorted(self.tools) if self.tools[k]["name"] or self.tools[k]["arguments"]]
+
+    def assistant_message(self) -> Message:
+        return Message(role="assistant", content=self.content, tool_calls=self.tool_calls)
+
+    @property
+    def finish_reason(self) -> str:
+        if self.finish:
+            return self.finish
+        return "tool_calls" if self.tool_calls else "stop"
+
+    @property
+    def elapsed_ms(self) -> int:
+        return int((time.monotonic() - self.started) * 1000)
+
+
+# ---------------------------------------------------------------- 入口归一
+def _blocks_to_text(blocks) -> str:
+    """Anthropic / Codex 的内容可能是字符串，也可能是 [{type:text,text:…}] 块数组。"""
+    if isinstance(blocks, str):
+        return blocks
+    if blocks is None:
+        return ""
+    if isinstance(blocks, list):
+        parts = []
+        for block in blocks:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                if block.get("type") in TEXT_TYPES or "text" in block:
+                    parts.append(str(block.get("text") or ""))
+                elif block.get("type") in ("tool_result", "function_call_output"):
+                    parts.append(str(block.get("content") or block.get("output") or ""))
+        return "\n".join(part for part in parts if part)
+    return str(blocks)
+
+
+def _tool_calls_of(item) -> list:
+    calls = []
+    for call in item.get("tool_calls") or []:
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        calls.append({"id": call.get("id") or "", "name": function.get("name") or call.get("name") or "",
+                      "arguments": function.get("arguments") or call.get("arguments") or ""})
+    return calls
+
+
+def _messages_from_openai(body: dict) -> list:
+    out = []
+    for item in body.get("messages") or []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user")
+        if role == "developer":
+            role = "system"
+        if role == "function":                     # 老式函数返回
+            out.append(Message(role="tool", content=_blocks_to_text(item.get("content")),
+                               name=str(item.get("name") or ""), tool_call_id=str(item.get("name") or "")))
+            continue
+        if role == "tool":
+            out.append(Message(role="tool", content=_blocks_to_text(item.get("content")),
+                               tool_call_id=str(item.get("tool_call_id") or "")))
+            continue
+        out.append(Message(role=role, content=_blocks_to_text(item.get("content")), name=str(item.get("name") or ""),
+                           tool_calls=_tool_calls_of(item)))
+    return out
+
+
+def _messages_from_anthropic(body: dict) -> list:
+    out = []
+    system = body.get("system")
+    if system:
+        out.append(Message(role="system", content=_blocks_to_text(system)))
+    for item in body.get("messages") or []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user")
+        blocks = item.get("content")
+        if isinstance(blocks, list):
+            for block in blocks:
+                if not isinstance(block, dict):
+                    out.append(Message(role=role, content=str(block)))
+                    continue
+                kind = block.get("type")
+                if kind == "tool_use":
+                    out.append(Message(role="assistant",
+                                       tool_calls=[{"id": block.get("id") or "", "name": block.get("name") or "",
+                                                    "arguments": json.dumps(block.get("input") or {}, ensure_ascii=False)}]))
+                elif kind == "tool_result":
+                    out.append(Message(role="tool", content=_blocks_to_text(block.get("content")),
+                                       tool_call_id=str(block.get("tool_use_id") or "")))
+                elif kind == "thinking":
+                    continue
+                else:
+                    out.append(Message(role=role, content=_blocks_to_text([block])))
+        else:
+            out.append(Message(role=role, content=_blocks_to_text(blocks)))
+    return out
+
+
+def _messages_from_codex(body: dict) -> list:
+    out = []
+    instructions = body.get("instructions")
+    if instructions:
+        out.append(Message(role="system", content=_blocks_to_text(instructions)))
+    for item in body.get("input") or []:
+        if isinstance(item, str):
+            out.append(Message(role="user", content=item))
+            continue
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        role = str(item.get("role") or "user")
+        if kind == "function_call":
+            out.append(Message(role="assistant",
+                               tool_calls=[{"id": item.get("call_id") or "", "name": item.get("name") or "",
+                                            "arguments": item.get("arguments") or ""}]))
+        elif kind == "function_call_output":
+            out.append(Message(role="tool", content=_blocks_to_text(item.get("output")),
+                               tool_call_id=str(item.get("call_id") or "")))
+        elif role == "assistant" and kind in (None, "message", "output_message"):
+            out.append(Message(role="assistant", content=_blocks_to_text(item.get("content")),
+                               tool_calls=_tool_calls_of(item)))
+        else:
+            out.append(Message(role="system" if role == "developer" else role, content=_blocks_to_text(item.get("content"))))
+    return out
+
+
+def _tools_of(body: dict, protocol: str) -> list:
+    out = []
+    for tool in body.get("tools") or []:
+        if not isinstance(tool, dict):
+            continue
+        if protocol == "anthropic":
+            out.append(Tool(name=str(tool.get("name") or ""), description=str(tool.get("description") or ""),
+                            parameters=tool.get("input_schema") if isinstance(tool.get("input_schema"), dict) else {}))
+            continue
+        function = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+        if protocol == "codex" and tool.get("type") == "namespace":
+            out += _tools_of({"tools": tool.get("tools") or []}, "codex")
+            continue
+        parameters = function.get("parameters")
+        out.append(Tool(name=str(function.get("name") or ""), description=str(function.get("description") or ""),
+                        parameters=parameters if isinstance(parameters, dict) else {}))
+    return [tool for tool in out if tool.name]
+
+
+def split_model(model: str) -> tuple[str, str]:
+    """模型名可以带池前缀（trae/gpt-4o），用来指定走哪个池。"""
+    text = str(model or "").strip()
+    if "/" in text:
+        pool, _, rest = text.partition("/")
+        return rest.strip() or text, pool.strip().lower()
+    return text, ""
+
+
+def normalize(body: dict, protocol: str) -> ChatRequest:
+    """入口请求 → 内部格式。协议不认识或没有用户内容时抛 BadRequest。"""
+    if protocol not in PROTOCOLS:
+        raise BadRequest(f"不支持的协议：{protocol}")
+    if not isinstance(body, dict):
+        raise BadRequest("请求体必须是 JSON 对象")
+    messages = {"openai": _messages_from_openai, "anthropic": _messages_from_anthropic,
+                "codex": _messages_from_codex}[protocol](body)
+    messages = [m for m in messages if m.content or m.tool_calls or m.role == "system"]
+    if not any(m.role in ("user", "tool") for m in messages):
+        raise BadRequest("请求里没有用户消息")
+    model, pool = split_model(body.get("model") or "")
+    if not model:
+        raise BadRequest("缺少 model")
+    max_tokens = body.get("max_tokens") or body.get("max_output_tokens")
+    temperature = body.get("temperature")
+    return ChatRequest(
+        model=model, pool=pool, messages=messages, tools=_tools_of(body, protocol),
+        temperature=float(temperature) if isinstance(temperature, (int, float)) and not isinstance(temperature, bool) else None,
+        max_tokens=int(max_tokens) if isinstance(max_tokens, (int, float)) and not isinstance(max_tokens, bool) and max_tokens > 0 else None,
+        stream=bool(body.get("stream")), session_key=session_key_of(body, messages), protocol=protocol, raw=body)
+
+
+def session_key_of(body: dict, messages: list) -> str:
+    """会话粘连的键：调用方给的会话 id 优先，否则取首条用户消息的哈希。"""
+    for key in ("user", "session_id", "conversation_id", "prompt_cache_key"):
+        value = body.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:120]
+    first = next((m for m in messages if m.role == "user"), None)
+    import hashlib
+    return hashlib.sha1(((first.content if first else "")[:512]).encode("utf-8")).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------- 出口：OpenAI
+def openai_completion(request: ChatRequest, acc: Accumulator, model: str, created: int | None = None) -> dict:
+    return {"id": f"chatcmpl-{int(time.time() * 1000)}", "object": "chat.completion",
+            "created": created or int(time.time()), "model": model,
+            "choices": [{"index": 0, "finish_reason": acc.finish_reason,
+                         "message": acc.assistant_message().as_openai()}],
+            "usage": _usage_of(acc, request)}
+
+
+def openai_chunk(model: str, delta: dict, finish: str = "", usage: dict | None = None, created: int | None = None) -> str:
+    payload = {"id": f"chatcmpl-{int(time.time() * 1000)}", "object": "chat.completion.chunk",
+               "created": created or int(time.time()), "model": model,
+               "choices": [{"index": 0, "delta": delta, "finish_reason": finish or None}]}
+    if usage:
+        payload["usage"] = usage
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def openai_first_chunk(model: str, created: int) -> str:
+    return openai_chunk(model, {"role": "assistant", "content": ""}, "", None, created)
+
+
+def openai_tool_delta(model: str, index: int, call: dict, created: int) -> str:
+    delta = {"tool_calls": [{"index": index, **({"id": call["id"], "type": "function",
+                                                 "function": {"name": call["name"], "arguments": ""}} if call.get("name")
+                                                else {"function": {"arguments": call.get("arguments_delta", "")}})}]}
+    return openai_chunk(model, delta, "", None, created)
+
+
+def openai_final(model: str, finish: str, usage: dict | None, created: int) -> str:
+    return openai_chunk(model, {}, finish, usage, created) + "data: [DONE]\n\n"
+
+
+def openai_error(message: str) -> str:
+    return f"data: {json.dumps({'error': {'message': message, 'type': 'upstream_error'}}, ensure_ascii=False)}\n\n"
+
+
+# ---------------------------------------------------------------- 出口：Anthropic
+def anthropic_message(model: str, acc: Accumulator, usage: dict) -> dict:
+    content = []
+    if acc.content:
+        content.append({"type": "text", "text": acc.content})
+    for call in acc.tool_calls:
+        content.append({"type": "tool_use", "id": call["id"] or f"toolu_{call['index']}", "name": call["name"],
+                        "input": _json_or_text(call["arguments"])})
+    return {"id": f"msg_{int(time.time() * 1000)}", "type": "message", "role": "assistant", "model": model,
+            "content": content or [{"type": "text", "text": ""}], "stop_reason": _anthropic_stop(acc.finish_reason),
+            "stop_sequence": None, "usage": {"input_tokens": int(usage.get("input") or 0),
+                                             "output_tokens": int(usage.get("output") or 0)}}
+
+
+def _anthropic_stop(reason: str) -> str:
+    return {"tool_calls": "tool_use", "length": "max_tokens"}.get(reason, reason or "end_turn")
+
+
+def _json_or_text(arguments: str):
+    try:
+        return json.loads(arguments or "{}")
+    except ValueError:
+        return {"input": arguments}
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def anthropic_start(model: str) -> str:
+    return _sse("message_start", {"type": "message_start",
+                                  "message": {"id": f"msg_{int(time.time() * 1000)}", "type": "message",
+                                              "role": "assistant", "model": model, "content": [],
+                                              "usage": {"input_tokens": 0, "output_tokens": 0}}}) \
+        + _sse("content_block_start", {"type": "content_block_start", "index": 0,
+                                       "content_block": {"type": "text", "text": ""}})
+
+
+def anthropic_text(model: str, text: str) -> str:
+    return _sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                        "delta": {"type": "text_delta", "text": text}})
+
+
+def anthropic_tool_start(index: int, call: dict) -> str:
+    return _sse("content_block_start", {"type": "content_block_start", "index": index,
+                                        "content_block": {"type": "tool_use", "id": call.get("id") or f"toolu_{index}",
+                                                           "name": call.get("name") or "", "input": {}}})
+
+
+def anthropic_tool_delta(index: int, arguments: str) -> str:
+    return _sse("content_block_delta", {"type": "content_block_delta", "index": index,
+                                        "delta": {"type": "input_json_delta", "partial_json": arguments}})
+
+
+def anthropic_stop(acc: Accumulator, usage: dict) -> str:
+    return _sse("content_block_stop", {"type": "content_block_stop", "index": max(len(acc.tools), 1) - 1}) \
+        + _sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": _anthropic_stop(acc.finish_reason),
+                                                                    "stop_sequence": None},
+                                 "usage": {"output_tokens": int(usage.get("output") or 0)}}) \
+        + _sse("message_stop", {"type": "message_stop"})
+
+
+def anthropic_error(message: str) -> str:
+    return _sse("error", {"type": "error", "error": {"type": "upstream_error", "message": message}})
+
+
+# ---------------------------------------------------------------- 出口：Codex Responses
+def codex_response(model: str, acc: Accumulator, usage: dict, response_id: str) -> dict:
+    output = []
+    if acc.content:
+        output.append({"type": "message", "role": "assistant",
+                       "content": [{"type": "output_text", "text": acc.content, "annotations": []}]})
+    for call in acc.tool_calls:
+        output.append({"type": "function_call", "call_id": call["id"] or f"call_{call['index']}",
+                       "name": call["name"], "arguments": call["arguments"] or "{}"})
+    return {"id": response_id, "object": "response", "model": model, "status": "completed",
+            "output": output, "usage": _usage_of(acc, None)}
+
+
+def codex_created(model: str, response_id: str) -> str:
+    return _sse("response.created", {"type": "response.created",
+                                     "response": {"id": response_id, "object": "response", "model": model,
+                                                  "status": "in_progress", "output": []}})
+
+
+def codex_text_delta(response_id: str, index: int, text: str) -> str:
+    return _sse("response.output_text.delta", {"type": "response.output_text.delta", "item_id": response_id,
+                                               "output_index": index, "content_index": 0, "delta": text})
+
+
+def codex_item_start(item: dict, index: int) -> str:
+    return _sse("response.output_item.added", {"type": "response.output_item.added", "output_index": index, "item": item})
+
+
+def codex_item_done(item: dict, index: int) -> str:
+    return _sse("response.output_item.done", {"type": "response.output_item.done", "output_index": index, "item": item})
+
+
+def codex_completed(model: str, acc: Accumulator, usage: dict, response_id: str) -> str:
+    return _sse("response.completed", {"type": "response.completed",
+                                       "response": {"id": response_id, "object": "response", "model": model,
+                                                    "status": "completed", "output": [], "usage": _usage_of(acc, None)}})
+
+
+def codex_error(message: str) -> str:
+    return _sse("response.failed", {"type": "response.failed",
+                                    "response": {"status": "failed", "error": {"type": "upstream_error",
+                                                                               "message": message}}})
+
+
+# ---------------------------------------------------------------- 公共小工具
+def _usage_of(acc: Accumulator, request: ChatRequest | None) -> dict:
+    usage = acc.usage or {}
+    out = {"prompt_tokens": int(usage.get("input") or 0), "completion_tokens": int(usage.get("output") or 0),
+           "total_tokens": int(usage.get("input") or 0) + int(usage.get("output") or 0)}
+    if usage.get("cached"):
+        out["prompt_tokens_details"] = {"cached_tokens": int(usage["cached"])}
+    return out
+
+
+def usage_numbers(usage: dict) -> dict:
+    """把各家用量字段统一成内部记法，供用量表落库。"""
+    if not isinstance(usage, dict):
+        return {}
+    details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    return {"input": int(usage.get("input") or usage.get("input_tokens") or usage.get("prompt_tokens") or 0),
+            "output": int(usage.get("output") or usage.get("output_tokens") or usage.get("completion_tokens") or 0),
+            # 缓存命中各家用名不同：OpenAI 的 cached_tokens、Trae/Qoder 的 cache_read_token
+            "cached": int(usage.get("cached") or usage.get("cached_tokens") or details.get("cached_tokens")
+                          or usage.get("cache_read_token") or usage.get("cache_read_input_tokens") or 0),
+            "credits": float(usage.get("credits") or 0) if isinstance(usage.get("credits"), (int, float)) else 0.0}
+
+
+def sse_line(data: str) -> str:
+    return f"data: {data}\n\n"
+
+
+def sse_data_of(line: str) -> str | None:
+    """取 SSE 的 data 载荷；event:/id:/retry:/注释/空行都返回 None（各上游都按行发 data）。"""
+    text = str(line or "").strip()
+    if not text or text.startswith(":") or not text.lower().startswith("data:"):
+        return None
+    return text[5:].strip()
+
+
+def sse_comment(text: str) -> str:
+    """SSE 注释帧：用来做 keep-alive，客户端会忽略但连接不会被认为空闲。"""
+    return f": {text}\n\n"
+
+
+def error_body(message: str, code: str = "gateway_error", status: int = 502) -> dict:
+    return {"error": {"message": message, "type": code, "code": code, "status": status}}

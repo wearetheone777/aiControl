@@ -2,6 +2,7 @@
 const EVENT_NAME = {
   expire_critical: '积分过期·紧急', expire_warn: '积分过期·预警', checkin_failed: '签到没成功', no_session: '登录失效',
   restricted: '账号受限', cred_expiring: '登录凭证将过期', daily_report: '日报', test: '测试',
+  gateway_blocked: '网关被风控拦截', gateway_empty: '网关收到空响应',
 };
 // 通知记录的筛选：'' 全部，'alerts' 只看告警，其余是事件名
 let _noteFilter = '';

@@ -1,0 +1,530 @@
+"""网关路由与流式转发。
+
+一条请求的走法：鉴权 → 归一 → 按池顺序选号 → 占并发名额 → 连上游 → 事件流按出口协议转发 →
+用量落库。上游出错时按 pool.on_upstream_error 的表处置（冷却 / 换号 / 禁用 / 整池冷却）。
+
+两条纪律：
+  · **首字已经发给调用方之后不再换号**：那时重发会让调用方看到两段拼接的答复；
+  · 上游断流要下发一个明确的错误事件再收尾，不留半截流让调用方干等；空闲按
+    gateway_keepalive_seconds 发 SSE 注释帧，连接不会被中间设备判定死掉。
+
+流式响应要一直占着那个账号的并发名额，所以连接的关闭、名额的释放、用量的落库都放在
+流生成器的 finally 里，而不是在返回响应的时候。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import httpx
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
+
+from ..adapters.workbuddy import WorkBuddyAdapter
+from .. import db
+from . import internal, keys, pool, usage
+from . import config as gw
+from .upstreams import base as upstreams
+
+CONNECT_TIMEOUT = 10.0
+SENTINEL = object()
+
+
+def make_client(**kwargs):
+    """每次调用新建一个异步客户端。测试里替换成带 MockTransport 的，就能用真 httpx 语义跑完整链路。"""
+    return httpx.AsyncClient(**kwargs)
+
+
+class Refused(Exception):
+    """在发出任何字节之前就能定性的失败：直接回状态码。"""
+
+    def __init__(self, status: int, message: str, code: str = "gateway_error"):
+        super().__init__(message)
+        self.status, self.message, self.code = status, message, code
+
+
+def routes() -> list[Route]:
+    return [Route("/gateway/v1/models", models, methods=["GET"]),
+            Route("/gateway/v1/chat/completions", chat, methods=["POST"]),
+            Route("/gateway/v1/messages", messages, methods=["POST"]),
+            Route("/gateway/v1/responses", responses, methods=["POST"]),
+            Route("/gateway/v1/messages/count_tokens", count_tokens, methods=["POST"])]
+
+
+# ---------------------------------------------------------------- 鉴权与开关
+def authorize(request) -> dict | None:
+    if not gw.enabled():
+        raise Refused(404, "API 网关未开启：在面板「API 网关」页打开后再用", "gateway_disabled")
+    token = request.headers.get("authorization") or request.query_params.get("api_key") or ""
+    if not str(token).strip():
+        if gw.listen_is_loopback() and not keys.has_any():
+            return None                      # 只监听本机且没建过 Key：零门槛
+        raise keys.KeyAuthError(401, "缺少网关 Key：在 Authorization: Bearer 里带上面板生成的 Key")
+    return keys.verify(token)
+
+
+def _error(protocol: str, message: str, code: str, status: int) -> Response:
+    if protocol == "anthropic":
+        return JSONResponse({"type": "error", "error": {"type": code, "message": message}}, status_code=status)
+    return JSONResponse(internal.error_body(message, code, status), status_code=status)
+
+
+def pool_order(req: internal.ChatRequest) -> list[str]:
+    """这次请求按什么顺序试哪些池：模型前缀 > 模型路由表 > 全局顺序。"""
+    registered = upstreams.available_pools()
+    if req.pool and req.pool in registered:
+        return [req.pool]
+    routes_map = gw.get("gateway_model_routes") or {}
+    override = str(routes_map.get(req.model) or "").strip().lower()
+    order = [str(p).strip().lower() for p in (gw.get("gateway_pool_order") or [])]
+    pools = ([override] if override in registered else []) + [p for p in order if p in registered]
+    return pools or registered
+
+
+# ---------------------------------------------------------------- 路由入口
+async def models(request):
+    try:
+        authorize(request)
+    except (keys.KeyAuthError, Refused) as e:
+        return _error("openai", e.message, getattr(e, "code", "invalid_api_key"), e.status)
+    return JSONResponse({"object": "list", "data": _model_list()})
+
+
+async def chat(request):
+    return await _dispatch(request, "openai")
+
+
+async def messages(request):
+    return await _dispatch(request, "anthropic")
+
+
+async def responses(request):
+    return await _dispatch(request, "codex")
+
+
+async def count_tokens(request):
+    """Anthropic 客户端会先问一次 token 数：给个粗略估计，别让请求卡在缺路由上。"""
+    try:
+        authorize(request)
+    except (keys.KeyAuthError, Refused) as e:
+        return _error("anthropic", e.message, getattr(e, "code", "invalid_api_key"), e.status)
+    body = await _json(request)
+    text = json.dumps(body.get("messages") or [], ensure_ascii=False)
+    return JSONResponse({"input_tokens": max(1, len(text) // 3)})
+
+
+async def _json(request):
+    raw = await request.body()
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError:
+        raise Refused(400, "请求体不是合法 JSON", "invalid_request") from None
+
+
+def _model_list() -> list[dict]:
+    out = []
+    for name in upstreams.available_pools():
+        out.append({"id": name, "object": "model", "created": int(time.time()), "owned_by": name})
+        for account in pool.candidates(name)[:1]:
+            out.append({"id": f"{name}/{account.get('model') or 'default'}", "object": "model",
+                        "created": int(time.time()), "owned_by": name})
+    return out or [{"id": "none", "object": "model", "created": int(time.time()), "owned_by": "gateway"}]
+
+
+# ---------------------------------------------------------------- 主流程
+async def _dispatch(request, protocol: str) -> Response:
+    try:
+        key = authorize(request)
+        body = await _json(request)
+        req = internal.normalize(body, protocol)
+    except internal.BadRequest as e:
+        return _error(protocol, str(e), "invalid_request", 400)
+    except keys.KeyAuthError as e:
+        return _error(protocol, e.message, "invalid_api_key", e.status)
+    except Refused as e:
+        return _error(protocol, e.message, e.code, e.status)
+
+    attempts = max(1, int(gw.get("gateway_max_switches") or 0) + 1)
+    tried: list[int] = []
+    last = {"message": "没有可用的账号", "status": 503}
+    for name in pool_order(req):
+        upstream = upstreams.get(name)
+        ready, wait = pool.pool_ready(name)
+        if not ready:
+            last = {"message": f"{name} 池在冷却中（{int(wait)} 秒后恢复）", "status": 503}
+            continue
+        while len(tried) < attempts:
+            picked = pool.pick(name, key, req.model, req.session_key)
+            if not picked or int(picked["id"]) in tried:
+                break
+            account_id = int(picked["id"])
+            if not pool.acquire(account_id):
+                continue
+            tried.append(account_id)
+            outcome = await _attempt(upstream, name, account_id, req, protocol, key)
+            if outcome.get("response") is not None:
+                return outcome["response"]
+            if outcome.get("disable"):
+                _mark(account_id, "restricted", outcome.get("message", ""))
+            if outcome.get("expire"):
+                _mark(account_id, "expired", outcome.get("message", ""))
+            if outcome.get("alert"):
+                _alert(name, account_id, outcome["alert"], outcome.get("message", ""))
+            if outcome.get("fatal"):
+                return _error(protocol, outcome.get("message", ""), outcome.get("code", "upstream_error"),
+                              outcome.get("status", 502))
+            last = {"message": outcome.get("message", ""), "status": outcome.get("status", 502)}
+    return _error(protocol, f"网关没有可用账号：{last['message']}", "no_available_account", 503)
+
+
+async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str, key) -> dict:
+    """对一个账号试一次。返回 {"response": Response|None} 或失败信息 + 处置决定。"""
+    acc = internal.Accumulator()
+    try:
+        row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+        ctx = upstream.load(row)
+        prepared = upstream.prepare(ctx, req)
+    except upstreams.UpstreamError as e:
+        pool.release(account_id)
+        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
+    except Exception as e:
+        pool.release(account_id)
+        return {"message": f"账号 #{account_id} 的凭据读不出来（{type(e).__name__}）", "status": 400,
+                "code": "no_credential"}
+
+    timeout = float(gw.get("gateway_timeout_seconds") or 180)
+    client = make_client(timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT))
+    ctx_holder = None
+    try:
+        payload = {"content": prepared.body_bytes} if prepared.body_bytes is not None             else {"json": prepared.body}
+        ctx_holder = client.stream("POST", prepared.url, headers=prepared.headers, **payload)
+        resp = await ctx_holder.__aenter__()
+        if resp.status_code >= 400:
+            payload, text = await _drain(resp)
+            await _close(ctx_holder, client)
+            pool.release(account_id)
+            raise upstreams.UpstreamError(_reason(payload, text, resp.status_code),
+                                          status=_status_of(payload, resp.status_code),
+                                          code=str((payload or {}).get("code") or resp.status_code),
+                                          retry_after=_retry_after(resp), upstream_status=resp.status_code)
+        parser = upstream.parser()
+        queue: asyncio.Queue = asyncio.Queue()
+        task = asyncio.create_task(_pump(resp, queue))
+    except upstreams.UpstreamError as e:
+        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
+    except httpx.HTTPError as e:
+        await _close(ctx_holder, client)
+        pool.release(account_id)
+        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
+                           upstreams.UpstreamError(f"连不上上游（{type(e).__name__}）", code="network"))
+    except Exception as e:
+        await _close(ctx_holder, client)
+        pool.release(account_id)
+        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
+                           upstreams.UpstreamError(f"网关内部错误（{type(e).__name__}: {e}）", status=500,
+                                                   code="internal"))
+
+    if not req.stream:
+        error = None
+        try:
+            while True:
+                item = await queue.get()
+                if item is SENTINEL:
+                    break
+                if isinstance(item, Exception):
+                    error = upstreams.UpstreamError(f"上游连接中断：{type(item).__name__}", code="network")
+                    break
+                for chunk in parser.feed(item):
+                    acc.add(chunk)
+            for chunk in parser.finish():
+                acc.add(chunk)
+        except upstreams.UpstreamError as e:
+            error = e
+        finally:
+            await _close(ctx_holder, client, task)
+            pool.release(account_id)
+        if error is not None:
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, error)
+        if not acc.content and not acc.tool_calls:
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
+                               upstreams.UpstreamError("上游返回了空内容", status=599, code="empty"))
+        pool.note_success(account_id, pool_name)
+        usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, False, "ok",
+                     usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms)
+        return {"response": _complete(protocol, req, acc)}
+
+    generator = _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, parser, queue, task,
+                            ctx_holder, client)
+    return {"response": StreamingResponse(generator, media_type="text/event-stream",
+                                          headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})}
+
+
+async def _fail(upstream, pool_name, account_id, req, protocol, key, acc, error) -> dict:
+    decision = pool.on_upstream_error(pool_name, account_id, getattr(error, "upstream_status", error.status) or 502,
+                                      getattr(error, "code", ""), float(getattr(error, "retry_after", 0) or 0),
+                                      str(error), bool(getattr(error, "balance_exhausted", False)))
+    usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, req.stream, "failed",
+                 getattr(error, "code", ""), str(error), ms=acc.elapsed_ms)
+    return {"message": str(error), "status": error.status, "code": getattr(error, "code", ""),
+            "switch": bool(decision.get("switch")), "disable": bool(decision.get("disable")),
+            "alert": decision.get("alert") or "", "fatal": not decision.get("switch")}
+
+
+async def _pump(resp, queue: asyncio.Queue) -> None:
+    try:
+        async for line in resp.aiter_lines():
+            await queue.put(line)
+    except Exception as e:
+        await queue.put(e)
+    finally:
+        await queue.put(SENTINEL)
+
+
+async def _close(ctx_holder, client, task=None) -> None:
+    if task is not None:
+        task.cancel()
+    if ctx_holder is not None:
+        try:
+            await ctx_holder.__aexit__(None, None, None)
+        except Exception:
+            pass
+    try:
+        await client.aclose()
+    except Exception:
+        pass
+
+
+async def _drain(resp):
+    text = ""
+    try:
+        text = (await resp.aread()).decode("utf-8", "replace")
+    except Exception:
+        pass
+    try:
+        return json.loads(text), text
+    except ValueError:
+        return {}, text
+
+
+def _reason(payload, text, status) -> str:
+    if isinstance(payload, dict):
+        for key in ("msg", "message", "error", "detail"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:200]
+    return " ".join(str(text).split())[:200] or f"上游回了 HTTP {status}"
+
+
+def _status_of(payload, status) -> int:
+    code = str((payload or {}).get("code") or "") if isinstance(payload, dict) else ""
+    if code == "11128":
+        return 403
+    if code == "11140":
+        return 403
+    return status
+
+
+def _retry_after(resp) -> float:
+    try:
+        return float(resp.headers.get("retry-after") or 0)
+    except ValueError:
+        return 0.0
+
+
+def _complete(protocol: str, req, acc) -> Response:
+    numbers = acc.usage or {}
+    if protocol == "anthropic":
+        return JSONResponse(internal.anthropic_message(req.model, acc, numbers))
+    if protocol == "codex":
+        return JSONResponse(internal.codex_response(req.model, acc, numbers,
+                                                    f"resp_{int(time.time() * 1000)}"))
+    return JSONResponse(internal.openai_completion(req, acc, req.model))
+
+
+# ---------------------------------------------------------------- 流式出口
+async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, parser, queue, task,
+                      ctx_holder, client):
+    """把上游事件翻成出口协议的事件序列；结束时释放名额、落用量、关掉连接。"""
+    idle = float(gw.get("gateway_keepalive_seconds") or 15)
+    created = int(time.time())
+    response_id = f"resp_{created}{int(time.time() * 1000) % 1000}"
+    sent_any = False
+    failed = ""
+    open_tools: dict[int, int] = {}
+    next_index = 0
+    try:
+        if protocol == "anthropic":
+            yield internal.anthropic_start(req.model)
+        elif protocol == "codex":
+            yield internal.codex_created(req.model, response_id)
+            yield internal.codex_item_start({"type": "message", "role": "assistant", "content": []}, 0)
+        else:
+            yield internal.openai_first_chunk(req.model, created)
+        while True:
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=idle)
+            except asyncio.TimeoutError:
+                yield internal.sse_comment("keep-alive")
+                continue
+            if item is SENTINEL:
+                break
+            if isinstance(item, Exception):
+                failed = f"上游连接中断：{type(item).__name__}"
+                break
+            try:
+                chunks = parser.feed(item)
+            except upstreams.UpstreamError as e:
+                failed = str(e)
+                break
+            for chunk in chunks:
+                if chunk.done:
+                    continue
+                acc.add(chunk)
+                if chunk.text:
+                    sent_any = True
+                    yield _emit_text(protocol, chunk.text, req, created, response_id)
+                if chunk.tool:
+                    sent_any = True
+                    frames, next_index = _emit_tool(protocol, req, chunk.tool, open_tools, next_index, created,
+                                                    response_id)
+                    for frame in frames:
+                        yield frame
+        for chunk in parser.finish():
+            acc.add(chunk)
+            if chunk.text:
+                yield _emit_text(protocol, chunk.text, req, created, response_id)
+        if failed:
+            yield _stream_failure(protocol, failed, req, acc, created, response_id)
+        elif not sent_any and not acc.content and not acc.tool_calls:
+            yield _stream_failure(protocol, "上游返回了空内容", req, acc, created, response_id)
+        else:
+            yield _emit_end(protocol, req, acc, created, response_id)
+    finally:
+        pool.release(account_id)
+        await _close(ctx_holder, client, task)
+        if failed or (not sent_any and not acc.content and not acc.tool_calls):
+            usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "failed",
+                         "stream", failed or "上游返回了空内容", ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms)
+        else:
+            pool.note_success(account_id, pool_name)
+            usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "ok",
+                         usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms)
+
+
+def _emit_text(protocol: str, text: str, req, created: int, response_id: str) -> str:
+    if protocol == "anthropic":
+        return internal.anthropic_text(req.model, text)
+    if protocol == "codex":
+        return internal.codex_text_delta(response_id, 0, text)
+    return internal.openai_chunk(req.model, {"content": text}, "", None, created)
+
+
+def _emit_tool(protocol: str, req, tool: dict, open_tools: dict, next_index: int, created: int,
+               response_id: str) -> tuple[list, int]:
+    """工具调用增量：同一个上游 index 第一次出现时要先发一帧"开始"。返回要下发的帧与下一个出口索引。"""
+    source = int(tool.get("index") or 0)
+    frames: list = []
+    fresh = source not in open_tools
+    if fresh:
+        open_tools[source] = next_index
+        next_index += 1
+    out = open_tools[source]
+    if protocol == "anthropic":
+        if fresh:
+            frames.append(internal.anthropic_tool_start(out, tool))
+        if tool.get("arguments_delta"):
+            frames.append(internal.anthropic_tool_delta(out, tool["arguments_delta"]))
+    elif protocol == "codex":
+        if fresh:
+            frames.append(internal.codex_item_start({"type": "function_call", "call_id": tool.get("id") or "",
+                                                     "name": tool.get("name") or "", "arguments": ""}, out))
+        if tool.get("arguments_delta"):
+            frames.append(_sse("response.function_call_arguments.delta",
+                               {"type": "response.function_call_arguments.delta", "item_id": response_id,
+                                "output_index": out, "delta": tool["arguments_delta"]}))
+    else:
+        call = {"index": out}
+        if fresh:
+            call.update({"id": tool.get("id") or f"call_{out}", "type": "function",
+                         "function": {"name": tool.get("name") or "", "arguments": ""}})
+        else:
+            call.update({"function": {"arguments": tool.get("arguments_delta") or ""}})
+        frames.append(internal.openai_chunk(req.model, {"tool_calls": [call]}, "", None, created))
+    return frames, next_index
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _emit_end(protocol: str, req, acc, created: int, response_id: str) -> str:
+    numbers = acc.usage or {}
+    if protocol == "anthropic":
+        return internal.anthropic_stop(acc, numbers)
+    if protocol == "codex":
+        return internal.codex_completed(req.model, acc, numbers, response_id)
+    return internal.openai_final(req.model, acc.finish_reason, _openai_usage(numbers), created)
+
+
+def _openai_usage(numbers: dict) -> dict | None:
+    if not numbers:
+        return None
+    return {"prompt_tokens": int(numbers.get("input") or 0), "completion_tokens": int(numbers.get("output") or 0),
+            "total_tokens": int(numbers.get("input") or 0) + int(numbers.get("output") or 0)}
+
+
+def _stream_failure(protocol: str, message: str, req, acc, created: int, response_id: str) -> str:
+    if protocol == "anthropic":
+        return internal.anthropic_error(message)
+    if protocol == "codex":
+        return internal.codex_error(message)
+    return internal.openai_error(message)
+
+
+# ---------------------------------------------------------------- 副作用
+def _mark(account_id: int, status: str, reason: str) -> None:
+    """网关侧发现的账号问题落到账号状态上：与签到链路同一套口径，面板与待办都能看到。"""
+    from ..services import checkin_service as cs
+    row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    if row:
+        cs.mark_status(row, status, reason or "网关请求被平台拒绝")
+
+
+def _alert(pool_name: str, account_id: int, kind: str, message: str) -> None:
+    from ..services import notifier
+    if kind == "gateway_empty":
+        notifier.emit("gateway_empty",
+                      notifier.message(f"网关收到空响应（{pool_name} 池）",
+                                       [f"账号 #{account_id} 这一次上游回了 200 但没有任何内容，已按失败处理并冷却一分钟",
+                                        "这通常是平台侧的限流或风控表现；连续出现时请核对该账号在平台上的状态"],
+                                       "warn"),
+                      account_id=account_id)
+        return
+    if kind in ("no_session", "restricted"):
+        row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+        if row:
+            notifier.account_event(kind, row, message)
+        return
+    if kind == "gateway_blocked":
+        notifier.emit("gateway_blocked",
+                      notifier.message(f"网关被风控拦截（{pool_name} 池）",
+                                       [f"{pool_name} 池已冷却 10 分钟：{message}",
+                                        "这是上游按请求指纹拦截非官方客户端，换账号、换模型都无效；"
+                                        "反复触发可能导致账号被封"], "critical"),
+                      dedup_key=f"gateway_blocked:{pool_name}")
+
+
+async def refresh_account(account_id: int) -> bool:
+    """401 之后先试着续期一次（复用适配器的续期逻辑），续上了就不把这个账号标死。"""
+    row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    if not row or row["platform"] != WorkBuddyAdapter.platform_key:
+        return False
+    from .. import security
+    from ..services import checkin_service as cs
+    adapter = WorkBuddyAdapter(credential=security.decrypt(row["credential_ref"]))
+    result = await asyncio.get_event_loop().run_in_executor(None, adapter.refresh)
+    if result.detail.get("credential_update"):
+        cs.save_credential(row, result.detail["credential_update"])
+        return True
+    return False

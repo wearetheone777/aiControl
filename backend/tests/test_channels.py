@@ -1173,7 +1173,7 @@ def test_capabilities_endpoint_shape(client, desktop):
     data = client.get("/api/capabilities").json()
     assert data["host"]["form"] == "desktop" and data["capabilities"]["http"] is True
     assert set(data["capabilities"]) == set(host.CAPABILITIES)
-    assert data["labels"]["cdp"]["later"] is False and data["labels"]["gateway"]["later"] is True
+    assert data["labels"]["cdp"]["later"] is False and data["labels"]["gateway"]["later"] is False
     assert {c["key"] for c in data["clients"]} >= {"workbuddy", "codearts"}
     assert all("supported" in c and "installed" in c for c in data["clients"])
     assert {"envelope_key_ids", "needed", "matches", "storage"} <= set(data["workbuddy_key"])
@@ -1408,7 +1408,11 @@ def test_host_form_and_capability_matrix(monkeypatch):
     monkeypatch.setattr(clients, "on_android", lambda: True)
     assert host.form() == "android" and host.capable("cdp") is False
     monkeypatch.setattr(clients, "on_android", lambda: False)
-    assert host.capable("gateway") is False               # 后续期才做：宿主再强也不可用
+    assert host.capable("gateway") is True                # P8 起网关可用
+    monkeypatch.setattr(clients, "on_android", lambda: True)
+    assert host.capable("gateway") is False               # 安卓默认不开网关
+    monkeypatch.setattr(clients, "on_android", lambda: False)
+    assert host.capable("browser_fallback") is False      # 还没做：宿主再强也不可用
     assert host.capable("unknown_key") is False
 
 

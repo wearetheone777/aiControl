@@ -31,6 +31,11 @@ a = Analysis(
         "app.services.host", "app.services.channel_service",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
+        # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到
+        "app.gateway.server", "app.gateway.pool", "app.gateway.keys", "app.gateway.usage",
+        "app.gateway.internal", "app.gateway.config",
+        "app.gateway.upstreams.workbuddy", "app.gateway.upstreams.trae",
+        "app.gateway.upstreams.qoder", "app.gateway.upstreams.codearts",
         # 浏览器登录：各平台的登录流程与公共部件（回调监听、调试协议、登录窗口）
         "app.services.login_service", "app.services.credential_service",
         "app.logins.base", "app.logins.manager", "app.logins.installation", "app.logins.trae",

@@ -1,0 +1,100 @@
+"""网关配置：开关、选号策略、保留阈值、池顺序、模型路由。都存在 settings 表里，面板可改。
+
+网关与面板同端口、同监听地址，路径前缀 /gateway（§3.10）。默认关闭：
+把账号额度以兼容协议开放出去是有风险的动作，要用户在面板上明确打开。
+监听地址不是环回时强制要求至少有一个启用的 Key（见 server.require_keys）。
+"""
+from __future__ import annotations
+
+import json
+
+from .. import config, db
+
+STRATEGIES = {"expire": "最早过期优先", "balance": "余额最多优先", "round": "轮询"}
+DEFAULT_POOL_ORDER = ["workbuddy", "trae", "qoder", "codearts"]
+KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
+        "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
+        "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds")
+DEFAULTS = {
+    "gateway_enabled": False,
+    "gateway_strategy": "expire",
+    "gateway_keep_balance": 50,          # 低于这个余额的账号不参与网关
+    "gateway_pool_order": DEFAULT_POOL_ORDER,
+    "gateway_account_concurrency": 1,    # 单账号同时在跑几个请求
+    "gateway_max_switches": 3,           # 一个请求最多换几个账号
+    "gateway_sticky_minutes": 5,         # 同一会话粘在同一账号的时长
+    "gateway_keepalive_seconds": 15,     # SSE 空闲多久发一次注释帧
+    "gateway_model_routes": {},          # 模型名 → 池（覆盖默认顺序）
+    "gateway_timeout_seconds": 180,      # 上游整体超时
+}
+RANGES = {"gateway_keep_balance": (0, 10 ** 9), "gateway_account_concurrency": (1, 32),
+          "gateway_max_switches": (0, 10), "gateway_sticky_minutes": (0, 240),
+          "gateway_keepalive_seconds": (1, 120), "gateway_timeout_seconds": (10, 1800)}
+
+
+def get(key: str):
+    row = db.one("SELECT value FROM settings WHERE key = ?", (key,))
+    if row is None:
+        return DEFAULTS[key]() if callable(DEFAULTS[key]) else DEFAULTS[key]
+    value = json.loads(row["value"])
+    if key == "gateway_enabled":
+        return bool(value)
+    return value
+
+
+def snapshot() -> dict:
+    return {key: get(key) for key in KEYS}
+
+
+def update(body: dict) -> dict:
+    """面板保存设置：只认白名单键，值做类型与范围校验。"""
+    changes: dict = {}
+    for key, value in (body or {}).items():
+        if key not in KEYS:
+            raise ValueError(f"不认识网关设置：{key}")
+        if key == "gateway_enabled":
+            changes[key] = bool(value)
+        elif key == "gateway_strategy":
+            if value not in STRATEGIES:
+                raise ValueError("gateway_strategy 只能是：" + " / ".join(STRATEGIES))
+            changes[key] = value
+        elif key == "gateway_pool_order":
+            pools = [str(p).strip().lower() for p in (value or []) if str(p).strip()]
+            if not pools:
+                raise ValueError("gateway_pool_order 不能为空")
+            changes[key] = pools
+        elif key == "gateway_model_routes":
+            if not isinstance(value, dict):
+                raise ValueError("gateway_model_routes 要是一个对象（模型名 → 池）")
+            changes[key] = {str(k).strip(): str(v).strip().lower() for k, v in value.items()
+                            if str(k).strip() and str(v).strip()}
+        else:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{key} 要是一个整数")
+            low, high = RANGES[key]
+            if not low <= int(value) <= high:
+                raise ValueError(f"{key} 要在 {low} 到 {high} 之间")
+            changes[key] = int(value)
+    if not changes:
+        raise ValueError("没有要保存的设置")
+    now = db.now()
+    with db.tx() as c:
+        for key, value in changes.items():
+            c.execute("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                      (key, json.dumps(value, ensure_ascii=False), now))
+    return snapshot()
+
+
+def enabled() -> bool:
+    return bool(get("gateway_enabled"))
+
+
+def listen_is_loopback() -> bool:
+    """面板监听地址是不是只在本机。桌面壳与安卓都用 127.0.0.1；改成 0.0.0.0 就要 Key。"""
+    return str(getattr(config, "LISTEN_HOST", "127.0.0.1") or "127.0.0.1").strip() in ("127.0.0.1", "localhost", "::1")
+
+
+def public() -> dict:
+    return {"settings": snapshot(), "strategies": STRATEGIES, "defaults": DEFAULTS, "ranges": RANGES,
+            "pools": DEFAULT_POOL_ORDER, "loopback": listen_is_loopback()}

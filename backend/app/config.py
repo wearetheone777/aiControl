@@ -54,6 +54,10 @@ FEISHU_SECRET = os.getenv("AICTRL_FEISHU_SECRET", "")
 # 以上通知配置也可在面板里改并保存到数据库（services/settings.py），面板保存的值优先。
 # 安卓 App 没有环境变量，只能走面板。
 
+# 实际监听地址：server.start() 会写回来，网关据此判断"是不是只有本机能连"（非环回必须启用 Key）
+LISTEN_HOST = os.getenv("AICTRL_LISTEN_HOST", "127.0.0.1")
+LISTEN_PORT = int(os.getenv("AICTRL_LISTEN_PORT", "0") or 0)
+
 # 本地 API 访问令牌：设置后，除 /api/health 外的 API 必须带请求头 X-AIC-Token。
 # 安卓端由原生壳生成并随页面 URL 传入——手机上其他 App 同样能访问 127.0.0.1。
 API_TOKEN = os.getenv("AICTRL_TOKEN", "")

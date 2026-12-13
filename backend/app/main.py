@@ -22,11 +22,13 @@ from .db import init_db
 from .seed import retire_demos, seed
 from .services import custom_service
 from .services.task_service import scheduler
+from .gateway import server as gateway_server
 from .web import TokenMiddleware
 from .web import routes as api_routes
 
 # 路由在导入各 API 模块时注册，必须先导入再取
-from .api import accounts, actions, backup, checkins, dashboard, host as host_api, login, lottery, notify, platforms, tasks  # noqa: F401
+from .api import (accounts, actions, backup, checkins, dashboard, gateway, host as host_api, login, lottery,
+                  notify, platforms, tasks)  # noqa: F401
 
 
 def static_dir() -> Path | None:
@@ -53,7 +55,7 @@ async def health(request):
 
 
 def build_app() -> Starlette:
-    paths = [*api_routes(), Route("/api/health", health, methods=["GET"])]
+    paths = [*api_routes(), *gateway_server.routes(), Route("/api/health", health, methods=["GET"])]
     static = static_dir()
     if static is not None:
         paths.append(Mount("/", app=StaticFiles(directory=str(static), html=True), name="spa"))
