@@ -19,13 +19,14 @@ from starlette.staticfiles import StaticFiles
 
 from . import config
 from .db import init_db
-from .seed import seed
+from .seed import retire_demos, seed
+from .services import custom_service
 from .services.task_service import scheduler
 from .web import TokenMiddleware
 from .web import routes as api_routes
 
 # 路由在导入各 API 模块时注册，必须先导入再取
-from .api import accounts, actions, checkins, dashboard, login, lottery, notify, tasks  # noqa: F401
+from .api import accounts, actions, backup, checkins, dashboard, login, lottery, notify, platforms, tasks  # noqa: F401
 
 
 def static_dir() -> Path | None:
@@ -36,8 +37,10 @@ def static_dir() -> Path | None:
 @asynccontextmanager
 async def lifespan(app):
     init_db()
+    custom_service.refresh()      # 自定义平台要先进注册表，seed / 调度都可能用到
     if config.SEED_ON_START:
         seed()
+    retire_demos()                # 老库里早期种子的演示账号：平台有了真实适配器后补上显式的演示标记
     scheduler.start()
     scheduler.reload()
     scheduler.catch_up()  # 设备休眠 / 关机期间错过的任务，启动时补跑

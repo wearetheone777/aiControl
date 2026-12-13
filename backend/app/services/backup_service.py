@@ -1,0 +1,226 @@
+"""加密备份：把账号凭据、通知设置、自定义平台打成一个口令加密的文件，可在另一台机器 / 另一个库还原。
+
+口令只用来派生密钥（PBKDF2-HMAC-SHA256 + 随机盐），文件里不落口令本身；
+换成本机的 Fernet 密钥再存回库，所以备份文件与本机 .secret.key 无关，可以跨机搬运。
+
+两种还原模式：
+  replace 先清空账号 / 设置 / 自定义平台再全部写入（迁移、恢复出厂前的备份用这个）
+  merge   只补本机没有的（账号按 平台+别名，自定义平台按 key，设置按 key），已有的保持本机版本
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+from .. import db, security
+from ..services import settings as st
+
+FORMAT = "aictrl-backup"
+VERSION = 1
+ITERATIONS = 200_000
+# 备份里带的设置：文本项 + 密钥项 + 数值项 + 事件开关。密钥解密后备份里是明文，靠口令加密保护
+SETTING_KEYS = tuple(st.TEXT_KEYS) + tuple(st.SECRET_KEYS) + tuple(st.RANGES) + ("notify_events",)
+
+
+class BackupError(ValueError):
+    """备份文件不对、版本不认识或口令错误。"""
+
+
+def _derive(passphrase: str, salt: bytes, iterations: int) -> bytes:
+    if not passphrase:
+        raise BackupError("备份口令不能为空")
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations)
+    return base64.urlsafe_b64encode(kdf.derive(passphrase.encode("utf-8")))
+
+
+def _account_rows() -> list[dict]:
+    out = []
+    for a in db.all("SELECT * FROM accounts ORDER BY id"):
+        credential, unreadable = "", False
+        if a["credential_ref"]:
+            credential = security.decrypt(a["credential_ref"]) or ""
+            # 是密文却解不开：本机的 .secret.key 和加密时不是同一把。废密文不进备份，给账号打个标记
+            if credential == a["credential_ref"] and security.is_ciphertext(credential):
+                credential, unreadable = "", True
+        out.append({"platform": a["platform"], "alias": a["alias"], "status": a["status"],
+                    "credential": credential, "unreadable": unreadable,
+                    "created_at": db.iso(a["created_at"]), "last_checkin_at": db.iso(a["last_checkin_at"])})
+    return out
+
+
+def _settings_rows() -> dict:
+    """按 settings 表的存法取值：列里是 JSON，密钥项的 JSON 字符串本身又是密文。"""
+    out = {}
+    for row in db.all("SELECT key, value FROM settings WHERE key IN (" + ",".join("?" * len(SETTING_KEYS)) + ")",
+                      SETTING_KEYS):
+        try:
+            value = json.loads(row["value"])
+        except ValueError:
+            continue
+        if row["key"] in st.SECRET_KEYS:
+            value = security.decrypt(value) if isinstance(value, str) else ""
+        if value not in (None, "", []):
+            out[row["key"]] = value
+    return out
+
+
+def _custom_rows() -> list[dict]:
+    return [{"key": r["key"], "name": r["name"], "note": r["note"],
+             "fields": db.loads(r["fields"], []), "template": db.loads(r["template"], {})}
+            for r in db.all("SELECT * FROM custom_platforms ORDER BY key")]
+
+
+def export(passphrase: str) -> dict:
+    """导出备份信封（可直接 JSON 落盘）。凭据解密后放进明文负载，再由口令加密。"""
+    salt = os.urandom(16)
+    accounts = _account_rows()
+    payload = {"accounts": accounts, "settings": _settings_rows(), "custom_platforms": _custom_rows(),
+               "counts": {"accounts": len(accounts)}}
+    token = Fernet(_derive(passphrase, salt, ITERATIONS)).encrypt(
+        json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    return {"format": FORMAT, "version": VERSION, "created_at": db.now(),
+            "kdf": {"name": "pbkdf2-sha256", "iterations": ITERATIONS, "salt": base64.b64encode(salt).decode()},
+            "cipher": "fernet", "token": token.decode(),
+            "summary": {"accounts": len(accounts), "settings": len(payload["settings"]),
+                        "custom_platforms": len(payload["custom_platforms"]),
+                        "unreadable": sum(1 for a in accounts if a["unreadable"])}}
+
+
+def _decrypt(envelope: dict, passphrase: str) -> dict:
+    if not isinstance(envelope, dict) or envelope.get("format") != FORMAT:
+        raise BackupError("这不是 aiControl 的备份文件")
+    if int(envelope.get("version") or 0) != VERSION:
+        raise BackupError(f"备份版本不认识：{envelope.get('version')}")
+    kdf = envelope.get("kdf") or {}
+    try:
+        salt = base64.b64decode(kdf.get("salt") or "")
+        raw = Fernet(_derive(passphrase, salt, int(kdf.get("iterations") or ITERATIONS))).decrypt(
+            (envelope.get("token") or "").encode())
+        payload = json.loads(raw.decode("utf-8"))
+    except (InvalidToken, ValueError, TypeError) as e:
+        raise BackupError("备份口令不对，或文件已损坏") from e
+    if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
+        raise BackupError("备份内容不完整")
+    return payload
+
+
+def preview(envelope: dict, passphrase: str) -> dict:
+    """导入前看清备份里有什么、与本机差多少。只解密比对，不写任何表。"""
+    from ..adapters import registry
+
+    payload = _decrypt(envelope, passphrase)
+    accounts = [a for a in payload["accounts"] if a.get("platform") and a.get("alias")]
+    known = {(r["platform"], r["alias"]) for r in db.all("SELECT platform, alias FROM accounts")}
+    local_platforms = {r["key"] for r in db.all("SELECT key FROM custom_platforms")} | set(registry.PLATFORMS)
+    settings_keys = {r["key"] for r in db.all("SELECT key FROM settings")}
+    wanted_settings = [key for key in payload.get("settings") or {} if key in SETTING_KEYS]
+    platforms = [row for row in payload.get("custom_platforms") or [] if row.get("key")]
+    return {
+        "created_at": envelope.get("created_at"), "version": envelope.get("version"),
+        "accounts": len(accounts),
+        "accounts_new": sum(1 for a in accounts if (a["platform"], str(a["alias"]).strip()) not in known),
+        "accounts_same": sum(1 for a in accounts if (a["platform"], str(a["alias"]).strip()) in known),
+        # 导出的机器上就解不开的凭据：还原后这些账号要重新填
+        "unreadable_credentials": sum(1 for a in accounts if a.get("unreadable")),
+        "settings": len(wanted_settings),
+        "settings_new": sum(1 for key in wanted_settings if key not in settings_keys),
+        "custom_platforms": len(platforms),
+        "custom_platforms_new": sum(1 for row in platforms if row["key"] not in
+                                    {r["key"] for r in db.all("SELECT key FROM custom_platforms")}),
+        # 备份里的账号引用了本机没有、备份里也没有的平台：还原后这些账号签不了，先说清楚
+        "missing_platforms": sorted({a["platform"] for a in accounts} - local_platforms
+                                    - {row["key"] for row in platforms}),
+        "current": {"accounts": db.scalar("SELECT COUNT(*) FROM accounts"),
+                    "settings": len(settings_keys), "custom_platforms": len(local_platforms - set(registry.PLATFORMS))},
+    }
+
+
+def _clear() -> None:
+    """replace 模式：清空与凭据相关的表（抽奖记录保留，只把账号引用置空）。"""
+    with db.tx() as c:
+        for table in ("checkin_records", "action_records", "point_ledgers", "point_expiries",
+                      "balance_snapshots", "accounts", "settings", "custom_platforms"):
+            c.execute(f"DELETE FROM {table}")
+        c.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id IS NOT NULL")
+
+
+def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
+    """还原备份。mode=replace 先清空，mode=merge 只补本机没有的。"""
+    if mode not in ("merge", "replace"):
+        raise BackupError("mode 只能是 merge 或 replace")
+    payload = _decrypt(envelope, passphrase)
+    summary = {"mode": mode, "accounts": 0, "accounts_skipped": 0, "settings": 0, "settings_skipped": 0,
+               "custom_platforms": 0, "custom_platforms_skipped": 0, "unreadable": 0}
+
+    if mode == "replace":
+        _clear()
+    from ..services import custom_service
+
+    known = {(r["platform"], r["alias"]) for r in db.all("SELECT platform, alias FROM accounts")}
+    for item in payload["accounts"]:
+        platform = str(item.get("platform") or "")
+        alias = str(item.get("alias") or "").strip()
+        if not platform or not alias:
+            continue
+        if (platform, alias) in known:
+            summary["accounts_skipped"] += 1
+            continue
+        # 导出时就解不开的凭据不写回：留空，面板上显示"未配置凭据"，而不是存一段注定签不了的密文
+        unreadable = bool(item.get("unreadable"))
+        credential = "" if unreadable else str(item.get("credential") or "")
+        db.insert("accounts", {"platform": platform, "alias": alias,
+                               "status": item.get("status") or "active",
+                               "credential_ref": security.encrypt(credential) if credential else "",
+                               "created_at": item.get("created_at") or db.now(),
+                               "last_checkin_at": item.get("last_checkin_at")})
+        known.add((platform, alias))
+        summary["accounts"] += 1
+        summary["unreadable"] += int(unreadable)
+
+    for row in payload.get("custom_platforms") or []:
+        key = str(row.get("key") or "")
+        if not key:
+            continue
+        if db.one("SELECT key FROM custom_platforms WHERE key = ?", (key,)):
+            if mode == "merge":
+                summary["custom_platforms_skipped"] += 1
+                continue
+        db.conn().execute("INSERT OR REPLACE INTO custom_platforms (key, name, note, fields, template, created_at, updated_at) "
+                          "VALUES (?,?,?,?,?,?,?)",
+                          (key, row.get("name") or key, row.get("note") or "",
+                           json.dumps(row.get("fields") or [], ensure_ascii=False),
+                           json.dumps(row.get("template") or {}, ensure_ascii=False), db.now(), db.now()))
+        summary["custom_platforms"] += 1
+
+    existing_settings = {r["key"] for r in db.all("SELECT key FROM settings")}
+    for key, value in (payload.get("settings") or {}).items():
+        if key not in SETTING_KEYS:
+            continue
+        if mode == "merge" and key in existing_settings:
+            summary["settings_skipped"] += 1
+            continue
+        # 与 settings.update 同一套存法：列里是 JSON，密钥项先解密再重新用本机密钥加密
+        if key in st.SECRET_KEYS:
+            value = security.encrypt(str(value)) if value else ""
+        db.conn().execute("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                          (key, json.dumps(value, ensure_ascii=False), db.now()))
+        summary["settings"] += 1
+
+    custom_service.refresh()
+    summary["ok"] = True
+    summary["message"] = (f"还原完成：账号 +{summary['accounts']}"
+                          + (f"（跳过 {summary['accounts_skipped']}）" if summary["accounts_skipped"] else "")
+                          + f"，设置 {summary['settings']} 项，自定义平台 {summary['custom_platforms']} 个"
+                          + (f"；其中 {summary['unreadable']} 个账号的凭据在导出的机器上就解不开，要重新填写"
+                             if summary["unreadable"] else ""))
+    return summary
+
+
+def filename(now: str | None = None) -> str:
+    return f"aicontrol-backup-{(now or db.now())[:10]}.json"

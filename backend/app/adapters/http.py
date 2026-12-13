@@ -13,7 +13,7 @@ import certifi
 import httpx
 
 from .base import AdapterResult, BaseAdapter
-from .credentials import CredentialError, load
+from .credentials import CredentialError, load, merge_update
 
 DEFAULT_TIMEOUT = 20.0
 _ENVELOPES = ("data", "result", "resp", "response")
@@ -103,8 +103,15 @@ class JsonClient:
             transport = httpx.MockTransport(transport)
         self._client = httpx.Client(transport=transport, timeout=timeout, verify=_ssl_context())
 
-    def request(self, method: str, url: str, headers: dict | None = None, json_body=_NO_BODY) -> Reply:
-        kwargs = {} if json_body is _NO_BODY else {"json": json_body}
+    def request(self, method: str, url: str, headers: dict | None = None, json_body=_NO_BODY,
+                form: dict | None = None) -> Reply:
+        """form 走 application/x-www-form-urlencoded；两者都缺省就不带请求体。"""
+        if form is not None:
+            kwargs = {"data": form}
+        elif json_body is _NO_BODY:
+            kwargs = {}
+        else:
+            kwargs = {"json": json_body}
         try:
             resp = self._client.request(method, url, headers=headers, **kwargs)
         except httpx.HTTPError as e:
@@ -139,10 +146,15 @@ class HttpAdapter(BaseAdapter):
     def prepare(self) -> None:
         """把凭据 JSON 整理成实例属性；缺关键字段时抛 CredentialError。"""
         self.cred = load(self.credential)
+        if self.credential_update:
+            # 同一个实例会被 probe / balance / checkin 各 prepare 一次：这次运行里已经续期过，后面就接着用新令牌。
+            # 不合并的话每次 prepare 都退回旧令牌，再拿已经轮换过的旧 refreshToken 去续第二次
+            self.cred = merge_update(self.cred, self.credential_update)
 
-    def send(self, method: str, url: str, headers: dict | None = None, json_body=_NO_BODY) -> Reply:
+    def send(self, method: str, url: str, headers: dict | None = None, json_body=_NO_BODY,
+             form: dict | None = None) -> Reply:
         self._requests += 1
-        return self.http.request(method, url, headers, json_body)
+        return self.http.request(method, url, headers, json_body, form)
 
     def _guard(self, action):
         """统一出口：凭据问题 / 网络问题翻成结果；续期产生的新凭据挂到 detail 带回 runner。"""
@@ -152,9 +164,14 @@ class HttpAdapter(BaseAdapter):
         except CredentialError as e:
             return AdapterResult(result="failed", code="no_credential", message=f"凭据不可用：{e}")
         except NetworkError as e:
-            return AdapterResult(result="cooldown", code="network", retry_after=NETWORK_RETRY_AFTER,
-                                 message=f"网络不可达，稍后自动重试（{e}）",
-                                 attempts=max(self._requests, 1))
+            result = AdapterResult(result="cooldown", code="network", retry_after=NETWORK_RETRY_AFTER,
+                                   message=f"网络不可达，稍后自动重试（{e}）",
+                                   attempts=max(self._requests, 1))
+            # 续期已经成功、后面的请求才断网：新凭据照样要带回去。续期令牌多为一次性轮换，
+            # 不回写的话库里留着的是已经作废的旧令牌，账号会直接失效
+            if self.credential_update:
+                result.detail["credential_update"] = dict(self.credential_update)
+            return result
         result.attempts = max(self._requests, 1)
         if self.credential_update:
             result.detail.setdefault("credential_update", dict(self.credential_update))

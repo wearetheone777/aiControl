@@ -16,7 +16,8 @@ _local = threading.local()
 
 # 业务表，清空顺序为子表在前（settings 是面板保存的配置，测试间同样要清）
 TABLES = ("notifications", "lottery_records", "lotteries", "action_records", "point_expiries",
-          "balance_snapshots", "point_ledgers", "task_runs", "checkin_records", "tasks", "accounts", "settings")
+          "balance_snapshots", "point_ledgers", "task_runs", "checkin_records", "tasks", "accounts",
+          "custom_platforms", "settings")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -156,6 +157,16 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
+    updated_at DATETIME
+);
+-- 用户在面板里配的自定义平台：请求模板驱动，见 app/adapters/generic.py
+CREATE TABLE IF NOT EXISTS custom_platforms (
+    key TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    fields TEXT NOT NULL DEFAULT '[]',
+    template TEXT NOT NULL DEFAULT '{}',
+    created_at DATETIME,
     updated_at DATETIME
 );
 """

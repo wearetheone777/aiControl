@@ -75,6 +75,14 @@ def path_int(request, name: str) -> int:
         raise ApiError(404, "资源不存在")
 
 
+def path_key(request, name: str) -> str:
+    """路径里的字符串主键（自定义平台的 key 可能是字母，不能走 path_int）。"""
+    value = request.path_params.get(name)
+    if not value:
+        raise ApiError(404, "资源不存在")
+    return str(value)
+
+
 def query_int(request, name: str, default=None):
     value = request.query_params.get(name)
     if value is None or value == "":

@@ -42,6 +42,56 @@ const ACT = {
     drawBalanceTrend(+el.dataset.id, +el.dataset.days);
   },
   'add-account': () => openAddAccount(),
+  // 自定义平台
+  'new-platform': () => openPlatformEditor(''),
+  'edit-platform': el => openPlatformEditor(el.dataset.arg),
+  'test-platform': el => openPlatformTest(el.dataset.arg),
+  'run-platform-test': el => runPlatformTest(el),
+  'pf-save': el => savePlatform(el),
+  'pf-add-field': () => {
+    const box = document.getElementById('pf-fields');
+    box.insertAdjacentHTML('beforeend', platformFieldRow());
+    box.lastElementChild.querySelector('[data-fk]').focus();
+  },
+  'pf-del-field': el => {
+    const rows = document.querySelectorAll('#pf-fields [data-field-row]');
+    if (rows.length > 1) el.closest('[data-field-row]').remove();
+    else toast('至少要留一个凭据字段', 'err');
+  },
+  'del-platform': el => {
+    if (!confirm(`删除自定义平台「${el.dataset.name}」？该平台的账号要先删掉。`)) return;
+    API.deletePlatform(el.dataset.arg).then(() => getPlatforms(true)).then(() => { toast('已删除'); render(current); })
+      .catch(err => toast(err.message, 'err'));
+  },
+  // 备份
+  'export-backup': el => withLoading(el, async () => {
+    try {
+      const r = await API.exportBackup(document.getElementById('bk-pass').value);
+      downloadJson(r.data.filename, r.data.file);
+      toast(r.message);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'preview-backup': el => withLoading(el, async () => {
+    if (!_backupFile) return toast('先选一个备份文件', 'err');
+    try {
+      const r = await API.previewBackup(_backupFile.content, document.getElementById('bk-pass').value);
+      document.getElementById('bk-preview').innerHTML = backupSummary(r.data);
+      toast(r.message);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'import-backup': el => withLoading(el, async () => {
+    if (!_backupFile) return toast('先选一个备份文件', 'err');
+    const mode = document.querySelector('[name="bk-mode"]:checked').value;
+    if (mode === 'replace' && !confirm('覆盖还原会先清空本机的账号、通知设置与自定义平台，确定继续？')) return;
+    try {
+      const r = await API.importBackup(_backupFile.content, document.getElementById('bk-pass').value, mode);
+      _backupFile = null;
+      toast(r.message);
+      // 备份里可能带着本机没有的自定义平台：平台目录要重新取
+      await getPlatforms(true);
+      render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   // 待办里的"去签到"：和顶栏那个按钮同一件事，省得先跳页再找按钮
   'checkin-now': el => withLoading(el, async () => {
     try { const r = await API.runCheckin(); toast(r.message); await render(current); }
@@ -185,6 +235,24 @@ content.addEventListener('submit', e => {
   ACT['save-notify'](e.target.querySelector('[type=submit]'));
 });
 content.addEventListener('change', async e => {
+  const file = e.target.closest('#bk-file');
+  if (file && file.files && file.files[0]) {
+    const picked = file.files[0];
+    const hint = document.getElementById('bk-file-hint');
+    try {
+      _backupFile = { name: picked.name, content: JSON.parse(await picked.text()) };
+      document.getElementById('bk-preview').innerHTML = '<p class="hint">文件已读取，填上口令后点「先看内容」核对。</p>';
+      if (hint) hint.textContent = '已选文件：' + picked.name;
+      toast('已读取备份文件：' + picked.name);
+    } catch (err) {
+      _backupFile = null;
+      // 预览区里可能还是上一个文件的内容，一并清掉，免得看着像已经读好了
+      document.getElementById('bk-preview').innerHTML = '';
+      if (hint) hint.textContent = '还没选文件。';
+      toast('这个文件不是合法的 JSON：' + err.message, 'err');
+    }
+    return;
+  }
   const el = e.target.closest('[data-act="toggle"]');
   if (!el) return;
   try {

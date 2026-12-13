@@ -9,8 +9,9 @@ from datetime import datetime
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
 
+import httpx
 import pytest
-from helpers import Fake
+from helpers import Fake, demo
 from starlette.testclient import TestClient
 
 from app import db, security
@@ -66,7 +67,7 @@ def route_all(monkeypatch, fake):
 def add(platform, cred, alias=None):
     return db.insert("accounts", {
         "platform": platform, "alias": alias or f"{platform}-号", "status": "active",
-        "credential_ref": security.encrypt(json.dumps(cred)), "created_at": db.now()})
+        "credential_ref": security.encrypt(json.dumps(demo(cred))), "created_at": db.now()})
 
 
 def ledger():
@@ -168,6 +169,29 @@ def test_nested_credential_keeps_its_shape_after_refresh(monkeypatch):
     assert stored["account"] == {"uid": "u1", "nickname": "小明"}
 
 
+def test_one_run_refreshes_once_and_keeps_using_the_new_token(monkeypatch):
+    """同一次运行里探测、余额、签到各 prepare 一次。续期过一次之后，后面的步骤要接着用新令牌：
+    每次都退回旧令牌的话，就会拿已经轮换过的旧 refreshToken 反复去续，服务端一旦拒绝，账号会被误判成失效。"""
+    seen = []
+
+    def platform(request: httpx.Request) -> httpx.Response:
+        if request.url.path == WB_REFRESH[1]:
+            seen.append(("refresh", request.headers.get("x-refresh-token")))
+            # 服务端轮换令牌：旧的 accessToken 之后一律 401。新令牌 30 天有效，够不上"过期前 5 天续期"的线
+            return httpx.Response(200, json={**WB_REFRESHED, "expiresIn": 30 * 86400})
+        if request.headers.get("authorization") != "Bearer new-access":
+            return httpx.Response(401, json={"code": 401})
+        seen.append(("ok", request.url.path))
+        body = {WB_STATUS[1]: WB_DONE, WB_RESOURCE[1]: {"code": 0, "data": {"TotalCredits": 50}}}[request.url.path]
+        return httpx.Response(200, json=body)
+
+    route_all(monkeypatch, platform)
+    assert cs.run_checkin(add("workbuddy", WB))["result"] == "already"
+    assert [row for row in seen if row[0] == "refresh"] == [("refresh", "r1")]
+    # 续期之后探测、余额、签到三步都带着新令牌通过了（旧令牌会得到 401 并触发第二次续期）
+    assert [row[1] for row in seen if row[0] == "ok"][:3] == [WB_STATUS[1], WB_RESOURCE[1], WB_STATUS[1]]
+
+
 def test_dead_session_marks_expired_and_new_credential_reactivates(client, monkeypatch):
     fake = Fake({WB_STATUS: [(401, {"code": 12153, "msg": "Offline user session not found"})]})
     route_all(monkeypatch, fake)
@@ -189,10 +213,14 @@ def test_unimplemented_platform_reports_instead_of_faking_success():
 
 
 def test_real_platform_rejects_demo_credential_unless_explicit():
-    # Trae 现在是真适配器：演示凭据必须写明 "mock": true 才走演示
-    assert cs.run_checkin(add("trae", {"points": 100, "signin_points": 10}))["code"] == "no_credential"
-    demo = cs.run_checkin(add("trae", {"mock": True, "points": 100, "signin_points": 10}, alias="演示"))
-    assert (demo["result"], demo["gained_points"]) == ("ok", 10)
+    """已实装真实签到的平台：演示凭据必须写明 "mock": true 才走演示；不写就按真实平台处理，如实报凭据不可用。"""
+    implicit = {"points": 100, "signin_points": 10}
+    for platform in ("trae", "doubao", "zhipu", "youdao"):
+        raw = db.insert("accounts", {"platform": platform, "alias": f"{platform}-隐式演示", "status": "active",
+                                     "credential_ref": security.encrypt(json.dumps(implicit)), "created_at": db.now()})
+        assert cs.run_checkin(raw)["code"] == "no_credential", platform
+    out = cs.run_checkin(add("trae", {"mock": True, **implicit}, alias="演示"))
+    assert (out["result"], out["gained_points"]) == ("ok", 10)
 
 
 def test_unimplemented_platform_lottery_does_not_charge_points():
@@ -225,7 +253,11 @@ def test_migrate_adds_new_columns_to_old_database():
 def test_platform_catalog_marks_real_adapters(client):
     plats = {p["key"]: p for p in client.get("/api/dashboard/platforms").json()}
     assert plats["trae"]["real"] is True and plats["trae"]["tier"] == "A" and plats["trae"]["local_import"] is True
-    assert plats["doubao"]["real"] is False and plats["doubao"]["verified"] is True and plats["doubao"]["tier"] == "B"
+    # P6 接入的三个平台：都有真实适配器；豆包走浏览器登录，有道 LobsterAI 可从桌面端导入
+    for key in ("doubao", "zhipu", "youdao"):
+        assert plats[key]["real"] is True and plats[key]["tier"] == "A", key
+    assert plats["doubao"]["local_import"] is False and plats["youdao"]["local_import"] is True
+    assert plats["minimax"]["real"] is False and plats["minimax"]["verified"] is True and plats["minimax"]["tier"] == "B"
     assert plats["kimi"]["tier"] == "none" and plats["kimi"]["tier_label"] == "无签到机制"
     assert plats["qoder"]["editions"]["intl"]["checkin"] is True
     assert plats["workbuddy"]["editions"]["intl"]["checkin"] is False

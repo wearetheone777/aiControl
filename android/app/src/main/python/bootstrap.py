@@ -121,6 +121,10 @@ def run_due() -> str:
     from app.services import task_service as ts
 
     with _run_lock:
+        # 后台作业可能在面板服务之外的进程里跑，先把自定义平台读回注册表再动账号
+        from app.services import custom_service
+
+        custom_service.refresh()
         ran = []
         for task_id in ts.missed_tasks():
             try:

@@ -1,7 +1,8 @@
 """首次启动种子数据：示例账号、任务、抽奖活动。真实账号在面板里自行添加。
 
 示例账号用的是演示凭据（Mock），用来走通签到 → 积分 → 过期 → 通知整条链路，名字里带"演示"。
-已实装真实签到的平台（Trae、WorkBuddy、Qoder、百度搭子）不放示例，免得和真账号混淆。
+已实装真实签到的平台（Trae、WorkBuddy、Qoder、百度搭子、豆包、有道 LobsterAI、智谱清言）不放示例，
+免得和真账号混淆。老库里早期种子放过的示例账号由 retire_demos 补上显式的演示标记，照旧当演示跑。
 
 AICTRL_SEED=0 可关闭（测试用）。
 """
@@ -9,14 +10,36 @@ from __future__ import annotations
 
 import json
 
-from . import config, db
+from . import config, db, security
 
 SAMPLES = [
-    ("doubao", "豆包-演示", {"points": 120, "signin_points": 10, "expire_in_days": 5, "expire_points": 50, "streak_days": 7}),
-    ("zhipu", "智谱清言-演示", {"points": 300, "signin_points": 8, "expire_in_days": 20, "expire_points": 100, "streak_days": 12}),
     ("codearts", "CodeArts-演示", {"points": 80, "signin_points": 15, "expire_in_days": 2, "expire_points": 30, "streak_days": 3}),
     ("minimax", "MiniMax-演示", {"points": 200, "signin_points": 5, "expire_in_days": 45, "expire_points": 0, "streak_days": 1}),
 ]
+# 早期版本给这两个平台放过示例账号；它们接了真实适配器之后不再放。平台、别名、凭据都原样没动过的才算
+_RETIRED = [
+    ("doubao", "豆包-演示", {"points": 120, "signin_points": 10, "expire_in_days": 5, "expire_points": 50, "streak_days": 7}),
+    ("zhipu", "智谱清言-演示", {"points": 300, "signin_points": 8, "expire_in_days": 20, "expire_points": 100, "streak_days": 12}),
+]
+_DEMO_LOTTERY = [{"name": "谢谢参与", "weight": 60}, {"name": "+5 积分", "weight": 30}, {"name": "+20 积分", "weight": 10}]
+
+
+def retire_demos() -> int:
+    """平台接了真实适配器之后，隐式的演示凭据不再被当成演示（真实平台必须显式写 "mock": true）。
+    老库里早期种子写入、一直没动过的示例账号补上这个标记，免得升级后它们每天报"凭据不可用"。返回改了几条。"""
+    changed = 0
+    for platform, alias, sample in _RETIRED:
+        for row in db.all("SELECT id, credential_ref FROM accounts WHERE platform = ? AND alias = ?", (platform, alias)):
+            try:
+                cred = json.loads(security.decrypt(row["credential_ref"]) or "")
+            except ValueError:
+                continue
+            if (isinstance(cred, dict) and cred.get("mock") is not True
+                    and {key: value for key, value in cred.items() if key != "mock"} == sample):
+                db.update("accounts", row["id"], {"credential_ref": security.encrypt(
+                    json.dumps({**cred, "mock": True}, ensure_ascii=False))})
+                changed += 1
+    return changed
 
 
 def seed() -> None:
@@ -35,7 +58,6 @@ def seed() -> None:
         ):
             c.execute("INSERT INTO tasks (name, cron, enabled, adapter_actions, created_at) VALUES (?,?,1,?,?)",
                       (name, cron, json.dumps(actions, ensure_ascii=False), now))
+        # 演示抽奖挂在还有示例账号的平台上：抽奖走的是演示适配器
         c.execute("INSERT INTO lotteries (platform, name, cost_points, enabled, prizes, created_at) VALUES (?,?,?,?,?,?)",
-                  ("doubao", "豆包每日抽奖", 10, 1, json.dumps([
-                      {"name": "谢谢参与", "weight": 60}, {"name": "+5 积分", "weight": 30},
-                      {"name": "+20 积分", "weight": 10}], ensure_ascii=False), now))
+                  ("minimax", "MiniMax 每日抽奖", 10, 1, json.dumps(_DEMO_LOTTERY, ensure_ascii=False), now))

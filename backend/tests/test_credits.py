@@ -12,7 +12,7 @@ os.environ["AICTRL_SEED"] = "0"
 
 import httpx
 import pytest
-from helpers import Fake, jwt
+from helpers import Fake, demo, jwt
 from starlette.testclient import TestClient
 
 from app import config, db, security
@@ -70,7 +70,7 @@ def hook(wire):
 def add(platform="doubao", cred=None, alias="测试号", status="active"):
     return db.insert("accounts", {
         "platform": platform, "alias": alias, "status": status,
-        "credential_ref": security.encrypt(json.dumps(cred if cred is not None else MOCK)),
+        "credential_ref": security.encrypt(json.dumps(demo(cred if cred is not None else MOCK))),
         "created_at": db.now()})
 
 

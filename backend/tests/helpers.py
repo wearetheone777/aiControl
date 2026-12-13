@@ -6,6 +6,13 @@ import urllib.parse
 import httpx
 
 
+def demo(cred: dict) -> dict:
+    """给演示数据补上显式标记。豆包、智谱清言这类平台已经实装真实签到，凭据里不带 "mock": true 不会走演示适配器。"""
+    if isinstance(cred, dict) and "points" in cred and "mock" not in cred:
+        return {**cred, "mock": True}
+    return cred
+
+
 class Fake:
     """按 (方法, 路径) 依次回放预设响应，并记下实际发出的请求。队列只剩最后一个时反复用它。
 

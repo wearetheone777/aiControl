@@ -1,10 +1,11 @@
 """从本机已登录的客户端读取登录态，生成适配器用的凭据。全部只读：不修改、不移动客户端的任何文件。
 
-各客户端的凭据格式（参考实现均为 MIT 许可）：
+各客户端的凭据格式（参考实现的许可证见仓库根目录的 THIRD-PARTY-NOTICES.md）：
   Trae       L0NE-6/Trae-AutoCheckin          storage.json 的 icubeAuth（AES-128-CBC，盐值常量取自该实现）
   WorkBuddy  Maquer/workbuddy-checkin、88lin/workbuddy-auto-signin   auth 目录下的明文 JSON 凭据
   Qoder      88lin/workbuddy-auto-signin      auth.v1.dat（v10 + AES-256-GCM，密钥由 DPAPI 保护）
   百度搭子    Minatoxiaohu/agent-auto-signin    auth.json + .cookie-key（AES-256-GCM）
+  有道 LobsterAI  L0NE-6/LobsterAI-AutoCheckin  lobsterai.sqlite 的 kv 表（明文 JSON）
 只在桌面端有意义：安卓端没有这些目录，scan 会如实返回"未安装"。
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ import os
 import platform as _platform
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -31,7 +33,7 @@ class LocalImportError(Exception):
     """本机没有可用的登录态，或者格式读不了。"""
 
 
-PLATFORMS = ("trae", "workbuddy", "qoder", "badazi")
+PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "youdao")
 DUMATE_COOKIE_HOST = "console.bce.baidu.com"
 DUMATE_CSRF_COOKIE = "bce-user-info"
 
@@ -354,6 +356,40 @@ def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
     return cookie, csrf
 
 
+# ---------------------------------------------------------------- 有道 LobsterAI
+def _lobsterai_db_files() -> list[Path]:
+    """桌面端的登录态库：Windows 在 %APPDATA%\\LobsterAI（或 %LOCALAPPDATA%），其余平台在 ~/.config 或 ~/.lobsterai。"""
+    bases = [_env_dir("APPDATA", "AppData", "Roaming") / "LobsterAI"]
+    if os.environ.get("LOCALAPPDATA"):
+        bases.append(Path(os.environ["LOCALAPPDATA"]) / "LobsterAI")
+    bases += [Path.home() / ".config" / "LobsterAI", Path.home() / ".lobsterai"]
+    return [base / "lobsterai.sqlite" for base in bases]
+
+
+def read_lobsterai(path: Path) -> dict:
+    """读桌面端 sqlite 的 kv 表：auth_tokens 这一项是 {accessToken, refreshToken} 的 JSON。只读打开，不碰客户端文件。"""
+    try:
+        conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error as e:
+        raise LocalImportError(f"打不开 LobsterAI 登录态库（{type(e).__name__}）") from None
+    try:
+        row = conn.execute("SELECT value FROM kv WHERE key = ?", ("auth_tokens",)).fetchone()
+    except sqlite3.Error as e:
+        raise LocalImportError(f"读不到 auth_tokens（{type(e).__name__}），LobsterAI 客户端的数据格式可能变了") from None
+    finally:
+        conn.close()
+    try:
+        data = json.loads(row[0]) if row else None
+    except (TypeError, ValueError):
+        raise LocalImportError("auth_tokens 不是合法的 JSON，请重新登录 LobsterAI 桌面端") from None
+    auth = data.get("auth") if isinstance(data, dict) and isinstance(data.get("auth"), dict) else data
+    token = pick(auth, "accessToken", "access_token") if isinstance(auth, dict) else ""
+    if not token:
+        raise LocalImportError("LobsterAI 桌面端没有登录态，请先在桌面端登录")
+    return {"accessToken": token, "refreshToken": pick(auth, "refreshToken", "refresh_token"),
+            "edition": "cn", "_label": "有道 LobsterAI"}
+
+
 # ---------------------------------------------------------------- 对外接口
 def _candidates(platform: str) -> list[tuple]:
     """(版本, 显示名, 来源标识, 读取函数)。来源标识用于导入时按同一个文件再读一遍。"""
@@ -371,6 +407,9 @@ def _candidates(platform: str) -> list[tuple]:
         # 运行时才解密 Cookie（客户端刷新后自动跟上），所以这里只验证能不能读
         return [("cn", "百度搭子", str(base), lambda: (read_dumate_cookies(), {"local": True, "edition": "cn"})[1])
                 ] if base.is_dir() else []
+    if platform == "youdao":
+        return [("cn", "有道 LobsterAI", str(p), (lambda p=p: read_lobsterai(p)))
+                for p in _lobsterai_db_files() if p.is_file()]
     raise LocalImportError(f"{platform} 不支持从本机客户端导入")
 
 

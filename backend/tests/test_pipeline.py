@@ -10,6 +10,7 @@ os.environ["AICTRL_SEED"] = "0"
 
 import httpx
 import pytest
+from helpers import demo
 
 from app import config, db
 from app.db import init_db, reset_data
@@ -25,7 +26,7 @@ def clean():
 
 
 def make_account(points=100, days=5, exp_pts=50, gain=10, **extra):
-    cred = {"points": points, "signin_points": gain, "expire_in_days": days, "expire_points": exp_pts, **extra}
+    cred = demo({"points": points, "signin_points": gain, "expire_in_days": days, "expire_points": exp_pts, **extra})
     return db.insert("accounts", {
         "platform": "doubao", "alias": "测试号", "status": "active",
         "credential_ref": json.dumps(cred), "created_at": db.now()})
@@ -66,8 +67,8 @@ def test_ledger_calibrates_to_reported_balance(monkeypatch):
     account_id = make_account(gain=10)
     cs.run_checkin(account_id)  # 余额 110
     # 次日：平台实际只剩 90（别处消费了 20）
-    db.update("accounts", account_id, {"credential_ref": json.dumps(
-        {"points": 90, "signin_points": 10, "expire_in_days": 5, "expire_points": 50})})
+    db.update("accounts", account_id, {"credential_ref": json.dumps(demo(
+        {"points": 90, "signin_points": 10, "expire_in_days": 5, "expire_points": 50}))})
     monkeypatch.setattr(config, "today", lambda: config.now().date() + timedelta(days=1))
     r = cs.run_checkin(account_id)
     assert (r["points_before"], r["points_after"], r["gained_points"]) == (90, 100, 10)
