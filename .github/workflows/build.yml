@@ -18,8 +18,23 @@ env:
   PYTHON_VERSION: "3.12"   # 必须与 Chaquopy 目标 Python / desktop_main 冻结版本一致
 
 jobs:
+  test:
+    name: 后端测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: pytest
+        run: |
+          python -m pip install --quiet -r requirements.txt
+          python -m pytest -q
+        working-directory: backend
+
   android:
     name: Android APK
+    needs: [test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +69,7 @@ jobs:
 
   desktop:
     name: Desktop (${{ matrix.os }})
+    needs: [test]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
