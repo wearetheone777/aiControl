@@ -1,54 +1,462 @@
-// 账号详情
+// 账号详情、添加账号、凭据维护
+const EDITION_NAME = { cn: '国内版', intl: '国际版' };
+const TIER_SHORT = { B: '待实装', C: '需浏览器 / GUI', D: '待验证', none: '无签到机制' };
+
 async function pageAccounts() {
-  const accts = await API.accounts();
+  const [accts] = await Promise.all([API.accounts(), getPlatforms()]);
   const rows = accts.map(a => {
     let status;
     if (a.status === 'expired') status = tag('no_session');
+    else if (a.status === 'restricted') status = tag('restricted');
     else if (a.status !== 'active') status = tag('none', '已停用');
     else status = tag(a.today_result || 'none', a.today_result ? undefined : '未签到');
     const ok = (a.success_list || []).length, fail = (a.fail_list || []).length;
+    // 已实装的平台不额外标注；其余写清楚处于哪一步，免得把演示数据当成真实签到
+    const tier = a.real || !TIER_SHORT[a.tier] ? '' : ` · ${TIER_SHORT[a.tier]}`;
+    const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
     return `<tr>
-      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${esc(a.platform_name || a.platform)}</small></div></div></td>
+      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${esc(a.platform_name || a.platform)}${esc(tier)}</small></div></div></td>
       <td>${status}</td>
       <td>${a.today_gained > 0 ? `<span class="pos">+${a.today_gained}</span>` : '<span class="muted">—</span>'}</td>
       <td class="num muted">${a.points_before ?? '—'}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${a.points_after ?? '—'}</b></td>
-      <td class="muted">累计 <b>${a.total_days}</b><span class="sep">·</span>连续 <b>${a.streak_days}</b></td>
-      <td>${tag('ok', ok + ' 成功')}${fail ? tag('failed', fail + ' 失败') : ''}</td>
-      <td style="text-align:right"><button class="btn sm ghost" data-act="detail" data-id="${a.id}">明细</button></td>
+      <td class="muted">累计 <b>${a.total_days}</b><span class="sep">·</span>${streakText(a)}</td>
+      <td>${tag(ok ? 'ok' : 'none', ok + ' 成功')}${fail ? tag('failed', fail + ' 失败') : ''}</td>
+      <td style="text-align:right;white-space:nowrap">${btn('run-one', 'play', '签到')}${a.real ? btn('probe', 'check', '测试') : ''}${btn('edit-credential', 'file', '凭据')}${btn('detail', 'file', '明细')}</td>
     </tr>`;
   }).join('');
   return `<div class="card">
-    <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个</span></div>
+    <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个</span>
+      <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button></div>
     <div class="card-b" style="padding-top:8px"><div class="table-wrap"><table>
       <thead><tr><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
-      <tbody>${rows || emptyRow(7, '暂无账号')}</tbody>
+      <tbody>${rows || emptyRow(7, '还没有账号，点右上角「添加账号」')}</tbody>
     </table></div></div>
   </div>`;
 }
 
+// 连续天数：平台报了才叫"连续"，本机数出来的只能叫"本期累计"，别把两者混成一个说法
+function streakText(a) {
+  const n = a.streak_days ?? 0;
+  return a.streak_source === 'local'
+    ? `<span title="平台没有上报连续天数，这是本机按签到记录数出来的">本期 <b>${n}</b></span>`
+    : `连续 <b>${n}</b>`;
+}
+
 async function openAccountDetail(id) {
-  const [accts, recs] = await Promise.all([API.accounts(), API.checkins(id)]);
+  const [accts, recs, actions, catalog] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true)]);
   const a = accts.find(x => x.id === id);
   if (!a) return toast('账号不存在', 'err');
   const rows = recs.map(r => `<tr>
       <td class="num muted">${r.checkin_date}</td>
-      <td>${tag(r.result)}</td>
+      <td>${tag(r.result)}${r.attempts > 1 ? `<span class="muted" title="当天第 ${r.attempts} 次运行"> ×${r.attempts}</span>` : ''}</td>
       <td class="${r.gained_points > 0 ? 'pos' : 'muted'}">${r.gained_points > 0 ? '+' + r.gained_points : '—'}</td>
       <td class="num muted">${r.points_before}<span class="arrow">${Icon('arrow', 12)}</span><b class="after">${r.points_after}</b></td>
       <td class="num muted">${r.streak_days} 天</td>
     </tr>`).join('');
+  const last = (a.fail_list || [])[0];
+  const validity = a.validity ? `<p class="hint">积分时效：${esc(a.validity.note || a.validity.kind)}。平台没报过期日时，过期提醒按这条规则估算。</p>` : '';
   openModal(`${a.alias} · 签到明细`, `
     <div class="summary">
       ${avatar(a.alias, a.platform)}
       <div class="summary-grid">
         <div><span>当前积分</span><b>${a.points_after ?? 0}</b></div>
-        <div><span>连续签到</span><b>${a.streak_days} 天</b></div>
+        <div><span>${a.streak_source === 'local' ? '本期累计' : '连续签到'}</span><b>${a.streak_days} 天</b></div>
         <div><span>累计签到</span><b>${a.total_days} 天</b></div>
         <div><span>成功 / 失败</span><b>${(a.success_list || []).length} / ${(a.fail_list || []).length}</b></div>
       </div>
     </div>
+    ${last ? `<p class="hint">最近一次没签成（${esc(last.date)}，${esc(TAG_TEXT[last.result] || last.result)}）：${esc((last.reason || []).join('；'))}</p>` : ''}
+    ${validity}
+    <div class="section-h"><span>余额趋势</span>
+      <span class="trend-days">
+        ${[7, 14, 30].map(d => `<button class="chip chip-btn${d === 14 ? ' active' : ''}" type="button"
+          data-act="trend-days" data-id="${a.id}" data-days="${d}">${d} 天</button>`).join('')}
+      </span></div>
+    <div class="chart" data-chart="balance"></div>
+    <p class="hint" data-note="balance">正在读取余额记录…</p>
+    ${growthSection(a, actions, catalog)}
+    <div class="section-h"><span>签到记录</span></div>
     <div class="table-wrap"><table>
       <thead><tr><th>日期</th><th>结果</th><th>获得</th><th>积分变化</th><th>连续</th></tr></thead>
       <tbody>${rows || emptyRow(5, '暂无签到记录')}</tbody>
-    </table></div>`);
+    </table></div>`, true);
+  drawBalanceTrend(a.id, 14);
+}
+
+// 账号详情里的余额趋势：切 7 / 14 / 30 天只重画这张图
+async function drawBalanceTrend(id, days) {
+  const root = document.querySelector('#modal-root [data-chart="balance"]');
+  const note = document.querySelector('#modal-root [data-note="balance"]');
+  if (!root) return;
+  let t;
+  try { t = await API.creditTrend(id, days); } catch (err) { if (note) note.textContent = '余额趋势读取失败：' + err.message; return; }
+  if (note) {
+    const full = t.coverage.observed === t.coverage.days;
+    note.textContent = t.empty
+      ? '这个账号还没有余额快照：跑一次「刷新余额」或签到后就会记录每天的真实余额。'
+      : `${t.coverage.observed}/${t.coverage.days} 天取到过平台余额${full ? '' : '，其余沿用上一次'}；`
+        + (t.change === null ? '暂时算不出变化。' : `这段时间${t.change >= 0 ? '多了 ' + t.change : '少了 ' + Math.abs(t.change)} 分。`);
+  }
+  if (t.empty) { root.innerHTML = ''; return; }
+  renderChart(root, t.points.map(p => ({ label: p.date.slice(5), value: p.balance, observed: p.observed })), {
+    tip: p => `<b>${p.value}</b> 积分 · ${esc(p.label)}${p.observed ? '' : '（沿用上次快照）'}`,
+  });
+}
+
+// 成长中心：每个子项一行，写明它在设置里是自动还是只查。只查不做的子项只有「查询」，没有「执行」——
+// 后端对这类执行请求同样会拒绝，这里的按钮只是不让人白点一次
+function growthSection(a, actions, catalog) {
+  const growth = catalog.growth;
+  // 已实装的平台上没有成长中心的（Trae、Qoder、百度搭子）不显示；演示账号走 Mock，可以试
+  if (!growth || (a.real && !catalog.actions.find(x => x.key === 'growth').platforms.includes(a.platform))) return '';
+  const others = actions.filter(r => r.action !== 'growth').slice(0, 8);
+  const rows = growth.items.map(item => {
+    const record = actions.find(r => r.action === 'growth' && r.target === item.key);
+    const notes = (record?.detail_json?.notes || []).join('；') || record?.detail_json?.message || '';
+    const day = record && record.checkin_date !== localToday() ? ` <span class="muted num">${record.checkin_date}</span>` : '';
+    const buttons = item.mode === 'off' ? '<span class="muted">已关闭</span>'
+      : `<button class="btn sm" data-act="growth-run" data-id="${a.id}" data-item="${item.key}" data-mode="inspect">${Icon('search', 13)}查询</button>` +
+        (item.mode === 'auto' ? `<button class="btn sm primary" data-act="growth-run" data-id="${a.id}" data-item="${item.key}" data-mode="auto">${Icon('play', 13)}执行</button>` : '');
+    return `<tr>
+      <td class="wrap name"><b>${esc(item.name)}</b>${item.irreversible ? tag('orange', '不可逆') : ''}<small>${esc(item.hint)}</small></td>
+      <td>${tag(item.mode === 'auto' ? 'ok' : 'none', MODE_NAME[item.mode])}</td>
+      <td>${record ? resultTag(record) + day : '<span class="muted">—</span>'}</td>
+      <td class="wrap">${esc(notes)}</td>
+      <td style="text-align:right;white-space:nowrap">${buttons}</td>
+    </tr>`;
+  }).join('');
+  const otherRows = others.map(r => `<tr>
+      <td>${esc(ACTION_NAME[r.action] || r.action)}${r.target ? `<span class="muted"> ${esc((r.detail_json || {}).name || r.target)}</span>` : ''}</td>
+      <td class="num muted">${r.checkin_date}</td><td>${resultTag(r)}</td>
+      <td class="${r.gained_points > 0 ? 'pos' : r.gained_points < 0 ? 'neg' : 'muted'}">${r.gained_points > 0 ? '+' + r.gained_points : r.gained_points < 0 ? r.gained_points : '—'}</td>
+      <td class="wrap">${esc((r.detail_json || {}).message || '')}</td></tr>`).join('');
+  return `<div class="section-h"><span>成长中心</span>
+      <span class="card-hint">每个账号每天最多 ${growth.daily_write_cap} 个写请求 · 开关在「通知与平台」里改</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>子项</th><th>设置</th><th>最近结果</th><th>明细</th><th></th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    ${otherRows ? `<div class="section-h" style="margin-top:18px"><span>其他动作记录</span></div>
+      <div class="table-wrap"><table><thead><tr><th>动作</th><th>日期</th><th>结果</th><th>积分</th><th>说明</th></tr></thead>
+      <tbody>${otherRows}</tbody></table></div>` : ''}`;
+}
+
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+async function runGrowth(btn) {
+  const execute = btn.dataset.mode === 'auto';
+  const item = _catalog.growth.items.find(i => i.key === btn.dataset.item);
+  try {
+    const r = await withLoading(btn, () => API.runAction(+btn.dataset.id, { action: 'growth', items: [btn.dataset.item], mode: execute ? 'auto' : 'inspect' }));
+    const u = r.data[0];
+    // 结果说明多半已带着子项名，别重复一遍
+    const text = u.message.startsWith(item.name) ? u.message : `${item.name}：${u.message}`;
+    toast(`${text}${u.gained_points > 0 ? `（+${u.gained_points}）` : ''}`, r.ok ? 'ok' : 'err');
+    await render(current);
+    openAccountDetail(+btn.dataset.id);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// ---------------------------------------------------------------- 添加账号 / 更新凭据
+function platformOptions() {
+  const real = _platforms.filter(p => p.real), others = _platforms.filter(p => !p.real);
+  const opt = p => `<option value="${esc(p.key)}">${esc(p.name)}${p.real ? '' : '（' + esc(p.tier_label || '演示') + '）'}</option>`;
+  return `<optgroup label="已实装 · 可真实签到">${real.map(opt).join('')}</optgroup>
+    <optgroup label="其他平台（演示 / 未实装）">${others.map(opt).join('')}</optgroup>`;
+}
+
+function platformSummary(p) {
+  const editions = Object.entries(p.editions || {});
+  const name = keys => keys.map(k => EDITION_NAME[k] || k).join('、');
+  const notes = [];
+  if (p.real) {
+    const withCheckin = editions.filter(([, v]) => v.checkin).map(([k]) => k);
+    const without = editions.filter(([, v]) => !v.checkin).map(([k]) => k);
+    if (withCheckin.length) notes.push(`${name(withCheckin)}有每日签到，可以自动领取`);
+    if (without.length) notes.push(`${name(without)}没有签到活动，只能查余额`);
+  } else if (p.tier === 'none') {
+    notes.push('这个平台没有签到机制，添加后不会产生签到记录');
+  } else {
+    notes.push('这个平台还没有实装真实签到，签到时会如实显示"未实装"');
+  }
+  return [p.note, ...notes].filter(Boolean).join('；');
+}
+
+// 凭据字段由后端的平台目录给出：secret 渲染成密码框，wide 渲染成多行
+function credentialFields(p) {
+  const fields = (p && p.fields) || [];
+  if (!fields.length) {
+    return `<label class="field span-2">凭据（JSON，可选；已实装的平台之外只用于演示）<textarea id="cred-raw" rows="5" autocomplete="off"
+      placeholder='{"mock": true, "points": 100, "signin_points": 10}'></textarea></label>`;
+  }
+  const one = f => {
+    const id = 'cred-' + f.key, req = f.required ? ' required' : '';
+    if (f.type === 'select') {
+      return `<label class="field">${esc(f.label)}<select id="${id}"${req}>${f.options.map(o =>
+        `<option value="${esc(o)}">${esc(EDITION_NAME[o] || o)}</option>`).join('')}</select></label>`;
+    }
+    if (f.wide) return `<label class="field span-2">${esc(f.label)}<textarea id="${id}" rows="3" autocomplete="off"${req}></textarea></label>`;
+    return `<label class="field">${esc(f.label)}<input id="${id}" type="${f.secret ? 'password' : 'text'}" autocomplete="new-password"${req}></label>`;
+  };
+  return fields.map(one).join('');
+}
+
+function readCredential(p) {
+  const fields = (p && p.fields) || [];
+  if (!fields.length) {
+    const raw = (document.getElementById('cred-raw')?.value || '').trim();
+    if (raw) {
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch { parsed = null; }
+      if (!parsed || typeof parsed !== 'object') throw new Error('凭据必须是 JSON 对象');
+    }
+    return raw || null;
+  }
+  const cred = {};
+  for (const f of fields) {
+    const value = (document.getElementById('cred-' + f.key)?.value || '').trim();
+    if (value) cred[f.key] = value;
+    else if (f.required) throw new Error(`请填写${f.label}`);
+  }
+  return JSON.stringify(cred);
+}
+
+// 国内版、国际版登录入口不同的平台，登录前要先选版本。凭据表单里已经有版本下拉的（Qoder）直接用那一个
+function loginEditionField(p) {
+  const hasField = (p.fields || []).some(f => f.key === 'edition');
+  if (!(p.login && p.login.editions) || hasField) return '';
+  return `<label class="login-edition">版本<select data-role="login-edition">${['cn', 'intl'].map(k =>
+    `<option value="${k}">${EDITION_NAME[k]}</option>`).join('')}</select></label>`;
+}
+
+// 两种免手填的方式放在同一个区块里：读本机客户端的登录态、在浏览器里登录后自动写入。
+// target 有值时写入已有账号（覆盖凭据），否则属于"添加账号"流程
+function loginOptionsBox(p, target) {
+  if (!p || (!p.local_import && !p.login)) return '';
+  const t = target ? ` data-target="${target}"` : '';
+  const buttons = [
+    p.local_import ? `<button class="btn sm" data-act="scan-local"${t}>${Icon('sparkles', 13)}从本机客户端导入</button>` : '',
+    p.login ? `<button class="btn sm primary" data-act="start-login"${t}>${Icon('play', 13)}浏览器登录</button>` : '',
+  ].filter(Boolean).join('');
+  const hints = [
+    p.local_import && '读取这台电脑上已登录客户端的登录态（只读，不改客户端文件）',
+    p.login && p.login.hint,
+  ].filter(Boolean).join('；');
+  return `<div class="local-import" data-platform="${esc(p.key)}">${loginEditionField(p)}${buttons}
+    <span class="hint">${esc(hints)}</span><div class="scan-result"></div></div>`;
+}
+
+function renderAddPlatform() {
+  const p = _platforms.find(x => x.key === document.getElementById('add-platform')?.value);
+  if (!p) return;
+  document.getElementById('add-platform-body').innerHTML = `
+    <p class="hint">${esc(platformSummary(p))}</p>${loginOptionsBox(p)}`;
+  document.getElementById('add-cred').innerHTML = credentialFields(p);
+}
+
+async function openAddAccount() {
+  await getPlatforms();
+  openModal('添加账号', `
+    <label class="field">平台<select id="add-platform" data-change="add-platform">${platformOptions()}</select></label>
+    <div id="add-platform-body"></div>
+    <label class="field">账号名称<input id="add-alias" placeholder="例如：主号、工作号" maxlength="40"></label>
+    <div class="form-grid" id="add-cred"></div>
+    <div class="form-foot stick"><span class="hint">凭据在本机加密保存，不会回显。</span>
+      <span style="display:flex;gap:8px"><button class="btn" data-act="save-account">保存</button>
+      <button class="btn primary" data-act="save-account" data-test="1">${Icon('check', 14)}保存并测试</button></span></div>`);
+  renderAddPlatform();
+}
+
+async function openCredentialEditor(id) {
+  const [accts] = await Promise.all([API.accounts(), getPlatforms()]);
+  const a = accts.find(x => x.id === id);
+  if (!a) return toast('账号不存在', 'err');
+  const p = _platforms.find(x => x.key === a.platform);
+  openModal(`更新凭据 · ${a.alias}`, `
+    <p class="hint">已保存的凭据不会回显：在下面重新填写，或者用浏览器登录 / 本机客户端导入覆盖。</p>
+    ${loginOptionsBox(p, a.id)}
+    <div class="form-grid" id="add-cred">${credentialFields(p)}</div>
+    <div class="form-foot stick"><button class="btn" data-act="close-modal">取消</button>
+      <button class="btn primary" data-act="save-credential" data-id="${a.id}" data-platform="${esc(a.platform)}">${Icon('check', 14)}保存并测试</button></div>`);
+}
+
+async function probeAccount(id) {
+  try {
+    const r = await API.probeAccount(id);
+    const points = r.data && r.data.points != null ? `，余额 ${r.data.points}` : '';
+    toast(r.ok ? `登录态正常${points}` : r.message, r.ok ? 'ok' : 'err');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function scanLocal(btn) {
+  const box = btn.closest('.local-import');
+  const platform = _platforms.find(p => p.key === box.dataset.platform);
+  let items;
+  try { items = await withLoading(btn, () => API.scanLocal(platform.key)); }
+  catch (err) { return toast(err.message, 'err'); }
+  const out = box.querySelector('.scan-result');
+  if (!items.length) {
+    out.innerHTML = `<p class="hint">这台电脑上没有找到 ${esc(platform.name)} 的登录态。请先安装客户端并登录一次，再点一遍。</p>`;
+    return;
+  }
+  const target = btn.dataset.target ? ` data-target="${btn.dataset.target}"` : '';
+  out.innerHTML = items.map(i => {
+    const detail = i.error || i.note || (i.edition ? `版本：${EDITION_NAME[i.edition] || esc(i.edition)}` : '');
+    return `<div class="channel"><div class="row-main"><b>${esc(i.label)}</b><small>${esc(detail)}</small></div>
+      ${i.ready ? tag('ok', '可导入') : tag('failed', '不可导入')}
+      ${i.ready ? `<button class="btn sm primary" data-act="import-local" data-source="${esc(i.source)}"${target}>导入</button>` : ''}</div>`;
+  }).join('');
+}
+
+async function importLocal(btn) {
+  const platform = btn.closest('.local-import').dataset.platform;
+  const target = btn.dataset.target;
+  const body = { platform, source: btn.dataset.source, ...(target ? { account_id: target } : {}) };
+  try {
+    await withLoading(btn, () => API.importLocal(body));
+    toast(target ? '已用本机登录态更新凭据' : '已导入账号');
+    closeModal();
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// ---------------------------------------------------------------- 浏览器登录
+function waitingMarkup(s) {
+  return `<div class="login-wait">
+    <p class="hint" data-role="status">${esc(s.message)}</p>
+    <div class="field">登录链接（浏览器没有自动打开时，复制到浏览器里打开）
+      <span class="login-url"><input readonly value="${esc(s.url)}" data-role="url" aria-label="登录链接">
+        <button class="btn sm" data-act="copy-login-url">复制</button><button class="btn sm" data-act="open-login-url">打开</button></span></div>
+    ${s.kind === 'oauth' ? `<div class="field">登录后页面没有自动跳回来（浏览器不在这台电脑上时）：把地址栏里以 http://127.0.0.1 开头的完整链接粘到这里
+      <span class="login-url"><input placeholder="http://127.0.0.1:…/authorize?…" data-role="callback" aria-label="回调链接">
+        <button class="btn sm" data-act="paste-callback">提交</button></span></div>` : ''}
+    <div><button class="btn sm ghost" data-act="cancel-login">取消登录</button></div></div>`;
+}
+
+async function startLogin(btn) {
+  const box = btn.closest('.local-import');
+  const modal = box.closest('.modal');
+  const p = _platforms.find(x => x.key === box.dataset.platform);
+  const body = { platform: p.key, options: {}, ...(btn.dataset.target ? { account_id: btn.dataset.target } : {}) };
+  const alias = (modal.querySelector('#add-alias')?.value || '').trim();
+  if (alias) body.alias = alias;
+  if ((p.login.needs || []).includes('device_id')) {
+    const deviceId = (modal.querySelector('#cred-device_id')?.value || '').trim();
+    if (!deviceId) return toast('请先填写设备号：浏览器登录不会注册设备，要用装过 Trae 客户端的机器上的那个号', 'err');
+    body.options.device_id = deviceId;
+  }
+  const edition = modal.querySelector('#cred-edition')?.value || box.querySelector('[data-role=login-edition]')?.value;
+  if (edition) body.options.edition = edition;
+  let session;
+  try { session = await withLoading(btn, () => API.startLogin(body)); }
+  catch (err) { return toast(err.message, 'err'); }
+  box.querySelector('.scan-result').innerHTML = waitingMarkup(session);
+  box.dataset.session = session.session_id;
+  delete box.dataset.done;
+  pollLogin(box, session.session_id);
+}
+
+// 轮询只认发起时的那一个会话；这次登录有了结论（成功 / 失败 / 取消）就停，
+// 之后服务端回的"会话不存在"不会把面板上的结论盖掉
+async function pollLogin(box, session) {
+  const panel = box.querySelector('.login-wait');
+  if (!panel || box.dataset.done || box.dataset.session !== session) return;   // 弹窗关了、已有结论、或期间发起了新的一次
+  let r;
+  try { r = await API.loginStatus(session); }
+  catch (err) {
+    if (!box.dataset.done && box.dataset.session === session) panel.querySelector('[data-role=status]').textContent = err.message;
+    return;
+  }
+  if (box.dataset.done || box.dataset.session !== session) return;
+  if (r.status === 'pending') {
+    panel.querySelector('[data-role=status]').textContent = r.message;
+    setTimeout(() => pollLogin(box, session), 2000);
+    return;
+  }
+  handleLoginResult(box, r);
+}
+
+async function handleLoginResult(box, r) {
+  const panel = box.querySelector('.login-wait');
+  if (r.status === 'pending') { pollLogin(box, box.dataset.session); return; }
+  box.dataset.done = '1';
+  if (r.status === 'failed') {
+    panel.querySelector('[data-role=status]').textContent = `${r.message}。可以重新点「浏览器登录」`;
+    panel.querySelector('[data-act=cancel-login]')?.remove();
+    panel.querySelector('[data-role=callback]')?.closest('.field')?.remove();     // 会话已结束，再粘也没有用
+    return;
+  }
+  const updating = !!box.querySelector('[data-act="start-login"]').dataset.target;
+  closeModal();
+  const probe = r.probe || {};
+  if (probe.ok) {
+    const points = probe.data && probe.data.points != null ? `，余额 ${probe.data.points}` : '';
+    toast(`${updating ? '凭据已更新' : '已添加'} ${r.account.alias}，登录态正常${points}`);
+  } else {
+    toast(`已写入 ${r.account.alias}，但测试连接没通过：${probe.message || '未知原因'}`, 'err');
+  }
+  await render(current);
+}
+
+async function cancelLogin(btn) {
+  const box = btn.closest('.local-import');
+  try {
+    await API.cancelLogin(box.dataset.session);
+    if (box.dataset.done) return;                 // 取消请求还在路上时登录恰好成功了：以成功为准
+    box.dataset.done = '1';
+    box.querySelector('.login-wait')?.remove();
+    toast('已取消登录');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function copyLoginUrl(btn) {
+  const input = btn.parentElement.querySelector('input');
+  try { await navigator.clipboard.writeText(input.value); toast('登录链接已复制'); }
+  catch { input.select(); toast('请按 Ctrl+C 复制选中的链接'); }
+}
+
+function openLoginUrl(btn) {
+  window.open(btn.parentElement.querySelector('input').value, '_blank');
+}
+
+async function pasteCallback(btn) {
+  const box = btn.closest('.local-import');
+  const value = btn.parentElement.querySelector('input').value.trim();
+  if (!value) return toast('请先粘贴回调链接', 'err');
+  if (box.dataset.done) return toast('这次登录已经结束，请重新点「浏览器登录」', 'err');
+  try { handleLoginResult(box, await withLoading(btn, () => API.loginCallback(box.dataset.session, value))); }
+  catch (err) { toast(err.message, 'err'); }
+}
+
+async function saveAccount(btn) {
+  const platform = _platforms.find(p => p.key === document.getElementById('add-platform')?.value);
+  let credential;
+  try { credential = readCredential(platform); }
+  catch (err) { return toast(err.message, 'err'); }
+  const alias = (document.getElementById('add-alias')?.value || '').trim();
+  if (!alias) return toast('请填写账号名称', 'err');
+  const body = { platform: platform.key, alias, credential_ref: credential || '' };
+  try {
+    const a = await withLoading(btn, () => API.addAccount(body));
+    closeModal();
+    if (btn.dataset.test) await probeAccount(a.id);
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function saveCredential(btn) {
+  const platform = _platforms.find(p => p.key === btn.dataset.platform);
+  let credential;
+  try { credential = readCredential(platform); }
+  catch (err) { return toast(err.message, 'err'); }
+  if (!credential) return toast('请填写凭据，或用「从本机客户端导入」', 'err');
+  const id = +btn.dataset.id;
+  try {
+    await withLoading(btn, () => API.updateAccount(id, { credential_ref: credential }));
+    closeModal();
+    await probeAccount(id);
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
 }

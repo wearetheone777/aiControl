@@ -4,14 +4,17 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const TAG_CLASS = {
   ok: 'ok', success: 'ok', green: 'ok', sent: 'ok',
   already: 'gray', skipped: 'gray', pending: 'gray', expired: 'gray', none: 'gray',
-  failed: 'failed', no_session: 'failed', red: 'failed',
-  orange: 'orange', warn: 'orange', partial: 'orange', notified: 'orange',
-  accent: 'accent', running: 'accent',
+  inactive: 'gray', no_entry: 'gray', unsupported: 'gray',
+  failed: 'failed', no_session: 'failed', red: 'failed', restricted: 'failed', channel_blocked: 'failed',
+  orange: 'orange', warn: 'orange', partial: 'orange', notified: 'orange', cooldown: 'orange', device_rejected: 'orange',
+  accent: 'accent', running: 'accent', dry_run: 'accent',
 };
 const TAG_TEXT = {
   ok: '成功', already: '已签到', failed: '失败', no_session: '登录失效',
   sent: '已发送', skipped: '已跳过', pending: '待发送', partial: '部分成功',
   success: '成功', running: '运行中',
+  inactive: '无签到活动', cooldown: '稍后重试', device_rejected: '设备号已用', no_entry: '未实装', dry_run: '演练',
+  restricted: '账号受限', channel_blocked: '渠道拦截', unsupported: '不支持',
 };
 const tag = (status, text) =>
   `<span class="tag ${TAG_CLASS[status] || 'gray'}">${esc(text ?? TAG_TEXT[status] ?? status)}</span>`;
@@ -35,9 +38,10 @@ function toast(msg, type = 'ok') {
 }
 
 const _onEsc = e => { if (e.key === 'Escape') closeModal(); };
-function openModal(title, body) {
+// wide：放宽表格的弹窗（账号详情、执行日志），默认宽度放不下五列
+function openModal(title, body, wide = false) {
   const root = document.getElementById('modal-root');
-  root.innerHTML = `<div class="modal-mask"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+  root.innerHTML = `<div class="modal-mask"><div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <div class="modal-h"><h3>${esc(title)}</h3><button class="icon-btn" data-close aria-label="关闭">${Icon('x', 16)}</button></div>
     <div class="modal-b">${body}</div></div></div>`;
   const mask = root.firstElementChild;
@@ -106,10 +110,22 @@ const platformName = key => {
   return hit ? hit.name : key;
 };
 
+let _catalog = {}, _catalogReq;
+// 动作目录 + 成长中心设置：用到时取一次；设置改过后用 getActions(true) 重新取
+function getActions(refresh = false) {
+  if (refresh || !_catalogReq) {
+    _catalogReq = API.actions().then(list => (_catalog = list)).catch(err => { _catalogReq = null; throw err; });
+  }
+  return _catalogReq;
+}
+
 // 面积趋势图：按容器宽度绘制，悬停显示引导线与数值
 let _chartSeq = 0;
-function renderChart(root, pts) {
+// pts: [{label, value, observed?}]；opts.unit 是提示里的量词，opts.tip 可以整段自定义提示。
+// observed === false 的点（余额沿用之前一次的快照）画成空心，免得把"没有新数据"看成"余额没变"。
+function renderChart(root, pts, opts = {}) {
   if (!root || !pts.length) return;
+  const tipText = opts.tip || (p => `<b>${p.value}</b> ${esc(opts.unit || '次成功')} · ${esc(p.label)}`);
   let lastW = 0;
   const draw = () => {
     const w = Math.max(280, Math.floor(root.clientWidth));
@@ -137,7 +153,9 @@ function renderChart(root, pts) {
       `<text x="${pl - 10}" y="${base + 4}" text-anchor="end" class="ax">0</text>`,
       `<path d="${line} L${lx},${base} L${P[0][0]},${base} Z" fill="url(#${gid})"/>`,
       `<path d="${line}" fill="none" stroke="#4f6bf5" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>`,
-      ...P.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3" fill="#fff" stroke="#aab7fb" stroke-width="2"/>`),
+      ...P.map(([x, y], i) => pts[i].observed === false
+        ? `<circle cx="${x}" cy="${y}" r="2.5" fill="#fff" stroke="#d5daea" stroke-width="2"/>`
+        : `<circle cx="${x}" cy="${y}" r="3" fill="#fff" stroke="#aab7fb" stroke-width="2"/>`),
       ...(pts[P.length - 1].value > 0 ? [`<circle cx="${lx}" cy="${ly}" r="10" fill="#4f6bf5" opacity=".14"/>`,
         `<circle cx="${lx}" cy="${ly}" r="4.5" fill="#4f6bf5"/>`,
         `<text x="${lx}" y="${ly - 14}" text-anchor="end" class="ax val">${pts[P.length - 1].value}</text>`] : []),
@@ -158,7 +176,7 @@ function renderChart(root, pts) {
       guide.setAttribute('x1', px); guide.setAttribute('x2', px); guide.setAttribute('opacity', 1);
       halo.setAttribute('cx', px); halo.setAttribute('cy', py); halo.setAttribute('opacity', .16);
       hd.setAttribute('cx', px); hd.setAttribute('cy', py); hd.setAttribute('opacity', 1);
-      tip.innerHTML = `<b>${pts[idx].value}</b> 次成功 · ${esc(pts[idx].label)}`;
+      tip.innerHTML = tipText(pts[idx]);
       tip.style.left = Math.min(86, Math.max(14, px / w * 100)) + '%';
       tip.style.top = py / H * 100 + '%';
       tip.style.opacity = 1;

@@ -166,6 +166,17 @@ td.muted b{color:var(--text)}
 .pts{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;margin-right:4px;white-space:nowrap}
 .pts small{font-size:11px;font-weight:400;color:var(--text-3);margin-left:3px}
 .pts.danger{color:var(--danger)}
+/* 待办清单：左侧色带标严重程度，图标跟着变色；空状态居中一句 */
+.row.todo{gap:10px}
+.row.todo .icon{flex:none;color:var(--text-3)}
+.row.todo.warn{box-shadow:inset 3px 0 0 var(--warn);padding-left:11px}
+.row.todo.critical{box-shadow:inset 3px 0 0 var(--danger);padding-left:11px}
+.row.todo.warn .icon{color:var(--warn)}
+.row.todo.critical .icon{color:var(--danger)}
+.row.todo .btn{flex:none}
+.all-clear{display:flex;align-items:center;justify-content:center;gap:8px;padding:28px 0;color:var(--ok);font-size:13px}
+/* 账号详情：余额趋势的天数切换贴在分节标题右侧 */
+.trend-days{display:inline-flex;gap:6px;margin-left:auto}
 .channel{display:flex;align-items:center;gap:12px;padding:13px 0;border-top:1px solid var(--line)}
 .card-b>.channel:first-child{border-top:0}
 .card-b>.channel:last-of-type{border-bottom:1px solid var(--line);margin-bottom:14px}
@@ -200,6 +211,47 @@ td.muted b{color:var(--text)}
 .log-head{display:flex;align-items:center;gap:10px;font-size:12px;margin-bottom:7px}
 .log{background:#fbfbfc;border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-family:var(--mono);font-size:11.5px;line-height:1.75;color:var(--text-2);white-space:pre-wrap;max-height:220px;overflow:auto}
 
+/* ---------- 任务编辑 / 执行日志 / 成长中心 ---------- */
+.chip.orange{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+button.chip{cursor:pointer;font:inherit;transition:filter .14s}
+button.chip:hover{filter:brightness(.95)}
+.cron-row{display:flex;align-items:center;gap:12px;margin-top:5px}
+.cron-row input{flex:1;min-width:0;margin-top:0}
+.cron-row .hint{flex:none}
+.danger-text{color:var(--danger)}
+.btn.ghost.danger{color:var(--danger)}
+.btn.ghost.danger:hover{background:var(--danger-soft)}
+.check-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:14px}
+.check{display:flex;align-items:flex-start;gap:10px;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:11px;cursor:pointer;transition:background .14s,border-color .14s,opacity .14s}
+.check:hover{background:var(--surface-2);border-color:var(--line-2)}
+.check.off{opacity:.5;cursor:not-allowed}
+.check.off:hover{background:transparent;border-color:var(--line)}
+.check input[type=checkbox]{flex:none;width:16px;height:16px;margin:3px 0 0;padding:0;border-radius:4px;accent-color:var(--accent)}
+.check>span{flex:1 1 auto;min-width:0;font-size:13px}
+.check b{display:block;font-weight:500;line-height:1.4}
+.check b .tag{margin-left:6px}
+.check small{display:block;margin-top:2px;font-size:11.5px;line-height:1.5;color:var(--text-3)}
+.check select{flex:none;width:auto;min-width:104px;height:30px;margin-top:3px;padding:0 8px;font-size:12.5px}
+.check.inline{display:inline-flex;align-items:center;gap:8px;padding:0;border:0;border-radius:0}
+.check.inline:hover{background:transparent;border-color:transparent}
+.check.inline input[type=checkbox]{margin:0}
+.growth-items{margin-top:14px;padding-top:14px;border-top:1px dashed var(--line)}
+.section-h{display:flex;align-items:center;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;margin:18px 0 10px;font-size:13.5px;font-weight:600}
+td.wrap{white-space:normal;min-width:200px;line-height:1.5}
+td.wrap.name{min-width:220px}
+td.wrap.name b{font-weight:600}
+td.wrap.name small{display:block;margin-top:2px;font-size:12px;color:var(--text-3)}
+/* 执行日志：每次运行一个可展开的折叠块，展开后是逐项结果表和文字日志 */
+.run{border:1px solid var(--line);border-radius:12px;margin-bottom:10px;overflow:hidden}
+.run summary{display:flex;align-items:center;gap:10px;padding:10px 14px;font-size:12.5px;cursor:pointer;list-style:none;background:var(--surface-2)}
+.run summary::-webkit-details-marker{display:none}
+.run summary b{font-weight:600;color:var(--text)}
+.run summary::after{content:"";flex:none;width:7px;height:7px;margin-left:auto;padding:2.5px;border:solid var(--text-3);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);transition:transform .16s}
+.run[open] summary::after{transform:rotate(-135deg)}
+.run-body{padding:12px 14px}
+.run-body .log{margin-top:12px;max-height:260px}
+.growth-mode{flex:none;width:132px}
+
 /* ---------- 抽奖卡片 ---------- */
 .lottery{padding:18px 20px 16px}
 .lottery-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -224,21 +276,61 @@ legend{padding:0;margin-bottom:12px;font-size:13.5px;font-weight:600;color:var(-
 .field{display:block;font-size:12.5px;color:var(--text-2)}
 .field+.field,.field+.field-row,.field-row+.field{margin-top:11px}
 .field input{display:block;width:100%;margin-top:5px}
+.field select,.field textarea{display:block;width:100%;margin-top:5px}
+textarea{padding:8px 10px;border:1px solid var(--line-2);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;font-size:13px;line-height:1.6;outline:none;resize:vertical;transition:border-color .15s,box-shadow .15s}
+textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.form-grid .span-2{grid-column:1/-1}
+.form-grid{margin-top:14px}
+/* 从本机客户端导入登录态 */
+.local-import{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-top:14px;padding:12px 14px;border:1px dashed var(--line-2);border-radius:12px}
+.local-import .scan-result{width:100%}
+.local-import .channel{width:100%}
+.local-import .channel:first-child{border-top:0}
+.local-import .channel:last-child{padding-bottom:0}
+/* 浏览器登录：等待进度与登录链接 */
+.login-edition{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-2);white-space:nowrap}
+.login-edition select{height:30px;padding:0 8px;font-size:12.5px}
+.login-wait{width:100%;margin-top:10px;padding-top:12px;border-top:1px dashed var(--line-2)}
+.login-wait .hint{color:var(--text-2)}
+.login-wait .field+.field{margin-top:10px}
+.login-url{display:flex;gap:8px;margin-top:5px}
+.login-url input{flex:1;min-width:0;margin-top:0}
+.card-h .btn{margin-left:auto}
 .field-label{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .secret-wrap{display:flex;gap:8px;align-items:center;margin-top:5px}
 .secret-wrap input{flex:1;min-width:0;margin-top:0}
 .field-row{display:grid;grid-template-columns:minmax(0,1fr) 104px;gap:10px}
 .form-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
-.thresh{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-2);flex-wrap:wrap}
-.thresh input{width:64px;text-align:center;font-variant-numeric:tabular-nums}
 fieldset .hint{margin-top:12px}
+/* 通知设置：告警事件一张卡 + 按渠道分组的表单 + 保存栏 */
+.notify-form{display:flex;flex-direction:column;gap:16px}
+/* 渠道卡片各按自身内容的高度排（邮件字段多、企业微信只有一个），同一行不互相拉齐 */
+.channels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
+.card-h-actions{display:inline-flex;align-items:center;gap:8px;flex:none;margin-left:auto}
+.card-title .icon{margin-right:6px;color:var(--accent)}
+/* 卡片头放不下时（标题长 + 标签 + 按钮）操作区整体换到下一行，不让标题从字中间断开 */
+.channel-card .card-h{flex-wrap:wrap}
+.channel-card .card-title{white-space:nowrap}
+.channel-card .card-b{display:flex;flex-direction:column;gap:12px}
+.channel-card .hint{margin:0}
+.notify-nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px}
+.notify-foot{margin-top:0;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.notify-foot .hint{max-width:760px}
+.chip-btn{cursor:pointer;font:inherit;transition:background .14s,color .14s}
+.chip-btn:hover{background:var(--surface-2);border-color:var(--line-2)}
+.chip-btn.active{background:var(--accent-soft);color:var(--accent);border-color:transparent;font-weight:600}
+/* 日报预览：一行一条 */
+.report-lines{margin:12px 0 0;padding-left:18px;font-size:13px;line-height:1.8;color:var(--text)}
 
 /* ---------- 弹窗 / 提示 / 骨架 ---------- */
 .modal-mask{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:24px;background:rgba(22,24,29,.32);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);animation:fade .16s ease}
 .modal{width:min(660px,100%);max-height:min(80vh,760px);overflow:auto;background:var(--surface);border-radius:18px;box-shadow:var(--shadow-lg);animation:pop .22s cubic-bezier(.2,.9,.3,1.08)}
-.modal-h{display:flex;align-items:center;justify-content:space-between;padding:18px 22px 10px}
+.modal.wide{width:min(940px,100%)}
+.modal-h{display:flex;align-items:center;justify-content:space-between;padding:18px 22px 10px;position:sticky;top:0;z-index:2;background:var(--surface)}
 .modal-h h3{font-size:15.5px;font-weight:600;letter-spacing:-.01em}
 .modal-b{padding:6px 22px 20px}
+/* 弹窗里的表单底栏吸底：表单再长，取消和保存也始终够得着 */
+.form-foot.stick{position:sticky;bottom:0;z-index:1;margin-top:16px;padding:12px 0;background:var(--surface)}
 .summary{display:flex;align-items:center;gap:14px;padding:6px 0 16px}
 .summary-grid{display:flex;gap:26px;flex-wrap:wrap}
 .summary-grid span{display:block;font-size:12px;color:var(--text-3)}
@@ -256,6 +348,7 @@ fieldset .hint{margin-top:12px}
 @media (max-width:1180px){
   .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid-2{grid-template-columns:minmax(0,1fr)}
+  .channels{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:860px){
   .form-grid{grid-template-columns:minmax(0,1fr)}
@@ -274,6 +367,9 @@ fieldset .hint{margin-top:12px}
   .stats,.stats.three{grid-template-columns:minmax(0,1fr)}
   .task{flex-wrap:wrap;gap:12px}
   .task-times{width:100%;justify-content:space-between}
+  .check-grid{grid-template-columns:minmax(0,1fr)}
+  .channels{grid-template-columns:minmax(0,1fr)}
+  .notify-nums{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
 /* 手机（安卓 WebView / 移动浏览器）：侧栏转为底部标签栏，内容单列 */
@@ -318,6 +414,10 @@ fieldset .hint{margin-top:12px}
   .modal{width:100%;max-height:90dvh;border-radius:20px 20px 0 0;animation:sheet .24s cubic-bezier(.2,.8,.2,1)}
   .modal-h{padding:16px 18px 8px}
   .modal-b{padding:6px 18px calc(20px + env(safe-area-inset-bottom))}
+  .check{flex-wrap:wrap}
+  .check select{width:100%;margin-top:6px}
+  .cron-row{flex-wrap:wrap}
+  .cron-row .hint{width:100%}
   .toast{bottom:calc(82px + env(safe-area-inset-bottom));max-width:calc(100vw - 28px)}
 }
 @keyframes sheet{from{opacity:0;transform:translateY(24px)}}
