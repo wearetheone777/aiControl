@@ -25,10 +25,11 @@ async function pageCredits() {
   const erows = exp.map(x => `<tr>
       <td><div class="cell-person">${avatar(x.alias, x.platform)}<div><b>${esc(x.alias)}</b><small>${esc(x.platform)}</small></div></div></td>
       <td class="num" style="font-weight:600;color:${tone(x.level)}">${x.points}</td>
-      <td class="num muted">${x.expire_at}</td>
+      <td class="num muted">${x.expire_at}${x.estimated ? `<span class="chip" style="margin-left:6px" title="平台没报过期日，按该平台公开的积分时效规则估算">估算</span>` : ''}</td>
       <td>${tag(x.level, x.days_left + ' 天')}</td>
       <td class="muted">${Object.keys(x.notified_flags || {}).length ? `<span class="chip">${Icon('bell', 12)}已提醒</span>` : '未提醒'}</td>
     </tr>`).join('');
+  const estimated = exp.filter(x => x.estimated).length;
 
   return `
     <div class="stats three">
@@ -44,7 +45,7 @@ async function pageCredits() {
       </table></div></div>
     </div>
     <div class="card">
-      <div class="card-h"><span class="card-title">过期清单</span><span class="card-hint">红色 ≤ 7 天 · 橙色 ≤ 30 天</span></div>
+      <div class="card-h"><span class="card-title">过期清单</span><span class="card-hint">红色 ≤ 7 天 · 橙色 ≤ 30 天${estimated ? ` · ${estimated} 笔为规则估算` : ''}</span></div>
       <div class="card-b" style="padding-top:8px"><div class="table-wrap"><table>
         <thead><tr><th>账号</th><th>积分</th><th>过期日</th><th>剩余</th><th>通知</th></tr></thead>
         <tbody>${erows || emptyRow(5, '暂无过期积分')}</tbody>
