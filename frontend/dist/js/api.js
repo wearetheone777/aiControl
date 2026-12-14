@@ -126,6 +126,7 @@ const API = {
   authInit: body => API.post('/api/auth/init', body),
   authRegister: body => API.post('/api/auth/register', body),
   authLogin: body => API.post('/api/auth/login', body),
+  changePassword: body => API.put('/api/auth/password', body),
   authLogout: () => API.post('/api/auth/logout'),
   authMe: () => API.get('/api/auth/me'),
   adminUsers: () => API.get('/api/admin/users'),

@@ -476,3 +476,27 @@ def test_delete_user_keep_and_mode_validation(client):
     assert db.one("SELECT owner_id FROM accounts WHERE id = ?", (acct["id"],))["owner_id"] == alice["id"]
     assert any(a["alias"] == "alice-acct" for a in client.get("/api/accounts", headers=_hdr(admin)).json())
     assert _login(client, "alice", "y" * 10).status_code == 403
+
+
+def test_user_can_change_own_password(client):
+    admin = _init(client)["token"]
+    _add_user(client, admin, "alice")
+    first = _user_token(client, "alice")
+    second = _user_token(client, "alice")
+    r = client.put("/api/auth/password",
+                   json={"current_password": "y" * 10, "new_password": "z" * 10},
+                   headers=_hdr(first))
+    assert r.status_code == 200, r.text
+    fresh = r.json()["token"]
+    # 改密码后所有旧会话失效
+    assert client.get("/api/accounts", headers=_hdr(first)).status_code == 401
+    assert client.get("/api/accounts", headers=_hdr(second)).status_code == 401
+    assert client.get("/api/accounts", headers=_hdr(fresh)).status_code == 200
+    assert _login(client, "alice", "z" * 10).status_code == 200
+    # 当前密码错误 / 新密码太短
+    assert client.put("/api/auth/password",
+                      json={"current_password": "wrong", "new_password": "q" * 10},
+                      headers=_hdr(fresh)).status_code == 403
+    assert client.put("/api/auth/password",
+                      json={"current_password": "z" * 10, "new_password": "short"},
+                      headers=_hdr(fresh)).status_code == 422

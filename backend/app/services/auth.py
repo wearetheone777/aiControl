@@ -421,6 +421,33 @@ def login(username: str, password: str, ip: str = "") -> dict:
     return {"token": token, "user": {**public_user(row), "owner_id": owner}}
 
 
+def change_password(user_id: int, current: str, new: str, ip: str = "") -> dict:
+    """用户自助改密码：校验当前密码，改完吊销全部旧会话并签发新会话。"""
+    row = get_user(user_id)
+    if not row:
+        raise AuthError(404, "用户不存在")
+    if not isinstance(current, str) or not current:
+        raise AuthError(422, "当前密码不能为空")
+    if not isinstance(new, str) or len(new) < 8:
+        raise AuthError(422, "新密码至少 8 位")
+    login_guard(row["username"], ip)
+    if not verify_password(current, row["password_hash"], row["salt"]):
+        login_failed(row["username"], ip)
+        raise AuthError(403, "当前密码不正确")
+    if current == new:
+        raise AuthError(422, "新密码不能和当前密码相同")
+    login_succeeded(row["username"], ip)
+    digest, salt = hash_password(new)
+    owner = int(row["owner_id"]) if row["owner_id"] is not None else int(row["id"])
+    with db.tx():
+        db.update("users", user_id, {"password_hash": digest, "salt": salt})
+        # 改完密码，其他设备上的旧会话立即失效；当前设备换一个新令牌
+        db.conn().execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    token = create_session(user_id, owner)
+    audit("password.change", "修改密码", user={"username": row["username"], "user_id": user_id}, ip=ip)
+    return {"token": token, "user": public_user(get_user(user_id))}
+
+
 # ---------- 全局设置 ----------
 
 def admin_settings() -> dict:

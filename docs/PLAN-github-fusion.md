@@ -915,7 +915,7 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - owner 隔离不是在 60+ 个 service 里逐个加 `WHERE owner_id`，而是在 `db.py` 的数据访问层做透明 SQL 重写（`db_scope.py`）：multi 模式由请求上下文注入当前 owner，`db.all/one/scalar/insert/update/tx()` 自动给业务表加 `owner_id` 条件、给 INSERT 补 `owner_id`。识别不了的语句 fail-closed（抛错而不是放行）；owner 参数按 SQL 实际占位符位置插入，UPDATE 的 SET、JOIN 的 ON 里先出现 `?` 也不会错位；外连接用 `owner_id = ? OR owner_id IS NULL` 保持左连接语义。single 模式不进入作用域，SQL 原样执行，行为与 P10 一致。
 - 后台任务不再绕过隔离：`run_task` 按任务自己的 `owner_id` 进入作用域（调度线程、手动运行都一样），`scheduler.reload` 显式切回全局读取，日报按 owner 逐个检查，网关 Key 按 owner 选号、用量按 owner 记录；管理员 `owner=None` 只影响读取，新建账号/任务仍归属管理员自己。宿主级接口（客户端账号、本机导入、浏览器登录、截图/界面点击）在 multi 模式下加了管理员保护，普通用户不会读到宿主机上的客户端文件。删除用户支持 keep / transfer / purge：保留业务数据、整体转给另一个用户（settings / custom_platforms 冲突时目标优先），或在同一事务里按外键顺序清空。
 - 管理员角色用 `owner=None`（不过滤）看全部数据；普通用户只看自己的。`settings` 表主键从 `key` 改为复合主键 `(owner_id, key)`，老库启动时自动重建迁移，通知 / 网关 / 成长中心等设置按用户隔离；`session_days` / `registration_enabled` 两项全局设置固定 `owner_id=0`。
-- 开放注册默认关闭，管理员可在「用户与审计」页开启或手动建用户；开启后登录页出现注册入口，注册成功自动登录；找回密码由管理员重置。删除用户保留其业务数据（避免误删丢数据），只删会话。
+- 开放注册默认关闭，管理员可在「用户与审计」页开启或手动建用户；开启后登录页出现注册入口，注册成功自动登录；用户可在顶栏自助修改密码（校验当前密码、至少 8 位、旧会话全部失效），忘记密码仍由管理员重置。删除用户保留其业务数据（避免误删丢数据），只删会话。
 - 前端零构建：`auth.js` 登录 / 初始化管理员页、`admin.js` 用户与审计页，`app.js` 启动时用 `/api/auth/config` 决定 single / multi 路径，401 清会话跳登录；single 模式下新增元素全部隐藏，行为不变。
 - 部署：`Dockerfile` + `docker-compose.yml`（数据卷挂 `data/`，默认 single，`AICTRL_AUTH=multi` 开多用户）；CI 加独立 `docker` job 构建校验，不加入 release 依赖以免挡住发版；桌面 / APK 版本号升到 2.0.0（versionCode 20）。
 - 验收：`tests/test_multiuser.py` 7 项覆盖初始化 / 登录登出 / owner 隔离（账号、通知设置、网关 Key）/ 会话过期 / 登录锁定 / 管理员接口 / 开放注册；`tests/test_db_scope.py` 9 项测 SQL 重写器。single 模式全量测试保持通过。**未验证**：本机没有 Docker，`docker build` / `docker compose up` 未在实机跑过，交由 CI 校验；多用户面板在真浏览器里的完整点流没有冒烟（页面逻辑用 DOM stub 测过）。

@@ -379,6 +379,21 @@ const ACT = {
       await render('admin');
     } catch (err) { toast(err.message, 'err'); }
   }),
+  'change-password': el => withLoading(el, async () => {
+    const form = document.getElementById('password-form');
+    const current = form.querySelector('[name=current]').value;
+    const next = form.querySelector('[name=new]').value;
+    const confirm = form.querySelector('[name=confirm]').value;
+    if (!current || !next) return toast('当前密码和新密码都要填', 'err');
+    if (next.length < 8) return toast('新密码至少 8 位', 'err');
+    if (next !== confirm) return toast('两次输入的新密码不一致', 'err');
+    try {
+      const data = await API.changePassword({ "current_password": current, "new_password": next });
+      authStoreSession(data);
+      closeModal();
+      toast('密码已修改，其他设备上的登录已失效');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   'settings-save': el => withLoading(el, async () => {
     const days = Number(document.getElementById('admin-session-days')?.value);
     try {
@@ -536,6 +551,8 @@ function showApp() {
   if (nav) nav.hidden = !isAdmin();
   const logout = document.getElementById('btn-logout');
   if (logout) logout.hidden = AUTH.mode !== 'multi';
+  const pwd = document.getElementById('btn-password');
+  if (pwd) pwd.hidden = AUTH.mode !== 'multi';
   renderSeq++;
   render('dashboard');
   refreshHealth();
@@ -559,6 +576,17 @@ function refreshCapabilities() {
     if (nav) nav.hidden = (AUTH.mode === 'multi' && !isAdmin()) || !(caps && caps.capabilities && caps.capabilities.login_switch);
   }).catch(() => {});
 }
+
+document.getElementById('btn-password').addEventListener('click', () => {
+  openModal('修改密码', `<form id="password-form">
+    <p class="hint">改完密码后，其他设备上的登录会立即失效；当前设备会换用新会话。</p>
+    <label class="field">当前密码<input name="current" type="password" autocomplete="current-password" required></label>
+    <label class="field">新密码<input name="new" type="password" autocomplete="new-password" required placeholder="至少 8 位"></label>
+    <label class="field">确认新密码<input name="confirm" type="password" autocomplete="new-password" required></label>
+    <div class="form-foot"><button type="button" class="btn ghost" data-act="close-modal">取消</button>
+      <button type="button" class="btn primary" data-act="change-password">保存新密码</button></div>
+  </form>`);
+});
 
 document.getElementById('btn-logout').addEventListener('click', () => withLoading(document.getElementById('btn-logout'), async () => {
   try { await API.authLogout(); } catch (err) { /* 服务端会话已失效也要退回登录页 */ }
