@@ -484,6 +484,7 @@ let appReady = false;
 
 function isAppReady() { return appReady; }
 function isAdmin() { return AUTH.mode === 'multi' && !!(AUTH.user && AUTH.user.role === 'admin'); }
+function canUseHost() { return AUTH.mode !== 'multi' || isAdmin(); }
 
 function showAuthGate(cfg) {
   appReady = false;
@@ -535,7 +536,7 @@ function refreshHealth() {
 function refreshCapabilities() {
   API.capabilities().then(caps => {
     const nav = document.getElementById('nav-switcher');
-    if (nav) nav.hidden = !(caps && caps.capabilities && caps.capabilities.login_switch);
+    if (nav) nav.hidden = (AUTH.mode === 'multi' && !isAdmin()) || !(caps && caps.capabilities && caps.capabilities.login_switch);
   }).catch(() => {});
 }
 

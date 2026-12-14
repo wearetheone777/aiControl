@@ -17,7 +17,7 @@ from ..switcher import flow, identity, locator, profiles, sync
 from ..web import ApiError, endpoint, require_str
 
 
-@endpoint("/api/switcher/clients")
+@endpoint("/api/switcher/clients", admin=True)
 def clients(request, body: dict):
     """这台机器上可切换的客户端、当前登录身份、已建档账号。"""
     if not host.capable("login_switch"):
@@ -36,7 +36,7 @@ def clients(request, body: dict):
     return {"supported": True, "clients": sorted(out, key=lambda c: c["key"])}
 
 
-@endpoint("/api/switcher/snapshot", methods=("POST",))
+@endpoint("/api/switcher/snapshot", methods=("POST",), admin=True)
 def snapshot(request, body: dict):
     """为客户端当前登录的账号建档（会把客户端关掉再读，防止文件锁下拷贝缺文件）。"""
     if not host.capable("login_switch"):
@@ -59,7 +59,7 @@ def snapshot(request, body: dict):
     return result
 
 
-@endpoint("/api/switcher/switch", methods=("POST",))
+@endpoint("/api/switcher/switch", methods=("POST",), admin=True)
 def switch(request, body: dict):
     """切到指定账号：关闭 → 备份 → 清残留 → 还原 → 重启 → 校验，失败回滚。"""
     if not host.capable("login_switch"):
@@ -72,7 +72,7 @@ def switch(request, body: dict):
     return flow.switch(key, uid, spec, confirm=body.get("confirm") is True)
 
 
-@endpoint("/api/switcher/rollback", methods=("POST",))
+@endpoint("/api/switcher/rollback", methods=("POST",), admin=True)
 def rollback(request, body: dict):
     """把 last 快照还原回去并重启客户端（一键回滚到上一个账号）。"""
     if not host.capable("login_switch"):
@@ -84,7 +84,7 @@ def rollback(request, body: dict):
     return flow.rollback(key, spec)
 
 
-@endpoint("/api/switcher/bind", methods=("POST",))
+@endpoint("/api/switcher/bind", methods=("POST",), admin=True)
 def bind(request, body: dict):
     """把已建档的快照绑定到账号库里的账号（面板上选一个账号）。"""
     key = require_str(body, "client")

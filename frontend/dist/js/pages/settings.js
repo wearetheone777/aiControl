@@ -274,7 +274,7 @@ function clientState(c) {
 }
 
 function desktopCard(caps) {
-  if (!caps || caps.host.android) return '';
+  if (!caps || caps.host.android || (AUTH.mode === 'multi' && !isAdmin())) return '';
   const h = caps.host, key = caps.workbuddy_key;
   const where = `${FORM_NAME[h.form] || h.form} · ${OS_NAME[h.os] || h.os}${caps.capabilities.gui ? (h.interactive ? ' · 桌面已解锁' : ' · 桌面未解锁') : ''}`;
   const flags = Object.entries(caps.flag_info).map(([name, info]) => `

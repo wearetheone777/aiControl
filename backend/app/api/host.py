@@ -16,7 +16,7 @@ from ..adapters import local
 from ..adapters.workbuddy import STATUS_PATHS
 from ..channels import evidence, keys
 from ..services import channel_service, host
-from ..web import ApiError, endpoint
+from ..web import ApiError, endpoint, require_admin
 
 KEY_CHANNELS = ("auto", "memory", "inspect")
 # 代发自检只回这几个结论字段，响应体其余部分不外传
@@ -28,6 +28,7 @@ def capabilities(request, body: dict):
     """当前宿主支持哪些能力；PUT 保存两个通道开关。安卓端拿到的是全 False 的矩阵，面板据此隐藏入口。"""
     if request.method == "GET":
         return host.snapshot()
+    require_admin(request)
     changed = []
     for name in host.FLAGS:
         if name not in body:
@@ -41,7 +42,7 @@ def capabilities(request, body: dict):
     return host.snapshot()
 
 
-@endpoint("/api/host/workbuddy-key", methods=("POST", "DELETE"))
+@endpoint("/api/host/workbuddy-key", methods=("POST", "DELETE"), admin=True)
 def workbuddy_key(request, body: dict):
     """取 WorkBuddy 客户端内嵌的密钥并加密缓存（POST），或清掉缓存（DELETE）。"""
     if request.method == "DELETE":
@@ -66,7 +67,7 @@ def workbuddy_key(request, body: dict):
     return {"ok": result["ok"], "message": result["message"], "data": {**result, "state": host.key_state()}}
 
 
-@endpoint("/api/host/rpc-test", methods=("POST",))
+@endpoint("/api/host/rpc-test", methods=("POST",), admin=True)
 def rpc_test(request, body: dict):
     """客户端代发自检：握一次手，再让客户端查一次签到状态（只读，不签到）。"""
     if not host.capable("rpc"):
@@ -94,7 +95,7 @@ def rpc_test(request, body: dict):
 
 
 
-@endpoint("/api/screenshots")
+@endpoint("/api/screenshots", admin=True)
 def screenshot(request, body: dict):
     """一张留证截图（JSON 里带 data URL：图片标签带不上访问令牌，所以不直接回图片）。"""
     relative = request.query_params.get("path") or ""
@@ -104,13 +105,13 @@ def screenshot(request, body: dict):
     return {"path": relative, "image_url": "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")}
 
 
-@endpoint("/api/host/gui/windows")
+@endpoint("/api/host/gui/windows", admin=True)
 def gui_windows(request, body: dict):
     """界面点击校准用：按标题（包含）列顶层窗口。"""
     return channel_service.gui_windows(request.query_params.get("title") or "")
 
 
-@endpoint("/api/host/gui/test", methods=("POST",))
+@endpoint("/api/host/gui/test", methods=("POST",), admin=True)
 def gui_test(request, body: dict):
     """在指定窗口上按比例坐标点一下并截图。"""
     try:
