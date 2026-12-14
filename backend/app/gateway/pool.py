@@ -40,7 +40,8 @@ def _load() -> dict:
     global _state
     if _state is not None:
         return _state
-    row = db.one("SELECT value FROM settings WHERE key = ?", (STATE_KEY,))
+    with db.owner_scope(None):
+        row = db.one("SELECT value FROM settings WHERE key = ? AND owner_id = 0", (STATE_KEY,))
     try:
         data = security.decrypt(row["value"]) if row and row["value"] else "{}"
         loaded = json.loads(data or "{}")
@@ -57,8 +58,8 @@ def _save() -> None:
     import json
     value = json.dumps(_load(), ensure_ascii=False)
     with db.tx() as c:
-        c.execute("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
-                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        c.execute("INSERT INTO settings (owner_id, key, value, updated_at) VALUES (0, ?, ?, ?) "
+                  "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                   (STATE_KEY, security.encrypt(value), db.now()))
 
 
@@ -198,13 +199,29 @@ def _until_morning(hour: int = 4) -> float:
 
 
 # ---------------------------------------------------------------- 候选与选号
+def _key_owner(key_row) -> int | None:
+    if not key_row or config.AUTH_MODE != "multi":
+        return None
+    value = key_row.get("owner_id") if isinstance(key_row, dict) else key_row["owner_id"]
+    return int(value) if value is not None else None
+
+
 def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[dict]:
-    """这个池现在能用的账号，按选号策略排好序。"""
+    """这个池现在能用的账号，按选号策略排好序。
+
+    多用户模式下按网关 Key 的 owner 过滤：一个用户的 Key 只能用自己库里的账号，
+    不会消耗别人的额度。
+    """
     from ..services import checkin_service as cs
 
     strategy = gw.get("gateway_strategy")
     keep = int(gw.get("gateway_keep_balance") or 0)
-    rows = db.all("SELECT * FROM accounts WHERE platform = ? AND status = 'active' ORDER BY id", (pool,))
+    owner = _key_owner(key_row)
+    if owner is None:
+        rows = db.all("SELECT * FROM accounts WHERE platform = ? AND status = 'active' ORDER BY id", (pool,))
+    else:
+        rows = db.all("SELECT * FROM accounts WHERE platform = ? AND status = 'active' AND owner_id = ? ORDER BY id",
+                      (pool, owner))
     out = []
     for a in rows:
         if not _allowed_by_key(key_row, a["id"]):
@@ -290,8 +307,11 @@ def _usable(sticky, pool: str, key_row) -> bool:
     if sticky.get("pool") != pool or float(sticky.get("until") or 0) < _now():
         return False
     account_id = int(sticky.get("account_id") or 0)
-    row = db.one("SELECT status, platform FROM accounts WHERE id = ?", (account_id,))
+    row = db.one("SELECT status, platform, owner_id FROM accounts WHERE id = ?", (account_id,))
     if not row or row["status"] != "active" or row["platform"] != pool:
+        return False
+    owner = _key_owner(key_row)
+    if owner is not None and int(row["owner_id"]) != owner:
         return False
     ready, _wait = account_ready(account_id)
     return bool(ready and _allowed_by_key(key_row, account_id))
@@ -338,7 +358,9 @@ def status() -> dict:
             until = float(entry.get("until") or 0)
             if until > _now():
                 row = db.one("SELECT alias FROM accounts WHERE id = ?", (int(text),))
-                cooling.append({"account_id": int(text), "alias": (row or {}).get("alias") or f"#{text}",
+                if not row:
+                    continue            # 多用户下别把其他 owner 的账号 id / 冷却原因显示出来
+                cooling.append({"account_id": int(text), "alias": row["alias"] or f"#{text}",
                                 "reason": entry.get("reason", ""), "retry_after": int(until - _now())})
         return {"pools": pools, "cooling": cooling, "inflight": dict(_inflight),
                 "strategy": gw.get("gateway_strategy"), "keep_balance": gw.get("gateway_keep_balance")}

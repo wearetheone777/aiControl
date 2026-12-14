@@ -34,11 +34,19 @@ def _validated_actions(actions) -> str:
         platform = action.get("platform", "all")
         if not isinstance(platform, str) or not (platform in ("all", "") or registry.get_platform(platform)):
             raise ApiError(422, f"未知平台：{platform}")
+        if platform not in ("all", ""):
+            from ..services import custom_service
+            entry = registry.get_platform(platform) or {}
+            if entry.get("custom") and not custom_service.get(platform):
+                raise ApiError(422, "平台不存在或不属于当前用户")
         item = {"platform": platform, "action": act}
         if "account_id" in action:
             value = action["account_id"]
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ApiError(422, "account_id 必须是正整数")
+            # 任务会由后台调度线程按任务 owner 执行；创建时就校验账号归属，避免把任务指向别人的账号
+            if not db.one("SELECT 1 FROM accounts WHERE id = ?", (value,)):
+                raise ApiError(422, "账号不存在或不属于当前用户")
             item["account_id"] = value
         if action.get("options"):
             try:

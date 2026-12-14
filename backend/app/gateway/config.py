@@ -33,7 +33,9 @@ RANGES = {"gateway_keep_balance": (0, 10 ** 9), "gateway_account_concurrency": (
 
 
 def get(key: str):
-    row = db.one("SELECT value FROM settings WHERE key = ?", (key,))
+    # 网关设置是全局的（owner_id=0），不按当前用户隔离；读取时显式绕开请求作用域
+    with db.owner_scope(None):
+        row = db.one("SELECT value FROM settings WHERE key = ? AND owner_id = 0", (key,))
     if row is None:
         return DEFAULTS[key]() if callable(DEFAULTS[key]) else DEFAULTS[key]
     value = json.loads(row["value"])
@@ -80,8 +82,8 @@ def update(body: dict) -> dict:
     now = db.now()
     with db.tx() as c:
         for key, value in changes.items():
-            c.execute("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
-                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            c.execute("INSERT INTO settings (owner_id, key, value, updated_at) VALUES (0, ?, ?, ?) "
+                      "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                       (key, json.dumps(value, ensure_ascii=False), now))
     return snapshot()
 

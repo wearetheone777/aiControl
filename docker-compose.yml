@@ -1,0 +1,20 @@
+# aiControl 服务端部署（docker compose up -d 即可）
+services:
+  aiControl:
+    build:
+      context: .   # 在仓库根构建，Dockerfile 也在根
+    image: aicontrol:local
+    container_name: aiControl
+    # 默认多用户（首次访问初始化管理员）。单用户免登录只建议配合 AICTRL_TOKEN 使用。
+    environment:
+      AICTRL_AUTH: ${AICTRL_AUTH:-multi}
+      AICTRL_TOKEN: ${AICTRL_TOKEN:-}
+      AICTRL_SETUP_TOKEN: ${AICTRL_SETUP_TOKEN:-}
+      TZ: Asia/Shanghai
+    ports:
+      - "8123:8123"
+    volumes:
+      # SQLite/密钥等运行期数据落到宿主机 ./data，容器重建不丢数据
+      - ./data:/data
+    # 注意：容器只监听明文 HTTP 8123，对外访问请再套一层 TLS 反向代理
+    restart: unless-stopped

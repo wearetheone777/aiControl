@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from .. import config
 from ..gateway import keys as gw_keys
 from ..gateway import pool, usage
 from ..gateway import config as gw
@@ -16,6 +17,11 @@ from ..web import ApiError, endpoint, path_int, query_int
 def gateway(request, body: dict):
     if request.method == "GET":
         return status()
+    if config.AUTH_MODE == "multi":
+        # 网关开关、选号策略和池状态是全局的，多用户下只允许管理员改
+        user = getattr(request.state, "user", None)
+        if not user or user["role"] != "admin":
+            raise ApiError(403, "只有管理员可以修改网关设置")
     try:
         gw.update(body or {})
     except ValueError as e:

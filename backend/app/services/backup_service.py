@@ -190,7 +190,7 @@ def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
             if mode == "merge":
                 summary["custom_platforms_skipped"] += 1
                 continue
-        db.conn().execute("INSERT OR REPLACE INTO custom_platforms (key, name, note, fields, template, created_at, updated_at) "
+        db.execute("INSERT OR REPLACE INTO custom_platforms (key, name, note, fields, template, created_at, updated_at) "
                           "VALUES (?,?,?,?,?,?,?)",
                           (key, row.get("name") or key, row.get("note") or "",
                            json.dumps(row.get("fields") or [], ensure_ascii=False),
@@ -207,9 +207,12 @@ def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
         # 与 settings.update 同一套存法：列里是 JSON，密钥项先解密再重新用本机密钥加密
         if key in st.SECRET_KEYS:
             value = security.encrypt(str(value)) if value else ""
-        db.conn().execute("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
-                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                          (key, json.dumps(value, ensure_ascii=False), db.now()))
+        owner = db.write_owner()
+        if owner is None:
+            owner = 0
+        db.execute("INSERT INTO settings (owner_id, key, value, updated_at) VALUES (?,?,?,?) "
+                   "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                   (owner, key, json.dumps(value, ensure_ascii=False), db.now()))
         summary["settings"] += 1
 
     custom_service.refresh()

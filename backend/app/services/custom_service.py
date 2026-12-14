@@ -43,8 +43,13 @@ def entries() -> dict:
 
 
 def refresh() -> dict:
-    """把库里的自定义平台灌进注册表；启动时和每次增删后调用。"""
-    data = entries()
+    """把库里的自定义平台灌进注册表；启动时和每次增删后调用。
+
+    注册表是进程级的（调度器、适配器都要用），必须加载所有 owner 的平台；
+    不能因为当前请求属于某个用户就只加载他的那一份。
+    """
+    with db.owner_scope(None):
+        data = entries()
     registry.set_custom(data)
     return data
 
@@ -53,8 +58,17 @@ def is_custom(key: str) -> bool:
     return key in registry.custom_keys()
 
 
+def _owner() -> int:
+    owner = db.write_owner()
+    return 0 if owner is None else int(owner)
+
+
 def get(key: str) -> dict | None:
-    row = db.one("SELECT * FROM custom_platforms WHERE key = ?", (key,))
+    owner = _owner()
+    if owner == 0 and db.current_write_owner() is None:
+        row = db.one("SELECT * FROM custom_platforms WHERE key = ?", (key,))
+    else:
+        row = db.one("SELECT * FROM custom_platforms WHERE key = ? AND owner_id = ?", (key, owner))
     if not row:
         return None
     return {"key": row["key"], "name": row["name"], "note": row["note"],
@@ -96,7 +110,9 @@ def _validate_key(key: str, current: str | None) -> str:
 
 def save(payload: dict) -> dict:
     """新建或更新一个自定义平台。模板不合法时抛 ValueError，不落库。"""
-    existing = db.one("SELECT * FROM custom_platforms WHERE key = ?", (str(payload.get("key") or "").strip().lower(),))
+    owner = _owner()
+    existing = db.one("SELECT * FROM custom_platforms WHERE key = ? AND owner_id = ?",
+                      (str(payload.get("key") or "").strip().lower(), owner))
     key = _validate_key(payload.get("key"), existing["key"] if existing else None)
     name = str(payload.get("name") or "").strip()
     if not name or len(name) > 40:
@@ -112,22 +128,24 @@ def save(payload: dict) -> dict:
             "template": json.dumps(template, ensure_ascii=False), "updated_at": now}
     if existing:
         sets = ", ".join(f"{column} = ?" for column in data)
-        db.conn().execute(f"UPDATE custom_platforms SET {sets} WHERE key = ?", (*data.values(), key))
+        db.execute(f"UPDATE custom_platforms SET {sets} WHERE key = ? AND owner_id = ?",
+                   (*data.values(), key, owner))
     else:
-        db.insert("custom_platforms", {"key": key, "created_at": now, **data})
+        db.insert("custom_platforms", {"owner_id": owner, "key": key, "created_at": now, **data})
     refresh()
     return get(key)
 
 
 def delete(key: str) -> dict:
     """删除自定义平台。还有账号在用就不删，免得账号变成"平台不存在"的孤儿。"""
-    if not db.one("SELECT key FROM custom_platforms WHERE key = ?", (key,)):
+    owner = _owner()
+    if not db.one("SELECT key FROM custom_platforms WHERE key = ? AND owner_id = ?", (key, owner)):
         raise LookupError(key)
     used = db.all("SELECT alias FROM accounts WHERE platform = ? ORDER BY id", (key,))
     if used:
         raise ValueError("还有账号在用：" + "、".join(r["alias"] for r in used[:5])
                          + ("等" if len(used) > 5 else "") + "。请先删掉这些账号。")
-    db.conn().execute("DELETE FROM custom_platforms WHERE key = ?", (key,))
+    db.execute("DELETE FROM custom_platforms WHERE key = ? AND owner_id = ?", (key, owner))
     refresh()
     return {"key": key}
 
@@ -140,8 +158,16 @@ def public(key: str) -> dict:
         "SELECT COUNT(*) FROM accounts WHERE platform = ?", (key,))}
 
 
+def _visible_rows() -> list:
+    """面板里当前用户能管理的自定义平台：管理员看自己的，普通用户看自己的，single 看全部。"""
+    owner = _owner()
+    if owner == 0 and db.current_write_owner() is None:
+        return rows()
+    return db.all("SELECT * FROM custom_platforms WHERE owner_id = ? ORDER BY name COLLATE NOCASE", (owner,))
+
+
 def summary() -> list[dict]:
-    return [public(row["key"]) for row in rows()]
+    return [public(row["key"]) for row in _visible_rows()]
 
 
 __all__ = ["TemplateError", "delete", "entries", "get", "is_custom", "public", "refresh",

@@ -88,7 +88,7 @@ python tools/verify_desktop.py --exe <安装后的 exe>   # 装完自检
 ```bash
 python tools/setup_android.py    # 一次性：JDK 17 / Android SDK / Gradle 装进 .toolchain/，不碰系统环境
 python tools/build_apk.py        # → dist/aiControl-<版本>-release.apk（自动同步源码 + 校验产物）
-adb install -r dist/aiControl-1.0.0-release.apk
+adb install -r dist/aiControl-2.0.0-release.apk
 ```
 
 要求 Android 8.0+。构建脚本会把 `backend/app` 与 `frontend/dist` 同步进工程，并校验 APK 内容（Python 运行时 / 后端模块 / cryptography 原生扩展 / 面板文件）。
@@ -102,6 +102,22 @@ adb install -r dist/aiControl-1.0.0-release.apk
 首次运行自动建 `backend/.venv` 并装依赖，打开 **http://127.0.0.1:8123**。参数：`--port`（被占自动顺延）、`--data-dir`、`--tz`、`--no-browser`。
 
 首次启动自动建库并写入示例数据（2 账号 / 2 任务 / 1 抽奖，都是演示账号），面板即刻可玩。
+
+### 服务端 / NAS 部署（多用户）
+
+同一份后端可以部署在服务器或 NAS 上给多人用，数据按用户隔离：
+
+```bash
+docker compose up -d                                  # 默认多用户模式，首次访问初始化管理员
+AICTRL_SETUP_TOKEN=随机串 docker compose up -d        # 可选：初始化时必须提供这个令牌
+AICTRL_AUTH=single AICTRL_TOKEN=随机串 docker compose up -d   # 单用户免登录（必须设令牌）
+# 浏览器打开 http://<主机>:8123；多用户首次会让你初始化管理员；
+# 之后在「用户与审计」页建用户 / 开关注册 / 看审计日志。
+```
+
+数据落在宿主机 `./data`（SQLite + 密钥），容器重建不丢。多用户模式下每个用户只看到自己的账号、流水、任务、通知设置与网关 Key；管理员看全部。定时任务、日报和网关请求都按资源 owner 执行：用户 A 的任务不会碰用户 B 的账号，用户 A 的网关 Key 只用 A 自己的账号。会话令牌只存哈希，默认 7 天过期；密码用 scrypt 哈希，连续登录失败会限速锁定。容器只监听明文 HTTP，对外访问要自己套 TLS 反向代理；单用户模式监听非环回地址但没设 `AICTRL_TOKEN` 时服务会拒绝启动。
+
+桌面端与 APK 保持单用户（零门槛，无登录页）；`AICTRL_AUTH=multi` 只影响服务端。
 
 ## 通知配置
 

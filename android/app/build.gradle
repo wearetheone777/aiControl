@@ -15,8 +15,8 @@ android {
         applicationId "com.aicontrol.app"
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName "1.0.0"
+        versionCode 20
+        versionName "2.0.0"
         // Chaquopy 仓库里 cryptography 的 cp312 wheel 只有这两个 ABI
         ndk {
             abiFilters(*(project.findProperty("abis") ?: "arm64-v8a,x86_64").split(","))

@@ -634,18 +634,45 @@ def report_message(now: datetime | None = None) -> dict:
 
 
 def daily_report(now: datetime | None = None, force: bool = False) -> dict:
-    """发今天的日报。每个渠道每天一份；force 用于面板上的"立即发送"。"""
+    """发今天的日报。每个渠道每天一份；force 用于面板上的"立即发送"。
+
+    多用户模式下日报按 owner 去重：每个 owner 各一份，不会因为别人先发过就跳过。
+    """
     now = now or config.now()
-    key = f"daily_report|0|{now:%Y-%m-%d}" + (f"|{time.time_ns()}" if force else "")
+    owner = db.current_owner()
+    prefix = f"owner:{owner}|" if config.AUTH_MODE == "multi" and owner is not None else ""
+    key = f"daily_report|{prefix}0|{now:%Y-%m-%d}" + (f"|{time.time_ns()}" if force else "")
     return emit("daily_report", report_message(now), dedup_key=key, always=force)
 
 
-def report_if_due(now: datetime | None = None) -> dict:
-    """到点了吗：日报时间已过、今天还没发过就发（开机晚了补发）；没到点或已经发过什么都不做。"""
-    now = now or config.now()
+def _report_if_due_one(now: datetime) -> dict:
     if not event_enabled("daily_report"):
         return {"status": "disabled", "sent": False, "channels": {}}
     hour, minute = settings.report_time()
     if (now.hour, now.minute) < (hour, minute):
         return {"status": "not_due", "sent": False, "channels": {}}
     return daily_report(now)
+
+
+def _report_owners() -> list[int]:
+    with db.owner_scope(None):
+        rows = db.all("SELECT DISTINCT owner_id FROM users WHERE disabled = 0 ORDER BY owner_id")
+    return [int(row["owner_id"]) for row in rows if row["owner_id"] is not None]
+
+
+def report_if_due(now: datetime | None = None) -> dict:
+    """到点了吗：日报时间已过、今天还没发过就发（开机晚了补发）；没到点或已经发过什么都不做。
+
+    多用户模式按 owner 逐个检查：每个用户用自己的通知配置和日报时间，互不影响。
+    """
+    now = now or config.now()
+    if config.AUTH_MODE != "multi":
+        return _report_if_due_one(now)
+    results = {}
+    for owner in _report_owners():
+        with db.owner_scope(owner):
+            if not any(ch.configured() for ch in CHANNELS):
+                results[str(owner)] = {"status": "no_channel", "sent": False, "channels": {}}
+                continue
+            results[str(owner)] = _report_if_due_one(now)
+    return results or {"status": "no_users", "sent": False, "channels": {}}

@@ -235,7 +235,7 @@ def _write_record(a, existing, todays: str, started: str, res, detail: dict,
               "code": str(res.code or ""), "attempts": attempts, "finished_at": db.now()}
     if existing:
         sets = ", ".join(f"{k} = ?" for k in values)
-        db.conn().execute(f"UPDATE checkin_records SET {sets} WHERE id = ?", (*values.values(), existing["id"]))
+        db.execute(f"UPDATE checkin_records SET {sets} WHERE id = ?", (*values.values(), existing["id"]))
         return existing["id"]
     head = {"account_id": a["id"], "checkin_date": todays, "started_at": started}
     return db.insert("checkin_records", {**head, **values})

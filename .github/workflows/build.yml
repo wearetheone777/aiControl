@@ -125,6 +125,17 @@ jobs:
             desktop-tauri/src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
 
+  docker:
+    name: Docker 镜像构建校验
+    # 独立校验：不加入 release 的 needs，避免镜像构建失败挡住客户端发版
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 多用户镜像构建校验：这里只验证 Dockerfile 能出镜像，不 push；
+      # 运行时的 single/multi 由 AICTRL_AUTH 环境变量决定（见 docker-compose.yml）
+      - name: 构建镜像（不推送）
+        run: docker build -t aicontrol:ci .
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')

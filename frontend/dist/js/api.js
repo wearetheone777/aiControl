@@ -14,10 +14,25 @@ const API = {
     const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
     const token = sessionStorage.getItem('aic_token');
     if (token) headers['X-AIC-Token'] = token;
+    const session = sessionStorage.getItem('aic_session');
+    if (session) headers['Authorization'] = 'Bearer ' + session;
     const r = await fetch(path, { ...opts, headers });
     const ct = r.headers.get('content-type') || '';
     const data = ct.includes('json') ? await r.json() : await r.text();
-    if (!r.ok) throw new Error((data && (data.detail || data.message)) || 'HTTP ' + r.status);
+    if (!r.ok) {
+      // 保留 status：多用户模式下 401 要清会话并跳登录；登录/初始化自己失败不能把刚拿到的会话清掉，
+      // 这几个接口由调用方按错误提示处理，health/config 在未登录时也会被调用。
+      const err = new Error((data && (data.detail || data.message)) || 'HTTP ' + r.status);
+      err.status = r.status;
+      if (r.status === 401
+        && !/^\/api\/auth\/(login|init|health|config)$/.test(path)
+        && path !== '/api/health'
+        && path !== '/api/auth/health') {
+        sessionStorage.removeItem('aic_session');
+        window.dispatchEvent(new CustomEvent('aic:unauthorized'));
+      }
+      throw err;
+    }
     return data;
   },
   get(p) { return this.req(p); },
@@ -106,4 +121,17 @@ const API = {
   browserStatus: id => API.get('/api/browser/status?account_id=' + encodeURIComponent(id)),
   browserLogin: body => API.post('/api/browser/login', body),
   browserClose: id => API.post('/api/browser/close', { account_id: id }),
+  // P11 多用户：认证与管理员接口。single 模式下这些接口不用，页面不会调。
+  authConfig: () => API.get('/api/auth/config'),
+  authInit: body => API.post('/api/auth/init', body),
+  authLogin: body => API.post('/api/auth/login', body),
+  authLogout: () => API.post('/api/auth/logout'),
+  authMe: () => API.get('/api/auth/me'),
+  adminUsers: () => API.get('/api/admin/users'),
+  createUser: body => API.post('/api/admin/users', body),
+  updateUser: (id, body) => API.put('/api/admin/users/' + id, body),
+  deleteUser: id => API.del('/api/admin/users/' + id),
+  audit: (limit = 200) => API.get('/api/admin/audit?limit=' + limit),
+  adminSettings: () => API.get('/api/admin/settings'),
+  saveAdminSettings: body => API.put('/api/admin/settings', body),
 };

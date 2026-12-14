@@ -244,9 +244,19 @@ def test_migrate_adds_new_columns_to_old_database():
             points_after INTEGER NOT NULL DEFAULT 0, streak_days INTEGER NOT NULL DEFAULT 0,
             detail_json TEXT, started_at DATETIME, finished_at DATETIME,
             UNIQUE (account_id, checkin_date))""")
-    assert db.migrate() == ["checkin_records.attempts", "checkin_records.code"]
+        c.execute("DROP TABLE custom_platforms")
+        c.execute("""CREATE TABLE custom_platforms (
+            key TEXT PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+            fields TEXT NOT NULL DEFAULT '[]', template TEXT NOT NULL DEFAULT '{}',
+            created_at DATETIME, updated_at DATETIME)""")
+        c.execute("INSERT INTO custom_platforms (key, name) VALUES ('old', '老平台')")
+    applied = db.migrate()
+    assert {"checkin_records.attempts", "checkin_records.code", "checkin_records.owner_id",
+            "custom_platforms.composite_pk"} <= set(applied)
     assert db.migrate() == []            # 幂等
-    assert {r["name"] for r in db.conn().execute("PRAGMA table_info(checkin_records)")} >= {"attempts", "code"}
+    assert {r["name"] for r in db.conn().execute("PRAGMA table_info(checkin_records)")} >= {"attempts", "code", "owner_id"}
+    platform = db.conn().execute("SELECT owner_id, name FROM custom_platforms WHERE key = 'old'").fetchone()
+    assert platform["owner_id"] == 0 and platform["name"] == "老平台"
 
 
 # ---------------------------------------------------------------- 接口

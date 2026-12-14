@@ -12,15 +12,19 @@ RETENTION_DAYS = 90
 
 
 def record(pool: str, model: str, account_id, key_id, protocol: str, stream: bool, status: str,
-           code: str = "", error: str = "", usage: dict | None = None, ms: int = 0, ttft_ms: int = 0) -> None:
+           code: str = "", error: str = "", usage: dict | None = None, ms: int = 0, ttft_ms: int = 0,
+           owner_id: int | None = None) -> None:
     usage = usage or {}
-    db.insert("gateway_usage", {
+    data = {
         "ts": db.now(), "pool": pool, "model": model, "account_id": account_id, "key_id": key_id,
         "protocol": protocol, "stream": 1 if stream else 0, "status": status, "code": str(code or "")[:40],
         "error": str(error or "")[:300],
         "input_tokens": int(usage.get("input") or 0), "output_tokens": int(usage.get("output") or 0),
         "cached_tokens": int(usage.get("cached") or 0), "credits": float(usage.get("credits") or 0),
-        "ms": int(ms or 0), "ttft_ms": int(ttft_ms or 0)})
+        "ms": int(ms or 0), "ttft_ms": int(ttft_ms or 0)}
+    if owner_id is not None:
+        data["owner_id"] = owner_id
+    db.insert("gateway_usage", data)
 
 
 def prune(days: int = RETENTION_DAYS) -> int:

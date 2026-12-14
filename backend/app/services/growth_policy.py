@@ -17,9 +17,16 @@ _LABEL = {"off": "关闭", "inspect": "只查不做", "auto": "自动执行"}
 _REQUEST_MODES = ("policy", "inspect", "auto")
 
 
+def _saved_row():
+    owner = db.write_owner()
+    if owner is None:
+        return db.one("SELECT value FROM settings WHERE key = ?", (POLICY_KEY,))
+    return db.one("SELECT value FROM settings WHERE key = ? AND owner_id = ?", (POLICY_KEY, owner))
+
+
 def get() -> dict:
     """当前口径：{子项: 模式} 加每日写请求上限。没保存过或存坏的值回落到默认。"""
-    row = db.one("SELECT value FROM settings WHERE key = ?", (POLICY_KEY,))
+    row = _saved_row()
     saved = db.loads(row["value"], {}) if row else {}
     saved = saved if isinstance(saved, dict) else {}
     wanted = saved.get("items") if isinstance(saved.get("items"), dict) else {}
@@ -94,10 +101,13 @@ def update(patch: dict) -> dict:
         cap = patch["daily_write_cap"]
         if isinstance(cap, bool) or not isinstance(cap, int) or not 1 <= cap <= MAX_WRITE_CAP:
             raise ValueError(f"每日写请求上限要是 1–{MAX_WRITE_CAP} 的整数")
+    owner = db.write_owner()
+    if owner is None:
+        owner = 0
     with db.tx() as c:
-        c.execute("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) "
-                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                  (POLICY_KEY, json.dumps({"items": items, "daily_write_cap": cap}), db.now()))
+        c.execute("INSERT INTO settings (owner_id, key, value, updated_at) VALUES (?, ?, ?, ?) "
+                  "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                  (owner, POLICY_KEY, json.dumps({"items": items, "daily_write_cap": cap}), db.now()))
     return public()
 
 

@@ -1,0 +1,94 @@
+"""P11 管理员 API：用户管理、审计日志、全局设置。
+
+只有 role=admin 的会话能调用；请求上下文的会话行由 AuthMiddleware 注入 request.state.user。
+"""
+from __future__ import annotations
+
+from .. import config
+from ..services import auth
+from ..web import ApiError, endpoint, path_int, require_str
+
+
+def _guard(request):
+    if config.AUTH_MODE != "multi":
+        raise ApiError(404, "当前未启用多用户模式")
+    user = getattr(request.state, "user", None)
+    if not user or user["role"] != "admin":
+        raise ApiError(403, "需要管理员权限")
+
+
+def _ip(request):
+    return auth.ip_of(request)
+
+
+@endpoint("/api/admin/users", methods=("GET", "POST"))
+def users(request, body: dict):
+    _guard(request)
+    if request.method == "GET":
+        return auth.list_users()
+    role = body.get("role") or "user"
+    try:
+        user = auth.create_user(require_str(body, "username"), require_str(body, "password"), role)
+    except auth.AuthError as e:
+        raise ApiError(e.status, e.message) from None
+    auth.audit("user.create", f"新建用户 {user['username']}（{role}）", user=request.state.user, ip=_ip(request))
+    return user
+
+
+@endpoint("/api/admin/users/{user_id}", methods=("PUT", "DELETE"))
+def user_detail(request, body: dict):
+    _guard(request)
+    uid = path_int(request, "user_id")
+    if request.method == "DELETE":
+        if uid == int(request.state.user["id"]):
+            raise ApiError(422, "不能删除自己")
+        try:
+            auth.delete_user(uid)
+        except auth.AuthError as e:
+            raise ApiError(e.status, e.message) from None
+        auth.audit("user.delete", f"删除用户 #{uid}", user=request.state.user, ip=_ip(request))
+        return {"ok": True}
+    changes = {}
+    if "password" in body:
+        changes["password"] = require_str(body, "password")
+    if "role" in body:
+        changes["role"] = body["role"]
+    if "disabled" in body:
+        if not isinstance(body["disabled"], bool):
+            raise ApiError(422, "disabled 必须是布尔值")
+        if uid == int(request.state.user["id"]) and body["disabled"]:
+            raise ApiError(422, "不能停用自己")
+        changes["disabled"] = body["disabled"]
+    try:
+        result = auth.update_user(uid, changes)
+    except auth.AuthError as e:
+        raise ApiError(e.status, e.message) from None
+    auth.audit("user.update", f"修改用户 #{uid}：{','.join(changes)}", user=request.state.user, ip=_ip(request))
+    return result
+
+
+@endpoint("/api/admin/audit")
+def audit_log(request, body: dict):
+    _guard(request)
+    from ..web import query_int
+    return auth.audit_list(query_int(request, "limit", 200))
+
+
+@endpoint("/api/admin/settings", methods=("GET", "PUT"))
+def admin_settings(request, body: dict):
+    _guard(request)
+    if request.method == "GET":
+        return auth.admin_settings()
+    changes = {}
+    if "registration_enabled" in body:
+        if not isinstance(body["registration_enabled"], bool):
+            raise ApiError(422, "registration_enabled 必须是布尔值")
+        changes["registration_enabled"] = body["registration_enabled"]
+    if "session_days" in body:
+        changes["session_days"] = body["session_days"]
+    try:
+        result = auth.save_admin_settings(changes)
+    except auth.AuthError as e:
+        raise ApiError(e.status, e.message) from None
+    auth.audit("settings.update", f"全局设置：{','.join(changes)}", user=request.state.user, ip=_ip(request))
+    return result

@@ -1,0 +1,21 @@
+# 构建上下文排除项：避免把后端产物/数据/虚拟环境打进镜像，减小体积、防止数据泄露
+.git
+.gitignore
+**/__pycache__
+**/*.pyc
+**/*.pyo
+
+# 后端产物与数据（backend/dist、build 体积很大；data 是运行期数据，不能进镜像）
+backend/dist/
+backend/build/
+backend/data/
+backend/data-legacy*/
+backend/.venv/
+backend/.pytest_cache/
+backend/tests/.testdata/
+
+# 客户端打包产物与工具链，与服务端镜像无关（不写裸 dist/，避免误伤 frontend/dist）
+android/
+desktop-tauri/
+tools/
+docs/
