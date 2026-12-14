@@ -76,7 +76,8 @@ def get(key: str):
     """
     owner = db.write_owner()
     if owner is None:
-        row = db.one("SELECT value FROM settings WHERE key = ?", (key,))
+        # 无 owner 作用域（如后台启动早期）按全局设置读，避免跨用户读到别人的配置
+        row = db.one("SELECT value FROM settings WHERE key = ? AND owner_id = 0", (key,))
     else:
         row = db.one("SELECT value FROM settings WHERE key = ? AND owner_id = ?", (key, owner))
     if row is None:

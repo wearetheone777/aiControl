@@ -80,7 +80,7 @@ function downloadJson(name, obj) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
-const emptyRow = (colspan, text) => `<tr><td colspan="${colspan}">${emptyBlock(text)}</td></tr>`;
+const emptyRow = (colspan, text, ico) => `<tr><td colspan="${colspan}">${emptyBlock(text, ico)}</td></tr>`;
 
 function skeleton(withStats) {
   const block = h => `<div class="card skeleton" style="height:${h}px"></div>`;

@@ -379,6 +379,41 @@ const ACT = {
       await render('admin');
     } catch (err) { toast(err.message, 'err'); }
   }),
+  'orphan-transfer': el => withLoading(el, async () => {
+    const owner = el.dataset.id;
+    let users = [];
+    try { users = await API.adminUsers(); } catch (err) { toast(err.message, 'err'); return; }
+    if (!users.length) return toast('没有可接收的用户', 'err');
+    const options = users.map(u => `<option value="${u.id}">${esc(u.username)}</option>`).join('');
+    openModal('转移孤儿数据', `<form id="orphan-transfer-form">
+      <p class="hint">把 owner #${owner} 留下的账号、任务、流水、设置等转给下面选中的用户。</p>
+      <label class="field">接收用户<select name="to_user_id">${options}</select></label>
+      <div class="form-foot"><button type="button" class="btn ghost" data-act="close-modal">取消</button>
+        <button type="button" class="btn primary" data-act="orphan-transfer-confirm" data-id="${owner}">确认转移</button></div>
+    </form>`);
+  }),
+  'orphan-transfer-confirm': el => withLoading(el, async () => {
+    const form = document.getElementById('orphan-transfer-form');
+    const to = form?.querySelector('[name=to_user_id]')?.value;
+    if (!to) return toast('请选择接收用户', 'err');
+    try {
+      await API.transferOrphan(+el.dataset.id, +to);
+      closeModal();
+      toast('孤儿数据已转移');
+      await render('admin');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'orphan-purge': el => {
+    const id = el.dataset.id;
+    if (!confirm(`清空 owner #${id} 的全部业务数据？此操作不可恢复。`)) return;
+    withLoading(el, async () => {
+      try {
+        await API.purgeOrphan(+id);
+        toast('孤儿数据已清空');
+        await render('admin');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  },
   'change-password': el => withLoading(el, async () => {
     const form = document.getElementById('password-form');
     const current = form.querySelector('[name=current]').value;
@@ -393,6 +428,22 @@ const ACT = {
       closeModal();
       toast('密码已修改，其他设备上的登录已失效');
     } catch (err) { toast(err.message, 'err'); }
+  }),
+  'audit-filter': el => withLoading(el, () => {
+    AUDIT.username = (document.getElementById('audit-username')?.value || '').trim();
+    AUDIT.action = (document.getElementById('audit-action')?.value || '').trim();
+    AUDIT.offset = 0;
+    return render('admin');
+  }),
+  'audit-reset': el => withLoading(el, () => {
+    AUDIT.username = '';
+    AUDIT.action = '';
+    AUDIT.offset = 0;
+    return render('admin');
+  }),
+  'audit-page': el => withLoading(el, () => {
+    AUDIT.offset = Number(el.dataset.offset) || 0;
+    return render('admin');
   }),
   'settings-save': el => withLoading(el, async () => {
     const days = Number(document.getElementById('admin-session-days')?.value);

@@ -2,6 +2,7 @@
 // 所有增删改按钮走 app.js 的 ACT 表（data-act），保持和现有页面一致的事件委托。
 
 const ROLE_NAME = { admin: '管理员', user: '普通用户' };
+const AUDIT = { limit: 50, offset: 0, username: '', action: '' };
 
 function adminUsersCard(users) {
   const rows = (users || []).map(u => `<tr>
@@ -35,8 +36,38 @@ function adminUsersCard(users) {
   </div>`;
 }
 
-function adminAuditCard(logs) {
-  const rows = (logs || []).map(l => `<tr>
+function adminOrphansCard(orphans) {
+  if (orphans && orphans.error) {
+    return `<div class="card"><div class="card-b">${emptyBlock('孤儿数据加载失败：' + orphans.error, 'alert')}</div></div>`;
+  }
+  if (!orphans || !orphans.length) return '';
+  const rows = orphans.map(o => `<tr>
+    <td><b>#${o.owner_id}</b></td>
+    <td>账号 ${o.accounts || 0} · 任务 ${o.tasks || 0}</td>
+    <td>签到 ${o.checkin_records || 0} · 流水 ${o.point_ledgers || 0}</td>
+    <td>共 ${o.total || 0} 条</td>
+    <td><button class="btn sm ghost" data-act="orphan-transfer" data-id="${o.owner_id}">转移</button>
+      <button class="btn sm ghost danger" data-act="orphan-purge" data-id="${o.owner_id}">清空</button></td>
+  </tr>`).join('');
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">孤儿数据</span><span class="card-hint">用户已删除但业务数据还在，仅管理员可见</span></div>
+    <div class="card-b">
+      <div class="table-wrap"><table>
+        <thead><tr><th>Owner</th><th>账号 / 任务</th><th>签到 / 流水</th><th>总量</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+      <p class="hint">可以转给现有用户，或直接清空；清空不可恢复。</p>
+    </div>
+  </div>`;
+}
+
+
+function adminAuditCard(logs, total) {
+  const items = logs || [];
+  total = total || 0;
+  const pages = Math.max(1, Math.ceil(total / AUDIT.limit));
+  const page = Math.floor(AUDIT.offset / AUDIT.limit) + 1;
+  const rows = items.map(l => `<tr>
     <td class="muted">${esc(fmtDT(l.ts))}</td>
     <td><b>${esc(l.username || '—')}</b></td>
     <td>${esc(l.action || '—')}</td>
@@ -44,12 +75,25 @@ function adminAuditCard(logs) {
     <td class="muted">${esc(l.ip || '—')}</td>
   </tr>`).join('');
   return `<div class="card">
-    <div class="card-h"><span class="card-title">审计日志</span><span class="card-hint">最近 ${(logs || []).length} 条</span></div>
+    <div class="card-h"><span class="card-title">审计日志</span><span class="card-hint">共 ${total} 条</span></div>
     <div class="card-b" style="padding-top:6px">
+      <div class="admin-new-user" style="margin-bottom:12px">
+        <label class="field">用户<input id="audit-username" value="${esc(AUDIT.username)}" placeholder="按用户名筛选"></label>
+        <label class="field">动作<input id="audit-action" value="${esc(AUDIT.action)}" placeholder="如 login / user.create"></label>
+        <button class="btn" data-act="audit-filter">筛选</button>
+        <button class="btn ghost" data-act="audit-reset">重置</button>
+      </div>
       <div class="table-wrap"><table>
         <thead><tr><th>时间</th><th>用户</th><th>动作</th><th>详情</th><th>来源 IP</th></tr></thead>
-        <tbody>${rows || emptyRow(5, '暂无审计日志', 'file')}</tbody>
+        <tbody>${rows || emptyRow(5, '没有匹配的审计日志')}</tbody>
       </table></div>
+      <div class="form-foot">
+        <span class="hint">第 ${page}/${pages} 页</span>
+        <span>
+          <button class="btn sm ghost" data-act="audit-page" data-offset="${Math.max(0, AUDIT.offset - AUDIT.limit)}"${AUDIT.offset <= 0 ? ' disabled' : ''}>上一页</button>
+          <button class="btn sm ghost" data-act="audit-page" data-offset="${AUDIT.offset + AUDIT.limit}"${page >= pages ? ' disabled' : ''}>下一页</button>
+        </span>
+      </div>
     </div>
   </div>`;
 }
@@ -74,13 +118,15 @@ async function pageAdmin() {
   if (!AUTH.user || AUTH.user.role !== 'admin') {
     return `<div class="card"><div class="card-b">${emptyBlock('只有管理员可以查看用户与审计', 'alert')}</div></div>`;
   }
-  let users = [], logs = [], settings = null;
+  let users = [], logs = [], settings = null, orphans = [];
   try {
-    [users, logs, settings] = await Promise.all([
-      API.adminUsers(), API.audit(200), API.adminSettings(),
+    [users, logs, settings, orphans] = await Promise.all([
+      API.adminUsers(), API.audit(AUDIT.limit, AUDIT.offset, AUDIT.username, AUDIT.action),
+      API.adminSettings(), API.adminOrphans().catch(err => ({ error: err.message })),
     ]);
   } catch (err) {
     return `<div class="card"><div class="card-b">${emptyBlock('加载失败：' + err.message, 'alert')}</div></div>`;
   }
-  return adminUsersCard(users) + adminAuditCard(logs) + adminSettingsCard(settings);
+  return adminUsersCard(users) + adminOrphansCard(orphans)
+    + adminAuditCard(logs.items || [], logs.total || 0) + adminSettingsCard(settings);
 }

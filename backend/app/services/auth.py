@@ -102,11 +102,12 @@ def create_user(username: str, password: str, role: str = "user") -> dict:
     if db.one("SELECT 1 FROM users WHERE username = ?", (username,)):
         raise AuthError(409, "用户名已存在")
     digest, salt = hash_password(password)
-    # 新用户的 owner_id 等于自己的 user id：数据归属与用户一一对应。先插入占位再回填。
-    cur = db.conn().execute("INSERT INTO users (username, password_hash, salt, role, owner_id, disabled, created_at) "
-                            "VALUES (?, ?, ?, ?, 0, 0, ?)", (username, digest, salt, role, db.now()))
-    uid = int(cur.lastrowid)
-    db.conn().execute("UPDATE users SET owner_id = ? WHERE id = ?", (uid, uid))
+    # 新用户的 owner_id 等于自己的 user id：数据归属与用户一一对应。插入占位再回填，放在同一事务里
+    with db.tx() as c:
+        cur = c.execute("INSERT INTO users (username, password_hash, salt, role, owner_id, disabled, created_at) "
+                        "VALUES (?, ?, ?, ?, 0, 0, ?)", (username, digest, salt, role, db.now()))
+        uid = int(cur.lastrowid)
+        c.execute("UPDATE users SET owner_id = ? WHERE id = ?", (uid, uid))
     return public_user(db.one("SELECT * FROM users WHERE id = ?", (uid,)))
 
 
@@ -221,6 +222,61 @@ def _purge_data(c, user_id: int) -> dict:
     summary["settings"] = delete("DELETE FROM settings WHERE owner_id = ?", (user_id,))
     summary["accounts"] = delete("DELETE FROM accounts WHERE owner_id = ?", (user_id,))
     return summary
+
+
+_ORPHAN_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots",
+                  "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
+                  "settings", "custom_platforms", "gateway_keys", "gateway_usage", "account_profiles")
+
+
+def orphan_owners() -> list[dict]:
+    """列出 owner 已不在 users 表里、但仍有业务数据的 owner（不含全局 owner 0）。"""
+    counts: dict[int, dict[str, int]] = {}
+    with db.owner_scope(None):
+        for table in _ORPHAN_TABLES:
+            rows = db.all(f"SELECT owner_id, COUNT(*) AS n FROM {table} "
+                          "WHERE owner_id != 0 AND owner_id NOT IN (SELECT id FROM users) "
+                          "GROUP BY owner_id")
+            for row in rows:
+                counts.setdefault(int(row["owner_id"]), {})[table] = int(row["n"])
+    out = []
+    for owner_id, values in sorted(counts.items()):
+        item = {"owner_id": owner_id, **values}
+        item["total"] = sum(values.values())
+        out.append(item)
+    return out
+
+
+def _ensure_orphan(owner_id: int) -> None:
+    if owner_id == 0:
+        raise AuthError(422, "不能把 owner_id=0 的全局数据当成孤儿数据")
+    if get_user(owner_id):
+        raise AuthError(409, "该 owner 仍是有效用户，请在用户管理里操作")
+    with db.owner_scope(None):
+        for table in _ORPHAN_TABLES:
+            if db.one(f"SELECT 1 FROM {table} WHERE owner_id = ? LIMIT 1", (owner_id,)):
+                return
+    raise AuthError(404, "没有找到该 owner 的业务数据")
+
+
+def transfer_owner_data(owner_id: int, to_user_id: int) -> dict:
+    """把孤儿 owner 的数据整体转给一个现有用户。"""
+    owner_id, to_user_id = int(owner_id), int(to_user_id)
+    if owner_id == to_user_id:
+        raise AuthError(422, "接收用户不能是孤儿 owner 自己")
+    if not get_user(to_user_id):
+        raise AuthError(404, "接收用户不存在")
+    _ensure_orphan(owner_id)
+    with db.owner_scope(None), db.tx() as c:
+        return _transfer_data(c, owner_id, to_user_id)
+
+
+def purge_owner_data(owner_id: int) -> dict:
+    """清空孤儿 owner 的业务数据。"""
+    owner_id = int(owner_id)
+    _ensure_orphan(owner_id)
+    with db.owner_scope(None), db.tx() as c:
+        return _purge_data(c, owner_id)
 
 
 def delete_user(user_id: int, mode: str = "keep", to_user_id: int | None = None) -> dict:
@@ -359,10 +415,29 @@ def audit(action: str, detail: str = "", user=None, ip: str = "") -> None:
                              "detail": str(detail)[:500], "ip": str(ip)[:64]})
 
 
-def audit_list(limit: int = 200) -> list[dict]:
-    rows = db.all("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (max(1, min(1000, int(limit))),))
-    return [{"id": r["id"], "ts": db.iso(r["ts"]), "username": r["username"], "action": r["action"],
-             "detail": r["detail"], "ip": r["ip"]} for r in rows]
+def _escape_like(text: str) -> str:
+    """转义 LIKE 通配符，配合 ESCAPE '\\' 让用户输入的 % / _ 按字面量匹配。"""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def audit_list(limit: int = 50, offset: int = 0, username: str = "", action: str = "") -> dict:
+    """分页读取审计日志；username / action 都是模糊匹配。"""
+    limit = max(1, min(200, int(limit)))
+    offset = max(0, int(offset))
+    where, params = [], []
+    if username:
+        where.append("username LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(username)}%")
+    if action:
+        where.append("action LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(action)}%")
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    total = int(db.scalar(f"SELECT COUNT(*) FROM audit_logs{clause}", tuple(params)) or 0)
+    rows = db.all(f"SELECT * FROM audit_logs{clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+                  (*params, limit, offset))
+    return {"items": [{"id": r["id"], "ts": db.iso(r["ts"]), "username": r["username"], "action": r["action"],
+                       "detail": r["detail"], "ip": r["ip"]} for r in rows],
+            "total": total, "limit": limit, "offset": offset}
 
 
 # ---------- 登录 / 初始化 ----------
@@ -471,7 +546,7 @@ def save_admin_settings(changes: dict) -> dict:
     with db.tx() as c:
         for key, value in fields.items():
             c.execute("INSERT INTO settings (key, value, owner_id, updated_at) VALUES (?, ?, 0, ?) "
-                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                      "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                       (key, json.dumps(value), db.now()))
     return admin_settings()
 
