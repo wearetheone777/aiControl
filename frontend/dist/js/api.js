@@ -124,6 +124,7 @@ const API = {
   // P11 多用户：认证与管理员接口。single 模式下这些接口不用，页面不会调。
   authConfig: () => API.get('/api/auth/config'),
   authInit: body => API.post('/api/auth/init', body),
+  authRegister: body => API.post('/api/auth/register', body),
   authLogin: body => API.post('/api/auth/login', body),
   authLogout: () => API.post('/api/auth/logout'),
   authMe: () => API.get('/api/auth/me'),
