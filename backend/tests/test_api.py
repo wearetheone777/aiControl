@@ -13,11 +13,11 @@ from helpers import demo
 from starlette.testclient import TestClient
 
 from app.main import app
-from app import db
+from app import config, db
 from app.db import init_db, reset_data
 
 CRED = '{"points": 100, "signin_points": 12, "expire_in_days": 2, "expire_points": 30}'
-TODAY = __import__("datetime").date.today().isoformat()
+TODAY = config.today().isoformat()
 
 
 @pytest.fixture()
