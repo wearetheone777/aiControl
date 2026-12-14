@@ -64,6 +64,22 @@ def login(request, body: dict):
         raise ApiError(e.status, e.message) from None
 
 
+@endpoint("/api/auth/password", methods=("PUT",))
+def change_password(request, body: dict):
+    _auth_or_404()
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise ApiError(401, "未登录")
+    try:
+        return auth.change_password(
+            int(user["user_id"]),
+            require_str(body, "current_password"),
+            require_str(body, "new_password"),
+            auth.ip_of(request))
+    except auth.AuthError as e:
+        raise ApiError(e.status, e.message) from None
+
+
 @endpoint("/api/auth/logout", methods=("POST",))
 def logout(request, body: dict):
     _auth_or_404()
