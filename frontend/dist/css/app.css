@@ -462,3 +462,6 @@ code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1
   .admin-new-user .field,.admin-new-user .field:last-of-type{flex:1 1 100%}
   .admin-new-user .btn{width:100%}
 }
+.auth-switch{margin-top:14px;text-align:center;font-size:12.5px}
+.auth-switch a{color:var(--accent);text-decoration:none}
+.auth-switch a:hover{text-decoration:underline}
