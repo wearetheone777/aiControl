@@ -141,7 +141,7 @@ def test_admin_audit_and_settings(client):
     # 管理员接口
     assert len(client.get("/api/admin/users", headers=_hdr(admin)).json()) >= 2
     logs = client.get("/api/admin/audit", headers=_hdr(admin)).json()
-    assert any(item["action"] == "login" for item in logs)
+    assert any(item["action"] == "login" for item in logs["items"])
     r = client.put("/api/admin/settings", json={"registration_enabled": True, "session_days": 3}, headers=_hdr(admin))
     assert r.status_code == 200 and r.json()["session_days"] == 3
     assert client.get("/api/auth/config").json()["registration_enabled"] is True
@@ -500,3 +500,52 @@ def test_user_can_change_own_password(client):
     assert client.put("/api/auth/password",
                       json={"current_password": "z" * 10, "new_password": "short"},
                       headers=_hdr(fresh)).status_code == 422
+
+
+def test_orphan_data_list_transfer_and_purge(client):
+    admin = _init(client)["token"]
+    admin_id = _me_id(client, admin)
+    alice = _add_user(client, admin, "alice")
+    bob = _add_user(client, admin, "bob")
+    carol = _add_user(client, admin, "carol")
+    ta, tb, tc = _user_token(client, "alice"), _user_token(client, "bob"), _user_token(client, "carol")
+    _add_account(client, ta, "alice-acct")
+    client.post("/api/tasks", json={"name": "alice-task", "cron": "0 8 * * *", "adapter_actions": []},
+                headers=_hdr(ta))
+    assert client.delete(f"/api/admin/users/{alice['id']}?mode=keep", headers=_hdr(admin)).status_code == 200
+    orphans = client.get("/api/admin/orphans", headers=_hdr(admin)).json()
+    node = next(o for o in orphans if o["owner_id"] == alice["id"])
+    assert node["accounts"] == 1 and node["tasks"] == 1 and node["total"] >= 2
+    # 转给 bob
+    r = client.post(f"/api/admin/orphans/{alice['id']}/transfer", json={"to_user_id": bob["id"]},
+                    headers=_hdr(admin))
+    assert r.status_code == 200, r.text
+    assert any(a["alias"] == "alice-acct" for a in client.get("/api/accounts", headers=_hdr(tb)).json())
+    assert all(o["owner_id"] != alice["id"] for o in client.get("/api/admin/orphans", headers=_hdr(admin)).json())
+    # 另造一个孤儿并清空
+    carol_acct = _add_account(client, tc, "carol-acct")
+    assert client.delete(f"/api/admin/users/{carol['id']}?mode=keep", headers=_hdr(admin)).status_code == 200
+    assert any(o["owner_id"] == carol["id"] for o in client.get("/api/admin/orphans", headers=_hdr(admin)).json())
+    r = client.post(f"/api/admin/orphans/{carol['id']}/purge", json={}, headers=_hdr(admin))
+    assert r.status_code == 200, r.text
+    assert db.one("SELECT COUNT(*) AS n FROM accounts WHERE owner_id = ?", (carol["id"],))["n"] == 0
+    assert db.one("SELECT COUNT(*) AS n FROM accounts WHERE id = ?", (carol_acct["id"],))["n"] == 0
+    # 非孤儿 owner、全局 owner 0、目标不存在
+    assert client.post(f"/api/admin/orphans/{bob['id']}/transfer", json={"to_user_id": admin_id},
+                       headers=_hdr(admin)).status_code == 409
+    assert client.post("/api/admin/orphans/0/purge", json={}, headers=_hdr(admin)).status_code == 422
+    assert client.post(f"/api/admin/orphans/{alice['id']}/transfer", json={"to_user_id": 9999},
+                       headers=_hdr(admin)).status_code == 404
+
+
+def test_audit_log_pagination_and_filters(client):
+    admin = _init(client, "admin", "x" * 10)["token"]
+    _login(client, "admin", "x" * 10)
+    page = client.get("/api/admin/audit?limit=1&offset=0", headers=_hdr(admin)).json()
+    assert page["total"] >= 2 and len(page["items"]) == 1 and page["limit"] == 1
+    second = client.get("/api/admin/audit?limit=1&offset=1", headers=_hdr(admin)).json()
+    assert second["items"][0]["id"] != page["items"][0]["id"]
+    logins = client.get("/api/admin/audit?action=login&limit=50", headers=_hdr(admin)).json()
+    assert logins["total"] >= 1 and all(item["action"] == "login" for item in logins["items"])
+    filtered = client.get("/api/admin/audit?username=admin&limit=50", headers=_hdr(admin)).json()
+    assert all("admin" in item["username"] for item in filtered["items"])

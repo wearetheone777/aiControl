@@ -35,6 +35,56 @@ def users(request, body: dict):
     return user
 
 
+@endpoint("/api/admin/orphans")
+def orphans(request, body: dict):
+    _guard(request)
+    return auth.orphan_owners()
+
+
+def _after_orphan_change():
+    from ..services import custom_service
+    from ..services.task_service import scheduler
+    # 数据已提交，刷新注册表 / 调度失败不该让接口报 500：下次启动或改动会再刷新
+    try:
+        custom_service.refresh()
+    except Exception:
+        pass
+    try:
+        scheduler.reload()
+    except Exception:
+        pass
+
+
+@endpoint("/api/admin/orphans/{owner_id}/transfer", methods=("POST",))
+def orphan_transfer(request, body: dict):
+    _guard(request)
+    owner_id = path_int(request, "owner_id")
+    to_user_id = body.get("to_user_id")
+    if isinstance(to_user_id, bool) or not isinstance(to_user_id, int):
+        raise ApiError(422, "to_user_id 必须是整数")
+    try:
+        summary = auth.transfer_owner_data(owner_id, to_user_id)
+    except auth.AuthError as e:
+        raise ApiError(e.status, e.message) from None
+    _after_orphan_change()
+    auth.audit("orphan.transfer", f"孤儿数据 #{owner_id} → 用户 #{to_user_id}",
+               user=request.state.user, ip=_ip(request))
+    return {"ok": True, "summary": summary}
+
+
+@endpoint("/api/admin/orphans/{owner_id}/purge", methods=("POST",))
+def orphan_purge(request, body: dict):
+    _guard(request)
+    owner_id = path_int(request, "owner_id")
+    try:
+        summary = auth.purge_owner_data(owner_id)
+    except auth.AuthError as e:
+        raise ApiError(e.status, e.message) from None
+    _after_orphan_change()
+    auth.audit("orphan.purge", f"清空孤儿数据 #{owner_id}", user=request.state.user, ip=_ip(request))
+    return {"ok": True, "summary": summary}
+
+
 @endpoint("/api/admin/users/{user_id}", methods=("PUT", "DELETE"))
 def user_detail(request, body: dict):
     _guard(request)
@@ -84,7 +134,11 @@ def user_detail(request, body: dict):
 def audit_log(request, body: dict):
     _guard(request)
     from ..web import query_int
-    return auth.audit_list(query_int(request, "limit", 200))
+    return auth.audit_list(
+        query_int(request, "limit", 50),
+        query_int(request, "offset", 0),
+        str(request.query_params.get("username") or "").strip(),
+        str(request.query_params.get("action") or "").strip())
 
 
 @endpoint("/api/admin/settings", methods=("GET", "PUT"))

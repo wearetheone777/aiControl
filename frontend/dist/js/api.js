@@ -130,10 +130,18 @@ const API = {
   authLogout: () => API.post('/api/auth/logout'),
   authMe: () => API.get('/api/auth/me'),
   adminUsers: () => API.get('/api/admin/users'),
+  adminOrphans: () => API.get('/api/admin/orphans'),
+  transferOrphan: (ownerId, toUserId) => API.post('/api/admin/orphans/' + ownerId + '/transfer', { to_user_id: toUserId }),
+  purgeOrphan: ownerId => API.post('/api/admin/orphans/' + ownerId + '/purge', {}),
   createUser: body => API.post('/api/admin/users', body),
   updateUser: (id, body) => API.put('/api/admin/users/' + id, body),
   deleteUser: (id, query = '') => API.del('/api/admin/users/' + id + query),
-  audit: (limit = 200) => API.get('/api/admin/audit?limit=' + limit),
+  audit: (limit = 50, offset = 0, username = '', action = '') => {
+    const q = new URLSearchParams({ limit, offset });
+    if (username) q.set('username', username);
+    if (action) q.set('action', action);
+    return API.get('/api/admin/audit?' + q.toString());
+  },
   adminSettings: () => API.get('/api/admin/settings'),
   saveAdminSettings: body => API.put('/api/admin/settings', body),
 };
