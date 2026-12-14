@@ -394,3 +394,24 @@ def test_admin_growth_and_notify_settings_persist(client):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_host_level_endpoints_are_admin_only(client):
+    admin = _init(client)["token"]
+    _add_user(client, admin, "alice")
+    ta = _user_token(client, "alice")
+    probes = [
+        ("get", "/api/switcher/clients", None),
+        ("get", "/api/browser/status?account_id=1", None),
+        ("get", "/api/login/status?flow_id=x", None),
+        ("get", "/api/host/gui/windows?title=x", None),
+        ("get", "/api/import/scan?platform=doubao", None),
+        ("post", "/api/host/rpc-test", {}),
+        ("post", "/api/accounts/import", {}),
+    ]
+    for method, path, body in probes:
+        r = client.request(method, path, headers=_hdr(ta), json=body)
+        assert r.status_code == 403, (path, r.status_code, r.text)
+    assert client.get("/api/switcher/clients", headers=_hdr(admin)).status_code != 403
+    assert client.put("/api/capabilities", json={"cdp": True}, headers=_hdr(admin)).status_code != 403
+    assert client.put("/api/capabilities", json={"cdp": True}, headers=_hdr(ta)).status_code == 403

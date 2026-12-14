@@ -86,10 +86,21 @@ def routes() -> list[Route]:
     return list(_ROUTES)
 
 
-def endpoint(path: str, methods: tuple[str, ...] = ("GET",)):
+def require_admin(request) -> None:
+    """multi 模式下宿主级接口只允许管理员；single 模式不做限制。"""
+    if config.AUTH_MODE != "multi":
+        return
+    user = getattr(request.state, "user", None)
+    if not user or user.get("role") != "admin":
+        raise ApiError(403, "多用户模式下只有管理员可以使用宿主级功能")
+
+
+def endpoint(path: str, methods: tuple[str, ...] = ("GET",), admin: bool = False):
     def deco(fn):
         async def view(request):
             try:
+                if admin:
+                    require_admin(request)
                 raw = await request.body()
                 try:
                     body = json.loads(raw) if raw else {}

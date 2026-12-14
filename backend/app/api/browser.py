@@ -31,7 +31,7 @@ def _account(account_id: int):
     return row
 
 
-@endpoint("/api/browser/status")
+@endpoint("/api/browser/status", admin=True)
 def status(request, body: dict):
     try:
         account_id = int(request.query_params.get("account_id") or 0)
@@ -45,7 +45,7 @@ def status(request, body: dict):
             "supported": host.capable("browser_fallback"), "installed": browser.installed()}
 
 
-@endpoint("/api/browser/close", methods=("POST",))
+@endpoint("/api/browser/close", methods=("POST",), admin=True)
 def close(request, body: dict):
     try:
         account_id = int(body.get("account_id"))
@@ -55,7 +55,7 @@ def close(request, body: dict):
     return {"ok": True, "message": "浏览器窗口已关闭" if closed else "这个账号没有开着的浏览器会话"}
 
 
-@endpoint("/api/browser/login", methods=("POST",))
+@endpoint("/api/browser/login", methods=("POST",), admin=True)
 def login(request, body: dict):
     """打开可见窗口并等用户登录。wait_seconds=0 时只开窗口，不等。"""
     if not host.capable("browser_fallback"):

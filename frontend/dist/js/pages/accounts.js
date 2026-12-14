@@ -93,7 +93,7 @@ async function openAccountDetail(id) {
       <button class="btn sm" data-act="save-channel" data-id="${a.id}">${Icon('check', 13)}保存通道</button></div>` : '';
   // 浏览器兜底（P10）：有请求模板的自定义平台才有这个通道
   const browserOpt = (info.options || []).find(o => o.key === 'browser');
-  const browserBox = browserOpt && browserOpt.available ? `
+  const browserBox = canUseHost() && browserOpt && browserOpt.available ? `
     <div class="local-import">
       <span class="hint">${a.needs_browser
         ? '今天这次像是站点只认浏览器会话 / 弹了质询页：在打开的窗口里登录一次，再重跑签到。'
@@ -328,7 +328,7 @@ function loginEditionField(p) {
 // 两种免手填的方式放在同一个区块里：读本机客户端的登录态、在浏览器里登录后自动写入。
 // target 有值时写入已有账号（覆盖凭据），否则属于"添加账号"流程
 function loginOptionsBox(p, target) {
-  if (!p || (!p.local_import && !p.login)) return '';
+  if (!p || !canUseHost() || (!p.local_import && !p.login)) return '';
   const t = target ? ` data-target="${target}"` : '';
   const buttons = [
     p.local_import ? `<button class="btn sm" data-act="scan-local"${t}>${Icon('sparkles', 13)}从本机客户端导入</button>` : '',
@@ -372,7 +372,7 @@ async function openCredentialEditor(id) {
   if (!a) return toast('账号不存在', 'err');
   const p = _platforms.find(x => x.key === a.platform);
   openModal(`更新凭据 · ${a.alias}`, `
-    <p class="hint">已保存的凭据不会回显：在下面重新填写，或者用浏览器登录 / 本机客户端导入覆盖。</p>
+    <p class="hint">已保存的凭据不会回显：在下面重新填写${canUseHost() ? '，或者用浏览器登录 / 本机客户端导入覆盖' : ''}。</p>
     ${loginOptionsBox(p, a.id)}
     <div class="form-grid" id="add-cred">${credentialFields(p)}</div>
     <div class="form-foot stick"><button class="btn" data-act="close-modal">取消</button>

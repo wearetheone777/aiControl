@@ -26,7 +26,7 @@ def _target(body: dict) -> int | None:
     return int(raw)
 
 
-@endpoint("/api/login/start", methods=("POST",))
+@endpoint("/api/login/start", methods=("POST",), admin=True)
 def start(request, body: dict):
     platform = require_str(body, "platform")
     try:
@@ -35,12 +35,12 @@ def start(request, body: dict):
         raise ApiError(422, str(e))
 
 
-@endpoint("/api/login/status")
+@endpoint("/api/login/status", admin=True)
 def status(request, body: dict):
     return _lookup(login_service.status, require_str(request.query_params, "session_id"))
 
 
-@endpoint("/api/login/callback", methods=("POST",))
+@endpoint("/api/login/callback", methods=("POST",), admin=True)
 def callback(request, body: dict):
     session_id = require_str(body, "session_id")
     try:
@@ -49,6 +49,6 @@ def callback(request, body: dict):
         raise ApiError(422, str(e))
 
 
-@endpoint("/api/login/cancel", methods=("POST",))
+@endpoint("/api/login/cancel", methods=("POST",), admin=True)
 def cancel(request, body: dict):
     return _lookup(login_service.cancel, require_str(body, "session_id"))

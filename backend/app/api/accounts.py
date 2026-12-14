@@ -7,7 +7,7 @@ from ..adapters.local import LocalImportError
 from ..services import channel_service
 from ..services import credential_service as creds
 from ..services.checkin_service import account_overview
-from ..web import ApiError, endpoint, optional_str, path_int, require_str
+from ..web import ApiError, endpoint, optional_str, path_int, require_admin, require_str
 
 ACCOUNT_STATUSES = ("active", "disabled")
 # 删账号时要一起清掉的表：这些表的 account_id 都是 NOT NULL 外键，漏掉任何一张，删除就会撞外键约束
@@ -63,6 +63,7 @@ def import_local(request, body: dict):
 
     只读客户端文件；凭据加密后入库，不回传给前端。
     """
+    require_admin(request)
     platform = require_str(body, "platform")
     source = require_str(body, "source")
     if not (registry.get_platform(platform) or {}).get("local_import"):
@@ -93,6 +94,7 @@ def import_local(request, body: dict):
 
 @endpoint("/api/import/scan")
 def scan_local(request, body: dict):
+    require_admin(request)
     platform = require_str(request.query_params, "platform")
     if platform not in local.PLATFORMS:
         raise ApiError(422, f"{registry.platform_name(platform)} 不支持从本机客户端导入")
