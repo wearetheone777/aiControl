@@ -401,6 +401,7 @@ def test_host_level_endpoints_are_admin_only(client):
     _add_user(client, admin, "alice")
     ta = _user_token(client, "alice")
     probes = [
+        ("get", "/api/capabilities", None),
         ("get", "/api/switcher/clients", None),
         ("get", "/api/browser/status?account_id=1", None),
         ("get", "/api/login/status?flow_id=x", None),
@@ -412,6 +413,7 @@ def test_host_level_endpoints_are_admin_only(client):
     for method, path, body in probes:
         r = client.request(method, path, headers=_hdr(ta), json=body)
         assert r.status_code == 403, (path, r.status_code, r.text)
+    assert client.get("/api/capabilities", headers=_hdr(admin)).status_code == 200
     assert client.get("/api/switcher/clients", headers=_hdr(admin)).status_code != 403
     assert client.put("/api/capabilities", json={"cdp": True}, headers=_hdr(admin)).status_code != 403
     assert client.put("/api/capabilities", json={"cdp": True}, headers=_hdr(ta)).status_code == 403

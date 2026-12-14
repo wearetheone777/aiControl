@@ -16,19 +16,18 @@ from ..adapters import local
 from ..adapters.workbuddy import STATUS_PATHS
 from ..channels import evidence, keys
 from ..services import channel_service, host
-from ..web import ApiError, endpoint, require_admin
+from ..web import ApiError, endpoint
 
 KEY_CHANNELS = ("auto", "memory", "inspect")
 # 代发自检只回这几个结论字段，响应体其余部分不外传
 _STATUS_FIELDS = ("today_checked_in", "streak_days", "total_credits", "daily_credit", "active", "end_time")
 
 
-@endpoint("/api/capabilities", methods=("GET", "PUT"))
+@endpoint("/api/capabilities", methods=("GET", "PUT"), admin=True)
 def capabilities(request, body: dict):
     """当前宿主支持哪些能力；PUT 保存两个通道开关。安卓端拿到的是全 False 的矩阵，面板据此隐藏入口。"""
     if request.method == "GET":
         return host.snapshot()
-    require_admin(request)
     changed = []
     for name in host.FLAGS:
         if name not in body:
