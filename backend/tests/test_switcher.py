@@ -16,6 +16,7 @@ from starlette.testclient import TestClient
 
 from app import config, db
 from app.db import init_db, reset_data
+from app.services import host
 from app.main import app
 from app.switcher import flow, identity, locator, profiles, sync
 from app.switcher.profiles import ProfileError
@@ -341,7 +342,7 @@ def test_workbuddy_probe_reads_plain_uid_without_key(tmp_path):
     (auth_dir / "workbuddy-desktop.info").write_text(json.dumps({
         "auth": {"accessToken": {"$wbEncrypted": {"envelope": "x", "keyId": "abcdef0123456789"}}},
         "account": {"uid": "u-123"}}), encoding="utf-8")
-    spec = {"data_dir": str(tmp_path), "auth_file": "auth\\workbuddy-desktop.info",
+    spec = {"data_dir": str(tmp_path), "auth_file": str(Path("auth") / "workbuddy-desktop.info"),
             "probe": {"method": "workbuddy_auth", "timeout": 1}}
     result = identity.probe(spec)
     assert result.uid == "u-123" and result.logged_in is True
@@ -360,7 +361,10 @@ def test_qoder_intl_probe_handles_glob_dirs(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- 接口
 
 @pytest.fixture()
-def api():
+def api(monkeypatch):
+    # 切换相关接口在真实宿主机上才可用；测试注入能力开关，避免 Linux CI 上被宿主机检测拦住
+    real = host.capable
+    monkeypatch.setattr(host, "capable", lambda name: True if name == "login_switch" else real(name))
     with TestClient(app) as client:
         yield client
 

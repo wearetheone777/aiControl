@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet
 from helpers import Fake, demo
 from starlette.testclient import TestClient
 
-from app import db, security
+from app import config, db, security
 from app.adapters.generic import GenericAdapter, TemplateError, check_url, host_allowed, lookup, render, validate_template
 from app.adapters import registry
 from app.adapters.factory import get_adapter
@@ -99,7 +99,7 @@ def account(platform_key, alias="自定义-1", cred=None):
 
 
 def month_end():
-    today = date.today()
+    today = config.today()
     return (date(today.year + (today.month == 12), (today.month % 12) + 1, 1) - timedelta(days=1)).isoformat()
 
 
