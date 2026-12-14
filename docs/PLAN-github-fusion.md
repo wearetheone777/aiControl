@@ -913,7 +913,7 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 
 - 会话令牌只存 SHA-256 哈希（明文只在登录时返回一次）；密码哈希用 `hashlib.scrypt`，不支持的平台回退 pbkdf2，未引入 bcrypt。会话有效期默认 7 天，管理员可调；登录失败按「用户名 + IP」限速，默认 5 次失败锁定 5 分钟。
 - owner 隔离不是在 60+ 个 service 里逐个加 `WHERE owner_id`，而是在 `db.py` 的数据访问层做透明 SQL 重写（`db_scope.py`）：multi 模式由请求上下文注入当前 owner，`db.all/one/scalar/insert/update/tx()` 自动给业务表加 `owner_id` 条件、给 INSERT 补 `owner_id`。识别不了的语句 fail-closed（抛错而不是放行）；owner 参数按 SQL 实际占位符位置插入，UPDATE 的 SET、JOIN 的 ON 里先出现 `?` 也不会错位；外连接用 `owner_id = ? OR owner_id IS NULL` 保持左连接语义。single 模式不进入作用域，SQL 原样执行，行为与 P10 一致。
-- 后台任务不再绕过隔离：`run_task` 按任务自己的 `owner_id` 进入作用域（调度线程、手动运行都一样），`scheduler.reload` 显式切回全局读取，日报按 owner 逐个检查，网关 Key 按 owner 选号、用量按 owner 记录；管理员 `owner=None` 只影响读取，新建账号/任务仍归属管理员自己。宿主级接口（客户端账号、本机导入、浏览器登录、截图/界面点击）在 multi 模式下加了管理员保护，普通用户不会读到宿主机上的客户端文件。
+- 后台任务不再绕过隔离：`run_task` 按任务自己的 `owner_id` 进入作用域（调度线程、手动运行都一样），`scheduler.reload` 显式切回全局读取，日报按 owner 逐个检查，网关 Key 按 owner 选号、用量按 owner 记录；管理员 `owner=None` 只影响读取，新建账号/任务仍归属管理员自己。宿主级接口（客户端账号、本机导入、浏览器登录、截图/界面点击）在 multi 模式下加了管理员保护，普通用户不会读到宿主机上的客户端文件。删除用户支持 keep / transfer / purge：保留业务数据、整体转给另一个用户（settings / custom_platforms 冲突时目标优先），或在同一事务里按外键顺序清空。
 - 管理员角色用 `owner=None`（不过滤）看全部数据；普通用户只看自己的。`settings` 表主键从 `key` 改为复合主键 `(owner_id, key)`，老库启动时自动重建迁移，通知 / 网关 / 成长中心等设置按用户隔离；`session_days` / `registration_enabled` 两项全局设置固定 `owner_id=0`。
 - 开放注册默认关闭，管理员可在「用户与审计」页开启或手动建用户；找回密码由管理员重置。删除用户保留其业务数据（避免误删丢数据），只删会话。
 - 前端零构建：`auth.js` 登录 / 初始化管理员页、`admin.js` 用户与审计页，`app.js` 启动时用 `/api/auth/config` 决定 single / multi 路径，401 清会话跳登录；single 模式下新增元素全部隐藏，行为不变。

@@ -130,7 +130,7 @@ const API = {
   adminUsers: () => API.get('/api/admin/users'),
   createUser: body => API.post('/api/admin/users', body),
   updateUser: (id, body) => API.put('/api/admin/users/' + id, body),
-  deleteUser: id => API.del('/api/admin/users/' + id),
+  deleteUser: (id, query = '') => API.del('/api/admin/users/' + id + query),
   audit: (limit = 200) => API.get('/api/admin/audit?limit=' + limit),
   adminSettings: () => API.get('/api/admin/settings'),
   saveAdminSettings: body => API.put('/api/admin/settings', body),

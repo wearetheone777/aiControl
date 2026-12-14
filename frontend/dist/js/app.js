@@ -349,16 +349,36 @@ const ACT = {
       } catch (err) { toast(err.message, 'err'); }
     });
   },
-  'user-del': el => {
-    if (!confirm(`删除用户「${el.dataset.name}」？此操作不可恢复。`)) return;
-    withLoading(el, async () => {
-      try {
-        await API.deleteUser(+el.dataset.id);
-        toast('用户已删除');
-        await render('admin');
-      } catch (err) { toast(err.message, 'err'); }
-    });
-  },
+  'user-del': el => withLoading(el, async () => {
+    const id = +el.dataset.id, name = el.dataset.name;
+    let users = [];
+    try { users = await API.adminUsers(); } catch (err) { toast(err.message, 'err'); return; }
+    const others = users.filter(u => u.id !== id);
+    const options = others.map(u => `<option value="${u.id}">${esc(u.username)}</option>`).join('');
+    openModal(`删除用户 · ${name}`, `<form id="user-del-form">
+      <p class="hint">删除后，这个用户的账号、任务、流水、通知设置和网关 Key 怎么处理？</p>
+      <label class="check"><input type="radio" name="del-mode" value="keep" checked><span><b>保留业务数据</b><small>数据仍挂在已删除用户名下，只有管理员能看到；之后不能再从面板转移</small></span></label>
+      <label class="check"><input type="radio" name="del-mode" value="transfer"${others.length ? '' : ' disabled'}><span><b>转移给其他用户</b><small>账号、任务、流水、设置、网关 Key 全部转给下面选中的用户</small></span></label>
+      <label class="field">接收用户<select name="to_user_id"${others.length ? '' : ' disabled'}>${options || '<option value="">没有其他用户</option>'}</select></label>
+      <label class="check"><input type="radio" name="del-mode" value="purge"><span><b>同时删除业务数据</b><small>不可恢复：账号、任务、流水等全部清除</small></span></label>
+      <div class="form-foot"><button type="button" class="btn ghost" data-act="close-modal">取消</button>
+        <button type="button" class="btn danger" data-act="user-del-confirm" data-id="${id}">确认删除</button></div>
+    </form>`);
+  }),
+  'user-del-confirm': el => withLoading(el, async () => {
+    const form = document.getElementById('user-del-form');
+    const mode = form?.querySelector('input[name=del-mode]:checked')?.value || 'keep';
+    const to = form?.querySelector('[name=to_user_id]')?.value || '';
+    if (mode === 'transfer' && !to) return toast('请选择接收用户', 'err');
+    const query = mode === 'transfer' ? `?mode=transfer&to_user_id=${encodeURIComponent(to)}`
+      : (mode === 'purge' ? '?mode=purge' : '');
+    try {
+      await API.deleteUser(+el.dataset.id, query);
+      closeModal();
+      toast('用户已删除');
+      await render('admin');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   'settings-save': el => withLoading(el, async () => {
     const days = Number(document.getElementById('admin-session-days')?.value);
     try {

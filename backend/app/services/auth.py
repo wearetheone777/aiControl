@@ -154,16 +154,107 @@ def update_user(user_id: int, changes: dict) -> dict:
     return public_user(get_user(user_id))
 
 
-def delete_user(user_id: int) -> None:
+_TRANSFER_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots",
+                    "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
+                    "gateway_keys", "gateway_usage", "account_profiles")
+_ACCOUNT_CHILD_TABLES = ("account_profiles", "checkin_records", "action_records", "point_ledgers",
+                         "point_expiries", "balance_snapshots")
+
+
+def _transfer_data(c, user_id: int, to_user_id: int) -> dict:
+    """把 user_id 的业务数据整体转给 to_user_id。settings / custom_platforms 冲突时目标优先。"""
+    summary: dict[str, int] = {}
+    for table in _TRANSFER_TABLES:
+        cur = c.execute(f"UPDATE {table} SET owner_id = ? WHERE owner_id = ?", (to_user_id, user_id))
+        summary[table] = max(cur.rowcount or 0, 0)
+
+    for table in ("settings", "custom_platforms"):
+        before = int(c.execute(f"SELECT COUNT(*) FROM {table} WHERE owner_id = ?", (user_id,)).fetchone()[0])
+        if table == "settings":
+            c.execute("INSERT OR IGNORE INTO settings (owner_id, key, value, updated_at) "
+                      "SELECT ?, key, value, updated_at FROM settings WHERE owner_id = ?", (to_user_id, user_id))
+        else:
+            c.execute("INSERT OR IGNORE INTO custom_platforms "
+                      "(owner_id, key, name, note, fields, template, created_at, updated_at) "
+                      "SELECT ?, key, name, note, fields, template, created_at, updated_at "
+                      "FROM custom_platforms WHERE owner_id = ?", (to_user_id, user_id))
+        c.execute(f"DELETE FROM {table} WHERE owner_id = ?", (user_id,))
+        summary[table] = before
+    return summary
+
+
+def _purge_data(c, user_id: int) -> dict:
+    """删除 user_id 的全部业务数据。按外键依赖从子表到父表清。"""
+    summary: dict[str, int] = {}
+
+    def delete(sql: str, params: tuple) -> int:
+        cur = c.execute(sql, params)
+        return max(cur.rowcount or 0, 0)
+
+    for table in _ACCOUNT_CHILD_TABLES:
+        n = delete(f"DELETE FROM {table} WHERE owner_id = ?", (user_id,))
+        n += delete(f"DELETE FROM {table} WHERE account_id IN "
+                    f"(SELECT id FROM accounts WHERE owner_id = ?)", (user_id,))
+        summary[table] = n
+
+    summary["task_runs"] = delete("DELETE FROM task_runs WHERE owner_id = ?", (user_id,))
+    summary["task_runs"] += delete("DELETE FROM task_runs WHERE task_id IN "
+                                   "(SELECT id FROM tasks WHERE owner_id = ?)", (user_id,))
+    summary["tasks"] = delete("DELETE FROM tasks WHERE owner_id = ?", (user_id,))
+
+    summary["lottery_records"] = delete("DELETE FROM lottery_records WHERE owner_id = ?", (user_id,))
+    summary["lottery_records"] += delete("DELETE FROM lottery_records WHERE lottery_id IN "
+                                         "(SELECT id FROM lotteries WHERE owner_id = ?)", (user_id,))
+    summary["lotteries"] = delete("DELETE FROM lotteries WHERE owner_id = ?", (user_id,))
+
+    summary["notifications"] = delete("DELETE FROM notifications WHERE owner_id = ?", (user_id,))
+    summary["gateway_usage"] = delete("DELETE FROM gateway_usage WHERE owner_id = ?", (user_id,))
+    c.execute("UPDATE gateway_usage SET account_id = NULL "
+              "WHERE account_id IN (SELECT id FROM accounts WHERE owner_id = ?)", (user_id,))
+    c.execute("UPDATE gateway_usage SET key_id = NULL "
+              "WHERE key_id IN (SELECT id FROM gateway_keys WHERE owner_id = ?)", (user_id,))
+    summary["gateway_keys"] = delete("DELETE FROM gateway_keys WHERE owner_id = ?", (user_id,))
+
+    c.execute("UPDATE lottery_records SET account_id = NULL "
+              "WHERE account_id IN (SELECT id FROM accounts WHERE owner_id = ?)", (user_id,))
+    summary["custom_platforms"] = delete("DELETE FROM custom_platforms WHERE owner_id = ?", (user_id,))
+    summary["settings"] = delete("DELETE FROM settings WHERE owner_id = ?", (user_id,))
+    summary["accounts"] = delete("DELETE FROM accounts WHERE owner_id = ?", (user_id,))
+    return summary
+
+
+def delete_user(user_id: int, mode: str = "keep", to_user_id: int | None = None) -> dict:
+    """删除用户，并处理他的业务数据。
+
+    mode=keep      保留数据（owner_id 仍是已删除用户，只有管理员能看到）
+    mode=transfer  先转给 to_user_id，再删用户；settings / custom_platforms 冲突时目标优先
+    mode=purge     先删除该用户的业务数据，再删用户
+    """
     row = get_user(user_id)
     if not row:
         raise AuthError(404, "用户不存在")
-    with db.tx() as c:
-        # 会话先删；网关 Key 和任务要停用，否则被删用户的 Key 还能调用网关、任务还会被调度
+    if mode not in ("keep", "transfer", "purge"):
+        raise AuthError(422, "mode 只能是 keep / transfer / purge")
+    if mode == "transfer":
+        if not to_user_id:
+            raise AuthError(422, "transfer 模式要指定 to_user_id")
+        if int(to_user_id) == int(user_id):
+            raise AuthError(422, "不能把数据转给被删除的用户自己")
+        if not get_user(int(to_user_id)):
+            raise AuthError(404, "接收用户不存在")
+    summary: dict[str, int] = {}
+    with db.owner_scope(None), db.tx() as c:
+        if mode == "transfer":
+            summary = _transfer_data(c, user_id, int(to_user_id))
+        elif mode == "purge":
+            summary = _purge_data(c, user_id)
+        # 会话先删；保留数据时网关 Key 和任务要停用，否则被删用户的 Key 还能调用网关、任务还会被调度
         c.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
-        c.execute("UPDATE gateway_keys SET enabled = 0 WHERE owner_id = ?", (user_id,))
-        c.execute("UPDATE tasks SET enabled = 0 WHERE owner_id = ?", (user_id,))
+        if mode == "keep":
+            c.execute("UPDATE gateway_keys SET enabled = 0 WHERE owner_id = ?", (user_id,))
+            c.execute("UPDATE tasks SET enabled = 0 WHERE owner_id = ?", (user_id,))
         c.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    return summary
 
 
 # ---------- 会话 ----------
