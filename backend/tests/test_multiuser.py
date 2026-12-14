@@ -417,3 +417,62 @@ def test_host_level_endpoints_are_admin_only(client):
     assert client.get("/api/switcher/clients", headers=_hdr(admin)).status_code != 403
     assert client.put("/api/capabilities", json={"cdp": True}, headers=_hdr(admin)).status_code != 403
     assert client.put("/api/capabilities", json={"cdp": True}, headers=_hdr(ta)).status_code == 403
+
+
+def test_delete_user_can_transfer_data(client):
+    admin = _init(client)["token"]
+    alice = _add_user(client, admin, "alice")
+    bob = _add_user(client, admin, "bob")
+    ta, tb = _user_token(client, "alice"), _user_token(client, "bob")
+    acct = _add_account(client, ta, "alice-acct")
+    task = client.post("/api/tasks", json={"name": "alice-task", "cron": "0 8 * * *", "adapter_actions": []},
+                       headers=_hdr(ta)).json()
+    client.post("/api/gateway/keys", json={"label": "alice-key", "kind": "sub"}, headers=_hdr(ta))
+    client.put("/api/notify/config", json={"smtp_user": "alice@example.com"}, headers=_hdr(ta))
+    client.put("/api/notify/config", json={"smtp_user": "bob@example.com"}, headers=_hdr(tb))
+
+    r = client.delete(f"/api/admin/users/{alice['id']}?mode=transfer&to_user_id={bob['id']}", headers=_hdr(admin))
+    assert r.status_code == 200, r.text
+    assert any(a["alias"] == "alice-acct" for a in client.get("/api/accounts", headers=_hdr(tb)).json())
+    assert any(t["name"] == "alice-task" for t in client.get("/api/tasks", headers=_hdr(tb)).json())
+    assert any(k["label"] == "alice-key" for k in client.get("/api/gateway/keys", headers=_hdr(tb)).json())
+    # 目标已有的通知设置优先，不会被被删用户的同名键覆盖
+    assert client.get("/api/notify/config", headers=_hdr(tb)).json()["smtp_user"] == "bob@example.com"
+    assert _login(client, "alice", "y" * 10).status_code == 403
+    assert db.one("SELECT owner_id FROM accounts WHERE id = ?", (acct["id"],))["owner_id"] == bob["id"]
+    assert db.one("SELECT owner_id FROM tasks WHERE id = ?", (task["id"],))["owner_id"] == bob["id"]
+
+
+def test_delete_user_can_purge_data(client):
+    admin = _init(client)["token"]
+    alice = _add_user(client, admin, "alice")
+    ta = _user_token(client, "alice")
+    acct = _add_account(client, ta, "alice-acct")
+    client.post("/api/tasks", json={"name": "alice-task", "cron": "0 8 * * *", "adapter_actions": []},
+                headers=_hdr(ta))
+    with db.owner_scope(alice["id"]):
+        db.insert("checkin_records", {"account_id": acct["id"], "checkin_date": config.today().isoformat(),
+                                      "result": "ok"})
+    r = client.delete(f"/api/admin/users/{alice['id']}?mode=purge", headers=_hdr(admin))
+    assert r.status_code == 200, r.text
+    for table in ("accounts", "checkin_records", "tasks"):
+        assert db.one(f"SELECT COUNT(*) AS n FROM {table} WHERE owner_id = ?", (alice["id"],))["n"] == 0
+    assert _login(client, "alice", "y" * 10).status_code == 403
+
+
+def test_delete_user_keep_and_mode_validation(client):
+    admin = _init(client)["token"]
+    alice = _add_user(client, admin, "alice")
+    bob = _add_user(client, admin, "bob")
+    ta = _user_token(client, "alice")
+    acct = _add_account(client, ta, "alice-acct")
+    assert client.delete(f"/api/admin/users/{alice['id']}?mode=nope", headers=_hdr(admin)).status_code == 422
+    assert client.delete(f"/api/admin/users/{alice['id']}?mode=transfer&to_user_id=9999",
+                         headers=_hdr(admin)).status_code == 404
+    assert client.delete(f"/api/admin/users/{alice['id']}?mode=transfer&to_user_id={alice['id']}",
+                         headers=_hdr(admin)).status_code == 422
+    r = client.delete(f"/api/admin/users/{alice['id']}?mode=keep", headers=_hdr(admin))
+    assert r.status_code == 200, r.text
+    assert db.one("SELECT owner_id FROM accounts WHERE id = ?", (acct["id"],))["owner_id"] == alice["id"]
+    assert any(a["alias"] == "alice-acct" for a in client.get("/api/accounts", headers=_hdr(admin)).json())
+    assert _login(client, "alice", "y" * 10).status_code == 403

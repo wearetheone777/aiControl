@@ -42,12 +42,25 @@ def user_detail(request, body: dict):
     if request.method == "DELETE":
         if uid == int(request.state.user["id"]):
             raise ApiError(422, "不能删除自己")
+        mode = str(request.query_params.get("mode") or "keep")
+        raw_to = request.query_params.get("to_user_id")
         try:
-            auth.delete_user(uid)
+            to_id = int(raw_to) if raw_to else None
+        except ValueError:
+            raise ApiError(422, "to_user_id 必须是整数") from None
+        try:
+            summary = auth.delete_user(uid, mode, to_id)
         except auth.AuthError as e:
             raise ApiError(e.status, e.message) from None
-        auth.audit("user.delete", f"删除用户 #{uid}", user=request.state.user, ip=_ip(request))
-        return {"ok": True}
+        if mode in ("transfer", "purge"):
+            # 自定义平台注册表和调度器作业都跟着数据归属/存在性变化
+            from ..services import custom_service
+            from ..services.task_service import scheduler
+            custom_service.refresh()
+            scheduler.reload()
+        detail = f"删除用户 #{uid}（{mode}" + (f" → #{to_id}" if mode == "transfer" else "") + "）"
+        auth.audit("user.delete", detail, user=request.state.user, ip=_ip(request))
+        return {"ok": True, "mode": mode, "summary": summary}
     changes = {}
     if "password" in body:
         changes["password"] = require_str(body, "password")
