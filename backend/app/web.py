@@ -13,13 +13,23 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from . import config, db
+from .services import auth
+
 _ROUTES: list[Route] = []
 
 
-class TokenMiddleware:
-    """设置了 AICTRL_TOKEN 时，除 /api/health 外的 API 必须带请求头 X-AIC-Token。
+# P11：multi 模式下无需登录就能访问的接口（登录、初始化、探测、健康检查）
+_PUBLIC_API = {"/api/auth/config", "/api/auth/init", "/api/auth/login", "/api/auth/register", "/api/health"}
 
-    服务只监听 127.0.0.1，但安卓上同一台设备的其他 App 同样能访问回环地址。
+
+class TokenMiddleware:
+    """single 模式校验本地 X-AIC-Token；multi 模式校验 Bearer 会话令牌。
+
+    single：和原来完全一样——设了 AICTRL_TOKEN 时，除 /api/health 外必须带 X-AIC-Token。
+    multi：/api/auth/config|init|login|register 与 /api/health 公开；其余 /api/ 接口必须带
+           Authorization: Bearer <会话令牌>，解析出的用户与 owner_id 写进 request.state。
+    桌面端与 APK 恒为 single，这条分支不会被走到。
     """
 
     def __init__(self, app, token: str):
@@ -27,9 +37,38 @@ class TokenMiddleware:
         self.token = token.encode()
 
     async def __call__(self, scope, receive, send):
-        if (scope["type"] == "http" and scope["path"].startswith("/api/")
-                and scope["path"] != "/api/health"):
-            supplied = dict(scope.get("headers") or []).get(b"x-aic-token", b"")
+        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+
+        path = scope["path"]
+        headers = dict(scope.get("headers") or [])
+
+        if config.AUTH_MODE == "multi":
+            if path in _PUBLIC_API:
+                await self.app(scope, receive, send)
+                return
+            header = headers.get(b"authorization", b"").decode("latin-1")
+            token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+            resolved = auth.resolve_session(token) if token else None
+            if not resolved:
+                await JSONResponse({"detail": "会话无效或已过期，请重新登录"}, status_code=401)(scope, receive, send)
+                return
+            user, owner_id = resolved
+            state = scope.setdefault("state", {})
+            # resolve_session 的 s.* 里 id 是会话 id；面板和权限判断要的是用户 id，这里统一成 user_id
+            current_user = dict(user)
+            current_user["id"] = int(current_user["user_id"])
+            state["user"] = current_user
+            # 管理员看全部数据：owner=None（db 层不过滤）；普通用户只看自己的
+            state["owner_id"] = None if user["role"] == "admin" else owner_id
+            state["session_owner_id"] = owner_id
+            state["session_token"] = token
+            await self.app(scope, receive, send)
+            return
+
+        if path != "/api/health":
+            supplied = headers.get(b"x-aic-token", b"")
             if not hmac.compare_digest(supplied, self.token):
                 await JSONResponse({"detail": "访问令牌缺失或无效"}, status_code=401)(scope, receive, send)
                 return
@@ -58,7 +97,16 @@ def endpoint(path: str, methods: tuple[str, ...] = ("GET",)):
                     raise ApiError(400, "请求体不是合法 JSON")
                 if not isinstance(body, dict):
                     raise ApiError(400, "请求体必须是 JSON 对象")
-                return JSONResponse(await run_in_threadpool(fn, request, body))
+                # P11 multi 模式：把当前会话的 owner 绑到请求上下文，db 层自动隔离。
+                # single 模式没有 owner_id，db.owner_scope(None) 等价于不过滤。
+                if config.AUTH_MODE == "multi":
+                    owner_id = getattr(request.state, "owner_id", None)
+                    # 管理员 owner_id=None（读全部），但写入归属管理员自己，避免新建资源落到 owner_id=0
+                    write_owner = getattr(request.state, "session_owner_id", None)
+                else:
+                    owner_id = write_owner = None
+                with db.owner_scope(owner_id, write_owner=write_owner):
+                    return JSONResponse(await run_in_threadpool(fn, request, body))
             except ApiError as e:
                 return JSONResponse({"detail": e.message}, status_code=e.status)
 

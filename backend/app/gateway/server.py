@@ -22,7 +22,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from ..adapters.workbuddy import WorkBuddyAdapter
-from .. import db
+from .. import config, db
 from . import internal, keys, pool, usage
 from . import config as gw
 from .upstreams import base as upstreams
@@ -58,10 +58,18 @@ def authorize(request) -> dict | None:
         raise Refused(404, "API 网关未开启：在面板「API 网关」页打开后再用", "gateway_disabled")
     token = request.headers.get("authorization") or request.query_params.get("api_key") or ""
     if not str(token).strip():
-        if gw.listen_is_loopback() and not keys.has_any():
+        # 多用户模式不允许匿名使用网关：即使只监听回环，也要先建 Key
+        if config.AUTH_MODE != "multi" and gw.listen_is_loopback() and not keys.has_any():
             return None                      # 只监听本机且没建过 Key：零门槛
         raise keys.KeyAuthError(401, "缺少网关 Key：在 Authorization: Bearer 里带上面板生成的 Key")
     return keys.verify(token)
+
+
+def _owner_of(key) -> int | None:
+    if not key:
+        return None
+    value = key.get("owner_id") if isinstance(key, dict) else key["owner_id"]
+    return int(value) if value is not None else None
 
 
 def _error(protocol: str, message: str, code: str, status: int) -> Response:
@@ -85,10 +93,10 @@ def pool_order(req: internal.ChatRequest) -> list[str]:
 # ---------------------------------------------------------------- 路由入口
 async def models(request):
     try:
-        authorize(request)
+        key = authorize(request)
     except (keys.KeyAuthError, Refused) as e:
         return _error("openai", e.message, getattr(e, "code", "invalid_api_key"), e.status)
-    return JSONResponse({"object": "list", "data": _model_list()})
+    return JSONResponse({"object": "list", "data": _model_list(key)})
 
 
 async def chat(request):
@@ -122,11 +130,11 @@ async def _json(request):
         raise Refused(400, "请求体不是合法 JSON", "invalid_request") from None
 
 
-def _model_list() -> list[dict]:
+def _model_list(key=None) -> list[dict]:
     out = []
     for name in upstreams.available_pools():
         out.append({"id": name, "object": "model", "created": int(time.time()), "owned_by": name})
-        for account in pool.candidates(name)[:1]:
+        for account in pool.candidates(name, key)[:1]:
             out.append({"id": f"{name}/{account.get('model') or 'default'}", "object": "model",
                         "created": int(time.time()), "owned_by": name})
     return out or [{"id": "none", "object": "model", "created": int(time.time()), "owned_by": "gateway"}]
@@ -145,6 +153,7 @@ async def _dispatch(request, protocol: str) -> Response:
     except Refused as e:
         return _error(protocol, e.message, e.code, e.status)
 
+    owner = _owner_of(key)
     attempts = max(1, int(gw.get("gateway_max_switches") or 0) + 1)
     tried: list[int] = []
     last = {"message": "没有可用的账号", "status": 503}
@@ -170,7 +179,8 @@ async def _dispatch(request, protocol: str) -> Response:
             if outcome.get("expire"):
                 _mark(account_id, "expired", outcome.get("message", ""))
             if outcome.get("alert"):
-                _alert(name, account_id, outcome["alert"], outcome.get("message", ""))
+                with db.owner_scope(owner):
+                    _alert(name, account_id, outcome["alert"], outcome.get("message", ""))
             if outcome.get("fatal"):
                 return _error(protocol, outcome.get("message", ""), outcome.get("code", "upstream_error"),
                               outcome.get("status", 502))
@@ -251,7 +261,7 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
                                upstreams.UpstreamError("上游返回了空内容", status=599, code="empty"))
         pool.note_success(account_id, pool_name)
         usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, False, "ok",
-                     usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms)
+                     usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key))
         return {"response": _complete(protocol, req, acc)}
 
     generator = _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, parser, queue, task,
@@ -265,7 +275,7 @@ async def _fail(upstream, pool_name, account_id, req, protocol, key, acc, error)
                                       getattr(error, "code", ""), float(getattr(error, "retry_after", 0) or 0),
                                       str(error), bool(getattr(error, "balance_exhausted", False)))
     usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, req.stream, "failed",
-                 getattr(error, "code", ""), str(error), ms=acc.elapsed_ms)
+                 getattr(error, "code", ""), str(error), ms=acc.elapsed_ms, owner_id=_owner_of(key))
     return {"message": str(error), "status": error.status, "code": getattr(error, "code", ""),
             "switch": bool(decision.get("switch")), "disable": bool(decision.get("disable")),
             "alert": decision.get("alert") or "", "fatal": not decision.get("switch")}
@@ -409,11 +419,12 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
         await _close(ctx_holder, client, task)
         if failed or not acc.saw_frame:
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "failed",
-                         "stream", failed or "上游返回了空内容", ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms)
+                         "stream", failed or "上游返回了空内容", ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms,
+                         owner_id=_owner_of(key))
         else:
             pool.note_success(account_id, pool_name)
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "ok",
-                         usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms)
+                         usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key))
 
 
 def _emit_reasoning(protocol: str, text: str, req, created: int, response_id: str) -> str:

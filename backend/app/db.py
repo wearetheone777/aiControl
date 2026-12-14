@@ -6,20 +6,104 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
+import contextvars
 from contextlib import contextmanager
 
 from . import config
 
 _local = threading.local()
 
+# P11 数据归属：请求作用域里的 owner_id。single 模式恒为 None（不过滤，行为与原来完全一致）。
+# multi 模式由 TokenMiddleware 经 owner_scope() 设置，db 层据此给业务 SQL 自动加 owner_id 条件。
+_owner_var: contextvars.ContextVar[int | None] = contextvars.ContextVar("aic_owner", default=None)
+# 管理员读全部数据时 owner=None，但写入仍应归属管理员自己；这个变量专门给 INSERT 用。
+_write_owner_var: contextvars.ContextVar[int | None] = contextvars.ContextVar("aic_write_owner", default=None)
+
+# 需要按 owner 隔离的业务表（认证三张表除外）
+OWNED_TABLES = frozenset((
+    "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "action_records",
+    "tasks", "task_runs", "lotteries", "lottery_records", "notifications", "settings", "custom_platforms",
+    "gateway_keys", "gateway_usage", "account_profiles",
+))
+
+
+@contextmanager
+def owner_scope(owner_id: int | None, write_owner: int | None = None):
+    """multi 模式下把当前 owner 绑到请求上下文；db 查询自动按 owner 过滤/归属。
+
+    owner_id=None 表示不过滤（管理员读全部）。write_owner 给 INSERT 用：管理员
+    owner_id=None 但 write_owner=管理员自己的 id，这样新建的账号/任务仍有明确归属。
+    """
+    token = _owner_var.set(owner_id)
+    wtoken = _write_owner_var.set(write_owner if write_owner is not None else owner_id)
+    try:
+        yield
+    finally:
+        _owner_var.reset(token)
+        _write_owner_var.reset(wtoken)
+
+
+def current_owner() -> int | None:
+    return _owner_var.get()
+
+
+def current_write_owner() -> int | None:
+    return _write_owner_var.get()
+
+
+def write_owner() -> int | None:
+    """当前作用域应写入的 owner：普通用户/后台任务本人；管理员本人；无作用域时 None。"""
+    owner = current_owner()
+    return owner if owner is not None else current_write_owner()
+
+
+def _scope_active() -> bool:
+    """只有 multi 模式且显式进入作用域时才隔离；single 与后台调度线程都不受影响。"""
+    return config.AUTH_MODE == "multi" and _owner_var.get() is not None
+
 # 业务表，清空顺序为子表在前（settings 是面板保存的配置，测试间同样要清）
-TABLES = ("account_profiles", "gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries",
+# P11：认证三张表放在最前（无外键依赖），其余业务表都带 owner_id（默认 0 = single 模式的唯一归属）
+TABLES = ("audit_logs", "sessions", "users",
+          "account_profiles", "gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries",
           "action_records", "point_expiries", "balance_snapshots", "point_ledgers", "task_runs", "checkin_records",
           "tasks", "accounts", "custom_platforms", "settings")
 
 SCHEMA = """
+-- P11 认证：用户 / 会话 / 审计。密码用 scrypt + 每用户随机盐；会话只存令牌哈希。
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME,
+    last_login DATETIME
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    expires_at DATETIME NOT NULL,
+    created_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS ix_sessions_token ON sessions(token_hash);
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts DATETIME,
+    user_id INTEGER,
+    username TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_audit_logs_ts ON audit_logs(ts);
+
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     platform TEXT NOT NULL,
@@ -157,19 +241,23 @@ CREATE TABLE IF NOT EXISTS notifications (
     dedup_key TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
+    key TEXT NOT NULL,
     value TEXT NOT NULL,
-    updated_at DATETIME
+    updated_at DATETIME,
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner_id, key)
 );
 -- 用户在面板里配的自定义平台：请求模板驱动，见 app/adapters/generic.py
 CREATE TABLE IF NOT EXISTS custom_platforms (
-    key TEXT PRIMARY KEY,
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    key TEXT NOT NULL,
     name TEXT NOT NULL,
     note TEXT NOT NULL DEFAULT '',
     fields TEXT NOT NULL DEFAULT '[]',
     template TEXT NOT NULL DEFAULT '{}',
     created_at DATETIME,
-    updated_at DATETIME
+    updated_at DATETIME,
+    PRIMARY KEY (owner_id, key)
 );
 -- 网关 Key：主 Key 全池可用；子 Key 可以设日请求配额与账号白名单。只存哈希，不存明文
 CREATE TABLE IF NOT EXISTS gateway_keys (
@@ -256,6 +344,11 @@ _MIGRATIONS = (
     ("point_expiries", "source", "TEXT NOT NULL DEFAULT 'reported'"),
     ("point_expiries", "ref_id", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "channel", "TEXT NOT NULL DEFAULT ''"),
+    # P11 数据归属：所有业务表都加可空 owner_id，老库回填给第一位管理员的 owner_id（见 migrate 末尾）
+    *((table, "owner_id", "INTEGER NOT NULL DEFAULT 0") for table in (
+        "users", "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "action_records",
+        "tasks", "task_runs", "lotteries", "lottery_records", "notifications", "settings", "custom_platforms",
+        "gateway_keys", "gateway_usage", "account_profiles")),
 )
 
 
@@ -268,6 +361,31 @@ def migrate() -> list[str]:
         if existing and column not in existing:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
             applied.append(f"{table}.{column}")
+    # P11：settings 主键从 key 改为 (owner_id, key)，multi 模式下不同用户能有同名设置。
+    # single 模式 owner_id 恒为 0，(0, key) 与原来的 key 主键行为完全等价。
+    settings_sql = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='settings'").fetchone()
+    if settings_sql and "PRIMARY KEY (owner_id, key)" not in settings_sql["sql"]:
+        with tx() as t:
+            t.execute("ALTER TABLE settings RENAME TO settings_old")
+            t.execute("CREATE TABLE settings (owner_id INTEGER NOT NULL DEFAULT 0, key TEXT NOT NULL, "
+                      "value TEXT NOT NULL, updated_at DATETIME, PRIMARY KEY (owner_id, key))")
+            t.execute("INSERT INTO settings (owner_id, key, value, updated_at) "
+                      "SELECT owner_id, key, value, updated_at FROM settings_old")
+            t.execute("DROP TABLE settings_old")
+        applied.append("settings.composite_pk")
+    # P11：custom_platforms 主键从 key 改为 (owner_id, key)，不同用户可以使用同名平台。
+    custom_sql = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='custom_platforms'").fetchone()
+    if custom_sql and "PRIMARY KEY (owner_id, key)" not in custom_sql["sql"]:
+        with tx() as t:
+            t.execute("ALTER TABLE custom_platforms RENAME TO custom_platforms_old")
+            t.execute("CREATE TABLE custom_platforms (owner_id INTEGER NOT NULL DEFAULT 0, key TEXT NOT NULL, "
+                      "name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', fields TEXT NOT NULL DEFAULT '[]', "
+                      "template TEXT NOT NULL DEFAULT '{}', created_at DATETIME, updated_at DATETIME, "
+                      "PRIMARY KEY (owner_id, key))")
+            t.execute("INSERT INTO custom_platforms (owner_id, key, name, note, fields, template, created_at, updated_at) "
+                      "SELECT owner_id, key, name, note, fields, template, created_at, updated_at FROM custom_platforms_old")
+            t.execute("DROP TABLE custom_platforms_old")
+        applied.append("custom_platforms.composite_pk")
     # 索引放在补列之后建：老库的 notifications 表一开始没有 dedup_key 列
     tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "notifications" in tables:
@@ -287,25 +405,64 @@ def reset_data() -> None:
             c.execute(f"DELETE FROM {table}")
 
 
+class _ScopedConnection:
+    """tx() 里 yield 的连接代理：multi 模式下所有 execute 都经过 owner 重写。
+
+    single 模式或没有 owner 作用域时完全透明，直接转发给原连接。
+    """
+
+    def __init__(self, conn):
+        object.__setattr__(self, "_conn", conn)
+
+    def execute(self, sql, params=()):
+        from .db_scope import rewrite
+        sql, params = rewrite(sql, tuple(params))
+        return self._conn.execute(sql, params)
+
+    def executemany(self, sql, seq):
+        from .db_scope import rewrite
+        out = []
+        for params in seq:
+            s, p = rewrite(sql, tuple(params))
+            out.append((s, p))
+        for s, p in out:
+            self._conn.execute(s, p)
+        return self
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
 @contextmanager
 def tx():
     """写事务：BEGIN IMMEDIATE 立刻拿写锁（等待由 busy timeout 处理），异常回滚。不可嵌套。"""
     c = conn()
     c.execute("BEGIN IMMEDIATE")
     try:
-        yield c
+        yield _ScopedConnection(c)
     except BaseException:
         c.rollback()
         raise
     c.commit()
 
 
+def _exec(sql: str, params: tuple):
+    from .db_scope import rewrite
+    sql, params = rewrite(sql, tuple(params))
+    return conn().execute(sql, params)
+
+
+def execute(sql: str, params: tuple = ()):
+    """通用执行（走 owner 重写）。供绕开 all/one 的直连调用改用，避免 multi 模式漏隔离。"""
+    return _exec(sql, params)
+
+
 def all(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
-    return conn().execute(sql, params).fetchall()
+    return _exec(sql, params).fetchall()
 
 
 def one(sql: str, params: tuple = ()) -> sqlite3.Row | None:
-    return conn().execute(sql, params).fetchone()
+    return _exec(sql, params).fetchone()
 
 
 def scalar(sql: str, params: tuple = ()):
@@ -314,15 +471,21 @@ def scalar(sql: str, params: tuple = ()):
 
 
 def insert(table: str, data: dict) -> int:
+    owner = write_owner()
+    if config.AUTH_MODE == "multi" and owner is not None and table in OWNED_TABLES and "owner_id" not in data:
+        data = {**data, "owner_id": owner}
     cols = ", ".join(data)
     marks = ", ".join("?" * len(data))
-    cur = conn().execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", tuple(data.values()))
+    cur = _exec(f"INSERT INTO {table} ({cols}) VALUES ({marks})", tuple(data.values()))
     return int(cur.lastrowid)
 
 
 def update(table: str, row_id: int, data: dict) -> None:
     sets = ", ".join(f"{k} = ?" for k in data)
-    conn().execute(f"UPDATE {table} SET {sets} WHERE id = ?", (*data.values(), row_id))
+    sql = f"UPDATE {table} SET {sets} WHERE id = ?"
+    params = (*data.values(), row_id)
+    # owner 条件由 db_scope.rewrite 在作用域内统一补，这里不再重复拼一个 owner_id = ?
+    _exec(sql, params)
 
 
 def loads(text, default):

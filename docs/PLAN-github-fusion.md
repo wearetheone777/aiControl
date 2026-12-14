@@ -1,6 +1,6 @@
 # aiControl × GitHub 开源项目功能融合计划
 
-> 状态：**P0–P8 已实施（2026-12-13）**，其余分期待评审｜调研日期：2026-12-13
+> 状态：**P0–P11 全部已实施（2026-12-14）**｜调研日期：2026-12-13
 > 实施进度：P0 内核修正完成；P1 完成 Trae CN、WorkBuddy 国内版、Qoder（国内版 / 国际版）、百度搭子四个真实适配器；P2 完成任务体系（`run_action` 统一入口、WorkBuddy 成长中心逐项开关与写请求上限、阶梯补跑、任务编辑弹窗和逐项执行日志）；P3 完成通知与告警（邮件、飞书、企业微信等 9 个渠道，告警按账号和事件当日去重，日报定时发送、错过时补发）；P4 完成积分中心增强（每天余额快照与趋势、总览待办清单、连续天数口径、平台积分时效规则估算过期日、续期令牌寿命纳入提醒）；P5 完成"从本机客户端导入"和"浏览器登录"两条免手填路径（都是这四个平台），面板新增"添加账号"入口和命令行 `python -m app.cli`。P6 完成自定义平台（请求模板驱动，只允许 https，拒绝回环与链路本地地址）、口令加密的备份导出 / 导入（合并或覆盖），以及豆包、有道 LobsterAI、智谱清言三个适配器和豆包的浏览器登录；MiniMax Code、AgentRouter、千问办公没做（原因见 P6）。P7 完成通道层：宿主能力矩阵（`GET /api/capabilities`）、页面级 CDP 客户端与接管流程、界面点击（Windows）、WorkBuddy 信封解密与密钥获取（内存扫描 / `--inspect` / DPAPI 缓存）、wbipc 客户端代发、通道选择与回退、截图留证；客户端定位配置外置成 JSON，可在数据目录覆盖。WorkBuddy 的加密登录态现在能从本机客户端导入了（P6 时是"暂不支持"）。P8 完成 OpenAI 兼容网关：`/gateway/v1` 下的 chat/completions、messages、responses、models 四条路由，三种入口归一成一套内部格式、四种上游适配（WorkBuddy / Trae / Qoder / CodeArts）、选号与并发、冷却与熔断、会话粘连、主/子 Key 与日配额、用量表与面板「API 网关」页。Trae 的 refreshToken 续期只对"浏览器登录"拿到的 refreshToken 有效；从桌面客户端导入的 token 属于另一支客户端，续期要带设备签名，仍没做。还没做的还有 千问办公（没有公开实现）、MiniMax Code 与 AgentRouter（只有浏览器自动化的参考实现，排在 P10）、豆包工作 / AS Studio / AutoClaw 的客户端定位配置（本机没装，没有可核对的界面）。七个适配器、五条登录流程和成长中心接口都**没有用真实账号在平台上联调过**，接口按参考实现写，测试用本地回放；只有"登录窗口 → 读 Cookie → 关浏览器"这一段用本机 Chrome 加本地测试页实测过；P7 的通道层在本机对着真实程序验证过（wbipc 代发与 CDP 接管都对着运行中的 WorkBuddy 5.12.3 只读跑通），但这不等于签到的写路径联调过；P8 的网关用假上游跑通了转发链路（真 httpx 语义、换号、冷却、Key 鉴权），四个上游都没有对真实服务发过一次对话请求；通知渠道只对本机接收端发过，没有向真实的邮件、飞书等服务发过；P4 的平台积分时效规则（Qoder 当日窗口、MiniMax 30 天、WorkBuddy 月底清零）来自公开参考实现，没有向平台核实过，面板和通知里都标"估算"。
 > 调研方式：`gh search repos` 跑 4 批共 60 组关键词 → 51 个候选仓库取元数据（50 个仍在）→ 对其中 42 个读 README，对 6 个仓库的 8 个脚本读源码抽取接口。
 > 评审后补查（六项扩展能力）：对 7 个仓库读源码（`TraeWorkAssistant`、`LiSeafood/AiCheckin`、`gaoren7716-lab`、`zaoba`、`credit-board`、`checkin-panel`、`Penicillin508`）；另读 4 个非商业或无许可证仓库的 README 与设计文档，只提炼设计，不复制代码。
@@ -908,6 +908,17 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 **验收**：`single` 模式下现有全部测试不变；`multi` 模式下用户 A 看不到用户 B 的账号与流水；会话过期后跳登录页；连续登录失败触发锁定；`docker compose up` 后可在浏览器完成初始化管理员并签到。
 
 工作量：L。
+
+**状态：已完成（2026-12-14）**。与计划的出入：
+
+- 会话令牌只存 SHA-256 哈希（明文只在登录时返回一次）；密码哈希用 `hashlib.scrypt`，不支持的平台回退 pbkdf2，未引入 bcrypt。会话有效期默认 7 天，管理员可调；登录失败按「用户名 + IP」限速，默认 5 次失败锁定 5 分钟。
+- owner 隔离不是在 60+ 个 service 里逐个加 `WHERE owner_id`，而是在 `db.py` 的数据访问层做透明 SQL 重写（`db_scope.py`）：multi 模式由请求上下文注入当前 owner，`db.all/one/scalar/insert/update/tx()` 自动给业务表加 `owner_id` 条件、给 INSERT 补 `owner_id`。识别不了的语句 fail-closed（抛错而不是放行）；owner 参数按 SQL 实际占位符位置插入，UPDATE 的 SET、JOIN 的 ON 里先出现 `?` 也不会错位；外连接用 `owner_id = ? OR owner_id IS NULL` 保持左连接语义。single 模式不进入作用域，SQL 原样执行，行为与 P10 一致。
+- 后台任务不再绕过隔离：`run_task` 按任务自己的 `owner_id` 进入作用域（调度线程、手动运行都一样），`scheduler.reload` 显式切回全局读取，日报按 owner 逐个检查，网关 Key 按 owner 选号、用量按 owner 记录；管理员 `owner=None` 只影响读取，新建账号/任务仍归属管理员自己。
+- 管理员角色用 `owner=None`（不过滤）看全部数据；普通用户只看自己的。`settings` 表主键从 `key` 改为复合主键 `(owner_id, key)`，老库启动时自动重建迁移，通知 / 网关 / 成长中心等设置按用户隔离；`session_days` / `registration_enabled` 两项全局设置固定 `owner_id=0`。
+- 开放注册默认关闭，管理员可在「用户与审计」页开启或手动建用户；找回密码由管理员重置。删除用户保留其业务数据（避免误删丢数据），只删会话。
+- 前端零构建：`auth.js` 登录 / 初始化管理员页、`admin.js` 用户与审计页，`app.js` 启动时用 `/api/auth/config` 决定 single / multi 路径，401 清会话跳登录；single 模式下新增元素全部隐藏，行为不变。
+- 部署：`Dockerfile` + `docker-compose.yml`（数据卷挂 `data/`，默认 single，`AICTRL_AUTH=multi` 开多用户）；CI 加独立 `docker` job 构建校验，不加入 release 依赖以免挡住发版；桌面 / APK 版本号升到 2.0.0（versionCode 20）。
+- 验收：`tests/test_multiuser.py` 7 项覆盖初始化 / 登录登出 / owner 隔离（账号、通知设置、网关 Key）/ 会话过期 / 登录锁定 / 管理员接口 / 开放注册；`tests/test_db_scope.py` 9 项测 SQL 重写器。single 模式全量测试保持通过。**未验证**：本机没有 Docker，`docker build` / `docker compose up` 未在实机跑过，交由 CI 校验；多用户面板在真浏览器里的完整点流没有冒烟（页面逻辑用 DOM stub 测过）。
 
 ---
 

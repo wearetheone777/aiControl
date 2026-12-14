@@ -42,7 +42,7 @@ def _task_lock(task_id: int) -> threading.Lock:
 
 
 def _log(run_id: int, line: str) -> None:
-    db.conn().execute("UPDATE task_runs SET log = log || ? WHERE id = ?",
+    db.execute("UPDATE task_runs SET log = log || ? WHERE id = ?",
                       (f"[{config.now():%H:%M:%S}] {line}\n", run_id))
 
 
@@ -174,7 +174,10 @@ def run_task(task_id: int, kind: str = "schedule", step: int = 0, wait: bool = F
     if not lock.acquire(wait):
         raise TaskBusy(task_id)
     try:
-        return _run(task, kind, step)
+        # 后台调度线程没有请求上下文；按任务自己的 owner 执行，避免跨用户操作账号、
+        # 也避免记录落到 owner_id=0 让用户看不到。
+        with db.owner_scope(int(task["owner_id"] or 0)):
+            return _run(task, kind, step)
     finally:
         lock.release()
 
@@ -318,7 +321,15 @@ class Scheduler:
             self._running = False
 
     def reload(self):
-        """从数据库重建全部启用任务的 cron 作业和待执行的补跑，并回写下次运行时间。"""
+        """从数据库重建全部启用任务的 cron 作业和待执行的补跑，并回写下次运行时间。
+
+        这是全局调度器，必须看到所有 owner 的任务：用户请求里改完任务调用它时，
+        外层还带着该用户的 owner 作用域，这里显式切回无作用域，避免把别人的作业删掉。
+        """
+        with db.owner_scope(None):
+            self._reload_locked()
+
+    def _reload_locked(self):
         self.sched.remove_all_jobs()
         for task in db.all("SELECT id, cron, enabled, retry_at, retry_step FROM tasks ORDER BY id"):
             next_run, retry_at = None, None
@@ -342,10 +353,18 @@ class Scheduler:
         self._restore_report()
 
     def _restore_report(self) -> str | None:
-        """日报：按设置里的时间挂当天的 cron 作业，返回下次运行时间（日报关着就是 None）。
+        """日报：single 模式按设置里的时间挂 cron；multi 模式每 15 分钟检查一次各 owner 的日报时间。
 
         再排一个 20 秒后的一次性检查：开机时已经过了日报时间、今天还没发过的，由它补发（发过的话什么都不做）。
         """
+        if config.AUTH_MODE == "multi":
+            # 多用户各自有日报时间，统一用一个高频检查作业，report_if_due 会按 owner 逐个判断
+            job = self.sched.add_job(self._report_job, "interval", minutes=15, id="report",
+                                     replace_existing=True, coalesce=True)
+            self.sched.add_job(self._report_job, "date",
+                               run_date=config.now() + timedelta(seconds=REPORT_CHECK_DELAY),
+                               id="report_check", replace_existing=True)
+            return job.next_run_time.replace(tzinfo=None).isoformat()
         if not notifier.event_enabled("daily_report"):
             return None
         hour, minute = settings.report_time()

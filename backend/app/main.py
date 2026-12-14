@@ -20,6 +20,7 @@ from starlette.staticfiles import StaticFiles
 from . import config
 from .db import init_db
 from .seed import retire_demos, seed
+from .services import auth as auth_service
 from .services import custom_service
 from .services.task_service import scheduler
 from .gateway import server as gateway_server
@@ -27,8 +28,9 @@ from .web import TokenMiddleware
 from .web import routes as api_routes
 
 # 路由在导入各 API 模块时注册，必须先导入再取
-from .api import (accounts, actions, backup, browser as browser_api, checkins, dashboard, gateway, host as host_api,
-                  login, lottery, notify, platforms, tasks, switcher as switcher_api)  # noqa: F401
+from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, checkins, dashboard,
+                  gateway, host as host_api, login, lottery, notify, platforms, tasks,
+                  switcher as switcher_api)  # noqa: F401
 
 
 def static_dir() -> Path | None:
@@ -38,7 +40,12 @@ def static_dir() -> Path | None:
 
 @asynccontextmanager
 async def lifespan(app):
+    if (config.AUTH_MODE == "single" and not config.API_TOKEN
+            and config.LISTEN_HOST not in ("127.0.0.1", "localhost", "::1", "")):
+        # 免登录的 single 模式只能监听环回地址；对外监听必须设令牌或改成 multi
+        raise RuntimeError("single 模式监听非环回地址时必须设置 AICTRL_TOKEN，或使用 AICTRL_AUTH=multi")
     init_db()
+    auth_service.prune_sessions()
     custom_service.refresh()      # 自定义平台要先进注册表，seed / 调度都可能用到
     if config.SEED_ON_START:
         seed()
@@ -59,7 +66,9 @@ def build_app() -> Starlette:
     static = static_dir()
     if static is not None:
         paths.append(Mount("/", app=StaticFiles(directory=str(static), html=True), name="spa"))
-    middleware = [Middleware(TokenMiddleware, token=config.API_TOKEN)] if config.API_TOKEN else []
+    # multi 模式必须挂中间件（它会注入当前用户/owner）；single 模式维持原样：只在设了令牌时挂
+    middleware = ([Middleware(TokenMiddleware, token=config.API_TOKEN)]
+                  if config.AUTH_MODE == "multi" or config.API_TOKEN else [])
     return Starlette(routes=paths, lifespan=lifespan, middleware=middleware)
 
 

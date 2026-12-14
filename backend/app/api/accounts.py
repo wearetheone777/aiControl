@@ -21,8 +21,13 @@ def accounts(request, body: dict):
         return [account_overview(r["id"]) for r in db.all("SELECT id FROM accounts ORDER BY id")]
 
     platform = require_str(body, "platform")
-    if registry.get_platform(platform) is None:
+    entry = registry.get_platform(platform)
+    if entry is None:
         raise ApiError(422, f"未知平台：{platform}")
+    if entry.get("custom"):
+        from ..services import custom_service
+        if not custom_service.get(platform):
+            raise ApiError(422, "平台不存在或不属于当前用户")
     alias = require_str(body, "alias")
     status = body.get("status") or "active"
     if status not in ACCOUNT_STATUSES:

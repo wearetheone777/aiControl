@@ -439,3 +439,26 @@ code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1
   .toast{bottom:calc(82px + env(safe-area-inset-bottom));max-width:calc(100vw - 28px)}
 }
 @keyframes sheet{from{opacity:0;transform:translateY(24px)}}
+
+/* P11 多用户：登录页 / 用户与审计 */
+/* .app / .nav-item 带 display 的作者规则会盖掉浏览器默认的 [hidden]，这里显式兜住 */
+.app[hidden],.auth-root[hidden],.nav-item[hidden],#btn-logout[hidden]{display:none!important}
+.auth-root{position:fixed;inset:0;z-index:40;overflow:auto;background: radial-gradient(900px 420px at 10% -10%,rgba(79,107,245,.12),transparent 62%),var(--bg)}
+.auth-shell{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px}
+.auth-card{width:min(400px,100%);padding:28px 26px 24px;box-shadow:var(--shadow-md)}
+.auth-brand{display:flex;align-items:center;gap:11px;margin-bottom:22px}
+.auth-card h2{font-size:21px;font-weight:600;letter-spacing:-.02em}
+.auth-card .hint{margin:4px 0 20px}
+.auth-submit{width:100%;height:42px;margin-top:20px}
+.auth-error{min-height:0;color:var(--danger);font-size:12.5px}
+.auth-error:not(:empty){margin-top:10px}
+.admin-new-user{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.admin-new-user .field{flex:1 1 160px;margin:0}
+.admin-new-user .field:last-of-type{flex:0 0 130px}
+.admin-new-user .btn{flex:none}
+@media (max-width:600px){
+  .auth-shell{padding:16px}
+  .auth-card{padding:22px 18px}
+  .admin-new-user .field,.admin-new-user .field:last-of-type{flex:1 1 100%}
+  .admin-new-user .btn{width:100%}
+}

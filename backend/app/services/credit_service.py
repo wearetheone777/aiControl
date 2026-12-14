@@ -172,7 +172,7 @@ def apply_expiry_rules(account_id: int | None = None) -> dict:
             # 没有规则，或平台自己报了过期日：估算条目一律不留，避免和真实数据混着算
             for row in db.all("SELECT id, expire_at, points FROM point_expiries WHERE account_id = ? AND source = 'rule'",
                               (a["id"],)):
-                db.conn().execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
+                db.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
                 removed.append({"account_id": a["id"], "expire_at": row["expire_at"], "points": row["points"]})
             continue
         groups: dict[str, int] = {}

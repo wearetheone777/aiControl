@@ -48,6 +48,7 @@ _DEFAULTS = {
     "expire_critical_days": lambda: config.EXPIRE_CRITICAL_DAYS,
     "cred_warn_days": lambda: 7,
     "daily_report_time": lambda: DEFAULT_REPORT_TIME,
+    "notify_events": lambda: None,
 }
 
 # 填了值的文本 / 密钥键要过的格式检查：(正则, 不合法时的提示)
@@ -68,11 +69,22 @@ _PATTERNS = {
 
 
 def get(key: str):
-    """未在面板保存过的键回落到环境变量默认值。"""
-    row = db.one("SELECT value FROM settings WHERE key = ?", (key,))
+    """未在面板保存过的键回落到环境变量默认值。
+
+    请求里按当前用户取；管理员请求（owner=None）按写入 owner 取，避免读到
+    恰好排在前面的另一个用户的设置；没有作用域时才退回原来的单行查询。
+    """
+    owner = db.write_owner()
+    if owner is None:
+        row = db.one("SELECT value FROM settings WHERE key = ?", (key,))
+    else:
+        row = db.one("SELECT value FROM settings WHERE key = ? AND owner_id = ?", (key, owner))
     if row is None:
         return _DEFAULTS[key]()
-    value = json.loads(row["value"])
+    try:
+        value = json.loads(row["value"])
+    except ValueError:
+        return _DEFAULTS[key]()
     if key in SECRET_KEYS:
         return security.decrypt(value) or ""
     return value
@@ -99,14 +111,12 @@ def cred_warn_days() -> int:
 
 def enabled_events() -> set[str]:
     """开着的告警组。没设置过就是全开。"""
-    saved = db.scalar("SELECT value FROM settings WHERE key = 'notify_events'")
+    saved = get("notify_events")
     if saved is None:
         return set(_ALL_GROUPS)
-    try:
-        value = json.loads(saved)
-    except ValueError:
-        return set(_ALL_GROUPS)
-    return {v for v in value if v in _ALL_GROUPS} if isinstance(value, list) else set(_ALL_GROUPS)
+    if isinstance(saved, list):
+        return {v for v in saved if v in _ALL_GROUPS}
+    return set(_ALL_GROUPS)
 
 
 def report_time() -> tuple[int, int]:
@@ -184,10 +194,13 @@ def update(patch: dict) -> dict:
         data["daily_report_time"] = f"{int(hour):02d}:{int(minute):02d}"
 
     if data:
+        owner = db.write_owner()
+        if owner is None:
+            owner = 0
         with db.tx() as c:
             for key, value in data.items():
                 c.execute(
-                    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                    (key, json.dumps(value), db.now()))
+                    "INSERT INTO settings (owner_id, key, value, updated_at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    (owner, key, json.dumps(value), db.now()))
     return public()

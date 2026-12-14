@@ -62,6 +62,20 @@ LISTEN_PORT = int(os.getenv("AICTRL_LISTEN_PORT", "0") or 0)
 # 安卓端由原生壳生成并随页面 URL 传入——手机上其他 App 同样能访问 127.0.0.1。
 API_TOKEN = os.getenv("AICTRL_TOKEN", "")
 
+# 鉴权模式：single 保持原来的本地行为；multi 启用登录、会话与 owner 隔离。
+# 桌面端与 APK 不设这个变量，恒为 single。
+AUTH_MODE = os.getenv("AICTRL_AUTH", "single").strip().lower()
+if AUTH_MODE not in ("single", "multi"):
+    AUTH_MODE = "single"
+# 会话默认 7 天；管理员可在面板改（存 settings 表）
+SESSION_DAYS = int(os.getenv("AICTRL_SESSION_DAYS", "7") or 7)
+# 可选：多用户首次初始化管理员时要提供的令牌。对外暴露的服务器建议设置，
+# 避免服务刚启动、还没初始化时被其他人抢先创建管理员。
+SETUP_TOKEN = os.getenv("AICTRL_SETUP_TOKEN", "").strip()
+# 登录失败限速：同一用户名+IP 在 LOCKOUT_WINDOW 秒里失败 LOCKOUT_THRESHOLD 次后锁定 LOCKOUT_SECONDS 秒
+LOGIN_FAIL_THRESHOLD = int(os.getenv("AICTRL_LOGIN_FAIL_THRESHOLD", "5") or 5)
+LOGIN_LOCKOUT_SECONDS = int(os.getenv("AICTRL_LOGIN_LOCKOUT", "300") or 300)
+
 # dry_run：只探测不写积分，默认关
 DRY_RUN = os.getenv("AICTRL_DRY_RUN", "0") == "1"
 

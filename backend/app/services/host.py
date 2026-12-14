@@ -80,17 +80,24 @@ def capabilities() -> dict[str, bool]:
 def flag(name: str) -> bool:
     if name not in FLAGS:
         raise KeyError(name)
-    row = db.one("SELECT value FROM settings WHERE key = ?", (name,))
+    owner = db.write_owner()
+    if owner is None:
+        row = db.one("SELECT value FROM settings WHERE key = ?", (name,))
+    else:
+        row = db.one("SELECT value FROM settings WHERE key = ? AND owner_id = ?", (name, owner))
     return bool(json.loads(row["value"])) if row else False
 
 
 def set_flag(name: str, value: bool) -> None:
     if name not in FLAGS:
         raise KeyError(name)
+    owner = db.write_owner()
+    if owner is None:
+        owner = 0
     with db.tx() as c:
-        c.execute("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
-                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                  (name, json.dumps(bool(value)), db.now()))
+        c.execute("INSERT INTO settings (owner_id, key, value, updated_at) VALUES (?,?,?,?) "
+                  "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                  (owner, name, json.dumps(bool(value)), db.now()))
 
 
 def flags() -> dict:

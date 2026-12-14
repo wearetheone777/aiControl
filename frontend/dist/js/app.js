@@ -8,11 +8,15 @@ const PAGES = {
   gateway: ['API 网关', '账号池的兼容接口、Key 与用量', pageGateway],
   switcher: ['客户端账号', '把本机客户端一键切到指定账号的登录态', pageSwitcher],
   settings: ['通知与平台', '通知通道配置与平台支持清单', pageSettings],
+  admin: ['用户与审计', '多用户账号、操作审计与全局设置', pageAdmin],
 };
 let current = 'dashboard';
 let renderSeq = 0;
 
+// 普通模式 / 已登录主界面。多用户未登录时由 showAuthGate 顶掉，不会走到这里。
 async function render(page) {
+  if (!isAppReady()) return;
+  if (page === 'admin' && !isAdmin()) page = 'dashboard';
   current = page;
   const seq = ++renderSeq;
   document.querySelectorAll('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === page));
@@ -315,6 +319,57 @@ const ACT = {
   'browser-login': el => browserLogin(el, el.dataset.id),
   'browser-login-again': el => browserLoginAgain(el, el.dataset.id),
   'browser-close': el => browserClose(el, el.dataset.id),
+  // 多用户（P11）管理员动作
+  'user-toggle': el => withLoading(el, async () => {
+    const disabled = el.dataset.disabled !== '1';
+    try {
+      await API.updateUser(+el.dataset.id, { disabled });
+      toast(disabled ? '用户已停用' : '用户已启用');
+      await render('admin');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'user-role': el => {
+    const next = el.dataset.role === 'admin' ? 'user' : 'admin';
+    if (!confirm(`把「${el.dataset.name}」的角色改为${next === 'admin' ? '管理员' : '普通用户'}？`)) return;
+    withLoading(el, async () => {
+      try {
+        await API.updateUser(+el.dataset.id, { role: next });
+        toast('角色已更新');
+        await render('admin');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  },
+  'user-reset': el => {
+    const password = prompt(`为「${el.dataset.name}」设置新密码（至少 8 位）：`);
+    if (!password) return;
+    withLoading(el, async () => {
+      try {
+        await API.updateUser(+el.dataset.id, { password });
+        toast('密码已重置');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  },
+  'user-del': el => {
+    if (!confirm(`删除用户「${el.dataset.name}」？此操作不可恢复。`)) return;
+    withLoading(el, async () => {
+      try {
+        await API.deleteUser(+el.dataset.id);
+        toast('用户已删除');
+        await render('admin');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  },
+  'settings-save': el => withLoading(el, async () => {
+    const days = Number(document.getElementById('admin-session-days')?.value);
+    try {
+      await API.saveAdminSettings({
+        registration_enabled: document.getElementById('admin-registration')?.checked || false,
+        session_days: days,
+      });
+      toast('设置已保存');
+      await render('admin');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
 };
 
 function setHealth(ok) {
@@ -343,9 +398,28 @@ modalRoot.addEventListener('change', e => {
 modalRoot.addEventListener('input', e => { if (e.target.id === 'task-cron') syncCronHint(); });
 // 通知设置是个真正的表单：在输入框里按回车等于点保存
 content.addEventListener('submit', e => {
-  if (e.target.id !== 'notify-form') return;
-  e.preventDefault();
-  ACT['save-notify'](e.target.querySelector('[type=submit]'));
+  if (e.target.id === 'notify-form') {
+    e.preventDefault();
+    ACT['save-notify'](e.target.querySelector('[type=submit]'));
+    return;
+  }
+  if (e.target.id === 'admin-new-user') {
+    e.preventDefault();
+    const form = e.target;
+    const body = {
+      username: form.querySelector('[name=username]').value.trim(),
+      password: form.querySelector('[name=password]').value,
+      role: form.querySelector('[name=role]').value,
+    };
+    withLoading(form.querySelector('[type=submit]'), async () => {
+      try {
+        await API.createUser(body);
+        form.reset();
+        toast('用户已创建');
+        await render('admin');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  }
 });
 content.addEventListener('change', async e => {
   // 桌面能力里的通道开关：勾一下存一下，不用再点保存
@@ -404,10 +478,91 @@ document.getElementById('btn-expire').addEventListener('click', e => withLoading
   } catch (err) { toast(err.message, 'err'); }
 }));
 
-API.health().then(() => setHealth(true)).catch(() => setHealth(false));
-// 没有客户端可切换的宿主（安卓）不显示「客户端账号」入口；能力矩阵拿不到时保持隐藏
-API.capabilities().then(caps => {
-  const nav = document.getElementById('nav-switcher');
-  if (nav) nav.hidden = !(caps && caps.capabilities && caps.capabilities.login_switch);
-}).catch(() => {});
-render('dashboard');
+// ---- 多用户（P11）启动与会话
+// 这些函数保持在文件末尾：前面的 render / ACT / 事件绑定都是定义阶段，启动时才调用。
+let appReady = false;
+
+function isAppReady() { return appReady; }
+function isAdmin() { return AUTH.mode === 'multi' && !!(AUTH.user && AUTH.user.role === 'admin'); }
+
+function showAuthGate(cfg) {
+  appReady = false;
+  renderSeq++; // 让正在 await 的 render 失效，401 时不会往隐藏的主界面写骨架/错误卡
+  AUTH.config = cfg || AUTH.config;
+  const root = document.getElementById('auth-root');
+  if (!root) return;
+  // 多用户未登录：遮住整个主界面，避免底下的定时刷新还在跑
+  document.querySelector('.app').hidden = true;
+  root.hidden = false;
+  root.innerHTML = pageLogin();
+  renderAuthGate();
+  // 图标是在 icons.js 里一次性渲染 [data-icon] 的，这里是后插入的节点，要单独补一次
+  root.querySelectorAll('[data-icon]').forEach(el => {
+    el.innerHTML = svgOf(el.dataset.icon);
+    el.classList.add('icon');
+  });
+  const first = root.querySelector('input[name=username]');
+  if (first) first.focus();
+}
+
+function showApp() {
+  appReady = true;
+  const root = document.getElementById('auth-root');
+  if (root) { root.hidden = true; root.innerHTML = ''; }
+  document.querySelector('.app').hidden = false;
+  // 多用户模式才显示管理员入口和退出按钮；single 模式保持原样
+  const nav = document.getElementById('nav-admin');
+  if (nav) nav.hidden = !isAdmin();
+  const logout = document.getElementById('btn-logout');
+  if (logout) logout.hidden = AUTH.mode !== 'multi';
+  renderSeq++;
+  render('dashboard');
+  refreshHealth();
+  refreshCapabilities();
+}
+
+// 登录后由 auth.js 回调；拿 /me 补齐用户角色，失败就退回登录页
+window.onAuthenticated = async () => {
+  try {
+    AUTH.user = await API.authMe();
+    showApp();
+  } catch (err) { showAuthGate(AUTH.config); }
+};
+
+function refreshHealth() {
+  API.health().then(() => setHealth(true)).catch(() => setHealth(false));
+}
+function refreshCapabilities() {
+  API.capabilities().then(caps => {
+    const nav = document.getElementById('nav-switcher');
+    if (nav) nav.hidden = !(caps && caps.capabilities && caps.capabilities.login_switch);
+  }).catch(() => {});
+}
+
+document.getElementById('btn-logout').addEventListener('click', () => withLoading(document.getElementById('btn-logout'), async () => {
+  try { await API.authLogout(); } catch (err) { /* 服务端会话已失效也要退回登录页 */ }
+  authClearSession();
+  showAuthGate(AUTH.config);
+}));
+
+// 任意 API 收到 401 都会触发：清会话、停掉主界面渲染、跳登录页
+window.addEventListener('aic:unauthorized', () => {
+  authClearSession();
+  showAuthGate(AUTH.config);
+});
+
+(async () => {
+  // 用配置接口决定走哪条路：拿不到配置就按 single 处理，保持旧行为
+  let cfg = null;
+  try { cfg = await API.authConfig(); } catch (err) { cfg = null; }
+  AUTH.config = cfg;
+  AUTH.mode = cfg && cfg.auth === 'multi' ? 'multi' : 'single';
+  if (AUTH.mode === 'multi') {
+    const token = authToken();
+    if (!token) return showAuthGate(cfg);
+    // 有会话先验证，再进主界面；过期 / 伪造的 token 直接回登录页
+    try { AUTH.user = await API.authMe(); }
+    catch (err) { return showAuthGate(cfg); }
+  }
+  showApp();
+})();

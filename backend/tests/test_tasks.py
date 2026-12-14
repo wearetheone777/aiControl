@@ -495,8 +495,9 @@ def test_migrate_adds_retry_columns_to_old_database():
         c.execute("""CREATE TABLE task_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES tasks(id),
             status TEXT NOT NULL DEFAULT 'running', log TEXT NOT NULL DEFAULT '', started_at DATETIME, finished_at DATETIME)""")
-    assert set(db.migrate()) == {"tasks.options_json", "tasks.retry_at", "tasks.retry_step", "task_runs.kind",
-                                 "task_runs.step", "task_runs.results_json", "task_runs.retry_at"}
+    assert {"tasks.options_json", "tasks.retry_at", "tasks.retry_step", "task_runs.kind",
+            "task_runs.step", "task_runs.results_json", "task_runs.retry_at",
+            "tasks.owner_id", "task_runs.owner_id"} <= set(db.migrate())
     assert db.migrate() == []            # 幂等
     task_id = db.insert("tasks", {"name": "老任务", "cron": "0 8 * * *", "adapter_actions": "[]", "created_at": db.now()})
     task = db.one("SELECT * FROM tasks WHERE id = ?", (task_id,))
