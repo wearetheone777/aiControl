@@ -563,7 +563,7 @@ CI：`.github/workflows/build.yml` 增加 `test` job（pytest），android / des
 
 状态：已完成（2026-12-13）。成长中心接口和 P1 一样没有用真实账号联调。两条验收都用本地回放测过（`tests/test_tasks.py`、`tests/test_growth.py`），面板流程用演示账号冒烟过。与计划的出入：
 
-- 成长中心只接了 WorkBuddy 国内版的五项（任务领奖、Buddy 旅行、补登卡、连登兑换、开盲盒）；小程序通道、Buddy 盲盒（`/buddy/open`）、活动任务与礼包没做。
+- 成长中心最初只接了 WorkBuddy 国内版的五项（任务领奖、Buddy 旅行、补登卡、连登兑换、开盲盒）；P13（2026-12-17）补齐剩余四项：小程序通道任务（`X-Client-Platform: miniprogram`，没开通道时记 inactive）、活动任务（`/portal/activity/tasks` 只领已完成未入账的，活动码从 banner 与默认值发现）、礼包与补偿（`/billing/meter/check-gift-claimed` / `compensation-status`）、Buddy 盲盒（`/buddy/quota` + `/buddy/open`，不可逆，默认只查不做，每轮最多开一个）。
 - "只查不做"的查询结果不落 `action_records`：否则早上的只查会把当天记成已了结，之后再改成自动就不执行了。结果只在当次执行日志里出现，日志里记 `[DRY]`。
 - 全局设置是上限：任务里只能比设置更保守（关闭 < 只查不做 < 自动执行），不能把"只查不做"升成自动；手动执行接口同理，对非自动子项带 `mode: auto` 返回 422。
 - 补跑时间是 `now + max(阶梯间隔, 平台给的 retry_after)`，且要早于当天截止时间才排。补跑写在 `tasks.retry_at` / `retry_step`，重启后恢复，只跑当天还没了结的账号和动作。

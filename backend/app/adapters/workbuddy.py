@@ -27,7 +27,7 @@ import time
 import uuid
 from dataclasses import replace
 from datetime import date
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 from ..channels import keys
 from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult
@@ -59,6 +59,14 @@ _RESTRICTED_WORDS = ("request illegal", "account restricted", "account is restri
 GROWTH_BASE = "/v2/activity/growth"
 LEVEL_TASKS_PATH = "/activity/growth/tasks"   # 等级任务在旧前缀下，没有 /v2；接口不存在的账号回 400 / 404
 ACCEPT_BATCH = 20                              # 接单接口一批最多带 20 个任务码
+# 多端任务的"小程序通道"：同一组接口，多带一个渠道头；账号没开这个通道时回 400/403/404（可选，跳过）
+MINIPROGRAM_HEADERS = {"X-Client-Platform": "miniprogram"}
+BANNER_PATH = "/v2/activity/workbuddy/banner"
+PORTAL_TASKS_PATH = "/portal/activity/tasks"
+DEFAULT_CAMPAIGN_CODES = ("campaign_reporter_2026",)
+# 礼包与一次性补偿：(展示名, 查询状态的路径, 领取的路径)
+GIFT_PATHS = (("新手礼包", "/billing/meter/check-gift-claimed", "/billing/meter/claim-gift"),
+              ("补偿积分", "/billing/meter/compensation-status", "/billing/meter/claim-compensation"))
 MAKEUP_MAX_PER_RUN = 1                         # 补登卡一轮最多用一张
 MAKEUP_ACTIVITY_START = date(2026, 6, 17)      # 补登活动的上线日，之前的日子不在可补范围内
 # 连登兑换三档：(档位标识, /redeem/summary 的状态字段前缀, 展示名, 天数)。
@@ -440,7 +448,11 @@ class WorkBuddyAdapter(HttpAdapter):
         out: dict[str, AdapterResult] = {}
         steps = {
             "tasks": lambda mode: self._task_rewards(mode, accept=not claim_only),
+            "mp_tasks": lambda mode: self._mp_tasks(mode, accept=not claim_only),
+            "activities": self._activities,
+            "gifts": self._gifts,
             "travel": self._travel,
+            "buddy_box": self._buddy_box,
             "makeup_card": self._makeup,
             "streak_exchange": self._redeem,
             "blind_box": self._blind_box,
@@ -481,15 +493,19 @@ class WorkBuddyAdapter(HttpAdapter):
             gained[-1].detail["points"] = balance.points_after
 
     # ---- 成长中心的请求骨架 ----
-    def _g_call(self, method: str, path: str, body: dict | None = None, benign: tuple[int, ...] = ()):
+    def _g_call(self, method: str, path: str, body: dict | None = None, benign: tuple[int, ...] = (),
+                extra_headers: dict | None = None):
         """成长中心的一次请求。
 
         401 且续期成功时原样重发一次（被拒的那一次服务端没有处理过，不算重试写操作）。之后仍然 401 / 403、
         渠道拦截、账号受限、会话被下线，都抛 _Stop 终止本轮；benign 里的状态码是调用方预料之中的，交给它判断。
+        extra_headers 给小程序通道这类只多一个请求头的场景（参与签名/鉴权的头由 _headers 统一给）。
         """
         url = self.endpoint + path
         for _attempt in range(2):
             headers = self._headers()      # 续期后 accessToken 变了，每次都要重新拼请求头
+            if extra_headers:
+                headers.update(extra_headers)
             reply = self.send(method, url, headers, body) if body is not None else self.send(method, url, headers)
             if reply.status != 401 or not self.refresh_token or not self._refresh():
                 break
@@ -513,11 +529,11 @@ class WorkBuddyAdapter(HttpAdapter):
             raise _Stop(AdapterResult(result="failed", code="403",
                                       message=f"服务端拒绝了本次操作（HTTP 403）：{reply.error(120)}"))
 
-    def _g_write(self, path: str, body: dict, benign: tuple[int, ...] = ()):
+    def _g_write(self, path: str, body: dict, benign: tuple[int, ...] = (), extra_headers: dict | None = None):
         """发一个会改变平台状态的请求。今日写请求额度已用完时返回 None，不发请求。"""
         if self._writes_left <= 0:
             return None
-        reply = self._g_call("POST", path, body, benign)
+        reply = self._g_call("POST", path, body, benign, extra_headers)
         self._writes_left -= 1
         self.writes += 1
         self._item_writes += 1
@@ -576,9 +592,10 @@ class WorkBuddyAdapter(HttpAdapter):
         target, current = _int(progress.get("target")), _int(progress.get("current"))
         return status == "completed" or (target > 0 and current >= target)
 
-    def _take_reward(self, path: str, fallback_credit, title: str) -> AdapterResult | None:
+    def _take_reward(self, path: str, fallback_credit, title: str,
+                     extra_headers: dict | None = None) -> AdapterResult | None:
         """领一份任务奖励。返回 None 表示领到了或本来就已领过；被限流 / 服务端异常 / 写请求额度用完时返回对应结果。"""
-        reply = self._g_write(path, {})
+        reply = self._g_write(path, {}, extra_headers=extra_headers)
         if reply is None:
             return self._capped()
         if reply.status == 429 or reply.status >= 500:
@@ -662,6 +679,207 @@ class WorkBuddyAdapter(HttpAdapter):
                 self._failures.append(f"接任务「{titles.get(row.get('task_code'), row.get('task_code'))}」"
                                       f"{_text(row.get('message'))}")
         return None
+
+    # ---- 小程序通道任务（多端任务） ----
+    def _mp_tasks(self, mode: str, accept: bool = True) -> AdapterResult:
+        """同一组任务接口多带 `X-Client-Platform: miniprogram`：部分任务只在这个渠道下发。
+        账号没开这个通道时回 400/403/404，算本项不适用（inactive），不影响其余子项。"""
+        self._begin()
+        reply = self._g_call("GET", GROWTH_BASE + "/tasks", None, benign=(400, 403, 404),
+                             extra_headers=MINIPROGRAM_HEADERS)
+        if reply.status in (400, 403, 404):
+            return self._outcome(AdapterResult(result="inactive", code="mp_unavailable",
+                                                message="小程序通道不可用（这个账号没有开放多端任务）"))
+        if not reply.business_ok():
+            return self._failed(reply, "查小程序任务列表")
+        tasks = [t for t in (dig(reply.body, "tasks") or [])
+                 if isinstance(t, dict) and _SAFE_CODE.match(str(t.get("task_code") or ""))]
+        titles = {t["task_code"]: _text(t.get("title")) or t["task_code"] for t in tasks}
+        rewards = [t for t in tasks if self._claimable(t)]
+        fresh = [t["task_code"] for t in tasks if not t.get("locked") and self._status_of(t) == "not_accepted"]
+        if mode != "auto":
+            summary = f"小程序任务可领 {len(rewards)} 项" if rewards else "没有可领的小程序任务奖励"
+            if accept and fresh:
+                summary += f"，{len(fresh)} 项待接单"
+            return self._inspect(summary) if rewards or (accept and fresh) else self._outcome(
+                AdapterResult(result="already", message="没有可领的小程序任务奖励"))
+        for task in rewards:
+            code, title = task["task_code"], titles[task["task_code"]]
+            stopped = self._take_reward(f"{GROWTH_BASE}/tasks/{code}/claim", task.get("reward_credit"), title,
+                                        extra_headers=MINIPROGRAM_HEADERS)
+            if stopped:
+                return self._outcome(stopped)
+        if accept:
+            for i in range(0, len(fresh), ACCEPT_BATCH):
+                batch = fresh[i:i + ACCEPT_BATCH]
+                reply = self._g_write(GROWTH_BASE + "/tasks/accept", {"task_codes": batch},
+                                      extra_headers=MINIPROGRAM_HEADERS)
+                if stopped := self._accept_result(reply, batch, titles):
+                    return self._outcome(stopped)
+        if self._failures and not self._notes:
+            return self._outcome(AdapterResult(result="failed", code="claim_failed", message="小程序任务领奖没有成功的项"))
+        if not self._notes:
+            return self._outcome(AdapterResult(result="already", message="没有可领的小程序任务奖励"))
+        return self._outcome(AdapterResult(result="ok", code="0", message="小程序任务领奖完成"))
+
+    # ---- 活动页任务（portal/activity） ----
+    def _campaign_codes(self) -> list[str]:
+        """这次要查的活动码：横幅里的 activity_id / 链接里的 activity_code + 默认活动码，去重保序。"""
+        codes: list[str] = []
+
+        def add(value):
+            text = str(value or "").strip()
+            if _SAFE_CODE.match(text) and text not in codes:
+                codes.append(text)
+
+        banner = self._g_call("GET", BANNER_PATH, None, benign=(400, 403, 404))
+        if banner.business_ok() and isinstance(banner.body, dict):
+            data = banner.body.get("data") if isinstance(banner.body.get("data"), dict) else {}
+            add(data.get("activity_id"))
+            action = data.get("action") if isinstance(data.get("action"), dict) else {}
+            for key in ("url", "fallback_url"):
+                link = action.get(key)
+                if isinstance(link, str) and "activity_code=" in link:
+                    query = parse_qsl(urlsplit(link).query)
+                    for name, value in query:
+                        if name == "activity_code":
+                            add(value)
+        for code in DEFAULT_CAMPAIGN_CODES:
+            add(code)
+        return codes
+
+    def _activities(self, mode: str) -> AdapterResult:
+        """活动页任务：只领已经完成且没入账的奖励，不伪造浏览/对话进度。走小程序渠道头。"""
+        self._begin()
+        codes = self._campaign_codes()
+        if not codes:
+            return self._outcome(AdapterResult(result="already", message="没有发现进行中的活动"))
+        ready: list[dict] = []
+        pending = 0
+        for code in codes:
+            quoted = quote(code, safe="")
+            reply = self._g_call("GET", f"{PORTAL_TASKS_PATH}?activity_code={quoted}", None,
+                                 benign=(400, 403, 404), extra_headers=MINIPROGRAM_HEADERS)
+            if reply.status in (400, 403, 404) or not reply.business_ok():
+                continue
+            data = reply.body.get("data") if isinstance(reply.body, dict) and isinstance(reply.body.get("data"), dict) \
+                else (reply.body if isinstance(reply.body, dict) else {})
+            progress = {p.get("task_code"): p for p in (data.get("progress") or [])
+                        if isinstance(p, dict) and p.get("task_code")}
+            for task in (data.get("tasks") or []):
+                if not isinstance(task, dict) or not task.get("enabled", 1):
+                    continue
+                tcode = str(task.get("task_code") or "")
+                if not _SAFE_CODE.match(tcode):
+                    continue
+                row = progress.get(tcode) or {}
+                if row.get("claimed_at"):
+                    continue
+                target = _int(task.get("target_count"))
+                current = _int(row.get("progress"))
+                if row.get("completed_at") or (target > 0 and current >= target):
+                    ready.append({"campaign": code, "task_code": tcode,
+                                  "title": _text(task.get("title")) or tcode,
+                                  "reward": _int(task.get("reward_credit"))})
+                else:
+                    pending += 1
+        if not ready:
+            message = "没有已完成可领的活动奖励" + (f"（还有 {pending} 项未完成）" if pending else "")
+            return self._outcome(AdapterResult(result="already", message=message))
+        if mode != "auto":
+            return self._inspect(f"可领活动奖励 {len(ready)} 项")
+        for item in ready:
+            code, tcode = quote(item["campaign"], safe=""), quote(item["task_code"], safe="")
+            path = f"{PORTAL_TASKS_PATH}/{tcode}/claim?activity_code={code}"
+            reply = self._g_write(path, {}, benign=(400, 403, 404), extra_headers=MINIPROGRAM_HEADERS)
+            if reply is None:
+                return self._outcome(self._capped())
+            if reply.status == 429 or reply.status >= 500:
+                return self._outcome(self._failed(reply, f"领活动奖励「{item['title']}」"))
+            if not reply.ok or not reply.business_ok():
+                self._failures.append(f"「{item['title']}」{reply.error(100)}")
+                continue
+            self._done = True
+            got = reply.dig("credit")
+            gained = _int(got) if _number(got) else item["reward"]
+            self._gain += gained
+            self._note(f"领活动「{item['title']}」+{gained} 积分" if gained else f"领活动「{item['title']}」")
+        if self._failures and not self._notes:
+            return self._outcome(AdapterResult(result="failed", code="activity_failed", message="活动奖励没有领成功的项"))
+        return self._outcome(AdapterResult(result="ok" if self._done else "already",
+                                            message="活动奖励已领取" if self._done else "没有可领的活动奖励"))
+
+    # ---- 礼包与一次性补偿 ----
+    def _gifts(self, mode: str) -> AdapterResult:
+        """新手礼包 / 补偿积分：先查状态（active 且未领），有可领的才发领取写请求。接口不存在时静默跳过。"""
+        self._begin()
+        available: list[tuple[str, str, int]] = []
+        for label, status_path, claim_path in GIFT_PATHS:
+            reply = self._g_call("POST", status_path, {}, benign=(400, 403, 404))
+            if reply.status in (400, 403, 404) or not reply.business_ok():
+                continue
+            if reply.dig("active") is True and reply.dig("claimed") in (False, 0):
+                credit = _int(reply.dig("credit_num"))
+                if credit > 0:
+                    available.append((label, claim_path, credit))
+        if not available:
+            return self._outcome(AdapterResult(result="already", message="没有可领的礼包或补偿"))
+        if mode != "auto":
+            return self._inspect("可领 " + "、".join(f"「{label}」" for label, _path, _credit in available))
+        for label, claim_path, credit in available:
+            reply = self._g_write(claim_path, {}, benign=(400, 403, 404))
+            if reply is None:
+                return self._outcome(self._capped())
+            if reply.status == 429 or reply.status >= 500:
+                return self._outcome(self._failed(reply, f"领{label}"))
+            if reply.status in (400, 403, 404) or not reply.ok:
+                self._failures.append(f"「{label}」{reply.error(100)}")
+                continue
+            self._done = True
+            got = reply.dig("credit")
+            gained = _int(got) if _number(got) else credit
+            self._gain += gained
+            self._note(f"领{label} +{gained} 积分")
+        if self._failures and not self._notes:
+            return self._outcome(AdapterResult(result="failed", code="gift_failed", message="礼包没有领成功的项"))
+        return self._outcome(AdapterResult(result="ok" if self._done else "already",
+                                            message="礼包领取完成" if self._done else "没有可领的礼包或补偿"))
+
+    # ---- Buddy 盲盒（能量开 Buddy） ----
+    def _buddy_box(self, mode: str) -> AdapterResult:
+        """用能量开 Buddy 盲盒：/buddy/quota 说够开就调 /buddy/open；一轮最多开一次（不可逆）。"""
+        self._begin()
+        quota = self._g_call("GET", GROWTH_BASE + "/buddy/quota")
+        if not quota.business_ok():
+            return self._failed(quota, "查 Buddy 能量")
+        affordable = _int(quota.dig("affordable"))
+        if affordable <= 0:
+            return self._outcome(AdapterResult(result="already", message="能量还不够开 Buddy 盲盒"))
+        max_open = _int(quota.dig("max_open_count")) or 1
+        count = max(1, min(affordable, max_open, 1))       # 不可逆：一轮只开一个
+        if mode != "auto":
+            return self._inspect(f"能量够开 {min(affordable, max_open)} 个 Buddy 盲盒")
+        opened = self._g_write(GROWTH_BASE + "/buddy/open", {"count": count, "client_token": _client_token()},
+                               benign=(400,))
+        if opened is None:
+            return self._outcome(self._capped())
+        if opened.status == 400 and self._no_chance(opened):
+            return self._outcome(AdapterResult(result="already", message="能量已不够开 Buddy 盲盒"))
+        self._g_check(opened)
+        if opened.status == 429 or opened.status >= 500:
+            return self._outcome(self._failed(opened, "开 Buddy 盲盒"))
+        if not opened.ok:
+            return self._outcome(AdapterResult(
+                result="failed", code=str(opened.business_code() or opened.status),
+                message=f"开 Buddy 盲盒失败：{_text(opened.dig('msg')) or opened.error(100)}"))
+        name = opened.dig("buddy") or opened.dig("name") or opened.dig("buddies")
+        if isinstance(name, list):
+            name = "、".join(str(x) for x in name if isinstance(x, str)) or "新 Buddy"
+        if not isinstance(name, str) or not name.strip():
+            name = "新 Buddy"
+        self._done = True
+        self._note(f"开 Buddy 盲盒获得：{name}")
+        return self._outcome(AdapterResult(result="ok", message="开 Buddy 盲盒完成"))
 
     # ---- Buddy 旅行 ----
     @staticmethod
