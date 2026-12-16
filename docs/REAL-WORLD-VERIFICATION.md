@@ -35,6 +35,8 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | 9 | Qoder | CN | 本机导入 | ok，campaigns=2 | cooldown `not_open`：10:00（UTC+8）刷新，约 549 分钟后 | 次日 10 点后可再跑真实领取 |
 | 10 | Qoder | 国际版 | 本机导入 | ok，campaigns=2 | cooldown `not_open`：同上 | 同上；国际版每设备每日一个账号的限制待 10 点后验证 |
 | 11 | 百度搭子 | CN | 本机导入 | ok，今日未签到，连签 16 天 | **ok，+500**；重复跑 `already` | 真实写路径首次跑通 |
+| 12 | 豆包 | CN | 本机导入（豆包工作 Default） | ok，今日未签到，余额 2300，上次签到 2026-12-16，连签 3 天 | failed `710010702`（平台"系统错误"，复核未签） | 真实读数正常；签到接口暂时拒绝，见下 |
+| 13 | 豆包 | CN | 本机导入（豆包工作 Profile 2） | ok，今日未签到，余额 2300 | failed `710010702` | 与 Default 同一账号（会话指纹一致） |
 
 ## 本轮发现并修复
 
@@ -49,6 +51,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 5. **WorkBuddy 凭据的 `expiresAt` 是毫秒时间戳**：本机导入的凭据里 `expiresAt` 原样是毫秒值，适配器当秒用，`expires_in_days` 显示 21138757 天，凭证到期提醒永远不会触发。
    - 修复：`WorkBuddyAdapter.prepare` 改用 `credentials.timestamp()` 统一换算（秒/毫秒/ISO 都认）。
    - 实测：账号 #5 修复前 `expires_in_days=21138757`，修复后 `356`。
+6. **豆包工作客户端无法从本机导入**：本机装了豆包工作（`%LOCALAPPDATA%\DoubaoWork\User Data`，Chromium 内核，Default / Profile 2 两个配置），里面已有 `.doubao.com` 的会话 Cookie，但豆包被登记为 `local_import: False`、`local.PLATFORMS` 也没有 `doubao`，面板没有"从本机客户端导入"入口，`scan doubao` 直接报非法参数。
+   - 修复：`local.py` 新增 `doubao_work_profiles()` / `read_doubao_work()`：只读复制 `Cookies` 库（连同 `-wal`/`-shm`），用 `Local State` 里 DPAPI 保护的 `os_crypt` 密钥解 v10 Cookie（去掉 32 字节 host 哈希前缀），只取 `.doubao.com` 的会话类 Cookie、跳过过期项；`PLATFORMS` 加入 `doubao`，registry 的 `local_import` 改为 `True`。
+   - 测试：`tests/test_adapters.py::test_import_doubao_work_reads_chromium_cookies`、`test_import_doubao_work_reports_empty_profile`、`test_doubao_metadata_allows_local_import`。
+   - 实测：`scan doubao` 列出 Default / Profile 2；导入 #12 / #13 后 `probe` 通过（余额 2300、今日未签到、连签 3 天、上次签到 2026-12-16）。两个配置解出的会话 Cookie 指纹一致，是同一个账号。
+   - 签到写路径：`checkin 12` / `checkin 13` 返回平台码 `710010702`（`{"msg":"系统错误","message":"system error"}`），复核详情仍显示今日未签到、流水无今日记录，适配器按既有逻辑报 failed 并说明"可能是灰度、风控或时段限制，稍后会自动重试"。这次发送的请求与参考实现一致（先 report 点击，再带 scene 和带 biz_params 各试一次），没有拿到成功回执；需次日或换个时段再试，确认是否是账号维度的限制。
 
 ## 实测覆盖到的平台（真实）
 
@@ -59,13 +66,15 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | Qoder | CN | ✅ | ✅ 返回 `cooldown/not_open`（窗口未开） | — |
 | Qoder | 国际版 | ✅ | ✅ 返回 `cooldown/not_open` | — |
 | 百度搭子 | CN | ✅ | ✅ | ✅ |
+| 豆包 | CN | ✅（本机导入豆包工作） | 接口 710010702 拒绝（登录态与读接口正常） | — |
 | WorkBuddy | 国际版 | ✅ | 未跑（需用户确认） | — |
 | WorkBuddy | CN | ✅（no_session，续期被拒） | 未跑 | — |
 
 ## 还没验证
 
 - WorkBuddy 真实账号的**自动签到写路径**（账号 #5）：只读探测显示"今日未签到"，但自动模式执行 `checkin` 被环境权限拦下，等用户手动确认或放行后跑一次。
-- 豆包、LobsterAI、智谱清言的真实账号：当前库里只有演示账号，本机也没有已登录的客户端；需要手填凭据或浏览器登录后跑。
+- 豆包的签到写路径：本机豆包工作导入、只读探测通过，但签到接口返回 `710010702` 系统错误，尚未拿到成功回执；需要换个时段再试或换账号对比。
+- 豆包工作客户端里两个配置（Default / Profile 2）解出的是同一个账号；如果有第二个账号需要另配一个客户端登录。
 - Qoder 两个版本在 10:00（UTC+8）开窗后的真实领取（当前只能验证到 `not_open` 分支）。
 - Trae 国际版只验证到"识别为 intl、按设计返回无签到活动"；余额接口未做（按计划国际版没有签到活动）。
 - Qoder 国际版"每设备每日一个账号"、Trae 一设备一账号等平台限制：需要多个账号。

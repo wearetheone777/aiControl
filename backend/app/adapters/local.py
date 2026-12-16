@@ -6,6 +6,7 @@
              客户端 5.6.2 起 token 是 AES-256-GCM 信封，要先拿到客户端内嵌的密钥（见 channels/keys.py）
   Qoder      88lin/workbuddy-auto-signin      auth.v1.dat（v10 + AES-256-GCM，密钥由 DPAPI 保护）
   百度搭子    Minatoxiaohu/agent-auto-signin    auth.json + .cookie-key（AES-256-GCM）
+  豆包工作    Chromium 内核桌面端              Cookies 库里的 v10 Cookie；密钥在 Local State（DPAPI 保护）
   有道 LobsterAI  L0NE-6/LobsterAI-AutoCheckin  lobsterai.sqlite 的 kv 表（明文 JSON）
 只在桌面端有意义：安卓端没有这些目录，scan 会如实返回"未安装"。
 """
@@ -18,10 +19,13 @@ import json
 import os
 import platform as _platform
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -43,7 +47,7 @@ class LocalImportError(Exception):
         self.key_id = key_id
 
 
-PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "youdao")
+PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "doubao", "youdao")
 DUMATE_COOKIE_HOST = "console.bce.baidu.com"
 DUMATE_CSRF_COOKIE = "bce-user-info"
 
@@ -279,7 +283,7 @@ class _DataBlob(ctypes.Structure):
 def _dpapi_unprotect(data: bytes) -> bytes:
     """DPAPI 解密：只有"加密时的那个 Windows 用户、且已登录桌面"才解得开。"""
     if sys.platform != "win32":
-        raise LocalImportError("Qoder 的登录态由 Windows DPAPI 保护，只能在 Windows 上读取")
+        raise LocalImportError("客户端登录态由 Windows DPAPI 保护，只能在 Windows 上读取")
     buffer = ctypes.create_string_buffer(data, len(data))
     source = _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
     target = _DataBlob()
@@ -437,6 +441,114 @@ def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
     return cookie, csrf
 
 
+# ---------------------------------------------------------------- 豆包工作（Chromium 内核桌面端）
+_DOUBAO_WORK_DIRS = ("DoubaoWork", "Doubao")
+_DOUBAO_WORK_HOST = "www.doubao.com"
+_DOUBAO_SESSION_COOKIES = ("sessionid", "sessionid_ss", "sid_tt", "sid_guard", "sid_ucp_v1", "uid_tt")
+_CHROMIUM_EPOCH_OFFSET = 11644473600000000      # Chromium expires_utc 是 1601 年起的微秒数
+
+
+def doubao_work_profiles() -> list[Path]:
+    """本机豆包工作客户端的 Chromium 配置目录（Default / Profile 2 …），每个目录下 Network/Cookies。"""
+    base = _env_dir("LOCALAPPDATA", "AppData", "Local")
+    out: list[Path] = []
+    for name in _DOUBAO_WORK_DIRS:
+        user_data = base / name / "User Data"
+        if not (user_data / "Local State").is_file():
+            continue
+        for profile in sorted(p for p in user_data.iterdir() if p.is_dir() and (p / "Network" / "Cookies").is_file()):
+            out.append(profile)
+    return out
+
+
+def _doubao_work_key(user_data: Path) -> bytes:
+    """Chromium cookie 的 os_crypt 密钥：Local State 里的 encrypted_key 去掉 DPAPI 前缀后交给 DPAPI 解开。"""
+    try:
+        state = _read_json(user_data / "Local State")
+    except LocalImportError as e:
+        raise LocalImportError(f"读不到豆包工作的 Local State：{e}") from None
+    crypt = state.get("os_crypt") if isinstance(state, dict) else None
+    try:
+        blob = base64.b64decode((crypt or {}).get("encrypted_key") or "")
+    except (ValueError, TypeError):
+        blob = b""
+    if blob[:5] != b"DPAPI":
+        raise LocalImportError("豆包工作客户端的 Local State 里没有 os_crypt 密钥，可能尚未登录或版本已变")
+    try:
+        return _dpapi_unprotect(blob[5:])
+    except LocalImportError as e:
+        raise LocalImportError(f"豆包工作登录态解不开：{e}") from None
+
+
+def _decrypt_chromium_v10(blob: bytes, key: bytes, host_key: str) -> str:
+    """Chromium v10 Cookie：nonce(12) + AES-GCM(明文)；新版 Chrome 在明文前加了 32 字节 host 哈希，要去掉。"""
+    plain = AESGCM(key).decrypt(blob[3:15], blob[15:], None)
+    digest = hashlib.sha256(host_key.encode("utf-8")).digest()
+    if len(plain) > len(digest) and plain[:len(digest)] == digest:
+        plain = plain[len(digest):]
+    return plain.decode("utf-8", "replace")
+
+
+def _doubao_work_cookies(profile_dir: Path) -> list[dict]:
+    """从客户端 Cookie 库里读出 .doubao.com 的会话 Cookie。库可能被客户端锁着，复制到临时目录再读。"""
+    # profile_dir = <User Data>/<Profile>，Local State 在 <User Data>/Local State
+    key = _doubao_work_key(profile_dir.parent)
+    src = profile_dir / "Network" / "Cookies"
+    tmp = Path(tempfile.mkdtemp(prefix="aic-doubao-"))
+    try:
+        copy = tmp / "Cookies"
+        shutil.copy2(src, copy)
+        for suffix in ("-wal", "-shm"):            # 客户端正在写时，最新数据在 WAL 里
+            side = src.with_name(src.name + suffix)
+            if side.is_file():
+                shutil.copy2(side, tmp / ("Cookies" + suffix))
+        conn = sqlite3.connect(str(copy))
+        try:
+            rows = conn.execute("SELECT host_key, name, value, encrypted_value, expires_utc FROM cookies").fetchall()
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error) as e:
+        raise LocalImportError(f"读不到豆包工作的 Cookie 库（{type(e).__name__}）") from None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    now = time.time()
+    out = []
+    for host_key, name, value, encrypted, expires_utc in rows:
+        host = str(host_key or "")
+        if not (host == ".doubao.com" or host == "doubao.com" or host.endswith(".doubao.com")):
+            continue
+        if name not in _DOUBAO_SESSION_COOKIES:
+            continue
+        if expires_utc:
+            expires_at = (int(expires_utc) - _CHROMIUM_EPOCH_OFFSET) / 1e6
+            if expires_at and expires_at < now:
+                continue
+        text = value or ""
+        if not text and encrypted:
+            raw = bytes(encrypted)
+            if raw[:3] != b"v10":
+                continue
+            try:
+                text = _decrypt_chromium_v10(raw, key, host)
+            except Exception:
+                continue
+        if text:
+            out.append({"name": str(name), "value": text, "domain": host})
+    return out
+
+
+def read_doubao_work(profile_dir: Path) -> dict:
+    """读豆包工作客户端当前登录的会话 Cookie（只取会话类，不导出整罐）。只读：复制库后读取，不碰客户端文件。"""
+    profile_dir = Path(profile_dir)
+    cookies = _doubao_work_cookies(profile_dir)
+    if not cookies:
+        raise LocalImportError("豆包工作客户端里没有找到登录后的会话 Cookie，请先在客户端里登录")
+    header, _ = cookie_header(cookies, _DOUBAO_WORK_HOST, "")
+    if not header:
+        raise LocalImportError("豆包工作客户端的 Cookie 无法用于 www.doubao.com，请重新登录客户端")
+    return {"cookie": header, "edition": "cn", "_label": f"豆包工作（{profile_dir.name}）"}
+
+
 # ---------------------------------------------------------------- 有道 LobsterAI
 def _lobsterai_db_files() -> list[Path]:
     """桌面端的登录态库：Windows 在 %APPDATA%\\LobsterAI（或 %LOCALAPPDATA%），其余平台在 ~/.config 或 ~/.lobsterai。"""
@@ -491,6 +603,10 @@ def _candidates(platform: str) -> list[tuple]:
     if platform == "youdao":
         return [("cn", "有道 LobsterAI", str(p), (lambda p=p: read_lobsterai(p)))
                 for p in _lobsterai_db_files() if p.is_file()]
+    if platform == "doubao":
+        # 豆包工作的 Chromium 配置：每个配置目录是一份独立的登录态（Default / Profile 2 …）
+        return [("cn", f"豆包工作（{p.name}）", str(p), (lambda p=p: read_doubao_work(p)))
+                for p in doubao_work_profiles()]
     raise LocalImportError(f"{platform} 不支持从本机客户端导入")
 
 

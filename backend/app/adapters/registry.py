@@ -77,7 +77,7 @@ PLATFORMS: dict[str, dict] = {
     },
     "doubao": {
         "name": "豆包", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
-        "note": "国内版每日签到，另可领取活动任务奖励", "local_import": False,
+        "note": "国内版每日签到，另可领取活动任务奖励；可从本机豆包工作客户端导入登录态", "local_import": True,
         "login": {"kind": "cookie", "hint": "弹出一个独立的浏览器窗口，登录豆包网页版后自动读取登录态。"},
         "fields": [
             {"key": "cookie", "label": "Cookie（www.doubao.com，至少要有 sessionid）", "secret": True, "required": True,

@@ -481,3 +481,63 @@ def test_import_qoder_decrypts_auth_store(tmp_path):
     (tmp_path / "auth.machine-id").write_text("mid-1", encoding="utf-8")
     cred = local.read_qoder(tmp_path, "intl")
     assert (cred["token"], cred["refresh_token"], cred["edition"], cred["machine_id"]) == ("q-token", "qr", "intl", "mid-1")
+
+
+def _chromium_v10(key: bytes, value: str, host_key: str) -> bytes:
+    """造一条 Chromium v10 Cookie：前置 32 字节 host 哈希 + AES-GCM(nonce || 密文)。"""
+    plain = hashlib.sha256(host_key.encode("utf-8")).digest() + value.encode("utf-8")
+    nonce = os.urandom(12)
+    return b"v10" + nonce + AESGCM(key).encrypt(nonce, plain, None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
+def test_import_doubao_work_reads_chromium_cookies(tmp_path):
+    """豆包工作客户端（Chromium 内核）：从 Cookies 库解出 .doubao.com 的会话 Cookie，丢掉过期的与其它站点的。"""
+    import sqlite3
+    key = os.urandom(32)
+    user_data = tmp_path / "User Data"
+    profile = user_data / "Default"
+    (profile / "Network").mkdir(parents=True)
+    (user_data / "Local State").write_text(
+        json.dumps({"os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(key))}}), encoding="utf-8")
+    conn = sqlite3.connect(str(profile / "Network" / "Cookies"))
+    conn.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER)")
+    future = int((time.time() + 30 * 86400) * 1e6) + 11644473600000000
+    past = int((time.time() - 86400) * 1e6) + 11644473600000000
+    rows = [
+        (".doubao.com", "sessionid", "", _chromium_v10(key, "s-1", ".doubao.com"), future),
+        (".doubao.com", "sid_guard", "", _chromium_v10(key, "g-1", ".doubao.com"), 0),
+        (".doubao.com", "old_one", "", _chromium_v10(key, "old", ".doubao.com"), past),
+        (".doubao.com", "ttwid", "", _chromium_v10(key, "not-session", ".doubao.com"), future),
+        (".example.com", "sessionid", "", _chromium_v10(key, "other", ".example.com"), future),
+    ]
+    conn.executemany("INSERT INTO cookies VALUES (?,?,?,?,?)", rows)
+    conn.commit()
+    conn.close()
+
+    cred = local.read_doubao_work(profile)
+    assert cred["edition"] == "cn" and cred["_label"] == "豆包工作（Default）"
+    names = [part.split("=")[0].strip() for part in cred["cookie"].split(";")]
+    assert names == ["sessionid", "sid_guard"]
+    assert "s-1" in cred["cookie"] and "g-1" in cred["cookie"] and "old" not in cred["cookie"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
+def test_import_doubao_work_reports_empty_profile(tmp_path):
+    """没有会话 Cookie 时给出可理解的提示，不抛底层异常。"""
+    user_data = tmp_path / "User Data"
+    profile = user_data / "Default"
+    (profile / "Network").mkdir(parents=True)
+    (user_data / "Local State").write_text(
+        json.dumps({"os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(os.urandom(32)))}}), encoding="utf-8")
+    conn = __import__("sqlite3").connect(str(profile / "Network" / "Cookies"))
+    conn.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER)")
+    conn.commit()
+    conn.close()
+    with pytest.raises(local.LocalImportError, match="没有找到登录后的会话 Cookie"):
+        local.read_doubao_work(profile)
+
+
+def test_doubao_metadata_allows_local_import():
+    from app.adapters import registry
+    assert "doubao" in local.PLATFORMS and registry.get_platform("doubao")["local_import"] is True
