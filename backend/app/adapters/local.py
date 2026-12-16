@@ -87,6 +87,9 @@ _SALT_D = bytes([246, 204, 26, 232, 232, 70, 129, 109, 223, 146, 169, 242, 23, 2
 _SALTS = {_TRAE_HEADER: bytes(a ^ b for a, b in zip(_SALT_A, _SALT_B)),
           _TRAE_HEADER_PRIVATE: bytes(a ^ b for a, b in zip(_SALT_C, _SALT_D))}
 _TRAE_APP_DIRS = ("Trae CN", "TRAE SOLO CN", "TRAE SOLO", "Trae")
+# 登录信息里带的 host 决定走哪个服务端；只认这几个，防止被改过的本地文件把请求引到别处
+_TRAE_HOSTS = ("api.trae.cn", "api.trae.com.cn", "api.trae.ai")
+_TRAE_HOST_SUFFIX = ".trae.ai"
 _DEVICE_ID = re.compile(r"^\d{12,20}$")
 
 
@@ -140,11 +143,28 @@ def read_trae(path: Path) -> dict:
         if _DEVICE_ID.match(candidate):
             device_id = candidate
             break
-    cred = {"token": token, "device_id": device_id, "edition": "cn",
+    host = _trae_host(data)
+    hostname = host.removeprefix("https://") if host else ""
+    edition = "intl" if hostname and hostname not in ("api.trae.cn", "api.trae.com.cn") else "cn"
+    cred = {"token": token, "device_id": device_id, "edition": edition,
             "refresh_token": pick(data, "refreshToken", "refresh_token")}
+    if host:
+        cred["host"] = host
     if not device_id:
         cred["_note"] = "没在 storage.json 里找到设备号，签到可能被限流（9074）"
     return cred
+
+
+def _trae_host(data: dict) -> str:
+    """从登录信息里的 host 推出接口地址。国际版客户端写的是 *.trae.ai（如 growsg-normal.trae.ai），
+    国内版是 api.trae.cn / api.trae.com.cn。空或认不出时返回空串（按国内版默认处理）。"""
+    raw = str(data.get("host") or "").strip().lower().rstrip("/")
+    if not raw:
+        return ""
+    host = raw.split("://", 1)[-1].split("/", 1)[0]
+    if host in _TRAE_HOSTS or host.endswith(_TRAE_HOST_SUFFIX):
+        return "https://" + host
+    return ""
 
 
 # ---------------------------------------------------------------- WorkBuddy

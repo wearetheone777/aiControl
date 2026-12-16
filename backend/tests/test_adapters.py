@@ -397,12 +397,32 @@ def encrypt_icube(plain: str, header: bytes) -> str:
 
 
 def test_import_trae_decrypts_storage_and_finds_device_id(tmp_path):
-    session = {"accessToken": "trae-token", "refreshToken": "trae-refresh"}
+    session = {"accessToken": "trae-token", "refreshToken": "trae-refresh", "host": "https://api.trae.cn"}
     (tmp_path / "storage.json").write_text(json.dumps({
         local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER),
         "iCubeAuthInfo://icube-dc:1234567890123456": "1"}), encoding="utf-8")
     cred = local.read_trae(tmp_path / "storage.json")
     assert (cred["token"], cred["refresh_token"], cred["device_id"]) == ("trae-token", "trae-refresh", "1234567890123456")
+    assert cred["edition"] == "cn" and cred["host"] == "https://api.trae.cn"
+
+
+def test_import_trae_international_is_recognized_by_host(tmp_path):
+    """Trae 国际版的登录信息里 host 是 *.trae.ai；按国内版处理会拿错接口和签到活动判断。"""
+    session = {"accessToken": "intl-token", "refreshToken": "intl-refresh", "host": "https://growsg-normal.trae.ai"}
+    (tmp_path / "storage.json").write_text(json.dumps({
+        local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER),
+        "iCubeAuthInfo://icube-dc:1234567890123456": "1"}), encoding="utf-8")
+    cred = local.read_trae(tmp_path / "storage.json")
+    assert cred["edition"] == "intl" and cred["host"] == "https://growsg-normal.trae.ai"
+
+
+def test_import_trae_ignores_unknown_host(tmp_path):
+    """登录信息里的 host 被改成不认识的值时，不把请求引到任意地址。"""
+    session = {"accessToken": "t", "host": "https://evil.example.com"}
+    (tmp_path / "storage.json").write_text(json.dumps({
+        local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER)}), encoding="utf-8")
+    cred = local.read_trae(tmp_path / "storage.json")
+    assert cred["edition"] == "cn" and "host" not in cred
 
 
 def test_import_workbuddy_reads_plain_credentials(tmp_path):

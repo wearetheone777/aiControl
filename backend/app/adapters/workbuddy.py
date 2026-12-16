@@ -31,7 +31,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from ..channels import keys
 from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult
-from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick
+from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick, timestamp
 from .http import _NO_BODY, HttpAdapter, NetworkError, Reply, dig
 
 CN_ENDPOINT = "https://copilot.tencent.com"
@@ -194,7 +194,9 @@ class WorkBuddyAdapter(HttpAdapter):
             raise CredentialError("缺少 accessToken")
         expires = auth.get("expiresAt")
         if isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires > 0:
-            self.expires_at = float(expires)
+            # 本地导入的凭据里 expiresAt 是毫秒时间戳（客户端原样写进去的），
+            # 不换算的话 expires_in_days 会变成两千万天，到期提醒永远不会触发
+            self.expires_at = timestamp(expires)
         else:
             self.expires_at = jwt_exp(self.access)   # 凭据没写 expiresAt 时，从 JWT 的 exp 里读
         intl_domain = self.domain == "workbuddy.ai" or self.domain.endswith(".workbuddy.ai")
