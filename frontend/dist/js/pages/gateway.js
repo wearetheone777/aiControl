@@ -105,11 +105,13 @@ function gatewayKeys(keys) {
 
 function gatewayUsage(state) {
   const t = state.totals;
+  const latency = (r, key) => (r[key] ? r[key] + ' ms' : '—');
   const table = (title, rows, nameKey) => `<div><div class="section-h"><span>${title}</span></div>
-    <div class="table-wrap"><table><thead><tr><th></th><th>次数</th><th>出词</th><th>失败</th></tr></thead><tbody>
+    <div class="table-wrap"><table><thead><tr><th></th><th>次数</th><th>出词</th><th>P50</th><th>P95</th><th>失败</th></tr></thead><tbody>
       ${rows.length ? rows.map(r => `<tr><td><b>${esc(nameKey === 'account' ? (r.name ? '账号 #' + r.name : '未记账号') : r.name)}</b></td>
         <td class="num muted">${r.calls}</td><td class="num muted">${r.output_tokens}</td>
-        <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(4, '还没有请求')}</tbody></table></div></div>`;
+        <td class="num muted">${latency(r, 'p50_ms')}</td><td class="num muted">${latency(r, 'p95_ms')}</td>
+        <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(6, '还没有请求')}</tbody></table></div></div>`;
   const errors = state.recent.filter(r => r.status !== 'ok').slice(0, 8);
   return `<div class="card">
     <div class="card-h"><span class="card-title">用量</span>
@@ -121,7 +123,7 @@ function gatewayUsage(state) {
         <span>请求<b>${t.calls}</b><small>失败 ${t.failed}</small></span>
         <span>入词<b>${t.input_tokens}</b><small>缓存命中 ${t.cached_tokens}</small></span>
         <span>出词<b>${t.output_tokens}</b><small>credits ${t.credits}</small></span>
-        <span>平均<b>${t.avg_ms} ms</b><small>首字 ${t.avg_ttft_ms} ms</small></span>
+        <span>P50 / P95<b>${t.p50_ms} / ${t.p95_ms} ms</b><small>首字 ${t.p50_ttft_ms} / ${t.p95_ttft_ms} ms</small></span>
       </div>
       <div class="grid-2" style="margin-top:14px">${table('按池', state.by_pool, 'pool')}${table('按模型', state.by_model, 'model')}</div>
       <div class="grid-2">${table('按账号', state.by_account, 'account')}${table('按 Key', state.by_key, 'key')}</div>

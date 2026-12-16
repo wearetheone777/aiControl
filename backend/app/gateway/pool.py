@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import random
 import threading
 import time
 from datetime import timedelta
@@ -33,6 +34,10 @@ BALANCE_EXHAUSTED = "balance"  # 冷却到次日 04:00 的那一类
 _lock = threading.RLock()
 _state: dict | None = None
 _inflight: dict[int, int] = {}          # account_id -> 正在跑的请求数（进程内）
+# 新策略（weighted / p2c）用到的随机源：测试里换成固定种子就完全可复现
+_rand = random.Random()
+QUALITY_DAYS = 7                       # 选号画像看最近多少天的用量
+QUALITY_MIN_CALLS = 3                   # 至少这么多次请求才采信成功率，冷启动按 1.0 算
 
 
 # ---------------------------------------------------------------- 状态存取
@@ -245,7 +250,44 @@ def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[
         out = out[offset:] + out[:offset]
     else:                                       # expire：先用水位接近的、没有到期时间的排最后
         out.sort(key=lambda item: (item["expires_at"] or float("inf"), -item["balance"], item["id"]))
+    if strategy in ("weighted", "p2c") and out:
+        _decorate_quality(out, pool, owner)
     return out
+
+
+def _decorate_quality(items: list[dict], pool: str, owner: int | None) -> None:
+    """给候选附上近 N 天的质量画像；加权随机用 weight，P2C 比较 (ok_rate, -avg_ms)。"""
+    from . import usage
+    quality = usage.account_quality(days=QUALITY_DAYS, pool=pool, owner_id=owner)
+    for item in items:
+        stats = quality.get(int(item["id"])) or {}
+        calls = int(stats.get("calls") or 0)
+        rate = float(stats.get("ok_rate") or 0.0) if calls >= QUALITY_MIN_CALLS else 1.0
+        item["ok_rate"] = round(rate, 4)
+        item["avg_ms"] = int(stats.get("avg_ms") or 0)
+        item["calls"] = calls
+        # 余额 × 成功率：余额高、近期成功率高的账号被抽中的概率大；冷启动按成功率 1.0 算
+        item["weight"] = max(1.0, float(item.get("balance") or 1)) * max(0.05, rate)
+
+
+def _pick_weighted(options: list[dict]) -> dict:
+    total = sum(float(item.get("weight") or 1.0) for item in options)
+    roll = _rand.random() * total
+    upto = 0.0
+    for item in options:
+        upto += float(item.get("weight") or 1.0)
+        if roll <= upto:
+            return item
+    return options[-1]
+
+
+def _pick_p2c(options: list[dict]) -> dict:
+    """Power of two choices：抽两个比一比，成功率高的赢，相同看延迟低的。"""
+    if len(options) == 1:
+        return options[0]
+    a, b = _rand.sample(options, 2)
+    key = lambda item: (float(item.get("ok_rate") or 1.0), -int(item.get("avg_ms") or 0), -int(item["id"]))
+    return a if key(a) >= key(b) else b
 
 
 def _has_token(a) -> bool:
@@ -291,13 +333,19 @@ def pick(pool: str, key_row: dict | None = None, model: str = "", session_key: s
             return None
         # 全都在跑时不直接拒绝：取在途最少的一个降级顶上（参考实现的 busy_fallback）
         free = [item for item in options if not item.get("busy")]
-        chosen = free[0] if free else min(options, key=lambda item: (item["inflight"], item["id"]))
+        strategy = gw.get("gateway_strategy")
+        if free and strategy == "weighted":
+            chosen = _pick_weighted(free)
+        elif free and strategy == "p2c":
+            chosen = _pick_p2c(free)
+        else:
+            chosen = free[0] if free else min(options, key=lambda item: (item["inflight"], item["id"]))
         if session_key:
             _load()["sticky"][session_key] = {"account_id": chosen["id"], "pool": pool, "until": _now()
                                               + int(gw.get("gateway_sticky_minutes") or 0) * 60}
             _trim_sticky()
             _save()
-        if gw.get("gateway_strategy") == "round":
+        if strategy == "round":
             _load().setdefault("round", {})[pool] = int(_load()["round"].get(pool, 0)) + 1
             _save()
         return chosen

@@ -357,6 +357,63 @@ def test_selection_strategies_order_accounts_differently():
     assert [item["id"] for item in pool.candidates("workbuddy")] == [b, a]          # 先用水位接近的
     gw.update({"gateway_strategy": "balance"})
     assert [item["id"] for item in pool.candidates("workbuddy")] == [a, b]          # 余额多的在前
+    # 新策略也能设：候选上带质量画像（weight / ok_rate / avg_ms）
+    gw.update({"gateway_strategy": "weighted"})
+    items = pool.candidates("workbuddy")
+    assert [item["id"] for item in items] == [b, a]
+    assert all("weight" in item and item["ok_rate"] == 1.0 for item in items)      # 没历史数据：成功率按 1.0
+    gw.update({"gateway_strategy": "p2c"})
+    assert {item["id"] for item in pool.candidates("workbuddy")} == {a, b}
+
+
+def test_weighted_and_p2c_selection_follow_quality_profile():
+    """加权随机：余额 × 成功率；P2C：抽两个比成功率与延迟。用固定随机种子使结果可复现。"""
+    a = account(alias="A", cred={**WB_CRED, "accessToken": "at-a"})
+    b = account(alias="B", cred={**WB_CRED, "accessToken": "at-b"})
+    for account_id, balance in ((a, 100), (b, 900)):
+        db.insert("point_ledgers", {"account_id": account_id, "ts": db.now(), "change": balance,
+                                    "balance_after": balance, "reason": "signin", "ref_id": f"q{account_id}",
+                                    "note": ""})
+    # a 历史很差（成功 1/3、慢），b 历史很好（成功 3/3、快）
+    for ok, ms in ((True, 5000), (False, 100), (False, 100)):
+        usage.record("workbuddy", "m", a, None, "openai", False, "ok" if ok else "failed", ms=ms)
+    for ms in (300, 400, 350):
+        usage.record("workbuddy", "m", b, None, "openai", False, "ok", ms=ms)
+    gw.update({"gateway_keep_balance": 0, "gateway_strategy": "weighted"})
+    items = {item["id"]: item for item in pool.candidates("workbuddy")}
+    assert items[a]["ok_rate"] == round(1 / 3, 4) and items[b]["ok_rate"] == 1.0
+    assert items[b]["weight"] > items[a]["weight"]
+    pool._rand.seed(7)
+    counts = {a: 0, b: 0}
+    for _ in range(200):
+        counts[pool.pick("workbuddy")["id"]] += 1
+    assert counts[b] > counts[a] * 2                      # 余额多、成功率高的明显被抽中更多
+    # P2C：只有两个候选时每次都是 a 与 b 比，成功率高的 b 恒定胜出
+    gw.update({"gateway_strategy": "p2c"})
+    assert {pool.pick("workbuddy")["id"] for _ in range(20)} == {b}
+    # 三个候选时 P2C 不再总选同一个：新增的 c 质量与 a 相当
+    c = account(alias="C", cred={**WB_CRED, "accessToken": "at-c"})
+    for account_id, balance in ((c, 100),):
+        db.insert("point_ledgers", {"account_id": account_id, "ts": db.now(), "change": balance,
+                                    "balance_after": balance, "reason": "signin", "ref_id": f"q{account_id}",
+                                    "note": ""})
+    pool._rand.seed(3)
+    winners = {pool.pick("workbuddy")["id"] for _ in range(60)}
+    assert b in winners and len(winners) > 1
+
+
+def test_usage_percentiles_and_account_quality():
+    for ms in (100, 200, 300, 400, 5000):
+        usage.record("workbuddy", "m", 7, None, "openai", False, "ok", ms=ms, ttft_ms=ms // 5)
+    usage.record("workbuddy", "m", 7, None, "openai", False, "failed", "429", ms=9999)
+    t = usage.totals(7)
+    assert t["calls"] == 6 and t["p50_ms"] == 300 and t["p95_ms"] == 5000
+    assert t["p50_ttft_ms"] == 60 and t["p95_ttft_ms"] == 1000
+    by = usage.by(7, "pool")[0]
+    assert by["p50_ms"] == 300 and by["p95_ms"] == 5000
+    quality = usage.account_quality(7, "workbuddy")
+    assert quality[7]["calls"] == 6 and quality[7]["ok"] == 5 and quality[7]["failed"] == 1
+    assert 0.8 < quality[7]["ok_rate"] < 0.9
 
 
 def test_sticky_session_pins_for_a_while_then_expires():

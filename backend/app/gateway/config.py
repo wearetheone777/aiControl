@@ -10,7 +10,8 @@ import json
 
 from .. import config, db
 
-STRATEGIES = {"expire": "最早过期优先", "balance": "余额最多优先", "round": "轮询"}
+STRATEGIES = {"expire": "最早过期优先", "balance": "余额最多优先", "round": "轮询",
+              "weighted": "加权随机（余额 × 成功率）", "p2c": "P2C（成功率 / 延迟二选一）"}
 DEFAULT_POOL_ORDER = ["workbuddy", "trae", "qoder", "codearts"]
 KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
         "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
