@@ -50,8 +50,12 @@ def _calc_streak(account_id: int) -> int:
     return streak
 
 
-def save_credential(a, patch: dict) -> None:
-    """适配器续期后产生的新凭据合回账号库并重新加密；refreshToken 多为一次性轮换，不回写下次就失效。"""
+def save_credential(a, patch: dict) -> list[dict]:
+    """适配器续期后产生的新凭据合回账号库并重新加密；refreshToken 多为一次性轮换，不回写下次就失效。
+
+    账号绑定了客户端快照时，顺手把新 token 写回快照（只 Trae / Qoder 能离线重新加密）。
+    返回回写结果列表，供任务明细 / 面板展示；快照写失败不影响账号库里的新凭据。
+    """
     try:
         current = json.loads(security.decrypt(a["credential_ref"]) or "{}")
     except ValueError:
@@ -60,6 +64,11 @@ def save_credential(a, patch: dict) -> None:
     db.update("accounts", a["id"], {
         "credential_ref": security.encrypt(json.dumps(merged, ensure_ascii=False)),
         "last_checkin_at": db.now()})
+    try:
+        from ..switcher import sync as switcher_sync
+        return switcher_sync.write_back(a, merged)
+    except Exception as e:          # 快照回写是尽力而为：账号库里的新凭据已经落库
+        return [{"ok": False, "message": f"快照回写失败：{type(e).__name__}: {e}"}]
 
 
 def mark_status(a, status: str, reason: str = "") -> None:
@@ -134,7 +143,9 @@ def _run_checkin(account_id: int) -> dict:
 
     def keep_credential(res) -> None:
         if res.detail.get("credential_update"):
-            save_credential(a, res.detail["credential_update"])
+            notes = save_credential(a, res.detail["credential_update"])
+            if notes:
+                res.detail["snapshot"] = notes
 
     def no_session(res) -> dict:
         keep_credential(res)

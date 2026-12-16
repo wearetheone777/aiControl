@@ -141,8 +141,11 @@ class TraeAdapter(HttpAdapter):
                        reply.dict.get("enable"), code, reply.status)
 
     def _refresh(self) -> bool:
-        """鉴权失败时用 refreshToken 续期一次；新凭据通过 credential_update 带回 runner。"""
-        if not self.refresh_token or self._refresh_rejected:
+        """鉴权失败时用 refreshToken 续期一次；新凭据通过 credential_update 带回 runner。
+
+        客户端正在登录这个账号时不做续期：Trae 的 refreshToken 是轮换链，两边同时续期会互相作废。
+        """
+        if not self.allow_refresh or not self.refresh_token or self._refresh_rejected:
             return False
         try:
             self._requests += 1

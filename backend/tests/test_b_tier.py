@@ -608,9 +608,20 @@ def test_untouched_demo_accounts_from_old_seeds_keep_working_as_demos(client):
     def adapter_of(account_id):
         a = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
         return get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]))
+
     # 原样的示例账号照旧走演示适配器；真实凭据走真实适配器；改过又没补标记的如实报凭据不可用
     assert isinstance(adapter_of(untouched), MockAdapter) and isinstance(adapter_of(real), dbapi.DoubaoAdapter)
     assert adapter_of(edited).probe().code == "no_credential"
+
+
+def test_renamed_old_demo_account_still_marked_as_demo(client):
+    """用户改过别名 / 平台的旧演示账号，凭据形状没动也要补上 mock 标记，不能被真实适配器当成真号。"""
+    renamed = db.insert("accounts", {"platform": "trae", "alias": "Trae-工作号", "status": "active",
+                                     "credential_ref": json.dumps(seed.SAMPLES[0][2]), "created_at": db.now()})
+    assert seed.retire_demos() == 1
+    stored = json.loads(security.decrypt(
+        db.one("SELECT credential_ref FROM accounts WHERE id = ?", (renamed,))["credential_ref"]))
+    assert stored["mock"] is True
 
 
 def test_doubao_browser_login_waits_for_the_session_cookie(tmp_path, monkeypatch):

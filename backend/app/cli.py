@@ -5,8 +5,10 @@
   python -m app.cli import <platform> --source <来源> [--alias 名字]   导入成一个账号
   python -m app.cli accounts                                         列出账号
   python -m app.cli probe <账号ID>                                   测试连接（只读，不签到）
+  python -m app.cli probe --all [--json]                             全部启用中的账号只读探测 + 余额
   python -m app.cli checkin <账号ID>                                 给一个账号签到
   python -m app.cli checkin --all                                    给全部启用中的账号签到
+  python -m app.cli doctor [--json]                                  运行环境自检（fail 时退出码非 0）
 platform 取 trae / workbuddy / qoder / badazi。数据目录默认 backend/data，可用 AICTRL_DATA_DIR 改。
 """
 from __future__ import annotations
@@ -18,7 +20,7 @@ from datetime import datetime
 
 from . import db, security
 from .adapters import local, registry
-from .services import checkin_service as cs, credential_service as creds
+from .services import checkin_service as cs, credential_service as creds, doctor
 
 
 def emit(value) -> None:
@@ -65,12 +67,48 @@ def cmd_accounts(_args) -> int:
 
 
 def cmd_probe(args) -> int:
-    try:
-        emit(creds.probe_account(args.account_id))
-    except LookupError:
-        print(f"账号不存在：{args.account_id}")
-        return 1
-    return 0
+    if args.all:
+        ids = [r["id"] for r in db.all("SELECT id FROM accounts WHERE status = 'active' ORDER BY id")]
+        if not ids:
+            print("没有启用中的账号。")
+            return 1
+    elif args.account_id is None:
+        print("请指定账号 ID，或用 --all")
+        return 2
+    else:
+        ids = [args.account_id]
+    results = []
+    for account_id in ids:
+        try:
+            result = creds.probe_account(account_id)
+        except LookupError:
+            result = {"ok": False, "result": "failed", "message": "账号不存在"}
+        row = db.one("SELECT alias, platform FROM accounts WHERE id = ?", (account_id,))
+        results.append({"account_id": account_id, "alias": row["alias"] if row else "",
+                        "platform": row["platform"] if row else "", **result})
+        if not args.all:
+            emit(results[-1])
+        else:
+            state = "ok" if result.get("ok") else "fail"
+            print(f"#{account_id:<4} {results[-1]['alias']:<20} [{state}] {result.get('message', '')}")
+    if args.all and args.json:
+        emit(results)
+    return 0 if all(r.get("ok") for r in results) else 1
+
+
+def cmd_doctor(args) -> int:
+    report = doctor.run()
+    if args.json:
+        emit(report)
+    else:
+        labels = {"ok": "OK  ", "warn": "WARN", "fail": "FAIL"}
+        for item in report["checks"]:
+            print(f"[{labels.get(item['level'], item['level'])}] {item['title']}：{item['message']}")
+            if item["hint"]:
+                print(f"       {item['hint']}")
+        s = report["summary"]
+        print(f"\n{len(report['checks'])} 项检查：{s['ok']} 正常 / {s['warn']} 提示 / {s['fail']} 失败")
+    return 0 if report["ok"] else 1
 
 
 def cmd_checkin(args) -> int:
@@ -114,13 +152,18 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_import)
     sub.add_parser("accounts", help="列出账号").set_defaults(fn=cmd_accounts)
     p = sub.add_parser("probe", help="测试连接（只读）")
-    p.add_argument("account_id", type=int)
+    p.add_argument("account_id", type=int, nargs="?")
+    p.add_argument("--all", action="store_true", help="全部启用中的账号")
+    p.add_argument("--json", action="store_true", help="--all 时输出完整 JSON")
     p.set_defaults(fn=cmd_probe)
     p = sub.add_parser("checkin", help="签到")
     p.add_argument("account_id", type=int, nargs="?")
     p.add_argument("--all", action="store_true", help="全部启用中的账号")
     p.add_argument("--json", action="store_true", help="同时输出 JSON")
     p.set_defaults(fn=cmd_checkin)
+    p = sub.add_parser("doctor", help="运行环境自检")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(fn=cmd_doctor)
 
     args = parser.parse_args(argv)
     db.init_db()

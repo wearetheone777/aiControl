@@ -215,8 +215,11 @@ class WorkBuddyAdapter(HttpAdapter):
         return headers
 
     def _refresh(self) -> bool:
-        """用 refreshToken 换新 accessToken。会话被服务端下线（12153）时记下，不再重试。"""
-        if not self.refresh_token:
+        """用 refreshToken 换新 accessToken。会话被服务端下线（12153）时记下，不再重试。
+
+        客户端正在登录这个账号时不做续期：两边同时轮换会互相作废（§3.9）。
+        """
+        if not self.allow_refresh or not self.refresh_token:
             return False
         headers = {"X-Refresh-Token": self.refresh_token, "X-Auth-Refresh-Source": "workbuddy",
                    "Accept": "application/json", "Content-Type": "application/json", "User-Agent": CLIENT_UA}

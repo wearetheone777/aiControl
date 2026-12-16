@@ -3,6 +3,7 @@ backend/data/
 backend/data-legacy*/
 backend/tests/.testdata/
 backend/tests/.testdata-multi/
+backend/tests/.testdata-doctor/
 
 # 虚拟环境
 backend/.venv/

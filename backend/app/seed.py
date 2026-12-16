@@ -26,19 +26,27 @@ _DEMO_LOTTERY = [{"name": "谢谢参与", "weight": 60}, {"name": "+5 积分", "
 
 def retire_demos() -> int:
     """平台接了真实适配器之后，隐式的演示凭据不再被当成演示（真实平台必须显式写 "mock": true）。
-    老库里早期种子写入、一直没动过的示例账号补上这个标记，免得升级后它们每天报"凭据不可用"。返回改了几条。"""
+
+    老库里早期种子写入的示例账号补上这个标记，免得升级后它们每天报"凭据不可用"。
+    判定按**凭据形状**而不是别名：用户改过显示名、改过平台（比如把 CodeArts 演示账号改成 Trae）
+    的仍应继续当演示跑；凭据里的数被改过、或已经是真实凭据（含 token / cookie）的不动。
+    这些演示字段（points / signin_points / expire_* / streak_days）不会被真实适配器读取，
+    所以按整份 JSON 与已知示例完全相等来判定，不会误伤真凭据。返回改了几条。
+    """
+    samples = [sample for _platform, _alias, sample in (*_RETIRED, *SAMPLES)]
     changed = 0
-    for platform, alias, sample in _RETIRED:
-        for row in db.all("SELECT id, credential_ref FROM accounts WHERE platform = ? AND alias = ?", (platform, alias)):
-            try:
-                cred = json.loads(security.decrypt(row["credential_ref"]) or "")
-            except ValueError:
-                continue
-            if (isinstance(cred, dict) and cred.get("mock") is not True
-                    and {key: value for key, value in cred.items() if key != "mock"} == sample):
-                db.update("accounts", row["id"], {"credential_ref": security.encrypt(
-                    json.dumps({**cred, "mock": True}, ensure_ascii=False))})
-                changed += 1
+    for row in db.all("SELECT id, credential_ref FROM accounts"):
+        try:
+            cred = json.loads(security.decrypt(row["credential_ref"]) or "")
+        except ValueError:
+            continue
+        if not isinstance(cred, dict) or cred.get("mock") is True:
+            continue
+        body = {key: value for key, value in cred.items() if key != "mock"}
+        if body in samples:
+            db.update("accounts", row["id"], {"credential_ref": security.encrypt(
+                json.dumps({**cred, "mock": True}, ensure_ascii=False))})
+            changed += 1
     return changed
 
 

@@ -352,6 +352,17 @@ _MIGRATIONS = (
 )
 
 
+def pending_columns() -> list[str]:
+    """还没补上的列（只读，不执行 ALTER）。doctor 用它检查老库升级状态。"""
+    c = conn()
+    out = []
+    for table, column, _ddl in _MIGRATIONS:
+        existing = {row["name"] for row in c.execute(f"PRAGMA table_info({table})")}
+        if existing and column not in existing:
+            out.append(f"{table}.{column}")
+    return out
+
+
 def migrate() -> list[str]:
     """给已有的表补上新增的列，返回实际补了哪些列（"表.列"）。幂等，每次启动都跑。"""
     applied = []

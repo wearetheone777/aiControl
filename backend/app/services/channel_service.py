@@ -30,6 +30,7 @@ from ..adapters.workbuddy import WorkBuddyRpcAdapter
 from ..channels import ChannelError, clients, evidence, keys, takeover
 from ..channels import browser as browser_channel
 from ..channels import gui as gui_channel
+from ..switcher import sync as switcher_sync
 from . import host
 
 AUTO = ""
@@ -211,10 +212,20 @@ def build(a, dry_run: bool = False):
     credential = security.decrypt(a["credential_ref"])
     has_credential = bool(credential and credential.strip())
     label = f"{platform}-a{a['id']}"
+    allow_refresh: bool | None = None
+
+    def refresh_allowed() -> bool:
+        """这个账号能不能由 aiControl 续期。客户端正在登录的账号交给客户端，避免轮换令牌互相作废。"""
+        nonlocal allow_refresh
+        if allow_refresh is None:
+            allow_refresh = not has_credential or not switcher_sync.account_is_client_managed(a)
+        return allow_refresh
 
     def http():
         # 模块级的 get_adapter：服务层测试在这里换成带回放器的工厂
-        return get_adapter(platform, credential=credential, dry_run=dry_run)
+        adapter = get_adapter(platform, credential=credential, dry_run=dry_run)
+        adapter.allow_refresh = refresh_allowed()
+        return adapter
 
     def browser_adapter():
         template = custom_template(platform)

@@ -318,6 +318,124 @@ def test_bind_account_and_slots(env):
     assert slots and slots[0]["account"]["alias"] == "测试号"
 
 
+def test_account_is_client_managed_follows_live_login(env, monkeypatch):
+    """绑定快照还不够：客户端此刻必须登录着这个 uid，才把续期交给客户端。"""
+    account_id = db.insert("accounts", {"platform": "trae", "alias": "测试号", "status": "active",
+                                        "credential_ref": "", "created_at": db.now()})
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    sync.bind_account(account_id, KEY, "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+
+    monkeypatch.setattr(identity, "probe", lambda spec: FakeProbe("uidA"))
+    assert sync.account_is_client_managed(account) is True
+
+    monkeypatch.setattr(identity, "probe", lambda spec: FakeProbe("uidB"))
+    assert sync.account_is_client_managed(account) is False
+
+
+def test_account_is_client_managed_fails_open(env, monkeypatch):
+    """没有绑定 / 探测抛异常时按 aiControl 续期，不要把签到打断。"""
+    account_id = db.insert("accounts", {"platform": "trae", "alias": "测试号", "status": "active",
+                                        "credential_ref": "", "created_at": db.now()})
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    assert sync.account_is_client_managed(account) is False
+
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    sync.bind_account(account_id, KEY, "uidA")
+
+    def boom(spec):
+        raise OSError("客户端目录读不了")
+
+    monkeypatch.setattr(identity, "probe", boom)
+    assert sync.account_is_client_managed(account) is False
+
+
+def test_write_back_updates_bound_trae_snapshot(env):
+    """续期后的新 token 经 write_back 写回快照，客户端下次还原就是新令牌。"""
+    from app.adapters import local
+    env_storage = {"iCubeAuthInfo://icube.cloudide": _tc({"accessToken": "old", "refreshToken": "oldref"})}
+    env.joinpath("User", "globalStorage", "storage.json").write_text(json.dumps(env_storage), encoding="utf-8")
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    account_id = db.insert("accounts", {"platform": "trae", "alias": "测试号", "status": "active",
+                                        "credential_ref": "", "created_at": db.now()})
+    sync.bind_account(account_id, KEY, "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+
+    notes = sync.write_back(account, {"token": "newtok", "refresh_token": "newref"})
+    assert notes and notes[0]["ok"] is True
+    files = {item["path"]: item["data"] for item in profiles.read(KEY, "uidA")}
+    storage = json.loads(files["User\\globalStorage\\storage.json"].decode("utf-8"))
+    data = json.loads(local._decrypt_icube(storage["iCubeAuthInfo://icube.cloudide"]))
+    assert data["accessToken"] == "newtok" and data["refreshToken"] == "newref"
+
+
+def test_write_back_skips_unsupported_client(env):
+    profiles.save("workbuddy_cn", "uidA", env)
+    account_id = db.insert("accounts", {"platform": "workbuddy", "alias": "测试号", "status": "active",
+                                        "credential_ref": "", "created_at": db.now()})
+    sync.bind_account(account_id, "workbuddy_cn", "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    assert sync.write_back(account, {"accessToken": "newtok"}) == []
+
+
+def test_channel_service_disables_refresh_for_client_managed(env, monkeypatch):
+    """构造适配器时把续期归属传下去：客户端在登录就关掉 aiControl 的自动续期。"""
+    from app import security
+    from app.adapters.mock import MockAdapter
+    from app.services import channel_service
+
+    account_id = db.insert("accounts", {
+        "platform": "trae", "alias": "测试号", "status": "active",
+        "credential_ref": security.encrypt(json.dumps({"token": "t", "refresh_token": "r"})),
+        "created_at": db.now()})
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    sync.bind_account(account_id, KEY, "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+
+    monkeypatch.setattr(channel_service, "get_adapter",
+                        lambda platform, credential=None, dry_run=False: MockAdapter(platform_key=platform))
+    monkeypatch.setattr(identity, "probe", lambda spec: FakeProbe("uidA"))
+    assert channel_service.build(account).allow_refresh is False
+
+    monkeypatch.setattr(identity, "probe", lambda spec: FakeProbe("uidB"))
+    assert channel_service.build(account).allow_refresh is True
+
+
+def test_trae_refresh_respects_client_management():
+    """allow_refresh=False 时既不发续期请求，手动续期也给出明确提示。"""
+    from app.adapters.trae import TraeAdapter
+
+    adapter = TraeAdapter(credential=json.dumps({"token": "t", "refresh_token": "r"}))
+    adapter.allow_refresh = False
+    assert adapter._refresh() is False
+    result = adapter.refresh()
+    assert result.result == "no_entry" and result.code == "refresh_managed_by_client"
+
+
+def test_save_credential_writes_back_bound_snapshot(env):
+    """签到 / 续期落库新凭据时，绑定快照的 Trae 账号同步拿到新 token。"""
+    from app import security
+    from app.adapters import local
+    from app.services import checkin_service as cs
+
+    old = {"token": "old", "refresh_token": "oldref"}
+    env_storage = {"iCubeAuthInfo://icube.cloudide": _tc(old)}
+    env.joinpath("User", "globalStorage", "storage.json").write_text(json.dumps(env_storage), encoding="utf-8")
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    account_id = db.insert("accounts", {
+        "platform": "trae", "alias": "测试号", "status": "active",
+        "credential_ref": security.encrypt(json.dumps(old)), "created_at": db.now()})
+    sync.bind_account(account_id, KEY, "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+
+    notes = cs.save_credential(account, {"token": "newtok", "refresh_token": "newref"})
+    assert notes and notes[0]["ok"] is True
+    files = {item["path"]: item["data"] for item in profiles.read(KEY, "uidA")}
+    storage = json.loads(files["User\\globalStorage\\storage.json"].decode("utf-8"))
+    data = json.loads(local._decrypt_icube(storage["iCubeAuthInfo://icube.cloudide"]))
+    assert data["token"] == "newtok" and data["refresh_token"] == "newref"
+
+
 # ---------------------------------------------------------------- 定位配置
 
 def test_all_client_specs_load():

@@ -12,9 +12,11 @@ services:
       AICTRL_SETUP_TOKEN: ${AICTRL_SETUP_TOKEN:-}
       TZ: Asia/Shanghai
     ports:
-      - "8123:8123"
+      # 宿主机端口可用 AICTRL_PORT 覆盖（例如验证时避开已占用的 8123）
+      - "${AICTRL_PORT:-8123}:8123"
     volumes:
       # SQLite/密钥等运行期数据落到宿主机 ./data，容器重建不丢数据
-      - ./data:/data
+      # 验证 / 多实例时可用 AICTRL_DATA_HOST 指向别的目录，避免动到正式数据
+      - "${AICTRL_DATA_HOST:-./data}:/data"
     # 注意：容器只监听明文 HTTP 8123，对外访问请再套一层 TLS 反向代理
     restart: unless-stopped

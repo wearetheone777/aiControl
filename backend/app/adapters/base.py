@@ -88,6 +88,9 @@ class BaseAdapter(ABC):
     def __init__(self, credential: str | None = None, dry_run: bool = False):
         self.credential = credential or ""
         self.dry_run = dry_run
+        # 续期归属（§3.9「续期只能有一方」）：客户端正在登录的账号由客户端续期，
+        # 这里置 False 后适配器不再主动换 token。由 channel_service.build 按账号绑定关系设置。
+        self.allow_refresh = True
 
     @abstractmethod
     def probe(self) -> AdapterResult:

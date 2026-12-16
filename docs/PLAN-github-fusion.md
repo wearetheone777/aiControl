@@ -920,6 +920,15 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - 部署：`Dockerfile` + `docker-compose.yml`（数据卷挂 `data/`，默认 single，`AICTRL_AUTH=multi` 开多用户）；CI 加独立 `docker` job 构建校验，不加入 release 依赖以免挡住发版；桌面 / APK 版本号升到 2.0.0（versionCode 20）。
 - 验收：`tests/test_multiuser.py` 7 项覆盖初始化 / 登录登出 / owner 隔离（账号、通知设置、网关 Key）/ 会话过期 / 登录锁定 / 管理员接口 / 开放注册；`tests/test_db_scope.py` 9 项测 SQL 重写器。single 模式全量测试保持通过。**未验证**：本机没有 Docker，`docker build` / `docker compose up` 未在实机跑过，交由 CI 校验；多用户面板在真浏览器里的完整点流没有冒烟（页面逻辑用 DOM stub 测过）。
 
+### P12 稳定性收尾（v2.1.0）
+
+状态：进行中（2026-12-16）。不做新平台，把"未验证"逐条变成真实结果。
+
+- 续期归属接线：`switcher.sync.account_is_client_managed()` + `HttpAdapter.allow_refresh`，客户端正在登录的账号不再被 aiControl 续期；续期后的新 token 回写 Trae / Qoder 快照；网关 401 续期同样受此约束。测试见 `tests/test_switcher.py`。
+- `doctor` 自检：`app/services/doctor.py`、`GET /api/doctor`、`python -m app.cli doctor`，检查数据目录 / 密钥 / 数据库 / 凭据 / 宿主 / 通知 / 任务 / 网关 / 截图 / 时区；`probe --all` 支持批量只读探测。
+- 真实环境：旧演示账号按凭据形状补 `mock` 标记，修复改名后被真实适配器误判；WorkBuddy 真实账号只读探测通过，另一个已过期账号标记 `no_session`；Docker 多用户 API + 面板冒烟通过；APK 2.1.0 构建与内容校验通过。
+- 待办：WorkBuddy 真实签到写路径、其余 6 个适配器真实账号、Android 真机、网关 Trae / Qoder / CodeArts 真实对话。记录见 `docs/REAL-WORLD-VERIFICATION.md`、`docs/DOCKER-VERIFICATION.md`、`docs/ANDROID-VERIFICATION.md`。
+
 ---
 
 ## 5. 横切事项
