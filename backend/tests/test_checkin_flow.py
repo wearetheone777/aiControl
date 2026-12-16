@@ -267,7 +267,7 @@ def test_platform_catalog_marks_real_adapters(client):
     for key in ("doubao", "zhipu", "youdao"):
         assert plats[key]["real"] is True and plats[key]["tier"] == "A", key
     assert plats["doubao"]["local_import"] is True and plats["youdao"]["local_import"] is True
-    assert plats["minimax"]["real"] is False and plats["minimax"]["verified"] is True and plats["minimax"]["tier"] == "B"
+    assert plats["minimax"]["real"] is True and plats["minimax"]["verified"] is True and plats["minimax"]["tier"] == "A"
     assert plats["kimi"]["tier"] == "none" and plats["kimi"]["tier_label"] == "无签到机制"
     assert plats["qoder"]["editions"]["intl"]["checkin"] is True
     assert plats["workbuddy"]["editions"]["intl"]["checkin"] is True

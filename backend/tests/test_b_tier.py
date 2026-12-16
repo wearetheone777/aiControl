@@ -586,7 +586,7 @@ def test_zhipu_needs_a_token_and_a_device_id():
 def test_seed_no_longer_seeds_demo_accounts_for_real_platforms(client):
     seed.seed()
     seeded = {r["platform"] for r in db.all("SELECT DISTINCT platform FROM accounts")}
-    assert seeded == {"codearts", "minimax"} and not seeded & set(REAL_ADAPTERS)
+    assert seeded == {"codearts"} and not seeded & set(REAL_ADAPTERS)
     assert db.scalar("SELECT platform FROM lotteries WHERE name LIKE '%每日抽奖'") not in REAL_ADAPTERS
 
 
@@ -601,7 +601,7 @@ def test_untouched_demo_accounts_from_old_seeds_keep_working_as_demos(client):
     real = account("doubao", D_COOKIE, alias="真号")
     untouched = db.scalar("SELECT id FROM accounts WHERE alias = '智谱清言-演示' AND id != ?", (edited,))
 
-    assert seed.retire_demos() == 2 and seed.retire_demos() == 0      # 幂等
+    assert seed.retire_demos() == 3 and seed.retire_demos() == 0      # 幂等
     stored = {r["id"]: json.loads(security.decrypt(r["credential_ref"])) for r in db.all("SELECT id, credential_ref FROM accounts")}
     assert stored[edited] == {**seed._RETIRED[0][2], "points": 999}   # 用户改过的账号不动
     assert stored[real] == D_COOKIE and stored[untouched]["mock"] is True

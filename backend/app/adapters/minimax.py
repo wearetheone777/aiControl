@@ -1,0 +1,313 @@
+"""MiniMax Code 每日签到适配器（签名 HTTP 接口，不需要浏览器）。
+
+接口与签名来自公开实现 borncode-app/dsh-minimax-checkin（MIT）：
+  GET  /minimax-cloud/api/v1/signin/status   今日面板（days 列表里今日 status=2 可领 / 3 已领）
+  POST /minimax-cloud/api/v1/signin/claim    领取；claim_result=1 领到、2 今天已领过
+登录态借用本机 MiniMax Code 客户端的 OAuth 授权（~/.minimax/auth/prod/<region>/mcode-public/auth.json），
+刷新走 OAuth2 的 refresh_token 端点（新令牌会通过 credential_update 写回账号库）。
+
+请求要带客户端同款签名头：
+  x-timestamp  Unix 秒
+  x-signature  md5(second + SIGNATURE_SALT + bodyText)   （GET 时 bodyText 为空串）
+  yy           md5(encodeURIComponent(path?query) + "_" + bodyText + md5(String(timeMs)) + "ooui")
+凭据 JSON：{"accessToken": "...", "refreshToken": "...", "expiresAtMs": 1797..., "edition": "cn"|"intl"}
+"""
+from __future__ import annotations
+
+import hashlib
+import sys
+import time
+import urllib.parse
+
+from .base import AdapterResult
+from .credentials import CredentialError, pick, timestamp
+from .http import HttpAdapter, Reply
+
+SIGNIN_PATH = "/minimax-cloud/api/v1/signin"
+# 客户端与参考实现共用的静态签名常量
+SIGNATURE_SALT = "I*7Cf%WZ#S&%1RlZJ&C2"
+YY_SUFFIX = "ooui"
+APP_VERSION = "3.1.14"
+REFRESH_MARGIN = 24 * 3600     # 过期前 1 天先续期：参考实现的客户端也是提前续
+API_BASE = {"cn": "https://agent.minimax.cn", "intl": "https://agent.minimax.io"}
+ACCOUNT_BASE = {"cn": "https://account.minimax.cn", "intl": "https://account.minimax.io"}
+TOKEN_PATH = "/oauth2/token"
+TOKEN_CLIENT_ID = "mcode-public"
+TOKEN_SCOPE = "agent.default"
+TOKEN_AUDIENCE = "agent-backend"
+USER_AGENT = "MiniMaxCode"
+
+# 每日面板里一天的状态
+DAY_UPCOMING, DAY_CLAIMABLE, DAY_CLAIMED, DAY_DISABLED = 1, 2, 3, 4
+# 领取结果
+CLAIM_OK, CLAIM_ALREADY = 1, 2
+
+
+def _md5(text: str) -> str:
+    return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+
+def _os_name() -> str:
+    if sys.platform == "win32":
+        return "Windows"
+    if sys.platform == "darwin":
+        return "macOS"
+    return "Linux"
+
+
+def _timezone_offset() -> str:
+    """本地时区偏移的秒数（UTC+8 → 28800），与客户端 `-60 * getTimezoneOffset()` 同口径。"""
+    from datetime import datetime
+    offset = datetime.now().astimezone().utcoffset()
+    return str(int(offset.total_seconds())) if offset else "0"
+
+
+def query_params(time_ms: int) -> dict[str, str]:
+    """客户端每个请求都带的查询参数（顺序即发送顺序，签名按拼好的字符串算）。"""
+    return {
+        "device_platform": "web", "biz_id": "3", "app_id": "3001", "version_code": "22201",
+        "unix": str(time_ms), "timezone_offset": _timezone_offset(), "is_desktop": "1",
+        "desktop_version": APP_VERSION, "sys_language": "en", "lang": "en", "device_id": "0",
+        "os_name": _os_name(), "browser_name": "Chrome", "user_id": "0",
+        "screen_width": "1920", "screen_height": "1080", "client": "desktop",
+    }
+
+
+def signed_request(path: str, method: str, body_text: str, token: str,
+                   time_ms: int | None = None) -> tuple[str, dict[str, str]]:
+    """拼出带签名的 URL（相对路径 + 查询串）和请求头。"""
+    time_ms = int(time.time() * 1000) if time_ms is None else time_ms
+    query = urllib.parse.urlencode(query_params(time_ms))
+    signed = f"{path}?{query}"
+    second = time_ms // 1000
+    # JS 的 encodeURIComponent 不转义 A-Z a-z 0-9 - _ . ! ~ * ' ( )
+    encoded = urllib.parse.quote(signed, safe="-_.!~*'()")
+    headers = {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "authorization": f"Bearer {token}",
+        "x-timestamp": str(second),
+        "x-signature": _md5(f"{second}{SIGNATURE_SALT}{body_text}"),
+        "yy": _md5(f"{encoded}_{body_text}{_md5(str(time_ms))}{YY_SUFFIX}"),
+        "user-agent": USER_AGENT,
+    }
+    return signed, headers
+
+
+def _int(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return int(round(value))
+    if isinstance(value, str) and value.strip():
+        try:
+            return int(round(float(value.strip())))
+        except ValueError:
+            return 0
+    return 0
+
+
+def _base_code(reply: Reply) -> int | None:
+    """业务码在 base_resp.status_code；没有这个结构返回 None。"""
+    body = reply.dict if isinstance(reply.dict, dict) else {}
+    base = body.get("base_resp")
+    if isinstance(base, dict) and base.get("status_code") is not None:
+        try:
+            return int(base.get("status_code"))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _base_message(reply: Reply) -> str:
+    body = reply.dict if isinstance(reply.dict, dict) else {}
+    base = body.get("base_resp") if isinstance(body.get("base_resp"), dict) else {}
+    return str(base.get("status_msg") or "").strip()
+
+
+def _data(reply: Reply) -> dict:
+    body = reply.dict if isinstance(reply.dict, dict) else {}
+    data = body.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def normalize_panel(data: dict) -> dict:
+    """把 signin/status 的 data 整理成面板：今天是否已领、有没有可领的、连登天数。"""
+    days = [d for d in (data.get("days") or []) if isinstance(d, dict)]
+    days.sort(key=lambda d: _int(d.get("day_no")))
+    today = next((d for d in days if d.get("is_today")), None)
+    today_status = _int(today.get("status")) if today else 0
+    claimed_today = today_status == DAY_CLAIMED
+    claimable_now = any(_int(d.get("status")) == DAY_CLAIMABLE for d in days)
+    # 连登：从今天（已领时）或昨天（可领时）往前数连续「已领」的天数
+    streak = 0
+    today_index = days.index(today) if today is not None else -1
+    if today_index >= 0:
+        index = today_index if today_status == DAY_CLAIMED else (today_index - 1 if today_status == DAY_CLAIMABLE else -1)
+        while index >= 0 and _int(days[index].get("status")) == DAY_CLAIMED:
+            streak += 1
+            index -= 1
+    return {"today": today, "claimed_today": claimed_today, "claimable_now": claimable_now, "streak": streak,
+            "today_points": _int(today.get("points")) + _int(today.get("bonus_points")) if today else 0}
+
+
+class MiniMaxAdapter(HttpAdapter):
+    platform_key = "minimax"
+    platform_name = "MiniMax"
+    capabilities = ("probe", "checkin")
+
+    def prepare(self) -> None:
+        super().prepare()
+        self.access = pick(self.cred, "accessToken", "access_token", "token")
+        self.refresh_token = pick(self.cred, "refreshToken", "refresh_token")
+        if not self.access:
+            raise CredentialError("缺少 accessToken")
+        edition = pick(self.cred, "edition", "region").lower()
+        self.edition = "intl" if edition in ("intl", "en", "international") else "cn"
+        self.expires_at = timestamp(self.cred.get("expiresAtMs") or self.cred.get("expiresAt"))
+        self.endpoint = pick(self.cred, "apiBase", "endpoint") or API_BASE[self.edition]
+        self.account_origin = pick(self.cred, "accountBase") or ACCOUNT_BASE[self.edition]
+        self._session_dead = False
+
+    def _token_due(self) -> bool:
+        return bool(self.expires_at) and time.time() + REFRESH_MARGIN > self.expires_at
+
+    # ---- 签名请求
+    def _call(self, method: str, path: str, body: dict | None = None) -> Reply:
+        body_text = "" if method == "GET" else "{}"
+        signed, headers = signed_request(path, method, body_text, self.access)
+        if method == "GET":
+            return self.send("GET", self.endpoint + signed, headers)
+        return self.send(method, self.endpoint + signed, headers, body if body is not None else {})
+
+    def _signed(self, method: str, path: str, body: dict | None = None) -> Reply:
+        if method == "GET":
+            return self._call(method, path)
+        return self._call(method, path, body if body is not None else {})
+
+    def _refresh(self) -> bool:
+        """用 refreshToken 换新令牌（OAuth2，令牌会轮换）。失败区分会话失效与暂时性错误。"""
+        if not self.allow_refresh or not self.refresh_token:
+            return False
+        form = {"grant_type": "refresh_token", "refresh_token": self.refresh_token,
+                "client_id": TOKEN_CLIENT_ID, "scope": TOKEN_SCOPE, "audience": TOKEN_AUDIENCE}
+        reply = self.send("POST", self.account_origin + TOKEN_PATH,
+                          {"accept": "application/json", "content-type": "application/x-www-form-urlencoded"},
+                          form=form)
+        if reply.status in (400, 401, 403):
+            code = str((reply.dict or {}).get("error") or "") if isinstance(reply.dict, dict) else ""
+            if reply.status == 400 or code in ("invalid_grant", "invalid_token"):
+                self._session_dead = True
+            return False
+        if not reply.ok or not isinstance(reply.dict, dict):
+            return False
+        access = str(reply.dict.get("access_token") or "").strip()
+        refresh = str(reply.dict.get("refresh_token") or "").strip()
+        if not access:
+            return False
+        old_refresh = self.refresh_token
+        self.access = access
+        self.refresh_token = refresh or self.refresh_token
+        expires_in = _int(reply.dict.get("expires_in"))
+        if expires_in > 0:
+            self.expires_at = time.time() + expires_in
+        expires_ms = int(self.expires_at * 1000) if self.expires_at else 0
+        self.credential_update = {"accessToken": self.access, "refreshToken": self.refresh_token}
+        if expires_ms:
+            self.credential_update["expiresAtMs"] = expires_ms
+        # refreshToken 是轮换的：本机 MiniMax Code 客户端也读同一份授权文件，写完账号库还要写回文件，否则客户端下次续期失败
+        auth_file = pick(self.cred, "authFile")
+        if auth_file and expires_ms:
+            try:
+                from . import local
+                from pathlib import Path
+                local.save_minimax_auth(Path(auth_file), old_refresh, self.access, self.refresh_token, expires_ms)
+            except Exception:
+                pass
+        return True
+
+    def _request_checked(self, method: str, path: str, body: dict | None = None) -> tuple[Reply, AdapterResult | None]:
+        """发一个签名请求；401 且续期成功时重发一次。返回 (reply, 失败结果或 None)。"""
+        reply = self._signed(method, path, body)
+        if reply.status == 401 and self.refresh_token and self._refresh():
+            reply = self._signed(method, path, body)
+        if reply.status == 401:
+            return reply, AdapterResult(result="no_session", session_valid=False, code="401",
+                                        message="MiniMax 登录态失效，请在 MiniMax Code 里重新登录后再导入")
+        code = _base_code(reply)
+        if code is not None and code != 0 and not _data(reply):
+            message = _base_message(reply) or f"业务码 {code}"
+            low = message.lower()
+            if code in (1004, 1008, 1100) or "unauthorized" in low or "token" in low or "登录" in low:
+                return reply, AdapterResult(result="no_session", session_valid=False, code=str(code),
+                                            message=f"MiniMax 登录态失效（{message}），请在 MiniMax Code 里重新登录后再导入")
+            return reply, AdapterResult(result="failed", code=str(code), message=f"MiniMax 接口拒绝：{message}")
+        if reply.status >= 500 or reply.status == 429:
+            return reply, AdapterResult(result="cooldown", code=str(reply.status), retry_after=300,
+                                        message=f"MiniMax 服务端异常（HTTP {reply.status}），稍后自动重试")
+        if not reply.ok and code is None:
+            return reply, AdapterResult(result="failed", code=str(reply.status),
+                                        message=f"MiniMax 接口失败（HTTP {reply.status}）")
+        return reply, None
+
+    def _status(self) -> tuple[dict | None, AdapterResult | None]:
+        reply, failed = self._request_checked("GET", SIGNIN_PATH + "/status")
+        if failed:
+            return None, failed
+        return normalize_panel(_data(reply)), None
+
+    # ---- 三个动作
+    def _probe(self) -> AdapterResult:
+        if self._token_due() and self._refresh() is False and self._session_dead:
+            return AdapterResult(result="no_session", session_valid=False, code="invalid_grant",
+                                 message="MiniMax 登录态已过期且续期被拒，请在 MiniMax Code 里重新登录后再导入")
+        panel, failed = self._status()
+        if failed:
+            return failed
+        checked = panel["claimed_today"]
+        return AdapterResult(result="ok", message=f"登录态正常，今日{'已' if checked else '未'}签到",
+                             detail={"today_checked_in": checked, "streak": panel["streak"],
+                                     "edition": self.edition, "today_points": panel["today_points"]})
+
+    def _checkin(self) -> AdapterResult:
+        if self._token_due() and self._refresh() is False and self._session_dead:
+            return AdapterResult(result="no_session", session_valid=False, code="invalid_grant",
+                                 message="MiniMax 登录态已过期且续期被拒，请在 MiniMax Code 里重新登录后再导入")
+        panel, failed = self._status()
+        if failed:
+            return failed
+        if panel["claimed_today"]:
+            return AdapterResult(result="already", streak_days=panel["streak"], message="今日已签到")
+        if not panel["claimable_now"]:
+            return AdapterResult(result="failed", code="not_claimable", message="今天没有可领取的签到奖励")
+        if self.dry_run:
+            return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起领取")
+        reply, failed = self._request_checked("POST", SIGNIN_PATH + "/claim", {})
+        if failed:
+            return failed
+        data = _data(reply)
+        result_code = _int(data.get("claim_result"))
+        if result_code == CLAIM_ALREADY:
+            return AdapterResult(result="already", streak_days=panel["streak"] + 1, message="今日已签到")
+        if result_code == CLAIM_OK:
+            points = _int(data.get("points"))
+            return AdapterResult(result="ok", gained_points=points, writes=1,
+                                 streak_days=panel["streak"] + 1,
+                                 message=f"签到成功 +{points} 积分" if points else "签到成功")
+        # 没有 claim_result 的响应按服务端明确的业务码处理
+        code = _base_code(reply)
+        if code:
+            return AdapterResult(result="failed", code=str(code), writes=1,
+                                 message=f"签到失败：{_base_message(reply) or code}")
+        return AdapterResult(result="failed", code="invalid_response", writes=1,
+                             message="签到接口没有返回可确认的结果")
+
+    def _refresh_manual(self) -> AdapterResult:
+        if not self.refresh_token:
+            return AdapterResult(result="failed", code="no_refresh_token", message="凭据里没有 refreshToken，无法续期")
+        if self._refresh():
+            return AdapterResult(result="ok", code="0", message="accessToken 已续期，新凭据已写回账号")
+        if self._session_dead:
+            return AdapterResult(result="no_session", session_valid=False, code="invalid_grant",
+                                 message="MiniMax 续期被拒，请在 MiniMax Code 里重新登录后再导入")
+        return AdapterResult(result="failed", message="续期失败：服务端暂时不可用，稍后再试")

@@ -102,9 +102,17 @@ PLATFORMS: dict[str, dict] = {
         ],
     },
     # ---- B：有参考实现，待实装 ----
-    "minimax":  {"name": "MiniMax",        "verified": True, "tier": "B", "channel": "http",
-                 "note": "MiniMax Code，设备授权登录",
-                 "validity": {"kind": "rolling", "days": 30, "note": "每笔积分 30 天内有效"}},
+    "minimax": {
+        "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
+        "note": "MiniMax Code 每日签到（借用本机 MiniMax Code 客户端的 OAuth 登录态，签名 HTTP 接口）",
+        "local_import": True,
+        "validity": {"kind": "rolling", "days": 30, "note": "每笔积分 30 天内有效"},
+        "fields": [
+            {"key": "accessToken", "label": "accessToken", "secret": True, "required": True},
+            {"key": "refreshToken", "label": "refreshToken（可选，用于自动续期）", "secret": True},
+            {"key": "edition", "label": "版本（cn 国内版 / intl 国际版，默认 cn）"},
+        ],
+    },
     # ---- C：要走 CDP / GUI 通道，或只读 ----
     "codearts": {"name": "CodeArts",       "verified": True, "tier": "C", "channel": "gui",   "note": "GUI 签到"},
     "ima":      {"name": "ima",            "verified": True, "tier": "C", "channel": "gui",   "note": "GUI / 巡检"},

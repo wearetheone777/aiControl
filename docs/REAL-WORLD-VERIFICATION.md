@@ -75,6 +75,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
    - 恢复后 `doctor` 13 项检查 0 失败，13 个账号凭据全部可解密；历史流水/签到记录中已彻底被覆盖的旧行（如演示账号 12-13 的流水）无法找回，摘要里如实注明。
 10. **豆包签到复测**（2026-12-17 04:07，账号 #12）：`checkin 12` 自动链 HTTP → 浏览器点击，仍被平台拒绝 `710010702`，页面弹「签到失败，请稍后重试」，只点一次，截图 `doubao-a12-doubao-browser-failed-040716-445.png`。登录态与只读余额（2300）正常，判定为账号侧风控未解除，未再重试。
 
+11. **MiniMax Code 接入（签名 HTTP 接口）**（2026-12-17）：参考实现 `borncode-app/dsh-minimax-checkin`（MIT）不是浏览器自动化，而是带签名的 HTTP 接口：`GET /minimax-cloud/api/v1/signin/status`、`POST /minimax-cloud/api/v1/signin/claim`，签名头 `x-timestamp` / `x-signature` / `yy` 与客户端一致（`app/adapters/minimax.py`）。
+    - 新增 `MiniMaxAdapter`（probe / checkin；401 时用 OAuth2 refresh_token 续期，并把轮换后的令牌写回 `~/.minimax/auth/.../auth.json` 和 `auth-state.json`，避免与 MiniMax Code 客户端互相作废）；`local.py` 增加从本机 `%USERPROFILE%\.minimax\auth\prod\<region>\mcode-public\auth.json` 导入（`scan minimax` / `import minimax`）。
+    - 签名与参考实现逐字节核对（Node 算出的向量与 Python 一致）；`tests/test_minimax.py` 14 项回放测试通过。
+    - **真实账号验证未完成**：本机 MiniMax Code 的 accessToken 已于 2026-12-16 07:21 过期；探测 OAuth 续期端点时把旧的 refresh_token 消耗掉却没保存返回的新令牌，本机 MiniMax Code 需要重新登录一次才能再验证（`scan minimax` 仍可读到授权文件，但令牌已失效，探测返回 `no_session`）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -87,13 +92,15 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | 豆包 | CN | ✅（本机导入豆包工作；浏览器点击通道探测也通过） | HTTP 与浏览器点击均被平台 710010702 拒绝（登录态与读接口正常，当前为账号风控期） | — |
 | WorkBuddy | 国际版 | ✅（余额/签到/成长中心只读） | ✅ +75，回查确认 | ✅ `already` |
 | WorkBuddy | CN | ❌ no_session（401，续期被拒，需重新登录） | 未跑 | — |
+| MiniMax | Code | 适配器已接入（签名 HTTP + 本机导入）；本机 MiniMax Code 登录态在探测续期时失效，需重新登录后验证 | 未跑 | — |
 
 ## 还没验证
 
 - 豆包的签到成功路径：本机豆包工作导入、只读探测通过，浏览器点击通道也能打开活动页并点到原生「立即签到」按钮，但平台返回「签到失败，请稍后重试」/ `710010702`；需要等风控解除或换个账号再验证一次成功回执。
 - WorkBuddy 成长中心的真实写路径（已完成任务奖励领取 / 能量开 Buddy 盲盒 / 连登兑换）：账号 #5 国际版当前没有可领项与能量/机会；国际版没有接单接口。国内版账号 #6 登录态 401，需重新登录后联调。
 - 通知渠道真实发送（邮件 / 飞书 / 企业微信等）：本机 `settings` 里 `feishu_webhook` / SMTP 均为空，没有真实渠道凭据；只能验证到本地接收端与格式回放。
-- 浏览器兜底扩面：MiniMax Code（本机 MiniMax Code 登录态已过期，参考实现显示其有签名 HTTP 接口）、AgentRouter（需 GitHub OAuth 登录）没有可用账号；豆包工作网页已由浏览器点击通道覆盖。
+- MiniMax Code：在 MiniMax Code 里重新登录后跑 `scan minimax` → `import minimax` → `probe` / `checkin` 验证真实签到（适配器与回放测试已完成）。
+- 浏览器兜底扩面：AgentRouter（需 GitHub OAuth 登录）没有可用账号；豆包工作网页已由浏览器点击通道覆盖。
 - 豆包工作客户端里两个配置（Default / Profile 2）解出的是同一个账号；如果有第二个账号需要另配一个客户端登录。
 - Qoder 两个版本在 10:00（UTC+8）开窗后的真实领取（当前只能验证到 `not_open` 分支）。
 - Trae 国际版只验证到"识别为 intl、按设计返回无签到活动"；余额接口未做（按计划国际版没有签到活动）。

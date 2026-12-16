@@ -8,6 +8,7 @@
   百度搭子    Minatoxiaohu/agent-auto-signin    auth.json + .cookie-key（AES-256-GCM）
   豆包工作    Chromium 内核桌面端              Cookies 库里的 v10 Cookie；密钥在 Local State（DPAPI 保护）
   有道 LobsterAI  L0NE-6/LobsterAI-AutoCheckin  lobsterai.sqlite 的 kv 表（明文 JSON）
+  MiniMax Code  borncode-app/dsh-minimax-auth  ~/.minimax/auth/prod/<region>/mcode-public/auth.json（OAuth 授权）
 只在桌面端有意义：安卓端没有这些目录，scan 会如实返回"未安装"。
 """
 from __future__ import annotations
@@ -47,7 +48,7 @@ class LocalImportError(Exception):
         self.key_id = key_id
 
 
-PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "doubao", "youdao")
+PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "doubao", "youdao", "minimax")
 DUMATE_COOKIE_HOST = "console.bce.baidu.com"
 DUMATE_CSRF_COOKIE = "bce-user-info"
 
@@ -584,6 +585,97 @@ def read_lobsterai(path: Path) -> dict:
 
 
 # ---------------------------------------------------------------- 对外接口
+def minimax_auth_files() -> list[Path]:
+    """MiniMax Code 的 OAuth 授权文件（国内版 cn / 国际版 en 各一份）。"""
+    root = _env_dir("MINIMAX_HOME", ".minimax") / "auth" / "prod"
+    return sorted(root.glob("*/mcode-public/auth.json"))
+
+
+def read_minimax(path: Path) -> dict:
+    """读 MiniMax Code 的 OAuth 授权：records 里取第一条带 accessToken 的记录。"""
+    data = _read_json(path)
+    records = data.get("records") if isinstance(data, dict) else None
+    if not isinstance(records, dict) or not records:
+        raise LocalImportError("MiniMax Code 登录态文件格式无法识别")
+    record = next((r for r in records.values()
+                   if isinstance(r, dict) and isinstance(r.get("accessToken"), str) and r["accessToken"]), None)
+    if record is None:
+        raise LocalImportError("MiniMax Code 还没有登录（凭据里没有 accessToken）")
+    region = path.parents[1].name if len(path.parents) > 1 else "cn"
+    edition = "cn" if region == "cn" else "intl"
+    cred = {"accessToken": record["accessToken"], "refreshToken": pick(record, "refreshToken"),
+            "expiresAtMs": record.get("expiresAtMs"), "edition": edition, "authFile": str(path)}
+    cred["_label"] = f"MiniMax Code（{'国内版' if edition == 'cn' else '国际版'}）"
+    return cred
+
+
+def save_minimax_auth(path: Path, old_refresh: str, access: str, refresh: str, expires_at_ms: int) -> bool:
+    """把续期后的令牌写回 MiniMax Code 的授权文件（auth.json + auth-state.json）。
+
+    MiniMax 的 refreshToken 是轮换的：aiControl 续期后不写回，客户端下次续期就会用旧令牌被拒。
+    只在文件里的 refreshToken 仍是续期前那一枚时才写；写失败返回 False，不影响账号库里的新凭据。
+    """
+    import tempfile
+    try:
+        data = _read_json(path)
+        if not isinstance(data, dict) or not isinstance(data.get("records"), dict):
+            return False
+        target = None
+        for key, rec in data["records"].items():
+            if isinstance(rec, dict) and (rec.get("refreshToken") == old_refresh or rec.get("accessToken")):
+                target = key
+                break
+        if target is None:
+            return False
+        rec = dict(data["records"][target])
+        if old_refresh and rec.get("refreshToken") and rec.get("refreshToken") != old_refresh:
+            return False    # 客户端已经自己续过一次，别覆盖
+        state_path = path.with_name("auth-state.json")
+        try:
+            state_gen = int(_read_json(state_path).get("generation") or 0)
+        except Exception:
+            state_gen = 0
+        generation = max(int(rec.get("generation") or 0), state_gen) + 1
+        rec.update({"schemaVersion": 1, "accessToken": access, "refreshToken": refresh, "tokenType": "Bearer",
+                    "clientId": "mcode-public", "audience": "agent-backend",
+                    "expiresAtMs": expires_at_ms, "generation": generation})
+        data["records"][target] = rec
+        _atomic_json(path, data)
+        if state_path.exists():
+            try:
+                state = _read_json(state_path)
+                if isinstance(state, dict):
+                    state["generation"] = generation
+                    state["expiresAtMs"] = expires_at_ms
+                    _atomic_json(state_path, state)
+            except Exception:
+                pass
+        refresh_file = path.parent / "refresh" / "auth.json"
+        try:
+            refresh_file.unlink()
+        except OSError:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def _atomic_json(path: Path, data) -> None:
+    import tempfile
+    fd, temp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(temp, path)
+    except Exception:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
 def _candidates(platform: str) -> list[tuple]:
     """(版本, 显示名, 来源标识, 读取函数)。来源标识用于导入时按同一个文件再读一遍。"""
     if platform == "trae":
@@ -607,6 +699,11 @@ def _candidates(platform: str) -> list[tuple]:
         # 豆包工作的 Chromium 配置：每个配置目录是一份独立的登录态（Default / Profile 2 …）
         return [("cn", f"豆包工作（{p.name}）", str(p), (lambda p=p: read_doubao_work(p)))
                 for p in doubao_work_profiles()]
+    if platform == "minimax":
+        return [(("cn" if p.parents[1].name == "cn" else "intl"),
+                 f"MiniMax Code（{'国内版' if p.parents[1].name == 'cn' else '国际版'}）", str(p),
+                 (lambda p=p: read_minimax(p)))
+                for p in minimax_auth_files()]
     raise LocalImportError(f"{platform} 不支持从本机客户端导入")
 
 
