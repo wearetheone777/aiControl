@@ -56,6 +56,12 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
    - 测试：`tests/test_adapters.py::test_import_doubao_work_reads_chromium_cookies`、`test_import_doubao_work_reports_empty_profile`、`test_doubao_metadata_allows_local_import`。
    - 实测：`scan doubao` 列出 Default / Profile 2；导入 #12 / #13 后 `probe` 通过（余额 2300、今日未签到、连签 3 天、上次签到 2026-12-16）。两个配置解出的会话 Cookie 指纹一致，是同一个账号。
    - 签到写路径：`checkin 12` / `checkin 13` 返回平台码 `710010702`（`{"msg":"系统错误","message":"system error"}`），复核详情仍显示今日未签到、流水无今日记录，适配器按既有逻辑报 failed 并说明"可能是灰度、风控或时段限制，稍后会自动重试"。这次发送的请求与参考实现一致（先 report 点击，再带 scene 和带 biz_params 各试一次），没有拿到成功回执；需次日或换个时段再试，确认是否是账号维度的限制。
+7. **豆包签到 710010702：接入「浏览器点击」通道**（2026-12-17）：
+   - 公开排查（`hiclaw168-163/auto-signin-kit`、`llm011/buddy-proxy`、`shuanglongdujian/dsh-doubao-signin`、`tututashu/doubao-auto-checkin`）一致指出：活动页前端由 `bdms.js` 生成 `a_bogus` 等签名与设备参数，裸 HTTP 请求缺这一层会被判异常流量；反复裸请求还可能让整个会话被降权；可行做法是让官方页面自己在浏览器里发请求——打开 `www.doubao.com/pc/agent-explore`、注入登录 Cookie、UA 对齐 `SamanthaDoubao/<版本>`，用真实 CDP 鼠标事件点原生「立即签到」按钮，再回读页面状态。
+   - 新增 `backend/app/adapters/doubao_browser.py`（`DoubaoClickAdapter`）：无头 Edge/Chrome（复用 `channels/browser.py` 的每账号 profile 与调试端口），不注入页面 JS、不 hook fetch；未签到页面点击后 9 秒内回读确认，出现「签到失败，请稍后重试」直接返回 `failed`/`710010702`，不再反复点击。
+   - 接线：`channel_service.options("doubao")` 增加「浏览器」选项，自动链在 HTTP 返回 `needs_browser` 时切到该通道；`doubao.py` 的 `710010702` 结果带 `needs_browser=True`，并把 `710010702` 加进 `NO_RETRY_CODES`（当天补跑阶梯不再自动重试裸接口）。
+   - 本机实测（账号 #12，Chrome 内核 Edge headless 159）：`DoubaoClickAdapter.probe()` → `ok`，余额 2300、连签 3 天、今日未签到；`checkin()` 点击原生按钮后页面弹「签到失败，请稍后重试」→ 返回 `failed`/`710010702`，只点一次。`python -m app.cli checkin 12` 走自动链：HTTP 被拒 → 自动切到浏览器点击 → 同样被平台拒绝。说明**该账号当前处于平台侧风控期**（接口读与页面点击都被拒），不是本机请求构造问题；待风控过后再验证成功路径。
+   - 测试：`tests/test_doubao_browser.py` 9 项（点击/回读/已签跳过/风控拒绝只点一次/dry_run/登录墙/通道选项/自动链切换）。
 
 ## 实测覆盖到的平台（真实）
 
@@ -66,14 +72,14 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | Qoder | CN | ✅ | ✅ 返回 `cooldown/not_open`（窗口未开） | — |
 | Qoder | 国际版 | ✅ | ✅ 返回 `cooldown/not_open` | — |
 | 百度搭子 | CN | ✅ | ✅ | ✅ |
-| 豆包 | CN | ✅（本机导入豆包工作） | 接口 710010702 拒绝（登录态与读接口正常） | — |
+| 豆包 | CN | ✅（本机导入豆包工作；浏览器点击通道探测也通过） | HTTP 与浏览器点击均被平台 710010702 拒绝（登录态与读接口正常，当前为账号风控期） | — |
 | WorkBuddy | 国际版 | ✅ | 未跑（需用户确认） | — |
 | WorkBuddy | CN | ✅（no_session，续期被拒） | 未跑 | — |
 
 ## 还没验证
 
 - WorkBuddy 真实账号的**自动签到写路径**（账号 #5）：只读探测显示"今日未签到"，但自动模式执行 `checkin` 被环境权限拦下，等用户手动确认或放行后跑一次。
-- 豆包的签到写路径：本机豆包工作导入、只读探测通过，但签到接口返回 `710010702` 系统错误，尚未拿到成功回执；需要换个时段再试或换账号对比。
+- 豆包的签到成功路径：本机豆包工作导入、只读探测通过，浏览器点击通道也能打开活动页并点到原生「立即签到」按钮，但平台返回「签到失败，请稍后重试」/ `710010702`；需要等风控解除或换个账号再验证一次成功回执。
 - 豆包工作客户端里两个配置（Default / Profile 2）解出的是同一个账号；如果有第二个账号需要另配一个客户端登录。
 - Qoder 两个版本在 10:00（UTC+8）开窗后的真实领取（当前只能验证到 `not_open` 分支）。
 - Trae 国际版只验证到"识别为 intl、按设计返回无签到活动"；余额接口未做（按计划国际版没有签到活动）。

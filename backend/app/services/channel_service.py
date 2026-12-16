@@ -22,6 +22,7 @@ from .. import db, security
 from ..adapters.base import AdapterResult, BaseAdapter
 from ..adapters import browser as browser_adapters
 from ..adapters import client as client_adapters
+from ..adapters import doubao_browser as doubao_browser_adapter
 from ..adapters.factory import REAL_ADAPTERS, custom_template
 from ..adapters.factory import get_adapter
 from ..adapters.registry import custom_keys
@@ -150,16 +151,25 @@ def has_http(platform: str) -> bool:
     return platform in REAL_ADAPTERS or platform in custom_keys()
 
 
+def _has_browser_click(platform: str) -> bool:
+    """这个平台有没有内置的浏览器点击适配器（豆包：官方活动页点原生签到按钮）。"""
+    return platform == doubao_browser_adapter.DoubaoClickAdapter.platform_key
+
+
 def options(platform: str) -> list[dict]:
     """这个平台的账号在这台宿主上能选哪些通道。面板的"签到通道"下拉据此渲染。"""
     out = [{"key": AUTO, "label": "自动", "hint": AUTO_HINT, "available": True, "reason": ""}]
     out.append({"key": "http", "label": CHANNEL_NAMES["http"], "hint": "用账号库里保存的凭据直接调平台接口",
                 "available": has_http(platform),
                 "reason": "" if has_http(platform) else "这个平台还没有 HTTP 适配器，只能经本机客户端"})
-    if custom_template(platform) is not None:
+    if custom_template(platform) is not None or _has_browser_click(platform):
         installed = browser_channel.installed()
+        hint = ("用系统 Edge / Chrome 打开站点、带着浏览器登录态调接口；站点只认浏览器会话时用"
+                if custom_template(platform) is not None else
+                "在官方活动页里用无头 Edge / Chrome 点原生「立即签到」按钮（页面自己带签名），"
+                "HTTP 被风控拒绝（710010702）时用")
         out.append({"key": "browser", "label": CHANNEL_NAMES["browser"],
-                    "hint": "用系统 Edge / Chrome 打开站点、带着浏览器登录态调接口；站点只认浏览器会话时用",
+                    "hint": hint,
                     "available": host.capable("browser_fallback") and installed,
                     "reason": "" if host.capable("browser_fallback") and installed
                               else ("这台设备不支持浏览器通道" if not host.capable("browser_fallback")
@@ -228,6 +238,10 @@ def build(a, dry_run: bool = False):
         return adapter
 
     def browser_adapter():
+        if _has_browser_click(platform):
+            return doubao_browser_adapter.DoubaoClickAdapter(
+                credential=credential, dry_run=dry_run, account_id=a["id"],
+                evidence=lambda png, action: evidence.save(png, f"{label}-{action}"))
         template = custom_template(platform)
         if template is None:
             return BlockedAdapter(platform, "channel_unsupported",
@@ -266,7 +280,8 @@ def build(a, dry_run: bool = False):
     for spec in _specs(platform, "cdp"):
         backups.append(lambda spec=spec: cdp_adapter(spec))
     browser_backups: list = []
-    if custom_template(platform) is not None and host.capable("browser_fallback") and browser_channel.installed():
+    if (custom_template(platform) is not None or _has_browser_click(platform)) \
+            and host.capable("browser_fallback") and browser_channel.installed():
         browser_backups.append(browser_adapter)
     if not has_http(platform):
         # C 级平台：没有 HTTP 适配器，只能靠客户端；客户端也没有时照旧返回"尚未实装"

@@ -46,7 +46,7 @@ DONE_RESULTS = (*OK_RESULTS, UNSUPPORTED)
 _DETAIL_KEYS = ("points", "actionable", "notes", "failures", "earlier", "prize", "campaigns", "today_checked_in",
                 "today_credits", "edition", "expires_at", "expires_in_days", "gained_source",
                 # 通道：这次动作经的是哪条通道、从哪条回退过来的、留证截图
-                "channel", "fallback_from", "fallback_failed", "screenshot", "client_account", "snapshot")
+                "channel", "fallback_from", "fallback_failed", "screenshot", "client_account", "snapshot", "toast")
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
 _CAPABILITY = {"balance_sync": "balance", "reconcile": "checkin"}   # 动作名和适配器能力名不一致的在这里对应

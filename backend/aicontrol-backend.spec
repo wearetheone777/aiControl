@@ -23,7 +23,7 @@ a = Analysis(
         # 真实签到适配器：工厂按平台名查表构造，静态分析看不到，显式列出防漏
         "app.adapters.base", "app.adapters.factory", "app.adapters.http", "app.adapters.credentials",
         "app.adapters.trae", "app.adapters.workbuddy", "app.adapters.qoder", "app.adapters.badazi",
-        "app.adapters.doubao", "app.adapters.lobsterai", "app.adapters.zhipu",
+        "app.adapters.doubao", "app.adapters.doubao_browser", "app.adapters.lobsterai", "app.adapters.zhipu",
         "app.adapters.local", "app.adapters.generic", "app.adapters.client",
         # 任务体系：动作入口、成长中心设置、按账号的执行锁；积分中心的快照 / 趋势 / 待办；
         # 自定义平台与加密备份由面板按需调用，同样列出来防漏

@@ -187,12 +187,13 @@ def test_doubao_temporary_rejection_is_verified_before_failing(replay):
     fake.routes[("POST", D_DETAIL)] = [d_detail(checked=False)]
     fake.routes[("POST", D_RECORDS)] = [d_records(), d_records(today_record())]
     assert Doubao().checkin().result == "already"
-    # 详情说没签、流水里也没有：才是失败，带着拒绝码交给补跑阶梯稍后再试
+    # 详情说没签、流水里也没有：才是失败；710010702 不自动重试（反复裸请求会被风控降权），
+    # 并标记 needs_browser，让通道链改走「浏览器点击」通道
     fake.requests.clear()
     fake.routes[("POST", D_RECORDS)] = [d_records()]
     res = Doubao().checkin()
     assert (res.result, res.code) == ("failed", "710010702") and "710010702" in res.message
-    assert retryable(res.result, res.code)
+    assert res.needs_browser is True and retryable(res.result, res.code) is False
 
 
 def test_doubao_business_failures_are_reported(replay):

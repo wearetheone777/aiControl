@@ -25,8 +25,10 @@ UNSUPPORTED = "unsupported"
 SETTLED_RESULTS = (*TERMINAL_RESULTS, UNSUPPORTED)
 # 配置问题：再试多少次结果都一样，补跑阶梯不再重试。
 # 末尾几个是客户端通道的：没装客户端、宿主不支持、通道被关、客户端里登录的不是这个账号
+# 当天不自动重试的失败码：凭据/配置问题，以及豆包 710010702（裸接口被风控拒绝；
+# 反复重试可能让会话被平台降权，见 docs/REAL-WORLD-VERIFICATION.md）
 NO_RETRY_CODES = ("no_credential", "unimplemented", "intl", "client_missing", "unsupported_host", "channel_disabled",
-                  "channel_unsupported", "client_account_mismatch")
+                  "channel_unsupported", "client_account_mismatch", "710010702")
 
 
 def retryable(result: str, code: str = "") -> bool:
