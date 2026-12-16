@@ -377,10 +377,32 @@ def test_dry_run_growth_only_queries():
     assert (res.result, res.writes) == ("dry_run", 0) and posts(fake) == [] and "未发起写请求" in res.message
 
 
-def test_international_edition_has_no_growth_center_here():
-    fake = Fake({})
-    out = wb(fake, domain="workbuddy.ai").growth({"tasks": "auto"})
-    assert (out["tasks"].result, out["tasks"].code) == ("unsupported", "intl") and fake.requests == []
+def test_international_edition_growth_uses_code_status_and_skips_accept():
+    """国际版（www.workbuddy.ai）共用 /v2/activity/growth/*：任务字段是 code/status（available/completed），
+    没有接单接口，只领已完成奖励；Buddy 旅行接口返回空对象，记 inactive。"""
+    intl_task = {"task_id": 1, "code": "first_chat", "title": "完成一次对话", "status": "available"}
+    intl_done = {"task_id": 2, "code": "daily_chat", "title": "每日对话", "status": "completed"}
+    fake = Fake({TASKS: [ok({"tasks": [intl_task, intl_done]})],
+                 ("POST", G + "/tasks/daily_chat/claim"): [ok({"credit": 25})],
+                 RESOURCE: [ok({"TotalCredits": 75})],
+                 TRAVEL_STATUS: [ok({})],
+                 LEVEL_TASKS: [LEVEL_404]})
+    out = wb(fake, domain="workbuddy.ai").growth({"tasks": "auto", "travel": "auto"})
+    assert (out["tasks"].result, out["tasks"].gained_points, out["tasks"].writes) == ("ok", 25, 1)
+    assert ACCEPT[1] not in fake.paths()                       # 国际版不调接单接口
+    assert fake.paths()[:2] == [TASKS[1], "/v2/activity/growth/tasks/daily_chat/claim"]
+    assert (out["travel"].result, out["travel"].code) == ("inactive", "no_travel")
+
+
+def test_international_edition_growth_nothing_to_claim_sends_no_writes():
+    intl_task = {"task_id": 1, "code": "first_chat", "title": "完成一次对话", "status": "available"}
+    fake = Fake({TASKS: [ok({"tasks": [intl_task]})], LEVEL_TASKS: [LEVEL_404],
+                 BUDDY_QUOTA: [ok({"affordable": 0, "balance": 0, "cost_per_open": 10, "max_open_count": 5})],
+                 CHANCES: [ok({"balance": 0})]})
+    out = wb(fake, domain="workbuddy.ai").growth({"tasks": "auto", "mp_tasks": "auto", "buddy_box": "inspect",
+                                                   "blind_box": "inspect"}, max_writes=0)
+    assert all(res.writes == 0 for res in out.values()) and posts(fake) == []
+    assert out["tasks"].result == "already" and out["mp_tasks"].result == "already"
 
 
 def test_missing_credential_is_a_configuration_problem():

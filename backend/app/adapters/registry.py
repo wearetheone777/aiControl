@@ -37,8 +37,8 @@ PLATFORMS: dict[str, dict] = {
         ],
     },
     "workbuddy": {
-        "name": "WorkBuddy", "verified": True, "tier": "A", "channel": "http", "editions": _INTL_NO_CHECKIN,
-        "note": "国内版每日签到；国际版没有签到活动，只能查余额", "local_import": True,
+        "name": "WorkBuddy", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
+        "note": "国内版、国际版都有每日签到和成长中心（国际版接口同路径，部分子项不适用）", "local_import": True,
         "validity": {"kind": "month_end", "note": "月底清零（活动另有截止时间时以活动为准）"},
         "login": {"kind": "device", "editions": True,
                   "hint": "打开 WorkBuddy 登录页，登录后自动读取登录态；国内版、国际版要分别登录。"},

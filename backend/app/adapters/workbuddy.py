@@ -78,14 +78,33 @@ _SAFE_CODE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")   # 任务码要拼进请求�
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def _task_code(task: dict) -> str:
+    """任务码：国内版是 task_code，国际版用 code。"""
+    return str(task.get("task_code") or task.get("code") or "")
+
+
+def _num(value):
+    """数值或数字字符串转 float；其余返回 None。国际版的 TotalCredits / credit 是字符串（"364.1200001"）。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
 def _int(value) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0
-    return int(round(value))
+    num = _num(value)
+    return int(round(num)) if num is not None and math.isfinite(num) else 0
 
 
 def _number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    num = _num(value)
+    return num is not None and math.isfinite(num)
 
 
 def _text(value) -> str:
@@ -163,8 +182,8 @@ def makeup_candidates(streak_body, heat_body) -> list[str]:
     for cell in cells:
         if not isinstance(cell, dict):
             raise ValueError("活跃日历记录格式无效")
-        day, score = parse(cell.get("date"), "日历日期"), cell.get("score")
-        if not _number(score) or not math.isfinite(score) or score < 0:
+        day, score = parse(cell.get("date"), "日历日期"), _num(cell.get("score"))
+        if score is None or not math.isfinite(score) or score < 0:
             raise ValueError("活跃日历分数无效")
         if day in scores and scores[day] != score:
             raise ValueError("活跃日历同一日期的记录冲突")
@@ -342,9 +361,8 @@ class WorkBuddyAdapter(HttpAdapter):
                                      "today_checked_in": checked, "today_credits": status["today_credit"]})
 
     def _checkin(self) -> AdapterResult:
-        if self.intl:
-            return AdapterResult(result="inactive", code="intl",
-                                 message="WorkBuddy 国际版没有每日签到活动")
+        # 国际版（www.workbuddy.ai）同一组接口也有每日签到活动（2026-12-17 实测 active=true、daily_credit=25）；
+        # 活动是否开启以状态接口的 active 为准，不再按版本一刀切。
         if self._token_due():
             self._refresh()
         status, error, reply = self._status()
@@ -400,11 +418,12 @@ class WorkBuddyAdapter(HttpAdapter):
 
     def _balance(self) -> AdapterResult:
         reply = self.send("POST", self.endpoint + RESOURCE_PATH, self._headers(), {})
-        points = reply.dig("TotalCredits") if reply.business_ok() else None
-        if not isinstance(points, (int, float)) or isinstance(points, bool) or points < 0:
+        raw = reply.dig("TotalCredits") if reply.business_ok() else None
+        num = _num(raw)
+        if num is None or not math.isfinite(num) or num < 0:
             return AdapterResult(result="failed", code=str(reply.business_code() or reply.status),
                                  message=f"余额查询失败（{reply.error(100)}）")
-        points = _int(points)
+        points = int(round(num))
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message="余额查询成功", detail={"points": points})
 
@@ -438,10 +457,9 @@ class WorkBuddyAdapter(HttpAdapter):
         except CredentialError as e:
             return {key: AdapterResult(result="failed", code="no_credential", message=f"凭据不可用：{e}")
                     for key in wanted}
-        if self.intl:
-            return {key: AdapterResult(result=UNSUPPORTED, code="intl",
-                                       message="WorkBuddy 国际版的成长中心接口尚未接入，本项不执行")
-                    for key in wanted}
+        # 国际版（www.workbuddy.ai）与国内版共用 /v2/activity/growth/* 接口：任务列表字段是 code/status
+        # （没有 task_code/accept_status），没有 Buddy 旅行（travel/status 返回空对象），礼包与补偿接口 404；
+        # 其余子项按同一套逻辑跑，字段差异在解析处兼容。
         modes = {key: "inspect" if self.dry_run else items[key] for key in wanted}
         self._writes_left = 10 ** 9 if max_writes is None else max(0, int(max_writes))
         self.writes = 0
@@ -580,6 +598,7 @@ class WorkBuddyAdapter(HttpAdapter):
     # ---- 任务领奖 ----
     @staticmethod
     def _status_of(task: dict) -> str:
+        # 国际版任务列表用 status=available（只列出可做的任务，没有接单接口）；国内版用 accept_status
         return str(task.get("accept_status") or task.get("status") or "").lower()
 
     @classmethod
@@ -615,14 +634,16 @@ class WorkBuddyAdapter(HttpAdapter):
 
     def _task_rewards(self, mode: str, accept: bool = True) -> AdapterResult:
         self._begin()
+        # 国际版没有可用的接单接口（实测 tasks/accept 对列表里的 code 回 task not found），只领已完成任务的奖励
+        accept = accept and not self.intl
         reply = self._g_call("GET", GROWTH_BASE + "/tasks")
         if not reply.business_ok():
             return self._failed(reply, "查任务列表")
         tasks = [t for t in (dig(reply.body, "tasks") or [])
-                 if isinstance(t, dict) and _SAFE_CODE.match(str(t.get("task_code") or ""))]
-        titles = {t["task_code"]: _text(t.get("title")) or t["task_code"] for t in tasks}
+                 if isinstance(t, dict) and _SAFE_CODE.match(_task_code(t))]
+        titles = {_task_code(t): _text(t.get("title")) or _task_code(t) for t in tasks}
         rewards = [t for t in tasks if self._claimable(t)]
-        fresh = [t["task_code"] for t in tasks if not t.get("locked") and self._status_of(t) == "not_accepted"]
+        fresh = [_task_code(t) for t in tasks if not t.get("locked") and self._status_of(t) == "not_accepted"]
         if mode != "auto":
             summary = f"可领任务奖 {len(rewards)} 项" if rewards else "没有可领的任务奖励"
             if accept and fresh:
@@ -632,7 +653,7 @@ class WorkBuddyAdapter(HttpAdapter):
 
         # 先领奖（纯收益），再接单：写请求额度不够时至少把到手的奖励领掉
         for task in rewards:
-            code, title = task["task_code"], titles[task["task_code"]]
+            code, title = _task_code(task), titles[_task_code(task)]
             stopped = self._take_reward(f"{GROWTH_BASE}/tasks/{code}/claim", task.get("reward_credit"), title)
             if stopped:
                 return self._outcome(stopped)
@@ -685,6 +706,7 @@ class WorkBuddyAdapter(HttpAdapter):
         """同一组任务接口多带 `X-Client-Platform: miniprogram`：部分任务只在这个渠道下发。
         账号没开这个通道时回 400/403/404，算本项不适用（inactive），不影响其余子项。"""
         self._begin()
+        accept = accept and not self.intl
         reply = self._g_call("GET", GROWTH_BASE + "/tasks", None, benign=(400, 403, 404),
                              extra_headers=MINIPROGRAM_HEADERS)
         if reply.status in (400, 403, 404):
@@ -693,10 +715,10 @@ class WorkBuddyAdapter(HttpAdapter):
         if not reply.business_ok():
             return self._failed(reply, "查小程序任务列表")
         tasks = [t for t in (dig(reply.body, "tasks") or [])
-                 if isinstance(t, dict) and _SAFE_CODE.match(str(t.get("task_code") or ""))]
-        titles = {t["task_code"]: _text(t.get("title")) or t["task_code"] for t in tasks}
+                 if isinstance(t, dict) and _SAFE_CODE.match(_task_code(t))]
+        titles = {_task_code(t): _text(t.get("title")) or _task_code(t) for t in tasks}
         rewards = [t for t in tasks if self._claimable(t)]
-        fresh = [t["task_code"] for t in tasks if not t.get("locked") and self._status_of(t) == "not_accepted"]
+        fresh = [_task_code(t) for t in tasks if not t.get("locked") and self._status_of(t) == "not_accepted"]
         if mode != "auto":
             summary = f"小程序任务可领 {len(rewards)} 项" if rewards else "没有可领的小程序任务奖励"
             if accept and fresh:
@@ -704,7 +726,7 @@ class WorkBuddyAdapter(HttpAdapter):
             return self._inspect(summary) if rewards or (accept and fresh) else self._outcome(
                 AdapterResult(result="already", message="没有可领的小程序任务奖励"))
         for task in rewards:
-            code, title = task["task_code"], titles[task["task_code"]]
+            code, title = _task_code(task), titles[_task_code(task)]
             stopped = self._take_reward(f"{GROWTH_BASE}/tasks/{code}/claim", task.get("reward_credit"), title,
                                         extra_headers=MINIPROGRAM_HEADERS)
             if stopped:
@@ -905,6 +927,9 @@ class WorkBuddyAdapter(HttpAdapter):
         state = reply.dig("state")
         if not reply.business_ok():
             return self._failed(reply, "查旅行状态")
+        if self.intl and state is None:
+            return self._outcome(AdapterResult(result="inactive", code="no_travel",
+                                                message="WorkBuddy 国际版没有 Buddy 旅行"))
         if state not in ("idle", "traveling", "arrived"):
             # 状态认不出来就不动 Buddy：派出会覆盖旅行记录
             return AdapterResult(result="failed", code="travel_state",

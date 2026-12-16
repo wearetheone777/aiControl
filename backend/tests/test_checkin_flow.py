@@ -270,7 +270,7 @@ def test_platform_catalog_marks_real_adapters(client):
     assert plats["minimax"]["real"] is False and plats["minimax"]["verified"] is True and plats["minimax"]["tier"] == "B"
     assert plats["kimi"]["tier"] == "none" and plats["kimi"]["tier_label"] == "无签到机制"
     assert plats["qoder"]["editions"]["intl"]["checkin"] is True
-    assert plats["workbuddy"]["editions"]["intl"]["checkin"] is False
+    assert plats["workbuddy"]["editions"]["intl"]["checkin"] is True
 
 
 def test_probe_endpoint_is_read_only(client, monkeypatch):

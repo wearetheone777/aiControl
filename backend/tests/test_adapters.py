@@ -212,13 +212,23 @@ def test_workbuddy_falls_back_to_second_status_endpoint():
     assert res.result == "ok" and res.detail["today_checked_in"] is False
 
 
-def test_workbuddy_international_edition_has_no_checkin_but_has_balance():
-    fake = Fake({WB_RESOURCE: [(200, WB_TOTAL)]})
+def test_workbuddy_international_edition_checkin_and_balance():
+    """国际版同一组接口也有每日签到活动（2026-12-17 真实账号实测），活动开关以状态接口 active 为准。"""
+    fake = Fake({WB_STATUS: [(200, WB_OPEN), (200, WB_DONE)], WB_CLAIM: [(200, {"code": 0})],
+                 WB_RESOURCE: [(200, WB_TOTAL)]})
     adapter = wb_adapter(fake, domain="workbuddy.ai")
-    assert adapter.checkin().result == "inactive"
-    assert fake.requests == []
-    assert adapter.balance().points_after == 1234
+    res = adapter.checkin()
+    assert (res.result, res.points_after) == ("ok", 1234)
     assert fake.requests[0][1] == "www.workbuddy.ai"
+    assert WB_CLAIM[1] in fake.paths()
+
+
+def test_workbuddy_international_edition_accepts_numeric_string_credits():
+    """国际版的 TotalCredits 是数字字符串（"364.1200001"），余额与奖励仍按数值解析。"""
+    fake = Fake({WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": "364.1200001"}})]})
+    adapter = wb_adapter(fake, domain="workbuddy.ai")
+    res = adapter.balance()
+    assert (res.result, res.points_after) == ("ok", 364)
 
 
 def test_workbuddy_accepts_nested_credential_shape():
