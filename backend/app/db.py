@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -410,7 +411,21 @@ def migrate() -> list[str]:
 
 
 def reset_data() -> None:
-    """清空全部业务表（测试用），表结构保留。"""
+    """清空全部业务表（测试用），表结构保留。
+
+    防误用：默认数据目录（backend/data，也就是真实账号库）上禁止调用——忘了设 AICTRL_DATA_DIR
+    就在真实目录里跑测试/脚本，会把用户账号清空。真要在本机演示库上清空，先显式设
+    AICTRL_ALLOW_DATA_RESET=1。
+    """
+    default_dir = (config.BASE_DIR / "data").resolve()
+    try:
+        target = config.DATA_DIR.resolve()
+    except OSError:
+        target = default_dir
+    if target == default_dir and os.getenv("AICTRL_ALLOW_DATA_RESET") != "1":
+        raise RuntimeError(
+            "拒绝清空默认数据目录（真实账号库）：reset_data() 只用于测试，请先设 AICTRL_DATA_DIR 指向临时目录；"
+            "确实要清空演示库请显式设 AICTRL_ALLOW_DATA_RESET=1")
     with tx() as c:
         for table in TABLES:
             c.execute(f"DELETE FROM {table}")
