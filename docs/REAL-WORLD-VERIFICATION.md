@@ -28,14 +28,14 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | 2 | 智谱清言 | CN | 旧演示 | ok（Mock） | 未跑 | 演示数据 |
 | 3 | Trae | CN | 旧演示 | ok（Mock） | 未跑 | 演示数据 |
 | 4 | MiniMax | CN | 旧演示 | ok（Mock） | 未跑 | 平台未实装 |
-| 5 | WorkBuddy | 国际版（edition=intl） | 本机导入 | ok，今日未签到，today_credits=75，expires_in_days=356 | 未跑（等待用户确认） | 真实账号 |
+| 5 | WorkBuddy | 国际版（edition=intl） | 本机导入 | ok，今日未签到，today_credits=75，expires_in_days=356，余额 364 | **ok，+75（364→439，连签 3 天，回查确认）**；重复跑 `already` | 2026-12-17 修复后首次真实写路径；国际版实际有签到与成长中心 |
 | 6 | WorkBuddy | CN | 本机导入 | no_session，续期被拒 | 未跑 | 已标 expired，需重新登录后导入 |
 | 7 | Trae | CN | 本机导入 | ok，今日未签到，今日 50 分，余额 2760 | **ok，+50，回查确认**；重复跑 `already` | 真实写路径首次跑通 |
 | 8 | Trae | 国际版 | 本机导入 | 修复后返回 `intl`（无签到活动，按设计） | 未跑 | 修复了本地导入不识别国际版 host 的问题 |
 | 9 | Qoder | CN | 本机导入 | ok，campaigns=2 | cooldown `not_open`：10:00（UTC+8）刷新，约 549 分钟后 | 次日 10 点后可再跑真实领取 |
 | 10 | Qoder | 国际版 | 本机导入 | ok，campaigns=2 | cooldown `not_open`：同上 | 同上；国际版每设备每日一个账号的限制待 10 点后验证 |
 | 11 | 百度搭子 | CN | 本机导入 | ok，今日未签到，连签 16 天 | **ok，+500**；重复跑 `already` | 真实写路径首次跑通 |
-| 12 | 豆包 | CN | 本机导入（豆包工作 Default） | ok，今日未签到，余额 2300，上次签到 2026-12-16，连签 3 天 | failed `710010702`（平台"系统错误"，复核未签） | 真实读数正常；签到接口暂时拒绝，见下 |
+| 12 | 豆包 | CN | 本机导入（豆包工作 Default） | ok，今日未签到，余额 2300，上次签到 2026-12-16，连签 3 天 | failed `710010702`（HTTP 与浏览器点击均被拒；04:07 复测仍被拒，复核未签） | 真实读数正常；账号仍在风控期，见下 |
 | 13 | 豆包 | CN | 本机导入（豆包工作 Profile 2） | ok，今日未签到，余额 2300 | failed `710010702` | 与 Default 同一账号（会话指纹一致） |
 
 ## 本轮发现并修复
@@ -63,6 +63,18 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
    - 本机实测（账号 #12，Chrome 内核 Edge headless 159）：`DoubaoClickAdapter.probe()` → `ok`，余额 2300、连签 3 天、今日未签到；`checkin()` 点击原生按钮后页面弹「签到失败，请稍后重试」→ 返回 `failed`/`710010702`，只点一次。`python -m app.cli checkin 12` 走自动链：HTTP 被拒 → 自动切到浏览器点击 → 同样被平台拒绝。说明**该账号当前处于平台侧风控期**（接口读与页面点击都被拒），不是本机请求构造问题；待风控过后再验证成功路径。
    - 测试：`tests/test_doubao_browser.py` 9 项（点击/回读/已签跳过/风控拒绝只点一次/dry_run/登录墙/通道选项/自动链切换）。
 
+8. **WorkBuddy 国际版其实有每日签到与成长中心**（2026-12-17 真实账号 #5 联调发现）：
+   - 适配器此前对 `edition=intl` 一律返回 `inactive/"WorkBuddy 国际版没有每日签到活动"`，成长中心直接 `unsupported/intl`。
+   - 实测 `www.workbuddy.ai` 的 `/v2/billing/meter/checkin-activity-status` 返回 `active=true, today_checked_in=false, daily_credit=25, today_credit=75, streak_days=2`；`/v2/billing/meter/daily-checkin` 写路径成功 +75（364→439），回查确认 `today_checked_in=true`；重复执行 `checkin 5` 返回 `already`。
+   - 成长中心 `/v2/activity/growth/*` 同路径可用（只读 inspect 联调）：`tasks` 200（字段是 `code`/`status=available`，无 `task_code`/`accept_status`）、`mp_tasks` 同列表、`activities` 空任务、`gifts` 404 跳过、`travel/status` 返回空对象（记 `inactive/no_travel`）、`buddy/quota` 返回 `affordable=0`、`streak` 连登 2 天无补登卡、`redeem/summary` 入门档 `available`（只查不做）、`lottery/chances` 余额 0。
+   - 写路径试探（只发了一次 `tasks/accept`，1 个写请求）：对列表里的 5 个 `code` 返回 `task not found` —— 国际版没有可用的接单接口，适配器改为国际版只领已完成任务奖励、不调接单；`/billing/meter/get-user-resource-summary` 返回的 `TotalCredits` 是数字字符串 `"364.1200001"`，`_num()` 兼容数字字符串（余额解析 364）。
+   - 修复提交 `dffcb24`：`workbuddy.py`、`registry.py`（国际版 `editions.checkin=True`）、`test_adapters.py`/`test_growth.py`/`test_checkin_flow.py`。
+9. **真实数据目录被测试清理函数误清空与恢复**（2026-12-17 02:48）：调试网关策略时在 `backend/` 目录下直接跑了未设 `AICTRL_DATA_DIR` 的临时脚本并调用 `db.reset_data()`，命中了默认数据目录 `backend/data/aicontrol.db`，全部业务表被 DELETE（settings 只余脚本写入的 2 行）。
+   - 处置：先整库备份到 `backend/data-backup-20261217/`；SQLite 默认不擦除空闲页，`tools/recover_rows.py` 扫叶子页残存记录，恢复出 6 个真实账号（凭据均可解密）、任务、签到记录 10 条、通知、网关 Key 与 7 条用量、12 项 settings；被覆盖的 #1–4 旧演示账号从 `data-legacy-20261212` 补回（mock 标记），#5/#6 为当前本机客户端登录态重新导入，#7 Trae CN 凭据从页尾残片解出（与当前客户端一致）后导入；`sqlite_sequence` 复位。
+   - 防护：`db.reset_data()` 在默认数据目录（`backend/data`）上调用直接抛错，需显式 `AICTRL_ALLOW_DATA_RESET=1`（提交 `7a45991`）；测试 `tests/test_reset_guard.py`。
+   - 恢复后 `doctor` 13 项检查 0 失败，13 个账号凭据全部可解密；历史流水/签到记录中已彻底被覆盖的旧行（如演示账号 12-13 的流水）无法找回，摘要里如实注明。
+10. **豆包签到复测**（2026-12-17 04:07，账号 #12）：`checkin 12` 自动链 HTTP → 浏览器点击，仍被平台拒绝 `710010702`，页面弹「签到失败，请稍后重试」，只点一次，截图 `doubao-a12-doubao-browser-failed-040716-445.png`。登录态与只读余额（2300）正常，判定为账号侧风控未解除，未再重试。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -73,13 +85,15 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | Qoder | 国际版 | ✅ | ✅ 返回 `cooldown/not_open` | — |
 | 百度搭子 | CN | ✅ | ✅ | ✅ |
 | 豆包 | CN | ✅（本机导入豆包工作；浏览器点击通道探测也通过） | HTTP 与浏览器点击均被平台 710010702 拒绝（登录态与读接口正常，当前为账号风控期） | — |
-| WorkBuddy | 国际版 | ✅ | 未跑（需用户确认） | — |
-| WorkBuddy | CN | ✅（no_session，续期被拒） | 未跑 | — |
+| WorkBuddy | 国际版 | ✅（余额/签到/成长中心只读） | ✅ +75，回查确认 | ✅ `already` |
+| WorkBuddy | CN | ❌ no_session（401，续期被拒，需重新登录） | 未跑 | — |
 
 ## 还没验证
 
-- WorkBuddy 真实账号的**自动签到写路径**（账号 #5）：只读探测显示"今日未签到"，但自动模式执行 `checkin` 被环境权限拦下，等用户手动确认或放行后跑一次。
 - 豆包的签到成功路径：本机豆包工作导入、只读探测通过，浏览器点击通道也能打开活动页并点到原生「立即签到」按钮，但平台返回「签到失败，请稍后重试」/ `710010702`；需要等风控解除或换个账号再验证一次成功回执。
+- WorkBuddy 成长中心的真实写路径（已完成任务奖励领取 / 能量开 Buddy 盲盒 / 连登兑换）：账号 #5 国际版当前没有可领项与能量/机会；国际版没有接单接口。国内版账号 #6 登录态 401，需重新登录后联调。
+- 通知渠道真实发送（邮件 / 飞书 / 企业微信等）：本机 `settings` 里 `feishu_webhook` / SMTP 均为空，没有真实渠道凭据；只能验证到本地接收端与格式回放。
+- 浏览器兜底扩面：MiniMax Code（本机 MiniMax Code 登录态已过期，参考实现显示其有签名 HTTP 接口）、AgentRouter（需 GitHub OAuth 登录）没有可用账号；豆包工作网页已由浏览器点击通道覆盖。
 - 豆包工作客户端里两个配置（Default / Profile 2）解出的是同一个账号；如果有第二个账号需要另配一个客户端登录。
 - Qoder 两个版本在 10:00（UTC+8）开窗后的真实领取（当前只能验证到 `not_open` 分支）。
 - Trae 国际版只验证到"识别为 intl、按设计返回无签到活动"；余额接口未做（按计划国际版没有签到活动）。
