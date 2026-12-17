@@ -385,3 +385,42 @@ def test_task_runner_jitters_between_accounts(client, monkeypatch):
     r = client.post(f"/api/tasks/{task['id']}/run")
     assert r.status_code == 200 and r.json()["data"]["ok"] == 2
     assert len(sleeps) == 1 and 1 <= sleeps[0] <= 2
+
+def test_register_expiry_syncs_package_list_without_duplicates(client):
+    from app.services import checkin_service as cs
+    aid = add_account(client, platform="badazi", alias="搭子")
+    detail = {"expiries": [{"expire_at": "2027-01-10", "points": 369},
+                           {"expire_at": "2027-01-11", "points": 500}]}
+    with db.tx() as c:
+        cs.register_expiry(c, aid, detail)
+    rows = db.all("SELECT * FROM point_expiries WHERE account_id = ? ORDER BY expire_at", (aid,))
+    assert [(r["expire_at"], r["points"], r["source"], r["ref_id"]) for r in rows] == [
+        ("2027-01-10", 369, "reported", "pkg:2027-01-10"),
+        ("2027-01-11", 500, "reported", "pkg:2027-01-11")]
+    # 模拟已提醒过第一笔 → 下一次同步余额变化：原地更新、保留 notified_flags，并把不再存在的日期删掉
+    db.update("point_expiries", rows[0]["id"], {"notified_flags": '{"warn": true}'})
+    with db.tx() as c:
+        cs.register_expiry(c, aid, {"expiries": [{"expire_at": "2027-01-10", "points": 380}]})
+    rows = db.all("SELECT * FROM point_expiries WHERE account_id = ?", (aid,))
+    assert len(rows) == 1 and rows[0]["points"] == 380 and "warn" in rows[0]["notified_flags"]
+    # 积分包用完后列表为空：清掉积分包过期项
+    with db.tx() as c:
+        cs.register_expiry(c, aid, {"expiries": []})
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ?", (aid,)) == 0
+
+def test_account_points_api_delegates_and_reports_unsupported(client, monkeypatch):
+    from app.services import channel_service
+    aid = add_account(client, platform="doubao", alias="不支持真实明细")
+    data = client.get(f"/api/accounts/{aid}/points").json()
+    assert data["supported"] is False and "本地记账" in data["message"]
+
+    class FakeAdapter:
+        def points_detail(self, days=30, limit=30):
+            return {"ok": True, "supported": True, "days": days, "limit": limit,
+                    "balance": {"points": 7, "points_exact": 7.5}}
+
+    monkeypatch.setattr(channel_service, "build", lambda row, **kw: FakeAdapter())
+    data = client.get(f"/api/accounts/{aid}/points?days=7&limit=5").json()
+    assert data["ok"] is True and data["days"] == 7 and data["limit"] == 5
+    assert client.get("/api/accounts/99999/points").status_code == 404
+

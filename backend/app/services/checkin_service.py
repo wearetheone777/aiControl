@@ -241,7 +241,46 @@ def _run_checkin(account_id: int) -> dict:
 
 
 def register_expiry(c, account_id: int, detail: dict) -> None:
-    """把平台上报的"即将过期积分"登记进 point_expiries（同一账号 / 过期日 / 积分只登记一次）。"""
+    """把平台上报的"即将过期积分"登记进 point_expiries。
+
+    两种形状：
+      · 单条 expire_at / expire_points（多数平台只报最近一笔）；
+      · expiries=[{expire_at, points}]（如百度搭子的积分包按过期日合并）：按过期日整体同步，
+        已有日期原地更新分数并保留 notified_flags，不再出现的过期日删掉。
+    """
+    items = detail.get("expiries")
+    if isinstance(items, list):
+        existing = {row["expire_at"]: row for row in c.execute(
+            "SELECT id, expire_at, points FROM point_expiries WHERE account_id = ? AND ref_id LIKE 'pkg:%'",
+            (account_id,)).fetchall()}
+        seen = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            exp_at = str(item.get("expire_at") or "")
+            try:
+                points = int(item.get("points") or 0)
+                date.fromisoformat(exp_at)
+            except (TypeError, ValueError):
+                continue
+            if points <= 0:
+                continue
+            seen.add(exp_at)
+            ref = f"pkg:{exp_at}"
+            if exp_at in existing:
+                row = existing[exp_at]
+                if int(row["points"]) != points:
+                    try:
+                        c.execute("UPDATE point_expiries SET points = ? WHERE id = ?", (points, row["id"]))
+                    except Exception:
+                        pass        # 撞上 (account_id, expire_at, points) 唯一约束时保持旧值
+            else:
+                c.execute("INSERT OR IGNORE INTO point_expiries "
+                          "(account_id, points, expire_at, notified_flags, status, source, ref_id) "
+                          "VALUES (?,?,?,'{}','pending','reported',?)", (account_id, points, exp_at, ref))
+        for exp_at, row in existing.items():
+            if exp_at not in seen:
+                c.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
     exp_at, exp_pts = detail.get("expire_at"), int(detail.get("expire_points", 0) or 0)
     if not (exp_at and exp_pts > 0):
         return

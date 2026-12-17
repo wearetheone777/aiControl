@@ -987,6 +987,14 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - 真实账号 #11：total 15690 / used 11160.63 → 4529 积分（精确 4529.37，14 个未用完包）；已在真实数据上执行一次 `balance_sync` 回填，账号详情显示 4529、`balance_source=snapshot`，并产生 `adjust` 校准流水（本地 500 → 平台 4529）。
 - 测试：`tests/test_adapters.py` 新增 5 项；Qoder 国际版用例改为固定上午时间（原来在 23 点后会因当天活动收尾从 cooldown 变 inactive）。面板暂未单独渲染逐包明细（F31 仍是 🟡）。
 
+### P19 真实积分详情页（2026-12-18）
+
+- 后端：`DumateAdapter.points_detail(days, limit)` + `GET /api/accounts/{id}/points`；`quota_overview` 全量积分包、`records/usage`（消耗，含窗口总笔数与总消耗）、`records/charge`（发放）；`_quota()` 统一余额解析，`_balance` 的 detail 增 `expiries`（未用完包按到期日合并）。
+- 过期清单：`register_expiry` 支持 `expiries` 列表，按 `ref_id=pkg:<日期>` 原地同步（保留 notified_flags，移除失效日期），积分中心过期卡片与通知开始使用百度搭子真实包到期日。
+- 前端：积分中心新增「平台真实积分」卡（切换 7/30/90 天、刷新；可用/总额/已用/未用完包/近 N 天消耗与发放 KPI；积分包、消耗记录、发放记录三张表），本地流水改名「本地记账流水」并注明来源；账号「签到明细」弹窗增加同样的真实积分区块并优先显示平台实时余额；不支持真实明细的平台保持本地数据并明确说明。
+- 真实数据（账号 #11，2026-12-18）：余额 5029.37（total 16090 / used 11060.63，15 个未用完包），8 个过期日共 5029 分；近 7 天 892 笔消耗 5499.06 分、19 笔发放；已重新 `balance_sync` 回填（adjust +500，过期清单写入 8 条真实包）。
+- 测试：`test_adapters.py` +3、`test_p1.py` +2；`verify_p1.py` 20 项通过（真实积分区块）。
+
 ---
 
 ## 5. 横切事项

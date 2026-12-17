@@ -56,6 +56,7 @@ const API = {
   batchAccounts: body => API.post('/api/accounts/batch', body),
   updateAccount: (id, body) => API.put('/api/accounts/' + id, body),
   probeAccount: id => API.post(`/api/accounts/${id}/probe`),
+  accountPoints: (id, days) => API.get(`/api/accounts/${id}/points` + csvQuery({ days })),
   refreshAccount: id => API.post(`/api/accounts/${id}/refresh`),
   scanLocal: platform => API.get('/api/import/scan?platform=' + encodeURIComponent(platform)),
   scanAllLocal: () => API.get('/api/import/scan-all'),

@@ -149,7 +149,7 @@ function streakText(a) {
 }
 
 async function openAccountDetail(id) {
-  const [accts, recs, actions, catalog] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true)]);
+  const [accts, recs, actions, catalog, realPoints] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.accountPoints(id, 30).catch(() => null)]);
   const a = accts.find(x => x.id === id);
   if (!a) return toast('账号不存在', 'err');
   const rows = recs.map(r => {
@@ -186,7 +186,7 @@ async function openAccountDetail(id) {
     <div class="summary">
       ${avatar(a.alias, a.platform)}
       <div class="summary-grid">
-        <div><span>当前积分</span><b>${a.points_after ?? 0}</b></div>
+        <div><span>当前积分${realPoints && realPoints.ok ? '（平台实时）' : ''}</span><b>${realPoints && realPoints.ok ? esc(rpFmt(realPoints.balance.points_exact ?? realPoints.balance.points)) : (a.points_after ?? 0)}</b></div>
         <div><span>${a.streak_source === 'local' ? '本期累计' : '连续签到'}</span><b>${a.streak_days} 天</b></div>
         <div><span>累计签到</span><b>${a.total_days} 天</b></div>
         <div><span>成功 / 失败</span><b>${(a.success_list || []).length} / ${(a.fail_list || []).length}</b></div>
@@ -196,6 +196,7 @@ async function openAccountDetail(id) {
     ${browserBox}
     ${last ? `<p class="hint">最近一次没签成（${esc(last.date)}，${esc(TAG_TEXT[last.result] || last.result)}）：${esc((last.reason || []).join('；'))}</p>` : ''}
     ${validity}
+    ${realPoints && realPoints.supported ? `<div class="section-h"><span>平台真实积分</span><span class="card-hint">${realPoints.ok ? '实时读取 · ' + esc(realPoints.fetched_at || '') : ''}</span></div>${realPointsBody(a, realPoints, { compact: true })}` : ''}
     <div class="section-h"><span>余额趋势</span>
       <span class="trend-days">
         ${[7, 14, 30].map(d => `<button class="chip chip-btn${d === 14 ? ' active' : ''}" type="button"

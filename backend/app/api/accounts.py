@@ -13,7 +13,7 @@ from ..services import credential_service as creds
 from ..services import export_service
 from ..services.checkin_service import account_overview, jitter
 from ..services.checkin_service import run_checkin as cs_run_checkin
-from ..web import ApiError, endpoint, optional_str, path_int, require_admin, require_str
+from ..web import ApiError, endpoint, optional_str, path_int, query_int, require_admin, require_str
 
 ACCOUNT_STATUSES = ("active", "disabled")
 # 删账号时要一起清掉的表：这些表的 account_id 都是 NOT NULL 外键，漏掉任何一张，删除就会撞外键约束
@@ -299,6 +299,31 @@ def refresh(request, body: dict):
         return creds.refresh_account(path_int(request, "account_id"))
     except LookupError:
         raise ApiError(404, "账号不存在")
+
+
+@endpoint("/api/accounts/{account_id}/points")
+def account_points(request, body: dict):
+    """平台真实积分详情（只读）：余额 / 积分包 / 近 N 天消耗与发放流水。
+
+    目前百度搭子（quota_overview + records/usage + records/charge）支持；其他平台返回
+    supported=false（面板保留本地记账流水，不冒充平台真实流水）。
+    """
+    account_id = path_int(request, "account_id")
+    row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    if not row:
+        raise ApiError(404, "账号不存在")
+    days = max(1, min(query_int(request, "days") or 30, 365))
+    limit = max(1, min(query_int(request, "limit") or 30, 100))
+    adapter = channel_service.build(row)
+    method = getattr(adapter, "points_detail", None)
+    if not callable(method):
+        return {"ok": False, "supported": False,
+                "message": f"{registry.platform_name(row['platform'])} 暂无平台真实积分明细接口，"
+                           f"积分中心显示的是本地记账流水"}
+    try:
+        return method(days=days, limit=limit)
+    except Exception as e:
+        raise ApiError(502, f"读取平台积分明细失败：{type(e).__name__}: {e}") from None
 
 
 @endpoint("/api/accounts/{account_id}/credential")

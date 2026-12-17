@@ -11,6 +11,10 @@ csrftoken 取自名为 bce-user-info 的 Cookie 值（去掉引号）。
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from .. import config
 from .base import AdapterResult
 from .credentials import CredentialError, pick
 from .http import HttpAdapter, NetworkError
@@ -20,6 +24,8 @@ API_BASE = "https://console.bce.baidu.com"
 INFO_PATH = "/api/dumate/points/loginBonusInfo"
 CLAIM_PATH = "/api/dumate/points/loginBonus"
 BALANCE_PATH = "/api/dumate/points/quota_overview?clientType=desktop&timezone=Asia%2FShanghai"
+USAGE_PATH = "/api/dumate/points/records/usage"
+CHARGE_PATH = "/api/dumate/points/records/charge"
 DAILY_POINTS = 500              # 参考实现 README 标注的每日额度；领取接口偶尔只回 true 不带数额时用它
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36")
@@ -45,37 +51,71 @@ def _num(value) -> float | None:
     return number if number == number and abs(number) != float("inf") else None
 
 
+def _tz():
+    try:
+        return ZoneInfo(config.TIMEZONE)
+    except Exception:
+        return timezone.utc
+
+
 def _day(value) -> str:
-    """秒级时间戳 → YYYY-MM-DD；解析不了返回空串。"""
+    """秒级时间戳 → YYYY-MM-DD（按配置时区，与「今天」口径一致）；解析不了返回空串。"""
     number = _num(value)
     if number is None or number <= 0:
         return ""
     try:
-        from datetime import datetime
-        return datetime.fromtimestamp(number).date().isoformat()
+        return datetime.fromtimestamp(number, _tz()).date().isoformat()
     except (OverflowError, OSError, ValueError):
         return ""
 
 
-def _packages(result: dict) -> list[dict]:
-    """积分包里还有剩余的条目（订阅 + 增量）。只用于展示明细，不参与余额口径。"""
+def _iso_time(value) -> str:
+    """秒级时间戳 → 本地时区 ISO 时间字符串（前端 fmtDT 直接解析）；解析不了返回空串。"""
+    number = _num(value)
+    if number is None or number <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(number, _tz()).replace(tzinfo=None).isoformat(timespec="seconds")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _all_packages(result: dict) -> list[dict]:
+    """quota_overview 的订阅 + 增量积分包（全部，含已用完的）。"""
     out = []
-    items = list(result.get("incremental") or []) + list(result.get("subscription") or [])
+    items = list(result.get("subscription") or []) + list(result.get("incremental") or [])
     for item in items:
         if not isinstance(item, dict):
             continue
         total, used = _num(item.get("totalPoints")), _num(item.get("usedPoints"))
-        if total is None or used is None:
-            continue
-        left = max(0.0, total - used)
-        if left <= 0:
-            continue
-        out.append({"total": round(total, 2), "used": round(used, 2), "left": round(left, 2),
+        left = max(0.0, total - used) if total is not None and used is not None else None
+        out.append({"total": None if total is None else round(total, 2),
+                    "used": None if used is None else round(used, 2),
+                    "left": None if left is None else round(left, 2),
                     "expire_at": _day(item.get("pointsExpireDate") or item.get("expireDate")),
+                    "start_at": _day(item.get("startDate")),
                     "package_type": str(item.get("packageType") or ""),
-                    "product": str(item.get("product") or ""), "status": str(item.get("status") or "")})
-    out.sort(key=lambda p: (p["expire_at"] or "9999-12-31", -p["left"]))
+                    "source": str(item.get("source") or ""),
+                    "product": str(item.get("product") or ""),
+                    "status": str(item.get("status") or "")})
+    out.sort(key=lambda p: (p["expire_at"] or "9999-12-31", -(p["left"] or 0)))
     return out
+
+
+def _packages(result: dict) -> list[dict]:
+    """积分包里还有剩余的条目（订阅 + 增量）。只用于展示明细，不参与余额口径。"""
+    return [p for p in _all_packages(result) if (p.get("left") or 0) > 0]
+
+
+def _expiry_groups(packages: list[dict]) -> list[dict]:
+    """把未用完的积分包按过期日合并（point_expiries 需要整数分）。"""
+    groups: dict[str, float] = {}
+    for p in packages:
+        day, left = p.get("expire_at"), p.get("left") or 0
+        if day and left > 0:
+            groups[day] = groups.get(day, 0.0) + float(left)
+    return [{"expire_at": day, "points": int(round(points))} for day, points in sorted(groups.items())
+            if int(round(points)) > 0]
 
 
 def resolve_cookie(cred: dict) -> tuple[str, str]:
@@ -191,34 +231,133 @@ class DumateAdapter(HttpAdapter):
         return AdapterResult(result="failed", code=str(claim.status),
                              message=f"领取失败（HTTP {claim.status}）：{self._relogin_hint(claim)}")
 
+    def _quota(self) -> tuple[dict | None, AdapterResult | None]:
+        """读 quota_overview 并归一化：({total, used, left, packages}, None) 或 (None, 错误结果)。"""
+        reply = self.send("GET", API_BASE + BALANCE_PATH, self._headers())
+        if self._session_invalid(reply):
+            return None, AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
+                                       message="登录态已失效，请重新登录百度搭子桌面端")
+        if not self._succeeded(reply):
+            return None, AdapterResult(result="failed", code=str(reply.status),
+                                       message=f"积分接口异常（HTTP {reply.status}：{self._relogin_hint(reply)}）")
+        result = self._result_of(reply)
+        total, used = _num(result.get("totalPoints")), _num(result.get("usedPoints"))
+        if total is None or used is None:
+            return None, AdapterResult(result="no_entry", message="积分接口没有返回总量或已用量，按本地流水记账")
+        packages = _all_packages(result)
+        return {"total": total, "used": used, "left": max(0.0, total - used),
+                "is_subscribed": bool(result.get("isSubscribed")), "packages": packages}, None
+
     def _balance(self) -> AdapterResult:
         """真实可用积分：quota_overview 的 totalPoints - usedPoints（只算搭子自己的积分包）。
 
         参考实现 dumate2api（MIT）的 src/dumate-web.js：顶层 totalPoints 会混入别的百度产品的包，
         usedPoints 是已用量；可用量必须按 total - used 算，缺失任一字段都不能回填 0（那会被读成余额耗尽）。
-        incremental / subscription 里还有剩余（left > 0）的包放进 detail 的 packages，供面板/接口查看明细。
+        incremental / subscription 里还有剩余（left > 0）的包放进 detail 的 packages，并按过期日合并成
+        detail.expiries 交给积分中心做真实过期提醒。
         """
-        reply = self.send("GET", API_BASE + BALANCE_PATH, self._headers())
-        if self._session_invalid(reply):
-            return AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
-                                 message="登录态已失效，请重新登录百度搭子桌面端")
-        if not self._succeeded(reply):
-            return AdapterResult(result="failed", code=str(reply.status),
-                                 message=f"积分接口异常（HTTP {reply.status}：{self._relogin_hint(reply)}）")
-        result = self._result_of(reply)
-        total, used = _num(result.get("totalPoints")), _num(result.get("usedPoints"))
-        if total is None or used is None:
-            return AdapterResult(result="no_entry", message="积分接口没有返回总量或已用量，按本地流水记账")
-        left = max(0.0, total - used)
+        quota, error = self._quota()
+        if error is not None:
+            return error
+        left = quota["left"]
         points = int(left)                     # 向下取整：余额是小数时分位不虚报
-        packages = _packages(result)
-        detail = {"points": points, "points_exact": round(left, 2), "total_points": round(total, 2),
-                  "used_points": round(used, 2), "is_subscribed": bool(result.get("isSubscribed")),
-                  "packages": packages[:20], "package_count": len(packages)}
+        packages = [p for p in quota["packages"] if (p.get("left") or 0) > 0]
+        detail = {"points": points, "points_exact": round(left, 2), "total_points": round(quota["total"], 2),
+                  "used_points": round(quota["used"], 2), "is_subscribed": quota["is_subscribed"],
+                  "packages": packages[:20], "package_count": len(packages),
+                  "expiries": _expiry_groups(packages)}
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message=f"余额查询成功：可用 {points} 积分"
                                      + (f"（{len(packages)} 个未用完的积分包）" if packages else ""),
                              detail=detail)
+
+    def points_detail(self, days: int = 30, limit: int = 30) -> dict:
+        """真实积分详情（只读）：余额与积分包 + 近 N 天消耗 / 发放流水（平台逐笔记录）。
+
+        使用 quota_overview + records/usage + records/charge；startAt/endAt 是秒级时间戳。
+        每个来源独立返回 ok/error：余额拿不到时整体失败，某个流水接口失败只影响该区块。
+        """
+        try:
+            days = max(1, min(int(days or 30), 365))
+        except (TypeError, ValueError):
+            days = 30
+        try:
+            limit = max(1, min(int(limit or 30), 100))
+        except (TypeError, ValueError):
+            limit = 30
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "supported": True, "error": f"凭据不可用：{e}"}
+        try:
+            quota, error = self._quota()
+            if error is not None:
+                return {"ok": False, "supported": True, "code": error.code, "error": error.message}
+            now = int(datetime.now(timezone.utc).timestamp())
+            start = now - days * 86400
+            usage = self._records(USAGE_PATH, start, now, limit, "消耗")
+            charge = self._records(CHARGE_PATH, start, now, limit, "发放")
+            left = quota["left"]
+            active = [p for p in quota["packages"] if (p.get("left") or 0) > 0]
+            return {
+                "ok": True, "supported": True, "days": days, "limit": limit,
+                "fetched_at": config.now().isoformat(timespec="seconds"),
+                "balance": {"points": int(left), "points_exact": round(left, 2),
+                            "total": round(quota["total"], 2), "used": round(quota["used"], 2),
+                            "is_subscribed": quota["is_subscribed"]},
+                "packages": quota["packages"], "active_package_count": len(active),
+                "expiries": _expiry_groups(active),
+                "usage": usage, "charge": charge,
+            }
+        except NetworkError as e:
+            return {"ok": False, "supported": True, "code": "network", "error": f"网络不可达：{e}"}
+        except Exception as e:
+            return {"ok": False, "supported": True, "code": "error",
+                    "error": f"读取积分详情失败：{type(e).__name__}: {e}"}
+
+    def _records(self, path: str, start: int, end: int, limit: int, kind: str) -> dict:
+        url = f"{API_BASE}{path}?startAt={start}&endAt={end}&page=1&limit={limit}"
+        reply = self.send("GET", url, self._headers())
+        if self._session_invalid(reply):
+            return {"ok": False, "error": "登录态已失效，请重新登录百度搭子桌面端", "items": [],
+                    "total_count": 0, "consumed_points": 0.0}
+        if not self._succeeded(reply):
+            return {"ok": False, "error": f"平台{kind}流水查询失败：{self._relogin_hint(reply)}",
+                    "items": [], "total_count": 0, "consumed_points": 0.0}
+        result = self._result_of(reply)
+        raw = result.get("list") if isinstance(result.get("list"), list) else []
+        items = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            change = _num(item.get("pointsChange"))
+            if path == USAGE_PATH:
+                ext = item.get("ext") if isinstance(item.get("ext"), dict) else {}
+                items.append({
+                    "ts": _iso_time(item.get("createdAt")),
+                    "change": None if change is None else round(change, 2),
+                    "reason": str(item.get("reason") or "").strip()[:120],
+                    "operation": str(item.get("operationName") or "").strip()[:120],
+                    "conversation": str(item.get("conversationName") or "").strip()[:80],
+                    "skill_code": str(item.get("skillAPICode") or "").strip()[:80],
+                    "skill_calls": _int(item.get("skillAPICallCnt")),
+                    "product": str(ext.get("product") or ""),
+                    "service_name": str(ext.get("serviceName") or ""),
+                })
+            else:
+                items.append({
+                    "ts": _iso_time(item.get("createdAt")),
+                    "change": None if change is None else round(change, 2),
+                    "package_type": str(item.get("packageType") or ""),
+                    "source": str(item.get("source") or ""),
+                    "change_type": str(item.get("changeType") or ""),
+                    "expires_at": _day(item.get("expiredAt")),
+                    "package_id": str(item.get("packageId") or ""),
+                })
+        consumed = _num(result.get("consumedPoints"))
+        return {"ok": True, "error": "", "items": items,
+                "total_count": _int(result.get("totalCount")),
+                "consumed_points": round(consumed, 2) if (path == USAGE_PATH and consumed is not None) else None}
 
     def _with_balance(self, result: AdapterResult) -> AdapterResult:
         """签到成功后补真实余额与小数的精确值 / 积分包明细；余额取不到不影响签到结论。"""
@@ -229,7 +368,7 @@ class DumateAdapter(HttpAdapter):
         if balance.result == "ok":
             result.points_after = balance.points_after
             for key in ("points", "points_exact", "total_points", "used_points", "is_subscribed",
-                        "packages", "package_count"):
+                        "packages", "package_count", "expiries"):
                 if key in balance.detail:
                     result.detail[key] = balance.detail[key]
         return result

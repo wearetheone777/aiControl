@@ -129,6 +129,9 @@ const ACT = {
       toast('任务运行日志已导出');
     } catch (err) { toast(err.message, 'err'); }
   }),
+  // 真实积分详情：切换最近 N 天 / 重新读取平台数据
+  'credits-days': el => { _creditsDays = +el.dataset.arg || 30; render(current); },
+  'refresh-credits': () => render(current),
   // 自动备份（P14）：立即备份 / 从自动备份还原
   // P14 账号筛选：状态 chip 与搜索框
   'filter-accounts': el => { _acctFilter = el.dataset.arg || 'all'; render(current); },

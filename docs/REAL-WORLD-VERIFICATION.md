@@ -100,6 +100,12 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 真实账号 #11（usecanwe777）实测：`totalPoints=15690.00`、`usedPoints=11160.63` → **可用 4529 积分**（精确 4529.37），14 个未用完积分包，最早到期 2027-01-10；`probe` / `checkin` / `balance` 这条链路在临时副本上回放通过，真实签到未重跑（今日已签）。
     - 回填：在真实数据上对账号 #11 执行 `balance_sync`（只读平台、写本地流水与余额快照），`/api/accounts/11` 现在 `points_after=4529`、`balance_source=snapshot`，并补了一条 `adjust` 校准流水（本地 500 → 平台 4529）。
     - 测试：`tests/test_adapters.py` 新增 5 项（真实 quota 解析 / 缺 used 不填 0 / 登录失效 / 签到后刷新真实余额 / 已签后刷新）；同时把 Qoder 国际版测试固定到上午时间，避免 23 点后因活动收尾从 cooldown 变 inactive。
+18. **积分中心接入平台真实积分详情页**（2026-12-18）：此前积分中心和账号「签到明细」只显示本地 `point_ledgers`（签到 +500、adjust 校准）与本地过期记录，用户看到的是"不是真实积分"。新增 `DumateAdapter.points_detail(days, limit)` 与 `GET /api/accounts/{id}/points`（只读）：
+    - `quota_overview`：余额 + **全部**积分包（55 个里 15 个未用完、40 个已用完；保留 total/used/left/expire_at/package_type/product/status）；未用完包按过期日合并进 `detail.expiries`，`register_expiry` 按 `ref_id=pkg:<日期>` 原地同步进 `point_expiries`（保留 notified_flags，不再出现的日期删除）。
+    - `records/usage?startAt&endAt&page&limit`（秒级时间戳）：归一化时间、变动（负数）、reason/operation/conversation/skill_code/skill_calls/product，返回窗口内 `totalCount` 与 `consumedPoints`；`records/charge` 同理返回来源 / 类型 / 变动 / 到期日。每个来源独立 `ok/error`，一个挂不影响余额与其他区块。
+    - 真实账号 #11 实测（2026-12-18）：余额 `total 16090 - used 11060.63 = 5029.37`（整数 5029，15 个未用完包）；8 个到期日 2027-01-10 ~ 2027-01-17 共 5029 分已写入 `point_expiries`；近 7 天消耗 892 笔合计 5499.06 分，发放 19 笔（首条 2026-12-18 签到 +500，到期 2027-01-17）。
+    - 已对账号 #11 重新执行 `balance_sync`：`points_after=5029`、`balance_source=snapshot`，本地流水新增 adjust +500；积分中心页面（headless Edge 实测）显示「平台真实积分 · 百度搭子-真实」：可用积分、总积分/已用、未用完积分包、近 N 天消耗/发放，含积分包 / 消耗记录 / 发放记录三张表；本地流水改名为「本地记账流水」并注明不是平台逐笔流水。账号「签到明细」弹窗同样展示平台实时积分区块，当前积分优先显示平台实时值。
+    - 测试：`tests/test_adapters.py` 新增 3 项（真实 quota+records 解析与查询参数 / 单个来源失败仍返回余额 / 无凭据失败）；`tests/test_p1.py` 新增 2 项（积分包过期同步幂等 / API 委托与不支持说明）；`tools/verify_p1.py` 增到 20 项并通过。
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

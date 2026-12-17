@@ -464,6 +464,70 @@ def test_dumate_already_refreshes_real_balance():
     assert res.result == "already" and res.points_after == 1500
     assert fake.paths() == [DM_INFO[1], DM_QUOTA[1]]
 
+
+DM_USAGE = ("GET", "/api/dumate/points/records/usage")
+DM_CHARGE = ("GET", "/api/dumate/points/records/charge")
+DM_USAGE_OPEN = {"code": 0, "success": True, "result": {
+    "totalCount": 12, "consumedPoints": 123.45,
+    "list": [
+        {"createdAt": 1797517500, "pointsChange": "-0.08", "reason": "", "operationName": "",
+         "conversationName": "", "skillAPICode": "", "skillAPICallCnt": 0,
+         "ext": {"product": "dumate", "serviceName": ""}},
+        {"createdAt": 1797517499, "pointsChange": "-8.57", "reason": "对话", "operationName": "",
+         "conversationName": "帮我写个函数", "skillAPICode": "search", "skillAPICallCnt": 2,
+         "ext": {"product": "dumate", "serviceName": "dumate-chat"}},
+    ]}}
+DM_CHARGE_OPEN = {"code": 0, "success": True, "result": {
+    "totalCount": 3,
+    "list": [
+        {"createdAt": 1797517400, "expiredAt": 1800145510, "packageType": "event_bonus",
+         "source": "growth_plan_2026_bonus", "changeType": "reward", "pointsChange": "10.00",
+         "packageId": "pkg-1"},
+        {"createdAt": 1797517300, "expiredAt": 1800100000, "packageType": "grant_point",
+         "source": "login_bonus", "changeType": "free_grant", "pointsChange": "500.00",
+         "packageId": "pkg-2"},
+    ]}}
+
+
+def test_dumate_points_detail_returns_balance_packages_and_records():
+    fake = Fake({DM_QUOTA: [(200, DM_QUOTA_OPEN)], DM_USAGE: [(200, DM_USAGE_OPEN)],
+                 DM_CHARGE: [(200, DM_CHARGE_OPEN)]})
+    detail = dumate_adapter(fake).points_detail(days=7, limit=10)
+    assert detail["ok"] is True and detail["supported"] is True and detail["days"] == 7
+    assert detail["balance"] == {"points": 4529, "points_exact": 4529.37, "total": 15690.0,
+                                 "used": 11160.63, "is_subscribed": False}
+    assert len(detail["packages"]) == 2 and detail["active_package_count"] == 1
+    assert detail["expiries"] and detail["expiries"][0]["points"] == 500
+    assert detail["usage"]["ok"] and detail["usage"]["total_count"] == 12
+    assert detail["usage"]["consumed_points"] == 123.45 and len(detail["usage"]["items"]) == 2
+    first_usage = detail["usage"]["items"][1]
+    assert first_usage["change"] == -8.57 and first_usage["reason"] == "对话"
+    assert first_usage["skill_code"] == "search" and first_usage["skill_calls"] == 2
+    assert detail["charge"]["ok"] and detail["charge"]["total_count"] == 3
+    first_charge = detail["charge"]["items"][0]
+    assert first_charge["change"] == 10.0 and first_charge["source"] == "growth_plan_2026_bonus"
+    assert first_charge["expires_at"] and first_charge["package_type"] == "event_bonus"
+    # 记录接口带秒级 startAt / endAt / page / limit
+    usage_req = next(row for row in fake.requests if row[2] == DM_USAGE[1])
+    query = dict(part.split("=") for part in usage_req[5].split("&"))
+    assert int(query["endAt"]) - int(query["startAt"]) == 7 * 86400
+    assert query["page"] == "1" and query["limit"] == "10"
+
+
+def test_dumate_points_detail_keeps_balance_when_one_record_source_fails():
+    fake = Fake({DM_QUOTA: [(200, DM_QUOTA_OPEN)], DM_USAGE: [(500, {"success": False})],
+                 DM_CHARGE: [(200, DM_CHARGE_OPEN)]})
+    detail = dumate_adapter(fake).points_detail()
+    assert detail["ok"] is True and detail["balance"]["points"] == 4529
+    assert detail["usage"]["ok"] is False and detail["usage"]["items"] == []
+    assert detail["charge"]["ok"] is True
+
+
+def test_dumate_points_detail_fails_cleanly_without_credentials():
+    adapter = get_adapter("badazi", credential=json.dumps({"edition": "cn"}))
+    detail = adapter.points_detail()
+    assert detail["ok"] is False and detail["supported"] is True and "凭据不可用" in detail["error"]
+
 # ---------------------------------------------------------------- 本机导入
 def encrypt_icube(plain: str, header: bytes) -> str:
     """local._decrypt_icube 的逆运算，用来造一份和客户端同格式的 storage.json。"""

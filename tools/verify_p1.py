@@ -94,6 +94,16 @@ def main() -> int:
         for alias, group, tags in (("P1甲", "工作", "主力"), ("P1乙", "工作", "备用")):
             fetch(base + "/api/accounts", {"platform": "minimax", "alias": alias, "credential_ref": cred,
                                            "group_name": group, "tags": tags})
+        # 本机有百度搭子登录态时加一个真实账号，用来验证「积分中心」的平台真实积分区块
+        from app.adapters.local import read_dumate_auth
+        try:
+            read_dumate_auth()
+            has_dumate = True
+        except Exception:
+            has_dumate = False
+        if has_dumate:
+            fetch(base + "/api/accounts", {"platform": "badazi", "alias": "百度搭子-真实",
+                                           "credential_ref": json.dumps({"local": True})})
 
         browser = subprocess.Popen(
             [exe, "--headless=new", f"--remote-debugging-port={bport}", f"--user-data-dir={profile}",
@@ -207,7 +217,20 @@ def main() -> int:
                 bad("签到错峰设置保存", str(cfg.get("checkin_jitter_seconds")))
         else:
             bad("设置页有错峰输入框")
-        # 6) 客户端账号页 / 百度搭子 DuMate 账号档案探测
+        # 6) 积分中心：真实积分区块（余额 / 积分包 / 消耗与发放流水）
+        page.eval("document.querySelector('.nav-item[data-page=credits]')?.click()")
+        if has_dumate:
+            if page.wait_for("(document.getElementById('content')?.textContent || '').includes('平台真实积分 · 百度搭子-真实')", 20):
+                text = page.eval("document.getElementById('content').textContent") or ""
+                if all(word in text for word in ("可用积分", "积分包", "消耗记录", "发放记录")):
+                    ok("积分中心显示平台真实积分明细", "余额 / 积分包 / 消耗 / 发放")
+                else:
+                    bad("积分中心真实积分区块内容", text[:160])
+            else:
+                bad("积分中心显示平台真实积分明细", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 160)")))
+        else:
+            ok("积分中心真实积分检查（本机无百度搭子登录态，跳过）")
+        # 7) 客户端账号页 / 百度搭子 DuMate 账号档案探测
         status, headers, raw = fetch(base + "/api/switcher/clients")
         switcher = json.loads(raw)
         badazi = next((c for c in switcher.get("clients", []) if c.get("key") == "badazi_cn"), None)
