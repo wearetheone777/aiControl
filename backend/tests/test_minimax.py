@@ -1,6 +1,7 @@
 """MiniMax Code 适配器测试：签名与接口形状来自 borncode-app/dsh-minimax-checkin（MIT），用 httpx.MockTransport 回放。"""
 import json
 import os
+import time
 from pathlib import Path
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
@@ -130,6 +131,25 @@ def test_invalid_grant_marks_session_expired():
                  TOKEN: [(400, {"error": "invalid_grant", "error_description": "refresh token no longer usable"})]})
     res = mm(fake).probe()
     assert (res.result, res.session_valid, res.code) == ("no_session", False, "401")
+
+
+def test_token_expiring_in_hours_is_not_refreshed_every_run():
+    """MiniMax accessToken 只有 12 小时；余量 30 分钟，12 小时有效期的令牌探测时不该触发续期。"""
+    fake = Fake({STATUS: [panel(UNCLAIMED)]})
+    fresh = {"accessToken": "mm-access-1", "refreshToken": "mm-refresh-1",
+             "expiresAtMs": int((time.time() + 12 * 3600) * 1000), "edition": "cn"}
+    res = mm(fake, **fresh).probe()
+    assert res.result == "ok" and TOKEN[1] not in fake.paths()
+
+
+def test_token_expiring_within_margin_refreshes_before_call():
+    fake = Fake({TOKEN: [(200, {"access_token": "mm-access-2", "refresh_token": "mm-refresh-2", "expires_in": 43200})],
+                 STATUS: [panel(UNCLAIMED)]})
+    soon = {"accessToken": "mm-access-1", "refreshToken": "mm-refresh-1",
+            "expiresAtMs": int((time.time() + 10 * 60) * 1000), "edition": "cn"}
+    res = mm(fake, **soon).probe()
+    assert res.result == "ok" and fake.paths() == [TOKEN[1], STATUS_PATH]
+    assert res.detail["credential_update"]["accessToken"] == "mm-access-2"
 
 
 def test_intl_edition_uses_io_endpoints():

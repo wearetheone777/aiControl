@@ -28,7 +28,9 @@ SIGNIN_PATH = "/minimax-cloud/api/v1/signin"
 SIGNATURE_SALT = "I*7Cf%WZ#S&%1RlZJ&C2"
 YY_SUFFIX = "ooui"
 APP_VERSION = "3.1.14"
-REFRESH_MARGIN = 24 * 3600     # 过期前 1 天先续期：参考实现的客户端也是提前续
+# 过期前多久先续期：MiniMax 的 accessToken 只有 12 小时（expires_in=43200），参考实现客户端默认提前 10 分钟。
+# 余量设 30 分钟：既能赶在过期前换好，又不会每次探测/签到都轮换一次令牌（实测 12-17 新令牌只活到次日 08:13）。
+REFRESH_MARGIN = 30 * 60
 API_BASE = {"cn": "https://agent.minimax.cn", "intl": "https://agent.minimax.io"}
 ACCOUNT_BASE = {"cn": "https://account.minimax.cn", "intl": "https://account.minimax.io"}
 TOKEN_PATH = "/oauth2/token"

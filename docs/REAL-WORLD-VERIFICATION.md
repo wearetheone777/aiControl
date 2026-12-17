@@ -78,7 +78,10 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 11. **MiniMax Code 接入（签名 HTTP 接口）**（2026-12-17）：参考实现 `borncode-app/dsh-minimax-checkin`（MIT）不是浏览器自动化，而是带签名的 HTTP 接口：`GET /minimax-cloud/api/v1/signin/status`、`POST /minimax-cloud/api/v1/signin/claim`，签名头 `x-timestamp` / `x-signature` / `yy` 与客户端一致（`app/adapters/minimax.py`）。
     - 新增 `MiniMaxAdapter`（probe / checkin；401 时用 OAuth2 refresh_token 续期，并把轮换后的令牌写回 `~/.minimax/auth/.../auth.json` 和 `auth-state.json`，避免与 MiniMax Code 客户端互相作废）；`local.py` 增加从本机 `%USERPROFILE%\.minimax\auth\prod\<region>\mcode-public\auth.json` 导入（`scan minimax` / `import minimax`）。
     - 签名与参考实现逐字节核对（Node 算出的向量与 Python 一致）；`tests/test_minimax.py` 14 项回放测试通过。
-    - **真实账号验证未完成**：本机 MiniMax Code 的 accessToken 已于 2026-12-16 07:21 过期；探测 OAuth 续期端点时把旧的 refresh_token 消耗掉却没保存返回的新令牌，本机 MiniMax Code 需要重新登录一次才能再验证（`scan minimax` 仍可读到授权文件，但令牌已失效，探测返回 `no_session`）。
+    - 教训：探测 OAuth 续期端点时直接用库里的 refresh_token 发了一次请求，令牌被轮换却没保存新值，本机 MiniMax Code 需要重新登录。之后才把"只读测试不主动续期"和"续期必写回"做成适配器行为。
+    - **真实账号验证（2026-12-17 20:12 在客户端重新登录后）**：`scan minimax` → `import minimax` 得 #14（MiniMax Code-CN）；`probe 14` → `ok`，今日已签到、连登 3 天、今日 400 积分；`checkin 14` → `already`（幂等跳过）；另用适配器签名直接 POST 一次 `/signin/claim` 验证 POST 签名：HTTP 200、`base_resp.status_code=0`、`claim_result=2`（已领过，幂等），字段 `claim_id / day_no / points / expire_at_ms / panel` 与参考实现一致。
+    - 实测同一轮里还验证了续期：`probe` 401/到期触发 OAuth refresh 成功，新 accessToken/refreshToken 写回账号 #14 和 `~/.minimax/auth/.../auth.json` + `auth-state.json`（generation 21），与客户端文件一致。
+    - 发现并修复：accessToken 只有 12 小时（`expires_in=43200`），原续期余量 24 小时导致每次探测都续期一次（令牌被白白轮换）；余量改为 30 分钟（参考实现默认 10 分钟），加回归测试 `test_token_expiring_in_hours_is_not_refreshed_every_run` / `test_token_expiring_within_margin_refreshes_before_call`。
 
 ## 实测覆盖到的平台（真实）
 
@@ -92,14 +95,14 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | 豆包 | CN | ✅（本机导入豆包工作；浏览器点击通道探测也通过） | HTTP 与浏览器点击均被平台 710010702 拒绝（登录态与读接口正常，当前为账号风控期） | — |
 | WorkBuddy | 国际版 | ✅（余额/签到/成长中心只读） | ✅ +75，回查确认 | ✅ `already` |
 | WorkBuddy | CN | ❌ no_session（401，续期被拒，需重新登录） | 未跑 | — |
-| MiniMax | Code | 适配器已接入（签名 HTTP + 本机导入）；本机 MiniMax Code 登录态在探测续期时失效，需重新登录后验证 | 未跑 | — |
+| MiniMax | Code（CN） | ✅ probe ok：已签到、连登 3、今日 400；续期写回客户端授权文件 | POST `/signin/claim` 真实返回 `claim_result=2`（今日已由客户端领取，幂等）；待明日未签到时验证领取成功路径 | — |
 
 ## 还没验证
 
 - 豆包的签到成功路径：本机豆包工作导入、只读探测通过，浏览器点击通道也能打开活动页并点到原生「立即签到」按钮，但平台返回「签到失败，请稍后重试」/ `710010702`；需要等风控解除或换个账号再验证一次成功回执。
 - WorkBuddy 成长中心的真实写路径（已完成任务奖励领取 / 能量开 Buddy 盲盒 / 连登兑换）：账号 #5 国际版当前没有可领项与能量/机会；国际版没有接单接口。国内版账号 #6 登录态 401，需重新登录后联调。
 - 通知渠道真实发送（邮件 / 飞书 / 企业微信等）：本机 `settings` 里 `feishu_webhook` / SMTP 均为空，没有真实渠道凭据；只能验证到本地接收端与格式回放。
-- MiniMax Code：在 MiniMax Code 里重新登录后跑 `scan minimax` → `import minimax` → `probe` / `checkin` 验证真实签到（适配器与回放测试已完成）。
+- MiniMax Code 的**真实领取成功路径**（`claim_result=1`，+积分到账）：验证当天客户端已先签过，接口返回的是已领过（`claim_result=2`）；明天 10 点前后未在客户端签到时跑一次 `checkin 14` 即可确认。
 - 浏览器兜底扩面：AgentRouter（需 GitHub OAuth 登录）没有可用账号；豆包工作网页已由浏览器点击通道覆盖。
 - 豆包工作客户端里两个配置（Default / Profile 2）解出的是同一个账号；如果有第二个账号需要另配一个客户端登录。
 - Qoder 两个版本在 10:00（UTC+8）开窗后的真实领取（当前只能验证到 `not_open` 分支）。
