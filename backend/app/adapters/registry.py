@@ -114,7 +114,16 @@ PLATFORMS: dict[str, dict] = {
         ],
     },
     # ---- C：要走 CDP / GUI 通道，或只读 ----
-    "codearts": {"name": "CodeArts",       "verified": True, "tier": "C", "channel": "gui",   "note": "GUI 签到"},
+    "codearts": {
+        "name": "CodeArts", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "华为云码道（国内站）每日签到与积分统计：AK/SK 签名 HTTP 接口；也可走客户端通道",
+        "fields": [
+            {"key": "ak", "label": "Access Key（AK）", "secret": True, "required": True},
+            {"key": "sk", "label": "Secret Key（SK）", "secret": True, "required": True},
+            {"key": "security_token", "label": "security_token（OAuth 临时凭据可选）", "secret": True},
+            {"key": "uid", "label": "账号标识 uid（可选，客户端指纹用）"},
+        ],
+    },
     "ima":      {"name": "ima",            "verified": True, "tier": "C", "channel": "gui",   "note": "GUI / 巡检"},
     "teleagent": {"name": "TeleAgent",     "verified": True, "tier": "C", "channel": "http",  "note": "HTTP 接口签到，待验证"},
     "astudio":  {"name": "AS Studio",      "verified": True, "tier": "C", "channel": "gui",   "note": "登录即发放，只读余额"},

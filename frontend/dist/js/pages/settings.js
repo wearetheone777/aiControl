@@ -58,7 +58,7 @@ function notesTable(notes, channels) {
       <td><span class="chip">${Icon(icon, 13)}${esc(name)}</span></td>
       <td>${tag({ critical: 'red', warn: 'warn' }[n.level] || 'accent', EVENT_NAME[n.event] || n.event || '通知')}</td>
       <td><div class="cell-inline"><b>${esc(n.title || '—')}</b>${n.error ? `<small title="${esc(n.error)}">${esc(n.error)}</small>` : ''}</div></td>
-      <td>${tag(n.status)}</td>
+      <td>${tag(n.status)}${n.status === 'failed' && n.channel !== 'none' ? ` <button class="btn sm ghost" data-act="resend-notify" data-id="${n.id}">重发</button>` : ''}</td>
       <td class="num muted">${n.sent_at ? fmtDT(n.sent_at) : '—'}</td>
     </tr>`;
   }).join('');

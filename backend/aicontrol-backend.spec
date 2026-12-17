@@ -24,7 +24,7 @@ a = Analysis(
         "app.adapters.base", "app.adapters.factory", "app.adapters.http", "app.adapters.credentials",
         "app.adapters.trae", "app.adapters.workbuddy", "app.adapters.qoder", "app.adapters.badazi",
         "app.adapters.doubao", "app.adapters.doubao_browser", "app.adapters.lobsterai", "app.adapters.zhipu",
-        "app.adapters.minimax",
+        "app.adapters.minimax", "app.adapters.codearts",
         "app.adapters.local", "app.adapters.generic", "app.adapters.client",
         # 任务体系：动作入口、成长中心设置、按账号的执行锁；积分中心的快照 / 趋势 / 待办；
         # 自定义平台与加密备份由面板按需调用，同样列出来防漏

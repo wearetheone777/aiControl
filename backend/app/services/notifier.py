@@ -179,6 +179,38 @@ def _record(channel: str, msg: dict, status: str, error: str, key: str, row_id: 
             _insert(c, channel, msg, status, error, key)
 
 
+# 发送失败后的重试：一次瞬时失败（超时 / 连接断开 / 5xx）隔几秒再试一次，仍失败才记 failed。
+RETRY_ATTEMPTS = 1
+RETRY_DELAY = 1.0        # 测试里会 monkeypatch 成 0
+
+
+def _permanent_error(error: str) -> bool:
+    """4xx / 配置类错误不值得重试：401 鉴权失败、404 地址错、token 无效。"""
+    text = (error or "").lower()
+    if any(word in text for word in ("unauthorized", "invalid", "token", "不存在", "无权", "格式")):
+        return True
+    m = re.search(r"\b(4\d\d)\b", text)
+    return bool(m and m.group(1) not in ("408", "429"))
+
+
+def resend_failed(row_id: int, transport=None) -> dict:
+    """把一条 failed 的通知按原渠道重发一次；成功后该记录改为 sent（不再重复发）。"""
+    row = db.one("SELECT * FROM notifications WHERE id = ?", (row_id,))
+    if row is None:
+        raise LookupError(row_id)
+    if row["status"] != "failed":
+        return {"ok": False, "status": row["status"], "message": "这条记录不是发送失败状态，无需重发"}
+    ch = channel(row["channel"])
+    if ch is None:
+        return {"ok": False, "status": "failed", "message": f"未知渠道：{row['channel']}"}
+    msg = message(row["title"], str(row["payload"] or "").splitlines()[1:], row["level"] or "info")
+    msg["event"] = row["event"] or ""
+    result = ch.deliver(msg, event=row["event"] or "", dedup_key=row["dedup_key"] or "", row_id=row["id"],
+                        transport=transport)
+    # deliver 不论成败都会写 sent_at 与 status；重发成功时 row 变为 sent
+    return result
+
+
 class Channel:
     """一个通知渠道。子类只要给出设置项并实现 send()；落库、未配置、异常都由 deliver() 统一处理。"""
     key = ""
@@ -216,10 +248,20 @@ class Channel:
             note = f"{self.name}未配置"
             _record(self.key, msg, "skipped", note, dedup_key, row_id)
             return {"ok": False, "status": "skipped", "message": note}
-        try:
-            note = self.send(msg, transport)
-        except Exception as e:
-            error = str(e) if isinstance(e, SendError) else f"{type(e).__name__}: {e}"
+        note = error = None
+        for attempt in range(RETRY_ATTEMPTS + 1):
+            try:
+                note = self.send(msg, transport)
+                error = None
+                break
+            except Exception as e:
+                error = str(e) if isinstance(e, SendError) else f"{type(e).__name__}: {e}"
+                # 失败重试一次（瞬时网络错误 / 5xx 常见）；4xx 类业务错误重试也没用
+                if attempt < RETRY_ATTEMPTS and not _permanent_error(error):
+                    time.sleep(RETRY_DELAY)
+                    continue
+                break
+        if error is not None:
             _record(self.key, msg, "failed", error, dedup_key, row_id)
             return {"ok": False, "status": "failed", "message": error}
         _record(self.key, msg, "sent", "", dedup_key, row_id)

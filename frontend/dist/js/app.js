@@ -164,6 +164,11 @@ const ACT = {
       toast(r.message || '已还原'); await getPlatforms(true); await render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),
+  // P0 通知：重发一条 failed 的通知
+  'resend-notify': el => withLoading(el, async () => {
+    try { const r = await API.resendNotify(+el.dataset.id); toast(r.message, r.ok ? 'ok' : 'err'); await render(current); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
   // 备份
   'export-backup': el => withLoading(el, async () => {
     try {

@@ -73,6 +73,8 @@ GROWTH_ITEMS: dict[str, dict] = {
               "hint": "新手礼包、一次性补偿积分：先查状态，有可领的才发领取请求"},
     "travel": {"name": "Buddy 旅行", "default": "auto", "irreversible": False, "max_writes": 2,
                "hint": "领回已到达的旅行礼物，Buddy 空闲时派去第一个地点"},
+    "buddy_adopt": {"name": "领养 Buddy", "default": "inspect", "irreversible": False, "max_writes": 2,
+                    "hint": "还没有 Buddy 时同意协议并领养第一只（不伪造活跃上报；门槛未达标时今日跳过）"},
     "buddy_box": {"name": "Buddy 盲盒", "default": "inspect", "irreversible": True, "max_writes": 1,
                   "hint": "用能量开 Buddy 盲盒：能量够才开，每轮最多开一次（消耗能量，不可逆）"},
     "makeup_card": {"name": "补登卡", "default": "inspect", "irreversible": True, "max_writes": 1,

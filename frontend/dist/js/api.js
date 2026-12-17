@@ -68,6 +68,7 @@ const API = {
   ledger: () => API.get('/api/credits/ledger'),
   ledgerCsv: (id, days) => API.get('/api/credits/ledger.csv' + csvQuery({ account_id: id, days })),
   checkinsCsv: (id, days) => API.get('/api/checkins.csv' + csvQuery({ account_id: id, days })),
+  resendNotify: id => API.post('/api/notify/resend', { id }),
   autoBackups: () => API.get('/api/backup/auto'),
   runAutoBackup: () => API.post('/api/backup/auto'),
   restoreAutoBackup: (filename, mode) => API.post('/api/backup/auto/restore', { filename, mode }),

@@ -215,8 +215,9 @@ def test_second_same_day_run_marks_what_it_did_not_rerun(client):
         "演示号/doubao 成长中心·Buddy 旅行: Buddy 旅行成功",
     ]
     assert "[DRY] 演示号/doubao 成长中心·补登卡" in second["log"] and "[OK]" not in second["log"]
+    assert "[DRY] 演示号/doubao 成长中心·领养 Buddy" in second["log"]
     assert "另有 6 项当天已有结论，未重复执行" in second["log"]
-    assert [u["skipped"] for u in second["results"]] == [True, True, True, True, True, True, False, False, False, False]
+    assert [u["skipped"] for u in second["results"]] == [True, True, True, True, True, True, False, False, False, False, False]
     assert len(db.all("SELECT * FROM point_ledgers")) == 6       # 两遍跑下来只记了第一遍的六笔
 
 
@@ -268,12 +269,13 @@ def test_growth_is_idempotent_per_day(client):
     task_id = task_row([{"platform": "doubao", "action": "growth"}])
     first = ts.run_task(task_id)
     assert [u["target"] for u in first["results"]] == [
-        "tasks", "mp_tasks", "activities", "gifts", "travel", "buddy_box",
+        "tasks", "mp_tasks", "activities", "gifts", "travel", "buddy_adopt", "buddy_box",
         "makeup_card", "streak_exchange", "blind_box"]
-    assert (first["status"], first["ok"], first["failed"]) == ("success", 9, 0)
+    assert (first["status"], first["ok"], first["failed"]) == ("success", 10, 0)
+    # buddy_adopt 默认只查不做；它排在 travel 之后，不影响前面各项的落账顺序
     assert sorted(ledger()) == [(10, "growth", 25), (15, "growth", 15), (20, "growth", 45),
                                 (20, "growth", 95), (30, "growth", 75)]
-    assert db.scalar("SELECT COUNT(*) FROM action_records") == 5        # 只查不做的四个子项不落记录
+    assert db.scalar("SELECT COUNT(*) FROM action_records") == 5        # 只查不做/没到账的子项不落记录
 
     second = ts.run_task(task_id)
     assert second["skipped"] == 5 and all(u["skipped"] for u in second["results"][:5])
@@ -402,7 +404,7 @@ def test_growth_policy_is_the_ceiling_for_tasks(client):
     saved = client.put("/api/actions/growth", json={"items": {"travel": "inspect", "tasks": "off"}, "daily_write_cap": 30}).json()
     assert {i["key"]: i["mode"] for i in saved["items"]} == {
         "tasks": "off", "mp_tasks": "auto", "activities": "auto", "gifts": "auto",
-        "travel": "inspect", "buddy_box": "inspect", "makeup_card": "inspect",
+        "travel": "inspect", "buddy_adopt": "inspect", "buddy_box": "inspect", "makeup_card": "inspect",
         "streak_exchange": "inspect", "blind_box": "inspect"}
     assert saved["daily_write_cap"] == 30 and client.get("/api/actions").json()["growth"]["daily_write_cap"] == 30
     # 任务只能比全局设置更保守：可以把自动的降成只查，不能把只查的升成自动
@@ -436,7 +438,7 @@ def test_action_catalog(client):
     assert list(actions) == ["checkin", "reconcile", "balance_sync", "claim", "growth", "lottery", "expire_check"]
     assert actions["growth"]["platforms"] == ["workbuddy"]
     assert actions["claim"]["platforms"] == ["doubao", "workbuddy"]
-    assert actions["checkin"]["platforms"] == ["badazi", "doubao", "minimax", "qoder", "trae", "workbuddy", "youdao", "zhipu"]
+    assert actions["checkin"]["platforms"] == ["badazi", "codearts", "doubao", "minimax", "qoder", "trae", "workbuddy", "youdao", "zhipu"]
     # 补签走的就是签到；抽奖看有没有启用的活动、过期检查是全局的：这两个不看适配器
     assert actions["reconcile"]["platforms"] == actions["checkin"]["platforms"]
     assert actions["lottery"]["platforms"] is None and actions["expire_check"]["platforms"] is None
@@ -444,7 +446,7 @@ def test_action_catalog(client):
     items = {i["key"]: i for i in cat["growth"]["items"]}
     assert {k: i["mode"] for k, i in items.items()} == {
         "tasks": "auto", "mp_tasks": "auto", "activities": "auto", "gifts": "auto",
-        "travel": "auto", "buddy_box": "inspect", "makeup_card": "inspect",
+        "travel": "auto", "buddy_adopt": "inspect", "buddy_box": "inspect", "makeup_card": "inspect",
         "streak_exchange": "inspect", "blind_box": "inspect"}
     assert items["blind_box"]["irreversible"] is True and items["tasks"]["irreversible"] is False
     assert items["buddy_box"]["irreversible"] is True and items["mp_tasks"]["irreversible"] is False

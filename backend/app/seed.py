@@ -1,7 +1,7 @@
 """首次启动种子数据：示例账号、任务、抽奖活动。真实账号在面板里自行添加。
 
 示例账号用的是演示凭据（Mock），用来走通签到 → 积分 → 过期 → 通知整条链路，名字里带"演示"。
-已实装真实签到的平台（Trae、WorkBuddy、Qoder、百度搭子、豆包、有道 LobsterAI、智谱清言、MiniMax）不放示例，
+已实装真实签到的平台（Trae、WorkBuddy、Qoder、百度搭子、豆包、有道 LobsterAI、智谱清言、MiniMax、CodeArts）不放示例，
 免得和真账号混淆。老库里早期种子放过的示例账号由 retire_demos 补上显式的演示标记，照旧当演示跑。
 
 AICTRL_SEED=0 可关闭（测试用）。
@@ -13,10 +13,11 @@ import json
 from . import config, db, security
 
 SAMPLES = [
-    ("codearts", "CodeArts-演示", {"points": 80, "signin_points": 15, "expire_in_days": 2, "expire_points": 30, "streak_days": 3}),
+    # 已实装真实签到的平台不再放示例账号；老库里的示例由 retire_demos 补 mock 标记
 ]
 # 早期版本给这些平台放过示例账号；它们接了真实适配器之后不再放。平台、别名、凭据都原样没动过的才算
 _RETIRED = [
+    ("codearts", "CodeArts-演示", {"points": 80, "signin_points": 15, "expire_in_days": 2, "expire_points": 30, "streak_days": 3}),
     ("doubao", "豆包-演示", {"points": 120, "signin_points": 10, "expire_in_days": 5, "expire_points": 50, "streak_days": 7}),
     ("zhipu", "智谱清言-演示", {"points": 300, "signin_points": 8, "expire_in_days": 20, "expire_points": 100, "streak_days": 12}),
     ("minimax", "MiniMax-演示", {"points": 200, "signin_points": 5, "expire_in_days": 45, "expire_points": 0, "streak_days": 1}),
@@ -66,6 +67,6 @@ def seed() -> None:
         ):
             c.execute("INSERT INTO tasks (name, cron, enabled, adapter_actions, created_at) VALUES (?,?,1,?,?)",
                       (name, cron, json.dumps(actions, ensure_ascii=False), now))
-        # 演示抽奖挂在还有示例账号的平台上：抽奖走的是演示适配器
+        # 演示抽奖挂在没有真实适配器的平台上（CodeArts 接入真实适配器后换到 ima）：只用于演示/测试
         c.execute("INSERT INTO lotteries (platform, name, cost_points, enabled, prizes, created_at) VALUES (?,?,?,?,?,?)",
-                  ("codearts", "CodeArts 每日抽奖", 10, 1, json.dumps(_DEMO_LOTTERY, ensure_ascii=False), now))
+                  ("ima", "ima 每日抽奖", 10, 1, json.dumps(_DEMO_LOTTERY, ensure_ascii=False), now))

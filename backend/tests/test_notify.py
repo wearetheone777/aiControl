@@ -354,7 +354,8 @@ def test_two_accounts_and_two_events_are_not_merged(hook):
 
 
 def test_failed_sends_are_retried_and_disabled_events_are_dropped(wire):
-    fake = wire({("POST", "/aic"): [(502, "bad gateway"), (200, {"ok": True})]})
+    # 用不可重试的 401：首次失败记 failed，下一次事件（换个渠道结果）接着发
+    fake = wire({("POST", "/aic"): [(401, "unauthorized"), (200, {"ok": True})]})
     st.update({"webhook_url": "https://hooks.example.com/aic"})
     assert notifier.account_event("no_session", ACCOUNT)["status"] == "failed"
     assert notifier.account_event("no_session", ACCOUNT)["status"] == "sent"      # 上次没发出去，这次接着发
@@ -693,3 +694,50 @@ def test_old_expire_fields_are_kept_in_expire_check_response(client, hook):
     assert [(x["alias"], x["points"]) for x in r["data"]["critical"]] == [("紧急号", 30)]
     sent = client.post("/api/notify/report").json()
     assert "紧急号 30 分 2 天后" in sent["data"]["text"]
+
+
+# ---------------------------------------------------------------- 发送失败重试与手动重发（P0）
+def test_transient_failure_is_retried_once_before_marking_failed(hook, wire, monkeypatch):
+    monkeypatch.setattr(notifier, "RETRY_DELAY", 0)
+    fake = wire({("POST", "/aic"): [(500, "busy"), (200, {"ok": True})]})
+    r = notifier.channel("webhook").deliver(notifier.test_message("Webhook"), event="test")
+    assert r["ok"] is True and len(fake.requests) == 2
+    row = db.one("SELECT status, error FROM notifications ORDER BY id DESC LIMIT 1")
+    assert row["status"] == "sent" and row["error"] == ""
+
+
+def test_permanent_failure_is_not_retried(hook, wire, monkeypatch):
+    monkeypatch.setattr(notifier, "RETRY_DELAY", 0)
+    fake = wire({("POST", "/aic"): [(401, "unauthorized")]})
+    r = notifier.channel("webhook").deliver(notifier.test_message("Webhook"), event="test")
+    assert r["ok"] is False and len(fake.requests) == 1
+    row = db.one("SELECT status, error FROM notifications ORDER BY id DESC LIMIT 1")
+    assert row["status"] == "failed" and "401" in row["error"]
+
+
+def test_resend_failed_notification_marks_it_sent(hook, wire, monkeypatch):
+    monkeypatch.setattr(notifier, "RETRY_DELAY", 0)
+    wire({("POST", "/aic"): [(500, "down"), (500, "down")]})
+    r = notifier.channel("webhook").deliver(notifier.test_message("Webhook"), event="test")
+    assert r["ok"] is False
+    row_id = db.scalar("SELECT id FROM notifications ORDER BY id DESC LIMIT 1")
+    assert db.one("SELECT status FROM notifications WHERE id = ?", (row_id,))["status"] == "failed"
+    fake = wire({("POST", "/aic"): [(200, {"ok": True})]})
+    out = notifier.resend_failed(row_id)
+    assert out["ok"] is True and len(fake.requests) == 1
+    row = db.one("SELECT status, error FROM notifications WHERE id = ?", (row_id,))
+    assert row["status"] == "sent" and row["error"] == ""
+    again = notifier.resend_failed(row_id)
+    assert again["ok"] is False and "无需重发" in again["message"]
+
+
+def test_resend_api_validates_and_resends(client, hook, wire, monkeypatch):
+    monkeypatch.setattr(notifier, "RETRY_DELAY", 0)
+    wire({("POST", "/aic"): [(500, "down"), (500, "down")]})
+    notifier.channel("webhook").deliver(notifier.test_message("Webhook"), event="test")
+    row_id = db.scalar("SELECT id FROM notifications ORDER BY id DESC LIMIT 1")
+    assert client.post("/api/notify/resend", json={"id": "x"}).status_code == 422
+    assert client.post("/api/notify/resend", json={"id": 999999}).status_code == 404
+    wire({("POST", "/aic"): [(200, {"ok": True})]})
+    r = client.post("/api/notify/resend", json={"id": row_id}).json()
+    assert r["ok"] is True and db.one("SELECT status FROM notifications WHERE id = ?", (row_id,))["status"] == "sent"

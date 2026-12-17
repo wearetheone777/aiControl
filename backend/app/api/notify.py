@@ -74,3 +74,18 @@ def report(request, body: dict):
     message = ("日报已发送" if r["sent"] else "没有配置通知渠道" if not r["channels"]
                else "日报没发出去：" + "；".join(broken))
     return {"ok": r["sent"], "message": message, "data": {**data, "channels": r["channels"]}}
+
+
+@endpoint("/api/notify/resend", methods=("POST",))
+def resend_notification(request, body: dict):
+    """把一条 failed 的通知按原渠道重发一次：{"id": 12}。"""
+    try:
+        row_id = int(body.get("id"))
+    except (TypeError, ValueError):
+        raise ApiError(422, "id 必须是整数") from None
+    try:
+        r = notifier.resend_failed(row_id)
+    except LookupError:
+        raise ApiError(404, "通知记录不存在") from None
+    ok = r.get("ok")
+    return {"ok": bool(ok), "message": "已重发" if ok else (r.get("message") or "重发失败"), "data": r}

@@ -136,7 +136,7 @@ AICTRL_AUTH=single AICTRL_TOKEN=随机串 docker compose up -d   # 单用户免�
 | Telegram | Bot Token、Chat ID、API 域名（可选）、代理（可选） | 国内网络一般要填代理或自建反代的 API 域名 |
 | 自定义 Webhook | 地址、Bearer Token（可选） | POST 一段 JSON（`source` / `event` / `level` / `title` / `text` / `lines` / `time`），回 2xx 即算成功 |
 
-每个渠道有「发送测试」。发送结果和失败原因都记在「通知记录」里，没配置的渠道记为"已跳过"。
+每个渠道有「发送测试」。发送结果和失败原因都记在「通知记录」里，没配置的渠道记为"已跳过"；瞬时失败（超时 / 5xx）会自动重试一次，仍失败记为"失败"，面板上可点「重发」把那条记录按原渠道再发一次。
 
 告警按事件开关：积分将过期、签到没成功、登录失效、账号受限、登录凭证将过期、日报。正常时安静——被限流、网络不通这类还会自动补跑的不报，等当天补跑结束仍没成才报；登录凭证只提醒不能自动续期的。日报默认 21:30，内容是当天签到情况、积分与余额、需要处理的事项；「查看今天的日报」只预览，「立即发送」马上发一份。
 
@@ -157,8 +157,8 @@ AICTRL_TZ=Asia/Shanghai  AICTRL_DRY_RUN=0  AICTRL_TOKEN=随机串
 
 32 个国内主流 AI 平台已注册，面板按级别分组显示，**接入真实接口的有 7 个**，其余走 MockAdapter 演示全链路：
 
-- **已接入（8）**：Trae CN、WorkBuddy（国内版、国际版）、Qoder（国内版 / 国际版）、百度搭子、豆包、有道 LobsterAI、智谱清言、MiniMax（Code 每日签到，签名 HTTP 接口，可从本机 MiniMax Code 客户端导入登录态）——签到接口按公开实现写成。真实账号联调进度见 [docs/REAL-WORLD-VERIFICATION.md](docs/REAL-WORLD-VERIFICATION.md)：Trae CN、百度搭子、WorkBuddy 国际版是真实签到成功；Qoder 真实只读通过、真实领取到 10:00 窗口未开（`cooldown/not_open`）；豆包真实只读通过、签到被平台风控拒绝（`710010702`）。智谱清言的 token 约 24 小时过期，不自动续期；有道 LobsterAI 只报签到结果，不记余额
-- **需浏览器 / GUI（5）**：CodeArts、ima、TeleAgent、AS Studio、AutoClaw
+- **已接入（9）**：Trae CN、WorkBuddy（国内版、国际版）、Qoder（国内版 / 国际版）、百度搭子、豆包、有道 LobsterAI、智谱清言、MiniMax（Code 每日签到，签名 HTTP 接口，可从本机 MiniMax Code 客户端导入登录态）、CodeArts（华为云码道：AK/SK 签名的活动签到 + 积分统计，也可走客户端通道）——签到接口按公开实现写成。真实账号联调进度见 [docs/REAL-WORLD-VERIFICATION.md](docs/REAL-WORLD-VERIFICATION.md)：Trae CN、百度搭子、WorkBuddy 国际版是真实签到成功；Qoder 真实只读通过、真实领取到 10:00 窗口未开（`cooldown/not_open`）；豆包真实只读通过、签到被平台风控拒绝（`710010702`）。智谱清言的 token 约 24 小时过期，不自动续期；有道 LobsterAI 只报签到结果，不记余额；CodeArts 与 MiniMax 的真实账号联调待补（接口按公开实现与签名向量核对）
+- **需浏览器 / GUI（4）**：ima、TeleAgent、AS Studio、AutoClaw
 - **待验证（15）**：扣子、讯飞星火、秘塔 AI、天工、百川、360 智脑、知乎直答、夸克、海螺 AI、可灵、即梦、Midjourney、ChatGPT、Claude、Gemini——没发现可靠实现
 - **无签到机制（4）**：文心一言、Kimi、通义千问、腾讯元宝（签到只在手机 App）
 

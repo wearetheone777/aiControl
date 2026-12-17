@@ -470,6 +470,7 @@ class WorkBuddyAdapter(HttpAdapter):
             "activities": self._activities,
             "gifts": self._gifts,
             "travel": self._travel,
+            "buddy_adopt": self._buddy_adopt,
             "buddy_box": self._buddy_box,
             "makeup_card": self._makeup,
             "streak_exchange": self._redeem,
@@ -866,6 +867,52 @@ class WorkBuddyAdapter(HttpAdapter):
             return self._outcome(AdapterResult(result="failed", code="gift_failed", message="礼包没有领成功的项"))
         return self._outcome(AdapterResult(result="ok" if self._done else "already",
                                             message="礼包领取完成" if self._done else "没有可领的礼包或补偿"))
+
+    # ---- 领养 Buddy ----
+    def _buddy_adopt(self, mode: str) -> AdapterResult:
+        """还没有 Buddy 时同意协议并领养第一只（buddy/info → agreement → first）。
+
+        门槛：需要服务端认可 first_buddy 任务完成（参考实现靠对话活跃上报解锁，这里**不伪造上报**）；
+        门槛未达标时上游回 HTTP 400「first_buddy task not completed yet」，记为 already 并说明原因，当天不再重试。
+        """
+        self._begin()
+        info = self._g_call("GET", GROWTH_BASE + "/buddy/info")
+        if not info.business_ok():
+            return self._failed(info, "查 Buddy 档案")
+        buddy = info.dig("buddy")
+        if buddy not in (None, {}, []):
+            name = buddy.get("name") if isinstance(buddy, dict) else str(buddy)
+            return self._outcome(AdapterResult(result="already",
+                                               message=f"已经有 Buddy 了（{name or '已领养'}）"))
+        if mode != "auto":
+            return self._inspect("还没有 Buddy，可以同意协议并领养第一只")
+        agree = self._g_write(GROWTH_BASE + "/buddy/agreement", {"agree": True})
+        if agree is None:
+            return self._outcome(self._capped())
+        if agree.status == 429 or agree.status >= 500:
+            return self._outcome(self._failed(agree, "同意 Buddy 协议"))
+        first = self._g_write(GROWTH_BASE + "/buddy/first", {})
+        if first is None:
+            return self._outcome(self._capped())
+        if first.status == 429 or first.status >= 500:
+            return self._outcome(self._failed(first, "领养 Buddy"))
+        message = _text(first.dig("msg") or first.dig("message"))
+        low = message.lower()
+        if first.status == 400 and ("first_buddy" in low or "task not completed" in low):
+            return self._outcome(AdapterResult(result="already", code="threshold",
+                                                message="领养门槛未达标（需完成一次真实对话后才会开放），本轮跳过"))
+        if not first.business_ok():
+            return self._outcome(AdapterResult(
+                result="failed", code=str(first.business_code() or first.status),
+                message=f"领养 Buddy 失败：{message or first.error(100)}"))
+        self._done = True
+        credit = _num(first.dig("credit"))
+        energy = _num(first.dig("energy"))
+        if credit:
+            self._gain += _int(credit)
+        bits = [f"+{_int(credit)} 积分" if credit else "", f"+{_int(energy)} 能量" if energy else ""]
+        self._note("领养 Buddy 成功" + (("（" + " ".join(b for b in bits if b) + "）") if any(bits) else ""))
+        return self._outcome(AdapterResult(result="ok", message="领养 Buddy 完成"))
 
     # ---- Buddy 盲盒（能量开 Buddy） ----
     def _buddy_box(self, mode: str) -> AdapterResult:

@@ -984,14 +984,17 @@ def row(account_id):
 def test_options_and_choice_validation(desktop):
     workbuddy = {o["key"]: o for o in ch.options("workbuddy")}
     assert set(workbuddy) == {"", "http", "rpc", "cdp"} and all(o["available"] for o in workbuddy.values())
+    # CodeArts 已接入真实 HTTP 适配器（A 级）；没有 HTTP 适配器的平台（ima）仍然是"只能经本机客户端"
     codearts = {o["key"]: o for o in ch.options("codearts")}
-    assert set(codearts) == {"", "http", "cdp"} and codearts["http"]["available"] is False
-    assert "只能经本机客户端" in codearts["http"]["reason"]
+    assert codearts["http"]["available"] is True
+    ima = {o["key"]: o for o in ch.options("ima")}
+    assert set(ima) == {"", "http"} and ima["http"]["available"] is False
+    assert "只能经本机客户端" in ima["http"]["reason"]
     ch.check_choice("workbuddy", "rpc")
     with pytest.raises(ValueError, match="不能用"):
         ch.check_choice("trae", "rpc")
     with pytest.raises(ValueError, match="HTTP 适配器"):
-        ch.check_choice("codearts", "http")
+        ch.check_choice("ima", "http")
 
 
 def test_options_mark_desktop_channels_unusable_on_android(monkeypatch):
@@ -1089,13 +1092,19 @@ def test_chained_adapter_survives_a_backup_that_throws():
     assert res.result == "ok" and chain.history[0]["code"] == "no_endpoint"
 
 
-def test_c_level_platform_uses_the_client_directly(desktop, monkeypatch):
-    built = ch.build(row(account("codearts", "")))
-    assert type(built).__name__ == "DomClientAdapter"
-    monkeypatch.setattr(host, "form", lambda: "android")
-    monkeypatch.setattr(host, "capable", lambda name: name == "http")
+def test_c_level_platform_without_http_adapter_is_unimplemented(desktop, monkeypatch):
+    # ima 是 C 级、没有 HTTP 适配器也没有客户端通道：如实返回"尚未实装"
     from app.adapters.factory import UnimplementedAdapter
-    assert isinstance(ch.build(row(account("codearts", ""))), UnimplementedAdapter)
+    assert isinstance(ch.build(row(account("ima", ""))), UnimplementedAdapter)
+
+
+def test_codearts_uses_http_first_and_falls_back_to_client(desktop, monkeypatch):
+    """CodeArts 现在是 A 级 HTTP 适配器；没填凭据（AK/SK）时自动链回退到本机客户端。"""
+    codearts_acct = account("codearts", "")
+    built = ch.build(row(codearts_acct))
+    assert type(built).__name__ == "ChainedAdapter" and type(built.primary).__name__ == "CodeArtsAdapter"
+    # 指定 cdp 仍然走客户端接管
+    assert type(ch.build(row(account("codearts", "", channel="cdp")))).__name__ == "DomClientAdapter"
 
 
 def test_channel_survives_the_api(client, desktop):

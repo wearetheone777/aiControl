@@ -40,6 +40,9 @@ GIFT_CLAIM = ("POST", "/billing/meter/claim-gift")
 COMP_STATUS = ("POST", "/billing/meter/compensation-status")
 COMP_CLAIM = ("POST", "/billing/meter/claim-compensation")
 BUDDY_QUOTA = ("GET", G + "/buddy/quota")
+BUDDY_INFO = ("GET", G + "/buddy/info")
+BUDDY_AGREEMENT = ("POST", G + "/buddy/agreement")
+BUDDY_FIRST = ("POST", G + "/buddy/first")
 BUDDY_OPEN = ("POST", G + "/buddy/open")
 RESOURCE = ("POST", "/billing/meter/get-user-resource-summary")
 WB_STATUS = ("POST", "/v2/billing/meter/checkin-activity-status")
@@ -288,7 +291,8 @@ def test_inspect_mode_only_sends_queries():
                                     "progress": [{"task_code": "t1", "progress": 1}]})],
               GIFT_STATUS: [ok({"active": True, "claimed": False, "credit_num": 100})],
               COMP_STATUS: [ok({"active": False, "claimed": True})],
-              BUDDY_QUOTA: [ok({"affordable": 1, "max_open_count": 1})]}
+              BUDDY_QUOTA: [ok({"affordable": 1, "max_open_count": 1})],
+              BUDDY_INFO: [ok({"buddy": None})]}
     fake = Fake(routes)
     out = wb(fake).growth({key: "inspect" for key in workbuddy.GROWTH_ITEMS})
     assert set(out) == set(workbuddy.GROWTH_ITEMS)
@@ -503,3 +507,36 @@ def test_buddy_box_skips_when_not_enough_energy():
     fake = Fake({BUDDY_QUOTA: [ok({"affordable": 0, "max_open_count": 1})]})
     res = wb(fake).growth({"buddy_box": "auto"})["buddy_box"]
     assert res.result == "already" and posts(fake) == []
+
+
+# ---------------------------------------------------------------- 领养 Buddy
+def test_buddy_adopt_skips_when_already_has_buddy():
+    fake = Fake({BUDDY_INFO: [ok({"buddy": {"id": 1, "name": "小橘"}})]})
+    res = wb(fake).growth({"buddy_adopt": "inspect"})["buddy_adopt"]
+    assert res.result == "already" and "小橘" in res.message and posts(fake) == []
+
+
+def test_buddy_adopt_inspect_only_queries():
+    fake = Fake({BUDDY_INFO: [ok({"buddy": None})]})
+    res = wb(fake).growth({"buddy_adopt": "inspect"})["buddy_adopt"]
+    assert res.result == "already" and res.detail.get("actionable") and res.writes == 0 and posts(fake) == []
+
+
+def test_buddy_adopt_agrees_then_adopts():
+    fake = Fake({BUDDY_INFO: [ok({"buddy": None})],
+                 BUDDY_AGREEMENT: [ok({})],
+                 BUDDY_FIRST: [ok({"credit": 300, "energy": 8})],
+                 RESOURCE: [ok({"TotalCredits": 1300})]})
+    res = wb(fake).growth({"buddy_adopt": "auto"})["buddy_adopt"]
+    assert (res.result, res.gained_points, res.writes) == ("ok", 300, 2)
+    assert json.loads(fake.requests[1][4]) == {"agree": True}
+    assert json.loads(fake.requests[2][4]) == {}
+    assert "领养 Buddy 成功" in res.message and res.points_after == 1300
+
+
+def test_buddy_adopt_threshold_not_met_is_skipped():
+    fake = Fake({BUDDY_INFO: [ok({"buddy": None})],
+                 BUDDY_AGREEMENT: [ok({})],
+                 BUDDY_FIRST: [(400, {"code": 40001, "msg": "first_buddy task not completed yet"})]})
+    res = wb(fake).growth({"buddy_adopt": "auto"})["buddy_adopt"]
+    assert (res.result, res.code) == ("already", "threshold") and "门槛" in res.message

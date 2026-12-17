@@ -586,8 +586,12 @@ def test_zhipu_needs_a_token_and_a_device_id():
 def test_seed_no_longer_seeds_demo_accounts_for_real_platforms(client):
     seed.seed()
     seeded = {r["platform"] for r in db.all("SELECT DISTINCT platform FROM accounts")}
-    assert seeded == {"codearts"} and not seeded & set(REAL_ADAPTERS)
-    assert db.scalar("SELECT platform FROM lotteries WHERE name LIKE '%每日抽奖'") not in REAL_ADAPTERS
+    # 所有原来放过示例的平台都已实装真实适配器：新库不再播种演示账号
+    assert seeded == set() and not seeded & set(REAL_ADAPTERS)
+    assert seed.SAMPLES == []
+    # 演示抽奖挂在没有真实适配器的平台上；CodeArts 接入真实适配器后，演示抽奖换个平台
+    lottery_platform = db.scalar("SELECT platform FROM lotteries WHERE name LIKE '%每日抽奖'")
+    assert lottery_platform not in REAL_ADAPTERS
 
 
 def test_untouched_demo_accounts_from_old_seeds_keep_working_as_demos(client):
@@ -601,7 +605,7 @@ def test_untouched_demo_accounts_from_old_seeds_keep_working_as_demos(client):
     real = account("doubao", D_COOKIE, alias="真号")
     untouched = db.scalar("SELECT id FROM accounts WHERE alias = '智谱清言-演示' AND id != ?", (edited,))
 
-    assert seed.retire_demos() == 3 and seed.retire_demos() == 0      # 幂等
+    assert seed.retire_demos() == 4 and seed.retire_demos() == 0      # 幂等（含 CodeArts 旧示例）
     stored = {r["id"]: json.loads(security.decrypt(r["credential_ref"])) for r in db.all("SELECT id, credential_ref FROM accounts")}
     assert stored[edited] == {**seed._RETIRED[0][2], "points": 999}   # 用户改过的账号不动
     assert stored[real] == D_COOKIE and stored[untouched]["mock"] is True
@@ -618,7 +622,7 @@ def test_untouched_demo_accounts_from_old_seeds_keep_working_as_demos(client):
 def test_renamed_old_demo_account_still_marked_as_demo(client):
     """用户改过别名 / 平台的旧演示账号，凭据形状没动也要补上 mock 标记，不能被真实适配器当成真号。"""
     renamed = db.insert("accounts", {"platform": "trae", "alias": "Trae-工作号", "status": "active",
-                                     "credential_ref": json.dumps(seed.SAMPLES[0][2]), "created_at": db.now()})
+                                     "credential_ref": json.dumps(seed._RETIRED[0][2]), "created_at": db.now()})
     assert seed.retire_demos() == 1
     stored = json.loads(security.decrypt(
         db.one("SELECT credential_ref FROM accounts WHERE id = ?", (renamed,))["credential_ref"]))
