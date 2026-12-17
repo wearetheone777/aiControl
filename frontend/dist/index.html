@@ -5,6 +5,20 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f6f7f9">
 <title>aiControl · AI 签到管理平台</title>
+<script>
+/* 主题在首屏渲染前确定：localStorage 里存了 light/dark 就用它，否则跟随系统 */
+(function () {
+  try {
+    var t = localStorage.getItem('aic_theme');
+    if (t !== 'light' && t !== 'dark') {
+      t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    document.documentElement.setAttribute('data-theme', t);
+    var m = document.querySelector('meta[name="theme-color"]');
+    if (m) m.setAttribute('content', t === 'dark' ? '#0f1115' : '#f6f7f9');
+  } catch (e) {}
+})();
+</script>
 <link rel="icon" type="image/png" href="/app-icon.png">
 <link rel="apple-touch-icon" href="/app-icon.png">
 <link rel="stylesheet" href="/css/app.css">
@@ -36,6 +50,7 @@
     <header class="topbar">
       <div><h1 id="page-title">总览</h1><p id="page-sub">今日签到与积分全景</p></div>
       <div class="actions">
+        <button id="btn-theme" class="btn" title="切换浅色 / 深色" aria-label="切换浅色 / 深色"><span data-icon="moon"></span><span class="btn-text">深色</span></button>
         <button id="btn-expire" class="btn" title="过期检查" aria-label="过期检查"><span data-icon="bell"></span><span class="btn-text">过期检查</span></button>
         <button id="btn-checkin" class="btn primary" title="立即签到" aria-label="立即签到"><span data-icon="play"></span><span class="btn-text">立即签到</span></button>
         <button id="btn-password" class="btn" title="修改密码" aria-label="修改密码" hidden><span data-icon="lock"></span><span class="btn-text">修改密码</span></button>

@@ -13,6 +13,7 @@ from .. import config, db
 STRATEGIES = {"expire": "最早过期优先", "balance": "余额最多优先", "round": "轮询",
               "weighted": "加权随机（余额 × 成功率）", "p2c": "P2C（成功率 / 延迟二选一）"}
 DEFAULT_POOL_ORDER = ["workbuddy", "trae", "qoder", "codearts"]
+KNOWN_POOLS = ("workbuddy", "trae", "qoder", "codearts")
 KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
         "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
         "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds")
@@ -68,9 +69,28 @@ def update(body: dict) -> dict:
             changes[key] = pools
         elif key == "gateway_model_routes":
             if not isinstance(value, dict):
-                raise ValueError("gateway_model_routes 要是一个对象（模型名 → 池）")
-            changes[key] = {str(k).strip(): str(v).strip().lower() for k, v in value.items()
-                            if str(k).strip() and str(v).strip()}
+                raise ValueError("gateway_model_routes 要是一个对象（模型名 → 池，或模型名 → {pool, model}）")
+            routes = {}
+            for model, target in value.items():
+                name = str(model).strip()
+                if not name or target is None:
+                    continue
+                if isinstance(target, dict):
+                    pool = str(target.get("pool") or "").strip().lower()
+                    upstream = str(target.get("model") or "").strip()
+                    if not pool and not upstream:
+                        continue
+                    if pool and pool not in KNOWN_POOLS:
+                        raise ValueError(f"模型路由「{name}」的池不认识：{pool}")
+                    routes[name] = ({"pool": pool} if pool else {}) | ({"model": upstream} if upstream else {})
+                else:
+                    pool = str(target).strip().lower()
+                    if not pool:
+                        continue
+                    if pool not in KNOWN_POOLS:
+                        raise ValueError(f"模型路由「{name}」的池不认识：{pool}")
+                    routes[name] = pool
+            changes[key] = routes
         else:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"{key} 要是一个整数")
@@ -101,3 +121,22 @@ def listen_is_loopback() -> bool:
 def public() -> dict:
     return {"settings": snapshot(), "strategies": STRATEGIES, "defaults": DEFAULTS, "ranges": RANGES,
             "pools": DEFAULT_POOL_ORDER, "loopback": listen_is_loopback()}
+
+
+def route_for(model: str) -> dict:
+    """模型路由：把公开模型名解析成 {"pool": 池或空, "model": 上游真实模型名或空}。
+
+    支持两种写法：字符串（只指定池）和对象 {"pool": ..., "model": ...}（同时改写上游模型名）。
+    精确匹配优先；再尝试去掉 "公开模型/" 前缀后的模型名。
+    """
+    routes = get("gateway_model_routes") or {}
+    name = str(model or "").strip()
+    target = routes.get(name)
+    if target is None and "/" in name:
+        target = routes.get(name.split("/", 1)[1])
+    if isinstance(target, str):
+        return {"pool": target.strip().lower(), "model": ""}
+    if isinstance(target, dict):
+        return {"pool": str(target.get("pool") or "").strip().lower(),
+                "model": str(target.get("model") or "").strip()}
+    return {"pool": "", "model": ""}

@@ -26,8 +26,11 @@ function syncChannelHint() {
 // P14：账号列表的本地筛选（搜索 + 状态）。筛选状态放在页面级变量里，切换页面回来还在
 let _acctQuery = '';
 let _acctFilter = 'all';
+let _acctGroup = '';          // 按分组筛选：'' 全部；'__none__' 未分组；其余是分组名
+let _acctTag = '';            // 按标签筛选：'' 全部；其余是标签名
+let _acctSel = new Set();     // 多选：当前勾选的账号 id
 
-function accountMatches(a, q, filter) {
+function accountMatches(a, q, filter, group, tag) {
   if (filter && filter !== 'all') {
     if (filter === 'expired' || filter === 'restricted') { if (a.status !== filter) return false; }
     else if (filter === 'disabled') { if (a.status === 'active' || a.status === 'expired' || a.status === 'restricted') return false; }
@@ -35,14 +38,51 @@ function accountMatches(a, q, filter) {
     else if (filter === 'ok') { if (!(a.success_list || []).length) return false; }
     else if (filter === 'pending') { if (a.status !== 'active' || a.today_result) return false; }
   }
+  if (group) {
+    if (group === '__none__') { if ((a.group_name || '').trim()) return false; }
+    else if ((a.group_name || '') !== group) return false;
+  }
+  if (tag && !((a.tags || []).includes(tag))) return false;
   const text = (q || '').trim().toLowerCase();
   if (!text) return true;
-  return [a.alias, a.platform, a.platform_name, a.status].some(v => String(v || '').toLowerCase().includes(text));
+  return [a.alias, a.platform, a.platform_name, a.status, a.group_name, ...(a.tags || [])]
+    .some(v => String(v || '').toLowerCase().includes(text));
+}
+
+function groupOptions(accts, groups) {
+  const names = new Set((groups || []).map(x => x.name));
+  accts.forEach(a => { if ((a.group_name || '').trim()) names.add(a.group_name); });
+  return [...names].sort();
+}
+
+function tagOptions(accts, tags) {
+  const names = new Set((tags || []).map(x => x.name));
+  accts.forEach(a => (a.tags || []).forEach(t => names.add(t)));
+  return [...names].sort();
+}
+
+function batchBar(shown, total) {
+  const n = _acctSel.size;
+  if (!shown.length) return '';
+  const btn = (act, label, cls = '') => `<button class="btn sm ${cls}" type="button" data-act="${act}">${label}</button>`;
+  return `<div class="batch-bar${n ? ' active' : ''}">
+    <label class="check inline"><input type="checkbox" id="acct-select-all"${shown.length && shown.every(a => _acctSel.has(a.id)) ? ' checked' : ''}><span>全选当前 ${shown.length} 个</span></label>
+    <span class="hint" data-role="batch-count">${n ? `已选 ${n} 个` : '勾选账号后可批量操作'}</span>
+    <span class="batch-actions">
+      ${btn('batch-checkin', `${Icon('play', 13)}批量签到`)}${btn('batch-probe', `${Icon('check', 13)}批量测试`)}
+      ${btn('batch-enable', '启用')}${btn('batch-disable', '停用')}
+      ${btn('batch-group', '设分组')}${btn('batch-tags', '设标签')}${btn('batch-delete', `${Icon('x', 13)}删除`, 'ghost danger')}
+      ${n ? btn('batch-clear', '取消选择', 'ghost') : ''}
+    </span>
+  </div>`;
 }
 
 async function pageAccounts() {
-  const [accts] = await Promise.all([API.accounts(), getPlatforms()]);
-  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter));
+  const [accts, groups] = await Promise.all([API.accounts(), API.accountGroups().catch(() => ({ groups: [], tags: [] }))]);
+  // 清理已经不存在的勾选（账号被删 / 换页后）
+  const alive = new Set(accts.map(a => a.id));
+  [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
+  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter, _acctGroup, _acctTag));
   const rows = shown.map(a => {
     let status;
     if (a.status === 'expired') status = tag('no_session');
@@ -56,9 +96,13 @@ async function pageAccounts() {
     const tier = a.real || !TIER_SHORT[a.tier] ? '' : ` · ${TIER_SHORT[a.tier]}`;
     // 指定过通道的账号在名字下面标出来：经客户端签的用的是客户端里当前登录的账号，和凭据无关
     const via = a.channel ? `<small>经${esc(CHANNEL_NAME[a.channel] || a.channel)}</small>` : '';
+    const grp = a.group_name ? `<span class="chip" title="分组">${esc(a.group_name)}</span> ` : '';
+    const tg = (a.tags || []).map(t => `<span class="chip" title="标签">${esc(t)}</span> `).join('');
+    const meta = (grp || tg) ? `<small class="acct-meta">${grp}${tg}</small>` : '';
     const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
     return `<tr>
-      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${esc(a.platform_name || a.platform)}${esc(tier)}</small>${via}</div></div></td>
+      <td><input class="acct-check" type="checkbox" data-acct-check="${a.id}"${_acctSel.has(a.id) ? ' checked' : ''} aria-label="选择 ${esc(a.alias)}"></td>
+      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${esc(a.platform_name || a.platform)}${esc(tier)}</small>${via}${meta}</div></div></td>
       <td>${status}</td>
       <td>${a.today_gained > 0 ? `<span class="pos">+${a.today_gained}</span>` : '<span class="muted">—</span>'}</td>
       <td class="num muted">${a.points_before ?? '—'}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${a.points_after ?? '—'}</b></td>
@@ -68,17 +112,26 @@ async function pageAccounts() {
     </tr>`;
   }).join('');
   const filters = [['all', '全部'], ['pending', '今日未签到'], ['failed', '有失败'], ['expired', '登录失效'], ['restricted', '受限'], ['disabled', '已停用']];
+  const groupsList = groupOptions(accts, groups.groups);
+  const tagsList = tagOptions(accts, groups.tags);
+  const groupSel = `<select id="acct-group-filter" data-change="acct-group" aria-label="按分组筛选"><option value="">全部分组</option>${
+    groupsList.map(n => `<option value="${esc(n)}"${_acctGroup === n ? ' selected' : ''}>${esc(n)}</option>`).join('')
+  }<option value="__none__"${_acctGroup === '__none__' ? ' selected' : ''}>未分组</option></select>`;
+  const tagSel = tagsList.length ? `<select id="acct-tag-filter" data-change="acct-tag" aria-label="按标签筛选"><option value="">全部标签</option>${
+    tagsList.map(n => `<option value="${esc(n)}"${_acctTag === n ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>` : '';
+  const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag;
   const filterBar = `<div class="account-filter">
-      <input id="acct-search" type="search" placeholder="搜索账号 / 平台…" value="${esc(_acctQuery)}" data-change="acct-search" aria-label="搜索账号">
+      <input id="acct-search" type="search" placeholder="搜索账号 / 平台 / 标签…" value="${esc(_acctQuery)}" data-change="acct-search" aria-label="搜索账号">
+      ${groupsList.length ? groupSel : ''}${tagSel}
       ${filters.map(([k, label]) => `<button class="chip chip-btn${_acctFilter === k ? ' active' : ''}" type="button" data-act="filter-accounts" data-arg="${k}">${label}</button>`).join('')}
-      ${(_acctQuery || _acctFilter !== 'all') ? `<button class="btn sm ghost" data-act="clear-account-filter">清除</button>` : ''}
+      ${filtering ? `<button class="btn sm ghost" data-act="clear-account-filter">清除</button>` : ''}
     </div>`;
   return `<div class="card">
     <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个${shown.length !== accts.length ? ` · 显示 ${shown.length} 个` : ''}</span>
       <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button></div>
-    <div class="card-b" style="padding-top:8px">${accts.length ? filterBar : ''}<div class="table-wrap"><table>
-      <thead><tr><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
-      <tbody>${rows || emptyRow(7, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
+    <div class="card-b" style="padding-top:8px">${accts.length ? filterBar + batchBar(shown, accts.length) : ''}<div class="table-wrap"><table>
+      <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
+      <tbody>${rows || emptyRow(8, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
     </table></div></div>
   </div>`;
 }
@@ -383,6 +436,10 @@ async function openAddAccount() {
     <label class="field">平台<select id="add-platform" data-change="add-platform">${platformOptions()}</select></label>
     <div id="add-platform-body"></div>
     <label class="field">账号名称<input id="add-alias" placeholder="例如：主号、工作号" maxlength="40"></label>
+    <div class="form-grid">
+      <label class="field">分组（可选）<input id="add-group" placeholder="例如：工作号" maxlength="40"></label>
+      <label class="field">标签（可选，逗号分隔）<input id="add-tags" placeholder="例如：主力, 付费" maxlength="120"></label>
+    </div>
     <div class="form-grid" id="add-cred"></div>
     <div class="form-foot stick"><span class="hint">凭据在本机加密保存，不会回显。</span>
       <span style="display:flex;gap:8px"><button class="btn" data-act="save-account">保存</button>
@@ -564,6 +621,10 @@ async function saveAccount(btn) {
   const body = { platform: platform.key, alias, credential_ref: credential || '' };
   const channel = document.getElementById('acct-channel')?.value;
   if (channel) body.channel = channel;
+  const group = (document.getElementById('add-group')?.value || '').trim();
+  if (group) body.group_name = group;
+  const tags = (document.getElementById('add-tags')?.value || '').trim();
+  if (tags) body.tags = tags;
   try {
     const a = await withLoading(btn, () => API.addAccount(body));
     closeModal();

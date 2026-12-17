@@ -36,6 +36,36 @@ async function render(page) {
   }
 }
 
+// P0 批量操作：把勾选的账号 id 发给 /api/accounts/batch，汇总结果并用 toast 报告
+async function runBatch(btn, action, extra = {}) {
+  const ids = [..._acctSel];
+  if (!ids.length) return toast('先勾选账号', 'err');
+  const labels = { checkin: '批量签到', probe: '批量测试', enable: '批量启用', disable: '批量停用',
+    delete: '批量删除', group: '设置分组', tags: '设置标签' };
+  try {
+    const r = await withLoading(btn, () => API.batchAccounts({ ids, action, ...extra }));
+    const okCount = (r.data || []).filter(x => x.ok).length;
+    toast(`${labels[action] || action}：完成 ${okCount}/${ids.length}`);
+    if (action === 'delete') _acctSel.clear();
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function openBatchPrompt(title, label, placeholder, onSubmit) {
+  openModal(title, `<label class="field">${esc(label)}<input id="batch-value" placeholder="${esc(placeholder)}" maxlength="120"></label>
+    <div class="form-foot stick"><button class="btn" data-act="close-modal">取消</button>
+      <button class="btn primary" id="batch-ok">${Icon('check', 14)}应用</button></div>`);
+  const input = document.getElementById('batch-value');
+  const submit = async () => {
+    const value = input.value.trim();
+    closeModal();
+    await onSubmit(value);
+  };
+  document.getElementById('batch-ok').addEventListener('click', submit);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+  input.focus();
+}
+
 const ACT = {
   go: el => render(el.dataset.arg),
   detail: el => openAccountDetail(+el.dataset.id),
@@ -87,7 +117,30 @@ const ACT = {
   // 自动备份（P14）：立即备份 / 从自动备份还原
   // P14 账号筛选：状态 chip 与搜索框
   'filter-accounts': el => { _acctFilter = el.dataset.arg || 'all'; render(current); },
-  'clear-account-filter': () => { _acctQuery = ''; _acctFilter = 'all'; render(current); },
+  'clear-account-filter': () => { _acctQuery = ''; _acctFilter = 'all'; _acctGroup = ''; _acctTag = ''; render(current); },
+  // P0 批量操作：对勾选的账号执行 checkin / probe / enable / disable / delete / group / tags
+  'batch-clear': () => { _acctSel.clear(); render(current); },
+  'batch-checkin': el => runBatch(el, 'checkin'),
+  'batch-probe': el => runBatch(el, 'probe'),
+  'batch-enable': el => runBatch(el, 'enable'),
+  'batch-disable': el => runBatch(el, 'disable'),
+  'batch-delete': el => {
+    if (!_acctSel.size) return toast('先勾选要删除的账号', 'err');
+    if (!confirm(`删除选中的 ${_acctSel.size} 个账号？签到记录、积分流水会一起删除，不能恢复。`)) return;
+    runBatch(el, 'delete');
+  },
+  'batch-group': el => {
+    if (!_acctSel.size) return toast('先勾选要分组的账号', 'err');
+    openBatchPrompt('设分组', '分组名（留空 = 移出分组）', '工作号', async val => {
+      await runBatch(el, 'group', { group_name: val });
+    });
+  },
+  'batch-tags': el => {
+    if (!_acctSel.size) return toast('先勾选要设标签的账号', 'err');
+    openBatchPrompt('设标签', '标签（逗号分隔，留空 = 清空标签）', '主力, 常用', async val => {
+      await runBatch(el, 'tags', { tags: val });
+    });
+  },
   'run-auto-backup': el => withLoading(el, async () => {
     try { const r = await API.runAutoBackup(); toast(r.message); await render(current); }
     catch (err) { toast(err.message, 'err'); }
@@ -320,8 +373,9 @@ const ACT = {
   'gw-create-key': el => createKey(el),
   'gw-add-route': () => {
     const box = document.getElementById('gw-routes');
-    box.insertAdjacentHTML('beforeend', '<div class="field-row" data-route-row><input data-rm placeholder="模型名" maxlength="60">'
-      + '<input data-rp placeholder="池，如 workbuddy" maxlength="20"></div>');
+    box.insertAdjacentHTML('beforeend', '<div class="field-row" data-route-row><input data-rm placeholder="公开模型名" maxlength="60">'
+      + '<input data-rp placeholder="池，如 workbuddy" maxlength="20">'
+      + '<input data-ru placeholder="上游模型名（可空）" maxlength="60"></div>');
     box.lastElementChild.querySelector('[data-rm]').focus();
   },
   'gw-toggle-key': el => withLoading(el, async () => {
@@ -523,6 +577,32 @@ modalRoot.addEventListener('change', e => {
   if (e.target.dataset.change === 'acct-channel') syncChannelHint();
   if (e.target.closest('#task-form')) syncTaskEditor();
 });
+// 账号页的下拉筛选（分组 / 标签）与批量勾选
+content.addEventListener('change', async e => {
+  const ch = e.target.dataset.change;
+  if (ch === 'acct-group') { _acctGroup = e.target.value || ''; await render(current); return; }
+  if (ch === 'acct-tag') { _acctTag = e.target.value || ''; await render(current); return; }
+  if (e.target.id === 'acct-select-all') {
+    const checked = e.target.checked;
+    document.querySelectorAll('[data-acct-check]').forEach(cb => {
+      const id = +cb.dataset.acctCheck;
+      if (checked) _acctSel.add(id); else _acctSel.delete(id);
+    });
+    await render(current);
+    return;
+  }
+  if (e.target.dataset && e.target.dataset.acctCheck !== undefined) {
+    const id = +e.target.dataset.acctCheck;
+    if (e.target.checked) _acctSel.add(id); else _acctSel.delete(id);
+    // 只更新批量栏文字，不必整页重绘（避免丢失滚动位置）
+    const bar = document.querySelector('.batch-bar');
+    if (bar) {
+      bar.classList.toggle('active', _acctSel.size > 0);
+      const hint = bar.querySelector('[data-role="batch-count"]');
+      if (hint) hint.textContent = _acctSel.size ? `已选 ${_acctSel.size} 个` : '勾选账号后可批量操作';
+    }
+  }
+});
 modalRoot.addEventListener('input', e => { if (e.target.id === 'task-cron') syncCronHint(); });
 // 账号搜索：输入即筛，记下关键词，重新渲染列表时保留；焦点不丢靠渲染后还原
 let _acctSearchTimer = null;
@@ -605,6 +685,35 @@ document.querySelectorAll('.nav-item').forEach(a => {
   const go = () => render(a.dataset.page);
   a.addEventListener('click', go);
   a.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+});
+
+// ---- 暗色模式（P0）：localStorage 记住选择；没选过跟随系统
+function currentTheme() { return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'; }
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.setAttribute('content', theme === 'dark' ? '#0f1115' : '#f6f7f9');
+  const btn = document.getElementById('btn-theme');
+  if (btn) {
+    btn.querySelector('[data-icon]').innerHTML = svgOf(theme === 'dark' ? 'sun' : 'moon');
+    const label = btn.querySelector('.btn-text');
+    if (label) label.textContent = theme === 'dark' ? '浅色' : '深色';
+  }
+}
+try {
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', ev => {
+      if (!localStorage.getItem('aic_theme')) { applyTheme(ev.matches ? 'dark' : 'light'); if (appReady) render(current); }
+    });
+  }
+} catch (e) {}
+applyTheme(currentTheme());
+document.getElementById('btn-theme').addEventListener('click', () => {
+  const next = currentTheme() === 'dark' ? 'light' : 'dark';
+  try { localStorage.setItem('aic_theme', next); } catch (e) {}
+  applyTheme(next);
+  // 趋势图是内联 SVG：重绘当前页让新主题的变量生效（render 很快，数据不变）
+  if (appReady) render(current);
 });
 
 document.getElementById('btn-checkin').addEventListener('click', e => withLoading(e.currentTarget, async () => {

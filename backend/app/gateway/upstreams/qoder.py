@@ -132,8 +132,8 @@ def build_messages(req) -> list:
 
 def build_body(req, ctx, last_user: str) -> dict:
     request_id = str(uuid.uuid4())
-    record = hashlib.sha256(f"qoder-record|{req.model}|{last_user}".encode("utf-8")).hexdigest()[:16]
-    session = hashlib.sha256(f"qoder-session|{ctx.uid}|{req.model}".encode("utf-8")).hexdigest()[:16] + "-" + uuid.uuid4().hex[:8]
+    record = hashlib.sha256(f"qoder-record|{req.model_for_upstream}|{last_user}".encode("utf-8")).hexdigest()[:16]
+    session = hashlib.sha256(f"qoder-session|{ctx.uid}|{req.model_for_upstream}".encode("utf-8")).hexdigest()[:16] + "-" + uuid.uuid4().hex[:8]
     parameters: dict = {"max_tokens": min(int(req.max_tokens or MAX_OUTPUT_TOKENS), MAX_OUTPUT_TOKENS)}
     if req.raw.get("reasoning_effort"):
         parameters["reasoning_effort"] = str(req.raw["reasoning_effort"])
@@ -147,10 +147,10 @@ def build_body(req, ctx, last_user: str) -> dict:
                                                        "parameters": t.parameters or {}}} for t in req.tools],
             "parameters": parameters,
             "chat_context": {"chatPrompt": "", "imageUrls": None,
-                             "extra": {"context": [], "modelConfig": {"key": req.model, "is_reasoning": False},
+                             "extra": {"context": [], "modelConfig": {"key": req.model_for_upstream, "is_reasoning": False},
                                        "originalContent": last_user},
                              "features": [], "text": last_user},
-            "model_config": {"key": req.model, "is_reasoning": False, "is_vl": False, "source": "system",
+            "model_config": {"key": req.model_for_upstream, "is_reasoning": False, "is_vl": False, "source": "system",
                              "format": "openai"},
             "business": {"product": "cli", "version": "1.0.0", "type": "agent", "stage": "start",
                          "id": str(uuid.uuid4()), "name": last_user[:30],
@@ -207,7 +207,7 @@ class QoderUpstream:
             "Cosy-Organization-Tags": "",
             "Login-Version": LOGIN_VERSION,
             "X-Request-Id": str(uuid.uuid4()),
-            "x-model-key": req.model,
+            "x-model-key": req.model_for_upstream,
             "x-model-source": str(ctx.extra.get("source") or "system"),
         }
         return Prepared(url=HOST + CHAT_PATH, headers=headers, body={}, body_bytes=encoded)

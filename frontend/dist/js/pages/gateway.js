@@ -51,10 +51,14 @@ function gatewaySettings(state) {
       <label class="field">跨池顺序（逗号分隔，靠前的先用）
         <input data-gw="gateway_pool_order" value="${esc((s.gateway_pool_order || []).join(', '))}"></label>
       <div class="section-h" style="margin-top:18px"><span>模型路由</span>
-        <span class="card-hint">把某个模型名固定指到某个池，优先于跨池顺序</span></div>
-      <div id="gw-routes">${routes.length ? routes.map(([model, p]) =>
-        `<div class="field-row" data-route-row><input data-rm value="${esc(model)}" placeholder="模型名" maxlength="60">
-          <input data-rp value="${esc(p)}" placeholder="池，如 workbuddy" maxlength="20"></div>`).join('') : ''}</div>
+        <span class="card-hint">把公开模型名指到某个池并（可选）改写上游模型名；优先于跨池顺序，也列在 /v1/models</span></div>
+      <div id="gw-routes">${routes.length ? routes.map(([model, target]) => {
+        const pool = typeof target === 'string' ? target : (target.pool || '');
+        const up = typeof target === 'string' ? '' : (target.model || '');
+        return `<div class="field-row" data-route-row><input data-rm value="${esc(model)}" placeholder="公开模型名" maxlength="60">
+          <input data-rp value="${esc(pool)}" placeholder="池，如 workbuddy" maxlength="20">
+          <input data-ru value="${esc(up)}" placeholder="上游模型名（可空）" maxlength="60"></div>`;
+      }).join('') : ''}</div>
       <div class="form-foot"><span class="hint">改完点保存；下一批请求就按新设置选号。</span>
         <button class="btn" type="button" data-act="gw-add-route">${Icon('zap', 13)}加一条路由</button>
         <button class="btn primary" type="button" data-act="save-gateway">${Icon('check', 14)}保存网关设置</button></div>
@@ -200,8 +204,10 @@ async function saveGateway(btn) {
   const routes = {};
   document.querySelectorAll('#gw-routes [data-route-row]').forEach(row => {
     const model = row.querySelector('[data-rm]').value.trim();
-    const target = row.querySelector('[data-rp]').value.trim();
-    if (model && target) routes[model] = target;
+    const pool = row.querySelector('[data-rp]').value.trim().toLowerCase();
+    const upstream = (row.querySelector('[data-ru]')?.value || '').trim();
+    if (!model || (!pool && !upstream)) return;
+    routes[model] = upstream ? { ...(pool ? { pool } : {}), model: upstream } : pool;
   });
   body.gateway_model_routes = routes;
   try {

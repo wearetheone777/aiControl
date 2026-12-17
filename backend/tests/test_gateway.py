@@ -869,3 +869,38 @@ def test_real_httpx_non_stream_aggregates(live_client, monkeypatch):
     message = out.json()["choices"][0]["message"]
     assert message["tool_calls"][0]["function"] == {"name": "f", "arguments": '{"a":1}'}
     assert out.json()["choices"][0]["finish_reason"] == "tool_calls"
+
+
+# ---------------------------------------------------------------- P0：模型路由与别名
+def test_model_route_alias_rewrites_upstream_model_and_keeps_public_name(gateway_on):
+    account("workbuddy", alias="甲")
+    gw.update({"gateway_model_routes": {"gpt-5-mini": {"pool": "workbuddy", "model": "wb-real"}}})
+    FakeClient.responses = [FakeStream(sse(["好"]))]
+    r = gateway_on.post("/gateway/v1/chat/completions", json=body(model="gpt-5-mini", stream=False))
+    assert r.status_code == 200
+    sent = FakeClient.calls[0]["body"]
+    assert sent["model"] == "wb-real"                    # 上游收到真实模型名
+    # 响应与用量仍用公开模型名，便于按 Key / 模型统计
+    assert r.json()["model"] == "gpt-5-mini"
+    row = db.one("SELECT model, pool FROM gateway_usage ORDER BY id DESC LIMIT 1")
+    assert (row["model"], row["pool"]) == ("gpt-5-mini", "workbuddy")
+
+
+def test_model_route_string_limits_pool_and_rejects_unknown_pool():
+    with pytest.raises(ValueError, match="池不认识"):
+        gw.update({"gateway_model_routes": {"x": "nope"}})
+    saved = gw.update({"gateway_model_routes": {"a": "workbuddy", "b": {"pool": "trae", "model": "t-1"}}})
+    assert saved["gateway_model_routes"]["a"] == "workbuddy"
+    assert gw.route_for("a") == {"pool": "workbuddy", "model": ""}
+    assert gw.route_for("b") == {"pool": "trae", "model": "t-1"}
+    assert gw.route_for("unknown") == {"pool": "", "model": ""}
+    # 去掉前缀后的名字也认
+    assert gw.route_for("x/b") == {"pool": "trae", "model": "t-1"}
+
+
+def test_gateway_models_lists_route_aliases(client):
+    enable()
+    account("workbuddy", alias="甲")
+    gw.update({"gateway_model_routes": {"my-alias": {"pool": "workbuddy", "model": "wb-real"}}})
+    ids = [m["id"] for m in client.get("/gateway/v1/models").json()["data"]]
+    assert "my-alias" in ids

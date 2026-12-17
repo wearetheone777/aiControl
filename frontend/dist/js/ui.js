@@ -54,7 +54,8 @@ function closeModal() {
   document.removeEventListener('keydown', _onEsc);
 }
 
-const AVATAR_COLORS = [['#edf1fe', '#4f6bf5'], ['#e6f6ed', '#16985a'], ['#fff1dc', '#d0770a'], ['#fdecec', '#e0474c'], ['#f1ecfe', '#7357d6'], ['#e4f5f8', '#0f8ba5']];
+// 头像底色 / 字色跟随主题（暗色模式由 CSS 变量覆盖）
+const AVATAR_COLORS = [1, 2, 3, 4, 5, 6].map(i => [`var(--avatar-bg-${i})`, `var(--avatar-fg-${i})`]);
 function avatar(name, key = '') {
   let h = 0;
   for (const ch of (key || name || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -165,23 +166,23 @@ function renderChart(root, pts, opts = {}) {
     const every = iw / pts.length < 48 ? 2 : 1;
     const [lx, ly] = P[P.length - 1];
     const parts = [
-      `<defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#4f6bf5" stop-opacity=".2"/><stop offset="1" stop-color="#4f6bf5" stop-opacity="0"/></linearGradient></defs>`,
-      `<line x1="${pl}" x2="${w - pr}" y1="${pt}" y2="${pt}" stroke="#f0f2f5" stroke-dasharray="3 5"/>`,
-      `<line x1="${pl}" x2="${w - pr}" y1="${base}" y2="${base}" stroke="#e9ebef"/>`,
+      `<defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".2"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>`,
+      `<line x1="${pl}" x2="${w - pr}" y1="${pt}" y2="${pt}" stroke="var(--grid)" stroke-dasharray="3 5"/>`,
+      `<line x1="${pl}" x2="${w - pr}" y1="${base}" y2="${base}" stroke="var(--axis)"/>`,
       `<text x="${pl - 10}" y="${pt + 4}" text-anchor="end" class="ax">${max}</text>`,
       `<text x="${pl - 10}" y="${base + 4}" text-anchor="end" class="ax">0</text>`,
       `<path d="${line} L${lx},${base} L${P[0][0]},${base} Z" fill="url(#${gid})"/>`,
-      `<path d="${line}" fill="none" stroke="#4f6bf5" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>`,
+      `<path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>`,
       ...P.map(([x, y], i) => pts[i].observed === false
-        ? `<circle cx="${x}" cy="${y}" r="2.5" fill="#fff" stroke="#d5daea" stroke-width="2"/>`
-        : `<circle cx="${x}" cy="${y}" r="3" fill="#fff" stroke="#aab7fb" stroke-width="2"/>`),
-      ...(pts[P.length - 1].value > 0 ? [`<circle cx="${lx}" cy="${ly}" r="10" fill="#4f6bf5" opacity=".14"/>`,
-        `<circle cx="${lx}" cy="${ly}" r="4.5" fill="#4f6bf5"/>`,
+        ? `<circle cx="${x}" cy="${y}" r="2.5" fill="var(--dot-bg)" stroke="var(--dot-stroke)" stroke-width="2"/>`
+        : `<circle cx="${x}" cy="${y}" r="3" fill="var(--dot-bg)" stroke="var(--dot-stroke-2)" stroke-width="2"/>`),
+      ...(pts[P.length - 1].value > 0 ? [`<circle cx="${lx}" cy="${ly}" r="10" fill="var(--accent)" opacity=".14"/>`,
+        `<circle cx="${lx}" cy="${ly}" r="4.5" fill="var(--accent)"/>`,
         `<text x="${lx}" y="${ly - 14}" text-anchor="end" class="ax val">${pts[P.length - 1].value}</text>`] : []),
       ...pts.map((p, i) => i % every ? '' : `<text x="${P[i][0]}" y="${H - 6}" text-anchor="middle" class="ax">${esc(p.label)}</text>`),
-      `<line class="guide" y1="${pt - 4}" y2="${base}" stroke="#b9c3fb" stroke-dasharray="3 4" opacity="0"/>`,
-      `<circle class="halo" r="10" fill="#4f6bf5" opacity="0"/>`,
-      `<circle class="hdot" r="4.5" fill="#fff" stroke="#4f6bf5" stroke-width="2.5" opacity="0"/>`,
+      `<line class="guide" y1="${pt - 4}" y2="${base}" stroke="var(--guide)" stroke-dasharray="3 4" opacity="0"/>`,
+      `<circle class="halo" r="10" fill="var(--accent)" opacity="0"/>`,
+      `<circle class="hdot" r="4.5" fill="var(--dot-bg)" stroke="var(--accent)" stroke-width="2.5" opacity="0"/>`,
     ];
     root.innerHTML = `<svg width="100%" height="100%">${parts.join('')}</svg><div class="chart-tip"></div>`;
     const svg = root.querySelector('svg'), tip = root.querySelector('.chart-tip');

@@ -114,7 +114,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     last_checkin_at DATETIME,
     created_at DATETIME,
     -- 签到通道：'' 自动 / http / rpc / cdp / gui（见 services/channel_service.py）
-    channel TEXT NOT NULL DEFAULT ''
+    channel TEXT NOT NULL DEFAULT '',
+    group_name TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS checkin_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -345,6 +347,8 @@ _MIGRATIONS = (
     ("point_expiries", "source", "TEXT NOT NULL DEFAULT 'reported'"),
     ("point_expiries", "ref_id", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "channel", "TEXT NOT NULL DEFAULT ''"),
+    ("accounts", "group_name", "TEXT NOT NULL DEFAULT ''"),
+    ("accounts", "tags", "TEXT NOT NULL DEFAULT '[]'"),
     # P11 数据归属：所有业务表都加可空 owner_id，老库回填给第一位管理员的 owner_id（见 migrate 末尾）
     *((table, "owner_id", "INTEGER NOT NULL DEFAULT 0") for table in (
         "users", "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "action_records",

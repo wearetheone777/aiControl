@@ -83,8 +83,7 @@ def pool_order(req: internal.ChatRequest) -> list[str]:
     registered = upstreams.available_pools()
     if req.pool and req.pool in registered:
         return [req.pool]
-    routes_map = gw.get("gateway_model_routes") or {}
-    override = str(routes_map.get(req.model) or "").strip().lower()
+    override = gw.route_for(req.model).get("pool") or ""
     order = [str(p).strip().lower() for p in (gw.get("gateway_pool_order") or [])]
     pools = ([override] if override in registered else []) + [p for p in order if p in registered]
     return pools or registered
@@ -137,6 +136,10 @@ def _model_list(key=None) -> list[dict]:
         for account in pool.candidates(name, key)[:1]:
             out.append({"id": f"{name}/{account.get('model') or 'default'}", "object": "model",
                         "created": int(time.time()), "owned_by": name})
+    # 模型路由里的公开模型名也列出来：客户端在 /v1/models 里就能看到可用的别名
+    for name, target in (gw.get("gateway_model_routes") or {}).items():
+        owner = target.get("pool") if isinstance(target, dict) else str(target or "")
+        out.append({"id": name, "object": "model", "created": int(time.time()), "owned_by": owner or "gateway"})
     return out or [{"id": "none", "object": "model", "created": int(time.time()), "owned_by": "gateway"}]
 
 
@@ -153,6 +156,9 @@ async def _dispatch(request, protocol: str) -> Response:
     except Refused as e:
         return _error(protocol, e.message, e.code, e.status)
 
+    route = gw.route_for(req.model)
+    if route.get("model"):
+        req.upstream_model = route["model"]          # 上游用真实模型名；响应与用量仍记公开模型名
     owner = _owner_of(key)
     attempts = max(1, int(gw.get("gateway_max_switches") or 0) + 1)
     tried: list[int] = []

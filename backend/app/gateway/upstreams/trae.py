@@ -126,10 +126,10 @@ def build_body(req, ctx) -> dict:
             if calls:
                 item["tool_calls"] = calls
         messages.append(item)
-    config_name, model_name = model_names(req.model)
-    body: dict = {"model": req.model, "messages": messages, "stream": True,
+    config_name, model_name = model_names(req.model_for_upstream)
+    body: dict = {"model": req.model_for_upstream, "messages": messages, "stream": True,
                   "config_name": config_name, "model_name": model_name,
-                  "function": str(ctx.extra.get("function") or function_for(req.model)),
+                  "function": str(ctx.extra.get("function") or function_for(req.model_for_upstream)),
                   "max_tokens": int(req.max_tokens or 4096),
                   "conversation_id": uuid_like(), "session_id": uuid_like(), "project_id": uuid_like(),
                   "user_id": ctx.uid, "device_id": str(ctx.extra.get("device_id") or ""),

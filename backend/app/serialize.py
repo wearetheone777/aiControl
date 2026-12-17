@@ -5,11 +5,15 @@ from . import db
 
 
 def account(a) -> dict:
+    keys = a.keys()
     return {
         "id": a["id"], "platform": a["platform"], "alias": a["alias"], "status": a["status"],
         "last_checkin_at": db.iso(a["last_checkin_at"]), "created_at": db.iso(a["created_at"]),
         # 签到通道：'' 自动 / http / rpc / cdp / gui
-        "channel": a["channel"] if "channel" in a.keys() else "",
+        "channel": a["channel"] if "channel" in keys else "",
+        # P0：账号分组（一个分组名）与标签（字符串数组）
+        "group_name": (a["group_name"] if "group_name" in keys else "") or "",
+        "tags": db.loads(a["tags"], []) if "tags" in keys else [],
     }
 
 

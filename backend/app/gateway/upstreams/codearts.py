@@ -106,9 +106,9 @@ def normalize_roles(messages: list) -> list:
 
 
 def build_body(req) -> tuple[dict, bytes]:
-    body = {"model": req.model, "messages": normalize_roles([m.as_openai() for m in req.messages]),
+    body = {"model": req.model_for_upstream, "messages": normalize_roles([m.as_openai() for m in req.messages]),
             "stream": True}
-    limit = MODEL_MAX_TOKENS.get(req.model)
+    limit = MODEL_MAX_TOKENS.get(req.model_for_upstream)
     if req.max_tokens:
         body["max_tokens"] = min(int(req.max_tokens), limit) if limit else int(req.max_tokens)
     if req.temperature is not None:
