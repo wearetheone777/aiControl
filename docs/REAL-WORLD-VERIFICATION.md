@@ -96,6 +96,10 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 快照瘦身：`profiles.save/backup_last` 支持 `snapshot_files` 白名单，百度搭子只收 `auth.json` 与 `.cookie-key` 两个文件（避免把 2.3 GB 缓存与按账号分开的 `qianfan_desk_xdg` 数据复制进加密快照）；面板「客户端账号」页新增「客户端已保存的账号档案」列表与一键切换按钮。
     - 测试：`tests/test_switcher.py` 新增 7 项（定位配置、真实格式 auth.json 探测当前档案、只快照指定文件、缺失文件报错、两账号快照来回切、两档案直接来回切 + 回滚、未知档案拒绝）；**真实客户端的切换（会改写真实登录账号）未执行**，只做了只读探测。
 
+17. **百度搭子接入真实积分（quota_overview）**（2026-12-17）：此前百度搭子只记签到 +500 的本地流水，账号详情显示 500，和平台真实余额不一致。新增 `DumateAdapter._balance`：`GET console.bce.baidu.com/api/dumate/points/quota_overview?clientType=desktop&timezone=Asia%2FShanghai`，可用积分 = `totalPoints - usedPoints`（缺失任一字段按 `no_entry` 处理，不回填 0）；`incremental` / `subscription` 里还有剩余（left > 0）的包写进 detail 的 `packages`（类型 / product / 剩余 / 过期日），签到成功 / 已签后 `_with_balance` 自动补一次真实余额。
+    - 真实账号 #11（usecanwe777）实测：`totalPoints=15690.00`、`usedPoints=11160.63` → **可用 4529 积分**（精确 4529.37），14 个未用完积分包，最早到期 2027-01-10；`probe` / `checkin` / `balance` 这条链路在临时副本上回放通过，真实签到未重跑（今日已签）。
+    - 回填：在真实数据上对账号 #11 执行 `balance_sync`（只读平台、写本地流水与余额快照），`/api/accounts/11` 现在 `points_after=4529`、`balance_source=snapshot`，并补了一条 `adjust` 校准流水（本地 500 → 平台 4529）。
+    - 测试：`tests/test_adapters.py` 新增 5 项（真实 quota 解析 / 缺 used 不填 0 / 登录失效 / 签到后刷新真实余额 / 已签后刷新）；同时把 Qoder 国际版测试固定到上午时间，避免 23 点后因活动收尾从 cooldown 变 inactive。
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

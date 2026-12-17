@@ -980,6 +980,13 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - 只读实测：本机 DuMate 1.0.101 检出 2 个档案（我谁敌 / usecanwe777），当前 `usecanwe777`；**没有在真实客户端上执行切换**（会改变用户当前登录账号），切换 / 回滚流程用同样格式的假 `auth.json` 跑通。
 - 测试：`tests/test_switcher.py` 新增 7 项；全量 750 项通过；`tools/verify_p1.py` 浏览器冒烟 19 项通过（含客户端账号页显示百度搭子与已保存账号档案）。
 
+### P18 百度搭子真实积分（2026-12-17）
+
+- `DumateAdapter._balance` 读 `quota_overview`：可用积分 = `totalPoints - usedPoints`；`incremental` / `subscription` 里 remaining > 0 的积分包进 detail（total / used / left / expire_at / package_type / product / status），最多 20 条 + 总数。
+- 签到成功 / 今日已签返回前自动 `_with_balance` 回读一次，`points_after` 与 detail 的 `points_exact` / `packages` 一起带回；`balance_sync` 动作、测试连接也会走这条真实余额。
+- 真实账号 #11：total 15690 / used 11160.63 → 4529 积分（精确 4529.37，14 个未用完包）；已在真实数据上执行一次 `balance_sync` 回填，账号详情显示 4529、`balance_source=snapshot`，并产生 `adjust` 校准流水（本地 500 → 平台 4529）。
+- 测试：`tests/test_adapters.py` 新增 5 项；Qoder 国际版用例改为固定上午时间（原来在 23 点后会因当天活动收尾从 cooldown 变 inactive）。面板暂未单独渲染逐包明细（F31 仍是 🟡）。
+
 ---
 
 ## 5. 横切事项

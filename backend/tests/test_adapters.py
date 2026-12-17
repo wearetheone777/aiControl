@@ -317,7 +317,11 @@ def test_qoder_claim_not_confirmed_is_failure():
     assert res.result == "failed" and res.gained_points == 0
 
 
-def test_qoder_international_edition_uses_its_own_host():
+def test_qoder_international_edition_uses_its_own_host(monkeypatch):
+    from datetime import datetime
+    from app.adapters import qoder as qd
+    # 结果依赖"今天 10:05 开窗后 / 23 点收尾前"：固定到开窗前的上午，避免测试在 23 点后跑时从 cooldown 变 inactive
+    monkeypatch.setattr(qd, "_now_cn", lambda: datetime(2026, 12, 17, 9, 0, tzinfo=qd.TZ_CN))
     fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]})
     res = qoder_adapter(fake, edition="intl").checkin()
     assert res.result == "cooldown" and fake.requests[0][1] == "openapi.qoder.sh"
@@ -336,7 +340,14 @@ DM_CRED = {"cookie": "BDUSS=abc; bce-user-info=\"csrf1\"", "csrf": "csrf1"}
 DM_OPEN = {"code": 0, "success": True, "result": {"hasIssued": False, "totalPoints": 1500, "signInDays": ["d1"]}}
 
 
+DM_QUOTA_OK = {"code": 0, "success": True, "result": {"totalPoints": 0, "usedPoints": 0,
+                                                      "incremental": [], "subscription": []}}
+
+
 def dumate_adapter(fake, **cred):
+    # 签到成功 / 已签后会补一次真实余额；没显式预设的用例给一个零余额的默认回放
+    if DM_QUOTA not in fake.routes:
+        fake.routes[DM_QUOTA] = [(200, DM_QUOTA_OK)]
     return get_adapter("badazi", credential=json.dumps({**DM_CRED, **cred}), transport=fake)
 
 
@@ -344,7 +355,7 @@ def test_dumate_claim_reports_server_amount():
     fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})]})
     res = dumate_adapter(fake).checkin()
     assert (res.result, res.gained_points) == ("ok", 500)
-    assert fake.paths() == [DM_INFO[1], DM_CLAIM[1]]
+    assert fake.paths() == [DM_INFO[1], DM_CLAIM[1], DM_QUOTA[1]]
     assert fake.headers(1)["cookie"] == DM_CRED["cookie"] and fake.headers(1)["csrftoken"] == "csrf1"
 
 
@@ -390,10 +401,68 @@ def test_dumate_reads_encrypted_cookie_jar_from_local_client(tmp_path):
     (tmp_path / "auth.json").write_text(json.dumps({"cookies": b64(iv + sealed[-16:] + sealed[:-16])}), encoding="utf-8")
     cookie, csrf = local.read_dumate_cookies(str(tmp_path))
     assert cookie == "BDUSS=abc; bce-user-info=\"csrf1\"" and csrf == "csrf1"
-    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})]})
+    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})],
+                 DM_QUOTA: [(200, DM_QUOTA_OK)]})
     res = get_adapter("badazi", credential=json.dumps({"local": True, "auth_dir": str(tmp_path)}), transport=fake).checkin()
     assert res.result == "ok"
 
+
+
+DM_QUOTA = ("GET", "/api/dumate/points/quota_overview")
+DM_QUOTA_OPEN = {"code": 0, "success": True, "result": {
+    "totalPoints": 15690.00, "usedPoints": 11160.63, "isSubscribed": False,
+    "incremental": [
+        {"totalPoints": 500.00, "usedPoints": 0, "expireDate": 1797597000, "packageType": "grant_point",
+         "product": "dumate", "status": "active"},
+        {"totalPoints": 300.00, "usedPoints": 300.00, "expireDate": 1797597000, "packageType": "event_bonus",
+         "product": "dumate", "status": "used"},
+    ],
+    "subscription": []}}
+
+
+def test_dumate_balance_reads_real_quota_overview():
+    fake = Fake({DM_QUOTA: [(200, DM_QUOTA_OPEN)]})
+    res = dumate_adapter(fake).balance()
+    assert res.result == "ok" and res.points_after == 4529 and res.points_before == 4529
+    assert res.detail["points"] == 4529 and res.detail["points_exact"] == 4529.37
+    assert res.detail["total_points"] == 15690.0 and res.detail["used_points"] == 11160.63
+    assert res.detail["package_count"] == 1                    # used 的包不算
+    package = res.detail["packages"][0]
+    assert package["left"] == 500.0 and package["expire_at"] and package["product"] == "dumate"
+    assert fake.paths() == [DM_QUOTA[1]]
+
+
+def test_dumate_balance_without_used_points_is_not_zero():
+    fake = Fake({DM_QUOTA: [(200, {"code": 0, "success": True, "result": {"totalPoints": 800}})]})
+    res = dumate_adapter(fake).balance()
+    assert res.result == "no_entry" and "没有返回总量或已用量" in res.message
+
+
+def test_dumate_balance_session_invalid():
+    fake = Fake({DM_QUOTA: [(401, {})]})
+    res = dumate_adapter(fake).balance()
+    assert res.result == "no_session" and res.session_valid is False
+
+
+def test_dumate_checkin_refreshes_real_balance():
+    quota = {"code": 0, "success": True, "result": {"totalPoints": 1000.0, "usedPoints": 123.45,
+                                                    "incremental": [], "subscription": []}}
+    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})],
+                 DM_QUOTA: [(200, quota)]})
+    res = dumate_adapter(fake).checkin()
+    assert (res.result, res.gained_points, res.points_after) == ("ok", 500, 876)
+    assert res.detail["points"] == 876 and res.detail["points_exact"] == 876.55
+    assert fake.paths() == [DM_INFO[1], DM_CLAIM[1], DM_QUOTA[1]]
+
+
+def test_dumate_already_refreshes_real_balance():
+    quota = {"code": 0, "success": True, "result": {"totalPoints": 2000.0, "usedPoints": 500.0,
+                                                    "incremental": [], "subscription": []}}
+    fake = Fake({DM_INFO: [(200, {"code": 0, "success": True, "result": {"hasIssued": True}})],
+                 DM_QUOTA: [(200, quota)]})
+    res = dumate_adapter(fake).checkin()
+    assert res.result == "already" and res.points_after == 1500
+    assert fake.paths() == [DM_INFO[1], DM_QUOTA[1]]
 
 # ---------------------------------------------------------------- 本机导入
 def encrypt_icube(plain: str, header: bytes) -> str:

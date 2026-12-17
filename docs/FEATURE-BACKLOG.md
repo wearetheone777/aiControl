@@ -114,7 +114,7 @@
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
 | F30 | 积分看板升级：KPI / 趋势 / 日热度 / 到期日历分平台互不混装 | 🟡 有合计趋势与过期清单，缺分平台/日热度 | TraeWorkAssistant、NextAgentX | P1 | M | 分平台卡片 + 月底到期日历 + 每日新增柱状图 |
-| F31 | 积分包逐包明细（Qoder / WorkBuddy / MiniMax 套餐余量与到期） | 🟡 有余额快照 | TraeWorkAssistant、CreditDaddy | P1 | M | 读平台 resource-summary 的 packages 字段，展示「今日 / 长期 / 赠送包」三腿 |
+| F31 | 积分包逐包明细（Qoder / WorkBuddy / MiniMax 套餐余量与到期） | 🟡 百度搭子已读 `quota_overview` 逐包明细（API/余额明细里可见），面板尚未单独渲染 | TraeWorkAssistant、CreditDaddy | P1 | M | 读平台 resource-summary 的 packages 字段，展示「今日 / 长期 / 赠送包」三腿 |
 | F32 | 用量与限流透视：账号 × 模型限流状态、冷却倒计时、余额护栏提示 | 🟡 网关有冷却/失败统计 | NextAgentX、yreidev | P1 | M | 网关页加"账号池健康"面板：每个账号的冷却倒计时、最近失败原因、余额、当前并发 |
 | F33 | 网关用量按模型/账号的 P50/P95 与费用估算 | ✅ | yreidev | — | — | 已有 P50/P95；费用估算可按平台积分倍率补 |
 | F34 | 积分规则估算更精确：Qoder 当日窗口、MiniMax 30 天、WorkBuddy 月底清零 | ✅ | 88lin、zaoba | — | — | 已实现 |
@@ -156,6 +156,7 @@
 | F67 | 账号卡片/表格双视图与程序位切换 | 🟡 仅表格视图 | NextAgentX | P2 | M | 卡片视图展示连登、余额、渠道、最近执行 |
 | F68 | 客户端权限诊断（macOS 钥匙串 / 磁盘访问） | 🟡 有 doctor | NextAgentX | P2 | S | doctor 增加 os 特定权限检测项 |
 | F108 | 百度搭子 DuMate 接入客户端账号切换：auth.json 账号档案探测 / 多档案直接切换 / 仅快照 auth.json + .cookie-key / 六步切换与回滚 | ✅ 真实客户端只读探测两个档案（我谁敌 / usecanwe777），切换流程在假 auth.json 上完整跑通 | 自研（本机客户端实际布局核对） | P0 | M | 客户端账号页显示已保存账号档案，可直接切到另一个档案，无需重新登录 |
+| F109 | 百度搭子真实积分：`quota_overview` 可用余额（total-used）与积分包明细，签到成功后自动刷新 | ✅ 真实账号 #11 回读 4529 积分（total 15690 / used 11160.63，14 个未用完的包），已回填账号 #11 快照 | 自研（参考 dumate2api MIT） | P0 | S | 积分中心显示平台真实可用积分，不再只是本地签到流水推算 |
 
 ### 3.7 界面与交互
 
