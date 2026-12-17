@@ -1010,6 +1010,12 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - 详情内支持改账号名称与切换签到通道（调用现有账号更新接口），账号详情仍可打开「签到明细」。
 - 浏览器冒烟 24 项通过。
 
+### P22 平台用户名提取与展示（2026-12-18）
+
+- `services/account_identity.username_of(platform, credential_text)`：WorkBuddy JWT preferred_username、Trae/Qoder 本机登录信息（新导入写进凭据）、百度搭子当前档案 displayName、豆包工作 Preferences username（按 uid_tt 匹配）、MiniMax agent config sharedUser.userName；`account_overview.username` 输出。
+- 前端积分中心账号列表 / 详情、账号详情表格与签到明细弹窗显示 `@用户名`；搜索支持用户名。
+- 真实库 10 个账号全部提取到用户名；全量 767 项测试、浏览器冒烟 25 项通过。
+
 ---
 
 ## 5. 横切事项

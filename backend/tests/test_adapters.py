@@ -569,6 +569,15 @@ def test_import_trae_decrypts_storage_and_finds_device_id(tmp_path):
     assert cred["edition"] == "cn" and cred["host"] == "https://api.trae.cn"
 
 
+def test_import_trae_reads_account_username(tmp_path):
+    session = {"accessToken": "trae-token", "host": "https://api.trae.cn",
+               "account": {"username": "最好的权威157", "email": ""}}
+    (tmp_path / "storage.json").write_text(json.dumps({
+        local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER),
+        "iCubeAuthInfo://icube-dc:1234567890123456": "1"}), encoding="utf-8")
+    assert local.read_trae(tmp_path / "storage.json")["username"] == "最好的权威157"
+
+
 def test_import_trae_international_is_recognized_by_host(tmp_path):
     """Trae 国际版的登录信息里 host 是 *.trae.ai；按国内版处理会拿错接口和签到活动判断。"""
     session = {"accessToken": "intl-token", "refreshToken": "intl-refresh", "host": "https://growsg-normal.trae.ai"}
@@ -637,13 +646,15 @@ def dpapi_protect(data: bytes) -> bytes:
 @pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
 def test_import_qoder_decrypts_auth_store(tmp_path):
     key, nonce = os.urandom(32), os.urandom(12)
-    sealed = AESGCM(key).encrypt(nonce, json.dumps({"token": "q-token", "refreshToken": "qr"}).encode(), None)
+    sealed = AESGCM(key).encrypt(nonce, json.dumps({"token": "q-token", "refreshToken": "qr",
+                                                     "user": {"name": "aliyun8745841618", "email": ""}}).encode(), None)
     (tmp_path / "auth.v1.dat").write_bytes(b"v10" + nonce + sealed)
     (tmp_path / "Local State").write_text(json.dumps({"os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(key))}}),
                                              encoding="utf-8")
     (tmp_path / "auth.machine-id").write_text("mid-1", encoding="utf-8")
     cred = local.read_qoder(tmp_path, "intl")
     assert (cred["token"], cred["refresh_token"], cred["edition"], cred["machine_id"]) == ("q-token", "qr", "intl", "mid-1")
+    assert cred["username"] == "aliyun8745841618"
 
 
 def _chromium_v10(key: bytes, value: str, host_key: str) -> bytes:
@@ -678,8 +689,11 @@ def test_import_doubao_work_reads_chromium_cookies(tmp_path):
     conn.commit()
     conn.close()
 
+    (profile / "Preferences").write_text(json.dumps({"saman": {"last_user": {"user_name": "user_VsDVNZo7nE"}}}),
+                                         encoding="utf-8")
     cred = local.read_doubao_work(profile)
     assert cred["edition"] == "cn" and cred["_label"] == "豆包工作（Default）"
+    assert cred["username"] == "user_VsDVNZo7nE"
     names = [part.split("=")[0].strip() for part in cred["cookie"].split(";")]
     assert names == ["sessionid", "sid_guard"]
     assert "s-1" in cred["cookie"] and "g-1" in cred["cookie"] and "old" not in cred["cookie"]

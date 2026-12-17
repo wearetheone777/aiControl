@@ -18,7 +18,7 @@ from ..adapters.base import OK_RESULTS, TERMINAL_RESULTS
 from ..adapters.credentials import merge_update
 from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 from ..serialize import account as account_json
-from . import channel_service
+from . import account_identity, channel_service
 from . import settings as settings
 from .locks import account_lock
 
@@ -450,11 +450,14 @@ def account_overview(account_id: int) -> dict | None:
             cred_text = ""
     known = a["platform"] in REAL_ADAPTERS or a["platform"] in registry.custom_keys()
     demo = is_mock_credential(cred_text, strict=known)
+    username = "" if demo else account_identity.username_of(a["platform"], cred_text)
     return {
         **account_json(a),
         # 签到通道：指定了哪条、这台宿主上还能选哪些
         "channel_info": channel_service.describe(a),
         "platform_name": registry.platform_name(a["platform"]),
+        # 平台用户名（不是备注别名）：工作台里用来区分多个账号；取不到为空串，不拿别名冒充
+        "username": username,
         "verified": bool(meta.get("verified", False)),
         "tier": meta.get("tier", "D"),
         "real": a["platform"] in REAL_ADAPTERS or a["platform"] in registry.custom_keys(),

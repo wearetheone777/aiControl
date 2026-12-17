@@ -115,8 +115,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 清理测试数据：新增 `services/maintenance.py`（`demo_account_ids` / `purge_demo_accounts`）与 `account_overview.demo` 标记；真实库先备份（`data-backup-20261218-before-demo-purge/aicontrol.db`）后删除 4 个旧演示账号（#1 豆包-主号、#2 智谱清言-01、#3 Trae-工作号、#4 MiniMax-测试）及其 6 条签到、4 条流水、6 条过期、4 条快照照与 7 条只提到演示账号的通知；剩余 10 个真实账号。积分中心同时过滤 `demo=true` 的账号及其本地记录。
     - 参考 TraeWorkAssistant / CreditDaddy / NextAgentX 的「platform/channel tabs + account sidebar + detail pane」布局重设计积分中心：顶部「平台通道」标签按平台分组筛选账号并显示数量；下方左侧「账号列表」（搜索框 + 账号行：头像、以账号名称为主标题、平台 · #ID · 通道 · 今日状态、右侧实时/本地积分与来源）；右侧选中账号详情（大号账号名、#ID、平台、状态、最近成功；改名按钮、签到明细、刷新；7/30/90 天；签到通道按钮组可直接切自动 / HTTP / 客户端代发 / 接管 / 浏览器并落库；平台真实积分区；本地记录概览）；本地流水带账号列并可切换仅当前账号 / 全部账号。
     - 账号详情支持在积分中心内直接改名（`PUT /api/accounts/{id}` alias）与切换签到通道（`channel`），方便账号多时按名称区分。
-    - 浏览器冒烟：`tools/verify_p1.py` 增到 24 项全过（账号名称列表、演示账号隐藏、切换账号、详情内切换签到通道、平台通道标签筛选）。
+    - 浏览器冒烟：`tools/verify_p1.py` 增到 25 项全过（账号名称列表、平台用户名显示、演示账号隐藏、切换账号、详情内切换签到通道、平台通道标签筛选）。
     - 测试：`test_p1.py` 新增演示标记与清理测试；全量 764 项通过。
+21. **账号用户名提取与展示**（2026-12-18）：用户反馈"还有没显示账号的用户名"。新增 `services/account_identity.username_of`，只读凭据与本机客户端信息提取平台用户名，写入 `GET /api/accounts` 的 `username` 字段（取不到返回空串，不拿别名冒充）：
+    - WorkBuddy：JWT `preferred_username`（#5 → kwan10322@gmail.com，#6 → 15702971251）；Trae：本机 storage.json 的 `account.username`（#7 → 最好的权威157，#8 → wearetheone777）；Qoder：auth.v1.dat 的 `user.name`（#9 → aliyun8745841618，#10 → githubfan452）；百度搭子：当前档案 `displayName`（#11 → usecanwe777）；豆包工作：按 Cookie `uid_tt` 匹配本机配置，读 `Preferences` 的 `saman.last_user.user_name`（#12 → user_VsDVNZo7nE，#13 → 536831148）；MiniMax：`%APPDATA%/MiniMax/minimax-agent-*-config.json` 的 `sharedUser.userName`（#14 → MiniMax176273）。
+    - 同时给 `local.read_trae` / `read_qoder` / `read_doubao_work` 补 `username` 字段，新导入的凭据直接带用户名；真实账号 10 个全部成功提取用户名。
+    - 前端：积分中心左侧账号行与右侧详情大字区显示 `@用户名`（以及详情横幅「用户名：@xxx」）；账号详情页表格与「签到明细」弹窗标题也带用户名；搜索支持按用户名查。
+    - 测试：新增 WorkBuddy JWT / Trae / Qoder / 豆包 / 百度搭子用户名提取与 `account_overview.username` 测试；全量 767 项通过；`verify_p1.py` 25 项通过（含 `@usecanwe777` 显示）。
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

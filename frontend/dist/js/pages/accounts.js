@@ -102,7 +102,7 @@ async function pageAccounts() {
     const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
     return `<tr>
       <td><input class="acct-check" type="checkbox" data-acct-check="${a.id}"${_acctSel.has(a.id) ? ' checked' : ''} aria-label="选择 ${esc(a.alias)}"></td>
-      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${esc(a.platform_name || a.platform)}${esc(tier)}</small>${via}${meta}</div></div></td>
+      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${a.username ? '<span class="acct-uname">@' + esc(a.username) + '</span> · ' : ''}${esc(a.platform_name || a.platform)}${esc(tier)}</small>${via}${meta}</div></div></td>
       <td>${status}</td>
       <td>${a.today_gained > 0 ? `<span class="pos">+${a.today_gained}</span>` : '<span class="muted">—</span>'}</td>
       <td class="num muted">${a.points_before ?? '—'}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${a.points_after ?? '—'}</b></td>
@@ -182,7 +182,7 @@ async function openAccountDetail(id) {
       <button class="btn sm" data-act="browser-login" data-id="${a.id}">${Icon('link', 13)}浏览器登录</button>
       <button class="btn sm ghost" data-act="browser-close" data-id="${a.id}">关闭窗口</button></div>`
     : (browserOpt ? `<p class="hint">${esc(browserOpt.reason || '浏览器通道不可用')}</p>` : '');
-  openModal(`${a.alias} · 签到明细`, `
+  openModal(`${a.alias}${a.username ? '（@' + a.username + '）' : ''} · 签到明细`, `
     <div class="summary">
       ${avatar(a.alias, a.platform)}
       <div class="summary-grid">

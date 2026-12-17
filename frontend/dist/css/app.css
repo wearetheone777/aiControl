@@ -621,3 +621,6 @@ code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1
   .pts-detail-title h2{max-width:220px}
   .pts-days{margin-left:0}
 }
+
+.pts-account-main small.pts-uname,.pts-detail-title small.pts-uname{color:var(--text-2);font-weight:500;font-size:12px}
+.acct-uname{color:var(--text-2);font-weight:500}

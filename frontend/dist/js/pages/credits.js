@@ -134,6 +134,7 @@ function creditsAccountRow(x, selectedId) {
     ${avatar(a.alias, a.platform)}
     <span class="pts-account-main">
       <b>${esc(a.alias)}${status}</b>
+      <small class="pts-uname">${a.username ? '@' + esc(a.username) : '用户名未获取'}</small>
       <small>${esc(a.platform_name || a.platform)} · #${a.id} · ${esc(crChannelLabel(a))} · ${esc(crTodayLabel(a))}</small>
     </span>
     <span class="pts-account-value"><b>${pts}</b><small>${source}</small></span>
@@ -169,6 +170,7 @@ function creditsSelectedCard(x) {
     <div class="card-h" style="align-items:flex-start;flex-wrap:wrap;gap:8px">
       <div class="pts-detail-title">${avatar(a.alias, a.platform)}
         <div><h2>${esc(a.alias)}${a.status !== 'active' ? ' ' + tag(a.status) : ''}</h2>
+          <small class="pts-uname">${a.username ? '@' + esc(a.username) : '用户名未获取'}</small>
           <small>${esc(a.platform_name || a.platform)} · 账号 #${a.id} · ${esc(crTodayLabel(a))}</small></div></div>
       <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn sm ghost" type="button" data-act="credits-rename" data-id="${a.id}" data-alias="${esc(a.alias)}">${Icon('file', 12)}改名</button>
@@ -180,6 +182,7 @@ function creditsSelectedCard(x) {
       <div class="pts-detail-banner">
         <span>${sourceTag}</span>
         <span>账号 <b>${esc(a.alias)}</b>（#${a.id} · ${esc(a.platform_name || a.platform)}）</span>
+        <span>用户名：<b>${a.username ? '@' + esc(a.username) : '未获取'}</b></span>
         <span>当前通道：<b>${esc(crChannelLabel(a))}</b></span>
         <span>平台状态：<b>${esc(a.status)}</b></span>
         ${latest ? `<span>最近成功：<b>${esc(latest.date)}</b>${latest.gained ? `（+${latest.gained}）` : ''}</span>` : ''}
@@ -235,7 +238,7 @@ async function pageCredits() {
   const filtered = details.filter(x => {
     if (_creditsChannel !== 'all' && x.a.platform !== _creditsChannel) return false;
     if (!q) return true;
-    return [x.a.alias, x.a.platform_name, x.a.platform, '#' + x.a.id, crChannelLabel(x.a)]
+    return [x.a.alias, x.a.username, x.a.platform_name, x.a.platform, '#' + x.a.id, crChannelLabel(x.a)]
       .some(v => String(v || '').toLowerCase().includes(q));
   });
   if (_creditsSel === null || !filtered.some(x => x.a.id === _creditsSel)) {

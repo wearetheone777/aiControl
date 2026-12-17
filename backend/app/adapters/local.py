@@ -153,6 +153,10 @@ def read_trae(path: Path) -> dict:
     edition = "intl" if hostname and hostname not in ("api.trae.cn", "api.trae.com.cn") else "cn"
     cred = {"token": token, "device_id": device_id, "edition": edition,
             "refresh_token": pick(data, "refreshToken", "refresh_token")}
+    account = data.get("account") if isinstance(data.get("account"), dict) else {}
+    username = pick(account, "username", "userName", "email") or pick(data, "username", "userName", "email")
+    if username:
+        cred["username"] = username
     if host:
         cred["host"] = host
     if not device_id:
@@ -330,6 +334,12 @@ def read_qoder(root: Path, edition: str) -> dict:
     if not token:
         raise LocalImportError("解密成功，但会话里没有 token")
     cred = {"token": token, "edition": edition, "refresh_token": pick(session, "refreshToken", "refresh_token")}
+    user = session.get("user") if isinstance(session.get("user"), dict) else {}
+    username = pick(user, "name", "username", "email", "phone")
+    if username:
+        cred["username"] = username
+    if pick(user, "email"):
+        cred["email"] = pick(user, "email")
     machine_id_file = root / "auth.machine-id"
     try:
         if machine_id := machine_id_file.read_text(encoding="utf-8").strip():
@@ -647,7 +657,23 @@ def read_doubao_work(profile_dir: Path) -> dict:
     header, _ = cookie_header(cookies, _DOUBAO_WORK_HOST, "")
     if not header:
         raise LocalImportError("豆包工作客户端的 Cookie 无法用于 www.doubao.com，请重新登录客户端")
-    return {"cookie": header, "edition": "cn", "_label": f"豆包工作（{profile_dir.name}）"}
+    cred = {"cookie": header, "edition": "cn", "_label": f"豆包工作（{profile_dir.name}）"}
+    username = doubao_work_username(profile_dir)
+    if username:
+        cred["username"] = username
+    return cred
+
+
+def doubao_work_username(profile_dir: Path) -> str:
+    """豆包工作客户端配置里的用户名（Preferences → saman.last_user.user_name），只读。"""
+    try:
+        pref = _read_json(Path(profile_dir) / "Preferences")
+        saman = pref.get("saman") if isinstance(pref, dict) else None
+        last = saman.get("last_user") if isinstance(saman, dict) else None
+        user = last if isinstance(last, dict) else {}
+        return str(user.get("user_name") or "").strip()
+    except (OSError, ValueError, LocalImportError):
+        return ""
 
 
 # ---------------------------------------------------------------- 有道 LobsterAI

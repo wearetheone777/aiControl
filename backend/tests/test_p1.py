@@ -457,3 +457,22 @@ def test_demo_flag_and_purge_demo_accounts(client):
     assert db.scalar("SELECT COUNT(*) FROM checkin_records WHERE account_id = ?", (demo,)) == 0
     assert db.scalar("SELECT COUNT(*) FROM notifications WHERE title LIKE ?", ("%演示甲%",)) == 0
 
+def test_account_overview_exposes_platform_username(client, monkeypatch):
+    aid = add_account(client, platform="badazi", alias="备注别名", cred=json.dumps({"username": "tester", "cookie": "c=1"}))
+    acc = client.get(f"/api/accounts/{aid}").json()
+    assert acc["alias"] == "备注别名" and acc["username"] == "tester"
+    # 演示账号不提取用户名
+    demo = add_account(client, platform="doubao", alias="演示乙")
+    assert client.get(f"/api/accounts/{demo}").json()["username"] == ""
+    # WorkBuddy 从 JWT 的 preferred_username 取用户名
+    from helpers import jwt
+    token = jwt(preferred_username="15700001111", email="")
+    aid2 = add_account(client, platform="workbuddy", alias="WB", cred=json.dumps({"accessToken": token}))
+    assert client.get(f"/api/accounts/{aid2}").json()["username"] == "15700001111"
+    # 豆包按 cookie 里的 uid_tt 匹配本机配置的用户名
+    from app.adapters import local as local_mod
+    monkeypatch.setattr(local_mod, "doubao_work_profiles", lambda: ["/fake/profile"])
+    monkeypatch.setattr(local_mod, "read_doubao_work", lambda p: {"cookie": "uid_tt=abc; sessionid=s", "username": "豆包小明"})
+    aid3 = add_account(client, platform="doubao", alias="豆包", cred=json.dumps({"cookie": "uid_tt=abc; sessionid=x"}))
+    assert client.get(f"/api/accounts/{aid3}").json()["username"] == "豆包小明"
+

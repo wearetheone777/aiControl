@@ -228,6 +228,10 @@ def main() -> int:
                     ok("积分中心显示真实积分工作台", "平台通道 + 账号列表 + 详情")
                 else:
                     bad("积分中心真实积分区块内容", text[:180])
+                if "@usecanwe777" in text and "用户名" in text:
+                    ok("积分中心显示平台用户名", "@usecanwe777")
+                else:
+                    bad("积分中心显示平台用户名", text[:180])
                 if "百度搭子-二号" in text and "P1甲" not in text:
                     ok("积分中心多账号显示账号名称且隐藏演示账号", "百度搭子-真实 / 百度搭子-二号")
                 else:
