@@ -86,6 +86,10 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 12. **CodeArts（华为云码道）HTTP 适配器**（2026-12-17）：按 smart-open/TraeWorkAssistant（MIT）的 `tasks/codearts_*.rs` 独立实现 `app/adapters/codearts.py`——SDK-HMAC-SHA256 签名（复用网关上游的 `sign_request`，与参考实现的 ops_delivery 向量逐字节一致），`/v1/ops/delivery?channel=IDE` 四态预检 → `/v1/ops/claim`（幂等键）→ `/v1/ops/confirm`；`/snap-manager/v1/statistics/plugin` 取积分（metrics 总额/已用/剩余/到期日）；带 `agent-type: PromptCenter` 参与签名与客户端指纹头。CodeArts 从 C 级 GUI 升为 A 级 HTTP，`tests/test_codearts_adapter.py` 13 项回放测试通过；**没有真实 AK/SK 账号，未做真实联调**（可用凭据里填 ak/sk 后跑 `probe`/`checkin`）。
 13. **WorkBuddy 成长中心新增「领养 Buddy」子项**（2026-12-17）：`buddy/info` 查有无 Buddy → `buddy/agreement` → `buddy/first`；门槛未达标（`first_buddy task not completed yet`）记 `already/threshold` 不重试；**不伪造活跃上报**（参考实现靠 `chat_request_send` 上报解锁门槛，本项目不做）。默认"只查不做"。真实账号 #5（国际版）只读检查：`buddy/info` 返回 `buddy=null` → 提示"还没有 Buddy，可以同意协议并领养第一只（只查不做）"；写路径（agreement/first）未对真实账号执行。
 14. **通知发送失败重试与手动重发**（2026-12-17）：`Channel.deliver` 对瞬时错误（超时/5xx/网络）重试一次（4xx/鉴权不重试）；新增 `POST /api/notify/resend` 与面板「重发」按钮，把 failed 记录按原渠道再发一次。测试见 `tests/test_notify.py`。
+15. **百度搭子接入 API 网关池**（2026-12-17）：百度搭子此前只有签到 / 本机导入 / 浏览器登录适配器，网关四个池里没有它。按同作者仓库 `wearetheone777/dumate2api`（MIT，`src/web-pool.js` 等）的实现新增 `app/gateway/upstreams/badazi.py`：复用账号库里的 badazi 凭据（桌面端 `local` Cookie 罐 / 浏览器登录或手填 Cookie / Electron cookies 数组）→ `GET console.bce.baidu.com`（容灾 `www.dumate.cn`）`/api/dumate/app/token/get` 换 app token（缓存 1 小时，提前 5 分钟刷新）→ `POST dumate-svc.baidu.com/gateway/apis/v1/chat/completions`，带 `X-Dumate-Client-Type: web`、`X-Dumate-Account-Id: global`；出站恒 `stream:true` + `stream_options.include_usage`，标准 OpenAI SSE 解析（含 `reasoning_content` / `tool_calls` / usage）；chat 401 作废缓存并由网关 `_attempt` 对同账号重试一次；`/v1/models` 列出云端模型（`badazi/model-text` 等）；老库保存的池顺序自动追加新池。
+    - 真实只读：本机账号 #11 的 Cookie（`local: true`）换 token 成功（token 36 字符），`GET /gateway/apis/v1/models` 返回 200、47 个模型（`model-text`、`glm-53`、`deepseek-v4-pro`、`kimi-k31` 等在列）。
+    - 真实网关调用（在真实库的临时副本上，任务已停用，避免打断正在跑的调度；真实库未改动）：POST `/gateway/v1/chat/completions` `badazi/model-text` 非流式（max_tokens=16）返回 200，`reasoning_content` 有内容、`finish_reason=length`、usage 36/16，`gateway_usage` 记 `pool=badazi`；流式请求 10 帧 SSE 到 `[DONE]`，usage 33/17，ttft 约 6.6 秒；两次后账号 #11 状态仍为 `active`。共消耗极少量积分（按 token 计）。
+    - 测试：`tests/test_gateway_upstreams.py` 新增 8 项（请求构造与客户端头、三种 Cookie 凭据形状、换票容灾 / 401 不换域、token 缓存与作废刷新、解析器、错误映射、候选过滤、401 刷新后同账号重试的完整流式转发）；`tests/test_gateway_upstreams.py::test_all_five_pools_are_registered`。
 
 ## 实测覆盖到的平台（真实）
 
@@ -113,7 +117,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - Qoder 两个版本在 10:00（UTC+8）开窗后的真实领取（当前只能验证到 `not_open` 分支）。
 - Trae 国际版只验证到"识别为 intl、按设计返回无签到活动"；余额接口未做（按计划国际版没有签到活动）。
 - Qoder 国际版"每设备每日一个账号"、Trae 一设备一账号等平台限制：需要多个账号。
-- 网关 Trae / Qoder / CodeArts 三个池对真实服务发对话请求（需先有真实账号并开启网关）。
+- 网关 Trae / Qoder / CodeArts 三个池对真实服务发对话请求（需先有真实账号并开启网关）；百度搭子池已对真实服务做过非流式与流式各一次（见上第 15 条），401 刷新重试走的是本地回放。
 - 登录态切换的写路径（会关闭并重启客户端，需单独安排时间）。
 
 ## 记录模板

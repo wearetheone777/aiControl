@@ -13,8 +13,8 @@ from .. import config, db
 
 STRATEGIES = {"expire": "最早过期优先", "balance": "余额最多优先", "round": "轮询",
               "weighted": "加权随机（余额 × 成功率）", "p2c": "P2C（成功率 / 延迟二选一）"}
-DEFAULT_POOL_ORDER = ["workbuddy", "trae", "qoder", "codearts"]
-KNOWN_POOLS = ("workbuddy", "trae", "qoder", "codearts")
+DEFAULT_POOL_ORDER = ["workbuddy", "trae", "qoder", "codearts", "badazi"]
+KNOWN_POOLS = ("workbuddy", "trae", "qoder", "codearts", "badazi")
 KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
         "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
         "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds",
@@ -46,6 +46,10 @@ def get(key: str):
     value = json.loads(row["value"])
     if key == "gateway_enabled":
         return bool(value)
+    if key == "gateway_pool_order":
+        # 老库保存的池顺序可能没有后来新增的池（如百度搭子）：自动追加在末尾，避免新池永远不被选中
+        saved = [str(p).strip().lower() for p in value if str(p).strip()] if isinstance(value, list) else []
+        return saved + [p for p in DEFAULT_POOL_ORDER if p not in saved]
     return value
 
 

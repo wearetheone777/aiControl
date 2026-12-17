@@ -33,6 +33,20 @@ def _int(value) -> int:
     return int(round(value))
 
 
+def resolve_cookie(cred: dict) -> tuple[str, str]:
+    """从账号凭据里取出 (Cookie 头, csrftoken)。签到适配器与网关上游共用这一份解析。
+
+    支持三种形状：本机桌面端（local，运行时读加密 Cookie 罐）、浏览器登录 / 手填的
+    {"cookie", "csrf"}、以及 Electron Cookie 数组 {"cookies": [...]}。
+    """
+    if cred.get("local"):
+        return read_dumate_cookies(pick(cred, "auth_dir") or None)
+    if isinstance(cred.get("cookies"), list):
+        # 手填时也接受 Electron Cookie 数组（和客户端解密出来的形状一致）
+        return cookie_header(cred["cookies"])
+    return pick(cred, "cookie"), pick(cred, "csrf")
+
+
 class DumateAdapter(HttpAdapter):
     platform_key = "badazi"
     platform_name = "百度搭子"
@@ -41,13 +55,7 @@ class DumateAdapter(HttpAdapter):
     def prepare(self) -> None:
         super().prepare()
         try:
-            if self.cred.get("local"):
-                self.cookie, self.csrf = read_dumate_cookies(pick(self.cred, "auth_dir") or None)
-            elif isinstance(self.cred.get("cookies"), list):
-                # 手填时也接受 Electron Cookie 数组（和客户端解密出来的形状一致）
-                self.cookie, self.csrf = cookie_header(self.cred["cookies"])
-            else:
-                self.cookie, self.csrf = pick(self.cred, "cookie"), pick(self.cred, "csrf")
+            self.cookie, self.csrf = resolve_cookie(self.cred)
         except LocalImportError as e:
             raise CredentialError(str(e)) from None
         if not self.cookie:

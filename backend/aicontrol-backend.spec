@@ -38,7 +38,7 @@ a = Analysis(
         "app.gateway.server", "app.gateway.pool", "app.gateway.keys", "app.gateway.usage",
         "app.gateway.internal", "app.gateway.config",
         "app.gateway.upstreams.workbuddy", "app.gateway.upstreams.trae",
-        "app.gateway.upstreams.qoder", "app.gateway.upstreams.codearts",
+        "app.gateway.upstreams.qoder", "app.gateway.upstreams.codearts", "app.gateway.upstreams.badazi",
         # 登录态切换（P9）：快照库、六步流程、定位配置加载与身份探测按需 import
         "app.api.switcher", "app.switcher.profiles", "app.switcher.flow", "app.switcher.locator",
         "app.switcher.identity", "app.switcher.sync",

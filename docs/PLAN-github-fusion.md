@@ -957,7 +957,18 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - **账号导出与任务日志导出（F82）**：`GET /api/accounts.csv`（状态 / 分组 / 标签 / 通道 / 今日结果，不含凭据）；`GET /api/tasks/runs.csv?task_id=&days=`（结果数 / 未完成数 / 积分合计与日志，可按任务与最近 N 天筛选）；账号页与任务页各加导出按钮。
 - **一键发现本机账号（F62）**：`local.scan_all()` 扫描全部 `local.PLATFORMS`，`GET /api/import/scan-all` 汇总各平台可导入项；`POST /api/accounts/import-batch` 批量导入并按凭据内容自动跳过重复项；账号页「发现本机账号」弹窗勾选后一次导入。
 - **多账号签到错峰（F17）**：设置项 `checkin_jitter_seconds`（0–60，0 默认关闭）；批量签到（`/api/accounts/batch`、`/api/checkins/run`）与任务调度执行签到 / 巡检补签时，相邻账号之间随机等 1–N 秒，最后一个账号之后不等。
-- **测试与文档**：`tests/test_p1.py` 16 项；`tools/verify_p1.py` 用临时数据目录 + headless Edge/Chrome 实跑面板 15 项全过（安全响应头与 CSP 下首屏主题脚本、账号导出与发现本机账号弹窗、任务日志导出、网关 IP 白名单保存、子 Key 新字段落库、签到错峰设置保存）；`docs/FEATURE-BACKLOG.md` 同步状态。未验证：CSP 对 Tauri / Android WebView 的真机渲染（本机无真机，桌面端加载同源 `http://127.0.0.1`，实测浏览器无影响）。
+- **测试与文档**：`tests/test_p1.py` 16 项；`tools/verify_p1.py` 用临时数据目录 + headless Edge/Chrome 实跑面板 16 项全过（安全响应头与 CSP 下首屏主题脚本、账号导出与发现本机账号弹窗、任务日志导出、网关 IP 白名单保存、子 Key 新字段落库、签到错峰设置保存）；`docs/FEATURE-BACKLOG.md` 同步状态。未验证：CSP 对 Tauri / Android WebView 的真机渲染（本机无真机，桌面端加载同源 `http://127.0.0.1`，实测浏览器无影响）。
+
+### P16 百度搭子接入 API 网关（2026-12-17）
+
+百度搭子此前只有签到 / 本机导入 / 浏览器登录适配器，网关的池列表里没有它（F107）。
+
+- 新增 `gateway/upstreams/badazi.py`：复用 badazi 账号凭据（`local` Cookie 罐 / 手填或浏览器登录 Cookie / Electron cookies 数组）→ 用 Cookie 调 `console.bce.baidu.com/api/dumate/app/token/get`（容灾 `www.dumate.cn`）换 app token（进程内缓存 1 小时、提前 5 分钟刷新）→ `POST dumate-svc.baidu.com/gateway/apis/v1/chat/completions`，带 `X-Dumate-Client-Type: web` 与 `X-Dumate-Account-Id: global`；出站恒 `stream:true` + `stream_options.include_usage:true`，标准 OpenAI SSE 解析（reasoning_content / tool_calls / usage）。
+- 网关接入：`KNOWN_POOLS` / `DEFAULT_POOL_ORDER` 加入 `badazi`（老库保存的池顺序自动追加新池到末尾）；`upstreams/__init__.py` 注册；`pool._has_token` 支持上游自定义 `has_credentials`（Cookie 类凭据不再被当成"没有 token"过滤掉）；`server._attempt` 支持上游 `prepare_async`（异步换票）与 `invalidate_token`（chat 401 时作废缓存并对同账号重试一次，不误标登录失效）；`/v1/models` 列出上游声明 `MODELS`（`badazi/model-text`、`badazi/glm-53`、`badazi/deepseek-v4-pro`、`badazi/kimi-k31` 等 7 个云端实测路由名）。
+- 约束与错误映射：模型名不对（404 / model not found）按 `model_unregistered` 处理不冷却账号；401 标登录失效并换号；429 按 `Retry-After`；402 / 积分不足按余额耗尽冷却到次日 04:00；5xx 熔断。
+- 真实联调：账号 #11 本机 Cookie 换 token 成功，云端 `/models` 200（47 个模型）；在真实库的临时副本上经网关完成非流式与流式各一次，`pool=badazi`、usage 落库、账号保持 `active`（详 `docs/REAL-WORLD-VERIFICATION.md` 第 15 条）。
+- 测试：`tests/test_gateway_upstreams.py` 新增 8 项与五池注册断言；面板 `POOL_LABEL` 加「百度搭子」。
+- 未验证：令牌被服务端提前作废时的真实 401 刷新（本地回放覆盖）；`/v1/models` 的 47 个云端模型里 `dm-auto-model/*` 自动档与视觉模型未逐个试调。
 
 ---
 

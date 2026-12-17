@@ -55,7 +55,7 @@
 | 通知 | 9 个渠道（邮件 / 飞书 / 企微 / 钉钉 / PushPlus / Server酱 / Bark / Telegram / Webhook）、事件去重、日报、测试发送 |
 | 积分 | 每日余额快照、7/14/30 天趋势、过期预警、规则估算、积分流水、CSV 导出（流水 / 签到记录） |
 | 成长中心 | WorkBuddy 9 项（任务领奖、小程序任务、活动任务、礼包补偿、旅行、Buddy 盲盒、补登卡、连登兑换、开盲盒）；写请求上限；不可逆项默认只查不做 |
-| API 网关 | `/gateway/v1` 四路由（chat/completions、messages、responses、models）；池：WorkBuddy / Trae / Qoder / CodeArts；5 种选号策略；冷却熔断、会话粘连、主/子 Key（日限额、账号白名单）、用量 P50/P95 |
+| API 网关 | `/gateway/v1` 四路由（chat/completions、messages、responses、models）；池：WorkBuddy / Trae / Qoder / CodeArts / 百度搭子；5 种选号策略；冷却熔断、会话粘连、主/子 Key（日限额、账号白名单）、用量 P50/P95 |
 | 账号管理 | 本机客户端导入（Trae/WorkBuddy/Qoder/百度搭子/豆包/MiniMax/LobsterAI）、浏览器/OAuth/设备码登录（部分平台）、账号列表搜索与状态筛选、凭据编辑 |
 | 登录态切换 | 快照建档 / 切换 / 回滚 / 绑定账号（Trae、Qoder、WorkBuddy、豆包等）；续期归属判定；续期写回 Trae/Qoder 快照与 MiniMax 授权文件 |
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
@@ -140,6 +140,7 @@
 | F53 | 模型限流探测（账号 × 模型配额）与一键复活 | ❌ | NextAgentX | P2 | M | 面板可测某账号对某模型是否被限流，冷却状态可视 |
 | F54 | 网关 IPv4/IPv6 与多池跨域合池（cn_first / merge / off） | ❌ | yreidev | P1 | M | 与 F05 联动；面板选策略，请求按策略路由 |
 | F55 | 网关凭据批量导出与迁移（导出只含 token 可选、二次确认） | 🟡 有全库备份 | NextAgentX、yreidev | P2 | S | 网关 Key / 账号池的加密导出文件 |
+| F107 | 百度搭子接入 API 网关池：Cookie 换 app token → 云端 OpenAI 兼容网关，流式 / 非流式、401 刷新重试、模型目录、`badazi/模型` 前缀 | ✅ 真实账号 #11 非流式与流式联调通过，usage 正常落库 | 自研（参考同作者 dumate2api MIT） | P0 | M | 账号池第五个上游；凭据与签到 / 本机导入共用；`/v1/models` 列出云端可用模型 |
 
 ### 3.6 账号管理与客户端切换
 
@@ -253,7 +254,7 @@ F04 新平台、F07 会话额度站点、F08 HAR 模板、F21 更多通知渠道
 |---|---|---|
 | 平台覆盖 | 8 个真实平台 | 10–15 条产品线（多 ZCode / mirasim / 妙手等） |
 | 成长中心 / 任务自动化 | WorkBuddy 9 项 | WorkBuddy 17–19 项事件链 + 小程序 / 活动 |
-| 网关 | 4 池 + 5 策略 + 三协议 + P50/P95 | 多平台池 + 模型路由 + 按号代理 + 企业模型目录 + 搜索 / 生图 |
+| 网关 | 5 池 + 5 策略 + 三协议 + P50/P95 | 多平台池 + 模型路由 + 按号代理 + 企业模型目录 + 搜索 / 生图 |
 | 账号管理 | 搜索 / 筛选 / 导入 / 登录 | 分组、批量、回收站、卡片视图、扫码 / PAT / 抓包导入 |
 | 界面 | 单浅色主题、表格视图 | 暗色 / 多主题、托盘、`⌘K`、卡片视图、桌面通知 |
 | 运维 | doctor、定时备份、Docker、APK | 一键更新、诊断包、HTTPDNS、日志轮转、systemd |

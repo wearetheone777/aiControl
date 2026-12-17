@@ -1,5 +1,5 @@
 // API 网关：开关与设置、Key 管理、池状态、用量统计
-const POOL_LABEL = { workbuddy: 'WorkBuddy', trae: 'Trae', qoder: 'Qoder', codearts: 'CodeArts' };
+const POOL_LABEL = { workbuddy: 'WorkBuddy', trae: 'Trae', qoder: 'Qoder', codearts: 'CodeArts', badazi: '百度搭子' };
 const PROTOCOL_LABEL = { openai: 'OpenAI', anthropic: 'Anthropic', codex: 'Codex' };
 let _usageDays = 7;
 

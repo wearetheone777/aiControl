@@ -295,7 +295,17 @@ def _pick_p2c(options: list[dict]) -> dict:
 
 
 def _has_token(a) -> bool:
-    """账号有没有可用的 accessToken：没有就别让它进候选（选上也只会立刻失败一次）。"""
+    """账号有没有可用的登录凭据：没有就别让它进候选（选上也只会立刻失败一次）。
+
+    默认查 accessToken；Cookie 类上游（如百度搭子）通过 has_credentials 自己判断。
+    """
+    from .upstreams import base as upstreams
+    upstream = upstreams.get(a["platform"])
+    if upstream is not None and hasattr(upstream, "has_credentials"):
+        try:
+            return bool(upstream.has_credentials(a))
+        except Exception:
+            return False
     from .upstreams.base import load_common
     try:
         return bool(load_common(a).token)

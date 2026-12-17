@@ -1,13 +1,15 @@
-"""P8 上游适配测试：Trae / Qoder / CodeArts 三个非标准上游的请求构造、签名与事件解析。
+"""P8 上游适配测试：Trae / Qoder / CodeArts / 百度搭子四个上游的请求构造、签名与事件解析。
 
 不发真实请求：签名用固定时间戳与固定凭据，再和独立手算的期望值比对；
 事件解析直接喂参考实现里出现过的帧形状。
 """
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
 import os
+import time
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
@@ -19,6 +21,7 @@ NL2 = chr(10) * 2      # SSE 帧结尾，避免源码里写转义
 from app import db, security
 from app.db import init_db, reset_data
 from app.gateway import internal, pool
+from app.gateway.upstreams import badazi as bad
 from app.gateway.upstreams import base as upstreams
 from app.gateway.upstreams import codearts as ca
 from app.gateway.upstreams import qoder as qd
@@ -237,15 +240,260 @@ def test_codearts_load_needs_ak_and_sk():
     assert "ak" in err.value.message
 
 
-def test_all_four_pools_are_registered():
-    assert sorted(upstreams.available_pools()) == ["codearts", "qoder", "trae", "workbuddy"]
+def test_all_five_pools_are_registered():
+    assert sorted(upstreams.available_pools()) == ["badazi", "codearts", "qoder", "trae", "workbuddy"]
     assert wb.CHAT_PATH == "/v2/chat/completions" and tr.CHAT_PATH == "/api/agent/v3/llm_utils_chat"
     assert qd.CHAT_PATH.startswith("/algo") and ca.CHAT_URL.endswith("/api/v2/chat/completions")
+    assert bad.CHAT_URL == "https://dumate-svc.baidu.com/gateway/apis/v1/chat/completions"
     for name in upstreams.available_pools():
         upstream = upstreams.get(name)
         for attr in ("load", "prepare", "parser", "error"):
             assert callable(getattr(upstream, attr)), (name, attr)
         assert upstream.label
+
+
+# ---------------------------------------------------------------- 百度搭子（DuMate 云端网关）
+def test_dumate_prepare_builds_openai_stream_request_with_web_headers():
+    request = internal.normalize({
+        "model": "model-text",
+        "messages": [
+            {"role": "developer", "content": "简洁"},
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": '{"q":1}'}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "42"}],
+        "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}],
+        "max_tokens": 256, "temperature": 0.2, "reasoning_effort": "high", "thinking": {"type": "enabled"},
+    }, "openai")
+    prepared = bad.build_prepared(request, "app-token-1")
+    assert prepared.url == bad.CHAT_URL
+    assert prepared.headers["Authorization"] == "Bearer app-token-1"
+    assert prepared.headers["X-Dumate-Client-Type"] == "web"
+    assert prepared.headers["X-Dumate-Account-Id"] == "global"
+    body = prepared.body
+    assert body["model"] == "model-text" and body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}            # 流尾才给 usage
+    assert body["messages"][0] == {"role": "system", "content": "简洁"}
+    assert body["messages"][2]["tool_calls"][0]["function"]["name"] == "lookup"
+    assert body["messages"][3] == {"role": "tool", "content": "42", "tool_call_id": "c1"}
+    assert body["tools"][0]["function"]["name"] == "lookup"
+    assert body["max_tokens"] == 256 and body["temperature"] == 0.2
+    assert body["reasoning_effort"] == "high" and body["thinking"] == {"type": "enabled"}
+
+
+def test_dumate_load_resolves_cookie_shapes_and_requires_credentials():
+    row = db.one("SELECT * FROM accounts WHERE id = ?",
+                 (account("badazi", {"cookie": "BDUSS=abc; bce-user-info=\"csrf1\"", "csrf": "csrf1"}),))
+    ctx = bad.DuMateUpstream.load(row)
+    assert ctx.extra["cookie"].startswith("BDUSS=abc") and ctx.extra["csrf"] == "csrf1"
+    assert bad.DuMateUpstream.has_credentials(row) is True
+
+    row2 = db.one("SELECT * FROM accounts WHERE id = ?",
+                  (account("badazi", {"cookies": [{"name": "BDUSS", "value": "x", "domain": ".baidu.com"}]}),))
+    assert bad.DuMateUpstream.load(row2).extra["cookie"] == "BDUSS=x"
+
+    row3 = db.one("SELECT * FROM accounts WHERE id = ?", (account("badazi", {"edition": "cn"}),))
+    assert bad.DuMateUpstream.has_credentials(row3) is False
+    with pytest.raises(upstreams.UpstreamError) as err:
+        bad.DuMateUpstream.load(row3)
+    assert err.value.code == "no_credential" and err.value.status == 400
+
+    row4 = db.one("SELECT * FROM accounts WHERE id = ?",
+                  (account("badazi", {"local": True, "auth_dir": str(os.path.join(os.path.dirname(__file__), "no-such-dir"))}),))
+    assert bad.DuMateUpstream.has_credentials(row4) is True
+    with pytest.raises(upstreams.UpstreamError) as err:
+        bad.DuMateUpstream.load(row4)
+    assert err.value.code == "no_credential"
+
+
+def test_dumate_fetch_token_falls_back_only_on_domain_down(monkeypatch):
+    class Resp:
+        def __init__(self, status, payload=None, text=""):
+            self.status_code, self._payload, self.text = status, payload, text
+
+        def json(self):
+            if self._payload is None:
+                raise ValueError("not json")
+            return self._payload
+
+    class FakeHTTP:
+        calls = []
+        responses = []
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, headers=None):
+            FakeHTTP.calls.append((url, headers))
+            return FakeHTTP.responses.pop(0)
+
+    monkeypatch.setattr(bad.httpx, "AsyncClient", FakeHTTP)
+    FakeHTTP.calls, FakeHTTP.responses = [], [
+        Resp(503, text="down"),
+        Resp(200, {"result": {"token": "tok-1", "expired_at": "2099-01-01T00:00:00Z"}}),
+    ]
+    token, expires = asyncio.run(bad.fetch_token("BDUSS=abc"))
+    assert token == "tok-1" and expires > time.time()
+    assert [url for url, _ in FakeHTTP.calls] == list(bad.TOKEN_URLS)
+    assert FakeHTTP.calls[0][1]["Cookie"] == "BDUSS=abc"
+
+    # 401 是凭证问题：不换域
+    FakeHTTP.calls, FakeHTTP.responses = [], [Resp(401, {})]
+    with pytest.raises(upstreams.UpstreamError) as err:
+        asyncio.run(bad.fetch_token("BDUSS=expired"))
+    assert err.value.status == 401 and len(FakeHTTP.calls) == 1
+
+    # 两个域都 200 但都被跳去登录页（非 JSON）→ 502 token_unavailable
+    FakeHTTP.calls, FakeHTTP.responses = [], [Resp(200, None, "<html>"), Resp(200, None, "<html>")]
+    with pytest.raises(upstreams.UpstreamError) as err:
+        asyncio.run(bad.fetch_token("BDUSS=x"))
+    assert err.value.code == "token_unavailable" and len(FakeHTTP.calls) == 2
+
+
+def test_dumate_prepare_async_caches_token_and_invalidate_forces_refresh(monkeypatch):
+    bad._reset_tokens()
+    calls = []
+
+    async def fake_fetch(cookie):
+        calls.append(cookie)
+        return f"tok-{len(calls)}", time.time() + 3600
+
+    monkeypatch.setattr(bad, "fetch_token", fake_fetch)
+    ctx = upstreams.AccountCtx(id=77, alias="搭子", platform="badazi",
+                               extra={"cookie": "BDUSS=abc", "csrf": "c"})
+    request = req("model-text")
+    first = asyncio.run(bad.DuMateUpstream.prepare_async(ctx, request))
+    second = asyncio.run(bad.DuMateUpstream.prepare_async(ctx, request))
+    assert first.headers["Authorization"] == "Bearer tok-1"
+    assert second.headers["Authorization"] == "Bearer tok-1" and calls == ["BDUSS=abc"]
+    bad.DuMateUpstream.invalidate_token(77)
+    third = asyncio.run(bad.DuMateUpstream.prepare_async(ctx, request))
+    assert third.headers["Authorization"] == "Bearer tok-2" and len(calls) == 2
+    bad._reset_tokens()
+
+
+def test_dumate_parser_handles_reasoning_tools_usage_and_errors():
+    parser = bad.DuMateParser()
+    line = 'data: ' + json.dumps({"choices": [{"index": 0, "delta": {
+        "reasoning_content": "想一下", "content": "你好",
+        "tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "f", "arguments": "{\"a\":"}}]},
+        "finish_reason": "tool_calls"}]}, ensure_ascii=False)
+    chunks = parser.feed(line)
+    assert len(chunks) == 1
+    chunk = chunks[0]
+    assert chunk.reasoning == "想一下" and chunk.text == "你好" and chunk.finish == "tool_calls"
+    assert chunk.tool["name"] == "f" and chunk.tool["arguments_delta"] == "{\"a\":"
+    usage = parser.feed('data: {"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":2}}')
+    assert usage[0].usage["input"] == 9 and usage[0].usage["output"] == 2
+    assert parser.feed("data: [DONE]")[0].done is True
+    with pytest.raises(upstreams.UpstreamError):
+        parser.feed('data: {"error":{"message":"boom","code":"x"}}')
+
+
+def test_dumate_error_mapping_splits_model_and_account_problems():
+    error = bad.DuMateUpstream.error
+    assert error(401, {}, "").status == 401
+    limited = error(429, {"error": {"message": "rate limit"}}, "", retry_after=30)
+    assert limited.status == 429 and limited.retry_after == 30
+    assert error(402, {}, "").balance_exhausted is True
+    assert error(400, {"error": {"message": "积分不足"}}, "").balance_exhausted is True
+    missing = error(404, {"error": {"message": "model not found"}}, "")
+    assert missing.status == 404 and missing.code == "model_unregistered" and missing.upstream_status == 400
+    assert error(500, {}, "boom").status == 502
+    assert error(400, {"error": {"message": "bad request"}}, "").status == 400
+    assert error(200, {}, "") is None                     # 成功响应不归 error() 管
+    assert error(400, {}, "").status == 400
+
+
+def test_dumate_pool_excludes_accounts_without_cookie_credentials():
+    good = account("badazi", {"cookie": "BDUSS=abc", "csrf": "c"})
+    account("badazi", {"edition": "cn"})            # 没有 cookie / local：不可用
+    ids = [item["id"] for item in pool.candidates("badazi")]
+    assert ids == [good]
+
+
+def test_old_saved_pool_order_gets_new_pool_appended():
+    from app.gateway import config as gw
+    gw.update({"gateway_pool_order": ["workbuddy", "trae", "qoder", "codearts"]})
+    order = gw.get("gateway_pool_order")
+    assert order[:4] == ["workbuddy", "trae", "qoder", "codearts"] and order[-1] == "badazi"
+    assert "badazi" in gw.DEFAULT_POOL_ORDER and "badazi" in gw.KNOWN_POOLS
+
+
+def test_dumate_stream_flows_through_the_gateway_with_token_refresh(monkeypatch):
+    """百度搭子池跑一轮完整转发：token 缓存、401 刷新同账号重试一次、SSE 出口与用量。"""
+    import httpx
+    from starlette.testclient import TestClient
+    from app.gateway import config as gw
+    from app.gateway import server as gw_server
+    from app.main import app
+
+    account_id = account("badazi", {"cookie": "BDUSS=abc", "csrf": "c"})
+    bad._reset_tokens()
+    bad._tokens[account_id] = {"token": "tok-old", "expires": time.time() + 3600}
+    tokens = []
+
+    async def fake_fetch(cookie):
+        tokens.append(cookie)
+        return "tok-new", time.time() + 3600
+
+    monkeypatch.setattr(bad, "fetch_token", fake_fetch)
+
+    class Stream(httpx.AsyncByteStream):
+        def __init__(self, *chunks):
+            self.chunks = chunks
+
+        async def __aiter__(self):
+            for chunk in self.chunks:
+                yield chunk
+
+    seen = []
+
+    async def handler(request):
+        seen.append({"url": str(request.url), "auth": request.headers.get("authorization", ""),
+                     "client": request.headers.get("x-dumate-client-type", ""),
+                     "account": request.headers.get("x-dumate-account-id", ""),
+                     "body": json.loads(request.content.decode())})
+        if request.headers.get("authorization") == "Bearer tok-old":
+            return httpx.Response(401, json={"error": {"message": "token expired"}})
+        frames = [
+            {"choices": [{"index": 0, "delta": {"reasoning_content": "想想"}}]},
+            {"choices": [{"index": 0, "delta": {"content": "搭子答"}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 8, "completion_tokens": 3, "total_tokens": 11}},
+        ]
+        payload = "".join("data: " + json.dumps(f, ensure_ascii=False) + NL2 for f in frames) + "data: [DONE]" + NL2
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              stream=Stream(payload.encode("utf-8")))
+
+    monkeypatch.setattr("app.gateway.server.make_client",
+                        lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw))
+    gw.update({"gateway_enabled": True})
+    with TestClient(app) as client:
+        out = client.post("/gateway/v1/chat/completions",
+                          json={"model": "badazi/model-text", "messages": [{"role": "user", "content": "hi"}]})
+    assert out.status_code == 200, out.text
+    assert out.json()["choices"][0]["message"]["content"] == "搭子答"
+    assert out.json()["choices"][0]["message"]["reasoning_content"] == "想想"
+    assert len(seen) == 2
+    assert seen[0]["auth"] == "Bearer tok-old" and seen[1]["auth"] == "Bearer tok-new"
+    assert seen[1]["url"] == bad.CHAT_URL
+    assert seen[1]["client"] == "web" and seen[1]["account"] == "global"
+    assert seen[1]["body"]["stream"] is True and seen[1]["body"]["stream_options"] == {"include_usage": True}
+    assert seen[1]["body"]["model"] == "model-text"
+    assert tokens == ["BDUSS=abc"]
+    row = db.one("SELECT pool, model, status, input_tokens, output_tokens FROM gateway_usage ORDER BY id DESC LIMIT 1")
+    assert (row["pool"], row["model"], row["status"]) == ("badazi", "model-text", "ok")
+    assert (row["input_tokens"], row["output_tokens"]) == (8, 3)
+    # 账号没有被标成登录失效（令牌刷新成功）
+    assert db.one("SELECT status FROM accounts WHERE id = ?", (account_id,))["status"] == "active"
+    bad._reset_tokens()
 
 
 def test_trae_stream_flows_through_the_gateway(monkeypatch):

@@ -139,6 +139,10 @@ def _model_list(key=None) -> list[dict]:
         if not keys.allows_pool(key, name):
             continue
         out.append({"id": name, "object": "model", "created": int(time.time()), "owned_by": name})
+        # 上游声明了内置模型清单的（如百度搭子云端网关），也一并列出来
+        for model_name in getattr(upstreams.get(name), "MODELS", ()) or ():
+            out.append({"id": f"{name}/{model_name}", "object": "model", "created": int(time.time()),
+                        "owned_by": name})
         for account in pool.candidates(name, key)[:1]:
             out.append({"id": f"{name}/{account.get('model') or 'default'}", "object": "model",
                         "created": int(time.time()), "owned_by": name})
@@ -219,51 +223,69 @@ async def _dispatch(request, protocol: str) -> Response:
 
 
 async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str, key) -> dict:
-    """对一个账号试一次。返回 {"response": Response|None} 或失败信息 + 处置决定。"""
-    acc = internal.Accumulator()
-    try:
-        row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
-        ctx = upstream.load(row)
-        prepared = upstream.prepare(ctx, req)
-    except upstreams.UpstreamError as e:
-        pool.release(account_id)
-        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
-    except Exception as e:
-        pool.release(account_id)
-        return {"message": f"账号 #{account_id} 的凭据读不出来（{type(e).__name__}）", "status": 400,
-                "code": "no_credential"}
+    """对一个账号试一次。返回 {"response": Response|None} 或失败信息 + 处置决定。
 
+    上游若提供 prepare_async（如百度搭子要先换 app token），先异步准备请求；上游若提供
+    invalidate_token（令牌可刷新），chat 401 时作废令牌并对同一账号重试一次（仍占着并发名额）。
+    """
+    acc = internal.Accumulator()
     timeout = float(gw.get("gateway_timeout_seconds") or 180)
-    client = make_client(timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT))
-    ctx_holder = None
-    try:
-        payload = {"content": prepared.body_bytes} if prepared.body_bytes is not None             else {"json": prepared.body}
-        ctx_holder = client.stream("POST", prepared.url, headers=prepared.headers, **payload)
-        resp = await ctx_holder.__aenter__()
-        if resp.status_code >= 400:
-            payload, text = await _drain(resp)
+    refreshed = False
+    while True:
+        try:
+            row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+            ctx = upstream.load(row)
+            if hasattr(upstream, "prepare_async"):
+                prepared = await upstream.prepare_async(ctx, req)
+            else:
+                prepared = upstream.prepare(ctx, req)
+        except upstreams.UpstreamError as e:
+            pool.release(account_id)
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
+        except Exception as e:
+            pool.release(account_id)
+            return {"message": f"账号 #{account_id} 的凭据读不出来（{type(e).__name__}）", "status": 400,
+                    "code": "no_credential"}
+
+        client = make_client(timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT))
+        ctx_holder = None
+        try:
+            payload = ({"content": prepared.body_bytes} if prepared.body_bytes is not None
+                       else {"json": prepared.body})
+            ctx_holder = client.stream("POST", prepared.url, headers=prepared.headers, **payload)
+            resp = await ctx_holder.__aenter__()
+            if (resp.status_code == 401 and not refreshed and hasattr(upstream, "invalidate_token")):
+                # 令牌可能被服务端提前作废（同账号在别处登录等）：换新令牌后同账号再试一次
+                await _drain(resp)
+                await _close(ctx_holder, client)
+                upstream.invalidate_token(account_id)
+                refreshed = True
+                continue
+            if resp.status_code >= 400:
+                payload, text = await _drain(resp)
+                await _close(ctx_holder, client)
+                pool.release(account_id)
+                raise upstreams.UpstreamError(_reason(payload, text, resp.status_code),
+                                              status=_status_of(payload, resp.status_code),
+                                              code=str((payload or {}).get("code") or resp.status_code),
+                                              retry_after=_retry_after(resp), upstream_status=resp.status_code)
+            parser = upstream.parser()
+            queue: asyncio.Queue = asyncio.Queue()
+            task = asyncio.create_task(_pump(resp, queue))
+            break
+        except upstreams.UpstreamError as e:
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
+        except httpx.HTTPError as e:
             await _close(ctx_holder, client)
             pool.release(account_id)
-            raise upstreams.UpstreamError(_reason(payload, text, resp.status_code),
-                                          status=_status_of(payload, resp.status_code),
-                                          code=str((payload or {}).get("code") or resp.status_code),
-                                          retry_after=_retry_after(resp), upstream_status=resp.status_code)
-        parser = upstream.parser()
-        queue: asyncio.Queue = asyncio.Queue()
-        task = asyncio.create_task(_pump(resp, queue))
-    except upstreams.UpstreamError as e:
-        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
-    except httpx.HTTPError as e:
-        await _close(ctx_holder, client)
-        pool.release(account_id)
-        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
-                           upstreams.UpstreamError(f"连不上上游（{type(e).__name__}）", code="network"))
-    except Exception as e:
-        await _close(ctx_holder, client)
-        pool.release(account_id)
-        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
-                           upstreams.UpstreamError(f"网关内部错误（{type(e).__name__}: {e}）", status=500,
-                                                   code="internal"))
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
+                               upstreams.UpstreamError(f"连不上上游（{type(e).__name__}）", code="network"))
+        except Exception as e:
+            await _close(ctx_holder, client)
+            pool.release(account_id)
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
+                               upstreams.UpstreamError(f"网关内部错误（{type(e).__name__}: {e}）", status=500,
+                                                       code="internal"))
 
     if not req.stream:
         error = None

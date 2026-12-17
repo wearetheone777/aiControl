@@ -155,6 +155,10 @@ def main() -> int:
         # 4) 网关页：IP 白名单保存 + 生成带限制的子 Key
         page.eval("document.querySelector('.nav-item[data-page=gateway]')?.click()")
         if page.wait_for("!!document.querySelector('[data-gw=gateway_ip_allowlist]')", 10):
+            if "百度搭子" in (page.eval("document.getElementById('content').textContent") or ""):
+                ok("网关页列出百度搭子池")
+            else:
+                bad("网关页列出百度搭子池")
             page.eval("""(() => { const input = document.querySelector('[data-gw=gateway_ip_allowlist]');
                 input.value = '127.0.0.1, 10.0.0.0/8'; return true; })()""")
             page.eval("document.querySelector('[data-act=save-gateway]').click()")
