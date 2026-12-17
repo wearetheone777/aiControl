@@ -38,14 +38,16 @@ async function pageCredits() {
       ${statCard('已发送提醒', 'bell', 'accent', notified, '同一笔积分只提醒一次', false)}
     </div>
     <div class="card">
-      <div class="card-h"><span class="card-title">积分流水</span><span class="card-hint">最近 500 条</span></div>
+      <div class="card-h"><span class="card-title">积分流水</span><span class="card-hint">最近 500 条</span>
+        <span class="card-h-actions"><button class="btn sm" data-act="export-ledger-csv">${Icon('send', 13)}导出 CSV</button></span></div>
       <div class="card-b" style="padding-top:8px"><div class="table-wrap"><table>
         <thead><tr><th>时间</th><th>说明</th><th>类型</th><th>变动</th><th>余额</th></tr></thead>
         <tbody>${lrows || emptyRow(5, '暂无流水')}</tbody>
       </table></div></div>
     </div>
     <div class="card">
-      <div class="card-h"><span class="card-title">过期清单</span><span class="card-hint">红色 ≤ 7 天 · 橙色 ≤ 30 天${estimated ? ` · ${estimated} 笔为规则估算` : ''}</span></div>
+      <div class="card-h"><span class="card-title">过期清单</span><span class="card-hint">红色 ≤ 7 天 · 橙色 ≤ 30 天${estimated ? ` · ${estimated} 笔为规则估算` : ''}</span>
+        <span class="card-h-actions"><button class="btn sm ghost" data-act="export-checkins-csv">${Icon('send', 13)}导出签到记录 CSV</button></span></div>
       <div class="card-b" style="padding-top:8px"><div class="table-wrap"><table>
         <thead><tr><th>账号</th><th>积分</th><th>过期日</th><th>剩余</th><th>通知</th></tr></thead>
         <tbody>${erows || emptyRow(5, '暂无过期积分')}</tbody>

@@ -10,7 +10,7 @@ import hmac
 import json
 
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from . import config, db
@@ -117,7 +117,10 @@ def endpoint(path: str, methods: tuple[str, ...] = ("GET",), admin: bool = False
                 else:
                     owner_id = write_owner = None
                 with db.owner_scope(owner_id, write_owner=write_owner):
-                    return JSONResponse(await run_in_threadpool(fn, request, body))
+                    out = await run_in_threadpool(fn, request, body)
+                    if isinstance(out, Response):
+                        return out
+                    return JSONResponse(out)
             except ApiError as e:
                 return JSONResponse({"detail": e.message}, status_code=e.status)
 

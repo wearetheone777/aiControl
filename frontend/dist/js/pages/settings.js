@@ -222,11 +222,34 @@ async function runPlatformTest(btn) {
 
 // 备份：口令加密的账号 / 设置 / 自定义平台快照，可在另一台机器还原
 let _backupFile = null;
+let _autoBackups = null;
+
+function autoBackupBox() {
+  const info = _autoBackups || { files: [], keep: 7, time: '' };
+  const rows = (info.files || []).map(f => `<tr>
+      <td><b>${esc(f.filename)}</b></td>
+      <td class="num muted">${f.size ? (f.size / 1024).toFixed(1) + ' KB' : '—'}</td>
+      <td style="text-align:right"><button class="btn sm ghost" data-act="restore-auto-backup" data-arg="${esc(f.filename)}">${Icon('refresh', 12)}还原</button></td>
+    </tr>`).join('');
+  return `<div class="section-h"><span>定时自动备份</span></div>
+    <p class="hint">每天在这个时间用本机密钥把账号、设置与自定义平台备份到数据目录的 backups/ 里，保留最近若干份；不填时间就是关闭。自动备份只用于本机还原，换机器请用上面的口令备份。</p>
+    <div class="form-grid">
+      <label class="field">每天备份时间<input id="auto-backup-time" type="time" value="${esc(info.time || '')}"></label>
+      <label class="field">保留最近几份<input id="auto-backup-keep" type="number" min="1" max="60" step="1" value="${info.keep || 7}"></label>
+    </div>
+    <div class="form-foot" style="margin-top:8px"><span class="hint">${info.files && info.files.length ? `已有 ${info.files.length} 份自动备份` : '还没有自动备份'}</span>
+      <span style="display:flex;gap:8px"><button class="btn sm" data-act="save-auto-backup">${Icon('check', 13)}保存设置</button>
+        <button class="btn sm" data-act="run-auto-backup">${Icon('send', 13)}立即备份</button></span></div>
+    ${rows ? `<div class="table-wrap" style="margin-top:10px"><table>
+      <thead><tr><th>自动备份文件</th><th>大小</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}`;
+}
 
 function backupCard() {
   return `<div class="card">
     <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台</span></div>
     <div class="card-b">
+      ${autoBackupBox()}
+      <div class="section-h"><span>口令备份（跨机器搬运）</span></div>
       <label class="field" style="max-width:340px">备份口令<input id="bk-pass" type="password" autocomplete="new-password" placeholder="导出和导入要用同一个口令"></label>
       <div class="form-foot" style="margin-top:12px"><span class="hint">口令只用来派生密钥（PBKDF2-SHA256 + 随机盐），文件里不存口令；忘了口令这份备份就再也打不开。</span>
         <button class="btn" data-act="export-backup">${Icon('send', 14)}导出备份文件</button></div>
@@ -344,6 +367,7 @@ async function pageSettings() {
     API.customPlatforms().catch(() => []),
     // 旧后端没有这个接口：没有桌面能力卡片也不影响这一页的其他部分
     API.capabilities().catch(() => null)]);
+  _autoBackups = await API.autoBackups().then(r => r.data).catch(() => null);
   const real = _platforms.filter(p => p.real);
   const pending = _platforms.filter(p => p.verified && !p.real);
   const rest = _platforms.filter(p => !p.verified);

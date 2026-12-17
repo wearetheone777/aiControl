@@ -930,6 +930,22 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - 真实环境：旧演示账号按凭据形状补 `mock` 标记，修复改名后被真实适配器误判；WorkBuddy 真实账号只读探测通过，另一个已过期账号标记 `no_session`；Docker 多用户 API + 面板冒烟通过；APK 2.1.0 构建与内容校验通过。
 - 待办：WorkBuddy 真实签到写路径、其余 6 个适配器真实账号、Android 真机、网关 Trae / Qoder / CodeArts 真实对话。记录见 `docs/REAL-WORLD-VERIFICATION.md`、`docs/DOCKER-VERIFICATION.md`、`docs/ANDROID-VERIFICATION.md`。
 
+### P13 功能补齐（2026-12-17，进行中）
+
+已落地并提交：
+- 网关选号策略补全（加权随机 / P2C）与 P50 / P95 延迟统计（`8b53cfd`）。
+- WorkBuddy 成长中心剩余四项（小程序任务 / 活动任务 / 礼包补偿 / Buddy 盲盒，`2bb7502`）。
+- WorkBuddy 国际版接入每日签到与成长中心（`dffcb24`，真实账号实测签到 +75）。
+- MiniMax Code 接入签名 HTTP 适配器 + 本机 MiniMax Code 登录态导入（`42461d8` / `97e5f76`，真实探测 / 续期 / 幂等通过）。
+
+### P14 产品化与运维（2026-12-17，首批）
+
+- **流水 / 签到 CSV 导出**：`services/export_service.py`（UTF-8 BOM、RFC 4180 转义、可按账号与最近 N 天筛选，不含凭据）；`GET /api/credits/ledger.csv`、`GET /api/checkins.csv`；面板积分中心页两个导出按钮。
+- **定时自动备份**：`backup_service` 新增 `auto_backup()`（本机 Fernet 密钥加密，落 `data/backups/auto-YYYYMMDD-HHMMSS.json`，按 `auto_backup_keep` 清理旧份）、`list_backups()` / `restore_auto()`；设置项 `auto_backup_time`（HH:MM，空=关闭）与 `auto_backup_keep`（1–60）；调度器每日作业 `auto_backup`；`GET/POST /api/backup/auto`、`POST /api/backup/auto/restore`；设置页「定时自动备份」区块；`doctor` 新增 `backup` 检查。
+- **账号列表搜索与状态筛选**：账号详情页搜索框 + 状态 chip（今日未签到 / 有失败 / 登录失效 / 受限 / 已停用），纯前端过滤。
+- 测试：`tests/test_p14.py` 11 项；全量 686 项通过。
+- 未做：账号分组 / 批量操作、日志与指标页、Tauri 自动更新、Android 应用内更新、macOS 公证、多端同步。
+
 ---
 
 ## 5. 横切事项

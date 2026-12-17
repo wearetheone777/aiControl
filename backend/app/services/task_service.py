@@ -351,6 +351,7 @@ class Scheduler:
         # 安卓端：后台作业的时间点要跟着新的调度时间走（桌面端无此钩子，静默跳过）
         device.reschedule()
         self._restore_report()
+        self._restore_auto_backup()
 
     def _restore_report(self) -> str | None:
         """日报：single 模式按设置里的时间挂 cron；multi 模式每 15 分钟检查一次各 owner 的日报时间。
@@ -373,6 +374,29 @@ class Scheduler:
         self.sched.add_job(self._report_job, "date", run_date=config.now() + timedelta(seconds=REPORT_CHECK_DELAY),
                            id="report_check", replace_existing=True)
         return job.next_run_time.replace(tzinfo=None).isoformat()
+
+    def _restore_auto_backup(self) -> str | None:
+        """定时自动备份（P14）：按设置里的 auto_backup_time 挂一个每日作业；没设置就不挂。"""
+        when = settings.auto_backup_time()
+        if when is None:
+            return None
+        hour, minute = when
+        try:
+            job = self.sched.add_job(self._auto_backup_job, CronTrigger(hour=hour, minute=minute, timezone=config.TIMEZONE),
+                                     id="auto_backup", replace_existing=True, misfire_grace_time=MISFIRE_GRACE,
+                                     coalesce=True)
+        except ValueError:
+            return None
+        return job.next_run_time.replace(tzinfo=None).isoformat()
+
+    @staticmethod
+    def _auto_backup_job():
+        from . import backup_service
+        try:
+            with db.owner_scope(None):
+                backup_service.auto_backup()
+        except Exception:
+            pass    # 备份失败不打断调度线程；下一次 / 手动导出仍可用
 
     def next_run(self) -> datetime | None:
         """常驻作业里最早的一个运行时间（安卓壳据此排后台唤醒）；没有作业返回 None。

@@ -465,3 +465,8 @@ code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1
 .auth-switch{margin-top:14px;text-align:center;font-size:12.5px}
 .auth-switch a{color:var(--accent);text-decoration:none}
 .auth-switch a:hover{text-decoration:underline}
+
+/* P14 账号筛选条 */
+.account-filter{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.account-filter input[type="search"]{width:220px;max-width:100%;padding:6px 10px;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;font-size:13px}
+.account-filter input[type="search"]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}

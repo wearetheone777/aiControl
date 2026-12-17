@@ -45,3 +45,32 @@ def import_backup(request, body: dict):
     except backup_service.BackupError as e:
         raise _error(e) from None
     return summary
+
+
+@endpoint("/api/backup/auto", methods=("GET", "POST"), admin=True)
+def auto_backups(request, body: dict):
+    """GET 列出 backups/ 下的自动备份；POST 立即做一份自动备份。"""
+    if request.method == "POST":
+        try:
+            out = backup_service.auto_backup()
+        except OSError as e:
+            raise ApiError(500, f"自动备份写入失败：{e}") from None
+        return {"ok": True, "message": f"已生成自动备份 {out['filename']}（账号 {out['accounts']} 个"
+                                       + (f"，清理旧备份 {len(out['removed'])} 份" if out["removed"] else "") + "）",
+                "data": out}
+    from ..services import settings as st
+    return {"ok": True, "data": {"files": backup_service.list_backups(),
+                                 "keep": backup_service.auto_keep(),
+                                 "time": st.get("auto_backup_time") or ""}}
+
+
+@endpoint("/api/backup/auto/restore", methods=("POST",), admin=True)
+def restore_auto_backup(request, body: dict):
+    """{"filename": "auto-....json", "mode": "replace|merge"} 从自动备份还原。"""
+    filename = str(body.get("filename") or "")
+    mode = str(body.get("mode") or "replace")
+    try:
+        summary = backup_service.restore_auto(filename, mode)
+    except backup_service.BackupError as e:
+        raise _error(e) from None
+    return summary

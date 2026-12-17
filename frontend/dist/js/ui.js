@@ -80,6 +80,14 @@ function downloadJson(name, obj) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
+// 文本文件下载（CSV 导出等）：内容已经是完整文本（含 BOM），直接存成文件
+function downloadText(name, text, type = 'text/csv;charset=utf-8') {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
 const emptyRow = (colspan, text, ico) => `<tr><td colspan="${colspan}">${emptyBlock(text, ico)}</td></tr>`;
 
 function skeleton(withStats) {

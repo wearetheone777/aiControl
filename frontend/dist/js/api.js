@@ -8,6 +8,14 @@
   history.replaceState(null, '', u.pathname + u.search + u.hash);
 })();
 
+// CSV 导出用的查询串：空值不拼
+function csvQuery(obj) {
+  const q = new URLSearchParams();
+  Object.entries(obj || {}).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') q.set(k, v); });
+  const s = q.toString();
+  return s ? '?' + s : '';
+}
+
 // 统一 API 封装
 const API = {
   async req(path, opts = {}) {
@@ -56,6 +64,11 @@ const API = {
   checkins: id => API.get('/api/checkins' + (id ? '?account_id=' + id : '')),
   runCheckin: id => API.post('/api/checkins/run' + (id ? '?account_id=' + id : '')),
   ledger: () => API.get('/api/credits/ledger'),
+  ledgerCsv: (id, days) => API.get('/api/credits/ledger.csv' + csvQuery({ account_id: id, days })),
+  checkinsCsv: (id, days) => API.get('/api/checkins.csv' + csvQuery({ account_id: id, days })),
+  autoBackups: () => API.get('/api/backup/auto'),
+  runAutoBackup: () => API.post('/api/backup/auto'),
+  restoreAutoBackup: (filename, mode) => API.post('/api/backup/auto/restore', { filename, mode }),
   expiries: () => API.get('/api/credits/expiries'),
   // 余额趋势：accountId 传空是全部账号合计，days 是 7 / 14 / 30
   creditTrend: (accountId, days) => API.get('/api/credits/trend?' + new URLSearchParams(

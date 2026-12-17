@@ -69,6 +69,48 @@ const ACT = {
     API.deletePlatform(el.dataset.arg).then(() => getPlatforms(true)).then(() => { toast('已删除'); render(current); })
       .catch(err => toast(err.message, 'err'));
   },
+  // P14 数据导出：积分流水 / 签到记录 CSV（不含凭据）
+  'export-ledger-csv': el => withLoading(el, async () => {
+    try {
+      const text = await API.ledgerCsv();
+      downloadText('aicontrol-ledger-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      toast('流水已导出');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'export-checkins-csv': el => withLoading(el, async () => {
+    try {
+      const text = await API.checkinsCsv();
+      downloadText('aicontrol-checkins-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      toast('签到记录已导出');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  // 自动备份（P14）：立即备份 / 从自动备份还原
+  // P14 账号筛选：状态 chip 与搜索框
+  'filter-accounts': el => { _acctFilter = el.dataset.arg || 'all'; render(current); },
+  'clear-account-filter': () => { _acctQuery = ''; _acctFilter = 'all'; render(current); },
+  'run-auto-backup': el => withLoading(el, async () => {
+    try { const r = await API.runAutoBackup(); toast(r.message); await render(current); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
+  'save-auto-backup': el => withLoading(el, async () => {
+    const time = (document.getElementById('auto-backup-time')?.value || '').trim();
+    const keepRaw = document.getElementById('auto-backup-keep')?.value;
+    const keep = parseInt(keepRaw, 10);
+    if (!Number.isInteger(keep) || keep < 1 || keep > 60) return toast('保留份数要在 1–60 之间', 'err');
+    try {
+      await API.saveNotifyConfig({ auto_backup_time: time, auto_backup_keep: keep });
+      toast(time ? `已开启：每天 ${time} 自动备份，保留 ${keep} 份` : '已关闭定时自动备份');
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'restore-auto-backup': el => withLoading(el, async () => {
+    const name = el.dataset.arg;
+    if (!confirm(`用自动备份 ${name} 覆盖还原？当前的账号、设置与自定义平台会被替换。`)) return;
+    try {
+      const r = await API.restoreAutoBackup(name, 'replace');
+      toast(r.message || '已还原'); await getPlatforms(true); await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   // 备份
   'export-backup': el => withLoading(el, async () => {
     try {
@@ -482,6 +524,19 @@ modalRoot.addEventListener('change', e => {
   if (e.target.closest('#task-form')) syncTaskEditor();
 });
 modalRoot.addEventListener('input', e => { if (e.target.id === 'task-cron') syncCronHint(); });
+// 账号搜索：输入即筛，记下关键词，重新渲染列表时保留；焦点不丢靠渲染后还原
+let _acctSearchTimer = null;
+content.addEventListener('input', e => {
+  if (e.target.id !== 'acct-search') return;
+  _acctQuery = e.target.value || '';
+  clearTimeout(_acctSearchTimer);
+  _acctSearchTimer = setTimeout(async () => {
+    const pos = e.target.selectionStart;
+    await render(current);
+    const input = document.getElementById('acct-search');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 220);
+});
 // 通知设置是个真正的表单：在输入框里按回车等于点保存
 content.addEventListener('submit', e => {
   if (e.target.id === 'notify-form') {

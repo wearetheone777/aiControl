@@ -23,9 +23,27 @@ function syncChannelHint() {
   hint.textContent = hit.available === false ? (hit.reason || '这台设备不支持') : (hit.hint || '');
 }
 
+// P14：账号列表的本地筛选（搜索 + 状态）。筛选状态放在页面级变量里，切换页面回来还在
+let _acctQuery = '';
+let _acctFilter = 'all';
+
+function accountMatches(a, q, filter) {
+  if (filter && filter !== 'all') {
+    if (filter === 'expired' || filter === 'restricted') { if (a.status !== filter) return false; }
+    else if (filter === 'disabled') { if (a.status === 'active' || a.status === 'expired' || a.status === 'restricted') return false; }
+    else if (filter === 'failed') { if (!(a.fail_list || []).length) return false; }
+    else if (filter === 'ok') { if (!(a.success_list || []).length) return false; }
+    else if (filter === 'pending') { if (a.status !== 'active' || a.today_result) return false; }
+  }
+  const text = (q || '').trim().toLowerCase();
+  if (!text) return true;
+  return [a.alias, a.platform, a.platform_name, a.status].some(v => String(v || '').toLowerCase().includes(text));
+}
+
 async function pageAccounts() {
   const [accts] = await Promise.all([API.accounts(), getPlatforms()]);
-  const rows = accts.map(a => {
+  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter));
+  const rows = shown.map(a => {
     let status;
     if (a.status === 'expired') status = tag('no_session');
     else if (a.status === 'restricted') status = tag('restricted');
@@ -49,12 +67,18 @@ async function pageAccounts() {
       <td style="text-align:right;white-space:nowrap">${btn('run-one', 'play', '签到')}${a.real ? btn('probe', 'check', '测试') : ''}${btn('edit-credential', 'file', '凭据')}${btn('detail', 'file', '明细')}</td>
     </tr>`;
   }).join('');
+  const filters = [['all', '全部'], ['pending', '今日未签到'], ['failed', '有失败'], ['expired', '登录失效'], ['restricted', '受限'], ['disabled', '已停用']];
+  const filterBar = `<div class="account-filter">
+      <input id="acct-search" type="search" placeholder="搜索账号 / 平台…" value="${esc(_acctQuery)}" data-change="acct-search" aria-label="搜索账号">
+      ${filters.map(([k, label]) => `<button class="chip chip-btn${_acctFilter === k ? ' active' : ''}" type="button" data-act="filter-accounts" data-arg="${k}">${label}</button>`).join('')}
+      ${(_acctQuery || _acctFilter !== 'all') ? `<button class="btn sm ghost" data-act="clear-account-filter">清除</button>` : ''}
+    </div>`;
   return `<div class="card">
-    <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个</span>
+    <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个${shown.length !== accts.length ? ` · 显示 ${shown.length} 个` : ''}</span>
       <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button></div>
-    <div class="card-b" style="padding-top:8px"><div class="table-wrap"><table>
+    <div class="card-b" style="padding-top:8px">${accts.length ? filterBar : ''}<div class="table-wrap"><table>
       <thead><tr><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
-      <tbody>${rows || emptyRow(7, '还没有账号，点右上角「添加账号」')}</tbody>
+      <tbody>${rows || emptyRow(7, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
     </table></div></div>
   </div>`;
 }

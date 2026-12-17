@@ -190,6 +190,27 @@ def _notify(checks: list[dict]) -> None:
                             "到「通知记录」里看失败原因，必要时重新发送测试消息"))
 
 
+def _backups(checks: list[dict]) -> None:
+    """自动备份（P14）：是否开启、最近一份多大 / 多久前、目录里有多少份。只读目录，不触发备份。"""
+    try:
+        from . import backup_service, settings as st
+        when = st.auto_backup_time()
+        files = backup_service.list_backups()
+    except Exception as e:
+        checks.append(_item("backup", "warn", "自动备份", f"备份目录读取失败：{type(e).__name__}: {e}", ""))
+        return
+    if not when:
+        msg = f"未开启定时备份" + (f"（backups/ 下已有 {len(files)} 份自动备份）" if files else "")
+        checks.append(_item("backup", "warn", "自动备份", msg,
+                            "在「通知与平台 → 备份与迁移」里设一个每日自动备份时间；换机器 / 误删时能还原"))
+        return
+    folder = backup_service.backups_dir()
+    size = sum(f["size"] for f in files)
+    checks.append(_item("backup", "ok", "自动备份",
+                        f"每天 {when[0]:02d}:{when[1]:02d} 自动备份，保留最近 {backup_service.auto_keep()} 份；"
+                        f"当前 {len(files)} 份，{size / 1024:.0f} KB（目录 {folder}）", ""))
+
+
 def _tasks(checks: list[dict]) -> None:
     rows = db.all("SELECT id, name, enabled, next_run, retry_at FROM tasks ORDER BY id")
     enabled = [t for t in rows if t["enabled"]]
@@ -308,6 +329,7 @@ def run(include_host: bool = True) -> dict:
     if include_host:
         _host(checks, True)
     _notify(checks)
+    _backups(checks)
     _tasks(checks)
     _gateway(checks)
     _screenshots(checks)

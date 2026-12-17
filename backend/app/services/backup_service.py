@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
@@ -113,7 +114,8 @@ def preview(envelope: dict, passphrase: str) -> dict:
     """导入前看清备份里有什么、与本机差多少。只解密比对，不写任何表。"""
     from ..adapters import registry
 
-    payload = _decrypt(envelope, passphrase)
+    payload = _auto_payload(envelope) if isinstance(envelope, dict) and envelope.get("mode") == "local_key" \
+        else _decrypt(envelope, passphrase)
     accounts = [a for a in payload["accounts"] if a.get("platform") and a.get("alias")]
     known = {(r["platform"], r["alias"]) for r in db.all("SELECT platform, alias FROM accounts")}
     local_platforms = {r["key"] for r in db.all("SELECT key FROM custom_platforms")} | set(registry.PLATFORMS)
@@ -153,7 +155,12 @@ def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
     """还原备份。mode=replace 先清空，mode=merge 只补本机没有的。"""
     if mode not in ("merge", "replace"):
         raise BackupError("mode 只能是 merge 或 replace")
-    payload = _decrypt(envelope, passphrase)
+    if isinstance(envelope, dict) and envelope.get("mode") == "local_key":
+        return _import_payload(_auto_payload(envelope), mode)
+    return _import_payload(_decrypt(envelope, passphrase), mode)
+
+
+def _import_payload(payload: dict, mode: str) -> dict:
     summary = {"mode": mode, "accounts": 0, "accounts_skipped": 0, "settings": 0, "settings_skipped": 0,
                "custom_platforms": 0, "custom_platforms_skipped": 0, "unreadable": 0}
 
@@ -227,3 +234,126 @@ def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
 
 def filename(now: str | None = None) -> str:
     return f"aicontrol-backup-{(now or db.now())[:10]}.json"
+
+
+# ====================================================================== 定时自动备份（P14）
+# 设置项：auto_backup_time（HH:MM，默认空=关闭）、auto_backup_keep（保留最近几份，默认 7）。
+# 文件落在数据目录下的 backups/ 里，用本机密钥（.secret.key）直接加密整包，不需要用户记住口令：
+#   同机恢复：把文件拷回去用「导入还原」；换机器：用同目录的 .secret.key 或备份口令解密副本。
+# 和口令备份的区别：口令备份是为了跨机器搬运，自动备份是为了防误删 / 误清库。
+BACKUP_DIRNAME = "backups"
+AUTO_KEEP_DEFAULT = 7
+AUTO_KEEP_MAX = 60
+
+
+def backups_dir() -> Path:
+    from .. import config
+    return Path(config.DATA_DIR) / BACKUP_DIRNAME
+
+
+def _auto_envelope() -> dict:
+    """用本机密钥加密的一份完整备份（与口令备份同格式，token 用 Fernet(本机密钥) 加密）。"""
+    from .. import config
+    accounts = _account_rows()
+    payload = {"accounts": accounts, "settings": _settings_rows(), "custom_platforms": _custom_rows(),
+               "counts": {"accounts": len(accounts)}}
+    token = security.encrypt(json.dumps(payload, ensure_ascii=False))
+    return {"format": FORMAT, "version": VERSION, "created_at": db.now(), "mode": "local_key",
+            "kdf": {"name": "local-secret-key"}, "cipher": "fernet", "token": token,
+            "summary": {"accounts": len(accounts), "settings": len(payload["settings"]),
+                        "custom_platforms": len(payload["custom_platforms"]),
+                        "unreadable": sum(1 for a in accounts if a["unreadable"])}}
+
+
+def auto_backup(now: str | None = None) -> dict:
+    """写一份自动备份到 backups/，并按保留份数清理旧文件。返回新文件名与清理结果。"""
+    from .. import config
+    digits = "".join(ch for ch in str(now or db.now()) if ch.isdigit())[:14]
+    stamp = f"{digits[:8]}-{digits[8:14]}" if len(digits) >= 14 else digits
+    folder = backups_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"auto-{stamp}.json"
+    target = folder / name
+    envelope = _auto_envelope()
+    target.write_text(json.dumps(envelope, ensure_ascii=False), encoding="utf-8")
+    removed = prune_backups(auto_keep())
+    return {"filename": name, "path": str(target), "size": target.stat().st_size,
+            "accounts": envelope["summary"]["accounts"], "removed": removed}
+
+
+def auto_keep() -> int:
+    from . import settings as st
+    try:
+        value = int(st.get("auto_backup_keep"))
+    except (TypeError, ValueError):
+        value = AUTO_KEEP_DEFAULT
+    return max(1, min(value, AUTO_KEEP_MAX))
+
+
+def prune_backups(keep: int) -> list[str]:
+    """只保留最近 keep 份自动备份；手动放进来的文件不动。"""
+    folder = backups_dir()
+    if not folder.is_dir():
+        return []
+    files = sorted((p for p in folder.glob("auto-*.json") if p.is_file()),
+                   key=lambda p: p.name, reverse=True)
+    removed = []
+    for old in files[keep:]:
+        try:
+            old.unlink()
+            removed.append(old.name)
+        except OSError:
+            pass
+    return removed
+
+
+def list_backups() -> list[dict]:
+    folder = backups_dir()
+    if not folder.is_dir():
+        return []
+    out = []
+    for p in sorted(folder.glob("auto-*.json"), key=lambda p: p.name, reverse=True):
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        out.append({"filename": p.name, "size": size, "created_at": p.name[5:20]})
+    return out
+
+
+def _auto_payload(envelope: dict) -> dict:
+    """解开一份自动备份（本机密钥或口令二选一）。"""
+    if not isinstance(envelope, dict) or envelope.get("format") != FORMAT:
+        raise BackupError("这不是 aiControl 的备份文件")
+    if int(envelope.get("version") or 0) != VERSION:
+        raise BackupError(f"备份版本不认识：{envelope.get('version')}")
+    if envelope.get("mode") == "local_key":
+        try:
+            plain = security.decrypt(str(envelope.get("token") or "")) or ""
+            payload = json.loads(plain)
+        except (ValueError, TypeError):
+            raise BackupError("自动备份解不开：数据目录换了机器、没有带上 .secret.key？") from None
+        if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
+            raise BackupError("备份内容不完整")
+        return payload
+    # 其他情况按口令备份处理
+    return _decrypt(envelope, str(envelope.get("passphrase") or ""))
+
+
+def restore_auto(filename: str, mode: str = "replace") -> dict:
+    """从 backups/ 下的自动备份还原。默认 replace（就是备份时的整库快照）。"""
+    name = os.path.basename(filename or "")
+    if not name.startswith("auto-") or not name.endswith(".json"):
+        raise BackupError("只能还原 backups/ 下的自动备份文件")
+    path = backups_dir() / name
+    if not path.is_file():
+        raise BackupError("自动备份不存在")
+    try:
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise BackupError(f"自动备份读取失败：{e}") from None
+    if envelope.get("mode") == "local_key":
+        payload = _auto_payload(envelope)
+        summary = _import_payload(payload, mode)
+        return summary
+    raise BackupError("这份自动备份不是本机密钥加密的，请用口令导入")
