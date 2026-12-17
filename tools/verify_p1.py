@@ -266,7 +266,21 @@ def main() -> int:
                 bad("积分中心显示真实积分工作台", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 180)")))
         else:
             ok("积分中心真实积分检查（本机无百度搭子登录态，跳过）")
-        # 7) 客户端账号页 / 百度搭子 DuMate 账号档案探测
+        # 7) 抽奖面板：百度搭子平台真实抽奖（只读查看状态与奖品池，不点击抽奖）
+        page.eval("document.querySelector('.nav-item[data-page=lottery]')?.click()")
+        if page.wait_for("(document.getElementById('content')?.textContent || '').includes('平台真实抽奖') && (document.getElementById('content')?.textContent || '').includes('百度搭子积分抽奖') && (document.getElementById('content')?.textContent || '').includes('剩余抽奖次数') && (document.getElementById('content')?.textContent || '').includes('奖品池')", 25):
+            text = page.eval("document.getElementById('content').textContent") or ""
+            if all(word in text for word in ("我的中奖记录", "MacBook Air", "立即抽奖")):
+                ok("抽奖面板显示百度搭子真实抽奖", "剩余次数 / 奖品池 / 我的中奖记录")
+            else:
+                bad("抽奖面板真实抽奖内容", text[:200])
+            if page.eval("!!document.querySelector('[data-act=draw-real]')"):
+                ok("抽奖面板有真实抽奖按钮（冒烟不点击，不消耗真实次数）")
+            else:
+                bad("抽奖面板真实抽奖按钮")
+        else:
+            bad("抽奖面板显示百度搭子真实抽奖", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 200)")))
+        # 8) 客户端账号页 / 百度搭子 DuMate 账号档案探测
         status, headers, raw = fetch(base + "/api/switcher/clients")
         switcher = json.loads(raw)
         badazi = next((c for c in switcher.get("clients", []) if c.get("key") == "badazi_cn"), None)

@@ -122,6 +122,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 同时给 `local.read_trae` / `read_qoder` / `read_doubao_work` 补 `username` 字段，新导入的凭据直接带用户名；真实账号 10 个全部成功提取用户名。
     - 前端：积分中心左侧账号行与右侧详情大字区显示 `@用户名`（以及详情横幅「用户名：@xxx」）；账号详情页表格与「签到明细」弹窗标题也带用户名；搜索支持按用户名查。
     - 测试：新增 WorkBuddy JWT / Trae / Qoder / 豆包 / 百度搭子用户名提取与 `account_overview.username` 测试；全量 767 项通过；`verify_p1.py` 25 项通过（含 `@usecanwe777` 显示）。
+22. **百度搭子积分抽奖接入**（2026-12-18）：百度搭子成长计划里有平台抽奖（`/api/dumate/activity/growth-plan/draw/status`、`POST .../draw`），此前抽奖面板只有本地配置权重随机。
+    - 适配器：`DumateAdapter.capabilities` 增 `lottery`；`lottery_status()` 归一化剩余次数 / 奖品池（名称、类型 PHYSICAL/POINTS/MEMBERSHIP/SURPRISE、价值）/ 我的中奖记录 / 最近中奖播报；`lottery()` 先查剩余次数，有次数才 POST `{request_id: uuid4}`，按平台奖池与积分奖回读真实余额，`detail.platform_managed=True`。没有次数/未到/失败不落记录不扣分。
+    - 接入面板与任务：`GET /api/lottery` 在存在百度搭子账号时自动补一条「百度搭子积分抽奖」配置（`cost_points=0`、`real=true`）；新增 `GET /api/lottery/{id}/status?account_id=`；`run_lottery` 对平台真实抽奖不扣本地积分，只在中奖为积分时按平台回读余额记流水；任务 `lottery` 动作对 `already/inactive/cooldown` 等结果正确归类。抽奖面板分出「平台真实抽奖」区：账号选择（显示备注名 + @用户名）、剩余次数、奖品池、我的中奖记录、立即抽奖（确认后执行，只消耗平台次数）。
+    - 真实账号 #11 只读状态：`remaining_draws=1`，奖品池 8 个（MacBook Air / AirPods / 搭子Pro月卡 / 1000积分 / 500积分 / 搭子Max月卡 / 惊喜积分包 / 300积分），我的中奖记录 100 条（最近均为 10积分 SUCCESS），最近中奖播报 30 条。**没有执行真实抽奖**（会消耗账号仅剩的 1 次机会，留给用户在面板手动抽）；抽奖写路径用本地回放测试覆盖。
+    - 测试：`tests/test_adapters.py` 新增 4 项（状态归一化 / 抽奖带 request_id 并回读余额 / 无次数不发写请求 / dry_run 只读状态）；`tests/test_p1.py` 新增平台抽奖配置自动创建与 managed 抽奖不扣本地积分；全量 772 项通过；`tools/verify_p1.py` 增至 27 项通过（只读查看抽奖状态，不点击抽奖）。
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

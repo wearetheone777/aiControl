@@ -476,3 +476,33 @@ def test_account_overview_exposes_platform_username(client, monkeypatch):
     aid3 = add_account(client, platform="doubao", alias="豆包", cred=json.dumps({"cookie": "uid_tt=abc; sessionid=x"}))
     assert client.get(f"/api/accounts/{aid3}").json()["username"] == "豆包小明"
 
+def test_platform_lottery_auto_config_and_managed_draw(client, monkeypatch, tmp_path):
+    import os
+    from app import config as cfg
+    from app.adapters.base import AdapterResult
+    from app.services import channel_service, checkin_service as cs, maintenance
+    # 用临时数据隔离（本用例会创建真实平台账号与抽奖配置）
+    aid = add_account(client, platform="badazi", alias="抽奖号", cred=json.dumps({"cookie": "c=1", "csrf": "x"}))
+    db.insert("point_ledgers", {"account_id": aid, "ts": db.now(), "change": 500, "balance_after": 500,
+                                "reason": "signin", "ref_id": "seed-ledger", "note": "测试"})
+    lots = client.get("/api/lottery").json()
+    lot = next((l for l in lots if l["platform"] == "badazi"), None)
+    assert lot and lot["real"] is True and lot["cost_points"] == 0 and lot["name"] == "百度搭子积分抽奖"
+
+    class FakeLotteryAdapter:
+        def lottery_status(self):
+            return {"ok": True, "supported": True, "remaining_draws": 1}
+
+        def lottery(self, lottery=None):
+            return AdapterResult(result="ok", gained_points=10, points_after=510, writes=1,
+                                 message="抽奖成功：10积分，剩余 0 次抽奖机会",
+                                 detail={"prize": "10积分", "platform_managed": True, "remaining_draws": 0})
+
+    monkeypatch.setattr(channel_service, "build", lambda a, dry_run=False: FakeLotteryAdapter())
+    row = db.one("SELECT * FROM lotteries WHERE id = ?", (lot["id"],))
+    r = cs.run_lottery(aid, row)
+    assert r["ok"] is True and r["result"] == "ok" and r["prize"] == "10积分"
+    assert r["cost_points"] == 0 and r["won_points"] == 10 and r["points_after"] == 510
+    rec = db.one("SELECT * FROM lottery_records WHERE lottery_id = ?", (lot["id"],))
+    assert rec["account_id"] == aid and rec["cost_points"] == 0 and rec["won_points"] == 10 and rec["prize"] == "10积分"
+

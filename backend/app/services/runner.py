@@ -240,6 +240,9 @@ def _lottery(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict]:
                                 message=r["message"], detail={"prize": r["prize"]})
         elif r.get("result") == "no_entry":
             res = AdapterResult(result=UNSUPPORTED, code="no_entry", message=r["message"])
+        elif r.get("result") in ("already", "inactive", "dry_run", "cooldown", "no_session", "restricted",
+                                 "channel_blocked"):
+            res = AdapterResult(result=r["result"], code=str(r.get("code") or ""), message=r.get("message", ""))
         elif r.get("message") == "积分不足":
             res = AdapterResult(result="inactive", code="no_points", message="积分不足，没有抽奖")
         else:

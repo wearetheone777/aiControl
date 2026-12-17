@@ -23,6 +23,25 @@ _RETIRED = [
     ("minimax", "MiniMax-演示", {"points": 200, "signin_points": 5, "expire_in_days": 45, "expire_points": 0, "streak_days": 1}),
 ]
 _DEMO_LOTTERY = [{"name": "谢谢参与", "weight": 60}, {"name": "+5 积分", "weight": 30}, {"name": "+20 积分", "weight": 10}]
+# 平台真实抽奖（适配器提供 lottery_status / draw）：有对应平台账号时自动建一条配置，奖池由平台实时提供
+_PLATFORM_LOTTERIES = (
+    ("badazi", "百度搭子积分抽奖", 0),
+)
+
+
+def ensure_platform_lotteries() -> list[int]:
+    """给已有真实账号的平台补齐平台抽奖配置（幂等，只补缺失的）。返回新建的活动 id。"""
+    created = []
+    now = db.now()
+    for platform, name, cost in _PLATFORM_LOTTERIES:
+        if not db.one("SELECT 1 FROM accounts WHERE platform = ? LIMIT 1", (platform,)):
+            continue
+        if db.one("SELECT 1 FROM lotteries WHERE platform = ? AND name = ? LIMIT 1", (platform, name)):
+            continue
+        created.append(db.insert("lotteries", {
+            "platform": platform, "name": name, "cost_points": cost, "enabled": 1,
+            "prizes": "[]", "created_at": now}))
+    return created
 
 
 def retire_demos() -> int:

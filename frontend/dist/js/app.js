@@ -277,7 +277,8 @@ const ACT = {
       await render(current);
       openTaskLogs(id);
     } catch (err) { toast(err.message, 'err'); }
-  }),  draw: el => withLoading(el, async () => {
+  }),  'draw-real': el => drawRealLottery(el),
+  draw: el => withLoading(el, async () => {
     const id = +el.dataset.id;
     const acct = document.getElementById('draw-acct-' + id).value;
     if (!acct) return toast('请先选择账号', 'err');
@@ -606,6 +607,7 @@ modalRoot.addEventListener('click', e => {
 modalRoot.addEventListener('change', e => {
   if (e.target.dataset.change === 'add-platform') renderAddPlatform();
   if (e.target.dataset.change === 'acct-channel') syncChannelHint();
+  if (e.target.dataset.change === 'real-lottery-acct') { loadRealLottery(+e.target.dataset.id, e.target.value); }
   if (e.target.closest('#task-form')) syncTaskEditor();
 });
 // 账号页的下拉筛选（分组 / 标签）与批量勾选

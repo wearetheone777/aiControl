@@ -389,20 +389,31 @@ def check_expiries(do_notify: bool = True) -> dict:
 
 
 def run_lottery(account_id: int, lottery) -> dict:
-    """抽奖：扣积分 → adapter.lottery() → 记流水与中奖记录。返回值带 result（适配器的原始结果），任务要靠它分类。"""
+    """抽奖：adapter.lottery() → 扣积分（仅本地奖池）→ 记流水与中奖记录。
+
+    平台真实抽奖（适配器提供 lottery_status，如百度搭子）消耗的是平台次数，不扣本地积分；
+    结果为 ok 才落流水和中奖记录，already / inactive / failed 等不记账。
+    """
     a = get_account(account_id)
     adapter = channel_service.build(a, dry_run=config.DRY_RUN)
     before = last_known_points(account_id)[1]
-    cost = int(lottery["cost_points"] or 0)
+    managed = callable(getattr(adapter, "lottery_status", None))
+    cost = 0 if managed else int(lottery["cost_points"] or 0)
     if not config.DRY_RUN and before < cost:
         return {"ok": False, "result": "failed", "message": "积分不足", "points_before": before}
-    res = adapter.lottery({"prizes": db.loads(lottery["prizes"], []), "name": lottery["name"]})
-    if res.result == "no_entry":
-        # 平台没有抽奖接口：不扣积分，也不记中奖
-        return {"ok": False, "result": "no_entry", "message": res.message, "points_before": before}
+    try:
+        res = adapter.lottery({"prizes": db.loads(lottery["prizes"], []), "name": lottery["name"]})
+    except Exception as e:
+        return {"ok": False, "result": "failed", "message": f"{type(e).__name__}: {e}", "points_before": before}
+    if res.result != "ok":
+        return {"ok": False, "result": res.result, "code": res.code, "message": res.message,
+                "points_before": before, "detail": res.detail}
     prize = res.detail.get("prize", res.message)
-    gain = res.gained_points
-    after = before - cost + gain
+    gain = int(res.gained_points or 0)
+    if managed and res.points_after:
+        after = res.points_after
+    else:
+        after = before - cost + gain
     if not config.DRY_RUN:
         with db.tx() as c:
             now = db.now()
@@ -413,7 +424,7 @@ def run_lottery(account_id: int, lottery) -> dict:
                       "VALUES (?,?,?,?,?,?)",
                       (lottery["id"], account_id, now, cost, gain, prize))
     return {"ok": True, "result": res.result, "prize": prize, "cost_points": cost, "won_points": gain,
-            "points_before": before, "points_after": after, "message": res.message}
+            "points_before": before, "points_after": after, "message": res.message, "detail": res.detail}
 
 
 def account_overview(account_id: int) -> dict | None:

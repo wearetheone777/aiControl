@@ -1016,6 +1016,13 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - 前端积分中心账号列表 / 详情、账号详情表格与签到明细弹窗显示 `@用户名`；搜索支持用户名。
 - 真实库 10 个账号全部提取到用户名；全量 767 项测试、浏览器冒烟 25 项通过。
 
+### P23 百度搭子积分抽奖接入（2026-12-18）
+
+- `DumateAdapter.lottery_status()` / `lottery()`：draw/status 读取剩余次数、奖品池、中奖记录；draw 带 uuid `request_id` 幂等键，积分奖品回读真实余额；结果按 ok/already/cooldown/no_session/failed 处理。
+- `seed.ensure_platform_lotteries()`：有百度搭子账号时自动补「百度搭子积分抽奖」配置（`real=true`，`cost_points=0`）；`GET /api/lottery/{id}/status?account_id=`；`run_lottery` 平台 managed 抽奖不扣本地积分；任务 lottery 动作映射 already/inactive 等结果。
+- 抽奖面板重做：平台真实抽奖区（账号选择含 @用户名、剩余次数、奖品池、我的中奖记录、立即抽奖二次确认）；本地奖池活动保留在下方。
+- 真实账号 #11 只读：剩余 1 次、8 个奖品、100 条中奖记录；真实抽奖未点击（保留机会）；全量 772 项测试、浏览器冒烟 27 项通过。
+
 ---
 
 ## 5. 横切事项

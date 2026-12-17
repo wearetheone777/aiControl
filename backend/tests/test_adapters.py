@@ -548,6 +548,75 @@ def test_points_detail_marks_platforms_without_balance_as_no_balance():
     assert detail["ok"] is False and detail["code"] == "no_balance" and detail["supported"] is True
     assert "暂未提供余额接口" in detail["error"] and detail["balance"] is None
 
+
+DM_LOTTERY_STATUS = ("GET", "/api/dumate/activity/growth-plan/draw/status")
+DM_LOTTERY_DRAW = ("POST", "/api/dumate/activity/growth-plan/draw")
+
+DM_DRAW_STATUS_BODY = {"code": 0, "success": True, "result": {
+    "remaining_draws": 1,
+    "prizes": [
+        {"prize_id": 1, "prize_name": "MacBook Air", "prize_type": "PHYSICAL", "prize_value": 9999,
+         "icon": "https://example.com/a.png"},
+        {"prize_id": 4, "prize_name": "1000积分", "prize_type": "POINTS", "prize_value": 1000},
+    ],
+    "my_prizes": [
+        {"draw_record_id": "dr-1", "prize_name": "10积分", "prize_type": "POINTS", "prize_value": 10,
+         "status": "SUCCESS", "draw_time": "2026-12-17T00:25:10.775162Z"},
+    ],
+    "winning_records": [
+        {"user_display_name": "雪平PPT设计", "prize_name": "MacBook Air", "prize_type": "PHYSICAL",
+         "draw_time": "2026-07-15T14:03:05.755417Z"},
+    ],
+}}
+
+
+def test_dumate_lottery_status_normalizes_prizes_and_records():
+    fake = Fake({DM_LOTTERY_STATUS: [(200, DM_DRAW_STATUS_BODY)]})
+    status = dumate_adapter(fake).lottery_status()
+    assert status["ok"] is True and status["supported"] is True and status["remaining_draws"] == 1
+    assert status["prizes"][0] == {"id": 1, "name": "MacBook Air", "type": "PHYSICAL", "value": 9999,
+                                   "status": "", "draw_time": "", "record_id": "", "icon": "https://example.com/a.png"}
+    assert status["my_prizes"][0]["name"] == "10积分" and status["my_prizes"][0]["record_id"] == "dr-1"
+    assert status["my_prizes"][0]["type"] == "POINTS" and status["my_prizes"][0]["status"] == "SUCCESS"
+    assert status["winning_records"][0]["user"] == "雪平PPT设计"
+    assert fake.paths() == [DM_LOTTERY_STATUS[1]]
+
+
+def test_dumate_lottery_draw_posts_request_id_and_reads_real_balance():
+    draw_reply = {"code": 0, "success": True, "result": {
+        "prize_name": "10积分", "prize_type": "POINTS", "prize_value": 10, "draw_record_id": "dr-9",
+        "status": "SUCCESS", "remaining_draws": 0}}
+    quota = {"code": 0, "success": True, "result": {"totalPoints": 2000.0, "usedPoints": 1500.0,
+                                                    "incremental": [], "subscription": []}}
+    fake = Fake({DM_LOTTERY_STATUS: [(200, DM_DRAW_STATUS_BODY)], DM_LOTTERY_DRAW: [(200, draw_reply)],
+                 DM_QUOTA: [(200, quota)]})
+    res = dumate_adapter(fake).lottery({"name": "百度搭子积分抽奖"})
+    assert res.result == "ok" and res.gained_points == 10 and res.points_after == 500 and res.writes == 1
+    assert res.detail["prize"] == "10积分" and res.detail["platform_managed"] is True
+    assert res.detail["remaining_draws"] == 0 and res.detail["draw_record_id"] == "dr-9"
+    assert "剩余 0 次" in res.message
+    posted = [row for row in fake.requests if row[0] == "POST"]
+    assert len(posted) == 1 and posted[0][2] == DM_LOTTERY_DRAW[1]
+    body = json.loads(posted[0][4])
+    assert body.get("request_id") and len(body["request_id"]) == 36
+
+
+def test_dumate_lottery_without_chances_does_not_draw():
+    status = {"code": 0, "success": True, "result": {"remaining_draws": 0, "prizes": [],
+                                                     "my_prizes": [], "winning_records": []}}
+    fake = Fake({DM_LOTTERY_STATUS: [(200, status)]})
+    res = dumate_adapter(fake).lottery()
+    assert res.result == "already" and res.code == "no_draws" and "没有抽奖次数" in res.message
+    assert [row[2] for row in fake.requests] == [DM_LOTTERY_STATUS[1]]      # 没发抽奖写请求
+
+
+def test_dumate_lottery_dry_run_only_reads_status():
+    fake = Fake({DM_LOTTERY_STATUS: [(200, DM_DRAW_STATUS_BODY)]})
+    adapter = get_adapter("badazi", credential=json.dumps(DM_CRED), dry_run=True, transport=fake)
+    res = adapter.lottery()
+    assert res.result == "dry_run" and "剩余 1 次" in res.message
+    assert [row[2] for row in fake.requests] == [DM_LOTTERY_STATUS[1]]
+
 # ---------------------------------------------------------------- 本机导入
 def encrypt_icube(plain: str, header: bytes) -> str:
     """local._decrypt_icube 的逆运算，用来造一份和客户端同格式的 storage.json。"""

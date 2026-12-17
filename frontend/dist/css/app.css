@@ -624,3 +624,12 @@ code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1
 
 .pts-account-main small.pts-uname,.pts-detail-title small.pts-uname{color:var(--text-2);font-weight:500;font-size:12px}
 .acct-uname{color:var(--text-2);font-weight:500}
+
+/* 抽奖面板：平台真实抽奖 */
+.real-lottery-box{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.real-lottery-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.real-lottery-head .lottery-cost{margin:0}
+.real-prizes{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px 10px;padding:4px 0 8px}
+.real-prize{display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font-size:12.5px;min-width:0}
+.real-prize b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.real-prize .tag{flex:none}

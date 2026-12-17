@@ -98,6 +98,7 @@ const API = {
   runAction: (id, body) => API.post('/api/accounts/' + id + '/actions/run', body),
   lotteries: () => API.get('/api/lottery'),
   lotteryRecords: id => API.get('/api/lottery/' + id + '/records'),
+  lotteryStatus: (id, acct) => API.get(`/api/lottery/${id}/status?account_id=${acct}`),
   draw: (id, acct) => API.post(`/api/lottery/${id}/draw?account_id=${acct}`),
   notifications: event => API.get('/api/notify' + (event ? '?event=' + encodeURIComponent(event) : '')),
   notifyConfig: () => API.get('/api/notify/config'),
