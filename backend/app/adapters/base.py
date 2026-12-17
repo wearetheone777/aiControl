@@ -118,6 +118,55 @@ class BaseAdapter(ABC):
     def balance(self) -> AdapterResult:
         return AdapterResult(result="failed", message="该平台余额方法未实装")
 
+    def points_detail(self, days: int = 30, limit: int = 30) -> dict:
+        """平台真实积分详情默认实现：有余额接口的平台通过 balance() 拿实时余额。
+
+        积分包与逐笔消耗/发放流水只有实现专门接口的平台（如百度搭子）才有；其余平台如实标注
+        未提供，不拿本地流水冒充平台流水。任何平台调用这个统一入口都能拿到结构化结果：
+        {ok, supported, balance, packages, expiries, usage, charge, fetched_at, error}。
+        """
+        def clamp(value, low, high, default):
+            try:
+                return max(low, min(int(value if value else default), high))
+            except (TypeError, ValueError):
+                return default
+        days, limit = clamp(days, 1, 365, 30), clamp(limit, 1, 100, 30)
+        from .. import config
+        name = self.platform_name or self.platform_key
+        fetched = config.now().isoformat(timespec="seconds")
+
+        def missing(kind):
+            return {"ok": False, "error": f"{name} 暂未通过公开接口提供逐笔{kind}流水",
+                    "items": [], "total_count": 0, "consumed_points": None}
+
+        common = {"supported": True, "days": days, "limit": limit, "fetched_at": fetched,
+                  "packages": [], "packages_supported": False, "active_package_count": 0, "expiries": [],
+                  "records_supported": False, "usage": missing("消耗"), "charge": {**missing("发放"), "consumed_points": None}}
+        common["charge"].pop("consumed_points", None)
+        if "balance" not in (self.capabilities or ()):
+            return {**common, "ok": False, "code": "no_balance", "balance": None,
+                    "error": f"{name} 暂未提供余额接口，积分中心只显示本地记账"}
+        result = self.balance()
+        if result.result != "ok":
+            return {**common, "ok": False, "code": result.code or result.result, "balance": None,
+                    "error": result.message or f"{name} 余额查询失败（{result.result}）"}
+        detail = result.detail or {}
+        points = int(result.points_after or detail.get("points") or 0)
+        exact = detail.get("points_exact", points)
+        total = detail.get("total_points", detail.get("total"))
+        used = detail.get("used_points", detail.get("used"))
+        packages = detail.get("packages") if isinstance(detail.get("packages"), list) else []
+        active = [p for p in packages if isinstance(p, dict) and (p.get("left") or 0) > 0]
+        expiries = detail.get("expiries") if isinstance(detail.get("expiries"), list) else []
+        if not expiries and detail.get("expire_at") and points > 0:
+            expiries = [{"expire_at": str(detail["expire_at"]), "points": int(points)}]
+        return {**common, "ok": True,
+                "balance": {"points": points, "points_exact": exact, "total": total, "used": used,
+                            "is_subscribed": bool(detail.get("is_subscribed"))},
+                "packages": packages, "packages_supported": bool(packages),
+                "active_package_count": len(active), "expiries": expiries,
+                "message": result.message}
+
     def reconcile(self) -> AdapterResult:
         return AdapterResult(result="no_entry", message="该平台巡检方法未实装")
 

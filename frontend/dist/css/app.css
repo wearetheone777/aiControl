@@ -565,3 +565,19 @@ code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1
 .acct-meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
 .acct-meta .chip{height:18px;padding:0 6px;font-size:11px}
 #acct-group-filter,#acct-tag-filter{height:30px;padding:0 8px;font-size:12.5px;border-radius:9px;max-width:150px}
+
+
+/* 积分中心：多账号选择卡片 + 账号积分详情 */
+.pts-account-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+.pts-account{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);font:inherit;cursor:pointer;transition:border-color .14s,background .14s,box-shadow .14s}
+.pts-account:hover{border-color:var(--accent);background:var(--surface-2)}
+.pts-account.active{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent) inset}
+.pts-account-main{display:flex;flex-direction:column;min-width:0;flex:1;gap:2px}
+.pts-account-main b{display:flex;align-items:center;gap:6px;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pts-account-main small,.pts-account-value small{color:var(--text-3);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pts-account-value{display:flex;flex-direction:column;align-items:flex-end;flex:none;gap:2px}
+.pts-account-value b{font-size:15px;font-variant-numeric:tabular-nums}
+.pts-detail-banner{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:8px 12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--line);margin-bottom:12px;font-size:12.5px;color:var(--text-3)}
+.pts-detail-banner b{color:var(--text)}
+.card-title .avatar{width:22px;height:22px;font-size:11px}
+@media (max-width:600px){.pts-account-grid{grid-template-columns:1fr}}

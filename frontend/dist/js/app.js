@@ -131,7 +131,9 @@ const ACT = {
   }),
   // 真实积分详情：切换最近 N 天 / 重新读取平台数据
   'credits-days': el => { _creditsDays = +el.dataset.arg || 30; render(current); },
-  'refresh-credits': () => render(current),
+  'credits-select': el => { _creditsSel = +el.dataset.arg; render(current); },
+  'credits-ledger-scope': el => { _creditsLedgerAll = el.dataset.arg === 'all'; render(current); },
+  'refresh-credits': () => creditsRefresh(),
   // 自动备份（P14）：立即备份 / 从自动备份还原
   // P14 账号筛选：状态 chip 与搜索框
   'filter-accounts': el => { _acctFilter = el.dataset.arg || 'all'; render(current); },

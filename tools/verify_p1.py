@@ -220,12 +220,23 @@ def main() -> int:
         # 6) 积分中心：真实积分区块（余额 / 积分包 / 消耗与发放流水）
         page.eval("document.querySelector('.nav-item[data-page=credits]')?.click()")
         if has_dumate:
-            if page.wait_for("(document.getElementById('content')?.textContent || '').includes('平台真实积分 · 百度搭子-真实')", 20):
+            if page.wait_for("(document.getElementById('content')?.textContent || '').includes('选择账号') && (document.getElementById('content')?.textContent || '').includes('百度搭子-真实 · 积分详情')", 20):
                 text = page.eval("document.getElementById('content').textContent") or ""
-                if all(word in text for word in ("可用积分", "积分包", "消耗记录", "发放记录")):
-                    ok("积分中心显示平台真实积分明细", "余额 / 积分包 / 消耗 / 发放")
+                if all(word in text for word in ("平台真实积分", "可用积分", "积分包", "消耗记录", "发放记录")):
+                    ok("积分中心显示平台真实积分明细", "多账号选择 + 余额 / 积分包 / 消耗 / 发放")
                 else:
                     bad("积分中心真实积分区块内容", text[:160])
+                if "P1甲" in text and "账号" in text:
+                    ok("积分中心显示账号卡片与流水账号列")
+                else:
+                    bad("积分中心账号信息")
+                # 切到另一个账号（演示账号）：详情卡切到 P1甲，说明该平台无真实明细而显示本地记录
+                page.eval("""(() => { const btn = [...document.querySelectorAll('#content [data-act=credits-select]')]
+                    .find(b => (b.textContent || '').includes('P1甲')); if (btn) btn.click(); return !!btn; })()""")
+                if page.wait_for("(document.getElementById('content')?.textContent || '').includes('P1甲 · 积分详情') && (document.getElementById('content')?.textContent || '').includes('本地记录概览')", 8):
+                    ok("积分中心切换账号", "选中 P1甲 显示其详情与本地记录")
+                else:
+                    bad("积分中心切换账号", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 160)")))
             else:
                 bad("积分中心显示平台真实积分明细", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 160)")))
         else:

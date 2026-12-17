@@ -419,8 +419,22 @@ def test_account_points_api_delegates_and_reports_unsupported(client, monkeypatc
             return {"ok": True, "supported": True, "days": days, "limit": limit,
                     "balance": {"points": 7, "points_exact": 7.5}}
 
-    monkeypatch.setattr(channel_service, "build", lambda row, **kw: FakeAdapter())
+    monkeypatch.setattr(channel_service, "http_adapter", lambda row, **kw: FakeAdapter())
     data = client.get(f"/api/accounts/{aid}/points?days=7&limit=5").json()
     assert data["ok"] is True and data["days"] == 7 and data["limit"] == 5
     assert client.get("/api/accounts/99999/points").status_code == 404
+
+def test_http_adapter_ignores_account_channel_and_demo_is_not_real(client):
+    from app import security
+    from app.adapters.trae import TraeAdapter
+    from app.services import channel_service
+    rid = db.insert("accounts", {
+        "platform": "trae", "alias": "通道测试", "status": "active", "channel": "cdp",
+        "credential_ref": security.encrypt(json.dumps({"token": "t", "device_id": "d"})),
+        "created_at": db.now()})
+    row = db.one("SELECT * FROM accounts WHERE id = ?", (rid,))
+    assert isinstance(channel_service.http_adapter(row), TraeAdapter)
+    demo = add_account(client, platform="doubao", alias="演示账号")
+    data = client.get(f"/api/accounts/{demo}/points").json()
+    assert data["supported"] is False and "演示" in data["message"]
 

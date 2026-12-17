@@ -243,8 +243,14 @@ class TraeAdapter(HttpAdapter):
         if points is None:
             return AdapterResult(result="failed", code=str(reply.status),
                                  message=f"余额查询失败（HTTP {reply.status}）")
+        detail = {"points": points}
+        summary = reply.dig("usage_summary")
+        if isinstance(summary, dict):
+            total, used = _int(summary.get("total_amount")), _int(summary.get("consumed_amount"))
+            if total > 0:
+                detail.update(total_points=total, used_points=used)
         return AdapterResult(result="ok", points_before=points, points_after=points,
-                             message="余额查询成功", detail={"points": points})
+                             message="余额查询成功", detail=detail)
 
     def _refresh_manual(self) -> AdapterResult:
         if not self.refresh_token:

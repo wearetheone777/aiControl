@@ -305,7 +305,8 @@ class DumateAdapter(HttpAdapter):
                 "balance": {"points": int(left), "points_exact": round(left, 2),
                             "total": round(quota["total"], 2), "used": round(quota["used"], 2),
                             "is_subscribed": quota["is_subscribed"]},
-                "packages": quota["packages"], "active_package_count": len(active),
+                "packages": quota["packages"], "packages_supported": True,
+                "active_package_count": len(active), "records_supported": True,
                 "expiries": _expiry_groups(active),
                 "usage": usage, "charge": charge,
             }

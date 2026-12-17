@@ -995,6 +995,14 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - 真实数据（账号 #11，2026-12-18）：余额 5029.37（total 16090 / used 11060.63，15 个未用完包），8 个过期日共 5029 分；近 7 天 892 笔消耗 5499.06 分、19 笔发放；已重新 `balance_sync` 回填（adjust +500，过期清单写入 8 条真实包）。
 - 测试：`test_adapters.py` +3、`test_p1.py` +2；`verify_p1.py` 20 项通过（真实积分区块）。
 
+### P20 积分中心多账号重构与全平台统一入口（2026-12-18）
+
+- `BaseAdapter.points_detail` 默认实现：调用 `balance()` 产出统一结构（余额 / 可选积分包 / 可选流水 / fetched_at）；无 `balance` 能力或余额失败时返回 `supported=true, ok=false` 与原因；MockAdapter 在接口层标为演示账号。
+- `channel_service.http_adapter`：忽略账号的签到通道设置（rpc/cdp/gui/browser）直接用 HTTP 读平台积分，仍有客户端续期归属保护。
+- Trae 余额详情补 total/used；Qoder / MiniMax / 有道 / WorkBuddy 等平台在各自能力范围内返回真实余额或明确说明无接口。
+- 积分中心重设计：账号选择卡片网格（别名 + 平台 + #ID + 通道 + 来源 + 今日状态）→ 选中账号积分详情卡（身份横幅、7/30/90 天、刷新、平台真实积分、本地记录概览）；本地流水带账号列并支持仅当前 / 全部账号；15 秒详情缓存（刷新按钮清空）。
+- 真实数据只读检查覆盖 14 个真实账号（见 REAL-WORLD-VERIFICATION 第 19 条）；浏览器冒烟 22 项通过。
+
 ---
 
 ## 5. 横切事项

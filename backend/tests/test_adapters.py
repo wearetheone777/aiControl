@@ -528,6 +528,26 @@ def test_dumate_points_detail_fails_cleanly_without_credentials():
     detail = adapter.points_detail()
     assert detail["ok"] is False and detail["supported"] is True and "凭据不可用" in detail["error"]
 
+
+def test_trae_points_detail_uses_real_balance_and_marks_records_unsupported():
+    fake = Fake({TRAE_ENTITLE: [(200, ENTITLE)]})
+    detail = trae_adapter(fake).points_detail(days=7)
+    assert detail["ok"] is True and detail["supported"] is True and detail["days"] == 7
+    assert detail["balance"] == {"points": 1000, "points_exact": 1000, "total": 1200, "used": 200,
+                                 "is_subscribed": False}
+    assert detail["packages_supported"] is False and detail["records_supported"] is False
+    assert detail["usage"]["ok"] is False and "逐笔消耗" in detail["usage"]["error"]
+    assert detail["charge"]["ok"] is False and "逐笔发放" in detail["charge"]["error"]
+    assert fake.paths() == [TRAE_ENTITLE[1]]
+
+
+def test_points_detail_marks_platforms_without_balance_as_no_balance():
+    adapter = get_adapter("minimax", credential=json.dumps(
+        {"accessToken": "a", "refreshToken": "r", "edition": "cn"}))
+    detail = adapter.points_detail()
+    assert detail["ok"] is False and detail["code"] == "no_balance" and detail["supported"] is True
+    assert "暂未提供余额接口" in detail["error"] and detail["balance"] is None
+
 # ---------------------------------------------------------------- 本机导入
 def encrypt_icube(plain: str, header: bytes) -> str:
     """local._decrypt_icube 的逆运算，用来造一份和客户端同格式的 storage.json。"""

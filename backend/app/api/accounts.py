@@ -314,7 +314,10 @@ def account_points(request, body: dict):
         raise ApiError(404, "账号不存在")
     days = max(1, min(query_int(request, "days") or 30, 365))
     limit = max(1, min(query_int(request, "limit") or 30, 100))
-    adapter = channel_service.build(row)
+    adapter = channel_service.http_adapter(row)
+    if getattr(adapter, "channel", "") == "mock" or adapter.__class__.__name__ == "MockAdapter":
+        return {"ok": False, "supported": False,
+                "message": "演示账号没有真实平台积分明细，积分中心显示的是本地记账流水"}
     method = getattr(adapter, "points_detail", None)
     if not callable(method):
         return {"ok": False, "supported": False,

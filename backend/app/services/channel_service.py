@@ -296,6 +296,20 @@ def build(a, dry_run: bool = False):
     return ChainedAdapter(http(), backups, allow=allow, browser_backups=browser_backups)
 
 
+def http_adapter(a, dry_run: bool = False):
+    """不管账号选的是哪条签到通道，都造一个 HTTP 适配器（积分详情等只读查询用）。
+
+    账号哪怕签到走客户端接管 / 浏览器通道，只要账号库里有凭据，就能直接 HTTP 读平台余额；
+    客户端当前登录的账号仍然遵守「续期只能有一方」：不主动续期。
+    """
+    platform = a["platform"]
+    credential = security.decrypt(a["credential_ref"])
+    has_credential = bool(credential and credential.strip())
+    adapter = get_adapter(platform, credential=credential, dry_run=dry_run)
+    adapter.allow_refresh = not has_credential or not switcher_sync.account_is_client_managed(a)
+    return adapter
+
+
 def describe(a) -> dict:
     """账号概况里的通道信息：指定了哪条、能选哪些。"""
     preferred = a["channel"] if "channel" in a.keys() else AUTO
