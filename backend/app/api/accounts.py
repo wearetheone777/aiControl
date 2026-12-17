@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 
+from starlette.responses import Response
+
 from .. import db, security
 from ..adapters import local, registry
 from ..adapters.local import LocalImportError
 from ..services import channel_service
 from ..services import credential_service as creds
-from ..services.checkin_service import account_overview
+from ..services import export_service
+from ..services.checkin_service import account_overview, jitter
 from ..services.checkin_service import run_checkin as cs_run_checkin
 from ..web import ApiError, endpoint, optional_str, path_int, require_admin, require_str
 
@@ -136,6 +139,94 @@ def scan_local(request, body: dict):
     return local.scan(platform)
 
 
+@endpoint("/api/import/scan-all")
+def scan_all_local(request, body: dict):
+    """P1：一次扫描本机所有支持导入的客户端，返回每个平台的可导入项与就绪数量。"""
+    require_admin(request)
+    platforms = local.scan_all()
+    for entry in platforms:
+        meta = registry.get_platform(entry["platform"]) or {}
+        entry["name"] = meta.get("name") or registry.platform_name(entry["platform"])
+    return {"platforms": platforms, "ready": sum(entry["ready"] for entry in platforms)}
+
+
+def _find_credential_duplicate(platform: str, credential_json: str):
+    """同一平台下凭据内容完全相同的已有账号 id（用来避免重复导入）；没有返回 None。"""
+    try:
+        target = json.loads(credential_json)
+    except ValueError:
+        return None
+    for row in db.all("SELECT id, credential_ref FROM accounts WHERE platform = ? ORDER BY id", (platform,)):
+        if not row["credential_ref"]:
+            continue
+        try:
+            existing = json.loads(security.decrypt(row["credential_ref"]) or "{}")
+        except Exception:
+            continue
+        if existing == target:
+            return row["id"]
+    return None
+
+
+@endpoint("/api/accounts/import-batch", methods=("POST",))
+def import_batch(request, body: dict):
+    """P1：批量导入本机发现的多项登录态；{"items": [{"platform","source","alias"?}]}。
+
+    已经导入过的凭据自动跳过，单个失败只记在那一项里，不影响其他项。
+    """
+    require_admin(request)
+    items = body.get("items")
+    if not isinstance(items, list) or not (1 <= len(items) <= 50):
+        raise ApiError(422, "items 必须是 1–50 项的数组")
+    results: list[dict] = []
+    created = skipped = failed = 0
+    for item in items:
+        if not isinstance(item, dict):
+            failed += 1
+            results.append({"ok": False, "message": "条目格式不正确"})
+            continue
+        platform = str(item.get("platform") or "")
+        source = str(item.get("source") or "")
+        try:
+            if not (registry.get_platform(platform) or {}).get("local_import"):
+                raise ValueError("这个平台不支持从本机客户端导入")
+            if not source:
+                raise ValueError("缺少来源")
+            credential_json, _edition, default_label = local.credential_for(platform, source)
+            duplicate_id = _find_credential_duplicate(platform, credential_json)
+            if duplicate_id is not None:
+                row = db.one("SELECT id, alias FROM accounts WHERE id = ?", (duplicate_id,))
+                skipped += 1
+                results.append({"platform": platform, "source": source, "ok": True, "skipped": True,
+                                "account_id": duplicate_id, "alias": row["alias"] if row else "",
+                                "message": "本机登录态已导入过，跳过"})
+                continue
+            alias = (str(item.get("alias") or "").strip() or default_label)[:40]
+            new_id = db.insert("accounts", {
+                "platform": platform, "alias": alias, "status": "active",
+                "credential_ref": security.encrypt(credential_json), "created_at": db.now()})
+            created += 1
+            results.append({"platform": platform, "source": source, "ok": True, "skipped": False,
+                            "account_id": new_id, "alias": alias, "message": "已导入"})
+        except (LocalImportError, ValueError) as e:
+            failed += 1
+            results.append({"platform": platform, "source": source, "ok": False, "message": str(e) or "导入失败"})
+        except Exception as e:
+            failed += 1
+            results.append({"platform": platform, "source": source, "ok": False,
+                            "message": f"导入失败（{type(e).__name__}: {e}）"})
+    return {"ok": failed == 0, "message": f"导入完成：新增 {created}，跳过 {skipped}，失败 {failed}",
+            "created": created, "skipped": skipped, "failed": failed, "data": results}
+
+
+@endpoint("/api/accounts.csv")
+def accounts_csv(request, body: dict):
+    """P1：账号清单 CSV（不含凭据）。"""
+    text = export_service.accounts_csv()
+    return Response(text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{export_service.filename("accounts")}"'})
+
+
 @endpoint("/api/accounts/groups")
 def account_groups(request, body: dict):
     """账号页筛选用的分组与标签清单：[{name, count}] × 2。"""
@@ -248,6 +339,9 @@ def accounts_batch(request, body: dict):
     group = _clean_group(body.get("group_name")) if action == "group" else ""
     tags = _clean_tags(body.get("tags")) if action == "tags" else []
     results = []
+    checkin_total = (sum(1 for account_id in ids if db.one("SELECT 1 FROM accounts WHERE id = ?", (account_id,)))
+                     if action == "checkin" else 0)
+    checkin_done = 0
     for account_id in ids:
         row = db.one("SELECT id, alias, status FROM accounts WHERE id = ?", (account_id,))
         if not row:
@@ -255,6 +349,8 @@ def accounts_batch(request, body: dict):
             continue
         try:
             if action == "checkin":
+                jitter(checkin_done, checkin_total)
+                checkin_done += 1
                 r = cs_run_checkin(account_id)
                 ok = r.get("result") in ("ok", "already")
                 results.append({"id": account_id, "alias": row["alias"], "ok": ok, "result": r.get("result"),

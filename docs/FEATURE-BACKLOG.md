@@ -1,0 +1,261 @@
+# aiControl 融合功能清单（GitHub 检索版）
+
+> 生成时间：2026-12-17
+> 目的：把 GitHub 上同类开源项目（AI 平台签到 / 多账号管理 / 账号池网关 / 客户端切换）的功能点做一次系统盘点，与 aiControl 当前实现逐项比对，形成按模块分组、可直接排期的功能清单。
+> 相关文档：[PLAN-github-fusion.md](PLAN-github-fusion.md)（第一轮设计）、[REAL-WORLD-VERIFICATION.md](REAL-WORLD-VERIFICATION.md)（真实环境联调记录）。
+> 说明：Star 数、许可证、最近推送日期均为 2026-12-17 通过 `gh api` 抓取；许可证以仓库 `LICENSE` 实际声明为准（`NOASSERTION` 需人工再核）。
+
+---
+
+## 1. 检索方法与范围
+
+本轮用 `gh search repos` + `gh api .../readme` 覆盖了四类关键词，共核对 30 余个仓库：
+
+| 关键词组 | 用法 | 代表命中 |
+|---|---|---|
+| 平台名 + checkin / signin | Trae、Qoder、WorkBuddy、MiniMax、豆包、智谱 | 88lin/workbuddy-auto-signin、ggzhzc/workbuddy-trae-checkin、wallechfox/qoder-checkin |
+| 网关形态 | workbuddy2api、trae2api、cli2api、checkin-panel | linguo2625469/workbuddy2api-panel、yreidev/workbuddy2api-panel、niyouqianma/workbuddy2api-hub、BingLi37/checkin-panel |
+| 账号管理与切换 | 账号切换、switch、账号管理台 | smart-open/TraeWorkAssistant、NextAgentX/qoder-trae-workbuddy-switch、techysy/CreditDaddy |
+| 额度监控 / 通用签到 | AI 额度监控、签到 面板、checkin | binux/qiandao、aceHubert/newapi-ai-check-in、nanvon/cc-bar |
+
+### 1.1 重点参考项目
+
+| 仓库 | ★ | 许可证 | 语言 | 最近推送 | 一句话定位 / 可借鉴点 |
+|---|---:|---|---|---|---|
+| [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel) | 5187 | MIT | Go | 2026-10-21 | WorkBuddy 多账号转 OpenAI 兼容网关 + 成长任务一键完成 17 项 + Web 面板（热配置、日志、补偿可观测） |
+| [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) | 3188 | MIT | Python | 2026-12-14 | WorkBuddy / Qoder CN 每日签到 + 成长中心全流程（旅行/派 Buddy/任务/盲盒/补登/兑换）；单向幂等、多账号轮转 |
+| [niyouqianma/workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub) | 817 | MIT | Python | 2026-12-17 | 四出口（WorkBuddy 双域 / CodeArts / 小浣熊）统一网关 + Python/Go 双内核 + 每账号独立代理槽 |
+| [smart-open/TraeWorkAssistant](https://github.com/smart-open/TraeWorkAssistant) | 654 | MIT | Rust | 2026-12-17 | 六应用多账号助手：六通道录入（OAuth/扫码/PAT/抓包/auth 文件扫描）、登录态切换、积分看板、三协议网关、MITM 代理、6 层设备标识重置 |
+| [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) | 659 | NOASSERTION（PolyForm Noncommercial） | Rust | 2026-12-17 | WorkBuddy/Trae/Qoder 六作用域账号工作台：待办概览、切号回滚、用量/限流、托盘、`⌘K` 搜索、导出默认不含 token（只借鉴设计） |
+| [yreidev/workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel) | 324 | AGPL-3.0 | Go | 2026-12-17 | 增强分支：Anthropic Messages / Responses、主备入口 + HTTPDNS、按号代理池、双域合池、客户端密钥到期/模型/分组、面板一键更新 |
+| [techysy/CreditDaddy](https://github.com/techysy/CreditDaddy) | 256 | NOASSERTION（历史的 1.8 前为 MIT） | JavaScript | 2026-12-16 | 十余条产品线多账号管理与每日领取：本机导入、客户端一键换号、隐私授权窗口、免费额度站点捕获、凭据导出导入、托盘 |
+| [ggzhzc/workbuddy-trae-checkin](https://github.com/ggzhzc/workbuddy-trae-checkin) | 188 | 无 | JavaScript | 2026-11-02 | Cloudflare Worker 版三平台签到：扫码登录、七态结果机、冷却与强制重试 |
+| [autumnsentiment/Trae2api-cn](https://github.com/autumnsentiment/Trae2api-cn) | 133 | MIT | Python | 2026-12-12 | Trae CN 多渠道转 OpenAI/Responses API（Remote / Solo / IDE Agent / Work） |
+| [shuishuipingan/trae2api-hub](https://github.com/shuishuipingan/trae2api-hub) | 124 | MIT | Python | 2026-12-14 | Trae 国际/国内双区多账号网关、模型目录、额度预警/自动降级 |
+| [BingLi37/checkin-panel](https://github.com/BingLi37/checkin-panel) | 60 | MIT | Python | 2026-09-14 | New API 中转站签到面板：HTTP 优先 / 浏览器兜底、`checkin_after` 开放时刻 |
+| [caigee-cmd/cli2api](https://github.com/caigee-cmd/cli2api) | 259 | MIT | Go | 2026-12-16 | CLI 登录态转 API：provider/region 注册、key 按 region 授权、可选签到 |
+| [aceHubert/newapi-ai-check-in](https://github.com/aceHubert/newapi-ai-check-in) | 277 | BSD-2-Clause | Python | 2026-12-17 | NewAPI 站点签到（WAF/页面自动化） |
+| [qilimixingkong/trae-checkin](https://github.com/qilimixingkong/trae-checkin) | 0 | MIT | Python | 2026-09-21 | Trae 多账号：独立设备指纹、自动续期、一键切号、本地看板 |
+| [king78big/workbuddy-checkin-live](https://github.com/king78big/workbuddy-checkin-live) | 4 | 无 | JavaScript | 2026-12-15 | Trae/WorkBuddy 双平台 Worker 版：每账号剩余积分与到期、收益趋势 |
+| [Indigo1024/checkin-panel](https://github.com/Indigo1024/checkin-panel) | 0 | MIT | Python | 2026-12-17 | AnyRouter / AgentRouter 签到与余额面板（Web UI、OAuth/Profile、重试与备份模板） |
+| [ddGuo/dsh-workbuddy-switcher](https://github.com/ddGuo/dsh-workbuddy-switcher) | 10 | MIT | JavaScript | 2026-12-16 | 存档 WorkBuddy 账号并免重启切换 |
+
+> 许可证提醒：`NextAgentX/qoder-trae-workbuddy-switch`（PolyForm Noncommercial）、`yreidev/workbuddy2api-panel`（AGPL-3.0）、`techysy/CreditDaddy`（NOASSERTION）**只借鉴设计，不复制代码**；MIT/BSD 仓库的功能按"重新实现 + 标注参考"处理。
+
+---
+
+## 2. aiControl 当前功能基线（已实现）
+
+| 模块 | 现状 |
+|---|---|
+| 平台适配器 | 8 个真实 HTTP 适配器：Trae（CN/国际）、WorkBuddy（CN/国际，含成长中心 9 项）、Qoder（CN/国际）、百度搭子、豆包（含浏览器点击通道）、有道 LobsterAI、智谱清言、MiniMax Code（签名 HTTP）；另有 Mock 与自定义模板平台 |
+| 签到通道 | HTTP、客户端代发（wbipc）、CDP 接管、界面点击（GUI 坐标）、浏览器兜底（系统 Edge/Chrome 页面内 fetch + 豆包点击适配器）；`ChainedAdapter` 自动回退 |
+| 验证码/风控 | 不做人机验证自动破解；遇到质询页只识别 + 等待上限 + 通知人工；`11-128` 整池冷却、`11140` 标记受限 |
+| 任务调度 | cron 任务、启停、执行日志、阶梯补跑、重启补跑、WorkManager（Android）；定时备份（本机密钥） |
+| 通知 | 9 个渠道（邮件 / 飞书 / 企微 / 钉钉 / PushPlus / Server酱 / Bark / Telegram / Webhook）、事件去重、日报、测试发送 |
+| 积分 | 每日余额快照、7/14/30 天趋势、过期预警、规则估算、积分流水、CSV 导出（流水 / 签到记录） |
+| 成长中心 | WorkBuddy 9 项（任务领奖、小程序任务、活动任务、礼包补偿、旅行、Buddy 盲盒、补登卡、连登兑换、开盲盒）；写请求上限；不可逆项默认只查不做 |
+| API 网关 | `/gateway/v1` 四路由（chat/completions、messages、responses、models）；池：WorkBuddy / Trae / Qoder / CodeArts；5 种选号策略；冷却熔断、会话粘连、主/子 Key（日限额、账号白名单）、用量 P50/P95 |
+| 账号管理 | 本机客户端导入（Trae/WorkBuddy/Qoder/百度搭子/豆包/MiniMax/LobsterAI）、浏览器/OAuth/设备码登录（部分平台）、账号列表搜索与状态筛选、凭据编辑 |
+| 登录态切换 | 快照建档 / 切换 / 回滚 / 绑定账号（Trae、Qoder、WorkBuddy、豆包等）；续期归属判定；续期写回 Trae/Qoder 快照与 MiniMax 授权文件 |
+| 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
+| 数据与运维 | doctor 自检、口令加密跨机备份、定时自动备份与一键还原、加密备份导入预览、截图留证、CLI（scan/import/probe/checkin/doctor） |
+| 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
+| 测试 | 686 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+
+---
+
+## 3. 融合功能清单（按模块）
+
+状态列：✅ 已有；🟡 部分有 / 有差距；❌ 没有。
+优先级：**P0** 最值得先做；**P1** 次之；**P2** 锦上添花。
+工作量：S（≤1 天）/ M（2–4 天）/ L（一周以上）。
+
+### 3.1 平台适配与账号覆盖
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F01 | CodeArts（华为云码道）适配器：签到 + 余额 + 网关池 | 🟡 适配器已实现（3ad78e6），无真实 AK/SK 未联调 | TraeWorkAssistant、workbuddy2api-hub | P0 | M | 参考 Kiro/CodeArts 的 AK/SK 与浏览器 OAuth（PKCE+DPoP）实现；补齐签到与余额；验收：真实账号签到成功、网关可选该池 |
+| F02 | 账号多渠道录入：OAuth / 设备码 / 扫码 / PAT / auth 文件扫描 / 抓包导入 | 🟡 缺扫码、PAT、抓包 | TraeWorkAssistant、CreditDaddy、ggzhzc | P1 | L | 已有本机导入 + 浏览器登录 + 设备码（Trae/Qoder）；补 WorkBuddy 扫码登录、Qoder PAT 导入、MITM 本地代理抓包入池（桌面专属，可选） |
+| F03 | 客户端定位配置补齐：豆包工作 / AS Studio / AutoClaw / CodeArts GUI | 🟡 部分 | TraeWorkAssistant、CreditDaddy | P1 | M | 参考实现里都有对应界面描述；补齐 `app/channels/specs/` 与定位验证工具 |
+| F04 | 更多平台：ZCode（智谱 CLI）、mirasim、妙手、ModelScope、讯飞 Loomy、Kimi Code、QwenWork | ❌ | CreditDaddy、TraeWorkAssistant | P2 | L | 先做"余额/额度监控 + 保活"只读模式，有签到接口的（ZCode 活动领取）再做签到 |
+| F05 | 平台 × 版本双域模型：同一平台国内/国际双池与独立账号库 | 🟡 WorkBuddy 双域已通，网关未合池 | yreidev、NextAgentX | P1 | M | 账号按 `platform × edition` 存储；网关支持 `merge / cn_first / off` 三种跨域策略 |
+| F06 | Qoder 国际版每日限一账号的风控处理与档期月历 | 🟡 已提示限领 | TraeWorkAssistant、88lin | P2 | S | 面板展示每月档期/刷新时间；国际版多账号时自动按顺序轮换 |
+| F07 | Token Harbor / 小米 MiMo / River AI / ModelScope / LongCat / Meoo 等"会话即额度"站点的通用 Cookie 捕获框架 | ❌ | CreditDaddy | P2 | M | 配置驱动的网页会话捕获 + 到期提醒；只做只读额度监控 |
+| F08 | 自定义平台模板扩展：从 HAR / 浏览器录制生成模板 | 🟡 手写模板 | qd-today/qd、BingLi37 | P2 | M | 导入 HAR → 自动归纳 probe/checkin/balance 模板（需人工确认），减少手写门槛 |
+
+### 3.2 签到与自动化能力
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F10 | 成长任务一键完成（WorkBuddy 17 项：对话/领养/画布/模板/专家/技能/主题/资料库等） | 🟡 已接 9 项，缺事件链补全 | workbuddy2api-panel、TraeWorkAssistant | P0 | L | 参考实现用纯 API 触发任务事件链（含对话、领养前置修复、桌面事件链）；只做不伪造进度类，需评估平台条款风险；验收：每项单独开关、只领已完成奖励、写请求上限 |
+| F11 | 定时任务族细分化：签到（早/晚）、连登管家（兑换+抽奖）、活跃上报、旅行、token 保活 各自独立开关与时间点 | 🟡 通配 cron 可拼，但无专用任务模板 | workbuddy2api-panel、88lin | P1 | M | 面板内置任务模板：早签到 / 晚补签 / 连登管家 / 旅行轮询 / 保活巡游；验收：一键创建三类任务 |
+| F12 | 批量签到与任务执行队列（多选账号、按分组、实时进度、跳过已签/过期） | ✅ 多选 + `POST /api/accounts/batch`（f8454af，同步返回逐项结果，无 SSE 进度） | TraeWorkAssistant、NextAgentX | P0 | M | 面板账号列表加多选 + 批量签到/测试/启用停用；后端 `POST /api/checks/run` 接收 id 列表，SSE 或轮询进度 |
+| F13 | 七态结果机（已签 / 今日未签 / 无可领 / 限流 N 分钟 / 待确认 / 失败 / 令牌失效） | 🟡 已有多数结果态，缺「待确认」「限流 N 分钟」独立展示 | ggzhzc、TraeWorkAssistant | P1 | S | 统一 result 枚举与面板徽标；`cooldown` 显示倒计时与下次重试时间 |
+| F14 | 当日守卫 + 轮询补签：两次定时 + 轮询到窗口开放（如 Qoder 10:00 开窗） | 🟡 补跑阶梯已有，缺窗口轮询 | oracis、88lin、BingLi37 | P1 | S | `checkin_after`（下一次可领时间）纳入调度：到点前不强制重试，到点后自动补跑 |
+| F15 | WorkBuddy 成长中心「事件链」：旅行 / Buddy / 领养 / 抽奖次数轮询 | 🟡 旅行/盲盒/领养（`buddy_adopt`）已接，缺活动任务轮询 | 88lin、workbuddy2api-panel | P1 | M | 补领养 `first_buddy`（参考实现已修复 travelAdopt 前置）与活动任务轮询；不可逆动作保持"只查不做"默认 |
+| F16 | 保活策略：令牌按年龄续期、每 N 小时巡视（WorkBuddy / Trae / MiniMax） | 🟡 到期前续期已有，缺 age-based 续期 | qingzhu-ai-public、CreditDaddy | P1 | S | 刷新令牌满 15 天即续期 + 每 6 小时巡视；客户端管理的账号跳过（续期归属已实现） |
+| F17 | 账号间隔抖动 / 随机延迟（多账号签到错峰） | ✅ 设置 `checkin_jitter_seconds`（0–60，默认 0 关闭） | Mumeione、88lin | P1 | S | 批量签到与调度时给账号间加 1–5 秒随机间隔，降低风控关联 |
+| F18 | 登录失效/过期前自动提醒与凭据自助修复入口 | ✅ | codeDDW、CreditDaddy | — | — | 已有 `cred_warn_days`、事件告警、待办清单 |
+| F19 | 邀请/裂变任务（不伪造：只提示人工完成） | ❌ | 88lin、workbuddy2api-panel | P2 | S | 面板展示邀请码与任务说明；不自动化 |
+
+### 3.3 通知与告警
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F20 | 真实渠道发送核对（邮件 / 飞书 / 企业微信等） | 🟡 有实现，有真实凭据未核对 | Sitoi/dailycheckin、ggzhzc | P0 | S | 需要用户提供至少一个真实渠道；核对各渠道的请求格式与响应判定，补发送失败告警 |
+| F21 | 更多通知渠道：QQ 官方机器人、Bark 分组、企业微信应用消息、钉钉加签、Discord/Slack | 🟡 9 个渠道已覆盖主流 | Sitoi、ggzhzc | P2 | S | 按需添加；每个渠道补本地回放测试 |
+| F22 | 通知内容增强：签到资产与收益趋势、连登天数、下次执行时间 | 🟡 日报已有 | king78big、NextAgentX | P2 | S | 日报加"近 7 天积分进出 / 到期提醒汇总 / 即将过期" |
+| F23 | 异常红牌告警 + 失败原因日志（账号级、一次告警后静默） | ✅ | DewellNaa、ggzhzc | — | — | 已有 `no_session`/`restricted`/`checkin_failed` 去重 |
+| F24 | 通知渠道真实发送失败时的重试与降级 | ✅ 瞬时错误重试一次 + 面板手动重发（3ad78e6；未做隔 5 分钟的异步重试） | Sitoi | P2 | S | 发送失败后隔 5 分钟重试一次，再失败才记 failed |
+
+### 3.4 积分与用量洞察
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F30 | 积分看板升级：KPI / 趋势 / 日热度 / 到期日历分平台互不混装 | 🟡 有合计趋势与过期清单，缺分平台/日热度 | TraeWorkAssistant、NextAgentX | P1 | M | 分平台卡片 + 月底到期日历 + 每日新增柱状图 |
+| F31 | 积分包逐包明细（Qoder / WorkBuddy / MiniMax 套餐余量与到期） | 🟡 有余额快照 | TraeWorkAssistant、CreditDaddy | P1 | M | 读平台 resource-summary 的 packages 字段，展示「今日 / 长期 / 赠送包」三腿 |
+| F32 | 用量与限流透视：账号 × 模型限流状态、冷却倒计时、余额护栏提示 | 🟡 网关有冷却/失败统计 | NextAgentX、yreidev | P1 | M | 网关页加"账号池健康"面板：每个账号的冷却倒计时、最近失败原因、余额、当前并发 |
+| F33 | 网关用量按模型/账号的 P50/P95 与费用估算 | ✅ | yreidev | — | — | 已有 P50/P95；费用估算可按平台积分倍率补 |
+| F34 | 积分规则估算更精确：Qoder 当日窗口、MiniMax 30 天、WorkBuddy 月底清零 | ✅ | 88lin、zaoba | — | — | 已实现 |
+| F35 | Token / 上下文用量统计（本地调用日志） | ❌ | TraeWorkAssistant、NextAgentX | P2 | M | 网关已有 input/output/cached tokens；可补"按模型/天/账号"图表页 |
+
+### 3.5 API 网关
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F40 | 模型路由与别名：`namespace/model` 前缀、模型级映射、默认模型改写 | ✅ 路由表 + 上游模型名改写（f8454af）；`/v1/models` 未带倍率 / 上下文等能力字段 | yreidev、NextAgentX、TraeWorkAssistant | P0 | M | 面板配置"公开模型 → 上游池/模型"映射；`/v1/models` 返回能力字段（倍率、上下文、限流） |
+| F41 | 子 Key 增强：到期时间、月度/总量上限、模型白名单、分组/账号池范围 | ✅ `models` / `pool_scope` / `expires_at` / `total_limit` 已在鉴权与 `/v1/models` 求交 | yreidev、TraeWorkAssistant | P1 | M | `gateway_keys` 加 `models`、`expires_at`、`pool_scope`、`total_limit`；网关鉴权时求交 |
+| F42 | 按号代理：每个账号独立 HTTP/SOCKS5 代理槽、批量导入、连通测试、出口 IP 查看、到期提醒 | ❌ | yreidev、workbuddy2api-hub | P1 | L | 代理池 CRUD；账号绑定代理；请求时走代理；关联风控冷却按出口分组 |
+| F43 | 主备入口与 HTTPDNS 切换、按入口熔断 | ❌ | yreidev | P2 | M | WorkBuddy / Trae 等多入口域名，上游失败自动切备用入口 |
+| F44 | 上游出站请求头对齐官方客户端（UA、X-IDE-*、设备头、会话 id 形状） | 🟡 已有部分对齐 | yreidev、workbuddy2api-panel | P1 | M | 建"官方客户端对照"表；UA/头字段可配置 |
+| F45 | 会话缓存与粘性增强：客户端无会话 id 时派生稳定会话 id（UUID v7），存盘重启不变，换号先回到历史账号 | 🟡 粘性会话已随 `gateway_state` 落盘重启不丢；未做 UUID v7 派生 | yreidev | P1 | S | 把粘性会话落盘（SQLite 或文件），重启不丢 |
+| F46 | 模型级错误处置：限流 / 余额不足 / 登录失效分别处置、自动换号重试；冷却账号定时测活提前恢复 | 🟡 冷却/熔断已有，缺自动测活 | yreidev、workbuddy2api-panel | P1 | S | 冷却中的账号每 30 分钟探一次，恢复后提前出冷却 |
+| F47 | 流式 / 非流式统一：出站强制 stream、SSE 白名单重建、非流式本地聚合 | ✅ | linguo、yreidev | — | — | 已实现 |
+| F48 | 推理模型兼容：`reasoning_content` 回填、thinking 块、effort 档位、工具调用还原 | 🟡 推理链贯通已有，缺工具调用标记还原 | linguo、TraeWorkAssistant | P1 | M | 参考实现能识别 DeepSeek 系全角竖线工具调用标记并还原 `tool_calls` |
+| F49 | 联网搜索 / 生图 / web_search 工具代执行 | 🟡 路由表已含 search 模型 | TraeWorkAssistant、yreidev | P2 | M | 把上游搜索接口包成 Anthropic Messages 兼容形态，Codex 走 MCP |
+| F50 | 企业号模型目录：按账号拉取企业开通模型，只派给有该模型的号 | ❌ | yreidev | P2 | M | 企业号专属模型（如 Claude）自动路由 |
+| F51 | 对话隐私头（`X-Private-Data`） | ❌ | yreidev | P2 | S | 上游可配置，默认发送"禁止用对话做训练" |
+| F52 | 网关观测：每请求一行表格日志（TTFB / token 速率 / uid）、`/healthz` 标识、请求日志筛选 | 🟡 用量表有 | linguo、yreidev | P1 | S | 面板「API 网关」加最近请求表 + 过滤；`/healthz` 返回池健康 |
+| F53 | 模型限流探测（账号 × 模型配额）与一键复活 | ❌ | NextAgentX | P2 | M | 面板可测某账号对某模型是否被限流，冷却状态可视 |
+| F54 | 网关 IPv4/IPv6 与多池跨域合池（cn_first / merge / off） | ❌ | yreidev | P1 | M | 与 F05 联动；面板选策略，请求按策略路由 |
+| F55 | 网关凭据批量导出与迁移（导出只含 token 可选、二次确认） | 🟡 有全库备份 | NextAgentX、yreidev | P2 | S | 网关 Key / 账号池的加密导出文件 |
+
+### 3.6 账号管理与客户端切换
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F60 | 账号分组 / 标签 / 多选批量操作 | ✅ 分组 / 标签 / 多选批量（f8454af） | TraeWorkAssistant、NextAgentX | P0 | M | `accounts` 加 `group`/`tags`；分组批量签到、启停、删除、导出 |
+| F61 | 账号回收站（软删除，30 天可恢复） | ❌ | NextAgentX | P1 | S | 删除改为打 `deleted_at`，面板回收站页；彻底删除才清理关联 |
+| F62 | 自动发现本机客户端账号并一键入池（多客户端扫描） | ✅ `GET /api/import/scan-all` + `POST /api/accounts/import-batch`（自动跳过重复）+ 面板「发现本机账号」 | TraeWorkAssistant、CreditDaddy | P1 | S | `POST /api/import/scan-all` + 面板"发现 N 个本机登录态"卡片，勾选批量导入 |
+| F63 | 登录态切换：快照管理 / 回滚 / 客户端关停处理 / 切换进度 | ✅ | TraeWorkAssistant、NextAgentX | — | — | 已有（未对真实客户端做写路径验证） |
+| F64 | 设备标识隔离与重置（Trae 6 层设备号、豆包快照切换） | 🟡 已有设备号提取 | TraeWorkAssistant | P2 | L | 涉及"生成/重置设备标识"——与 §3.4 红线冲突，先做"每账号独立设备号派生"的只读方案，重置需人工确认 |
+| F65 | WorkBuddy 客户端热切换（免重启） | ❌ | CreditDaddy、ddGuo | P2 | M | 观察客户端是否有热加载信号，否则仍走退出-写入-重启 |
+| F66 | 账号登录态过期提醒 + 一键重新登录 | ✅ | CreditDaddy | — | — | 已有待办 + 浏览器登录 |
+| F67 | 账号卡片/表格双视图与程序位切换 | 🟡 仅表格视图 | NextAgentX | P2 | M | 卡片视图展示连登、余额、渠道、最近执行 |
+| F68 | 客户端权限诊断（macOS 钥匙串 / 磁盘访问） | 🟡 有 doctor | NextAgentX | P2 | S | doctor 增加 os 特定权限检测项 |
+
+### 3.7 界面与交互
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F70 | 暗色模式 / 主题切换（浅 / 深 / 跟随系统） | ✅ 深浅主题切换（f8454af） | TraeWorkAssistant、yreidev、NextAgentX | P0 | M | CSS 变量 + `prefers-color-scheme`；图表同步适配 |
+| F71 | 全局搜索与快捷键（`⌘K` / `Ctrl+K` 跨页搜索） | 🟡 账号页搜索 | NextAgentX | P1 | S | 面板顶部搜索框：账号、任务、通知、日志 |
+| F72 | 移动端适配与底部标签栏 | ✅ | — | — | — | 已有（≤600px） |
+| F73 | 托盘图标：一键签到、账号状态浮窗、结果通知 | ❌（Tauri 壳无托盘） | CreditDaddy、NextAgentX | P1 | M | Tauri 2 加 tray builder：菜单（打开面板 / 立即签到 / 退出）+ 图标；APK 用系统通知 |
+| F74 | 系统通知 / 桌面通知 | 🟡 Android 系统通知已有，桌面无 | CreditDaddy | P2 | S | 桌面端用 Tauri notification 插件触发签到失败/完成提醒 |
+| F75 | 面板一键更新 / 版本提醒 | ❌ | yreidev、NextAgentX | P2 | L | Tauri updater + 桌面版；Android 应用内更新（需签名方案） |
+| F76 | 操作日志页（筛选/复制/打开目录/清空） | 🟡 有任务日志与安全日志 | NextAgentX | P1 | M | 运行日志（调度/网关/切换）落文件，按级别/日期/关键字筛选，写盘前脱敏 |
+| F77 | 主题色 / 密度 / 字体大小偏好 | ❌ | TraeWorkAssistant | P2 | S | 用户设置持久化（本地存储） |
+| F78 | 数据面板首页自定义卡片显隐 | 🟡 无 | CreditDaddy | P2 | S | 卡片开关与排序，偏好本地存 |
+| F79 | 网站 i18n（简体中文 / English） | ❌ | NextAgentX | P2 | M | 前端文案抽 key；先英文化核心页面 |
+
+### 3.8 数据、备份与运维
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F80 | 定时自动备份与一键还原 | ✅ | — | — | — | 已做（本机密钥、保留份数） |
+| F81 | 跨机迁移：口令加密备份 + 只含非凭据的导出 | ✅/🟡 | NextAgentX | P1 | S | 已有口令备份；补"导出不含 token"选项与导出预览 |
+| F82 | CSV / 数据导出（流水、签到记录、账号清单） | ✅ 流水 / 签到 / 账号清单 / 任务运行日志 CSV，均支持时间范围参数 | qd-today | P1 | S | 加账号清单 CSV、任务执行日志 CSV；导出支持时间范围 |
+| F83 | 应用内升级（旧 JSON → SQLite、备份迁移） | ✅ | TraeWorkAssistant | — | — | 已有迁移机制 |
+| F84 | Docker 多后端/单文件部署、Linux systemd 一键安装 | 🟡 Docker 已有，无 systemd 脚本 | yreidev、workbuddy2api-hub | P2 | S | 补 `deploy/ai-control.service` 模板与安装脚本 |
+| F85 | 健康检查与探活接口（池健康、队列、调度） | ✅ 公开 `/healthz`（聚合池健康 / 冷却数 / 最近错误码 / 调度器，无敏感字段） | linguo、yreidev | P1 | S | `/healthz` 返回各池可用账号数、冷却数、最近错误；供反向代理/LB 使用 |
+| F86 | 优雅停机与在途请求排空 | ✅ | yreidev | — | — | 已有（uvicorn） |
+| F87 | 数据目录占用 / 日志轮转 / 清理策略 | ❌ | NextAgentX | P1 | S | 日志文件按天轮转、保留 7 天；截图/备份过期清理（doctor 已提示尺寸） |
+| F88 | 诊断包导出（脱敏日志 + doctor 报告 + 配置快照） | ❌ | NextAgentX | P2 | S | 一键导出诊断 zip 供排障 |
+| F89 | OAuth / 凭据导入导出兼容通用迁移格式 | ❌ | CreditDaddy | P2 | S | 可选：兼容标准 OAuth 迁移 JSON |
+
+### 3.9 多用户与安全
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F90 | 多用户 + 角色 + 审计日志 | ✅ | luoyechenfei | — | — | 已有 |
+| F91 | 面板访问密码 / 防爆破 / 限流 | ✅ | CreditDaddy | — | — | multi 登录失败限速已有；single 可配 `API_TOKEN` |
+| F92 | Host 头校验 / CSRF / IP 白名单 | ✅ `AICTRL_ALLOWED_HOSTS` + 写请求 Origin 同源校验 + 网关 `gateway_ip_allowlist`（IP / CIDR） | CreditDaddy、yreidev | P1 | S | 非环回监听时校 Host、Origin；网关 IP 白名单配置 |
+| F93 | 安全响应头（CSP 等） | ✅ CSP / X-Content-Type-Options / X-Frame-Options / Referrer-Policy / Permissions-Policy | linguo、yreidev | P1 | S | 面板响应加 CSP / X-Content-Type-Options / Referrer-Policy |
+| F94 | 本地加密保险库（DPAPI 保护的主密码） | 🟡 Fernet + `.secret.key` 已有 | TraeWorkAssistant | P2 | M | 可选：密钥落盘用 OS 凭据保护（当前 `.secret.key` 明文文件） |
+| F95 | 凭据脱敏日志白名单（写盘前脱敏 token/JWT/Bearer） | 🟡 部分已有 | NextAgentX、tslshuli | P1 | S | 统一日志脱敏中间件，单测覆盖 |
+| F96 | 写请求日上限与不可逆动作只查不做 | ✅ | 88lin、qingzhu | — | — | 成长中心已有 |
+| F97 | 隐私授权窗口（隔离一次性浏览器会话） | 🟡 有每账号独立 profile | CreditDaddy | P2 | S | 浏览器登录用一次性 profile，登录后清理 |
+| F98 | 回调签名 / 外部联动（Webhook 回调、配额卡推送） | ❌ | CreditDaddy | P2 | L | 可选：向外部面板推送配额卡，带签名与限流 |
+
+### 3.10 端形态与打包
+
+| # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
+|---|---|---|---|---|---|---|
+| F100 | Android 登录 WebView（内置 OAuth 授权页 + 拦截回跳） | ❌（P5 遗留） | Liqevu324/trae-checkin-android | P1 | M | `MainActivity` + WebView 拦截 `/authorize` 回调，把凭据交回后端；验收：真机完成一次登录入池 |
+| F101 | Android 应用内更新 / 版本检查 | ❌ | — | P2 | L | 检测新版本 + 下载 APK + 安装（需 FileProvider） |
+| F102 | Tauri 自动更新与发布流程 | ❌ | yreidev | P2 | L | `tauri-plugin-updater` + 签名密钥 |
+| F103 | macOS 公证（notarization）与正式签名 | ❌ | TraeWorkAssistant | P2 | M | Apple Developer 账号 + 公证脚本 |
+| F104 | 多端数据同步 | ❌ | — | P2 | L | 各端数据独立；可选：WebDAV/S3 加密备份同步 |
+| F105 | 浏览器扩展 / 油猴脚本 | ❌ | — | P2 | M | 捕获当前页面 Cookie / Token 一键导入本地面板 |
+| F106 | 桌面壳托盘常驻与开机自启 | 🟡 Android 开机自启已有，桌面侧可补开机自启 | NextAgentX、TraeWorkAssistant | P2 | S | Tauri `autostart` 插件（用户可选） |
+
+---
+
+## 4. 建议排期
+
+### 4.1 立刻可做（P0，1–2 周）
+
+1. **F70 暗色模式**：纯前端改动，收益高，无需外部条件。
+2. **F12 批量签到 + 多选 UI**：后端 API + 账号列表多选，直接解决"多账号逐个点"的痛点。
+3. **F60 账号分组 / 标签 / 批量操作**：与 F12 同一批数据模型改动。
+4. **F40 模型路由与别名**：网关从"裸模型名"升级为"公开模型 → 池/上游模型"的映射，解决同名模型覆盖。
+5. **F10 成长任务事件链补全**：参考实现很成熟；注意只做真实事件上报、不伪造进度，动作做开关与限额。
+6. **F20 真实通知渠道核对**：需要用户提供真实渠道凭据（或缺省视为待办）。
+7. **F01 CodeArts 适配器补齐**：签到 + 余额 + 网关池，与已有 CodeArts 网关上游打通。
+
+### 4.2 随后（P1）
+
+- F15 领养 / 活动任务轮询；F11 任务模板；F13 七态结果与倒计时；F14 窗口轮询；F16 age-based 续期；F17 错峰间隔。
+- F30 积分看板分平台；F31 积分包明细；F32 网关账号池健康面板；F41 子 Key 增强；F42 按号代理（L）；F44 出站头对齐；F45 粘性会话落盘；F46 冷却账号自动测活；F48 工具调用还原；F52 网关请求日志；F54 跨域合池。
+- F61 账号回收站；F62 一键扫描全部本机账号；F71 全局搜索；F73 托盘；F76 运行日志页；F81–F82 导出增强；F85 `/healthz`；F87 日志轮转；F92–F93 安全头与 Host 校验；F95 日志脱敏；F100 Android 登录 WebView。
+
+### 4.3 锦上添花（P2）
+
+F04 新平台、F07 会话额度站点、F08 HAR 模板、F21 更多通知渠道、F24 通知重试、F35 Token 用量页、F43 HTTPDNS、F49 联网搜索 / 生图、F50 企业号模型目录、F51 隐私头、F53 模型限流探测、F55 网关凭据导出、F64 设备标识（仅派生不重置）、F65 热切换、F67 卡片视图、F68 权限诊断、F74 桌面通知、F75/F101/F102 更新、F77–F79 主题/i18n、F84 systemd、F88 诊断包、F89 迁移格式、F94 保险库、F97 隐私窗口、F98 外部联动、F103 macOS 公证、F104 多端同步、F105 浏览器扩展、F106 开机自启。
+
+---
+
+## 5. 红线与不做项
+
+- 不做批量注册小号、转售额度、绕过平台风控或伪造任务进度（多个参考 README 也明确声明禁止）。
+- 不做人机验证自动破解、隐身浏览器内核（verification 浏览器兜底只等待/通知人工）。
+- 不生成或重置设备标识用于规避风控；设备号只做"每账号独立派生"的只读隔离。
+- 指纹清洗 / 身份句改写只在参考实现中作为绕过内容审核的手段存在，本项目不采用。
+- 非 MIT/AGPL/NOASSERTION 仓库只借鉴设计，不复制代码。
+
+---
+
+## 6. 现状差距速览（一句话）
+
+| 维度 | aiControl | 头部队列项目（TraeWorkAssistant / workbuddy2api-panel / CreditDaddy） |
+|---|---|---|
+| 平台覆盖 | 8 个真实平台 | 10–15 条产品线（多 ZCode / mirasim / 妙手等） |
+| 成长中心 / 任务自动化 | WorkBuddy 9 项 | WorkBuddy 17–19 项事件链 + 小程序 / 活动 |
+| 网关 | 4 池 + 5 策略 + 三协议 + P50/P95 | 多平台池 + 模型路由 + 按号代理 + 企业模型目录 + 搜索 / 生图 |
+| 账号管理 | 搜索 / 筛选 / 导入 / 登录 | 分组、批量、回收站、卡片视图、扫码 / PAT / 抓包导入 |
+| 界面 | 单浅色主题、表格视图 | 暗色 / 多主题、托盘、`⌘K`、卡片视图、桌面通知 |
+| 运维 | doctor、定时备份、Docker、APK | 一键更新、诊断包、HTTPDNS、日志轮转、systemd |
+
+> 本清单作为后续迭代依据；新增条目请直接在此文件追加编号（F107 起）。

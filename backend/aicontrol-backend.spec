@@ -31,7 +31,7 @@ a = Analysis(
         "app.services.runner", "app.services.growth_policy", "app.services.locks", "app.services.credit_service",
         "app.services.custom_service", "app.services.backup_service",
         # 通道层（P7）：宿主能力矩阵、通道选择、CDP 接管、界面点击、进程密钥、本机 RPC、截图留证
-        "app.services.host", "app.services.channel_service",
+        "app.services.host", "app.services.channel_service", "app.services.health",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
         # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到

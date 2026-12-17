@@ -114,6 +114,21 @@ const ACT = {
       toast('签到记录已导出');
     } catch (err) { toast(err.message, 'err'); }
   }),
+  // P1 数据导出：账号清单 / 任务运行日志 CSV（不含凭据）
+  'export-accounts-csv': el => withLoading(el, async () => {
+    try {
+      const text = await API.accountsCsv();
+      downloadText('aicontrol-accounts-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      toast('账号清单已导出');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'export-task-runs-csv': el => withLoading(el, async () => {
+    try {
+      const text = await API.taskRunsCsv();
+      downloadText('aicontrol-task-runs-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      toast('任务运行日志已导出');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   // 自动备份（P14）：立即备份 / 从自动备份还原
   // P14 账号筛选：状态 chip 与搜索框
   'filter-accounts': el => { _acctFilter = el.dataset.arg || 'all'; render(current); },
@@ -207,6 +222,8 @@ const ACT = {
   'close-modal': () => closeModal(),
   'scan-local': el => scanLocal(el),
   'import-local': el => importLocal(el),
+  'scan-all': el => openDiscover(el),
+  'discover-import': el => discoverImport(el),
   'start-login': el => startLogin(el),
   'cancel-login': el => cancelLogin(el),
   'copy-login-url': el => copyLoginUrl(el),

@@ -219,6 +219,10 @@ def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[
     """
     from ..services import checkin_service as cs
 
+    if key_row:
+        from . import keys as gw_keys
+        if not gw_keys.allows_pool(key_row, pool):
+            return []
     strategy = gw.get("gateway_strategy")
     keep = int(gw.get("gateway_keep_balance") or 0)
     owner = _key_owner(key_row)

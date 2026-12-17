@@ -730,6 +730,20 @@ def scan(platform: str) -> list[dict]:
     return items
 
 
+def scan_all() -> list[dict]:
+    """P1：一次扫描本机所有支持导入的客户端。每个平台独立兜底，一个平台出错不影响其他平台。"""
+    out = []
+    for platform in PLATFORMS:
+        try:
+            items = scan(platform)
+            error = ""
+        except Exception as e:      # _candidates 本身出错（如客户端目录不可读）
+            items, error = [], f"扫描失败（{type(e).__name__}: {e}）"
+        out.append({"platform": platform, "items": items, "error": error,
+                    "ready": sum(1 for item in items if item.get("ready"))})
+    return out
+
+
 def credential_for(platform: str, source: str) -> tuple[str, str, str]:
     """按 scan 结果里的 source 再读一遍，返回 (凭据 JSON 字符串, 版本, 显示名)。不在扫描结果里就报错。"""
     for edition, label, path, reader in _candidates(platform):

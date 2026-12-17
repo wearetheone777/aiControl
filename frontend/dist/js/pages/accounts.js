@@ -128,7 +128,11 @@ async function pageAccounts() {
     </div>`;
   return `<div class="card">
     <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个${shown.length !== accts.length ? ` · 显示 ${shown.length} 个` : ''}</span>
-      <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button></div>
+      <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm ghost" data-act="export-accounts-csv">${Icon('send', 13)}导出 CSV</button>
+        ${canUseHost() ? `<button class="btn sm" data-act="scan-all">${Icon('sparkles', 13)}发现本机账号</button>` : ''}
+        <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button>
+      </span></div>
     <div class="card-b" style="padding-top:8px">${accts.length ? filterBar + batchBar(shown, accts.length) : ''}<div class="table-wrap"><table>
       <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
       <tbody>${rows || emptyRow(8, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
@@ -498,6 +502,53 @@ async function importLocal(btn) {
   try {
     await withLoading(btn, () => API.importLocal(body));
     toast(target ? '已用本机登录态更新凭据' : '已导入账号');
+    closeModal();
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// P1 一键发现本机账号：扫描所有支持导入的客户端，勾选后批量导入（后端自动跳过已导入过的凭据）
+let _discover = [];
+async function openDiscover(btn) {
+  let r;
+  try { r = await withLoading(btn, () => API.scanAllLocal()); }
+  catch (err) { return toast(err.message, 'err'); }
+  _discover = [];
+  const blocks = r.platforms.map(entry => {
+    if (entry.error) {
+      return `<div class="channel"><div class="row-main"><b>${esc(entry.name)}</b><small>${esc(entry.error)}</small></div>${tag('failed', '扫描失败')}</div>`;
+    }
+    if (!entry.items.length) return '';
+    const rows = entry.items.map(i => {
+      const detail = i.error || i.note || (i.edition ? `版本：${EDITION_NAME[i.edition] || esc(i.edition)}` : '');
+      const needKey = !i.ready && i.needs_key
+        ? `<button class="btn sm primary" data-act="goto-capabilities">${Icon('zap', 13)}获取密钥</button>` : '';
+      if (i.ready) {
+        const idx = _discover.push({ platform: entry.platform, source: i.source, label: i.label }) - 1;
+        return `<label class="check channel"><input type="checkbox" data-discover-check="${idx}" checked>
+          <span><b>${esc(i.label)}</b><small>${esc(detail)}</small></span>${tag('ok', '可导入')}</label>`;
+      }
+      return `<div class="channel"><div class="row-main"><b>${esc(i.label)}</b><small>${esc(detail)}</small></div>
+        ${tag('failed', '不可导入')}${needKey}</div>`;
+    }).join('');
+    return `<div class="section-h"><span>${esc(entry.name)}</span><span class="card-hint">${entry.ready} 个可导入</span></div>${rows}`;
+  }).filter(Boolean).join('');
+  const html = `<p class="hint">只读取这台电脑上已登录客户端的登录态，不改动客户端文件；已导入过的凭据会自动跳过。</p>
+    ${blocks || emptyBlock('这台电脑上没有发现可导入的登录态，请先安装并登录对应客户端。', 'user')}
+    <div class="form-foot stick"><span class="hint">共发现 ${r.ready} 个可导入登录态</span>
+      <span style="display:flex;gap:8px"><button class="btn" data-act="close-modal">取消</button>
+      ${_discover.length ? `<button class="btn primary" data-act="discover-import">${Icon('check', 14)}导入选中的</button>` : ''}</span></div>`;
+  openModal('发现本机账号', html, true);
+}
+
+async function discoverImport(btn) {
+  const items = [...document.querySelectorAll('#modal-root [data-discover-check]:checked')]
+    .map(cb => _discover[+cb.dataset.discoverCheck]).filter(Boolean)
+    .map(x => ({ platform: x.platform, source: x.source }));
+  if (!items.length) return toast('先勾选要导入的登录态', 'err');
+  try {
+    const r = await withLoading(btn, () => API.importBatch({ items }));
+    toast(r.message, r.failed ? 'err' : 'ok');
     closeModal();
     await render(current);
   } catch (err) { toast(err.message, 'err'); }

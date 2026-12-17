@@ -272,6 +272,11 @@ CREATE TABLE IF NOT EXISTS gateway_keys (
     enabled INTEGER NOT NULL DEFAULT 1,
     daily_limit INTEGER NOT NULL DEFAULT 0,
     allow_accounts TEXT NOT NULL DEFAULT '[]',
+    -- P1 子 Key 增强：模型白名单（支持 * 通配）、池范围、到期时间、总请求上限
+    models TEXT NOT NULL DEFAULT '[]',
+    pool_scope TEXT NOT NULL DEFAULT '[]',
+    expires_at TEXT,
+    total_limit INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME,
     last_used DATETIME
 );
@@ -349,6 +354,10 @@ _MIGRATIONS = (
     ("accounts", "channel", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "group_name", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "tags", "TEXT NOT NULL DEFAULT '[]'"),
+    ("gateway_keys", "models", "TEXT NOT NULL DEFAULT '[]'"),
+    ("gateway_keys", "pool_scope", "TEXT NOT NULL DEFAULT '[]'"),
+    ("gateway_keys", "expires_at", "TEXT"),
+    ("gateway_keys", "total_limit", "INTEGER NOT NULL DEFAULT 0"),
     # P11 数据归属：所有业务表都加可空 owner_id，老库回填给第一位管理员的 owner_id（见 migrate 末尾）
     *((table, "owner_id", "INTEGER NOT NULL DEFAULT 0") for table in (
         "users", "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "action_records",

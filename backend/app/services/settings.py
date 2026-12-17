@@ -17,7 +17,9 @@ SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhoo
                "webhook_url", "webhook_token")
 # 整数键 → 允许的取值范围
 RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critical_days": (0, 3650),
-          "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60)}
+          "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60),
+          # P1 错峰：多账号批量 / 调度签到时，账号之间随机等待 1–N 秒；0 = 关闭
+          "checkin_jitter_seconds": (0, 60)}
 
 DEFAULT_REPORT_TIME = "21:30"
 # 告警开关。一组可以管几个事件：积分过期分紧急、预警两级，但只关一起关
@@ -50,6 +52,7 @@ _DEFAULTS = {
     "daily_report_time": lambda: DEFAULT_REPORT_TIME,
     "auto_backup_time": lambda: "",
     "auto_backup_keep": lambda: 7,
+    "checkin_jitter_seconds": lambda: 0,
     "notify_events": lambda: None,
 }
 
@@ -165,6 +168,7 @@ def public() -> dict:
         "daily_report_time": f"{hour:02d}:{minute:02d}",
         "auto_backup_time": str(get("auto_backup_time") or ""),
         "auto_backup_keep": int(get("auto_backup_keep")),
+        "checkin_jitter_seconds": int(get("checkin_jitter_seconds") or 0),
         "events": {group["key"]: group["key"] in enabled for group in EVENT_GROUPS},
     }
 

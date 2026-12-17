@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 
 from .. import config, db
@@ -16,7 +17,8 @@ DEFAULT_POOL_ORDER = ["workbuddy", "trae", "qoder", "codearts"]
 KNOWN_POOLS = ("workbuddy", "trae", "qoder", "codearts")
 KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
         "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
-        "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds")
+        "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds",
+        "gateway_ip_allowlist")
 DEFAULTS = {
     "gateway_enabled": False,
     "gateway_strategy": "expire",
@@ -28,6 +30,7 @@ DEFAULTS = {
     "gateway_keepalive_seconds": 15,     # SSE 空闲多久发一次注释帧
     "gateway_model_routes": {},          # 模型名 → 池（覆盖默认顺序）
     "gateway_timeout_seconds": 180,      # 上游整体超时
+    "gateway_ip_allowlist": [],          # 允许访问网关的来源 IP / CIDR，空表示不限
 }
 RANGES = {"gateway_keep_balance": (0, 10 ** 9), "gateway_account_concurrency": (1, 32),
           "gateway_max_switches": (0, 10), "gateway_sticky_minutes": (0, 240),
@@ -91,6 +94,24 @@ def update(body: dict) -> dict:
                         raise ValueError(f"模型路由「{name}」的池不认识：{pool}")
                     routes[name] = pool
             changes[key] = routes
+        elif key == "gateway_ip_allowlist":
+            if not isinstance(value, list):
+                raise ValueError("gateway_ip_allowlist 要是 IP / CIDR 字符串数组")
+            networks = []
+            for item in value:
+                text = str(item).strip()
+                if not text:
+                    continue
+                try:
+                    if "/" in text:
+                        network = str(ipaddress.ip_network(text, strict=False))
+                    else:
+                        network = str(ipaddress.ip_address(text))
+                except ValueError:
+                    raise ValueError(f"IP 白名单项不合法：{text}") from None
+                if network not in networks:
+                    networks.append(network)
+            changes[key] = networks
         else:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"{key} 要是一个整数")
@@ -116,6 +137,27 @@ def enabled() -> bool:
 def listen_is_loopback() -> bool:
     """面板监听地址是不是只在本机。桌面壳与安卓都用 127.0.0.1；改成 0.0.0.0 就要 Key。"""
     return str(getattr(config, "LISTEN_HOST", "127.0.0.1") or "127.0.0.1").strip() in ("127.0.0.1", "localhost", "::1")
+
+
+def ip_allowed(client_ip: str) -> bool:
+    """来源 IP 是否在网关白名单里（空名单放行所有来源）。"""
+    allowed = get("gateway_ip_allowlist") or []
+    if not allowed:
+        return True
+    try:
+        addr = ipaddress.ip_address(str(client_ip or "").split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    for item in allowed:
+        try:
+            network = ipaddress.ip_network(str(item), strict=False)
+        except ValueError:
+            continue
+        if addr.version == network.version and addr in network:
+            return True
+    return False
 
 
 def public() -> dict:

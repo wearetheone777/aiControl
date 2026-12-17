@@ -946,6 +946,19 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - 测试：`tests/test_p14.py` 11 项；全量 686 项通过。
 - 未做：账号分组 / 批量操作、日志与指标页、Tauri 自动更新、Android 应用内更新、macOS 公证、多端同步。
 
+### P15 运维安全与子 Key 增强（2026-12-17，P1 首批）
+
+对应 `docs/FEATURE-BACKLOG.md` 的 P1 条目（F17 / F41 / F62 / F82 / F85 / F92 / F93）：
+
+- **安全响应头（F93）**：`web.SecurityHeadersMiddleware` 给所有 HTTP 响应（面板静态页、API、网关、错误响应）加 `Content-Security-Policy`（`default-src 'self'`、`frame-ancestors 'none'`、`object-src 'none'`，内联主题脚本与 style 属性需保留 `'unsafe-inline'`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: same-origin`、`Permissions-Policy`。
+- **Host / Origin 校验与网关 IP 白名单（F92）**：`AICTRL_ALLOWED_HOSTS`（逗号分隔 host 或 host:port）限制 Host 头，环回地址与 `/healthz`、`/api/health` 始终放行；写请求（POST / PUT / DELETE / PATCH）带 `Origin` 时校验与 Host 同源，跨站返回 403；网关设置新增 `gateway_ip_allowlist`（IP 或 CIDR，空表示不限），`gateway.server.authorize` 先校验来源 IP 再验 Key（403 `ip_not_allowed`）。
+- **`/healthz` 聚合健康快照（F85）**：无需登录，返回账号状态计数、网关各池可用 / 总数 / 冷却倒计时 / 待恢复原因 / 最近失败的错误码与时间、正在冷却账号数、在途请求数、调度器状态与下次运行时间；不包含别名、凭据、Key 或错误详情。
+- **子 Key 增强（F41）**：`gateway_keys` 新增 `models`、`pool_scope`、`expires_at`、`total_limit` 列（老库自动补列）；校验时求交——日配额、总上限、到期时间、模型白名单（裸名或 `池/模型`，支持 `*` 通配）、池范围、账号白名单，任一为空表示该项不限；`/v1/models` 也按 Key 的池范围与模型白名单过滤，并列出 Key 显式配置的模型名；面板生成 Key 时可填总上限、到期时间、模型与池范围。
+- **账号导出与任务日志导出（F82）**：`GET /api/accounts.csv`（状态 / 分组 / 标签 / 通道 / 今日结果，不含凭据）；`GET /api/tasks/runs.csv?task_id=&days=`（结果数 / 未完成数 / 积分合计与日志，可按任务与最近 N 天筛选）；账号页与任务页各加导出按钮。
+- **一键发现本机账号（F62）**：`local.scan_all()` 扫描全部 `local.PLATFORMS`，`GET /api/import/scan-all` 汇总各平台可导入项；`POST /api/accounts/import-batch` 批量导入并按凭据内容自动跳过重复项；账号页「发现本机账号」弹窗勾选后一次导入。
+- **多账号签到错峰（F17）**：设置项 `checkin_jitter_seconds`（0–60，0 默认关闭）；批量签到（`/api/accounts/batch`、`/api/checkins/run`）与任务调度执行签到 / 巡检补签时，相邻账号之间随机等 1–N 秒，最后一个账号之后不等。
+- **测试与文档**：`tests/test_p1.py` 16 项；`tools/verify_p1.py` 用临时数据目录 + headless Edge/Chrome 实跑面板 15 项全过（安全响应头与 CSP 下首屏主题脚本、账号导出与发现本机账号弹窗、任务日志导出、网关 IP 白名单保存、子 Key 新字段落库、签到错峰设置保存）；`docs/FEATURE-BACKLOG.md` 同步状态。未验证：CSP 对 Tauri / Android WebView 的真机渲染（本机无真机，桌面端加载同源 `http://127.0.0.1`，实测浏览器无影响）。
+
 ---
 
 ## 5. 横切事项

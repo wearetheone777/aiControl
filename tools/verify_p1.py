@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""P1 面板冒烟（单用户模式）：安全响应头 / /healthz、账号导出与一键发现、任务日志导出、
+网关子 Key 新字段与 IP 白名单、签到错峰设置。
+
+起临时数据目录的后端，headless Edge/Chrome 打开面板操作；不碰真实 backend/data，不发起真实签到（演示账号走 mock）。
+    python tools/verify_p1.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from app.channels import cdp                # noqa: E402
+from app.logins.browser import find_browser  # noqa: E402
+
+RESULTS: list[tuple[bool, str]] = []
+
+
+def ok(name, detail=""):
+    RESULTS.append((True, name)); print(f"  PASS {name}{('  ' + detail) if detail else ''}", flush=True)
+
+
+def bad(name, detail=""):
+    RESULTS.append((False, name)); print(f"  FAIL {name}{('  ' + detail) if detail else ''}", flush=True)
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def fetch(url, payload=None, headers=None):
+    data = None if payload is None else json.dumps(payload).encode()
+    request_headers = {"Content-Type": "application/json", **(headers or {})} if data is not None else (headers or {})
+    req = urllib.request.Request(url, data=data, headers=request_headers)
+    with urllib.request.urlopen(req) as resp:
+        return resp.status, dict(resp.headers), resp.read()
+
+
+def main() -> int:
+    exe = find_browser()
+    if not exe:
+        print("没找到 Chrome / Edge"); return 2
+    python = ROOT / "backend" / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
+    port = free_port()
+    data = Path(tempfile.mkdtemp(prefix="aic-p1-"))
+    env = {**os.environ, "AICTRL_DATA_DIR": str(data), "AICTRL_SEED": "1", "AICTRL_TZ": "Asia/Shanghai"}
+    server = subprocess.Popen([str(python), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+                               "--port", str(port)], cwd=str(ROOT / "backend"), env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    profile = Path(tempfile.mkdtemp(prefix="aic-p1-browser-"))
+    bport = free_port()
+    browser = None
+    page = None
+    try:
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(120):
+            try:
+                urllib.request.urlopen(base + "/api/health", timeout=1)
+                break
+            except Exception:
+                time.sleep(0.25)
+        else:
+            print("后端没起来"); return 2
+        ok("后端就绪", base)
+
+        # 1) 安全响应头 / healthz
+        status, headers, raw = fetch(base + "/healthz")
+        lower = {key.lower(): value for key, value in headers.items()}
+        if status == 200 and "default-src 'self'" in lower.get("content-security-policy", ""):
+            ok("安全响应头", lower.get("x-content-type-options", "") + " / CSP")
+        else:
+            bad("安全响应头", str(lower))
+        snapshot = json.loads(raw)
+        if snapshot.get("ok") and "accounts" in snapshot and "scheduler" in snapshot:
+            ok("/healthz", f"accounts={snapshot['accounts']['total']} gateway={snapshot['gateway']['enabled']}")
+        else:
+            bad("/healthz", str(snapshot))
+
+        # 加两个演示账号
+        cred = json.dumps({"mock": True, "points": 100, "signin_points": 10})
+        for alias, group, tags in (("P1甲", "工作", "主力"), ("P1乙", "工作", "备用")):
+            fetch(base + "/api/accounts", {"platform": "minimax", "alias": alias, "credential_ref": cred,
+                                           "group_name": group, "tags": tags})
+
+        browser = subprocess.Popen(
+            [exe, "--headless=new", f"--remote-debugging-port={bport}", f"--user-data-dir={profile}",
+             "--no-first-run", "--no-default-browser-check", "--disable-gpu", base],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(80):
+            if cdp.version(bport):
+                break
+            time.sleep(0.25)
+        target = cdp.pick_page(cdp.targets(bport), "127.0.0.1")
+        if not target:
+            print("没有页面 target"); return 2
+        page = cdp.Page(target["webSocketDebuggerUrl"])
+        page.viewport(1280, 900)
+        if not page.wait_for("!!document.querySelector('.app') && !document.querySelector('.app').hidden", 25):
+            print("面板没加载出来"); return 2
+        ok("面板加载", page.eval("document.title") or "")
+        # 内联首屏主题脚本在 CSP 下仍可执行
+        if page.eval("['light','dark'].includes(document.documentElement.getAttribute('data-theme'))"):
+            ok("CSP 下内联主题脚本生效", str(page.eval("document.documentElement.getAttribute('data-theme')")))
+        else:
+            bad("CSP 下内联主题脚本生效")
+
+        # 2) 账号页：导出 CSV + 发现本机账号弹窗
+        page.eval("document.querySelector('.nav-item[data-page=accounts]')?.click()")
+        if page.wait_for("!!document.querySelector('[data-act=export-accounts-csv]') && !!document.querySelector('[data-act=scan-all]')", 10):
+            ok("账号页有导出与发现按钮")
+        else:
+            bad("账号页有导出与发现按钮")
+        page.eval("document.querySelector('[data-act=export-accounts-csv]').click()")
+        if page.wait_for("(document.getElementById('toast')?.textContent || '').includes('账号清单已导出')", 8):
+            ok("账号清单导出点击")
+        else:
+            bad("账号清单导出点击", str(page.eval("document.getElementById('toast')?.textContent")))
+        status, headers, raw = fetch(base + "/api/accounts.csv")
+        if status == 200 and raw.startswith("﻿".encode("utf-8")) and "别名" in raw.decode("utf-8"):
+            ok("账号清单 CSV 接口", f"{len(raw)} 字节")
+        else:
+            bad("账号清单 CSV 接口", str(status))
+        page.eval("document.querySelector('[data-act=scan-all]').click()")
+        if page.wait_for("!!document.querySelector('#modal-root .modal') && (document.getElementById('modal-root')?.textContent || '').includes('发现本机账号')", 15):
+            ok("发现本机账号弹窗打开")
+        else:
+            bad("发现本机账号弹窗打开", str(page.eval("(document.getElementById('modal-root')?.textContent || '').slice(0,120)")))
+        page.eval("document.querySelector('#modal-root [data-act=close-modal]')?.click()")
+        time.sleep(0.3)
+
+        # 3) 任务页：导出日志 CSV
+        page.eval("document.querySelector('.nav-item[data-page=tasks]')?.click()")
+        if page.wait_for("!!document.querySelector('[data-act=export-task-runs-csv]')", 10):
+            page.eval("document.querySelector('[data-act=export-task-runs-csv]').click()")
+            if page.wait_for("(document.getElementById('toast')?.textContent || '').includes('任务运行日志已导出')", 8):
+                ok("任务日志导出点击")
+            else:
+                bad("任务日志导出点击", str(page.eval("document.getElementById('toast')?.textContent")))
+        else:
+            bad("任务页有导出日志按钮")
+
+        # 4) 网关页：IP 白名单保存 + 生成带限制的子 Key
+        page.eval("document.querySelector('.nav-item[data-page=gateway]')?.click()")
+        if page.wait_for("!!document.querySelector('[data-gw=gateway_ip_allowlist]')", 10):
+            page.eval("""(() => { const input = document.querySelector('[data-gw=gateway_ip_allowlist]');
+                input.value = '127.0.0.1, 10.0.0.0/8'; return true; })()""")
+            page.eval("document.querySelector('[data-act=save-gateway]').click()")
+            time.sleep(1.0)
+            gw = json.loads(fetch(base + "/api/gateway")[2])
+            allow = gw["settings"].get("gateway_ip_allowlist")
+            if allow == ["127.0.0.1", "10.0.0.0/8"]:
+                ok("网关 IP 白名单保存", str(allow))
+            else:
+                bad("网关 IP 白名单保存", str(allow))
+        else:
+            bad("网关页有 IP 白名单输入框")
+        page.eval("document.querySelector('[data-act=gw-new-key]').click()")
+        if page.wait_for("!!(() => { const m = document.getElementById('k-models'); return m; })", 8):
+            ok("网关 Key 弹窗有新字段")
+            page.eval("""(() => {
+                document.getElementById('k-label').value = 'P1 限模型';
+                document.getElementById('k-total').value = '20';
+                document.getElementById('k-expires').value = '2099-01-01T00:00';
+                document.getElementById('k-models').value = 'wb-*, trae/x';
+                document.querySelector('#modal-root input[name="k-pool"][value="workbuddy"]').checked = true;
+                return true; })()""")
+            page.eval("document.querySelector('[data-act=gw-create-key]').click()")
+            time.sleep(1.2)
+            keys = json.loads(fetch(base + "/api/gateway/keys")[2])
+            key = next((k for k in keys if k["label"] == "P1 限模型"), None)
+            if (key and key["total_limit"] == 20 and key["models"] == ["wb-*", "trae/x"]
+                    and key["pool_scope"] == ["workbuddy"] and key["expires_at"] == "2099-01-01T00:00:00"):
+                ok("子 Key 限制字段落库", json.dumps({k: key[k] for k in ("models", "pool_scope", "total_limit", "expires_at")}, ensure_ascii=False))
+            else:
+                bad("子 Key 限制字段落库", str(key))
+        else:
+            bad("网关 Key 弹窗有新字段")
+        page.eval("document.querySelector('#modal-root [data-act=close-modal]')?.click()")
+
+        # 5) 设置页：批量签到错峰设置保存
+        page.eval("document.querySelector('.nav-item[data-page=settings]')?.click()")
+        if page.wait_for("!!document.querySelector('input[name=checkin_jitter_seconds]')", 10):
+            page.eval("""(() => { document.querySelector('input[name=checkin_jitter_seconds]').value = '4'; return true; })()""")
+            page.eval("document.querySelector('#notify-form button[type=submit]').click()")
+            time.sleep(1.0)
+            cfg = json.loads(fetch(base + "/api/notify/config")[2])
+            if cfg.get("checkin_jitter_seconds") == 4:
+                ok("签到错峰设置保存", "checkin_jitter_seconds=4")
+            else:
+                bad("签到错峰设置保存", str(cfg.get("checkin_jitter_seconds")))
+        else:
+            bad("设置页有错峰输入框")
+        png = page.screenshot(scale=0.5)
+        if png:
+            ok("截图", f"{len(png)} 字节")
+    finally:
+        if browser is not None:
+            try:
+                cdp.Cdp(bport).call("Browser.close")
+            except Exception:
+                browser.kill()
+        if page is not None:
+            try:
+                page.close()
+            except Exception:
+                pass
+        server.terminate()
+        try:
+            server.wait(timeout=5)
+        except Exception:
+            server.kill()
+        shutil.rmtree(profile, ignore_errors=True)
+        shutil.rmtree(data, ignore_errors=True)
+    failed = [name for passed, name in RESULTS if not passed]
+    print(f"\n{len(RESULTS)} 项：{len(RESULTS) - len(failed)} 通过 / {len(failed)} 失败")
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

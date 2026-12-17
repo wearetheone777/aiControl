@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 
+from starlette.responses import Response
+
 from .. import db
 from ..adapters import registry
 from ..serialize import task as task_json, task_run as task_run_json
-from ..services import runner
+from ..services import export_service, runner
 from ..services.task_service import TaskBusy, normalize_options, public_options, run_task, scheduler, validate_cron
-from ..web import ApiError, endpoint, path_int
+from ..web import ApiError, endpoint, path_int, query_int
 
 
 def _get_task(task_id: int):
@@ -99,6 +101,16 @@ def tasks(request, body: dict):
 @endpoint("/api/tasks/jobs/now")
 def jobs_now(request, body: dict):
     return {"jobs": scheduler.list_jobs(), "running": scheduler._running}
+
+
+@endpoint("/api/tasks/runs.csv")
+def task_runs_csv(request, body: dict):
+    """P1：任务运行日志 CSV：?task_id=&days=（最近 N 天）。必须放在 /api/tasks/{task_id} 之前注册。"""
+    task_id = query_int(request, "task_id")
+    days = query_int(request, "days")
+    text = export_service.task_runs_csv(task_id, days)
+    return Response(text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{export_service.filename("task-runs")}"'})
 
 
 @endpoint("/api/tasks/{task_id}", methods=("GET", "PUT", "DELETE"))

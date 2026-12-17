@@ -41,6 +41,7 @@ function eventsCard(cfg) {
         <label class="field">剩余几天内算紧急<input name="expire_critical_days" type="number" min="0" max="3650" value="${cfg.expire_critical_days}"></label>
         <label class="field">登录凭证提前几天提醒<input name="cred_warn_days" type="number" min="1" max="90" value="${cfg.cred_warn_days}"></label>
         <label class="field">日报发送时间<input name="daily_report_time" type="time" value="${esc(cfg.daily_report_time)}"></label>
+        <label class="field">批量签到错峰上限（秒）<input name="checkin_jitter_seconds" type="number" min="0" max="60" value="${cfg.checkin_jitter_seconds ?? 0}"><small class="hint">多账号批量 / 调度签到时，账号之间随机等 1–N 秒；0 = 关闭</small></label>
       </div>
       <p class="hint">被限流、网络不通这类还会自动补跑的不算问题，等当天补跑结束仍没成才报。登录凭证只提醒不能自动续期的（凭据里没有续期令牌的）；到点时没开机，日报会在下次启动时补发。</p>
     </div>

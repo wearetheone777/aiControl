@@ -26,7 +26,10 @@ def run_checkins(request, body: dict):
     ids = [r["id"] for r in db.all(
         "SELECT id FROM accounts WHERE status = 'active' AND (? IS NULL OR id = ?) ORDER BY id",
         (account_id, account_id))]
-    results = [cs.run_checkin(i) for i in ids]
+    results = []
+    for index, account_id in enumerate(ids):
+        cs.jitter(index, len(ids))
+        results.append(cs.run_checkin(account_id))
     ok = sum(1 for r in results if r["result"] in OK_RESULTS)
     return {"ok": ok > 0, "message": f"签到完成：成功{ok}/{len(results)}", "data": results}
 

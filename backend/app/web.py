@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hmac
 import json
+from urllib.parse import urlsplit
 
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
@@ -17,6 +19,134 @@ from . import config, db
 from .services import auth
 
 _ROUTES: list[Route] = []
+
+
+# P1：安全响应头。面板是零构建静态页，index.html 有首屏主题内联脚本，样式里有内联 style 属性，
+# 所以 script/style 保留 'unsafe-inline'；其余一律只允许同源，不加载任何外部脚本 / 字体 / 图片。
+SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "same-origin"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    ("Content-Security-Policy",
+     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+     "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; "
+     "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"),
+)
+
+_UNSAFE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_HOST_CHECK_EXEMPT = {"/healthz", "/api/health"}
+
+
+class SecurityHeadersMiddleware:
+    """给所有 HTTP 响应（API、静态页、网关、错误响应）加上安全响应头。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for key, value in SECURITY_HEADERS:
+                    headers[key] = value
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+def _split_host(value: str) -> tuple[str, str]:
+    """把 Host 头拆成 (主机名, 端口)，兼容 [::1]:8000 这种 IPv6 写法。"""
+    host = str(value or "").strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        if end == -1:
+            return host, ""
+        name, rest = host[1:end], host[end + 1:]
+        return name, rest[1:] if rest.startswith(":") else ""
+    if host.count(":") == 1:
+        name, port = host.split(":", 1)
+        return name, port
+    return host, ""
+
+
+def host_allowed(host_header: str, allowed_hosts) -> bool:
+    """Host 头是否在允许列表里。环回地址始终放行（本机反向代理 / 健康检查）。"""
+    hostname, port = _split_host(host_header)
+    if not hostname:
+        return False
+    if hostname in _LOOPBACK_HOSTS:
+        return True
+    for entry in allowed_hosts or ():
+        name, entry_port = _split_host(entry)
+        if name == hostname and (not entry_port or entry_port == port):
+            return True
+    return False
+
+
+def origin_matches_host(origin: str, host_header: str, allowed_hosts) -> bool:
+    """浏览器的 Origin 是否与请求 Host 同源；另外放行允许列表里的域名（反向代理改写 Host 时）。"""
+    text = str(origin or "").strip()
+    if "://" not in text:
+        return False
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return False
+    origin_host = parts.netloc.lower()
+    request_host = str(host_header or "").strip().lower()
+    if origin_host and origin_host == request_host:
+        return True
+    origin_name, origin_port = _split_host(origin_host)
+    request_name, request_port = _split_host(request_host)
+    if origin_name and origin_name == request_name and origin_port == request_port:
+        return True
+    origin_netloc = f"{origin_name}:{origin_port}" if origin_port and origin_name else origin_name
+    return bool(origin_name and host_allowed(origin_netloc, allowed_hosts))
+
+
+class HostOriginMiddleware:
+    """P1：Host 头校验（AICTRL_ALLOWED_HOSTS，防 DNS 重绑定）与写请求的 Origin 同源校验。
+
+    Origin 校验只针对会改变状态的 API / 网关请求（POST / PUT / DELETE / PATCH），浏览器跨站表单和
+    fetch 带上的 Origin 与 Host 不一致就拒绝；没有 Origin 头的命令行 / 脚本调用不受影响。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        allowed = getattr(config, "ALLOWED_HOSTS", ()) or ()
+        path = scope.get("path") or ""
+        headers = scope.get("headers") or ()
+        host = ""
+        origin = ""
+        for key, value in headers:
+            lower = key.lower()
+            if lower == b"host":
+                host = value.decode("latin-1")
+            elif lower == b"origin":
+                origin = value.decode("latin-1")
+        if allowed and path not in _HOST_CHECK_EXEMPT and not host_allowed(host, allowed):
+            await JSONResponse({"detail": "Host 不在允许列表里（检查 AICTRL_ALLOWED_HOSTS）"},
+                               status_code=400)(scope, receive, send)
+            return
+        method = str(scope.get("method") or "GET").upper()
+        if (method in _UNSAFE_METHODS and origin
+                and (path.startswith("/api/") or path.startswith("/gateway/"))
+                and not origin_matches_host(origin, host, allowed)):
+            await JSONResponse({"detail": "跨站请求被拒绝（Origin 与 Host 不一致）"},
+                               status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 # P11：multi 模式下无需登录就能访问的接口（登录、初始化、探测、健康检查）

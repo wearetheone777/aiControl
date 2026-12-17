@@ -50,6 +50,10 @@ function gatewaySettings(state) {
       <div class="section-h" style="margin-top:18px"><span>池顺序</span><span class="card-hint">${order}</span></div>
       <label class="field">跨池顺序（逗号分隔，靠前的先用）
         <input data-gw="gateway_pool_order" value="${esc((s.gateway_pool_order || []).join(', '))}"></label>
+      <div class="section-h" style="margin-top:18px"><span>来源 IP 白名单</span>
+        <span class="card-hint">留空表示允许所有来源；填 IP 或 CIDR（逗号分隔，如 192.168.1.0/24），只放行列表里的来源</span></div>
+      <label class="field">网关来源 IP 白名单
+        <input data-gw="gateway_ip_allowlist" value="${esc((s.gateway_ip_allowlist || []).join(', '))}" placeholder="留空不限，例如 127.0.0.1, 192.168.1.0/24"></label>
       <div class="section-h" style="margin-top:18px"><span>模型路由</span>
         <span class="card-hint">把公开模型名指到某个池并（可选）改写上游模型名；优先于跨池顺序，也列在 /v1/models</span></div>
       <div id="gw-routes">${routes.length ? routes.map(([model, target]) => {
@@ -90,9 +94,13 @@ function gatewayPools(state) {
 
 function gatewayKeys(keys) {
   const row = k => `<div class="channel">
-    <div class="row-main"><b>${esc(k.label)}${k.master ? tag('accent', '主 Key') : ''}${k.enabled ? '' : tag('gray', '已禁用')}</b>
+    <div class="row-main"><b>${esc(k.label)}${k.master ? tag('accent', '主 Key') : ''}${k.enabled ? '' : tag('gray', '已禁用')}${k.expired ? tag('failed', '已过期') : ''}</b>
       <small><code>${esc(k.hint)}</code> · ${k.daily_limit ? '每天 ' + k.daily_limit + ' 次' : '不限请求数'}
         · ${k.allow_accounts.length ? '限定 ' + k.allow_accounts.length + ' 个账号' : '全部账号'}
+        · ${k.total_limit ? '总计 ' + k.total_limit + ' 次' : '不限总量'}
+        ${k.models && k.models.length ? ' · 模型 ' + esc(k.models.join('、')) : ''}
+        ${k.pool_scope && k.pool_scope.length ? ' · 池 ' + esc(k.pool_scope.map(p => POOL_LABEL[p] || p).join('/')) : ''}
+        ${k.expires_at ? ' · 到期 ' + fmtDT(k.expires_at) : ''}
         · 最后使用 ${k.last_used ? fmtDT(k.last_used) : '从未'}</small></div>
     <span style="display:flex;gap:6px">
       <button class="btn sm ghost" data-act="gw-toggle-key" data-id="${k.id}" data-on="${k.enabled ? 0 : 1}">${k.enabled ? '禁用' : '启用'}</button>
@@ -165,19 +173,33 @@ async function openNewKey() {
       <label class="field">类型<select id="k-kind">
         <option value="sub">子 Key（可限配额与账号）</option><option value="master">主 Key（不限）</option></select></label>
       <label class="field">每天请求数<input id="k-limit" type="number" min="0" value="0"><small class="hint">0 表示不限</small></label>
+      <label class="field">总请求上限<input id="k-total" type="number" min="0" value="0"><small class="hint">0 表示不限</small></label>
+      <label class="field">到期时间（可选）<input id="k-expires" type="datetime-local"><small class="hint">留空表示永不过期</small></label>
     </div>
     <label class="field">限定账号（留空表示全部）<input id="k-accounts" placeholder="账号 ID，逗号分隔"></label>
+    <label class="field">限定模型（留空表示全部，逗号分隔，支持 * 通配）<input id="k-models" placeholder="例如 wb-pro, workbuddy/*"></label>
+    <div class="field"><span class="field-label">限定池（不选表示全部池）</span>
+      <div class="check-grid">${Object.entries(POOL_LABEL).map(([key, name]) =>
+        `<label class="check"><input type="checkbox" name="k-pool" value="${key}"><span>${esc(name)}</span></label>`).join('')}</div>
+    </div>
     <div class="form-foot stick"><span class="hint">生成后只显示这一次。</span>
       <button class="btn primary" data-act="gw-create-key">${Icon('check', 14)}生成</button></div>`);
 }
 
 async function createKey(btn) {
   const accounts = (document.getElementById('k-accounts').value || '').split(/[,，\s]+/).filter(Boolean);
+  const models = (document.getElementById('k-models').value || '').split(/[,，\s]+/).filter(Boolean);
+  const pools = [...document.querySelectorAll('#modal-root input[name="k-pool"]:checked')].map(cb => cb.value);
+  const expiresRaw = document.getElementById('k-expires').value;
   try {
     const r = await withLoading(btn, () => API.createGatewayKey({
       label: document.getElementById('k-label').value.trim() || '未命名',
       kind: document.getElementById('k-kind').value,
       daily_limit: Number(document.getElementById('k-limit').value || 0),
+      total_limit: Number(document.getElementById('k-total').value || 0),
+      expires_at: expiresRaw ? expiresRaw : null,
+      models,
+      pool_scope: pools,
       allow_accounts: accounts.map(Number),
     }));
     openModal('Key 已生成', `
@@ -193,7 +215,7 @@ async function saveGateway(btn) {
   const body = { gateway_enabled: !!document.getElementById('gw-enabled').checked };
   document.querySelectorAll('#content [data-gw]').forEach(input => {
     const key = input.dataset.gw;
-    if (key === 'gateway_pool_order') {
+    if (key === 'gateway_pool_order' || key === 'gateway_ip_allowlist') {
       body[key] = input.value.split(/[,，\s]+/).filter(Boolean);
     } else if (key === 'gateway_strategy') {
       body[key] = input.value;

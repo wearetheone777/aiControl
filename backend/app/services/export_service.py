@@ -1,4 +1,4 @@
-"""数据导出（P14）：积分流水、签到记录的 CSV。
+"""数据导出（P14/P1）：积分流水、签到记录、账号清单、任务运行日志的 CSV。
 
 只导出业务数据，不含凭据、Cookie、令牌；CSV 用 UTF-8 BOM 开头，Excel 直接打开中文不乱码。
 列顺序稳定，新列追加在末尾；字段里的逗号、引号、换行按 RFC 4180 转义。
@@ -13,6 +13,21 @@ from .. import config, db
 
 LEDGER_COLUMNS = ("时间", "账号", "平台", "类型", "变动", "变动后余额", "关联单号", "说明")
 CHECKIN_COLUMNS = ("日期", "账号", "平台", "结果", "获得积分", "签到前", "签到后", "连签天数", "尝试次数", "结果码")
+ACCOUNT_COLUMNS = ("ID", "别名", "平台", "状态", "分组", "标签", "签到通道", "创建时间", "最近签到时间",
+                   "今日结果", "今日获得积分")
+TASK_RUN_COLUMNS = ("运行ID", "任务ID", "任务名称", "类型", "状态", "补跑次数", "开始时间", "结束时间",
+                    "计划补跑", "结果数", "未完成数", "积分合计", "日志")
+_DONE_RESULTS = ("ok", "already", "inactive", "unsupported")
+
+
+def _platform_name(platform: str) -> str:
+    if not platform:
+        return ""
+    try:
+        from ..adapters import registry
+        return registry.platform_name(platform) or platform
+    except Exception:
+        return platform
 
 
 def _csv(header: tuple[str, ...], rows: list[list]) -> str:
@@ -81,6 +96,47 @@ def checkins_csv(account_id: int | None = None, days: int | None = None) -> str:
         out.append([r["checkin_date"], r["alias"], name, r["result"], r["gained_points"], r["points_before"],
                     r["points_after"], r["streak_days"], r["attempts"], r["code"]])
     return _csv(CHECKIN_COLUMNS, out)
+
+
+def accounts_csv() -> str:
+    """账号清单 CSV（P1）：状态、分组、标签、通道与今日签到结果；不含任何凭据。"""
+    today = config.today().isoformat()
+    rows = db.all(
+        "SELECT a.id, a.alias, a.platform, a.status, a.group_name, a.tags, a.channel, a.created_at, "
+        "a.last_checkin_at, r.result AS today_result, r.gained_points AS today_gained "
+        "FROM accounts a LEFT JOIN checkin_records r ON r.account_id = a.id AND r.checkin_date = ? "
+        "ORDER BY a.id", (today,))
+    out = []
+    for r in rows:
+        tags = db.loads(r["tags"], [])
+        out.append([r["id"], r["alias"], _platform_name(r["platform"]), r["status"], r["group_name"] or "",
+                    "、".join(str(t) for t in tags) if isinstance(tags, list) else "",
+                    r["channel"] or "", db.iso(r["created_at"]), db.iso(r["last_checkin_at"]),
+                    r["today_result"] or "", r["today_gained"] if r["today_gained"] is not None else ""])
+    return _csv(ACCOUNT_COLUMNS, out)
+
+
+def task_runs_csv(task_id: int | None = None, days: int | None = None) -> str:
+    """任务运行日志 CSV（P1）：可按任务与最近 N 天筛选；汇总每个动作结果的数量、未完成数与积分。"""
+    where = ["(? IS NULL OR r.task_id = ?)"]
+    params: list = [task_id, task_id]
+    since = _since(days)
+    if since:
+        where.append("substr(r.started_at, 1, 10) >= ?")
+        params.append(since)
+    rows = db.all(
+        "SELECT r.*, COALESCE(t.name, '') AS task_name FROM task_runs r "
+        "LEFT JOIN tasks t ON t.id = r.task_id WHERE " + " AND ".join(where) + " ORDER BY r.id ASC", tuple(params))
+    out = []
+    for r in rows:
+        units = db.loads(r["results_json"], [])
+        units = [u for u in units if isinstance(u, dict)] if isinstance(units, list) else []
+        unfinished = sum(1 for u in units if not u.get("skipped") and u.get("result") not in _DONE_RESULTS)
+        gained = sum(int(u.get("gained_points") or 0) for u in units if not u.get("skipped"))
+        out.append([r["id"], r["task_id"], r["task_name"], "补跑" if r["kind"] == "retry" else "定时/手动",
+                    r["status"], r["step"] or 0, db.iso(r["started_at"]), db.iso(r["finished_at"]),
+                    db.iso(r["retry_at"]), len(units), unfinished, gained, r["log"] or ""])
+    return _csv(TASK_RUN_COLUMNS, out)
 
 
 def filename(kind: str) -> str:

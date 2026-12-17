@@ -222,7 +222,9 @@ def _run(task, kind: str, step: int) -> dict:
             total += 1
             continue
 
-        for account_id in account_ids:
+        for account_index, account_id in enumerate(account_ids):
+            if act in ("checkin", "reconcile"):
+                cs.jitter(account_index, len(account_ids))
             try:
                 results = runner.run_action(account_id, act, action.get("options"), only_pending=retry_run)
             except Exception as e:  # 单个账号出错不影响其余账号；错误原样留给日志

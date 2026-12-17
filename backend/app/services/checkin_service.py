@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import random
 import time
 from datetime import date, timedelta
 
@@ -20,6 +21,21 @@ from ..serialize import account as account_json
 from . import channel_service
 from . import settings as settings
 from .locks import account_lock
+
+# 测试里替换成记录函数，避免真的 sleep
+_sleep = time.sleep
+
+
+def jitter(index: int, total: int) -> None:
+    """P1 错峰：多账号批量 / 调度执行时，账号之间随机等 1–N 秒（N=设置 checkin_jitter_seconds，0 关闭）。
+
+    最后一个账号之后不等；只影响账号与账号之间，不改变单账号的执行逻辑。
+    """
+    if index >= total - 1:
+        return
+    limit = int(settings.get("checkin_jitter_seconds") or 0)
+    if limit > 0:
+        _sleep(random.randint(1, limit))
 
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
