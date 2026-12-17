@@ -16,7 +16,7 @@ from .. import config, db, security
 from ..adapters import registry
 from ..adapters.base import OK_RESULTS, TERMINAL_RESULTS
 from ..adapters.credentials import merge_update
-from ..adapters.factory import REAL_ADAPTERS
+from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 from ..serialize import account as account_json
 from . import channel_service
 from . import settings as settings
@@ -442,6 +442,14 @@ def account_overview(account_id: int) -> dict | None:
     from . import credit_service as credits
     snapshot = credits.latest_balance(account_id)
     meta = registry.get_platform(a["platform"]) or {}
+    cred_text = ""
+    if a["credential_ref"]:
+        try:
+            cred_text = security.decrypt(a["credential_ref"])
+        except Exception:
+            cred_text = ""
+    known = a["platform"] in REAL_ADAPTERS or a["platform"] in registry.custom_keys()
+    demo = is_mock_credential(cred_text, strict=known)
     return {
         **account_json(a),
         # 签到通道：指定了哪条、这台宿主上还能选哪些
@@ -450,6 +458,7 @@ def account_overview(account_id: int) -> dict | None:
         "verified": bool(meta.get("verified", False)),
         "tier": meta.get("tier", "D"),
         "real": a["platform"] in REAL_ADAPTERS or a["platform"] in registry.custom_keys(),
+        "demo": demo,
         "custom": a["platform"] in registry.custom_keys(),
         "has_credential": bool(a["credential_ref"]),
         "today_result": today_rec["result"] if today_rec else None,

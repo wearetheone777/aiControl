@@ -1,20 +1,22 @@
-// 积分中心：多账号视角 —— 账号选择 → 选中账号的平台真实积分 + 本地记录
+// 积分中心：参考多账号工作台（TraeWorkAssistant / CreditDaddy / NextAgentX 的「平台通道 + 账号列表 + 账号详情」）
+// 左侧按平台通道筛选并列出全部真实账号（展示账号名称），右侧是选中账号的平台真实积分与本地记录。
 let _creditsDays = 30;
 let _creditsSel = null;           // 选中的账号 id
+let _creditsChannel = 'all';      // 平台通道筛选：all / platform key
+let _creditsQuery = '';           // 账号搜索
 let _creditsLedgerAll = false;    // 本地流水：false 只看当前账号，true 看全部账号
 let _creditsDetailCache = { days: null, at: 0, map: null };   // 切换账号不重复打平台接口（点「刷新」清空）
 const CREDITS_CACHE_MS = 15000;
-
-function creditsRefresh() {
-  _creditsDetailCache = { days: null, at: 0, map: null };
-  return render('credits');
-}
 const RP_PACKAGE_TYPE = { grant_point: '发放积分', event_bonus: '活动奖励', subscription: '订阅' };
 const RP_SOURCE = { login_bonus: '每日签到', daily_login_grant: '每日登录赠送',
   growth_plan_2026_bonus: '成长计划奖励' };
 const RP_CHANGE_TYPE = { reward: '奖励', free_grant: '免费发放' };
 const CR_CHANNEL = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击', browser: '浏览器' };
 
+function creditsRefresh() {
+  _creditsDetailCache = { days: null, at: 0, map: null };
+  return render('credits');
+}
 function rpNum(v) { const n = Number(v); return v === null || v === undefined || v === '' || !Number.isFinite(n) ? null : n; }
 function rpFmt(v) { const n = rpNum(v); return n === null ? '—' : String(Math.round(n * 100) / 100); }
 function rpDaysLeft(date) {
@@ -43,7 +45,7 @@ function realPointsBody(a, r, opts = {}) {
   const active = packages.filter(p => (rpNum(p.left) || 0) > 0);
   const usage = r.usage || { ok: false, items: [], total_count: 0 };
   const charge = r.charge || { ok: false, items: [], total_count: 0 };
-  const hasPkgs = r.packages_supported === true || r.packages_supported === undefined && packages.length > 0;
+  const hasPkgs = r.packages_supported === true || (r.packages_supported === undefined && packages.length > 0);
   const hasRecords = r.records_supported === true || r.records_supported === undefined;
   const maxRows = opts.compact ? 6 : 15;
   const showPkgs = opts.compact ? active.slice(0, 10) : active;
@@ -109,7 +111,7 @@ function realPointsBody(a, r, opts = {}) {
   return `
     <div class="backup-nums">
       <span>可用积分<b>${rpFmt(b.points_exact ?? b.points)}</b><small>平台实时余额（整数显示 ${rpFmt(b.points)}）</small></span>
-      ${b.total !== null && b.total !== undefined || b.used !== null && b.used !== undefined
+      ${(b.total !== null && b.total !== undefined) || (b.used !== null && b.used !== undefined)
         ? `<span>总积分 / 已用<b>${rpFmt(b.total)} / ${rpFmt(b.used)}</b><small>${b.is_subscribed ? '订阅账号' : '平台口径'}</small></span>` : ''}
       ${hasPkgs ? `<span>未用完积分包<b>${active.length}</b><small>另有 ${Math.max(0, packages.length - active.length)} 个已用完</small></span>` : ''}
       ${hasRecords && usage.ok ? `<span>近 ${r.days} 天消耗<b>${rpFmt(usage.consumed_points)}</b><small>${usage.total_count} 笔</small></span>` : ''}
@@ -120,24 +122,36 @@ function realPointsBody(a, r, opts = {}) {
     <p class="hint">数据直接来自平台接口${hasRecords ? '（quota_overview / records/usage / records/charge）' : '（余额接口）'}，只读查询、不消耗积分；抓取于 ${esc(r.fetched_at || '—')}。</p>`;
 }
 
-function creditsAccountChip(x, selectedId) {
+function creditsAccountRow(x, selectedId) {
   const { a, r } = x;
   const real = r && r.supported && r.ok;
   const pts = real ? rpFmt(r.balance.points_exact ?? r.balance.points) : (a.points_after ?? 0);
   const source = real ? '平台实时' : (a.balance_source === 'snapshot' ? '本地快照' : (a.balance_source === 'ledger' ? '本地记账' : '暂无记录'));
   const status = a.status === 'expired' ? tag('no_session') : a.status === 'restricted' ? tag('restricted')
     : a.status === 'active' ? '' : tag('none', '已停用');
-  const today = a.today_result ? tag(a.today_result) : tag('none', '今日未签到');
-  return `<button type="button" class="pts-account${a.id === selectedId ? ' active' : ''}"
-      data-act="credits-select" data-arg="${a.id}" aria-pressed="${a.id === selectedId}">
+  return `<button type="button" class="pts-account-row${a.id === selectedId ? ' active' : ''}"
+      data-act="credits-select" data-arg="${a.id}" aria-pressed="${a.id === selectedId}" title="${esc(a.alias)} · ${esc(a.platform_name || a.platform)} · #${a.id}">
     ${avatar(a.alias, a.platform)}
     <span class="pts-account-main">
       <b>${esc(a.alias)}${status}</b>
-      <small>${esc(a.platform_name || a.platform)} · #${a.id} · ${esc(crChannelLabel(a))}</small>
+      <small>${esc(a.platform_name || a.platform)} · #${a.id} · ${esc(crChannelLabel(a))} · ${esc(crTodayLabel(a))}</small>
     </span>
     <span class="pts-account-value"><b>${pts}</b><small>${source}</small></span>
-    ${today}
   </button>`;
+}
+
+function creditsChannelSwitch(a) {
+  const opts = (a.channel_info && a.channel_info.options) || [];
+  if (!opts.length) return '';
+  const cur = a.channel || '';
+  const activeOpt = opts.find(o => o.key === cur) || opts[0] || {};
+  return `<div class="pts-channel-switch">
+    <span class="pts-label">签到通道</span>
+    ${opts.map(o => `<button type="button" class="pts-option${cur === o.key ? ' active' : ''}"
+      data-act="credits-set-channel" data-id="${a.id}" data-channel="${esc(o.key)}"
+      ${o.available ? '' : 'disabled'} title="${esc(o.available ? (o.hint || '') : (o.reason || '不可用'))}">${esc(o.label)}</button>`).join('')}
+    <span class="hint">${esc(activeOpt.hint || '')}</span>
+  </div>`;
 }
 
 function creditsSelectedCard(x) {
@@ -151,21 +165,27 @@ function creditsSelectedCard(x) {
     ? `<p class="hint">${Icon('coins', 14)} ${esc((r && r.message) || '这个平台暂未提供平台真实积分明细，下面显示本地记录。')}</p>`
     : realPointsBody(a, r);
   const latest = (a.success_list || [])[0];
-  return `<div class="card">
-    <div class="card-h">
-      <span class="card-title">${avatar(a.alias, a.platform)} ${esc(a.alias)} · 积分详情</span>
-      <span class="card-hint">${esc(a.platform_name || a.platform)} · 账号 #${a.id} · ${esc(crTodayLabel(a))}</span>
-      <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">${daysCtl}
-        <button class="btn sm ghost" type="button" data-act="refresh-credits">${Icon('refresh', 12)}刷新</button></span>
+  return `<div class="card pts-detail">
+    <div class="card-h" style="align-items:flex-start;flex-wrap:wrap;gap:8px">
+      <div class="pts-detail-title">${avatar(a.alias, a.platform)}
+        <div><h2>${esc(a.alias)}${a.status !== 'active' ? ' ' + tag(a.status) : ''}</h2>
+          <small>${esc(a.platform_name || a.platform)} · 账号 #${a.id} · ${esc(crTodayLabel(a))}</small></div></div>
+      <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm ghost" type="button" data-act="credits-rename" data-id="${a.id}" data-alias="${esc(a.alias)}">${Icon('file', 12)}改名</button>
+        <button class="btn sm ghost" type="button" data-act="detail" data-id="${a.id}">${Icon('search', 12)}签到明细</button>
+        <button class="btn sm ghost" type="button" data-act="refresh-credits">${Icon('refresh', 12)}刷新</button>
+      </span>
     </div>
     <div class="card-b">
       <div class="pts-detail-banner">
         <span>${sourceTag}</span>
         <span>账号 <b>${esc(a.alias)}</b>（#${a.id} · ${esc(a.platform_name || a.platform)}）</span>
-        <span>签到通道：<b>${esc(crChannelLabel(a))}</b></span>
+        <span>当前通道：<b>${esc(crChannelLabel(a))}</b></span>
         <span>平台状态：<b>${esc(a.status)}</b></span>
         ${latest ? `<span>最近成功：<b>${esc(latest.date)}</b>${latest.gained ? `（+${latest.gained}）` : ''}</span>` : ''}
+        <span class="pts-days">${daysCtl}</span>
       </div>
+      ${creditsChannelSwitch(a)}
       <div class="section-h" style="margin-top:4px"><span>平台真实积分</span>
         <span class="card-hint">${detailOk ? '来自平台接口 · 实时' : (!r || !r.supported ? '该平台暂未提供平台明细接口' : '平台读取失败')}</span></div>
       ${realHtml}
@@ -182,28 +202,52 @@ function creditsSelectedCard(x) {
 }
 
 async function pageCredits() {
-  const [ledger, exp, accts] = await Promise.all([API.ledger(), API.expiries(), API.accounts()]);
+  const [ledgerAll, expAll, acctsAll] = await Promise.all([API.ledger(), API.expiries(), API.accounts()]);
+  // 只要真实账号：演示账号（mock 凭据）及它们的本地记录不进入积分中心
+  const accts = (acctsAll || []).filter(a => !a.demo);
+  const demoIds = new Set((acctsAll || []).filter(a => a.demo).map(a => a.id));
+  const ledger = (ledgerAll || []).filter(x => !demoIds.has(x.account_id));
+  const exp = (expAll || []).filter(x => !demoIds.has(x.account_id));
   const cached = _creditsDetailCache;
   const fresh = cached.map && cached.days === _creditsDays && Date.now() - cached.at < CREDITS_CACHE_MS
-    && (accts || []).every(a => cached.map.has(a.id)) && cached.map.size === (accts || []).length;
+    && accts.every(a => cached.map.has(a.id)) && cached.map.size === accts.length;
   let details;
   if (fresh) {
-    details = (accts || []).map(a => ({ a, r: cached.map.get(a.id) }));
+    details = accts.map(a => ({ a, r: cached.map.get(a.id) }));
   } else {
-    details = await Promise.all((accts || []).map(async a => {
+    details = await Promise.all(accts.map(async a => {
       try { return { a, r: await API.accountPoints(a.id, _creditsDays) }; }
       catch (err) { return { a, r: { ok: false, supported: true, error: err.message } }; }
     }));
     _creditsDetailCache = { days: _creditsDays, at: Date.now(), map: new Map(details.map(x => [x.a.id, x.r])) };
   }
-  const acctMap = new Map((accts || []).map(a => [a.id, a]));
-  const byId = new Map(details.map(x => [x.a.id, x]));
-  if (_creditsSel === null || !byId.has(_creditsSel)) {
-    const preferred = details.find(x => x.r && x.r.ok && x.r.supported) || details[0];
+  // 平台通道（按账号的平台分组）
+  const channels = [];
+  const seenCh = new Set();
+  for (const a of accts) {
+    if (seenCh.has(a.platform)) continue;
+    seenCh.add(a.platform);
+    channels.push({ key: a.platform, name: a.platform_name || a.platform, count: accts.filter(x => x.platform === a.platform).length });
+  }
+  channels.sort((x, y) => String(x.name).localeCompare(String(y.name), 'zh-CN'));
+  if (_creditsChannel !== 'all' && !channels.some(c => c.key === _creditsChannel)) _creditsChannel = 'all';
+  const q = (_creditsQuery || '').trim().toLowerCase();
+  const filtered = details.filter(x => {
+    if (_creditsChannel !== 'all' && x.a.platform !== _creditsChannel) return false;
+    if (!q) return true;
+    return [x.a.alias, x.a.platform_name, x.a.platform, '#' + x.a.id, crChannelLabel(x.a)]
+      .some(v => String(v || '').toLowerCase().includes(q));
+  });
+  if (_creditsSel === null || !filtered.some(x => x.a.id === _creditsSel)) {
+    const preferred = filtered.find(x => x.r && x.r.ok && x.r.supported) || filtered[0];
     _creditsSel = preferred ? preferred.a.id : null;
   }
-  const selected = byId.get(_creditsSel) || null;
-  const chips = details.map(x => creditsAccountChip(x, _creditsSel)).join('');
+  const selected = details.find(x => x.a.id === _creditsSel) || null;
+  const acctMap = new Map(accts.map(a => [a.id, a]));
+
+  const tabs = [{ key: 'all', name: '全部通道', count: details.length }, ...channels].map(ch =>
+    `<button type="button" class="pts-tab${_creditsChannel === ch.key ? ' active' : ''}" data-act="credits-channel-tab"
+      data-arg="${esc(ch.key)}">${esc(ch.name)}<span>${ch.count}</span></button>`).join('');
 
   const sum = days => exp.filter(x => x.days_left <= days).reduce((s, x) => s + x.points, 0);
   const notified = exp.filter(x => Object.keys(x.notified_flags || {}).length).length;
@@ -249,13 +293,22 @@ async function pageCredits() {
       ${statCard('已发送提醒', 'bell', 'accent', notified, '同一笔积分只提醒一次', false)}
     </div>
     <div class="card">
-      <div class="card-h"><span class="card-title">选择账号</span>
-        <span class="card-hint">共 ${details.length} 个账号 · 点账号卡片切换下方积分详情（支持多账号）</span></div>
-      <div class="card-b" style="padding-top:10px">
-        ${chips ? `<div class="pts-account-grid">${chips}</div>` : emptyBlock('还没有账号：先在「账号详情」页添加账号', 'user')}
-      </div>
+      <div class="card-h"><span class="card-title">平台通道</span>
+        <span class="card-hint">切换通道筛选账号 · 当前 ${accts.length} 个真实账号（演示数据不显示）</span></div>
+      <div class="card-b" style="padding-top:10px"><div class="pts-channel-tabs">${tabs}</div></div>
     </div>
-    ${selected ? creditsSelectedCard(selected) : ''}
+    <div class="pts-workspace">
+      <div class="card pts-side">
+        <div class="card-h" style="padding:12px 14px"><span class="card-title">账号列表</span>
+          <span class="card-hint">${filtered.length}/${details.length}</span></div>
+        <div class="card-b pts-side-body">
+          <input id="credits-search" class="pts-search" type="search" placeholder="搜索账号名称 / 平台 / #ID…"
+            value="${esc(_creditsQuery)}" aria-label="搜索账号">
+          <div class="pts-account-list">${filtered.map(x => creditsAccountRow(x, _creditsSel)).join('') || emptyBlock('没有匹配的账号', 'user')}</div>
+        </div>
+      </div>
+      ${selected ? creditsSelectedCard(selected) : `<div class="card"><div class="card-b">${emptyBlock('还没有真实账号：先在「账号详情」页添加或从本机客户端导入', 'user')}</div></div>`}
+    </div>
     <div class="card">
       <div class="card-h"><span class="card-title">本地记账流水 · ${esc(selName)}</span>
         <span class="card-hint">签到 / 抽奖 / 余额校准的本地记录（不是平台逐笔流水）</span>
@@ -274,4 +327,38 @@ async function pageCredits() {
         <tbody>${erows || emptyRow(5, '暂无过期积分')}</tbody>
       </table></div></div>
     </div>`;
+}
+
+async function creditsSetChannel(btn) {
+  const id = +btn.dataset.id;
+  const channel = btn.dataset.channel || '';
+  try {
+    const r = await withLoading(btn, () => API.updateAccount(id, { channel }));
+    toast(`账号「${r.alias}」签到通道已设为「${(r.channel_info && r.channel_info.label) || '自动'}」`);
+    _creditsDetailCache = { days: null, at: 0, map: null };
+    await render('credits');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function creditsRename(btn) {
+  const id = +btn.dataset.id;
+  const cur = btn.dataset.alias || '';
+  openModal('修改账号名称', `
+    <label class="field">账号名称（用于区分多个账号，最长 40 字）
+      <input id="cr-alias" maxlength="40" value="${esc(cur)}" placeholder="例如：主号、工作号"></label>
+    <div class="form-foot"><button class="btn" data-act="close-modal">取消</button>
+      <button class="btn primary" data-act="credits-rename-save" data-id="${id}">${Icon('check', 14)}保存</button></div>`);
+  setTimeout(() => { const el = document.getElementById('cr-alias'); if (el) { el.focus(); el.select(); } }, 20);
+}
+
+async function creditsSaveAlias(btn) {
+  const id = +btn.dataset.id;
+  const alias = (document.getElementById('cr-alias')?.value || '').trim();
+  if (!alias) return toast('账号名称不能为空', 'err');
+  try {
+    await withLoading(btn, () => API.updateAccount(id, { alias }));
+    toast('账号名称已修改');
+    closeModal();
+    await render('credits');
+  } catch (err) { toast(err.message, 'err'); }
 }

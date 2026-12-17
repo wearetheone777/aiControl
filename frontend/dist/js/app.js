@@ -132,7 +132,11 @@ const ACT = {
   // 真实积分详情：切换最近 N 天 / 重新读取平台数据
   'credits-days': el => { _creditsDays = +el.dataset.arg || 30; render(current); },
   'credits-select': el => { _creditsSel = +el.dataset.arg; render(current); },
+  'credits-channel-tab': el => { _creditsChannel = el.dataset.arg || 'all'; render(current); },
   'credits-ledger-scope': el => { _creditsLedgerAll = el.dataset.arg === 'all'; render(current); },
+  'credits-set-channel': el => creditsSetChannel(el),
+  'credits-rename': el => creditsRename(el),
+  'credits-rename-save': el => creditsSaveAlias(el),
   'refresh-credits': () => creditsRefresh(),
   // 自动备份（P14）：立即备份 / 从自动备份还原
   // P14 账号筛选：状态 chip 与搜索框
@@ -631,6 +635,19 @@ content.addEventListener('change', async e => {
   }
 });
 modalRoot.addEventListener('input', e => { if (e.target.id === 'task-cron') syncCronHint(); });
+// 积分中心账号搜索：输入即筛（详情走 15 秒缓存，不会重复打平台接口）
+let _creditsSearchTimer = null;
+content.addEventListener('input', e => {
+  if (e.target.id !== 'credits-search') return;
+  _creditsQuery = e.target.value || '';
+  clearTimeout(_creditsSearchTimer);
+  _creditsSearchTimer = setTimeout(async () => {
+    const pos = e.target.selectionStart;
+    await render('credits');
+    const input = document.getElementById('credits-search');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 220);
+});
 // 账号搜索：输入即筛，记下关键词，重新渲染列表时保留；焦点不丢靠渲染后还原
 let _acctSearchTimer = null;
 content.addEventListener('input', e => {

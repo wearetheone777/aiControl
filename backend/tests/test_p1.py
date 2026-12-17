@@ -438,3 +438,22 @@ def test_http_adapter_ignores_account_channel_and_demo_is_not_real(client):
     data = client.get(f"/api/accounts/{demo}/points").json()
     assert data["supported"] is False and "演示" in data["message"]
 
+def test_demo_flag_and_purge_demo_accounts(client):
+    from app.services import maintenance
+    demo = add_account(client, platform="doubao", alias="演示甲")
+    real = add_account(client, platform="badazi", alias="真号", cred=json.dumps({"cookie": "c=1", "csrf": "x"}))
+    accts = {a["id"]: a for a in client.get("/api/accounts").json()}
+    assert accts[demo]["demo"] is True and accts[real]["demo"] is False
+    db.insert("checkin_records", {"account_id": demo, "checkin_date": config.today().isoformat(), "result": "ok",
+                                  "gained_points": 10, "points_before": 0, "points_after": 10, "streak_days": 1,
+                                  "detail_json": "{}", "attempts": 1, "code": "", "started_at": db.now(),
+                                  "finished_at": db.now()})
+    db.insert("notifications", {"channel": "none", "title": "签到没成功：演示甲", "payload": "演示甲",
+                                "status": "skipped", "event": "checkin_failed"})
+    result = maintenance.purge_demo_accounts()
+    assert demo in result["accounts"] and real not in result["accounts"]
+    assert db.one("SELECT id FROM accounts WHERE id = ?", (demo,)) is None
+    assert db.one("SELECT id FROM accounts WHERE id = ?", (real,)) is not None
+    assert db.scalar("SELECT COUNT(*) FROM checkin_records WHERE account_id = ?", (demo,)) == 0
+    assert db.scalar("SELECT COUNT(*) FROM notifications WHERE title LIKE ?", ("%演示甲%",)) == 0
+

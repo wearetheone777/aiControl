@@ -104,6 +104,8 @@ def main() -> int:
         if has_dumate:
             fetch(base + "/api/accounts", {"platform": "badazi", "alias": "百度搭子-真实",
                                            "credential_ref": json.dumps({"local": True})})
+            fetch(base + "/api/accounts", {"platform": "badazi", "alias": "百度搭子-二号",
+                                           "credential_ref": json.dumps({"local": True})})
 
         browser = subprocess.Popen(
             [exe, "--headless=new", f"--remote-debugging-port={bport}", f"--user-data-dir={profile}",
@@ -220,25 +222,44 @@ def main() -> int:
         # 6) 积分中心：真实积分区块（余额 / 积分包 / 消耗与发放流水）
         page.eval("document.querySelector('.nav-item[data-page=credits]')?.click()")
         if has_dumate:
-            if page.wait_for("(document.getElementById('content')?.textContent || '').includes('选择账号') && (document.getElementById('content')?.textContent || '').includes('百度搭子-真实 · 积分详情')", 20):
+            if page.wait_for("(document.getElementById('content')?.textContent || '').includes('平台通道') && (document.getElementById('content')?.textContent || '').includes('百度搭子-真实') && (document.getElementById('content')?.textContent || '').includes('平台真实积分')", 20):
                 text = page.eval("document.getElementById('content').textContent") or ""
-                if all(word in text for word in ("平台真实积分", "可用积分", "积分包", "消耗记录", "发放记录")):
-                    ok("积分中心显示平台真实积分明细", "多账号选择 + 余额 / 积分包 / 消耗 / 发放")
+                if all(word in text for word in ("账号列表", "平台真实积分", "可用积分", "积分包", "消耗记录", "发放记录", "签到通道")):
+                    ok("积分中心显示真实积分工作台", "平台通道 + 账号列表 + 详情")
                 else:
-                    bad("积分中心真实积分区块内容", text[:160])
-                if "P1甲" in text and "账号" in text:
-                    ok("积分中心显示账号卡片与流水账号列")
+                    bad("积分中心真实积分区块内容", text[:180])
+                if "百度搭子-二号" in text and "P1甲" not in text:
+                    ok("积分中心多账号显示账号名称且隐藏演示账号", "百度搭子-真实 / 百度搭子-二号")
                 else:
-                    bad("积分中心账号信息")
-                # 切到另一个账号（演示账号）：详情卡切到 P1甲，说明该平台无真实明细而显示本地记录
+                    bad("积分中心账号列表", text[:180])
+                # 点击左侧账号列表的另一账号：右侧详情切过去
                 page.eval("""(() => { const btn = [...document.querySelectorAll('#content [data-act=credits-select]')]
-                    .find(b => (b.textContent || '').includes('P1甲')); if (btn) btn.click(); return !!btn; })()""")
-                if page.wait_for("(document.getElementById('content')?.textContent || '').includes('P1甲 · 积分详情') && (document.getElementById('content')?.textContent || '').includes('本地记录概览')", 8):
-                    ok("积分中心切换账号", "选中 P1甲 显示其详情与本地记录")
+                    .find(b => (b.textContent || '').includes('百度搭子-二号')); if (btn) btn.click(); return !!btn; })()""")
+                if page.wait_for("(document.querySelector('#content .pts-detail h2')?.textContent || '').includes('百度搭子-二号')", 8):
+                    ok("积分中心切换账号", "选中 百度搭子-二号 显示其详情")
                 else:
-                    bad("积分中心切换账号", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 160)")))
+                    bad("积分中心切换账号", str(page.eval("document.querySelector('#content .pts-detail h2')?.textContent")))
+                # 切换签到通道：点「HTTP 接口」并确认后端落库
+                page.eval("""(() => { const btn = [...document.querySelectorAll('#content [data-act=credits-set-channel]')]
+                    .find(b => b.dataset.channel === 'http'); if (btn) btn.click(); return !!btn; })()""")
+                time.sleep(1.2)
+                accts = json.loads(fetch(base + "/api/accounts")[2])
+                two = next((a for a in accts if a["alias"] == "百度搭子-二号"), None)
+                if two and two["channel"] == "http":
+                    ok("积分详情内切换签到通道", "百度搭子-二号 → HTTP 接口")
+                else:
+                    bad("积分详情内切换签到通道", str(two and two.get("channel")))
+                # 平台通道标签只显示百度搭子账号
+                page.eval("""(() => { const tab = [...document.querySelectorAll('#content [data-act=credits-channel-tab]')]
+                    .find(b => (b.textContent || '').includes('百度搭子')); if (tab) tab.click(); return !!tab; })()""")
+                time.sleep(0.5)
+                text2 = page.eval("document.getElementById('content').textContent") or ""
+                if "百度搭子-真实" in text2 and "百度搭子-二号" in text2 and "P1乙" not in text2:
+                    ok("平台通道标签筛选账号")
+                else:
+                    bad("平台通道标签筛选账号", text2[:160])
             else:
-                bad("积分中心显示平台真实积分明细", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 160)")))
+                bad("积分中心显示真实积分工作台", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 180)")))
         else:
             ok("积分中心真实积分检查（本机无百度搭子登录态，跳过）")
         # 7) 客户端账号页 / 百度搭子 DuMate 账号档案探测
