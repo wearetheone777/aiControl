@@ -84,7 +84,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 发现并修复：accessToken 只有 12 小时（`expires_in=43200`），原续期余量 24 小时导致每次探测都续期一次（令牌被白白轮换）；余量改为 30 分钟（参考实现默认 10 分钟），加回归测试 `test_token_expiring_in_hours_is_not_refreshed_every_run` / `test_token_expiring_within_margin_refreshes_before_call`。
 
 12. **CodeArts（华为云码道）HTTP 适配器**（2026-12-17）：按 smart-open/TraeWorkAssistant（MIT）的 `tasks/codearts_*.rs` 独立实现 `app/adapters/codearts.py`——SDK-HMAC-SHA256 签名（复用网关上游的 `sign_request`，与参考实现的 ops_delivery 向量逐字节一致），`/v1/ops/delivery?channel=IDE` 四态预检 → `/v1/ops/claim`（幂等键）→ `/v1/ops/confirm`；`/snap-manager/v1/statistics/plugin` 取积分（metrics 总额/已用/剩余/到期日）；带 `agent-type: PromptCenter` 参与签名与客户端指纹头。CodeArts 从 C 级 GUI 升为 A 级 HTTP，`tests/test_codearts_adapter.py` 13 项回放测试通过；**没有真实 AK/SK 账号，未做真实联调**（可用凭据里填 ak/sk 后跑 `probe`/`checkin`）。
-13. **WorkBuddy 成长中心新增「领养 Buddy」子项**（2026-12-17）：`buddy/info` 查有无 Buddy → `buddy/agreement` → `buddy/first`；门槛未达标（`first_buddy task not completed yet`）记 `already/threshold` 不重试；**不伪造活跃上报**（参考实现靠 `chat_request_send` 上报解锁门槛，本项目不做）。默认"只查不做"。
+13. **WorkBuddy 成长中心新增「领养 Buddy」子项**（2026-12-17）：`buddy/info` 查有无 Buddy → `buddy/agreement` → `buddy/first`；门槛未达标（`first_buddy task not completed yet`）记 `already/threshold` 不重试；**不伪造活跃上报**（参考实现靠 `chat_request_send` 上报解锁门槛，本项目不做）。默认"只查不做"。真实账号 #5（国际版）只读检查：`buddy/info` 返回 `buddy=null` → 提示"还没有 Buddy，可以同意协议并领养第一只（只查不做）"；写路径（agreement/first）未对真实账号执行。
 14. **通知发送失败重试与手动重发**（2026-12-17）：`Channel.deliver` 对瞬时错误（超时/5xx/网络）重试一次（4xx/鉴权不重试）；新增 `POST /api/notify/resend` 与面板「重发」按钮，把 failed 记录按原渠道再发一次。测试见 `tests/test_notify.py`。
 
 ## 实测覆盖到的平台（真实）
