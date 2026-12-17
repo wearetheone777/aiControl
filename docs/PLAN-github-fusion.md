@@ -381,7 +381,7 @@ WebSocket 帧用标准库实现（本机回环足够）。`credit-board` 的同�
 
 **思路**：整文件快照还原，不解密、不改写客户端的登录态（`TraeWorkAssistant` 的做法）。每个账号在客户端登录过一次后，把它的登录态文件整份存成快照；切换就是"关客户端 → 备份当前 → 清残留 → 还原目标快照 → 重启 → 校验是不是目标账号"，失败自动回滚。这样做不需要 WorkBuddy 的信封密钥，也不需要自己重新加密 token。
 
-**范围**：Trae（国内版、国际版）、WorkBuddy / CodeBuddy（国内版、国际版）、Qoder（国内版、国际版，各有 IDE 与 Work 两套登录态）、豆包（只有国内版）；千问办公的登录态位置要先调研（§3.11）。Windows 先行。CodeArts 没有客户端登录态文件，不涉及。
+**范围**：Trae（国内版、国际版）、WorkBuddy / CodeBuddy（国内版、国际版）、Qoder（国内版、国际版，各有 IDE 与 Work 两套登录态）、豆包（只有国内版）、百度搭子 DuMate（国内版，单客户端 `auth.json` 多账号档案，可直接切换档）；千问办公的登录态位置要先调研（§3.11）。Windows 先行。CodeArts 没有客户端登录态文件，不涉及。
 
 **面板上怎么用**：第一次使用是"登录一个、建档一个"——在客户端里登录账号 A，回到面板点「为当前账号建档」；再登录 B，再建档。之后每个已建档的账号是一张卡片，点「在客户端中切换到这个账号」即可。切换会关闭并重启客户端，关闭前弹确认（客户端里未保存的内容可能丢失）。
 
@@ -394,6 +394,7 @@ WebSocket 帧用标准库实现（本机回环足够）。`credit-board` 的同�
 | CodeBuddy CN | `%APPDATA%\CodeBuddy CN\User\globalStorage\state.vscdb` | SQLite，Electron safeStorage | 未读到 |
 | Qoder CN | IDE：`%APPDATA%\QoderCN\User\globalStorage\state.vscdb`；Work：`%APPDATA%\com.qodercn.app.stable\auth.v1.dat` | `v10` + AES-256-GCM，密钥受 DPAPI 包裹 | 是（每账号一个 `device_profile.machine_id`） |
 | 豆包 | `%LOCALAPPDATA%\Doubao\User Data` | Chromium profile。快照内容：`Local State`、`Last Version`、根级的 `saman_app_state` 与 `saman_shell_db_storage`，以及每个 Profile 下的 `Network\Cookies*`、`Local Storage\leveldb`、`Session Storage`、`DoubaoStorage`、`Preferences` | 不涉及 |
+| 百度搭子 DuMate | `%APPDATA%\qianfan-desktop-app` 下的 `auth.json` + `.cookie-key`（`accountProfiles` 保存多个账号档案，`activeProfileId` 指向当前账号） | Electron Cookie 罐：`auth.json` 里密文为 base64(iv12+tag16+AES-GCM)，密钥在 `.cookie-key` | 不涉及（每账号数据在 `qianfan_desk_xdg/<bceAccountId>` 各自独立，不随快照复制） |
 | CodeArts | 没有找到客户端登录态文件，不支持切换；它的账号走 OAuth 或 AK/SK 进 aiControl 账号库 | — | — |
 
 **国际版的差异**：Qoder 国际版的登录态在 `%APPDATA%\com.qoder.app*`（国内版是 `com.qodercn.app*`）；WorkBuddy 国际版客户端的 auth 文件布局是另一种变体；Trae 国际版的路径未读到。两个版本的登录态互不通用，面板上账号按"客户端 × 版本"区分，切换只在同一客户端的同一版本内进行。
@@ -957,7 +958,7 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - **账号导出与任务日志导出（F82）**：`GET /api/accounts.csv`（状态 / 分组 / 标签 / 通道 / 今日结果，不含凭据）；`GET /api/tasks/runs.csv?task_id=&days=`（结果数 / 未完成数 / 积分合计与日志，可按任务与最近 N 天筛选）；账号页与任务页各加导出按钮。
 - **一键发现本机账号（F62）**：`local.scan_all()` 扫描全部 `local.PLATFORMS`，`GET /api/import/scan-all` 汇总各平台可导入项；`POST /api/accounts/import-batch` 批量导入并按凭据内容自动跳过重复项；账号页「发现本机账号」弹窗勾选后一次导入。
 - **多账号签到错峰（F17）**：设置项 `checkin_jitter_seconds`（0–60，0 默认关闭）；批量签到（`/api/accounts/batch`、`/api/checkins/run`）与任务调度执行签到 / 巡检补签时，相邻账号之间随机等 1–N 秒，最后一个账号之后不等。
-- **测试与文档**：`tests/test_p1.py` 16 项；`tools/verify_p1.py` 用临时数据目录 + headless Edge/Chrome 实跑面板 16 项全过（安全响应头与 CSP 下首屏主题脚本、账号导出与发现本机账号弹窗、任务日志导出、网关 IP 白名单保存、子 Key 新字段落库、签到错峰设置保存）；`docs/FEATURE-BACKLOG.md` 同步状态。未验证：CSP 对 Tauri / Android WebView 的真机渲染（本机无真机，桌面端加载同源 `http://127.0.0.1`，实测浏览器无影响）。
+- **测试与文档**：`tests/test_p1.py` 16 项；`tools/verify_p1.py` 用临时数据目录 + headless Edge/Chrome 实跑面板 19 项全过（安全响应头与 CSP 下首屏主题脚本、账号导出与发现本机账号弹窗、任务日志导出、网关 IP 白名单保存、子 Key 新字段落库、签到错峰设置保存）；`docs/FEATURE-BACKLOG.md` 同步状态。未验证：CSP 对 Tauri / Android WebView 的真机渲染（本机无真机，桌面端加载同源 `http://127.0.0.1`，实测浏览器无影响）。
 
 ### P16 百度搭子接入 API 网关（2026-12-17）
 
@@ -969,6 +970,15 @@ identity 身份探测 / flow 六步流程 / sync 快照同步与 token 回写）
 - 真实联调：账号 #11 本机 Cookie 换 token 成功，云端 `/models` 200（47 个模型）；在真实库的临时副本上经网关完成非流式与流式各一次，`pool=badazi`、usage 落库、账号保持 `active`（详 `docs/REAL-WORLD-VERIFICATION.md` 第 15 条）。
 - 测试：`tests/test_gateway_upstreams.py` 新增 8 项与五池注册断言；面板 `POOL_LABEL` 加「百度搭子」。
 - 未验证：令牌被服务端提前作废时的真实 401 刷新（本地回放覆盖）；`/v1/models` 的 47 个云端模型里 `dm-auto-model/*` 自动档与视觉模型未逐个试调。
+
+### P17 百度搭子客户端账号切换（2026-12-17）
+
+- 客户端定位配置 `app/switcher/clients/badazi_cn.json`：`%APPDATA%\qianfan-desktop-app`、`%LOCALAPPDATA%\Programs\DuMate\DuMate.exe`、进程 `DuMate.exe` / `dumate-main-server.exe`；探测与校验都是 `dumate_auth`。
+- 身份探测 `local.read_dumate_auth`：解密 `auth.json`（顶层 `cookies` 为当前账号，密钥 `.cookie-key`），从 `activeProfileId` 对应的 `accountProfiles` 档案取 `bceAccountId` 作 uid 与 `displayName` 昵称；`local.read_dumate_profiles` 列出客户端内所有档案（只读元数据）；`local.activate_dumate_profile` 在客户端关闭后只改 `activeProfileId` + 顶层 `cookies`（取目标档案自己的 `encryptedCookies`，原子替换），不合成凭据。
+- 快照只收登录态文件：`profiles.save` / `backup_last` 支持 `snapshot_files` 白名单，百度搭子只快照 `auth.json` 与 `.cookie-key`（目录里还有约 2.3 GB 缓存与按账号分开的 `qianfan_desk_xdg` 数据，不进加密容器）。
+- 切换流程：`flow.switch` 目标在客户端已保存档案里时直接切档案（`restore` 步骤），否则按原逻辑还原快照；回滚仍用 `last` 快照；`/api/switcher/clients` 返回 `profiles` 列表，面板「客户端账号」页新增「客户端已保存的账号档案」区块，一键切换。
+- 只读实测：本机 DuMate 1.0.101 检出 2 个档案（我谁敌 / usecanwe777），当前 `usecanwe777`；**没有在真实客户端上执行切换**（会改变用户当前登录账号），切换 / 回滚流程用同样格式的假 `auth.json` 跑通。
+- 测试：`tests/test_switcher.py` 新增 7 项；全量 750 项通过；`tools/verify_p1.py` 浏览器冒烟 19 项通过（含客户端账号页显示百度搭子与已保存账号档案）。
 
 ---
 

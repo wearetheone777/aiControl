@@ -57,7 +57,7 @@
 | 成长中心 | WorkBuddy 9 项（任务领奖、小程序任务、活动任务、礼包补偿、旅行、Buddy 盲盒、补登卡、连登兑换、开盲盒）；写请求上限；不可逆项默认只查不做 |
 | API 网关 | `/gateway/v1` 四路由（chat/completions、messages、responses、models）；池：WorkBuddy / Trae / Qoder / CodeArts / 百度搭子；5 种选号策略；冷却熔断、会话粘连、主/子 Key（日限额、账号白名单）、用量 P50/P95 |
 | 账号管理 | 本机客户端导入（Trae/WorkBuddy/Qoder/百度搭子/豆包/MiniMax/LobsterAI）、浏览器/OAuth/设备码登录（部分平台）、账号列表搜索与状态筛选、凭据编辑 |
-| 登录态切换 | 快照建档 / 切换 / 回滚 / 绑定账号（Trae、Qoder、WorkBuddy、豆包等）；续期归属判定；续期写回 Trae/Qoder 快照与 MiniMax 授权文件 |
+| 登录态切换 | 快照建档 / 切换 / 回滚 / 绑定账号（Trae、Qoder、WorkBuddy、豆包、百度搭子等）；百度搭子支持直接切换客户端内已保存的账号档案；续期归属判定；续期写回 Trae/Qoder 快照与 MiniMax 授权文件 |
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份、定时自动备份与一键还原、加密备份导入预览、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
@@ -149,12 +149,13 @@
 | F60 | 账号分组 / 标签 / 多选批量操作 | ✅ 分组 / 标签 / 多选批量（f8454af） | TraeWorkAssistant、NextAgentX | P0 | M | `accounts` 加 `group`/`tags`；分组批量签到、启停、删除、导出 |
 | F61 | 账号回收站（软删除，30 天可恢复） | ❌ | NextAgentX | P1 | S | 删除改为打 `deleted_at`，面板回收站页；彻底删除才清理关联 |
 | F62 | 自动发现本机客户端账号并一键入池（多客户端扫描） | ✅ `GET /api/import/scan-all` + `POST /api/accounts/import-batch`（自动跳过重复）+ 面板「发现本机账号」 | TraeWorkAssistant、CreditDaddy | P1 | S | `POST /api/import/scan-all` + 面板"发现 N 个本机登录态"卡片，勾选批量导入 |
-| F63 | 登录态切换：快照管理 / 回滚 / 客户端关停处理 / 切换进度 | ✅ | TraeWorkAssistant、NextAgentX | — | — | 已有（未对真实客户端做写路径验证） |
+| F63 | 登录态切换：快照管理 / 回滚 / 客户端关停处理 / 切换进度 | ✅ 百度搭子客户端已接入（F108） | TraeWorkAssistant、NextAgentX | — | — | 已有（未对真实客户端做写路径验证） |
 | F64 | 设备标识隔离与重置（Trae 6 层设备号、豆包快照切换） | 🟡 已有设备号提取 | TraeWorkAssistant | P2 | L | 涉及"生成/重置设备标识"——与 §3.4 红线冲突，先做"每账号独立设备号派生"的只读方案，重置需人工确认 |
 | F65 | WorkBuddy 客户端热切换（免重启） | ❌ | CreditDaddy、ddGuo | P2 | M | 观察客户端是否有热加载信号，否则仍走退出-写入-重启 |
 | F66 | 账号登录态过期提醒 + 一键重新登录 | ✅ | CreditDaddy | — | — | 已有待办 + 浏览器登录 |
 | F67 | 账号卡片/表格双视图与程序位切换 | 🟡 仅表格视图 | NextAgentX | P2 | M | 卡片视图展示连登、余额、渠道、最近执行 |
 | F68 | 客户端权限诊断（macOS 钥匙串 / 磁盘访问） | 🟡 有 doctor | NextAgentX | P2 | S | doctor 增加 os 特定权限检测项 |
+| F108 | 百度搭子 DuMate 接入客户端账号切换：auth.json 账号档案探测 / 多档案直接切换 / 仅快照 auth.json + .cookie-key / 六步切换与回滚 | ✅ 真实客户端只读探测两个档案（我谁敌 / usecanwe777），切换流程在假 auth.json 上完整跑通 | 自研（本机客户端实际布局核对） | P0 | M | 客户端账号页显示已保存账号档案，可直接切到另一个档案，无需重新登录 |
 
 ### 3.7 界面与交互
 

@@ -415,16 +415,31 @@ def cookie_header(cookies: list, host: str = DUMATE_COOKIE_HOST, csrf_name: str 
     return "; ".join(parts), csrf
 
 
-def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
-    """解密桌面端的 Cookie 罐：auth.json 里是 base64(iv12 + tag16 + 密文)，密钥在同目录的 .cookie-key。"""
+def read_dumate_auth(auth_dir: str | None = None) -> dict:
+    """读取桌面端登录态：解密当前账号的 Cookie 罐，并从账号档案里取当前登录身份。
+
+    auth.json 结构（2026-12-17 本机客户端核对）：
+      {"cookies": "<base64(iv12 + tag16 + AES-GCM 密文)>",   # 当前登录账号的 Cookie（与 activeProfileId 对应）
+       "activeProfileId": "<profileId>",
+       "accountProfiles": [{"profileId","bceAccountId","bceUserId","displayName","encryptedCookies",...}]}
+    密钥在同目录 .cookie-key。uid 取账号档案的 bceAccountId（它同时也是 qianfan_desk_xdg 下的账号目录名），
+    缺失时回落 bceUserId / profileId；display_name 是客户端里显示的昵称，只用于提示，不作为标识。
+    """
     base = dumate_dir(auth_dir)
     auth_file, key_file = base / "auth.json", base / ".cookie-key"
     if not (auth_file.is_file() and key_file.is_file()):
         raise LocalImportError(f"未找到百度搭子登录凭据（查找目录：{base}）。请先登录桌面端，或用 auth_dir 指定数据目录")
     auth = _read_json(auth_file)
-    # 顶层 cookies 是当前账号；没有就取第一个带 encryptedCookies 的档案
-    encrypted = (auth.get("cookies") if isinstance(auth, dict) else None) or next(
-        (p.get("encryptedCookies") for p in (auth.get("accountProfiles") or []) if isinstance(p, dict)), None)
+    if not isinstance(auth, dict):
+        raise LocalImportError("auth.json 格式无法识别，请重新登录百度搭子桌面端")
+    profiles = [p for p in (auth.get("accountProfiles") or []) if isinstance(p, dict)]
+    active_id = str(auth.get("activeProfileId") or "")
+    active = next((p for p in profiles if str(p.get("profileId") or "") == active_id), None)
+    if active is None and len(profiles) == 1:
+        active = profiles[0]
+    # 顶层 cookies 是当前账号；没有就取当前档案的 encryptedCookies，再回落第一个档案
+    encrypted = auth.get("cookies") or (active or {}).get("encryptedCookies") or next(
+        (p.get("encryptedCookies") for p in profiles if p.get("encryptedCookies")), None)
     if not encrypted:
         raise LocalImportError("auth.json 里没有加密的 Cookie，请重新登录百度搭子桌面端")
     try:
@@ -439,7 +454,92 @@ def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
     cookie, csrf = cookie_header(cookies)
     if not cookie:
         raise LocalImportError("没有能用于 console.bce.baidu.com 的 Cookie，请重新登录百度搭子桌面端")
-    return cookie, csrf
+    uid = str((active or {}).get("bceAccountId") or (active or {}).get("bceUserId")
+              or (active or {}).get("profileId") or "").strip()
+    return {"uid": uid, "display_name": str((active or {}).get("displayName") or "").strip(),
+            "active_profile_id": active_id, "profile_count": len(profiles),
+            "cookie": cookie, "csrf": csrf}
+
+
+def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
+    """解密桌面端的 Cookie 罐：auth.json 里是 base64(iv12 + tag16 + 密文)，密钥在同目录的 .cookie-key。"""
+    info = read_dumate_auth(auth_dir)
+    return info["cookie"], info["csrf"]
+
+
+def read_dumate_profiles(auth_dir: str | None = None) -> list[dict]:
+    """列出桌面端客户端里保存的账号档案（auth.json.accountProfiles），不读 Cookie 内容、不解密。
+
+    客户端支持在同一份 auth.json 里保存多个账号（每个档案自带 encryptedCookies 与
+    独立的 qianfan_desk_xdg/<bceAccountId> 数据目录）；activeProfileId 指向当前登录的那个。
+    uid 与 read_dumate_auth 保持同一口径（bceAccountId > bceUserId > profileId）。
+    """
+    base = dumate_dir(auth_dir)
+    auth_file = base / "auth.json"
+    if not auth_file.is_file():
+        raise LocalImportError(f"未找到百度搭子登录凭据（查找目录：{base}）。请先登录桌面端")
+    auth = _read_json(auth_file)
+    if not isinstance(auth, dict):
+        raise LocalImportError("auth.json 格式无法识别，请重新登录百度搭子桌面端")
+    active_id = str(auth.get("activeProfileId") or "")
+    out = []
+    for profile in auth.get("accountProfiles") or []:
+        if not isinstance(profile, dict):
+            continue
+        uid = str(profile.get("bceAccountId") or profile.get("bceUserId") or profile.get("profileId") or "").strip()
+        if not uid:
+            continue
+        out.append({"uid": uid, "profile_id": str(profile.get("profileId") or ""),
+                    "name": str(profile.get("displayName") or "").strip(),
+                    "active": bool(active_id) and str(profile.get("profileId") or "") == active_id,
+                    "has_cookies": bool(profile.get("encryptedCookies"))})
+    return out
+
+
+def activate_dumate_profile(auth_dir: str | None, uid: str) -> dict:
+    """直接在客户端 auth.json 里把某个已保存的账号档案设为当前登录（需先关闭客户端）。
+
+    只改 activeProfileId 与顶层 cookies（= 该档案自己的 encryptedCookies，客户端原样保存的密文），
+    不合成、不解密、不重写任何凭据；其余档案与字段原样保留，原子替换落盘。
+    """
+    base = dumate_dir(auth_dir)
+    auth_file = base / "auth.json"
+    if not auth_file.is_file():
+        raise LocalImportError(f"未找到百度搭子登录凭据（查找目录：{base}）。请先登录桌面端")
+    auth = _read_json(auth_file)
+    if not isinstance(auth, dict):
+        raise LocalImportError("auth.json 格式无法识别，请重新登录百度搭子桌面端")
+    target = None
+    for profile in auth.get("accountProfiles") or []:
+        if not isinstance(profile, dict):
+            continue
+        profile_uid = str(profile.get("bceAccountId") or profile.get("bceUserId")
+                          or profile.get("profileId") or "").strip()
+        if profile_uid == uid:
+            target = profile
+            break
+    if target is None:
+        raise LocalImportError(f"百度搭子客户端的账号档案里没有 {uid}，请先在客户端登录该账号")
+    profile_id = str(target.get("profileId") or "")
+    cookies = target.get("encryptedCookies")
+    if not profile_id:
+        raise LocalImportError("这个账号档案缺少 profileId，无法切换")
+    if not cookies:
+        raise LocalImportError("这个账号档案没有保存 Cookie，请在客户端重新登录一次")
+    updated = dict(auth)
+    updated["activeProfileId"] = profile_id
+    updated["cookies"] = cookies
+    temp = auth_file.with_name("auth.json.aic-tmp")
+    try:
+        temp.write_text(json.dumps(updated, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        temp.replace(auth_file)
+    finally:
+        if temp.exists():
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+    return {"uid": uid, "profile_id": profile_id, "name": str(target.get("displayName") or "").strip()}
 
 
 # ---------------------------------------------------------------- 豆包工作（Chromium 内核桌面端）

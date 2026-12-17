@@ -207,6 +207,24 @@ def main() -> int:
                 bad("签到错峰设置保存", str(cfg.get("checkin_jitter_seconds")))
         else:
             bad("设置页有错峰输入框")
+        # 6) 客户端账号页 / 百度搭子 DuMate 账号档案探测
+        status, headers, raw = fetch(base + "/api/switcher/clients")
+        switcher = json.loads(raw)
+        badazi = next((c for c in switcher.get("clients", []) if c.get("key") == "badazi_cn"), None)
+        active = next((p for p in (badazi or {}).get("profiles", []) if p.get("active")), None)
+        if badazi and badazi.get("installed") and active:
+            ok("百度搭子客户端档案探测", f"{len(badazi['profiles'])} 个档案，当前 {active.get('name') or active.get('uid')}")
+        else:
+            bad("百度搭子客户端档案探测", str(badazi))
+        page.eval("document.querySelector('.nav-item[data-page=switcher]')?.click()")
+        if page.wait_for("(document.getElementById('content')?.textContent || '').includes('百度搭子 DuMate')", 10):
+            ok("客户端账号页显示百度搭子")
+        else:
+            bad("客户端账号页显示百度搭子", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 120)")))
+        if "客户端已保存的账号档案" in (page.eval("document.getElementById('content')?.textContent || ''") or ""):
+            ok("客户端账号页显示已保存账号档案")
+        else:
+            bad("客户端账号页显示已保存账号档案")
         png = page.screenshot(scale=0.5)
         if png:
             ok("截图", f"{len(png)} 字节")

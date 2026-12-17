@@ -28,8 +28,10 @@ def clients(request, body: dict):
         if item["installed"]:
             live = identity.probe(spec)
             item["current"] = live.as_dict()
+            item["profiles"] = identity.profiles_of(spec)
         else:
             item["current"] = {"uid": "", "logged_in": False, "message": "客户端未安装"}
+            item["profiles"] = []
         item["marker"] = profiles.get_current(key)
         item["slots"] = sync.slots(key)
         out.append(item)
@@ -95,7 +97,10 @@ def bind(request, body: dict):
         raise ApiError(422, "account_id 必须是整数") from None
     if db.one("SELECT id FROM accounts WHERE id = ?", (account_id,)) is None:
         raise ApiError(404, "账号不存在")
-    if not profiles.probe(key, uid)["exists"]:
+    spec = locator.get(key)
+    if spec is None:
+        raise ApiError(404, f"没有这个客户端的定位配置：{key}")
+    if not profiles.probe(key, uid)["exists"] and not identity.has_profile(spec, uid):
         raise ApiError(404, f"账号 {uid} 在这个客户端下没有快照，请先建档")
     sync.bind_account(account_id, key, uid)
     return {"ok": True, "message": f"已绑定到账号 #{account_id}", "slots": sync.slots(key)}

@@ -90,6 +90,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 真实只读：本机账号 #11 的 Cookie（`local: true`）换 token 成功（token 36 字符），`GET /gateway/apis/v1/models` 返回 200、47 个模型（`model-text`、`glm-53`、`deepseek-v4-pro`、`kimi-k31` 等在列）。
     - 真实网关调用（在真实库的临时副本上，任务已停用，避免打断正在跑的调度；真实库未改动）：POST `/gateway/v1/chat/completions` `badazi/model-text` 非流式（max_tokens=16）返回 200，`reasoning_content` 有内容、`finish_reason=length`、usage 36/16，`gateway_usage` 记 `pool=badazi`；流式请求 10 帧 SSE 到 `[DONE]`，usage 33/17，ttft 约 6.6 秒；两次后账号 #11 状态仍为 `active`。共消耗极少量积分（按 token 计）。
     - 测试：`tests/test_gateway_upstreams.py` 新增 8 项（请求构造与客户端头、三种 Cookie 凭据形状、换票容灾 / 401 不换域、token 缓存与作废刷新、解析器、错误映射、候选过滤、401 刷新后同账号重试的完整流式转发）；`tests/test_gateway_upstreams.py::test_all_five_pools_are_registered`。
+16. **百度搭子接入客户端账号切换**（2026-12-17）：本机 DuMate 1.0.101 客户端（`%APPDATA%\qianfan-desktop-app`，2.3 GB 含缓存）的登录态在 `auth.json` + `.cookie-key`：`auth.json` 里 `accountProfiles` 保存多个账号档案（每档含加密 Cookie 与 `bceAccountId`，对应 `qianfan_desk_xdg/<bceAccountId>` 独立数据目录），`activeProfileId` 指定当前账号、顶层 `cookies` 与当前档案的 `encryptedCookies` 完全一致。
+    - 新增 `app/switcher/clients/badazi_cn.json` 与身份探测 `dumate_auth`（`local.read_dumate_auth`）：解密当前 Cookie 罐、取当前档案的 `bceAccountId` 作 uid、显示昵称；只读实测本机客户端：检测到 2 个档案（我谁敌 `02bf4698…` / usecanwe777 `f6e70d01…`），当前登录 `usecanwe777`（`logged_in=true`）。
+    - 多档案直接切换：`local.activate_dumate_profile` 在客户端关闭后只改 `auth.json` 的 `activeProfileId` 与顶层 `cookies`（取目标档案自己的 `encryptedCookies`，不解密、不合成），其余档案原样保留、原子替换；六步流程（`flow.switch`）优先走档案切换，没有档案时回退到快照还原，回滚仍走 `last`。
+    - 快照瘦身：`profiles.save/backup_last` 支持 `snapshot_files` 白名单，百度搭子只收 `auth.json` 与 `.cookie-key` 两个文件（避免把 2.3 GB 缓存与按账号分开的 `qianfan_desk_xdg` 数据复制进加密快照）；面板「客户端账号」页新增「客户端已保存的账号档案」列表与一键切换按钮。
+    - 测试：`tests/test_switcher.py` 新增 7 项（定位配置、真实格式 auth.json 探测当前档案、只快照指定文件、缺失文件报错、两账号快照来回切、两档案直接来回切 + 回滚、未知档案拒绝）；**真实客户端的切换（会改写真实登录账号）未执行**，只做了只读探测。
 
 ## 实测覆盖到的平台（真实）
 
@@ -118,7 +123,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - Trae 国际版只验证到"识别为 intl、按设计返回无签到活动"；余额接口未做（按计划国际版没有签到活动）。
 - Qoder 国际版"每设备每日一个账号"、Trae 一设备一账号等平台限制：需要多个账号。
 - 网关 Trae / Qoder / CodeArts 三个池对真实服务发对话请求（需先有真实账号并开启网关）；百度搭子池已对真实服务做过非流式与流式各一次（见上第 15 条），401 刷新重试走的是本地回放。
-- 登录态切换的写路径（会关闭并重启客户端，需单独安排时间）。
+- 登录态切换的写路径（会关闭并重启客户端，需单独安排时间）；百度搭子档案切换与快照流程已在假客户端目录跑通，真实客户端的切换尚未执行（会改变当前登录账号）。
 
 ## 记录模板
 

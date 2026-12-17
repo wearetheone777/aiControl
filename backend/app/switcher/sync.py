@@ -118,9 +118,10 @@ def refresh_snapshot(key: str, uid: str, live_dir: Path | None = None,
     """
     if probed_uid and probed_uid != uid:
         return {"ok": False, "message": f"当前登录为 {probed_uid}，与目标账号 {uid} 不一致，拒绝回写"}
-    folder = Path(live_dir) if live_dir else Path(locator.live_dir(locator.get(key) or {}))
+    spec = locator.get(key) or {}
+    folder = Path(live_dir) if live_dir else Path(locator.live_dir(spec))
     meta = {"probed_uid": probed_uid or uid}
-    result = profiles.save(key, uid, folder, meta=meta)
+    result = profiles.save(key, uid, folder, meta=meta, snapshot_files=spec.get("snapshot_files"))
     return {"ok": True, "files": result["files"], "message": f"账号 {uid} 的快照已更新"}
 
 

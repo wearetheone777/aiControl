@@ -4,6 +4,7 @@
   trae_storage    读 storage.json 的 tc 信封，从 accessToken 里取 uid
   workbuddy_auth  读 auth 文件的 account.uid（明文，信封只影响 token 不影响 uid）
   qoder_auth      解 auth.v1.dat，从 token 里取 uid
+  dumate_auth     解 auth.json + .cookie-key 的桌面端 Cookie 罐，取当前账号档案的 bceAccountId
   codebuddy_vscdb 登录真源在客户端加密 vscdb 里，工具侧读不出 → 未登录态（fail-open 返回空）
   doubao_cookies  Chromium Cookie 解密链路没做，只确认登录态文件在 → 未登录态
 
@@ -41,6 +42,8 @@ def probe(spec: dict, timeout: float | None = None) -> ProbeResult:
             return _workbuddy(root, spec)
         if method == "qoder_auth":
             return _qoder(root, spec)
+        if method == "dumate_auth":
+            return _dumate(root)
         if method == "codebuddy_vscdb":
             return _codebuddy(root)
         if method == "doubao_cookies":
@@ -48,6 +51,27 @@ def probe(spec: dict, timeout: float | None = None) -> ProbeResult:
     except Exception as e:  # 探测失败一律按未登录处理，切换流程按"没有登录会话"走
         return ProbeResult("", False, f"探测失败（按未登录处理）：{e}")
     return ProbeResult("", False, f"这台客户端的登录态探测方式没有实现：{method}")
+
+
+def profiles_of(spec: dict) -> list[dict]:
+    """客户端内已保存的账号档案（目前只有百度搭子 DuMate 支持多档案）。读不到返回空列表。"""
+    if str((spec.get("probe") or {}).get("method") or "") != "dumate_auth":
+        return []
+    try:
+        return local.read_dumate_profiles(str(_live_dir(spec)))
+    except Exception:
+        return []
+
+
+def has_profile(spec: dict, uid: str) -> bool:
+    return any(str(item.get("uid") or "") == str(uid) for item in profiles_of(spec))
+
+
+def switch_to_profile(spec: dict, uid: str) -> dict:
+    """把客户端当前登录档案切到 uid（需先关闭客户端；目前只有百度搭子 DuMate）。"""
+    if str((spec.get("probe") or {}).get("method") or "") != "dumate_auth":
+        raise ValueError("这个客户端不支持按账号档案切换")
+    return local.activate_dumate_profile(str(_live_dir(spec)), uid)
 
 
 def verify(spec: dict, target_uid: str, timeout: float | None = None) -> ProbeResult:
@@ -122,6 +146,18 @@ def _qoder(root: Path, spec: dict) -> ProbeResult:
 def _codebuddy(root: Path) -> ProbeResult:
     # 登录真源在客户端加密 vscdb 内，工具侧读不出 → 按未登录（fail-open，不阻断切换）
     return ProbeResult("", False, "CodeBuddy 的登录真源在客户端加密数据库里，工具侧无法读取（切换后以客户端界面为准）")
+
+
+def _dumate(root: Path) -> ProbeResult:
+    try:
+        info = local.read_dumate_auth(str(root))
+    except local.LocalImportError as e:
+        return ProbeResult("", False, str(e))
+    uid = str(info.get("uid") or "").strip()
+    if not uid:
+        return ProbeResult("", False, "auth.json 里没有当前账号档案的标识（activeProfileId 对不上 accountProfiles）")
+    name = info.get("display_name") or ""
+    return ProbeResult(uid, True, f"已读取登录态{('（' + name + '）') if name else ''}")
 
 
 def _doubao(root: Path) -> ProbeResult:
