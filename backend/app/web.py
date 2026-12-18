@@ -16,7 +16,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from . import config, db
-from .services import auth
+from .services import auth, runlog
 
 _ROUTES: list[Route] = []
 
@@ -277,6 +277,11 @@ def endpoint(path: str, methods: tuple[str, ...] = ("GET",), admin: bool = False
                     return JSONResponse(out)
             except ApiError as e:
                 return JSONResponse({"detail": e.message}, status_code=e.status)
+            except Exception:
+                # F76：没预料到的异常最终是 500，把方法和路径连同异常栈记进运行日志（日志写盘前会脱敏）。
+                # 不记请求体和查询串：里面可能有凭据。记完照常抛给 Starlette。
+                runlog.exception("api", f"{request.method} {request.url.path} 未处理异常")
+                raise
 
         _ROUTES.append(Route(path, view, methods=list(methods)))
         return fn

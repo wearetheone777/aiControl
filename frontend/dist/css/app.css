@@ -717,3 +717,12 @@ html[data-font="large"]{zoom:1.08}
 .ecal-day.d1{opacity:.5}.ecal-day.d2{opacity:.75}
 @media (max-width:600px){.cr-two{grid-template-columns:1fr}.ecal{grid-template-columns:repeat(12,1fr)}}
 .ecal-day.later{background:var(--accent-soft);color:var(--text-2)}
+
+/* F76 运行日志：等宽、可滚动、贴底自动跟随的列表 */
+.rl-list{max-height:62vh;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--log-bg);padding:8px 0;font-family:var(--mono);font-size:12px;line-height:1.7}
+.rl-line{display:grid;grid-template-columns:150px auto minmax(90px,170px) 1fr;gap:10px;align-items:baseline;padding:2px 14px}
+.rl-line:hover{background:var(--surface-2)}
+.rl-time{color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.rl-src{color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rl-msg{color:var(--text);white-space:pre-wrap;word-break:break-word;min-width:0}
+@media (max-width:600px){.rl-line{grid-template-columns:auto 1fr;gap:2px 8px}.rl-src{grid-column:2;justify-self:end}.rl-msg{grid-column:1 / -1}}

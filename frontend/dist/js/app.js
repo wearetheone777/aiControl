@@ -6,6 +6,7 @@ const PAGES = {
   tasks: ['任务可视化', '自动化任务编排与执行记录', pageTasks],
   lottery: ['抽奖面板', '百度搭子官方抽奖转盘', pageLottery],
   gateway: ['API 网关', '账号池的兼容接口、Key 与用量', pageGateway],
+  runlog: ['运行日志', '服务端运行日志（写盘前已脱敏）', pageRunlog],
   switcher: ['客户端账号', '把本机客户端一键切到指定账号的登录态', pageSwitcher],
   settings: ['通知与平台', '通知通道配置与平台支持清单', pageSettings],
   admin: ['用户与审计', '多用户账号、操作审计与全局设置', pageAdmin],
@@ -17,6 +18,7 @@ let renderSeq = 0;
 async function render(page) {
   if (!isAppReady()) return;
   if (page === 'admin' && !isAdmin()) page = 'dashboard';
+  if (page === 'runlog' && AUTH.mode === 'multi' && !isAdmin()) page = 'dashboard';   // 运行日志多用户下只有管理员能看
   current = page;
   const seq = ++renderSeq;
   document.querySelectorAll('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === page));
@@ -427,6 +429,9 @@ const ACT = {
   }),
   'edit-credential': el => openCredentialEditor(+el.dataset.id),
   'close-modal': () => closeModal(),
+  'rl-level': el => runlogLevel(el),
+  'rl-refresh': el => runlogRefresh(el),
+  'rl-clear': el => runlogClear(el),
   'scan-local': el => scanLocal(el),
   'import-local': el => importLocal(el),
   'scan-all': el => openDiscover(el),
@@ -1146,6 +1151,8 @@ function showApp() {
   // 多用户模式才显示管理员入口和退出按钮；single 模式保持原样
   const nav = document.getElementById('nav-admin');
   if (nav) nav.hidden = !isAdmin();
+  const navLog = document.getElementById('nav-runlog');
+  if (navLog) navLog.hidden = !canUseHost();      // 运行日志是宿主级数据：single 模式和管理员可见
   const logout = document.getElementById('btn-logout');
   if (logout) logout.hidden = AUTH.mode !== 'multi';
   const pwd = document.getElementById('btn-password');

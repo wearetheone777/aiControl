@@ -21,7 +21,7 @@ from . import config
 from .db import init_db
 from .seed import retire_demos, seed
 from .services import auth as auth_service
-from .services import custom_service, official_lottery
+from .services import custom_service, official_lottery, runlog
 from .services.task_service import scheduler
 from .gateway import server as gateway_server
 from .web import HostOriginMiddleware, SecurityHeadersMiddleware, TokenMiddleware
@@ -30,7 +30,7 @@ from .web import routes as api_routes
 # 路由在导入各 API 模块时注册，必须先导入再取
 from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, checkins, dashboard,
                   doctor as doctor_api, gateway, host as host_api, login, lottery, notify, platforms, search, tasks,
-                  switcher as switcher_api)  # noqa: F401
+                  switcher as switcher_api, runlog as runlog_api)  # noqa: F401
 
 
 def static_dir() -> Path | None:
@@ -40,6 +40,9 @@ def static_dir() -> Path | None:
 
 @asynccontextmanager
 async def lifespan(app):
+    # F76 运行日志：装不上（数据目录只读等）只会返回 False，不能拖垮启动
+    runlog.install()
+    runlog.info("app", "服务启动")
     if (config.AUTH_MODE == "single" and not config.API_TOKEN
             and config.LISTEN_HOST not in ("127.0.0.1", "localhost", "::1", "")):
         # 免登录的 single 模式只能监听环回地址；对外监听必须设令牌或改成 multi
@@ -59,6 +62,7 @@ async def lifespan(app):
     scheduler.catch_up()  # 设备休眠 / 关机期间错过的任务，启动时补跑
     yield
     scheduler.shutdown()
+    runlog.info("app", "服务停止")
 
 
 async def health(request):

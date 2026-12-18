@@ -20,7 +20,7 @@ from apscheduler.triggers.cron import CronTrigger
 from .. import config, db
 from ..adapters.base import retryable
 from . import checkin_service as cs
-from . import device, notifier, runner, settings
+from . import device, notifier, runner, runlog, settings
 
 MISFIRE_GRACE = 20 * 3600  # 错过后多久之内仍然补跑（秒）。每日签到当天任何时候开机都应该补上，而不是跳到明天
 DEFAULT_STAGGER = [5, 15, 30, 60]   # 补跑阶梯：每一轮距上一轮的分钟数
@@ -369,7 +369,7 @@ class Scheduler:
         try:
             notifier.retry_due()
         except Exception:
-            pass     # 重发出错不打断调度线程，下一轮再来
+            runlog.exception("scheduler", "通知自动重发出错；不打断调度线程，下一轮再试")
 
     def _restore_gateway_probe(self) -> str | None:
         """F46：每 5 分钟对网关冷却中的账号做一次只读测活，恢复了就提前放回池子。
@@ -392,7 +392,7 @@ class Scheduler:
             with db.owner_scope(None):
                 pool.sweep_probe()
         except Exception:
-            pass     # 测活失败不打断调度线程；下一轮再来
+            runlog.exception("scheduler", "网关冷却测活出错；不打断调度线程，下一轮再试")
 
     def _restore_report(self) -> str | None:
         """日报：single 模式按设置里的时间挂 cron；multi 模式每 15 分钟检查一次各 owner 的日报时间。
@@ -437,7 +437,7 @@ class Scheduler:
             with db.owner_scope(None):
                 backup_service.auto_backup()
         except Exception:
-            pass    # 备份失败不打断调度线程；下一次 / 手动导出仍可用
+            runlog.exception("scheduler", "定时自动备份出错；不打断调度线程，下一次 / 手动导出仍可用")
 
     def next_run(self) -> datetime | None:
         """常驻作业里最早的一个运行时间（安卓壳据此排后台唤醒）；没有作业返回 None。
