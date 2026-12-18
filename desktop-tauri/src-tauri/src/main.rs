@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_notification::NotificationExt;
 
 struct AppState {
     backend: Mutex<Option<backend::Backend>>,
@@ -22,6 +23,10 @@ static APP_TOKEN: OnceLock<String> = OnceLock::new();
 fn start_backend(app: &tauri::AppHandle) -> Result<(backend::Backend, u16), String> {
     let token = backend::gen_token();
     let _ = APP_TOKEN.set(token.clone());
+    let notify: backend::NotifyHook = {
+        let handle = app.clone();
+        Box::new(move |title, body| show_notify(&handle, title, body))
+    };
     let data = data_dir(app);
     std::fs::create_dir_all(&data).map_err(|e| format!("无法创建数据目录: {e}"))?;
     let args: Vec<String> = vec![
@@ -44,17 +49,26 @@ fn start_backend(app: &tauri::AppHandle) -> Result<(backend::Backend, u16), Stri
             res
         };
         if exe.exists() {
-            return backend::spawn(&exe, None, &args);
+            return backend::spawn(&exe, None, &args, Some(notify));
         }
     }
     if let Some((python, main)) = backend::repo_dev_backend() {
-        return backend::spawn(&python, Some(&main), &args);
+        return backend::spawn(&python, Some(&main), &args, Some(notify));
     }
     Err("找不到后端程序（aicontrol-backend），请先运行 tools/build_desktop.py 同步".into())
 }
 
 fn app_token() -> String {
     APP_TOKEN.get().cloned().unwrap_or_default()
+}
+
+/// F74 桌面通知：后端在 stdout 打印 AIC_NOTIFY 时弹一条系统通知。
+/// 走壳这一侧而不走页面：窗口收进托盘、页面没在前台时也照常弹。
+fn show_notify(app: &tauri::AppHandle, title: String, body: String) {
+    let shown = app.notification().builder().title(title).body(body).show();
+    if let Err(e) = shown {
+        eprintln!("系统通知没弹出来: {e}");
+    }
 }
 
 fn show_window(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
@@ -97,6 +111,8 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
+        // F74：系统通知（由壳在收到后端的 AIC_NOTIFY 行时弹出）
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState {
             backend: Mutex::new(None),
         })

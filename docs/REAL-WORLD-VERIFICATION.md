@@ -346,6 +346,12 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：`tests/test_gateway.py` 6 项（默认 `merge` 时国内 + 国际都在候选里且带 `edition`；国际域名 `www.workbuddy.ai` 认成国际版、凭据坏掉时按国内版；`cn_first` 先只给国内、国内冷却后才回落国际；`off` 时国际账号不进候选、国内账号照旧；`/api/gateway` 保存策略并校验非法值 422；账号池健康的行带 `edition`）。全量 1060 项通过（`python -m pytest tests -q`，pytest 退出码 0；仅 `test_deploy_template` 因本机 WSL bash 失败）。
     - 真实浏览器（临时数据目录，headless Chrome，深色主题）：开了网关、建了国内 / 国际两个 WorkBuddy 账号后打开「API 网关」页，「调度设置」里出现「国内 / 国际合池」下拉（默认「国内国际混在一个池」、三个选项齐全）；账号池健康表里国际号带「国际版」标记；把下拉改成「先用国内，国内都不可用才用国际」保存后，接口 `settings.gateway_cross_domain=cn_first`、toast「网关设置已保存」、页面重画后下拉仍是新值。8 项通过、截图核对（`%TEMP%\aicontrol-f05-gateway.png`）。
 
+67. **桌面通知（F74）**（2026-12-19 04:10 起）：
+    - 单测：`tests/test_device_notify.py` 7 项（桌面宿主写出一行纯 ASCII 的 `AIC_NOTIFY`、浏览器宿主不输出、stdout 是终端时不打、JWT 形状的令牌被脱敏、安卓原生桥照旧且不打协议行、事件通知到达壳而日报不发、事件关着时桌面也不弹）。全量 1068 项通过（`python -m pytest tests -q`，在 Git Bash 里跑，pytest 退出码 0）。
+    - 桌面壳：`desktop-tauri/src-tauri` 加 `tauri-plugin-notification`，`cargo build`（debug）通过、`cargo test` 1 项（协议行解析：就绪 / 通知 / 出错 / 无关行 / 坏 JSON / 缺标题的通知被丢弃）。第一次编译报了 3 个错（插件 2.8.1 的 `init()` 不带参数），改正后通过。
+    - 真实协议：用 `desktop_main.py` 起子进程（管道 stdout，和壳一样的接法；临时数据目录），第一行 `AIC_READY {"port": …, "pid": …}`；给一个登录失效的演示账号签到后第二行 `AIC_NOTIFY {"title": "登录失效：演示掉线", "body": …}`（ASCII 转义的中文）。
+    - 没有跑壳本身：它会用 `%APPDATA%\com.aicontrol.desktop\data` 这个真实数据目录。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -389,6 +395,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 按令牌年龄续期（F16）：没有真实账号跑到过「满 15 天自动续一次」这一步（演示账号走 Mock，续期是桩返回）；老账号的 `credential_issued_at` 为空、实际用的是建号时间，这会把「建号很久但刚重新导入凭据」的账号提前判成到龄；连续两次续期失败时的退避没做（下一轮巡视会再试一次）；安卓 / Tauri 壳与多用户模式下后台巡视没实测。
 - 推理模型工具调用还原（F48）：没有任何真实推理模型（DeepSeek 系等）跑过，范例是按常见形态手写的；参考实现里那种全角竖线（`<|tool_call|>…<|/tool_call|>`）标记没认；还原后只改 `finish_reason` 与 `content`，不会校验 name 是否在请求声明的 tools 里；Codex 出口的还原只有代码审阅、没有用例。
 - 网关跨域合池（F05 / F54）：真实账号只在国内版（WorkBuddy `codebuddy.cn`）跑过，国际版账号没有真实凭据，`cn_first` 的回落路径只有回放验证；IPv4 / IPv6 地址族多池完全没做；`edition` 只能从凭据里推断，账号表没有独立列，面板也没有按版本筛选账号。
+- 桌面通知（F74）：系统通知没有在 Windows 上真正弹出来看过——壳不能拿真实数据目录跑，而且未安装的 exe 在 Windows 上常因为没有快捷方式 / AUMID 而不显示吐司；macOS / Linux 没试；点通知回到窗口没做。
 
 ## 记录模板
 

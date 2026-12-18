@@ -4,6 +4,9 @@
   就绪后向 stdout 打印一行  AIC_READY {"port": 12345, "pid": 678}  并 flush；
   启动失败打印  AIC_ERROR {"message": "..."}  并以非零码退出。
   之后保持前台运行，收到终止信号 / 父进程 kill 时退出。
+  运行期间的事件通知（签到没成功、登录失效、积分将过期等）另打一行
+  AIC_NOTIFY {"title": "...", "body": "..."}（纯 ASCII，见 services/device.py），壳据此弹系统通知；
+  日报不发。stdout 是终端（没人解析）时不打。
 
 参数：
   --port 0        系统分配空闲端口（壳用这个，避免多实例抢端口）
