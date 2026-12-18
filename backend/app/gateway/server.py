@@ -26,6 +26,7 @@ from ..services import runlog
 from .. import config, db
 from . import internal, keys, pool, usage
 from . import config as gw
+from . import tooltext
 from .upstreams import base as upstreams
 
 CONNECT_TIMEOUT = 10.0
@@ -419,6 +420,7 @@ def _retry_after(resp) -> float:
 
 
 def _complete(protocol: str, req, acc) -> Response:
+    _restore_tool_text(req, acc)
     numbers = acc.usage or {}
     if protocol == "anthropic":
         return JSONResponse(internal.anthropic_message(req.model, acc, numbers))
@@ -426,6 +428,45 @@ def _complete(protocol: str, req, acc) -> Response:
         return JSONResponse(internal.codex_response(req.model, acc, numbers,
                                                     f"resp_{int(time.time() * 1000)}"))
     return JSONResponse(internal.openai_completion(req, acc, req.model))
+
+
+def _restore_tool_text(req, acc) -> None:
+    """F48：把"写在正文里的工具调用"还原成 tool_calls。
+
+    只在请求自己声明了 tools 时做（没声明时正文里的 `<tool_call>` 就是普通文本）。还原后
+    正文只留标记之外的内容；一个也没解析出来就什么都不动。
+    """
+    if not req.tools:
+        return
+    clean, calls = tooltext.restore(acc.content)
+    if not calls:
+        return
+    acc.text = [clean] if clean else []
+    base = (max(acc.tools) + 1) if acc.tools else 0
+    for offset, call in enumerate(calls):
+        acc.add(internal.Chunk(tool={"index": base + offset, "id": call["id"], "name": call["name"],
+                                     "arguments_delta": call["arguments"]}))
+    _finish_as_tool_calls(acc)
+
+
+def _finish_as_tool_calls(acc) -> None:
+    """还原出了调用：上游多半收尾成 stop / 空，出口如实改成 tool_calls（length 之类的保留）。"""
+    if acc.finish in ("", "stop"):
+        acc.finish = "tool_calls"
+
+
+def _tool_frames(protocol: str, req, call: dict, open_tools: dict, next_index: int, created: int,
+                 response_id: str):
+    """把一个还原出来的调用拆成"开始 + 参数增量"两帧（上游本来就给 tool 时也是这个形状）。"""
+    index = next_index
+    chunks = [internal.Chunk(tool={"index": index, "id": call["id"], "name": call["name"], "arguments_delta": ""})]
+    frames, next_index = _emit_tool(protocol, req, chunks[0].tool, open_tools, next_index, created, response_id)
+    if call["arguments"]:
+        tail = internal.Chunk(tool={"index": index, "arguments_delta": call["arguments"]})
+        tail_frames, next_index = _emit_tool(protocol, req, tail.tool, open_tools, next_index, created, response_id)
+        chunks.append(tail)
+        frames = [*frames, *tail_frames]
+    return chunks, frames, next_index
 
 
 # ---------------------------------------------------------------- 流式出口
@@ -439,6 +480,9 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
     failed = ""
     open_tools: dict[int, int] = {}
     next_index = 0
+    # F48：请求声明了 tools 时，正文先过一道过滤器，把写成文本的工具调用扣下来还原
+    text_filter = tooltext.StreamFilter() if req.tools else None
+    restored_any = False
     try:
         if protocol == "anthropic":
             yield internal.anthropic_start(req.model)
@@ -466,6 +510,24 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
             for chunk in chunks:
                 if chunk.done:
                     continue
+                if text_filter is not None and chunk.text:
+                    acc.add(internal.Chunk(reasoning=chunk.reasoning, usage=chunk.usage, finish=chunk.finish))
+                    if chunk.reasoning:
+                        yield _emit_reasoning(protocol, chunk.reasoning, req, created, response_id)
+                    out_text, calls = text_filter.feed(chunk.text)
+                    if out_text:
+                        sent_any = True
+                        yield _emit_text(protocol, out_text, req, created, response_id)
+                    for call in calls:
+                        sent_any = True
+                        restored_any = True
+                        pieces, frames, next_index = _tool_frames(protocol, req, call, open_tools, next_index,
+                                                                  created, response_id)
+                        for piece in pieces:
+                            acc.add(piece)
+                        for frame in frames:
+                            yield frame
+                    continue
                 acc.add(chunk)
                 if chunk.reasoning:
                     yield _emit_reasoning(protocol, chunk.reasoning, req, created, response_id)
@@ -479,11 +541,42 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
                     for frame in frames:
                         yield frame
         for chunk in parser.finish():
+            if text_filter is not None and chunk.text:
+                acc.add(internal.Chunk(reasoning=chunk.reasoning, usage=chunk.usage, finish=chunk.finish))
+                if chunk.reasoning:
+                    yield _emit_reasoning(protocol, chunk.reasoning, req, created, response_id)
+                out_text, calls = text_filter.feed(chunk.text)
+                if out_text:
+                    yield _emit_text(protocol, out_text, req, created, response_id)
+                for call in calls:
+                    restored_any = True
+                    pieces, frames, next_index = _tool_frames(protocol, req, call, open_tools, next_index,
+                                                              created, response_id)
+                    for piece in pieces:
+                        acc.add(piece)
+                    for frame in frames:
+                        yield frame
+                continue
             acc.add(chunk)
             if chunk.reasoning:
                 yield _emit_reasoning(protocol, chunk.reasoning, req, created, response_id)
             if chunk.text:
                 yield _emit_text(protocol, chunk.text, req, created, response_id)
+        if text_filter is not None:
+            tail_text, tail_calls = text_filter.finish()
+            if tail_text:
+                yield _emit_text(protocol, tail_text, req, created, response_id)
+                acc.add(internal.Chunk(text=tail_text))
+            for call in tail_calls:
+                restored_any = True
+                pieces, frames, next_index = _tool_frames(protocol, req, call, open_tools, next_index,
+                                                          created, response_id)
+                for piece in pieces:
+                    acc.add(piece)
+                for frame in frames:
+                    yield frame
+            if restored_any:
+                _finish_as_tool_calls(acc)
         if failed:
             yield _stream_failure(protocol, failed, req, acc, created, response_id)
         elif not acc.saw_frame:

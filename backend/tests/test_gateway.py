@@ -625,6 +625,72 @@ def test_stream_round_trip_emits_sse_and_records_usage(gateway_on):
     assert row["status"] == "ok" and row["stream"] == 1 and row["output_tokens"] == 5
 
 
+# ---------------------------------------------------------------- F48 工具调用还原
+TOOLS = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+TOOL_TEXT = '<tool_call>{"name": "lookup", "arguments": {"q": "天气"}}</tool_call>'
+
+
+def test_tool_call_written_as_text_is_restored_in_non_stream(gateway_on):
+    account()
+    FakeClient.responses = [FakeStream(sse(["我查一下。", TOOL_TEXT]))]
+    data = gateway_on.post("/gateway/v1/chat/completions", json=body(tools=TOOLS)).json()
+    choice = data["choices"][0]
+    assert choice["message"]["content"] == "我查一下。"
+    assert choice["finish_reason"] == "tool_calls"
+    call = choice["message"]["tool_calls"][0]
+    assert call["type"] == "function" and call["function"]["name"] == "lookup"
+    assert json.loads(call["function"]["arguments"]) == {"q": "天气"}
+    assert call["id"].startswith("call_")
+
+
+def test_tool_text_stays_plain_text_when_the_request_declared_no_tools(gateway_on):
+    account()
+    FakeClient.responses = [FakeStream(sse([TOOL_TEXT]))]
+    choice = gateway_on.post("/gateway/v1/chat/completions", json=body()).json()["choices"][0]
+    assert choice["message"]["content"] == TOOL_TEXT and "tool_calls" not in choice["message"]
+    assert choice["finish_reason"] == "stop"
+
+
+def test_stream_restores_a_tool_block_split_across_frames(gateway_on):
+    account()
+    FakeClient.responses = [FakeStream(sse(["我查一下。", "<tool_",
+                                            'call>{"name": "lookup", "arguments": {"q": "天气"}}', "</tool_call>"]))]
+    with gateway_on.stream("POST", "/gateway/v1/chat/completions", json=body(stream=True, tools=TOOLS)) as resp:
+        text = "".join(chunk for chunk in resp.iter_text())
+    assert "<tool_call>" not in text and "我查一下。" in text          # 标记没有漏给客户端
+    frames = [json.loads(line[5:]) for line in text.splitlines()
+              if line.startswith("data: ") and "[DONE]" not in line]
+    tool_frames = [f["choices"][0]["delta"]["tool_calls"] for f in frames
+                   if f["choices"][0]["delta"].get("tool_calls")]
+    assert tool_frames[0][0]["function"]["name"] == "lookup" and tool_frames[0][0]["id"].startswith("call_")
+    arguments = "".join(frame[0]["function"].get("arguments") or "" for frame in tool_frames)
+    assert json.loads(arguments) == {"q": "天气"}
+    assert frames[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_stream_keeps_an_unclosed_tool_block_as_text(gateway_on):
+    """上游断在半截标记上：当成正文发出去，不能吞掉内容，也不能当成调用。"""
+    account()
+    FakeClient.responses = [FakeStream(sse(["看这里：<tool_call>{\"name\": \"lookup\""]))]
+    with gateway_on.stream("POST", "/gateway/v1/chat/completions", json=body(stream=True, tools=TOOLS)) as resp:
+        text = "".join(chunk for chunk in resp.iter_text())
+    assert "看这里：" in text and "<tool_call>" in text.replace("\\u003c", "<")
+    assert "tool_calls" not in text
+
+
+def test_anthropic_entry_restores_tool_text_into_tool_use(gateway_on):
+    """换出口协议也一样：Anthropic 调用方拿到的是 tool_use 块，不是正文里的一段尖括号。"""
+    account()
+    FakeClient.responses = [FakeStream(sse([TOOL_TEXT]))]
+    data = gateway_on.post("/gateway/v1/messages", json={
+        "model": "wb", "max_tokens": 32, "messages": [{"role": "user", "content": "hi"}],
+        "tools": [{"name": "lookup", "input_schema": {"type": "object"}}]}).json()
+    assert data["stop_reason"] == "tool_use"
+    block = [b for b in data["content"] if b.get("type") == "tool_use"][0]
+    assert block["name"] == "lookup" and block["input"] == {"q": "天气"}
+    assert not [b for b in data["content"] if b.get("type") == "text" and "<tool_call>" in b.get("text", "")]
+
+
 def test_request_sent_to_the_upstream_carries_the_documented_shape(gateway_on):
     account()
     FakeClient.responses = [FakeStream(sse(["ok"]))]

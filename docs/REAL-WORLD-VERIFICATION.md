@@ -338,6 +338,10 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：`tests/test_credential_patrol.py` 12 项（凭据写入打时间戳、清空凭据不刷时间；年龄按 `credential_issued_at`、老账号回落 `created_at`、算不出来时返回 None；候选只收「满 15 天 + 带续期令牌 + 启用 + 不归客户端管」；阈值可调；续期成功后年龄重新起算、下一轮不再续；失败只记不改账号状态；演练模式只列不续；调度作业默认 6 小时、设 0 撤掉、设 3 重挂；设置项默认值与越界 422；巡视作业没事时不写日志）。全量 1036 项通过（`python -m pytest tests -q`，pytest 退出码 0；仅 `test_deploy_template` 因本机 WSL bash 失败）。既有两条断言内置作业列表的用例（`test_api.py`、`test_notify.py`）跟着把 `cred_patrol` 算进去，没有放宽别的检查。
     - 真实浏览器（临时数据目录，headless Chrome，深色主题）：设置页「告警事件」卡片里读到「凭据巡视间隔（小时）=6」「续期令牌满几天主动续=15」，改成 12 / 10 提交后接口 `GET /api/notify/config` 立即是新值；把间隔改成 0 保存后 `GET /api/tasks/jobs/now` 里 `cred_patrol` 消失（剩 `gw_probe` / `notify_retry` / `report`），再改回 6 后作业重新挂上（`next_run` 是启动后 2 分钟）。7 项通过、截图核对版面（`%TEMP%\aicontrol-f16-settings.png`）。
 
+65. **推理模型工具调用还原（F48）**（2026-12-19 02:10 起）：纯本地实现 + 回放，没有对真实推理模型跑过。
+    - 识别规则与边界写在 `backend/app/gateway/tooltext.py` 模块头；`tests/test_tooltext.py` 13 项（id 由 name+arguments 决定、标签块 / 别名 / 代码块 / 整段 JSON 四种形态、合法但不是调用的 JSON 原样保留、arguments 无法解析时整块留作正文、同名同参 id 一致、流式跨片还原、正文立即下发、半截标记流结束时当正文、非法块原样吐出、块前后正文保留、末尾半个标记扣住）。
+    - 网关链路：`tests/test_gateway.py` 新增 5 项（用现成的假上游回放器，不联网）——非流式把 `<tool_call>` 正文还原成 `tool_calls` 且 `finish_reason=tool_calls`；请求没声明 `tools` 时同一段文本原样留在 `content`、`finish_reason=stop`；流式里被切成 `"<tool_"` + `'call>{...}'` + `"</tool_call>"` 三段也能还原（帧里先有 id + name、再拼出 arguments 增量，标记不漏给客户端，收尾 `tool_calls`）；上游断在半截标记上时整段当正文下发；Anthropic 出口变成 `tool_use` 块、`stop_reason=tool_use`。全量 1054 项通过（`python -m pytest tests -q`，pytest 退出码 0；仅 `test_deploy_template` 因本机 WSL bash 失败）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -379,6 +383,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 七态结果机（F13）：限流 / 待确认的徽标是往临时库直接写记录看的，没有真实平台真被限流过（各家 `retry_after` 的实际秒数分布没核对）；浅色主题、手机宽度、安卓 / Tauri 壳里没看；任务执行与成长中心的动作结果仍走原来的 `tag(result)`，没换成七态。
 - 当日守卫 + 窗口轮询（F14）：Qoder 的 10:05 来自公开实现（活动 10:00 刷新留 5 分钟），**没有真实 Qoder 账号**核对过下发时刻是否确实在这个点；跨天没验证（23 点后跑、窗口算到次日的情形没走过）；`checkin_after` 只接了 Qoder，其它平台（Trae 9074 之类的冷却）仍只给 `retry_after`。
 - 按令牌年龄续期（F16）：没有真实账号跑到过「满 15 天自动续一次」这一步（演示账号走 Mock，续期是桩返回）；老账号的 `credential_issued_at` 为空、实际用的是建号时间，这会把「建号很久但刚重新导入凭据」的账号提前判成到龄；连续两次续期失败时的退避没做（下一轮巡视会再试一次）；安卓 / Tauri 壳与多用户模式下后台巡视没实测。
+- 推理模型工具调用还原（F48）：没有任何真实推理模型（DeepSeek 系等）跑过，范例是按常见形态手写的；参考实现里那种全角竖线（`<|tool_call|>…<|/tool_call|>`）标记没认；还原后只改 `finish_reason` 与 `content`，不会校验 name 是否在请求声明的 tools 里；Codex 出口的还原只有代码审阅、没有用例。
 
 ## 记录模板
 
