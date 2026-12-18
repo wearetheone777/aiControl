@@ -235,12 +235,27 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 
 43. **日报内容增强（F22）**（2026-12-18）：
     - `notifier.report_message` 新增三行（缺数据时不出）：**近 7 天积分**（含今天，`point_ledgers` 窗口内正负和：获得 / 消耗 / 净）、**最长连登**（今天 `ok` / `already` 签到记录里 `streak_days` 最大且 > 1 的账号）、**下次任务 / 等待补跑**（启用任务里最早的 `next_run`；若 `retry_at` 不晚于 `next_run` 则写「等待补跑：name · MM-DD HH:MM」）；原有今日积分、需要处理、即将过期、成长中心行不变。
-    - 验证：`tests/test_report_extra.py` 4 项（近 7 天窗口外流水不计 / 连登天数 / 最早启用任务 / 停用任务不参与 / 无数据不出行且 1 天不算连登 / retry_at 优先记为等待补跑 / 昨天记录不参与最长连登）；原有 test_notify 全部通过；全量 843 项通过。
+    - 验证：`tests/test_report_extra.py` 5 项（近 7 天窗口外流水不计 / 连登天数 / 最早启用任务 / 停用任务不参与 / 无数据不出行且 1 天不算连登 / retry_at 优先记为等待补跑 / 昨天记录不参与最长连登 / 多用户下三行新数据都按 owner 隔离）；原有 test_notify 全部通过；全量 848 项通过。
 
 44. **网关账号级测活与一键复活（F53 部分）**（2026-12-18）：
     - `pool.revive_account(id)`：清掉该账号冷却 / 熔断计数并清各池 trips（不在冷却时幂等返回「当前没有冷却」）；`pool.probe_account(id)`：只读 probe 一次，通过即解除冷却 + 记 `gateway_recovered` 通知（不在冷却时不重复通知），`no_session` 标账号失效、`restricted` 标受限，其余结果如实回报，探测异常返回 error 不抛；账号不存在 / 回收站 / 不在当前 owner 作用域 → LookupError。
     - 接口 `POST /api/gateway/pool-health/{id}/revive`、`POST /api/gateway/pool-health/{id}/probe`（404 账号不存在）；面板「账号池健康」表新增「操作」列：冷却中的账号有「解除冷却」（confirm 确认）与「测活」，可用 / 忙碌 / 余额不足账号有「测活」，按钮 loading 后 toast 并刷新面板。
     - 验证：`tests/test_gateway_health.py` 新增 4 项（复活幂等与 404 / 测活通过解除冷却并通知、未冷却不通知、no_session 标失效保留冷却 / 接口契约与回收站 404 / 多用户 owner 隔离）；全量 843 项通过；真实浏览器（headless Edge，临时数据目录 + mock 凭据账号）实测网关页 27 项：冷却账号同时出现「测活」「解除冷却」、点「测活」toast「测活通过：「验证测活」登录态正常，已解除冷却」并刷新为可用且不再有解除冷却、点「解除冷却」toast「已解除「验证冷却」的冷却，放回账号池」后健康表不再显示冷却，其余请求日志筛选 / 分页 / 用量图切换均通过。
+
+45. **外观偏好：主题色 / 界面密度 / 字体大小（F77）**（2026-12-18）：
+    - `index.html` 首屏内联脚本在设好主题后继续读 `aic_accent` / `aic_density` / `aic_font` 设 `html[data-*]`（默认值不落属性）；`css/app.css` 新增 5 套主题色变量（浅色 + `html[data-theme="dark"][data-accent=…]` 深色版）、紧凑密度规则（`.content` / `.card-h` / `.card-b` / `.stat` / `th,td` / `.channel` / `.form-foot`）与 `html[data-font]` 的 `zoom` 缩放。
+    - 设置页新增「外观」卡片（主题色色点 + 密度 + 字体大小三组 chip）；`app.js` 的 `applyAppearance()` / `currentAppearance()` 读写 localStorage，「set-appearance」点击后即时改属性与选中态并 toast，不重绘整页（避免设置页重新请求慢接口）。
+    - 验证：无后端改动，全量 843 项通过；真实浏览器（headless Edge，临时数据目录）18 项：默认无属性且主按钮 rgb(79,107,245)、点翡翠绿后变 rgb(15,159,110) 且 localStorage 记住、选中态切换、紧凑密度 `.card-b` padding-top 12px → 8px、字体大 zoom=1.08 且无横向滚动条、字体小 zoom=0.94、刷新后偏好保留且首屏即为主色绿、深色主题下翡翠绿为 rgb(63,207,142)、还原默认后属性移除颜色回默认蓝、无未捕获 JS 错误；浅色 / 深色截图核对。
+
+46. **Linux systemd 一键安装模板（F84）**（2026-12-18）：
+    - `deploy/ai-control.service`：占位符模板（`@DIR@` / `@RUN_USER@` / `@DATA_DIR@` / `@HOST@` / `@PORT@`），`WorkingDirectory=@DIR@/backend`、`Environment=AICTRL_STATIC_DIR=@DIR@/frontend/dist`、`EnvironmentFile=-/etc/ai-control.env`、`KillSignal=SIGINT` + `TimeoutStopSec=30`、`ProtectSystem=full`、`NoNewPrivileges=true`、`PrivateTmp=true`、`ReadWritePaths=@DATA_DIR@`。
+    - `tools/install_systemd.sh`：root 检查 / systemctl 存在检查、建系统用户、tar 同步代码（排除 `.git` / 数据目录 / venv / 构建产物）、venv + requirements、按模板生成单元文件、`daemon-reload` + `enable` + `restart`，`--no-start` 只启用不启动；`bash -n` 语法检查通过（未在真实 Linux 主机上执行安装）。
+    - 验证：`tests/test_deploy_template.py` 2 项（单元文件结构与占位符齐全、口令类变量不写进单元文件；安装脚本语法与占位符替换齐全）；全量 845 项通过。
+
+47. **宿主能力探测提速（设置页渲染卡顿修复）**（2026-12-18）：
+    - 现象：F77 浏览器验证时发现设置页每次重绘要等约 4.3 秒，`/api/capabilities` 里的 `clients.listening()` 为每个客户端 spec 调 `cdp.version(port)`（HTTP 默认 5 秒超时），本机 WorkBuddy / CodeArts 调试端口没开时 Windows 回环连接要等约 2 秒才失败，两个 spec 合计约 4.1 秒。
+    - 修复：`channels/clients.py` 的 `listening()` 先做一次 0.25 秒超时的 TCP `connect_ex` 探测，连不上直接返回 False，连上了再走 CDP `/json/version`。
+    - 验证：`tests/test_clients_probe.py` 2 项（关闭端口 < 1 秒返回 False；本地假 CDP HTTP 服务端口返回 True、无端口为 False）；`host.snapshot()` 本机实测 4.35 秒 → 0.77 秒（两个没开的调试端口各最多 0.25 秒探测 + 进程枚举）；全量 848 项通过。
 
 ## 实测覆盖到的平台（真实）
 

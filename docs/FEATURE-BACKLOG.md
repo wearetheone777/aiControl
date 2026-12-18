@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览、诊断包导出、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 843 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 848 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
 
 ---
 
@@ -108,7 +108,7 @@
 |---|---|---|---|---|---|---|
 | F20 | 真实渠道发送核对（邮件 / 飞书 / 企业微信等） | 🟡 有实现，有真实凭据未核对 | Sitoi/dailycheckin、ggzhzc | P0 | S | 需要用户提供至少一个真实渠道；核对各渠道的请求格式与响应判定，补发送失败告警 |
 | F21 | 更多通知渠道：QQ 官方机器人、Bark 分组、企业微信应用消息、钉钉加签、Discord/Slack | 🟡 9 个渠道已覆盖主流 | Sitoi、ggzhzc | P2 | S | 按需添加；每个渠道补本地回放测试 |
-| F22 | 通知内容增强：签到资产与收益趋势、连登天数、下次执行时间 | ✅ 日报新增：近 7 天积分进出（获得 / 消耗 / 净，窗口内无流水不出行）、最长连登（今天已签账号里 streak_days 最大且 >1）、下一次任务（启用任务里最早的 next_run；有更早的 retry_at 时写「等待补跑」）；原有的今日积分 / 需要处理 / 即将过期汇总保留 | king78big、NextAgentX | P2 | S | 2026-12-18 完成，tests/test_report_extra.py 4 项 |
+| F22 | 通知内容增强：签到资产与收益趋势、连登天数、下次执行时间 | ✅ 日报新增：近 7 天积分进出（获得 / 消耗 / 净，窗口内无流水不出行）、最长连登（今天已签账号里 streak_days 最大且 >1）、下一次任务（启用任务里最早的 next_run；有更早的 retry_at 时写「等待补跑」）；原有的今日积分 / 需要处理 / 即将过期汇总保留 | king78big、NextAgentX | P2 | S | 2026-12-18 完成，tests/test_report_extra.py 5 项（含多用户按 owner 隔离） |
 | F23 | 异常红牌告警 + 失败原因日志（账号级、一次告警后静默） | ✅ | DewellNaa、ggzhzc | — | — | 已有 `no_session`/`restricted`/`checkin_failed` 去重 |
 | F24 | 通知渠道真实发送失败时的重试与降级 | ✅ 瞬时错误同步重试一次（3ad78e6）+ 面板手动重发；异步重试已做：瞬时失败自动排 5 分钟后的重发（最多 2 次，4xx 配置类不排），成功直接转 sent 并清排队，面板显示「自动重试 n/2」 | Sitoi | P2 | S | 验收：tests/test_notify_retry.py 8 项 |
 
@@ -173,7 +173,7 @@
 | F74 | 系统通知 / 桌面通知 | 🟡 Android 系统通知已有，桌面无 | CreditDaddy | P2 | S | 桌面端用 Tauri notification 插件触发签到失败/完成提醒 |
 | F75 | 面板一键更新 / 版本提醒 | ❌ | yreidev、NextAgentX | P2 | L | Tauri updater + 桌面版；Android 应用内更新（需签名方案） |
 | F76 | 操作日志页（筛选/复制/打开目录/清空） | 🟡 有任务日志与安全日志 | NextAgentX | P1 | M | 运行日志（调度/网关/切换）落文件，按级别/日期/关键字筛选，写盘前脱敏 |
-| F77 | 主题色 / 密度 / 字体大小偏好 | ❌ | TraeWorkAssistant | P2 | S | 用户设置持久化（本地存储） |
+| F77 | 主题色 / 密度 / 字体大小偏好 | ✅ 设置页「外观」卡片：5 种主题色（默认蓝 / 翡翠绿 / 琥珀橙 / 玫红 / 紫罗兰，浅色与深色主题各自适配 `--accent*` 变量）、界面密度（舒适 / 紧凑：压缩内容间距、卡片内边距、表格行高、列表行高）、字体大小（小 94% / 标准 / 大 108% 整页 zoom）；localStorage 持久化（`aic_accent` / `aic_density` / `aic_font`），index.html 内联脚本首屏前应用；点选即时生效不重绘整页 | TraeWorkAssistant | P2 | S | 2026-12-18 完成，无后端改动（全量 843 项仍通过）；真实浏览器验证 18 项 |
 | F78 | 数据面板首页自定义卡片显隐 | 🟡 无 | CreditDaddy | P2 | S | 卡片开关与排序，偏好本地存 |
 | F79 | 网站 i18n（简体中文 / English） | ❌ | NextAgentX | P2 | M | 前端文案抽 key；先英文化核心页面 |
 
@@ -185,7 +185,7 @@
 | F81 | 跨机迁移：口令加密备份 + 只含非凭据的导出 | ✅ 口令备份 + 导出预览（`POST /api/backup/plan` → 面板弹窗显示账号 / 设置 / 自定义平台数量与是否含凭据，确认后才加密导出）+ 不含凭据导出（`include_credentials=false`：账号只导平台 / 别名 / 状态元数据，通知密钥类设置不导，不含任何 token / Cookie / Webhook 地址 / 密码；仍用口令加密）；导入预览标明「不含凭据 / 含凭据（n 个）」 | NextAgentX | P1 | S | 2026-12-18 完成，tests/test_backup_export.py 4 项 |
 | F82 | CSV / 数据导出（流水、签到记录、账号清单） | ✅ 流水 / 签到 / 账号清单 / 任务运行日志 CSV，均支持时间范围参数 | qd-today | P1 | S | 加账号清单 CSV、任务执行日志 CSV；导出支持时间范围 |
 | F83 | 应用内升级（旧 JSON → SQLite、备份迁移） | ✅ | TraeWorkAssistant | — | — | 已有迁移机制 |
-| F84 | Docker 多后端/单文件部署、Linux systemd 一键安装 | 🟡 Docker 已有，无 systemd 脚本 | yreidev、workbuddy2api-hub | P2 | S | 补 `deploy/ai-control.service` 模板与安装脚本 |
+| F84 | Docker 多后端/单文件部署、Linux systemd 一键安装 | ✅ `deploy/ai-control.service` 单元模板 + `tools/install_systemd.sh`（建系统用户 / tar 同步代码排除数据与构建产物 / venv 装依赖 / sed 填占位符写 `/etc/systemd/system/ai-control.service` / daemon-reload + enable + restart，支持 `--dir --port --user --data-dir --host --no-start`；`ProtectSystem=full`、`NoNewPrivileges=true`、`PrivateTmp=true`、优雅停机 30s、口令走 `/etc/ai-control.env`） | yreidev、workbuddy2api-hub | P2 | S | 2026-12-18 完成，tests/test_deploy_template.py 2 项 |
 | F85 | 健康检查与探活接口（池健康、队列、调度） | ✅ 公开 `/healthz`（聚合池健康 / 冷却数 / 最近错误码 / 调度器，无敏感字段） | linguo、yreidev | P1 | S | `/healthz` 返回各池可用账号数、冷却数、最近错误；供反向代理/LB 使用 |
 | F86 | 优雅停机与在途请求排空 | ✅ | yreidev | — | — | 已有（uvicorn） |
 | F87 | 数据目录占用 / 日志轮转 / 清理策略 | ❌ | NextAgentX | P1 | S | 日志文件按天轮转、保留 7 天；截图/备份过期清理（doctor 已提示尺寸） |

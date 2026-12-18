@@ -657,3 +657,22 @@ html[data-theme="dark"] .official-widget-bar select{background:var(--surface-2);
 .gsearch-item .gs-side{flex:none;display:flex;align-items:center;gap:6px}
 .gsearch-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:10px;border-top:1px solid var(--line);color:var(--text-3);font-size:11.5px}
 .gsearch-empty{padding:28px 8px;text-align:center;color:var(--text-3);font-size:12.5px}
+
+/* F77 外观偏好：主题色 / 界面密度 / 字体大小（localStorage 记住，首屏前由 index.html 内联脚本设 html[data-*]） */
+html[data-accent="emerald"]{--accent:#0f9f6e;--accent-2:#0c8560;--accent-soft:#e3f7ef}
+html[data-theme="dark"][data-accent="emerald"]{--accent:#3fcf8e;--accent-2:#62dda3;--accent-soft:rgba(63,207,142,.16)}
+html[data-accent="amber"]{--accent:#d97706;--accent-2:#b45309;--accent-soft:#fdf1e3}
+html[data-theme="dark"][data-accent="amber"]{--accent:#f0a23c;--accent-2:#ffb95c;--accent-soft:rgba(240,162,60,.16)}
+html[data-accent="rose"]{--accent:#e0457b;--accent-2:#c23066;--accent-soft:#fde8f0}
+html[data-theme="dark"][data-accent="rose"]{--accent:#ff7aa2;--accent-2:#ff9ab9;--accent-soft:rgba(255,122,162,.16)}
+html[data-accent="violet"]{--accent:#7357d6;--accent-2:#5b41bd;--accent-soft:#eee9fd}
+html[data-theme="dark"][data-accent="violet"]{--accent:#a48bff;--accent-2:#b9a4ff;--accent-soft:rgba(164,139,255,.16)}
+html[data-density="compact"] .content{gap:10px;padding-top:12px;padding-bottom:40px}
+html[data-density="compact"] .card-h{padding:12px 16px 0}
+html[data-density="compact"] .card-b{padding:8px 16px 12px}
+html[data-density="compact"] .stat{padding:14px 16px 12px}
+html[data-density="compact"] th,html[data-density="compact"] td{padding:7px 9px}
+html[data-density="compact"] .channel{padding:9px 0}
+html[data-density="compact"] .form-foot{margin-top:12px;padding-top:12px}
+html[data-font="small"]{zoom:.94}
+html[data-font="large"]{zoom:1.08}

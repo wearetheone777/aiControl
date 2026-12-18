@@ -273,6 +273,31 @@ function backupCard() {
   </div>`;
 }
 
+// F77 外观偏好：主题色 / 界面密度 / 字体大小（localStorage 持久化，只影响当前浏览器）
+const APPEARANCE_ACCENTS = [['indigo', '默认蓝', '#4f6bf5'], ['emerald', '翡翠绿', '#0f9f6e'],
+  ['amber', '琥珀橙', '#d97706'], ['rose', '玫红', '#e0457b'], ['violet', '紫罗兰', '#7357d6']];
+const APPEARANCE_DENSITIES = [['comfortable', '舒适'], ['compact', '紧凑']];
+const APPEARANCE_FONTS = [['small', '小'], ['normal', '标准'], ['large', '大']];
+
+function appearanceCard() {
+  const cur = currentAppearance();
+  const chip = (key, value, label, extra = '') => `<button class="chip chip-btn${cur[key] === value ? ' active' : ''}"
+    type="button" data-act="set-appearance" data-key="${key}" data-value="${value}">${extra}${esc(label)}</button>`;
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">外观</span>
+      <span class="card-hint">主题色 / 界面密度 / 字体大小 · 只存在这台设备的浏览器里，点一下立即生效</span></div>
+    <div class="card-b">
+      <div class="section-h"><span>主题色</span><span class="card-hint">浅色 / 深色主题各有适配</span></div>
+      <div class="pills">${APPEARANCE_ACCENTS.map(([key, name, color]) => chip('accent', key, name,
+        `<i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${color};margin-right:5px"></i>`)).join('')}</div>
+      <div class="section-h" style="margin-top:16px"><span>界面密度</span><span class="card-hint">紧凑会压缩内容间距、卡片内边距与表格行高</span></div>
+      <div class="pills">${APPEARANCE_DENSITIES.map(([key, name]) => chip('density', key, name)).join('')}</div>
+      <div class="section-h" style="margin-top:16px"><span>字体大小</span><span class="card-hint">整页等比缩放（小 94% / 标准 / 大 108%）</span></div>
+      <div class="pills">${APPEARANCE_FONTS.map(([key, name]) => chip('font', key, name)).join('')}</div>
+    </div>
+  </div>`;
+}
+
 // F88 诊断包：doctor 自检报告 + 脱敏配置快照 + 数据统计 + 健康快照打成一个 zip
 function diagCard() {
   return `<div class="card">
@@ -403,6 +428,7 @@ async function pageSettings() {
           <button class="btn primary" type="submit">${Icon('check', 14)}保存通知设置</button></span></div>
     </form>
     ${notesTable(notes, cfg.channels)}
+    ${appearanceCard()}
     ${desktopCard(caps)}
     ${platformCard(custom)}
     ${backupCard()}

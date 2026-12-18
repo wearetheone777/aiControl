@@ -16,6 +16,13 @@
     document.documentElement.setAttribute('data-theme', t);
     var m = document.querySelector('meta[name="theme-color"]');
     if (m) m.setAttribute('content', t === 'dark' ? '#0f1115' : '#f6f7f9');
+    /* F77 外观偏好同样在首屏前应用，避免颜色 / 密度 / 字号先闪一下默认值 */
+    var a = localStorage.getItem('aic_accent');
+    if (a && a !== 'indigo') document.documentElement.setAttribute('data-accent', a);
+    var d = localStorage.getItem('aic_density');
+    if (d && d !== 'comfortable') document.documentElement.setAttribute('data-density', d);
+    var f = localStorage.getItem('aic_font');
+    if (f && f !== 'normal') document.documentElement.setAttribute('data-font', f);
   } catch (e) {}
 })();
 </script>
