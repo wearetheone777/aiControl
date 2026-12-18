@@ -15,6 +15,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.3"
 
+# F73 托盘：只在 Windows / macOS 开。Linux 上 tray-icon 要系统里有 appindicator 开发库，
+# CI 的构建机没装，开了会让 Linux 包编不出来；要在 Linux 上开得先改 CI，得先问
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+
 [profile.release]
 codegen-units = 1
 lto = true

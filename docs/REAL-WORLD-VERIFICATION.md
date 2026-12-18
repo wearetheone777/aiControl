@@ -350,7 +350,15 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：`tests/test_device_notify.py` 7 项（桌面宿主写出一行纯 ASCII 的 `AIC_NOTIFY`、浏览器宿主不输出、stdout 是终端时不打、JWT 形状的令牌被脱敏、安卓原生桥照旧且不打协议行、事件通知到达壳而日报不发、事件关着时桌面也不弹）。全量 1068 项通过（`python -m pytest tests -q`，在 Git Bash 里跑，pytest 退出码 0）。
     - 桌面壳：`desktop-tauri/src-tauri` 加 `tauri-plugin-notification`，`cargo build`（debug）通过、`cargo test` 1 项（协议行解析：就绪 / 通知 / 出错 / 无关行 / 坏 JSON / 缺标题的通知被丢弃）。第一次编译报了 3 个错（插件 2.8.1 的 `init()` 不带参数），改正后通过。
     - 真实协议：用 `desktop_main.py` 起子进程（管道 stdout，和壳一样的接法；临时数据目录），第一行 `AIC_READY {"port": …, "pid": …}`；给一个登录失效的演示账号签到后第二行 `AIC_NOTIFY {"title": "登录失效：演示掉线", "body": …}`（ASCII 转义的中文）。
-    - 没有跑壳本身：它会用 `%APPDATA%\com.aicontrol.desktop\data` 这个真实数据目录。
+    - 当时没有跑壳本身（它会用 `%APPDATA%\com.aicontrol.desktop\data` 这个真实数据目录）；之后做 F73 时找到了安全的跑法，见第 68 条。
+
+68. **桌面托盘（F73）**（2026-12-19 04:20 起）：`tauri` 的 `tray-icon` 特性只在非 Linux 目标启用（原因写在 `desktop-tauri/src-tauri/Cargo.toml`），`cargo build`（debug）通过；`cargo test` 仍是 1 项。
+    - 真实运行（一次性标识的调试壳）：`TAURI_CONFIG='{"identifier":"com.aicontrol.desktop.scratchr4"}' cargo build`，壳的数据目录落到 `%APPDATA%\com.aicontrol.desktop.scratchr4`（临时，测完已删），开发模式用仓库 venv 起 `desktop_main.py --data-dir …`。主窗口出现（标题「aiControl · AI 签到管理平台」）；给窗口发关闭后进程还在、窗口 `IsWindowVisible=False`（隐藏，不是最小化），后端子进程与 WebView2 都还在；UI Automation 在「系统托盘溢出窗口」里看到名为 aiControl 的托盘按钮；把溢出区重新打开到前台后用 UIA 左键点它，窗口重新显示。
+    - F74 的通知路径顺带跑了一次：经壳里的后端给登录失效的演示账号签到，壳没有报错也没有崩。
+    - 第二次（05:05 起，同一套一次性标识的做法）：模拟鼠标在 Win11 的托盘溢出区里不生效（左键、右键都没反应），右键菜单改成直接给托盘窗口发它自己的回调消息（`WM_USER_TRAYICON`=6002，`lParam`=`WM_RBUTTONUP`）——壳里走的是和真实右键松开同一段代码。菜单弹出，UI Automation 读到「打开面板 / 立即签到 / separator / 退出」；点「退出」后壳进程结束，壳里的后端进程也没了。
+    - 第三次：先给壳里的后端加一个演示账号（此时 `/api/checkins` 为空），关窗后点菜单「立即签到」：窗口重新显示，几秒后 `/api/checkins` 里有了一条 `result=ok`、+10 的记录——托盘这一项确实让面板点了一次顶栏按钮并走完了签到。
+    - 系统通知真的弹出来过：关窗收进托盘时截了屏幕右下角一小块，看到吐司「aiControl 还在后台运行 / 关窗只是收进托盘，定时签到照常跑。右键托盘图标可以打开面板或退出。」。通知标题显示的是「Windows PowerShell 5.1」——未安装、没有快捷方式的 exe 上 Windows 归不到应用名；安装包建了开始菜单快捷方式后应显示 aiControl，这一点没看过。它和 F74 的事件通知走壳里同一个 `show_notify`。
+    - 没验证到的：真实鼠标右键打开菜单（用回调消息代替的）；事件类通知（登录失效等）的吐司没有单独截图，只核对到协议行与壳不报错；安装后的桌面应用；Linux 没开托盘、关窗仍退出；macOS 没试。第三次结束时驱动脚本卡在 UI Automation 的全文查找里，壳最后是 `taskkill` 结束的（后端随父进程看门狗退出）。
 
 ## 实测覆盖到的平台（真实）
 
@@ -395,7 +403,8 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 按令牌年龄续期（F16）：没有真实账号跑到过「满 15 天自动续一次」这一步（演示账号走 Mock，续期是桩返回）；老账号的 `credential_issued_at` 为空、实际用的是建号时间，这会把「建号很久但刚重新导入凭据」的账号提前判成到龄；连续两次续期失败时的退避没做（下一轮巡视会再试一次）；安卓 / Tauri 壳与多用户模式下后台巡视没实测。
 - 推理模型工具调用还原（F48）：没有任何真实推理模型（DeepSeek 系等）跑过，范例是按常见形态手写的；参考实现里那种全角竖线（`<|tool_call|>…<|/tool_call|>`）标记没认；还原后只改 `finish_reason` 与 `content`，不会校验 name 是否在请求声明的 tools 里；Codex 出口的还原只有代码审阅、没有用例。
 - 网关跨域合池（F05 / F54）：真实账号只在国内版（WorkBuddy `codebuddy.cn`）跑过，国际版账号没有真实凭据，`cn_first` 的回落路径只有回放验证；IPv4 / IPv6 地址族多池完全没做；`edition` 只能从凭据里推断，账号表没有独立列，面板也没有按版本筛选账号。
-- 桌面通知（F74）：系统通知没有在 Windows 上真正弹出来看过——壳不能拿真实数据目录跑，而且未安装的 exe 在 Windows 上常因为没有快捷方式 / AUMID 而不显示吐司；macOS / Linux 没试；点通知回到窗口没做。
+- 桌面通知（F74）：看到过的系统通知只有关窗收进托盘时的提示（和事件通知走壳里同一个函数）；事件类通知（登录失效等）的吐司没有单独截图，只核对到协议行与壳不报错；安装后的桌面应用没看过（未安装的 exe 上通知标题显示成了启动它的程序名）；macOS / Linux 没试；点通知回到窗口没做。
+- 桌面托盘（F73）：托盘菜单是用给托盘窗口发回调消息的方式打开的，真实鼠标右键没有用自动化点到；其余（关窗收进托盘、托盘图标、左键显示窗口、「立即签到」触发签到、「退出」干净结束）都只在 Windows 上一次性标识的调试壳里跑过；Linux 没开托盘；macOS 没试；「账号状态浮窗」没做。
 
 ## 记录模板
 

@@ -1,10 +1,19 @@
-// Tauri 2 桌面壳：负责启动/回收 Python 后端、开窗口加载本地面板、关窗退出。
+// Tauri 2 桌面壳：负责启动/回收 Python 后端、开窗口加载本地面板；关窗收进托盘（Windows / macOS），
+// 托盘「退出」才结束。Linux 没开托盘，关窗即退出。
 mod backend;
 
+#[cfg(not(target_os = "linux"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(target_os = "linux"))]
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    WindowEvent,
+};
 use tauri_plugin_notification::NotificationExt;
 
 struct AppState {
@@ -71,6 +80,78 @@ fn show_notify(app: &tauri::AppHandle, title: String, body: String) {
     }
 }
 
+/// 显示并聚焦主窗口（托盘、二次启动共用）。后端还没就绪时窗口还没建，这时什么都不做，就绪后自然会弹出来。
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// F73 托盘菜单项的 id
+#[cfg(not(target_os = "linux"))]
+const TRAY_SHOW: &str = "show";
+#[cfg(not(target_os = "linux"))]
+const TRAY_CHECKIN: &str = "checkin";
+#[cfg(not(target_os = "linux"))]
+const TRAY_QUIT: &str = "quit";
+
+/// 第一次把窗口收进托盘时提示一次「还在后台运行」，免得以为程序已经关了
+#[cfg(not(target_os = "linux"))]
+static TRAY_HINTED: AtomicBool = AtomicBool::new(false);
+
+/// F73 托盘：菜单「打开面板 / 立即签到 / 退出」，左键单击显示窗口。图标直接用应用图标，不另加资源。
+/// 只在 Windows / macOS 上开（原因见 Cargo.toml）。
+#[cfg(not(target_os = "linux"))]
+fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, TRAY_SHOW, "打开面板", true, None::<&str>)?;
+    let checkin = MenuItem::with_id(app, TRAY_CHECKIN, "立即签到", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, TRAY_QUIT, "退出", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&show, &checkin, &sep, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("aiControl")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            TRAY_SHOW => show_main_window(app),
+            TRAY_CHECKIN => trigger_checkin(app),
+            TRAY_QUIT => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+/// 托盘「立即签到」：让面板自己点一下顶栏的「立即签到」，走和手点一样的进度弹窗。
+/// 面板停在登录页（多用户模式未登录）时顶栏是藏着的，这时只把窗口叫到前面，不点。
+#[cfg(not(target_os = "linux"))]
+fn trigger_checkin(app: &tauri::AppHandle) {
+    show_main_window(app);
+    if let Some(w) = app.get_webview_window("main") {
+        let js = "document.querySelector('.app') && !document.querySelector('.app').hidden \
+                  ? document.getElementById('btn-checkin')?.click() : 0";
+        if let Err(e) = w.eval(js) {
+            eprintln!("托盘触发签到失败: {e}");
+        }
+    }
+}
+
+/// 后端是不是在跑。没在跑（启动失败时的错误页）时关窗照常退出，不把一个坏掉的壳留在托盘里。
+#[cfg_attr(target_os = "linux", allow(dead_code))]     // Linux 没有托盘，关窗本来就退出
+fn backend_running(app: &tauri::AppHandle) -> bool {
+    app.state::<AppState>().backend.lock().map(|b| b.is_some()).unwrap_or(false)
+}
+
 fn show_window(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
     let parsed: tauri::Url = url.parse().map_err(|e| format!("URL 无效: {e}"))?;
     if let Some(w) = app.get_webview_window("main") {
@@ -105,18 +186,16 @@ fn error_page(message: &str) -> String {
 fn main() {
     let app = tauri::Builder::default()
         // 二次启动：聚焦已有窗口，不再拉第二个后端
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main_window(app)))
         // F74：系统通知（由壳在收到后端的 AIC_NOTIFY 行时弹出）
         .plugin(tauri_plugin_notification::init())
         .manage(AppState {
             backend: Mutex::new(None),
         })
         .setup(|app| {
+            // F73：先建托盘；窗口要等后端就绪才出现
+            #[cfg(not(target_os = "linux"))]
+            build_tray(app.handle())?;
             let handle = app.handle().clone();
             // 后端启动放后台线程：冷启动可能十几秒，不能卡住窗口事件循环
             tauri::async_runtime::spawn(async move {
@@ -145,8 +224,23 @@ fn main() {
         .expect("构建 Tauri 应用失败");
 
     app.run(|app_handle, event| match event {
+        #[cfg(not(target_os = "linux"))]
+        RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } if label == "main" => {
+            if !backend_running(app_handle) {
+                return;     // 后端没起来：窗口里是错误页，关掉就让它退出
+            }
+            // F73：关窗不退出，收进托盘——后台的定时签到照常跑；要停就用托盘菜单的「退出」
+            api.prevent_close();
+            if let Some(w) = app_handle.get_webview_window("main") {
+                let _ = w.hide();
+            }
+            if !TRAY_HINTED.swap(true, Ordering::SeqCst) {
+                show_notify(app_handle, "aiControl 还在后台运行".into(),
+                            "关窗只是收进托盘，定时签到照常跑。右键托盘图标可以打开面板或退出。".into());
+            }
+        }
         RunEvent::ExitRequested { .. } => {
-            // 最后一个窗口关闭 → 杀后端；Backend 的 Drop 是双保险。
+            // 托盘「退出」（Linux 上是关窗）→ 杀后端；Backend 的 Drop 是双保险。
             // 先 take 再 kill：让 MutexGuard 在语句结束时释放，避免借用活过 state
             let srv = app_handle.state::<AppState>().backend.lock().unwrap().take();
             if let Some(mut srv) = srv {
