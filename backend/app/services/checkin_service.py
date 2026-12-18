@@ -120,13 +120,15 @@ def _record_detail(res, platform_name: str) -> dict:
     detail["message"] = res.message
     if res.retry_after:
         detail["retry_after"] = res.retry_after
+    if res.checkin_after:
+        detail["checkin_after"] = res.checkin_after
     return detail
 
 
 def _outcome(base: dict, res, gained: int = 0, before: int = 0, after: int = 0, attempts: int = 1) -> dict:
     return {**base, "result": res.result, "gained_points": gained, "points_before": before,
             "points_after": after, "message": res.message, "code": res.code, "attempts": attempts,
-            "retry_after": res.retry_after}
+            "retry_after": res.retry_after, "checkin_after": res.checkin_after}
 
 
 def run_checkin(account_id: int) -> dict:
@@ -446,7 +448,8 @@ def account_overview(account_id: int) -> dict | None:
     today_detail = db.loads(today_rec["detail_json"], {}) if today_rec else {}
     today_state = result_state.describe(
         today_rec["result"] if today_rec else None, today_rec["code"] if today_rec else "",
-        int(today_detail.get("retry_after") or 0), today_rec["finished_at"] if today_rec else None)
+        int(today_detail.get("retry_after") or 0), today_rec["finished_at"] if today_rec else None,
+        checkin_after=today_detail.get("checkin_after"))
     has_ledger, points_now = last_known_points(account_id)
     if not has_ledger:
         points_now = today_rec["points_after"] if today_rec else 0
@@ -489,6 +492,7 @@ def account_overview(account_id: int) -> dict | None:
         "today_gained": today_rec["gained_points"] if today_rec else 0,
         # F13：七态结果机（ok / todo / none / limited / unconfirmed / failed / no_session）
         "today_state": today_state["state"],
+        "today_state_kind": today_state["kind"],          # window = 还没到平台开窗时间
         "today_state_text": today_state["text"],
         "today_retry_at": today_state["retry_at"],
         "today_retry_after": today_state["retry_after"],

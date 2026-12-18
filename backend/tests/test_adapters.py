@@ -282,6 +282,8 @@ def test_qoder_before_window_is_retried_not_finished(monkeypatch):
     fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]})
     res = qoder_adapter(fake).checkin()
     assert res.result == "cooldown" and 3600 < res.retry_after <= 3900
+    # F14：除了"还剩多少秒"，还给出开窗的绝对时间，补跑按它排（进程重启后也不会飘）
+    assert res.checkin_after == "2026-12-13T10:05:00"
 
 
 def test_qoder_campaign_not_delivered_yet_is_retried(monkeypatch):

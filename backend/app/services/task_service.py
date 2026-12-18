@@ -93,16 +93,25 @@ def task_options(task) -> dict:
     return {"stagger": saved["stagger"], "deadline": time.fromisoformat(saved["deadline"])}
 
 
-def plan_retry(options: dict, retry_after: list[int], now: datetime, step: int) -> datetime | None:
+def plan_retry(options: dict, retry_after: list[int], now: datetime, step: int,
+               opens_at: list[str] | None = None) -> datetime | None:
     """下一轮补跑的时间；返回 None 表示今天不再补。step 是已经补过的次数。
 
     每一轮距上一轮至少隔 stagger[step] 分钟；平台给了冷却时间的（Trae 的 9074 要等 55 分钟、Qoder 没到开窗时间）
-    取两者里更晚的那个，免得冷却期内又去发请求。
+    取两者里更晚的那个，免得冷却期内又去发请求。opens_at 是适配器给的"开窗绝对时间"（checkin_after）：
+    同样取更晚的那个，而且它比"跑完 + retry_after"更准——进程重启后照样指得对。
     """
     stagger = options["stagger"]
     if not retry_after or step >= len(stagger):
         return None
     at = now + timedelta(seconds=max(stagger[step] * 60, max(retry_after)))
+    for value in opens_at or []:
+        try:
+            opens = datetime.fromisoformat(str(value).replace(" ", "T"))
+        except ValueError:
+            continue
+        if opens > at:
+            at = opens
     return at if at < datetime.combine(now.date(), options["deadline"]) else None
 
 
@@ -157,7 +166,11 @@ def _log_unit(run_id: int, unit: dict, kind: str) -> None:
         # dry_run 和"只查不做但查到了可做的事"都记 DRY：这一项没有真的执行
         dry = unit["result"] == "dry_run" or (unit["result"] == "already" and unit.get("detail", {}).get("actionable"))
         mark = "DRY" if dry else {"done": "OK", "pending": "WAIT", "fail": "FAIL"}[kind]
-    wait = f"，{_wait_text(unit['retry_after'])}后可再试" if kind == "pending" and unit["retry_after"] else ""
+    wait = ""
+    if kind == "pending":
+        wait = f"，{_wait_text(unit['retry_after'])}后可再试" if unit["retry_after"] else ""
+        if unit.get("checkin_after"):                    # F14：平台给了开窗时刻，日志里写几点补
+            wait += f"，{str(unit['checkin_after'])[11:16]} 开窗后补跑"
     _log(run_id, f"[{mark}] {unit['alias']}/{unit['platform']} {_label(unit)}: {unit['message']}{gained}{wait}")
 
 
@@ -256,7 +269,9 @@ def _run(task, kind: str, step: int) -> dict:
     (runlog.warn if failed else runlog.info)("task", summary)
 
     pending = [unit["retry_after"] for unit in units if _classify(unit) == "pending"]
-    retry_at = plan_retry(options, pending, config.now(), step)
+    opens_at = [unit["checkin_after"] for unit in units
+                if _classify(unit) == "pending" and unit.get("checkin_after")]
+    retry_at = plan_retry(options, pending, config.now(), step, opens_at)
     if pending:
         if retry_at:
             _log(run_id, f"待补跑 {len(pending)} 项：{retry_at:%H:%M} 做第 {step + 1}/{len(stagger)} 次补跑")

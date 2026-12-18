@@ -57,6 +57,7 @@ def _unit(a, action: str, target: str = "", target_name: str = "", **fields) -> 
             "action": action, "target": target,
             "target_name": target_name or GROWTH_ITEMS.get(target, {}).get("name", ACTION_NAMES.get(action, action)),
             "result": "failed", "gained_points": 0, "writes": 0, "attempts": 1, "code": "", "retry_after": 0,
+            "checkin_after": "",
             "message": "", "skipped": False, "detail": {}}
     unit.update(fields)
     return unit
@@ -75,6 +76,7 @@ def _retry_seconds(res) -> int:
 def _unit_finish(unit: dict, res) -> dict:
     unit.update(result=res.result, gained_points=int(res.gained_points or 0), writes=int(res.writes or 0),
                 code=str(res.code or ""), message=res.message, retry_after=_retry_seconds(res),
+                checkin_after=str(res.checkin_after or ""),
                 detail={key: res.detail[key] for key in _DETAIL_KEYS if key in res.detail})
     return unit
 
@@ -84,6 +86,7 @@ def _from_record(a, row, skipped: bool = False) -> dict:
     return _unit(a, row["action"], row["target"], detail.get("name", ""), result=row["result"],
                  gained_points=row["gained_points"], writes=row["writes"], attempts=row["attempts"],
                  code=row["code"], retry_after=int(detail.get("retry_after") or 0),
+                 checkin_after=str(detail.get("checkin_after") or ""),
                  message=detail.get("message", ""), skipped=skipped, detail=detail)
 
 
@@ -109,6 +112,8 @@ def _save(a, existing, todays: str, action: str, target: str, name: str, res, at
         if earlier:
             detail["earlier"] = earlier[-12:]
     detail.update(message=res.message, retry_after=_retry_seconds(res), name=name)
+    if res.checkin_after:
+        detail["checkin_after"] = res.checkin_after
     gained, writes = int(res.gained_points or 0), int(res.writes or 0)
     has_ledger, local = cs.last_known_points(a["id"])
     reported = res.points_after if res.points_after else None

@@ -105,7 +105,7 @@ function bpRow(a, state, r) {
   const status = state === 'wait' ? tag('none', '等待中')
     : state === 'run' ? `<span class="tag accent bp-run"><span class="spinner"></span>签到中</span>`
     // F13 七态：跟账号页徽标同一套状态（限流 N 分钟 / 待确认），r 里是流式事件带的 state
-    : `<span class="bp-res">${stateTag({ today_state: r.state, today_state_text: r.state_text, today_retry_at: r.retry_at })}<small>${esc(r.message || '')}</small></span>`;
+    : `<span class="bp-res">${stateTag({ today_state: r.state, today_state_kind: r.state_kind, today_state_text: r.state_text, today_retry_at: r.retry_at })}<small>${esc(r.message || '')}</small></span>`;
   const pts = state === 'done' && r.gained_points > 0 ? `<span class="pts">+${r.gained_points}<small>积分</small></span>` : '';
   return `<div class="row bp-row ${state}" data-bp-id="${a.id}">
     ${avatar(a.alias, String(a.id))}

@@ -328,6 +328,12 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 真实浏览器（临时数据目录，uvicorn + headless Chrome，1280×900，深色主题）：3 个演示账号，直接往临时库里写了两条今天的记录（`cooldown/429/retry_after=300`、`cooldown/unconfirmed/retry_after=120`）。账号页表格三行分别显示「限流 5 分钟」（橙色，悬停提示「到点再试：2026-12-19 01:21」，带 `data-until`）、「待确认（2 分钟后复核）」（橙色）、「今日未签」（灰色）；把第一个徽标的到点时间改成 90 秒后跑一次跳动函数，文字变成「限流 2 分钟」；再改成 5 秒前，文字变「限流（可再试）」且 `data-until` 被摘掉，不再每 30 秒敲 DOM。9 项通过、截图核对版面（`%TEMP%\aicontrol-f13-states.png`）。
     - 既有冒烟脚本 `tools/verify_p0.py` 复跑 12 项通过（exit 0），改过的账号页徽标没影响批量签到 / 分组筛选等既有断言。
 
+63. **当日守卫 + 窗口轮询（F14）**（2026-12-19 01:40 起）：
+    - 口径：不按墙上时钟猜开窗时间（那样会让既有 Qoder 用例按时段时绿时红），而是让适配器把平台明确的**绝对时刻**报上来（`AdapterResult.checkin_after`），由补跑阶梯取"阶梯间隔 / 平台冷却 / 开窗时刻"里最晚的那个；窗口晚于当天截止就不再补。
+    - 单测：`tests/test_checkin_window.py` 11 项（Qoder 未开窗给 `2026-12-19T10:05:00` 且 `retry_after` 同时保留、开窗时刻落进 `checkin_records` 与 `action_records` 明细、接口 `today_retry_at` / `today_state_kind=window` / `today_state_text="未开窗 2 小时 5 分钟"`、`plan_retry` 在开窗 / 冷却 / 阶梯三者里取最晚、越过截止返回 None、坏时间串被忽略、任务运行把补跑排到 10:05 且日志写「10:05 开窗后补跑」、开窗后同一任务补跑成功且不再排、批量签到流式事件带未开窗文案与到点时间）；`test_adapters.py` 的 Qoder 未开窗用例补了一条 `checkin_after` 断言。全量 1024 项通过（`python -m pytest tests -q`，pytest 退出码 0；仅 `test_deploy_template` 因本机 WSL bash 失败）。
+    - 真实浏览器（临时数据目录，uvicorn + headless Chrome，深色主题）：往临时库写了三条记录（`cooldown/429`、`cooldown/not_open` 且 `retry_after=7500`、`checkin_after=now+2h5m`、无记录），账号页表格分别显示「限流 5 分钟」「未开窗 2 小时 5 分钟」「今日未签」，两个橙色徽标都挂着 `data-until` 与悬停的「到点再试：…」；`GET /api/accounts/{id}` 的 `today_retry_at` 等于落库的 `checkin_after`、`today_state_kind=window`；跳动函数把到点时间改成 90 秒后文字变「限流 2 分钟」，改成 5 秒前变「限流（可再试）」并摘掉 `data-until`。11 项通过、截图核对（`%TEMP%\aicontrol-f14-window.png`）。
+    - `tools/verify_p0.py` 复跑 12 项通过（exit 0）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -367,6 +373,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 运行日志里任务摘要、网关意外异常这两处接入只有代码审阅和相关既有测试通过，没有在真实服务上制造一次来看。
 - 批量签到实时进度（F12）：「签到中」这一行只在演示账号上跑过，瞬间就过，没在真实运行里看到（只核对了这一行的标记）；没有用真实平台账号跑过流式（慢接口下长时间没有字节时，反向代理会不会掐断连接没验证）；待办里的「去签到」走的是同一个函数，这次没在页面上点到；安卓 / Tauri 壳里没试；服务端「断开后不往下跑」只有生成器层面的用例，真实服务上是靠「停止」后 11 秒无变化间接看的（剩下的账号当天都已签过，即使跑了也看不出）。
 - 七态结果机（F13）：限流 / 待确认的徽标是往临时库直接写记录看的，没有真实平台真被限流过（各家 `retry_after` 的实际秒数分布没核对）；浅色主题、手机宽度、安卓 / Tauri 壳里没看；任务执行与成长中心的动作结果仍走原来的 `tag(result)`，没换成七态。
+- 当日守卫 + 窗口轮询（F14）：Qoder 的 10:05 来自公开实现（活动 10:00 刷新留 5 分钟），**没有真实 Qoder 账号**核对过下发时刻是否确实在这个点；跨天没验证（23 点后跑、窗口算到次日的情形没走过）；`checkin_after` 只接了 Qoder，其它平台（Trae 9074 之类的冷却）仍只给 `retry_after`。
 
 ## 记录模板
 

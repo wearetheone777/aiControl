@@ -54,6 +54,9 @@ class AdapterResult:
     code: str = ""                  # 平台业务码或 HTTP 状态，落库便于排错
     attempts: int = 1               # 本次调用实际发出的请求数
     retry_after: int = 0            # 秒；>0 表示"到点再试"，runner 不当场重试
+    # 平台明确的"下一次可领 / 开窗"时刻（本地时区 ISO，秒精度）。比 retry_after 更准：
+    # 存的是绝对时间，进程重启、补跑跨轮都不会飘（F14 的 checkin_after）。
+    checkin_after: str = ""
     writes: int = 0                 # 本次调用发出的写请求数（会改变平台状态的那一类），成长中心的每日上限按它累计
     needs_browser: bool = False     # HTTP 通道判断"改走浏览器还有戏"（§3.7 三种条件），runner/通道链据此启用兜底
 

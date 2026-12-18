@@ -64,15 +64,18 @@ def _stream_events(queue: list[dict], owner_id: int | None, write_owner: int | N
             yield _sse({"type": "running", "index": index, "id": item["id"]})
             try:
                 r = scoped(lambda: cs.run_checkin(item["id"]))
-                state = result_state.describe(r.get("result"), r.get("code", ""), r.get("retry_after", 0))
+                state = result_state.describe(r.get("result"), r.get("code", ""), r.get("retry_after", 0),
+                                              checkin_after=r.get("checkin_after"))
                 result = {"ok": r.get("result") in OK_RESULTS, "result": r.get("result"),
                           "gained_points": r.get("gained_points", 0), "message": r.get("message", ""),
-                          "state": state["state"], "state_text": state["text"], "retry_at": state["retry_at"]}
+                          "state": state["state"], "state_kind": state["kind"], "state_text": state["text"],
+                          "retry_at": state["retry_at"]}
             except Exception as e:          # 单个账号出错不影响后面的账号
                 result = {"ok": False, "result": "failed", "message": f"{type(e).__name__}: {e}"}
         if "state" not in result:              # 账号不存在 / 执行抛错：同样按七态给一个失败徽标
             state = result_state.describe(result["result"], "", 0)
-            result = {**result, "state": state["state"], "state_text": state["text"], "retry_at": state["retry_at"]}
+            result = {**result, "state": state["state"], "state_kind": state["kind"],
+                      "state_text": state["text"], "retry_at": state["retry_at"]}
         ok += 1 if result["ok"] else 0
         yield _sse({"type": "result", "index": index, "total": total, "id": item["id"], **result})
     yield _sse({"type": "done", "total": total, "ok": ok})

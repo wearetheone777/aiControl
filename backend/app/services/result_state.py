@@ -30,6 +30,8 @@ STATES = {
 DONE_RESULTS = ("ok", "already")
 NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry")
 SESSION_RESULTS = ("no_session",)
+# "还没到平台开窗时间"的结果码：同属限流态，但文案要跟"被平台限流"分开
+WINDOW_CODES = ("window_closed", "not_open")
 
 
 def state_of(result: str | None, code: str = "") -> str:
@@ -73,21 +75,49 @@ def _now() -> datetime:
     return config.now()
 
 
-def label(state: str, seconds: int = 0) -> str:
-    """带倒计时的状态文字：限流说还剩几分钟，待确认说几分钟后复核。"""
+def label(state: str, seconds: int = 0, code: str = "") -> str:
+    """带倒计时的状态文字：限流说还剩几分钟，待确认说几分钟后复核，未开窗说几分钟后补跑。"""
     text = STATES.get(state, state)
     if state == "limited":
-        return f"限流 {max(1, -(-seconds // 60))} 分钟" if seconds > 0 else "限流（可再试）"
+        if str(code or "") in WINDOW_CODES:          # 平台活动还没到开放时间，和"被限流"分开说
+            return f"未开窗 {span(seconds)}" if seconds > 0 else "未开窗（可再试）"
+        return f"限流 {span(seconds)}" if seconds > 0 else "限流（可再试）"
     if state == "unconfirmed" and seconds > 0:
-        return f"待确认（{max(1, -(-seconds // 60))} 分钟后复核）"
+        return f"待确认（{span(seconds)}后复核）"
     return text
 
 
+def span(seconds: int) -> str:
+    """剩余时间的写法：分钟往上进一位；过了一小时写「N 小时 M 分钟」，整点只写小时。"""
+    minutes = max(1, -(-int(seconds) // 60))
+    if minutes < 60:
+        return f"{minutes} 分钟"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} 小时" if not rest else f"{hours} 小时 {rest} 分钟"
+
+
+def kind_of(state: str, code: str = "") -> str:
+    """给面板的细分口径：未开窗和限流同属七态里的「限流」，但文案与倒计时要分开。"""
+    return "window" if state == "limited" and str(code or "") in WINDOW_CODES else state
+
+
 def describe(result: str | None, code: str = "", retry_after: int = 0, finished_at=None,
-             now: datetime | None = None) -> dict:
-    """一条签到结果 → {state, text, retry_after, retry_at}；retry_at 是到点再试的绝对时间。"""
+             now: datetime | None = None, checkin_after=None) -> dict:
+    """一条签到结果 → {state, text, retry_after, retry_at}；retry_at 是到点再试的绝对时间。
+
+    checkin_after 是适配器 / 守卫给的"开窗时刻"（绝对时间），有它就以它为准——比"跑完 + N 秒"
+    更准，进程重启后也还指得对。
+    """
     state = state_of(result, code)
     current = now or _now()
     seconds = remaining_seconds(retry_after, finished_at, current)
     retry_at = (current + timedelta(seconds=seconds)).isoformat(timespec="seconds") if seconds > 0 else None
-    return {"state": state, "text": label(state, seconds), "retry_after": seconds, "retry_at": retry_at}
+    try:
+        opens = datetime.fromisoformat(str(checkin_after).replace(" ", "T")) if checkin_after else None
+    except ValueError:
+        opens = None
+    if opens is not None:
+        seconds = max(0, int((opens - current).total_seconds()))
+        retry_at = opens.isoformat(timespec="seconds") if seconds > 0 else None
+    return {"state": state, "kind": kind_of(state, code), "text": label(state, seconds, code),
+            "retry_after": seconds, "retry_at": retry_at}

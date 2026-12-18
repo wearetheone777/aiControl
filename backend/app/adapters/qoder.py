@@ -61,6 +61,13 @@ def _seconds_until(hour: int, minute: int) -> int:
     return max(int((target - now).total_seconds()), 0)
 
 
+def _opens_at(hour: int, minute: int) -> str:
+    """今天（UTC+8）指定时刻的绝对时间，落进 checkin_after：补跑按它排，不再靠"跑完 + N 秒"推算。"""
+    now = _now_cn()
+    # 落库和调度都用不带时区的本地时间（和 config.now / 记录里的时间一致），比较时不会撞上 tz-aware
+    return now.replace(hour=hour, minute=minute, second=0, microsecond=0, tzinfo=None).isoformat(timespec="seconds")
+
+
 def select_campaigns(payload, now: float) -> dict:
     """把活动列表分成：发币活动 / 进行中的 / 可领取的 / 本窗口已领的。"""
     rows = payload.get("campaigns") if isinstance(payload, dict) else None
@@ -161,6 +168,7 @@ class QoderAdapter(HttpAdapter):
         wait = _seconds_until(*WINDOW_OPEN)
         if wait:
             return AdapterResult(result="cooldown", code="not_open", retry_after=wait,
+                                 checkin_after=_opens_at(*WINDOW_OPEN),
                                  message="每日 Credits 活动 10:00（UTC+8）刷新，到点再领")
         if hour < LAST_RETRY_HOUR:
             if picked["benefit"]:

@@ -102,9 +102,14 @@ def test_label_shows_minutes_for_limited_and_recheck_for_unconfirmed():
     assert rs.label("limited", 300) == "限流 5 分钟"
     assert rs.label("limited", 150) == "限流 3 分钟"           # 不满一分钟的进一位，不显示 2
     assert rs.label("limited", 61) == "限流 2 分钟"
+    assert rs.label("limited", 7500) == "限流 2 小时 5 分钟"   # 过了一小时改成小时 + 分钟
+    assert rs.label("limited", 3600) == "限流 1 小时"
     assert rs.label("limited", 0) == "限流（可再试）"
     assert rs.label("unconfirmed", 120) == "待确认（2 分钟后复核）"
     assert rs.label("unconfirmed", 0) == "待确认"
+    # 未开窗和限流同属七态里的「限流」，文案要分开
+    assert rs.label("limited", 7500, "window_closed") == "未开窗 2 小时 5 分钟"
+    assert rs.label("limited", 0, "not_open") == "未开窗（可再试）"
     assert rs.label("ok") == "已签"
     assert rs.label("todo") == "今日未签"
     assert rs.label("none") == "无可领"
@@ -115,11 +120,23 @@ def test_label_shows_minutes_for_limited_and_recheck_for_unconfirmed():
 def test_describe_returns_state_text_countdown_and_retry_at():
     done = datetime(2026, 12, 19, 10, 0, 0)
     out = rs.describe("cooldown", "429", 300, done.isoformat(), now=done + timedelta(seconds=120))
-    assert out == {"state": "limited", "text": "限流 3 分钟", "retry_after": 180,
+    assert out == {"state": "limited", "kind": "limited", "text": "限流 3 分钟", "retry_after": 180,
                    "retry_at": "2026-12-19T10:05:00"}
     assert rs.describe("cooldown", "429", 300, done.isoformat(), now=done + timedelta(seconds=900))["retry_at"] is None
-    assert rs.describe(None) == {"state": "todo", "text": "今日未签", "retry_after": 0, "retry_at": None}
+    assert out["kind"] == rs.kind_of("limited", "429")
+    assert rs.describe(None) == {"state": "todo", "kind": "todo", "text": "今日未签",
+                                 "retry_after": 0, "retry_at": None}
     assert rs.describe("ok")["text"] == "已签"
+
+
+def test_describe_prefers_the_absolute_window_time():
+    """守卫给的 checkin_after（绝对时间）优先于"跑完 + N 秒"，进程重启后也指得对。"""
+    done = datetime(2026, 12, 19, 8, 0, 0)
+    out = rs.describe("cooldown", "window_closed", 7500, done.isoformat(),
+                      now=done + timedelta(minutes=10), checkin_after="2026-12-19T10:05:00")
+    assert (out["state"], out["kind"]) == ("limited", "window")
+    assert (out["text"], out["retry_after"], out["retry_at"]) == ("未开窗 1 小时 55 分钟", 6900,
+                                                                  "2026-12-19T10:05:00")
 
 
 # ---- 接口：账号总览里带上七态 ----

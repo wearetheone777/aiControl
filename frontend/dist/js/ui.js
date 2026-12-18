@@ -26,16 +26,24 @@ const tag = (status, text) =>
 // 限流 / 待确认挂 data-until，每 30 秒就地更新剩余分钟，到点后停跳
 function stateTag(a) {
   const key = a.today_state || 'todo';
+  const kind = a.today_state_kind || key;          // window = 还没到平台开窗时间（文案与限流分开）
   const text = a.today_state_text || TAG_TEXT[key] || key;
   const until = a.today_retry_at
-    ? ` data-until="${esc(a.today_retry_at)}" data-kind="${key}" title="到点再试：${esc(fmtDT(a.today_retry_at))}"`
+    ? ` data-until="${esc(a.today_retry_at)}" data-kind="${kind}" title="到点再试：${esc(fmtDT(a.today_retry_at))}"`
     : '';
   return `<span class="tag ${TAG_CLASS[key] || 'gray'}"${until}>${esc(text)}</span>`;
 }
-function countdownText(kind, left) {
+function countdownSpan(left) {
   const minutes = Math.max(1, Math.ceil(left / 60));
-  if (kind === 'limited') return left > 0 ? `限流 ${minutes} 分钟` : '限流（可再试）';
-  return left > 0 ? `待确认（${minutes} 分钟后复核）` : '待确认';
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60), rest = minutes % 60;
+  return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+}
+function countdownText(kind, left) {
+  const span = countdownSpan(left);
+  if (kind === 'window') return left > 0 ? `未开窗 ${span}` : '未开窗（可再试）';
+  if (kind === 'limited') return left > 0 ? `限流 ${span}` : '限流（可再试）';
+  return left > 0 ? `待确认（${span}后复核）` : '待确认';
 }
 function tickCountdowns() {
   document.querySelectorAll('.tag[data-until]').forEach(el => {
