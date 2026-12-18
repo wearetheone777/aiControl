@@ -1,0 +1,100 @@
+# aiControl 迭代总控
+
+> Agent 与维护者共用的**唯一状态文件**：每轮开工先读它，收工必须更新它。
+> 不变量、命令与红线见根目录 [AGENTS.md](../AGENTS.md)；功能清单与验收见 [FEATURE-BACKLOG.md](FEATURE-BACKLOG.md)；分期历史见 [PLAN-github-fusion.md](PLAN-github-fusion.md)；真实联调见 [REAL-WORLD-VERIFICATION.md](REAL-WORLD-VERIFICATION.md)。
+
+## 1. 北极星目标
+
+让 aiControl 成为最省心的本机 AI 平台签到与账号管理台：一套纯 Python 后端覆盖「签到 / 积分 / 任务编排 / 通知 / 网关 / 客户端切换」，在 Tauri 桌面、Android APK、浏览器、Docker 多用户四种形态下都可用、可验证。
+
+近期目标：按 `FEATURE-BACKLOG.md` 的优先级，把 **不依赖真实凭据、不依赖真机** 的 P1 / P2 条目逐项做完并写清验证证据；所有「未验证」项保持如实标注。
+
+## 2. 非目标 / 本轮不做
+
+- 不碰红线（见 AGENTS.md）：不做批量注册、绕过风控、破解验证码、重置设备号、复制非许可代码。
+- 不为了堆功能引入运行时依赖或增大打包体积（不引 Playwright / 浏览器内核 / 带 Rust 扩展的包）。
+- 不未经用户确认改对外 API / 数据格式 / CI / 版本号 / 发布。
+- 不为通过测试而弱化断言；不把未验证写成已验证；不伪造任务进度。
+
+## 3. 当前基线（每轮更新）
+
+- 日期：2026-12-19
+- 分支：`dev`，最新提交 `7fff82c`（第二轮收尾）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **974 项**（README 与提交 `7fff82c` 记录为 974 passed）
+- 本机复跑（2026-12-19 00:34–00:37）：**973 passed, 1 failed**。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——本机 PATH 上的 `bash` 是 WindowsApps 的 WSL bash，不认 `C:\...` 路径（报 `/bin/bash: C:codezcode... No such file or directory`），属环境问题、不是代码缺陷；CI（ubuntu / windows runner）通过。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–60 条）
+
+## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
+
+### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
+
+- [ ] **F13 七态结果机** — P1 / S — 统一 result 枚举与面板徽标；`cooldown` 显示「限流 N 分钟」倒计时与下次重试时间；补单测 + 面板冒烟。
+- [ ] **F14 当日守卫 + 窗口轮询** — P1 / S — `checkin_after` 纳入调度：窗口开放前不强行重试、到点自动补跑（参考 Qoder 10:00 开窗）；补单测。
+- [ ] **F16 age-based 续期** — P1 / S — 刷新令牌满 15 天即续期 + 每 6 小时巡视；客户端管理的账号跳过（续期归属已有）；补单测。
+- [ ] **F48 推理模型工具调用还原** — P1 / M — 识别回复里的工具调用标记并还原为 `tool_calls`；先写清识别规则与回放样例，补单测。
+- [ ] **F05 + F54 跨域合池与多池路由** — P1 / M — 网关按 `cn_first / merge / off` 路由，IPv4 / IPv6 多池；补单测。
+- [ ] **F74 桌面通知** — P2 / S — Tauri notification 插件触发签到失败 / 完成提醒；无 Rust 工具链时先实现并标「未构建验证」。
+- [ ] **F79 网站 i18n（简中 / English）** — P2 / M — 前端文案抽 key，先英文化核心页面。
+- [ ] **F73 桌面托盘** — P1 / M — Tauri 2 tray builder（打开面板 / 立即签到 / 退出）；本机无 Rust 工具链时同上标注。
+- [ ] **F100 Android 登录 WebView** — P1 / M — 可实现；真机验收单列「未验证」。
+
+（队列空了：从 `FEATURE-BACKLOG.md` 里再挑无需真实条件的 ❌ / 🟡 项，先追加到本节再开工。）
+
+### 4.2 第二梯队：开工前必须先问用户
+
+- **F01** CodeArts 真实联调（需真实 AK/SK）。
+- **F20** 真实通知渠道核对（需真实渠道凭据）。
+- **F10** 成长中心事件链完整版（涉及平台条款与写请求上限，需拍板）。
+- **F42** 按号代理（L 级，跨数据模型与网关路由，先给设计再动手）。
+- 任何发版相关：F101 / F102 / F103、版本号、GitHub Release、CI / 发布流程。
+- 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
+
+## 5. 每轮记录（最近在上，保留全部）
+
+### 第三轮（2026-12-19 起）
+
+- 状态：未开始（Agent 接手后从这里开始写）
+
+### 第二轮（2026-12-19 00:09 – 00:33）
+
+- 完成：F76 / F95 运行日志修好并入（脱敏桥接改挂根记录器 + 直接挂 uvicorn 日志器，`test_runlog.py` 32 项）；F30 积分看板分平台（`test_credits_platform.py` 4 项）；F78 首页卡片排序（纯前端）；F55 备份带网关数据（`test_backup_gateway.py` 10 项，复核补 2 项、修多用户覆盖导入跨用户清空缺陷）；运行日志补任务摘要与网关异常；全量 974 项通过。
+- 证据：提交 `7fff82c` / `18f8a2b` / `899e98c` / `7ddb119` / `e18ad97` / `fa7293a` / `88268ae`；`REAL-WORLD-VERIFICATION.md` 第 60 条；多用户面板回归 13 项通过。
+- 未验证 / 遗留：备份导入预览界面没有实际走一遍（只核对了导出预览文字与备份卡片说明）；运行日志补充与 F30 的面板表现只在本机浏览器冒烟，未上真机。
+
+### 第一轮（2026-12-18）
+
+- 完成：F11 任务模板、F21 更多通知渠道（Discord / Slack / 企业微信应用消息 / ntfy）、F45 派生会话 id、F51 自定义出站请求头、F55 / F78 等。
+- 事件：运行日志页（F76 / F95）第一轮做了又撤回（全量里 1 项失败，完整实现留在本地分支 `wip/f76-runlog`，第二轮修好并入）。
+- 证据：`REAL-WORLD-VERIFICATION.md` 第 55–59 条。
+- 教训：全量结果要看 pytest 自己的汇总行与退出码，`| tail` 会把失败吞成 0。
+
+（每轮格式：**完成 / 验证证据（命令、数字、提交）/ 未验证与遗留 / 下一轮计划**。）
+
+## 6. 决策记录（只追加，不改旧条目）
+
+- **D1（2026-12-19）** 后端坚持纯 Python + 标准库 sqlite3，不引 FastAPI / SQLAlchemy / pydantic-core —— Chaquopy 打不进 APK。
+- **D2** 适配器测试一律本地回放；真实接口联调只在 `REAL-WORLD-VERIFICATION.md` 记录，并写明账号与结果。
+- **D3** 需要真实账号 / 真机 / 真实外部端点的验证，由用户提供条件后另行执行；Agent 不自称已验证。
+- **D4** 迭代以 `dev` 分支本地 commit 推进：不 push、不改历史、不删分支；每个可验收增量一个 commit。
+- **D5** 需要拍板或真实条件的条目进第 4.2 节，不阻塞第 4.1 节推进。
+
+## 7. 已知坑（踩过的，别再踩）
+
+- **全量测试看汇总行与退出码**：`| tail` 会吞掉失败（第一轮教训）。存在「单跑过、全量挂」的用例（别的测试改过日志器 propagate），以全量结果为准，查因改实现，不要改断言敷衍。
+- **日志处理器被 uvicorn 清掉**：uvicorn 重配日志会移除既有处理器；每次 `install()` 时补挂，并保证同一条记录只落一次（见 `services/runlog.py` 桥接）。
+- **网关选号池并发**：粘连账号占不到名额时曾原地死循环；轮询计数 `round` 未初始化曾 `KeyError`；改 `gateway/pool.py` 先看 `test_gateway_*` 回归用例。
+- **多用户模式（`AICTRL_AUTH=multi`）**：清理 / 覆盖数据必须按 owner 限定，不能整表 DELETE（曾出过跨用户清空缺陷）。
+- **不要碰真实数据目录**：测试 / 冒烟一律临时数据目录；用户真实库在 `backend/data/`。
+- **Windows 换行**：文件文本模式读写会把换行变 `\r\n`（日志回读丢过一个 `\r`）；写日志 / 读回对比时注意。
+- **本机 WSL bash 导致 `test_deploy_template` 失败**：PATH 里的 `bash` 是 `WindowsApps\bash.exe`（WSL，GNU bash x86_64-pc-linux-gnu），执行 `bash -n C:\...\install_systemd.sh` 时反斜杠被吞、报 No such file or directory。不是代码问题，本机没有 Git Bash，Linux / CI 上通过；不要为它改测试或跳过断言。
+- **前端无构建**：改完刷新浏览器即可；冒烟脚本用 headless Chrome / Edge，本机需已安装。
+
+## 8. 每轮收工清单
+
+- [ ] 相关单测 + 全量 `python -m pytest tests -q` 全绿（记录汇总行数字）
+- [ ] 改了前端 / 接口的：用临时数据目录跑对应浏览器冒烟并记录结果（没条件跑的标「未验证」）
+- [ ] `FEATURE-BACKLOG.md`：该条状态改 ✅ / 🟡 并写验收证据
+- [ ] 新的真实联调 / 未验证项写进 `REAL-WORLD-VERIFICATION.md`
+- [ ] 本文件第 3、4、5 节更新（基线、队列勾选、本轮记录）
+- [ ] 本地 commit（`dev` 分支，不 push）
+- [ ] 受影响的 README / PLAN 同步
