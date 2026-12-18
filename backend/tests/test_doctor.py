@@ -85,3 +85,24 @@ def test_api_returns_doctor_report(monkeypatch):
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True and body["checks"]
+
+
+# ---------------------------------------------------------------- F68 权限诊断
+def test_key_file_mode_warn_threshold():
+    """POSIX 权限位：只有属主可读写才不算过宽。"""
+    assert doctor._mode_warn(0o600) is False
+    assert doctor._mode_warn(0o400) is False
+    assert doctor._mode_warn(0o640) is True
+    assert doctor._mode_warn(0o644) is True
+    assert doctor._mode_warn(0o660) is True
+
+
+def test_doctor_reports_permissions_check():
+    checks: list[dict] = []
+    doctor._permissions(checks)
+    assert len(checks) == 1
+    item = checks[0]
+    assert item["key"] == "permissions" and item["level"] in ("ok", "warn") and item["title"] == "文件权限"
+    # 完整自检里也包含这一项
+    report = doctor.run(include_host=False)
+    assert any(c["key"] == "permissions" for c in report["checks"])

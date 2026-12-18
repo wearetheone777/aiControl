@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from datetime import timedelta
 from pathlib import Path
 
@@ -319,11 +320,37 @@ def _item(key: str, level: str, title: str, message: str, hint: str = "") -> dic
     return {"key": key, "level": level, "title": title, "message": message, "hint": hint}
 
 
+def _mode_warn(mode: int) -> bool:
+    """F68：POSIX 下密钥文件权限是否过宽（同组或其他用户能读到位）。"""
+    return bool(mode & 0o077)
+
+
+def _permissions(checks: list[dict]) -> None:
+    """F68 权限诊断：POSIX 下 .secret.key 应只给属主读写（chmod 600）；Windows 下由用户目录 ACL 保护。"""
+    path = config.SECRET_KEY_PATH
+    if os.name != "posix":
+        checks.append(_item("permissions", "ok", "文件权限",
+                            "Windows 下密钥文件位于用户数据目录，访问由用户配置目录 ACL 控制", ""))
+        return
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        return                                   # 密钥文件不存在时由 secret_key 检查负责报告
+    if _mode_warn(mode):
+        checks.append(_item("permissions", "warn", "文件权限",
+                            f"密钥文件 {path.name} 权限为 {mode:o}，同组或其他用户可读",
+                            f"执行 chmod 600 {path}，避免同机其他账号读到凭据加密密钥"))
+    else:
+        checks.append(_item("permissions", "ok", "文件权限",
+                            f"密钥文件 {path.name} 权限 {mode:o}，仅属主可读写", ""))
+
+
 def run(include_host: bool = True) -> dict:
     """跑一遍检查。include_host=False 用于测试或不需要探测本机客户端的环境。"""
     checks: list[dict] = []
     _data_dir(checks)
     key_ok = _secret_key(checks)
+    _permissions(checks)
     _database(checks)
     _credentials(checks, key_ok)
     if include_host:

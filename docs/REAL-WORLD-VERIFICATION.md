@@ -255,11 +255,15 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 47. **宿主能力探测提速（设置页渲染卡顿修复）**（2026-12-18）：
     - 现象：F77 浏览器验证时发现设置页每次重绘要等约 4.3 秒，`/api/capabilities` 里的 `clients.listening()` 为每个客户端 spec 调 `cdp.version(port)`（HTTP 默认 5 秒超时），本机 WorkBuddy / CodeArts 调试端口没开时 Windows 回环连接要等约 2 秒才失败，两个 spec 合计约 4.1 秒。
     - 修复：`channels/clients.py` 的 `listening()` 先做一次 0.25 秒超时的 TCP `connect_ex` 探测，连不上直接返回 False，连上了再走 CDP `/json/version`。
-    - 验证：`tests/test_clients_probe.py` 2 项（关闭端口 < 1 秒返回 False；本地假 CDP HTTP 服务端口返回 True、无端口为 False）；`host.snapshot()` 本机实测 4.35 秒 → 0.77 秒（两个没开的调试端口各最多 0.25 秒探测 + 进程枚举）；全量 848 项通过。
+    - 验证：`tests/test_clients_probe.py` 2 项（关闭端口 < 1 秒返回 False；本地假 CDP HTTP 服务端口返回 True、无端口为 False）；`host.snapshot()` 本机实测 4.35 秒 → 0.77 秒（两个没开的调试端口各最多 0.25 秒探测 + 进程枚举）；真实浏览器实测设置页整页渲染约 0.72–0.95 秒（修前仅 `/api/capabilities` 就要 4.3 秒）；全量 850 项通过。
 
 48. **总览页卡片显隐偏好（F78）**（2026-12-18）：
     - `app.js`：`DASH_CARDS` 六项与 `hiddenDashCards()` / `dashCardVisible()`（localStorage `aic_dash_cards` 存被隐藏的 key 数组），`toggle-dash-card` 点击切换、改选中态并 toast；`settings.js` 外观卡片加「首页卡片」一组 chip；`dashboard.js` 按 `dashCardVisible` 条件渲染指标卡 / 趋势两图 / 待办与即将过期 / 任务条，两图都被隐藏时不画整行、全部隐藏时显示「首页卡片都已隐藏」及恢复入口。
     - 验证：无后端改动，全量 848 项通过；真实浏览器（headless Edge，临时数据目录）14 项：默认六块齐全、六个开关默认显示、隐藏「待办」「即将过期」后 localStorage 为 `["todo","expiring"]` 且选中态取消、回总览页两张卡不再出现且两张图表 SVG 正常、刷新后偏好保留、六块全隐藏出现兜底提示、重新点亮后六块全回来、无未捕获 JS 错误；全站 7 页冒烟 9 项复跑通过。
+
+49. **doctor 文件权限诊断（F68 部分）**（2026-12-18）：
+    - `services/doctor.py` 新增 `_permissions(checks)`（`key="permissions"`，插在 `secret_key` 之后）：POSIX 下读 `.secret.key` 权限位，`mode & 0o077` 非零（同组 / 其他用户可读）报 warn 并提示 `chmod 600`，否则 ok；Windows 下报 ok 说明由用户配置目录 ACL 控制；密钥不存在时不重复报告（交给 `secret_key` 项）。`_mode_warn(mode)` 为纯函数便于单测。
+    - 验证：`tests/test_doctor.py` 新增 2 项（权限位阈值 0o600/0o400 不告警、0o640/0o644/0o660 告警；`_permissions` 输出结构与完整自检包含该项）；原有 test_doctor 7 项全部通过；全量 850 项通过；CLI `doctor` 实测 14 项检查 / 0 失败。
 
 ## 实测覆盖到的平台（真实）
 
