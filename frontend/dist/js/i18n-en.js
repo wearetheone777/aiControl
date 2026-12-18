@@ -465,7 +465,121 @@ window.AIC_I18N_EN = {
     "任务正在运行，等上一次跑完再试": "The task is still running — wait for it to finish",
     "从 HAR 文件猜一份": "Draft one from a HAR file",
     "选择 HAR 文件": "Choose HAR file",
-    "在浏览器开发者工具的「网络」面板里操作一遍签到，右键「另存为 HAR」，再选进来：按地址认出签到 / 查余额的接口，把凭据换成占位符，填好下面的表单——过目改完再保存。文件只在本地解析，不会保存。": "Check in once in your browser with DevTools' Network panel open, right-click → \"Save all as HAR\", then pick that file here: the sign-in and balance endpoints are picked out by their URLs and credentials become placeholders, filling in the form below — review, adjust, then save. The file is parsed locally and is never stored."
+    "在浏览器开发者工具的「网络」面板里操作一遍签到，右键「另存为 HAR」，再选进来：按地址认出签到 / 查余额的接口，把凭据换成占位符，填好下面的表单——过目改完再保存。文件只在本地解析，不会保存。": "Check in once in your browser with DevTools' Network panel open, right-click → \"Save all as HAR\", then pick that file here: the sign-in and balance endpoints are picked out by their URLs and credentials become placeholders, filling in the form below — review, adjust, then save. The file is parsed locally and is never stored.",
+    "发放积分": "Points grant",
+    "活动奖励": "Event bonus",
+    "订阅": "Subscription",
+    "每日签到": "Daily check-in",
+    "每日登录赠送": "Daily login bonus",
+    "成长计划奖励": "Growth plan bonus",
+    "奖励": "Reward",
+    "免费发放": "Free grant",
+    "浏览器": "Browser",
+    "今日已签到": "Checked in today",
+    "无活动": "No activity",
+    "签到失败": "Check-in failed",
+    "冷却中": "Cooling down",
+    "通道拦截": "Blocked by channel",
+    "未知错误": "Unknown error",
+    "模型调用消耗": "Model call usage",
+    "消耗": "Spent",
+    "查询失败": "Query failed",
+    "积分包": "Points packages",
+    "到期日": "Expiry date",
+    "类型": "Type",
+    "剩余": "Remaining",
+    "总额": "Total",
+    "已用": "Used",
+    "状态": "Status",
+    "没有未用完的积分包": "No unused points packages",
+    "消耗记录": "Usage records",
+    "时间": "Time",
+    "变动": "Change",
+    "这段时间没有消耗记录": "No usage records in this period",
+    "发放记录": "Grant records",
+    "来源": "Source",
+    "这段时间没有发放记录": "No grants in this period",
+    "可用积分": "Available points",
+    "总积分 / 已用": "Total / used",
+    "订阅账号": "Subscribed account",
+    "平台口径": "As reported by the platform",
+    "未用完积分包": "Packages still in use",
+    "平台发放记录": "Grants from the platform",
+    "平台实时": "Live (platform)",
+    "本地快照": "Local snapshot",
+    "本地记账": "Local ledger",
+    "暂无记录": "No records yet",
+    "用户名未获取": "Username not available",
+    "不可用": "Unavailable",
+    "仅本地记录": "Local records only",
+    "平台真实数据": "Live platform data",
+    "平台读取失败": "Platform read failed",
+    "这个平台暂未提供平台真实积分明细，下面显示本地记录。": "This platform doesn't offer a real points breakdown yet; local records are shown below.",
+    "改名": "Rename",
+    "签到明细": "Check-in details",
+    "用户名：": "Username: ",
+    "未获取": "Not available",
+    "当前通道：": "Current channel: ",
+    "平台状态：": "Platform status: ",
+    "最近成功：": "Last success: ",
+    "平台真实积分": "Real points (platform)",
+    "来自平台接口 · 实时": "From the platform API · live",
+    "该平台暂未提供平台明细接口": "This platform doesn't offer a points detail API yet",
+    "本地记录概览": "Local records at a glance",
+    "本地已知余额": "Locally known balance",
+    "平台快照": "Platform snapshot",
+    "本地流水推算": "Derived from the local ledger",
+    "本期累计": "This period",
+    "连续签到": "Streak",
+    "本机按签到记录数": "Counted locally from check-in records",
+    "平台上报": "Reported by the platform",
+    "还没有真实账号的积分数据：添加账号或跑一次「刷新余额」后会出现在这里": "No points data from real accounts yet: add an account or run “Refresh balance” once and it shows up here",
+    "只看这个平台的账号": "Show only this platform's accounts",
+    "还没有积分流水": "No points ledger entries yet",
+    "按本地记账流水，不是平台逐笔流水": "Based on the local ledger, not the platform's per-transaction records",
+    "未来 60 天没有会过期的积分": "No points expiring in the next 60 days",
+    "从今天起 60 天，格子里是几号": "The next 60 days from today; each cell is a day of the month",
+    "7 天内": "Within 7 days",
+    "8–30 天": "8–30 days",
+    "31–60 天": "31–60 days",
+    "悬停看当天有哪些账号的积分过期": "Hover to see whose points expire that day",
+    "全部通道": "All channels",
+    "过期": "Expiry",
+    "调整": "Adjustment",
+    "签到奖励": "Check-in reward",
+    "平台没报过期日，按该平台公开的积分时效规则估算": "The platform reports no expiry date; estimated from the platform's published points validity rule",
+    "估算": "Estimated",
+    "已提醒": "Reminded",
+    "未提醒": "Not reminded",
+    "本地记账流水": "Local ledger",
+    "30 天内将过期": "Expiring within 30 days",
+    "7 天内将过期": "Expiring within 7 days",
+    "已发送提醒": "Alerts sent",
+    "同一笔积分只提醒一次": "Each points entry is alerted only once",
+    "分平台概览": "By platform",
+    "点卡片只看该平台的账号": "Click a card to show only that platform's accounts",
+    "本地记账流水的获得与消耗": "Gains and spending from the local ledger",
+    "到期日历 · 未来 60 天": "Expiry calendar · next 60 days",
+    "颜色越深将过期的积分越多": "Darker cells mean more points expiring",
+    "红 ≤ 7 天，橙 ≤ 30 天": "red ≤ 7 days, orange ≤ 30 days",
+    "平台通道": "Platform channels",
+    "切换通道筛选账号": "Switch channel to filter accounts",
+    "账号列表": "Accounts",
+    "搜索账号名称 / 平台 / #ID…": "Search account name / platform / #ID…",
+    "还没有真实账号：先在「账号详情」页添加或从本机客户端导入": "No real accounts yet: add one on the “Accounts” page or import from the local client",
+    "签到 / 抽奖 / 余额校准的本地记录（不是平台逐笔流水）": "Local records of check-ins / lotteries / balance adjustments (not the platform's per-transaction records)",
+    "余额": "Balance",
+    "暂无流水": "No ledger entries yet",
+    "过期清单（全部账号）": "Expiry list (all accounts)",
+    "红色 ≤ 7 天": "Red ≤ 7 days",
+    "橙色 ≤ 30 天": "Orange ≤ 30 days",
+    "导出签到记录 CSV": "Export check-in records CSV",
+    "过期日": "Expiry",
+    "暂无过期积分": "No expiring points",
+    "修改账号名称": "Rename account",
+    "账号名称（用于区分多个账号，最长 40 字）": "Account name (tells accounts apart, up to 40 characters)",
+    "账号名称不能为空": "Account name can't be empty",
+    "账号名称已修改": "Account name changed"
   },
   "pattern": [
     [
@@ -647,7 +761,10 @@ window.AIC_I18N_EN = {
     ],
     [
       "^积分 · (.+)$",
-      "points · $1"
+      "points · $1",
+      [
+        1
+      ]
     ],
     [
       "^全选当前 (.+?) 个$",
@@ -683,6 +800,10 @@ window.AIC_I18N_EN = {
     [
       "^(.+) 成功$",
       "$1 OK"
+    ],
+    [
+      "^(\\d+) 成功 / (\\d+) 失败$",
+      "$1 succeeded / $2 failed"
     ],
     [
       "^(.+) 失败$",
@@ -969,6 +1090,176 @@ window.AIC_I18N_EN = {
     [
       "^第 (\\d+) 项$",
       "item $1"
+    ],
+    [
+      "^平台真实积分读取失败：(.+)$",
+      "Failed to read real points from the platform: $1",
+      [
+        1
+      ]
+    ],
+    [
+      "^(-?\\d+) 天$",
+      "$1 days"
+    ],
+    [
+      "^技能 (.+)$",
+      "Skill $1"
+    ],
+    [
+      "^近 (\\d+) 天共 (\\d+) 笔，合计消耗 ([\\d.]+) 积分$",
+      "Last $1 days: $2 entries, $3 points used in total"
+    ],
+    [
+      "^显示最近 (\\d+) 笔$",
+      "showing the latest $1"
+    ],
+    [
+      "^近 (\\d+) 天共 (\\d+) 笔$",
+      "Last $1 days: $2 entries"
+    ],
+    [
+      "^(\\d+) 个未用完$",
+      "$1 not used up"
+    ],
+    [
+      "^只显示最早到期的 (\\d+) 个$",
+      "only the $1 earliest to expire are shown"
+    ],
+    [
+      "^平台实时余额（整数显示 ([\\d.—]+)）$",
+      "Live platform balance (shown as a whole number: $1)"
+    ],
+    [
+      "^另有 (\\d+) 个已用完$",
+      "$1 more already used up"
+    ],
+    [
+      "^近 (\\d+) 天消耗$",
+      "Used in the last $1 days"
+    ],
+    [
+      "^(\\d+) 笔$",
+      "$1 entries"
+    ],
+    [
+      "^近 (\\d+) 天发放$",
+      "Granted in the last $1 days"
+    ],
+    [
+      "^数据直接来自平台接口（quota_overview / records/usage / records/charge），只读查询、不消耗积分；抓取于 (.+)。$",
+      "Data comes straight from the platform API (quota_overview / records/usage / records/charge); read-only queries that cost no points; fetched at $1."
+    ],
+    [
+      "^数据直接来自平台接口（余额接口），只读查询、不消耗积分；抓取于 (.+)。$",
+      "Data comes straight from the platform API (balance endpoint); read-only queries that cost no points; fetched at $1."
+    ],
+    [
+      "^账号 #(.+)$",
+      "Account #$1"
+    ],
+    [
+      "^账号 #(\\d+) (.+)$",
+      "Account #$1 $2"
+    ],
+    [
+      "^（#(\\d+) · (.+)）$",
+      "(#$1 · $2)",
+      [
+        2
+      ]
+    ],
+    [
+      "^来自本机签到与流水（账号 #(\\d+)，不是平台实时值）$",
+      "From local check-ins and the ledger (account #$1, not live platform values)"
+    ],
+    [
+      "^(\\d+) 个账号( · (\\d+) 个启用)?$",
+      "$1 account(s)$2",
+      [
+        2
+      ]
+    ],
+    [
+      "^(\\d+) 个启用$",
+      "$1 enabled"
+    ],
+    [
+      "^(\\d+) 个账号余额未知$",
+      "$1 account(s) with unknown balance"
+    ],
+    [
+      "^近 (\\d+) 天$",
+      "Last $1 days"
+    ],
+    [
+      "^([\\d,]+) 将过期$",
+      "$1 expiring"
+    ],
+    [
+      "^(\\d+) 天内无过期$",
+      "Nothing expires within $1 days"
+    ],
+    [
+      "^(\\d{4}-\\d\\d-\\d\\d)：获得 ([\\d,]+) · 消耗 ([\\d,]+)$",
+      "$1: gained $2 · spent $3"
+    ],
+    [
+      "^获得 ([\\d,]+)$",
+      "Gained $1"
+    ],
+    [
+      "^消耗 ([\\d,]+)$",
+      "Spent $1"
+    ],
+    [
+      "^(\\d{4}-\\d\\d-\\d\\d)：([\\d,]+) 积分过期$",
+      "$1: $2 points expire"
+    ],
+    [
+      "^(\\d{4}-\\d\\d-\\d\\d)：没有过期$",
+      "$1: nothing expires"
+    ],
+    [
+      "^(.+) 等$",
+      "$1 etc.",
+      [
+        1
+      ]
+    ],
+    [
+      "^仅 (.+)$",
+      "Only $1"
+    ],
+    [
+      "^(\\d+) 个真实账号，已知余额合计 ([\\d,]+)(（(\\d+) 个账号余额未知）)?$",
+      "$1 real account(s), known balance totals $2$3",
+      [
+        3
+      ]
+    ],
+    [
+      "^（(\\d+) 个账号余额未知）$",
+      " ($1 with unknown balance)"
+    ],
+    [
+      "^当前 (\\d+) 个真实账号（演示数据不显示）$",
+      "currently $1 real account(s) (demo data isn't shown)"
+    ],
+    [
+      "^近 (\\d+) 天每日积分进出$",
+      "Daily points in and out, last $1 days"
+    ],
+    [
+      "^(\\d+) 笔为规则估算$",
+      "$1 estimated by rule"
+    ],
+    [
+      "^账号「(.+)」签到通道已设为「(.+)」$",
+      "Check-in channel for “$1” set to “$2”",
+      [
+        2
+      ]
     ]
   ]
 };

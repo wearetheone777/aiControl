@@ -134,8 +134,8 @@ function creditsAccountRow(x, selectedId) {
       data-act="credits-select" data-arg="${a.id}" aria-pressed="${a.id === selectedId}" title="${esc(a.alias)} · ${esc(a.platform_name || a.platform)} · #${a.id}">
     ${avatar(a.alias, a.platform)}
     <span class="pts-account-main">
-      <b>${esc(a.alias)}${status}</b>
-      <small class="pts-uname">${a.username ? '@' + esc(a.username) : '用户名未获取'}</small>
+      <b><span data-i18n-skip>${esc(a.alias)}</span>${status}</b>
+      <small class="pts-uname"${a.username ? ' data-i18n-skip' : ''}>${a.username ? '@' + esc(a.username) : '用户名未获取'}</small>
       <small>${esc(a.platform_name || a.platform)} · #${a.id} · ${esc(crChannelLabel(a))} · ${esc(crTodayLabel(a))}</small>
     </span>
     <span class="pts-account-value"><b>${pts}</b><small>${source}</small></span>
@@ -170,8 +170,8 @@ function creditsSelectedCard(x) {
   return `<div class="card pts-detail">
     <div class="card-h" style="align-items:flex-start;flex-wrap:wrap;gap:8px">
       <div class="pts-detail-title">${avatar(a.alias, a.platform)}
-        <div><h2>${esc(a.alias)}${a.status !== 'active' ? ' ' + tag(a.status) : ''}</h2>
-          <small class="pts-uname">${a.username ? '@' + esc(a.username) : '用户名未获取'}</small>
+        <div><h2><span data-i18n-skip>${esc(a.alias)}</span>${a.status !== 'active' ? ' ' + tag(a.status) : ''}</h2>
+          <small class="pts-uname"${a.username ? ' data-i18n-skip' : ''}>${a.username ? '@' + esc(a.username) : '用户名未获取'}</small>
           <small>${esc(a.platform_name || a.platform)} · 账号 #${a.id} · ${esc(crTodayLabel(a))}</small></div></div>
       <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn sm ghost" type="button" data-act="credits-rename" data-id="${a.id}" data-alias="${esc(a.alias)}">${Icon('file', 12)}改名</button>
@@ -182,8 +182,8 @@ function creditsSelectedCard(x) {
     <div class="card-b">
       <div class="pts-detail-banner">
         <span>${sourceTag}</span>
-        <span>账号 <b>${esc(a.alias)}</b>（#${a.id} · ${esc(a.platform_name || a.platform)}）</span>
-        <span>用户名：<b>${a.username ? '@' + esc(a.username) : '未获取'}</b></span>
+        <span>账号 <b data-i18n-skip>${esc(a.alias)}</b>（#${a.id} · ${esc(a.platform_name || a.platform)}）</span>
+        <span>用户名：<b${a.username ? ' data-i18n-skip' : ''}>${a.username ? '@' + esc(a.username) : '未获取'}</b></span>
         <span>当前通道：<b>${esc(crChannelLabel(a))}</b></span>
         <span>平台状态：<b>${esc(a.status)}</b></span>
         ${latest ? `<span>最近成功：<b>${esc(latest.date)}</b>${latest.gained ? `（+${latest.gained}）` : ''}</span>` : ''}
@@ -320,7 +320,7 @@ async function pageCredits() {
   const ledgerRows = (_creditsLedgerAll ? ledger : ledger.filter(x => x.account_id === _creditsSel)).map(x => {
     const [cls, name] = REASON[x.reason] || ['gray', x.reason];
     const a = acctMap.get(x.account_id);
-    const acct = a ? `<div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b>
+    const acct = a ? `<div class="cell-person">${avatar(a.alias, a.platform)}<div><b data-i18n-skip>${esc(a.alias)}</b>
         <small>${esc(a.platform_name || a.platform)} · #${a.id}</small></div></div>`
       : `<span class="muted">账号 #${x.account_id ?? '—'}</span>`;
     return `<tr>
@@ -335,7 +335,7 @@ async function pageCredits() {
 
   const tone = lv => (lv === 'red' ? 'var(--danger)' : lv === 'orange' ? 'var(--warn)' : 'var(--text)');
   const erows = exp.map(x => `<tr>
-      <td><div class="cell-person">${avatar(x.alias, x.platform)}<div><b>${esc(x.alias)}</b><small>${esc(x.platform)}</small></div></div></td>
+      <td><div class="cell-person">${avatar(x.alias, x.platform)}<div><b data-i18n-skip>${esc(x.alias)}</b><small>${esc(x.platform)}</small></div></div></td>
       <td class="num" style="font-weight:600;color:${tone(x.level)}">${x.points}</td>
       <td class="num muted">${x.expire_at}${x.estimated ? `<span class="chip" style="margin-left:6px" title="平台没报过期日，按该平台公开的积分时效规则估算">估算</span>` : ''}</td>
       <td>${tag(x.level, x.days_left + ' 天')}</td>

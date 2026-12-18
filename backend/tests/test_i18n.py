@@ -146,6 +146,12 @@ assert.strictEqual(t('已停止：已出结果 3 项，后面的没有执行'), 
 assert.strictEqual(t('任务正在运行，等上一次跑完再试'), 'The task is still running — wait for it to finish');
 assert.strictEqual(t('成长中心 · 第 1 项'), 'Growth Center · item 1');
 assert.strictEqual(t('已中止：成功 1 · 失败 1 · 共 3'), 'Stopped: 1 succeeded · 1 failed · 3 in total');
+// F79 补：积分中心（pages/credits.js）。带插值的整句走正则样式；「N 成功 / M 失败」排在更宽的「(.+) 失败」前面才轮得到
+assert.strictEqual(t('近 30 天共 12 笔，合计消耗 456.7 积分 · 显示最近 15 笔'), 'Last 30 days: 12 entries, 456.7 points used in total · showing the latest 15');
+assert.strictEqual(t('3 成功 / 1 失败'), '3 succeeded / 1 failed');
+assert.strictEqual(t('账号 #12 主号'), 'Account #12 主号');                      // 账号名是用户起的，原样留着
+assert.strictEqual(t('积分 · 1 个账号余额未知'), 'points · 1 account(s) with unknown balance');
+assert.strictEqual(t('2026-12-25：1,234 积分过期 · 主号（500）、工作号（734） 等'), '2026-12-25: 1,234 points expire · 主号（500）、工作号（734） etc.');
 """, "utf-8")
     out = subprocess.run([NODE, str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert out.returncode == 0, out.stderr
