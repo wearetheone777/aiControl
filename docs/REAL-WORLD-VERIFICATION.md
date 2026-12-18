@@ -227,6 +227,21 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 面板「通知与平台」新增「诊断包」卡片，按钮带会话 / 令牌头取 zip 并按 `Content-Disposition` 文件名下载（toast 显示文件名）。
     - 验证：`tests/test_diagnostics.py` 3 项（zip 文件清单与结构 / 凭据、通知密码、Webhook 地址、网关 Key 明文与前缀均不进包 / 邮箱打码 / 平台×状态计数不含别名 / 下载接口的 `application/zip` 与附件文件名）；全量 831 项通过；真实浏览器（headless Edge，临时数据目录）5 项：设置页渲染卡片与说明、点击导出后 toast 显示 `诊断包已导出：aicontrol-diagnostics-20261218-220250.zip`、无错误提示、无未捕获 JS 错误。
 
+42. **备份导出预览与不含凭据的导出（F81）**（2026-12-18）：
+    - `backup_service.plan(include_credentials)` + `POST/GET /api/backup/plan`（导出预览，只读）：账号数、其中带凭据 / 没填凭据的数量、设置项数、自定义平台数；`include_credentials` 非布尔回 422。
+    - `backup_service.export(passphrase, include_credentials=True)`：`include_credentials=false` 时账号行凭据留空（保留 `has_credential` 标记），通知密钥类设置（`SECRET_KEYS`：SMTP 密码、各类 Webhook / Token / SendKey）不读不导，非密钥设置照常；负载与信封 summary 记 `includes_credentials` / `credentials`；导出文件仍用口令加密。`preview()` 回报 `includes_credentials` 与 `accounts_with_credentials`，还原预览文案标明「不含凭据 / 含凭据（n 个）」；不含凭据的备份还原后账号创建为无凭据（面板显示未配置凭据），密钥设置不会被带回来。
+    - 面板备份卡片：新增「包含账号凭据与通知密钥」勾选（默认勾）；点「导出备份文件」先弹「导出预览」弹窗（账号 / 设置 / 自定义平台 / 凭据 四格 + 安全提示），「确认导出」才加密下载；导入预览的账号小字显示含/不含凭据，不含凭据时给出提示。
+    - 验证：`tests/test_backup_export.py` 4 项（plan 计数与不含凭据导出不含 token / 密码 / Webhook、信封里搜不到明文、full 与 bare 的 preview 凭据标记、导入不含凭据备份后账号无凭据且密钥设置未还原、API 导出文案与 422 校验）+ 原有 test_custom 33 项全部通过；全量 835 项通过；真实浏览器（headless Edge，临时数据目录）12 项：默认勾选、口令为空提示、取消勾选后预览显示「不包含 / 只导元数据 / 不含通知密码 / 可以放心分享配置文件」、确认后 toast「已导出（不含凭据）…仅元数据」、勾回后预览显示「包含 / 其中 1 个带凭据 / 请保管好」、确认后 toast「已导出：账号 1 个」、取消可关闭、无未捕获 JS 错误；导出预览弹窗截图核对。
+
+43. **日报内容增强（F22）**（2026-12-18）：
+    - `notifier.report_message` 新增三行（缺数据时不出）：**近 7 天积分**（含今天，`point_ledgers` 窗口内正负和：获得 / 消耗 / 净）、**最长连登**（今天 `ok` / `already` 签到记录里 `streak_days` 最大且 > 1 的账号）、**下次任务 / 等待补跑**（启用任务里最早的 `next_run`；若 `retry_at` 不晚于 `next_run` 则写「等待补跑：name · MM-DD HH:MM」）；原有今日积分、需要处理、即将过期、成长中心行不变。
+    - 验证：`tests/test_report_extra.py` 4 项（近 7 天窗口外流水不计 / 连登天数 / 最早启用任务 / 停用任务不参与 / 无数据不出行且 1 天不算连登 / retry_at 优先记为等待补跑 / 昨天记录不参与最长连登）；原有 test_notify 全部通过；全量 843 项通过。
+
+44. **网关账号级测活与一键复活（F53 部分）**（2026-12-18）：
+    - `pool.revive_account(id)`：清掉该账号冷却 / 熔断计数并清各池 trips（不在冷却时幂等返回「当前没有冷却」）；`pool.probe_account(id)`：只读 probe 一次，通过即解除冷却 + 记 `gateway_recovered` 通知（不在冷却时不重复通知），`no_session` 标账号失效、`restricted` 标受限，其余结果如实回报，探测异常返回 error 不抛；账号不存在 / 回收站 / 不在当前 owner 作用域 → LookupError。
+    - 接口 `POST /api/gateway/pool-health/{id}/revive`、`POST /api/gateway/pool-health/{id}/probe`（404 账号不存在）；面板「账号池健康」表新增「操作」列：冷却中的账号有「解除冷却」（confirm 确认）与「测活」，可用 / 忙碌 / 余额不足账号有「测活」，按钮 loading 后 toast 并刷新面板。
+    - 验证：`tests/test_gateway_health.py` 新增 4 项（复活幂等与 404 / 测活通过解除冷却并通知、未冷却不通知、no_session 标失效保留冷却 / 接口契约与回收站 404 / 多用户 owner 隔离）；全量 843 项通过；真实浏览器（headless Edge，临时数据目录 + mock 凭据账号）实测网关页 27 项：冷却账号同时出现「测活」「解除冷却」、点「测活」toast「测活通过：「验证测活」登录态正常，已解除冷却」并刷新为可用且不再有解除冷却、点「解除冷却」toast「已解除「验证冷却」的冷却，放回账号池」后健康表不再显示冷却，其余请求日志筛选 / 分页 / 用量图切换均通过。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

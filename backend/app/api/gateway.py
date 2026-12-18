@@ -87,6 +87,24 @@ def gateway_pool_health(request, body: dict):
     return pool.health()
 
 
+@endpoint("/api/gateway/pool-health/{account_id}/revive", methods=("POST",))
+def gateway_pool_revive(request, body: dict):
+    """F53 一键复活：手动解除该账号的冷却 / 熔断计数，放回账号池。"""
+    try:
+        return pool.revive_account(path_int(request, "account_id"))
+    except LookupError:
+        raise ApiError(404, "账号不存在") from None
+
+
+@endpoint("/api/gateway/pool-health/{account_id}/probe", methods=("POST",))
+def gateway_pool_probe(request, body: dict):
+    """F53 账号级测活：对指定账号做一次只读 probe；通过即解除冷却并通知。"""
+    try:
+        return pool.probe_account(path_int(request, "account_id"))
+    except LookupError:
+        raise ApiError(404, "账号不存在") from None
+
+
 @endpoint("/api/gateway/requests")
 def gateway_requests(request, body: dict):
     """F52 请求日志：每请求一行（TTFT / 耗时 / token 速率 / 账号 / Key），支持筛选与分页。"""

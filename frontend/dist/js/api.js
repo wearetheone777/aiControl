@@ -114,7 +114,8 @@ const API = {
   updatePlatform: (key, body) => API.put('/api/platforms/' + encodeURIComponent(key), body),
   deletePlatform: key => API.del('/api/platforms/' + encodeURIComponent(key)),
   testPlatform: (key, body) => API.post('/api/platforms/' + encodeURIComponent(key) + '/test', body),
-  exportBackup: passphrase => API.post('/api/backup/export', { passphrase }),
+  backupPlan: include => API.post('/api/backup/plan', { include_credentials: !!include }),
+  exportBackup: (passphrase, include_credentials = true) => API.post('/api/backup/export', { passphrase, include_credentials }),
   previewBackup: (file, passphrase) => API.post('/api/backup/preview', { file, passphrase }),
   importBackup: (file, passphrase, mode) => API.post('/api/backup/import', { file, passphrase, mode }),
   // 桌面能力：宿主能力矩阵与通道开关、WorkBuddy 密钥、客户端代发自检、留证截图、界面点击校准
@@ -136,6 +137,8 @@ const API = {
   gatewayUsage: days => API.get('/api/gateway/usage?days=' + (days || 7)),
   gatewayRequests: (params = {}) => API.get('/api/gateway/requests' + csvQuery(params)),
   gatewayPoolHealth: () => API.get('/api/gateway/pool-health'),
+  gatewayPoolRevive: id => API.post('/api/gateway/pool-health/' + id + '/revive'),
+  gatewayPoolProbe: id => API.post('/api/gateway/pool-health/' + id + '/probe'),
   // 登录态切换：客户端检出、建档、切换、回滚、绑定账号
   switcherClients: () => API.get('/api/switcher/clients'),
   switcherSnapshot: body => API.post('/api/switcher/snapshot', body),

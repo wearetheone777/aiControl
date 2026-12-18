@@ -61,9 +61,9 @@
 | 账号回收站 | 删除=软删除（30 天可恢复，回到删除前状态），到期自动彻底删除；回收站页恢复/彻底删除/清空（F61） |
 | 网关恢复加速 | 冷却账号按间隔只读测活，登录态恢复提前放回池子并通知（F46）；通知瞬时失败 5 分钟自动重发、封顶 2 次（F24） |
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
-| 数据与运维 | doctor 自检、口令加密跨机备份、定时自动备份与一键还原、加密备份导入预览、诊断包导出、截图留证、CLI（scan/import/probe/checkin/doctor） |
+| 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览、诊断包导出、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 831 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 843 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
 
 ---
 
@@ -108,7 +108,7 @@
 |---|---|---|---|---|---|---|
 | F20 | 真实渠道发送核对（邮件 / 飞书 / 企业微信等） | 🟡 有实现，有真实凭据未核对 | Sitoi/dailycheckin、ggzhzc | P0 | S | 需要用户提供至少一个真实渠道；核对各渠道的请求格式与响应判定，补发送失败告警 |
 | F21 | 更多通知渠道：QQ 官方机器人、Bark 分组、企业微信应用消息、钉钉加签、Discord/Slack | 🟡 9 个渠道已覆盖主流 | Sitoi、ggzhzc | P2 | S | 按需添加；每个渠道补本地回放测试 |
-| F22 | 通知内容增强：签到资产与收益趋势、连登天数、下次执行时间 | 🟡 日报已有 | king78big、NextAgentX | P2 | S | 日报加"近 7 天积分进出 / 到期提醒汇总 / 即将过期" |
+| F22 | 通知内容增强：签到资产与收益趋势、连登天数、下次执行时间 | ✅ 日报新增：近 7 天积分进出（获得 / 消耗 / 净，窗口内无流水不出行）、最长连登（今天已签账号里 streak_days 最大且 >1）、下一次任务（启用任务里最早的 next_run；有更早的 retry_at 时写「等待补跑」）；原有的今日积分 / 需要处理 / 即将过期汇总保留 | king78big、NextAgentX | P2 | S | 2026-12-18 完成，tests/test_report_extra.py 4 项 |
 | F23 | 异常红牌告警 + 失败原因日志（账号级、一次告警后静默） | ✅ | DewellNaa、ggzhzc | — | — | 已有 `no_session`/`restricted`/`checkin_failed` 去重 |
 | F24 | 通知渠道真实发送失败时的重试与降级 | ✅ 瞬时错误同步重试一次（3ad78e6）+ 面板手动重发；异步重试已做：瞬时失败自动排 5 分钟后的重发（最多 2 次，4xx 配置类不排），成功直接转 sent 并清排队，面板显示「自动重试 n/2」 | Sitoi | P2 | S | 验收：tests/test_notify_retry.py 8 项 |
 
@@ -118,7 +118,7 @@
 |---|---|---|---|---|---|---|
 | F30 | 积分看板升级：KPI / 趋势 / 日热度 / 到期日历分平台互不混装 | 🟡 有合计趋势与过期清单，缺分平台/日热度 | TraeWorkAssistant、NextAgentX | P1 | M | 分平台卡片 + 月底到期日历 + 每日新增柱状图 |
 | F31 | 积分包逐包明细（Qoder / WorkBuddy / MiniMax 套餐余量与到期） | 🟡 百度搭子已完整接入并在积分中心 / 账号详情渲染积分包表格与逐笔流水（F110）；Trae 已带总额/已用，其他平台待补逐包接口 | TraeWorkAssistant、CreditDaddy | P1 | M | 读平台 resource-summary 的 packages 字段，展示「今日 / 长期 / 赠送包」三腿 |
-| F32 | 用量与限流透视：账号 × 模型限流状态、冷却倒计时、余额护栏提示 | ✅ 网关页「账号池健康」面板：每个网关池账号一行——状态（可用 / 冷却中 / 忙碌 / 余额不足 / 缺凭据 / 登录失效 / 账号受限 / 已停用）、余额与保留阈值、冷却原因 + 恢复倒计时 + 下次测活 ETA、在途并发 / 上限、近 7 天成功率 / 平均延迟、最近一次失败码与原因；`GET /api/gateway/pool-health`，多用户按 owner 隔离；模型级限流探测（F53）仍未做 | NextAgentX、yreidev | P1 | M | 2026-12-18 完成，tests/test_gateway_health.py 4 项 |
+| F32 | 用量与限流透视：账号 × 模型限流状态、冷却倒计时、余额护栏提示 | ✅ 网关页「账号池健康」面板：每个网关池账号一行——状态（可用 / 冷却中 / 忙碌 / 余额不足 / 缺凭据 / 登录失效 / 账号受限 / 已停用）、余额与保留阈值、冷却原因 + 恢复倒计时 + 下次测活 ETA、在途并发 / 上限、近 7 天成功率 / 平均延迟、最近一次失败码与原因；`GET /api/gateway/pool-health`，多用户按 owner 隔离；每行可「测活」或「解除冷却」（见 F53） | NextAgentX、yreidev | P1 | M | 2026-12-18 完成，tests/test_gateway_health.py 8 项 |
 | F33 | 网关用量按模型/账号的 P50/P95 与费用估算 | ✅ | yreidev | — | — | 已有 P50/P95；费用估算可按平台积分倍率补 |
 | F34 | 积分规则估算更精确：Qoder 当日窗口、MiniMax 30 天、WorkBuddy 月底清零 | ✅ | 88lin、zaoba | — | — | 已实现 |
 | F35 | Token / 上下文用量统计（本地调用日志） | ✅ 用量聚合补上缓存命中维度（totals / 按池 / 按模型 / 按账号 / 按 Key / 每日都带 cached_tokens）；按池 / 模型 / 账号 / Key 表格展示入词 / 出词 / P50 / P95 / 失败；每日趋势可在「请求数 / 出词 tokens」之间切换；请求日志显示每请求的入 / 出 tokens 与输出速率（tok/s，按首字后的解码时间算） | TraeWorkAssistant、NextAgentX | P2 | S | 2026-12-18 完成，tests/test_gateway_logs.py |
@@ -140,7 +140,7 @@
 | F50 | 企业号模型目录：按账号拉取企业开通模型，只派给有该模型的号 | ❌ | yreidev | P2 | M | 企业号专属模型（如 Claude）自动路由 |
 | F51 | 对话隐私头（`X-Private-Data`） | ❌ | yreidev | P2 | S | 上游可配置，默认发送"禁止用对话做训练" |
 | F52 | 网关观测：每请求一行表格日志（TTFB / token 速率 / uid）、`/healthz` 标识、请求日志筛选 | ✅ 面板「请求日志」每请求一行（时间 / 池·模型 / 账号 / Key / 协议 / 状态 / TTFT / 耗时 / 入出 tokens / tok/s / 错误）；筛选：成功 / 失败、今天 / 7 天 / 30 天 / 全部时间、池下拉、关键字（模型 / 错误码 / 错误信息，LIKE 通配符已转义）；分页 25 条/页并显示「第 x–y 条，共 n 条」；`GET /api/gateway/requests`；`/healthz` 池健康已有（F85） | linguo、yreidev | P1 | S | 2026-12-18 完成，tests/test_gateway_logs.py 10 项 |
-| F53 | 模型限流探测（账号 × 模型配额）与一键复活 | ❌ | NextAgentX | P2 | M | 面板可测某账号对某模型是否被限流，冷却状态可视 |
+| F53 | 模型限流探测（账号 × 模型配额）与一键复活 | 🟡 一键复活 + 账号级测活已做：账号池健康面板每行有「解除冷却」（清冷却与熔断计数放回池子，二次确认，幂等）与「测活」（只读 probe，通过即解除冷却并记 `gateway_recovered` 通知，no_session / restricted 如实标记）；`POST /api/gateway/pool-health/{id}/revive` 与 `/probe`，多用户按 owner 隔离；模型级限流探测（账号 × 模型配额）仍未做 | NextAgentX | P2 | M | 2026-12-18 完成，tests/test_gateway_health.py 新增 4 项 |
 | F54 | 网关 IPv4/IPv6 与多池跨域合池（cn_first / merge / off） | ❌ | yreidev | P1 | M | 与 F05 联动；面板选策略，请求按策略路由 |
 | F55 | 网关凭据批量导出与迁移（导出只含 token 可选、二次确认） | 🟡 有全库备份 | NextAgentX、yreidev | P2 | S | 网关 Key / 账号池的加密导出文件 |
 | F107 | 百度搭子接入 API 网关池：Cookie 换 app token → 云端 OpenAI 兼容网关，流式 / 非流式、401 刷新重试、模型目录、`badazi/模型` 前缀 | ✅ 真实账号 #11 非流式与流式联调通过，usage 正常落库 | 自研（参考同作者 dumate2api MIT） | P0 | M | 账号池第五个上游；凭据与签到 / 本机导入共用；`/v1/models` 列出云端可用模型 |
@@ -182,7 +182,7 @@
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
 | F80 | 定时自动备份与一键还原 | ✅ | — | — | — | 已做（本机密钥、保留份数） |
-| F81 | 跨机迁移：口令加密备份 + 只含非凭据的导出 | ✅/🟡 | NextAgentX | P1 | S | 已有口令备份；补"导出不含 token"选项与导出预览 |
+| F81 | 跨机迁移：口令加密备份 + 只含非凭据的导出 | ✅ 口令备份 + 导出预览（`POST /api/backup/plan` → 面板弹窗显示账号 / 设置 / 自定义平台数量与是否含凭据，确认后才加密导出）+ 不含凭据导出（`include_credentials=false`：账号只导平台 / 别名 / 状态元数据，通知密钥类设置不导，不含任何 token / Cookie / Webhook 地址 / 密码；仍用口令加密）；导入预览标明「不含凭据 / 含凭据（n 个）」 | NextAgentX | P1 | S | 2026-12-18 完成，tests/test_backup_export.py 4 项 |
 | F82 | CSV / 数据导出（流水、签到记录、账号清单） | ✅ 流水 / 签到 / 账号清单 / 任务运行日志 CSV，均支持时间范围参数 | qd-today | P1 | S | 加账号清单 CSV、任务执行日志 CSV；导出支持时间范围 |
 | F83 | 应用内升级（旧 JSON → SQLite、备份迁移） | ✅ | TraeWorkAssistant | — | — | 已有迁移机制 |
 | F84 | Docker 多后端/单文件部署、Linux systemd 一键安装 | 🟡 Docker 已有，无 systemd 脚本 | yreidev、workbuddy2api-hub | P2 | S | 补 `deploy/ai-control.service` 模板与安装脚本 |

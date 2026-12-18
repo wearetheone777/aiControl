@@ -637,7 +637,10 @@ def check_credentials(do_notify: bool = True) -> list[dict]:
 
 # ------------------------------------------------------------------ 日报
 def report_message(now: datetime | None = None) -> dict:
-    """当天汇总：签到、积分、要处理的事、即将过期的积分。全部正常时只有一行"一切正常"。"""
+    """当天汇总：签到、积分、要处理的事、即将过期的积分。全部正常时只有一行"一切正常"。
+
+    F22 增强：近 7 天积分进出（获得 / 消耗 / 净）、最长连登账号与天数、下一次任务（或等待补跑）的时间。
+    """
     from . import checkin_service as cs
     from . import credential_service as creds
 
@@ -709,6 +712,41 @@ def report_message(now: datetime | None = None) -> dict:
     balance = sum(known)
     lines.append(f"今日积分：{'+' if total > 0 else ''}{total}" + (f"（{parts}）" if parts else "")
                  + f"，当前余额合计 {balance}")
+
+    # F22：近 7 天（含今天）积分进出汇总——只在窗口内真的有流水时出这一行
+    week_start = (now.date() - timedelta(days=6)).isoformat()
+    week = db.one(
+        "SELECT COALESCE(SUM(CASE WHEN change > 0 THEN change ELSE 0 END), 0) AS gained, "
+        "COALESCE(SUM(CASE WHEN change < 0 THEN change ELSE 0 END), 0) AS spent "
+        "FROM point_ledgers WHERE substr(ts, 1, 10) BETWEEN ? AND ?", (week_start, today))
+    gained_7d, spent_7d = int(week["gained"] or 0) if week else 0, int(week["spent"] or 0) if week else 0
+    if gained_7d or spent_7d:
+        net = gained_7d + spent_7d
+        lines.append(f"近 7 天积分：获得 +{gained_7d}、消耗 {spent_7d}，净 {'+' if net >= 0 else ''}{net}")
+
+    # F22：今天已签账号里最长的连登（1 天不算连登，不出这一行）
+    streak = db.one(
+        "SELECT a.alias, r.streak_days FROM checkin_records r JOIN accounts a ON a.id = r.account_id "
+        "WHERE r.checkin_date = ? AND r.result IN ('ok', 'already') AND r.streak_days > 0 "
+        "ORDER BY r.streak_days DESC, r.id ASC LIMIT 1", (today,))
+    if streak and int(streak["streak_days"] or 0) > 1:
+        lines.append(f"最长连登：{streak['alias']} 连续 {int(streak['streak_days'])} 天")
+
+    # F22：最近一次要跑的任务（有等待补跑的优先说补跑）
+    upcoming = []
+    for task_row in db.all("SELECT name, next_run, retry_at FROM tasks WHERE enabled = 1"):
+        next_run, retry_at = str(task_row["next_run"] or ""), str(task_row["retry_at"] or "")
+        if not next_run and not retry_at:
+            continue
+        if retry_at and (not next_run or retry_at <= next_run):
+            upcoming.append((retry_at, task_row["name"], True))
+        else:
+            upcoming.append((next_run, task_row["name"], False))
+    if upcoming:
+        upcoming.sort(key=lambda item: item[0])
+        when, name, is_retry = upcoming[0]
+        stamp = f"{when[5:10]} {when[11:16]}" if len(when) >= 16 else when
+        lines.append(f"{'等待补跑' if is_retry else '下次任务'}：{name} · {stamp}")
 
     if todo:
         lines.append("需要处理：")

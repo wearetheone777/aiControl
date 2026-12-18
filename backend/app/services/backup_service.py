@@ -39,26 +39,32 @@ def _derive(passphrase: str, salt: bytes, iterations: int) -> bytes:
     return base64.urlsafe_b64encode(kdf.derive(passphrase.encode("utf-8")))
 
 
-def _account_rows() -> list[dict]:
+def _account_rows(include_credentials: bool = True) -> list[dict]:
     out = []
     for a in db.all("SELECT * FROM accounts ORDER BY id"):
         credential, unreadable = "", False
-        if a["credential_ref"]:
+        if include_credentials and a["credential_ref"]:
             credential = security.decrypt(a["credential_ref"]) or ""
             # 是密文却解不开：本机的 .secret.key 和加密时不是同一把。废密文不进备份，给账号打个标记
             if credential == a["credential_ref"] and security.is_ciphertext(credential):
                 credential, unreadable = "", True
         out.append({"platform": a["platform"], "alias": a["alias"], "status": a["status"],
                     "credential": credential, "unreadable": unreadable,
+                    "has_credential": bool(a["credential_ref"]),
                     "created_at": db.iso(a["created_at"]), "last_checkin_at": db.iso(a["last_checkin_at"])})
     return out
 
 
-def _settings_rows() -> dict:
-    """按 settings 表的存法取值：列里是 JSON，密钥项的 JSON 字符串本身又是密文。"""
+def _settings_rows(include_secrets: bool = True) -> dict:
+    """按 settings 表的存法取值：列里是 JSON，密钥项的 JSON 字符串本身又是密文。
+
+    include_secrets=False（F81 不含凭据的导出）时不读密钥项，通知密码 / Webhook 地址不进备份。
+    """
     out = {}
     for row in db.all("SELECT key, value FROM settings WHERE key IN (" + ",".join("?" * len(SETTING_KEYS)) + ")",
                       SETTING_KEYS):
+        if row["key"] in st.SECRET_KEYS and not include_secrets:
+            continue
         try:
             value = json.loads(row["value"])
         except ValueError:
@@ -70,24 +76,41 @@ def _settings_rows() -> dict:
     return out
 
 
+def plan(include_credentials: bool = True) -> dict:
+    """F81 导出预览：不加密、不落盘，只数一下这次会导出多少东西，给面板在导出前核对。"""
+    accounts = db.all("SELECT credential_ref FROM accounts ORDER BY id")
+    with_cred = sum(1 for a in accounts if a["credential_ref"])
+    settings_rows = _settings_rows(include_credentials)
+    return {"include_credentials": bool(include_credentials), "accounts": len(accounts),
+            "accounts_with_credentials": with_cred if include_credentials else 0,
+            "accounts_without_credentials": len(accounts) - with_cred,
+            "settings": len(settings_rows), "custom_platforms": len(_custom_rows())}
+
+
 def _custom_rows() -> list[dict]:
     return [{"key": r["key"], "name": r["name"], "note": r["note"],
              "fields": db.loads(r["fields"], []), "template": db.loads(r["template"], {})}
             for r in db.all("SELECT * FROM custom_platforms ORDER BY key")]
 
 
-def export(passphrase: str) -> dict:
-    """导出备份信封（可直接 JSON 落盘）。凭据解密后放进明文负载，再由口令加密。"""
+def export(passphrase: str, include_credentials: bool = True) -> dict:
+    """导出备份信封（可直接 JSON 落盘）。凭据解密后放进明文负载，再由口令加密。
+
+    include_credentials=False（F81）：账号只导平台 / 别名 / 状态等元数据（凭据留空），通知密钥类
+    设置也不导，用来在不带 token 的前提下搬运账号清单、阈值设置与自定义平台；还原后这些账号要重填凭据。
+    """
     salt = os.urandom(16)
-    accounts = _account_rows()
-    payload = {"accounts": accounts, "settings": _settings_rows(), "custom_platforms": _custom_rows(),
+    accounts = _account_rows(include_credentials)
+    payload = {"accounts": accounts, "settings": _settings_rows(include_credentials),
+               "custom_platforms": _custom_rows(), "includes_credentials": bool(include_credentials),
                "counts": {"accounts": len(accounts)}}
     token = Fernet(_derive(passphrase, salt, ITERATIONS)).encrypt(
         json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     return {"format": FORMAT, "version": VERSION, "created_at": db.now(),
             "kdf": {"name": "pbkdf2-sha256", "iterations": ITERATIONS, "salt": base64.b64encode(salt).decode()},
             "cipher": "fernet", "token": token.decode(),
-            "summary": {"accounts": len(accounts), "settings": len(payload["settings"]),
+            "summary": {"accounts": len(accounts), "credentials": bool(include_credentials),
+                        "settings": len(payload["settings"]),
                         "custom_platforms": len(payload["custom_platforms"]),
                         "unreadable": sum(1 for a in accounts if a["unreadable"])}}
 
@@ -129,6 +152,9 @@ def preview(envelope: dict, passphrase: str) -> dict:
         "accounts_same": sum(1 for a in accounts if (a["platform"], str(a["alias"]).strip()) in known),
         # 导出的机器上就解不开的凭据：还原后这些账号要重新填
         "unreadable_credentials": sum(1 for a in accounts if a.get("unreadable")),
+        # F81：这份备份里有没有带凭据（老备份没有这个字段，按带凭据处理）
+        "includes_credentials": bool(payload.get("includes_credentials", True)),
+        "accounts_with_credentials": sum(1 for a in accounts if a.get("credential")),
         "settings": len(wanted_settings),
         "settings_new": sum(1 for key in wanted_settings if key not in settings_keys),
         "custom_platforms": len(platforms),
