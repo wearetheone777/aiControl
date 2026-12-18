@@ -134,6 +134,8 @@ const API = {
   updateGatewayKey: (id, body) => API.put('/api/gateway/keys/' + id, body),
   deleteGatewayKey: id => API.del('/api/gateway/keys/' + id),
   gatewayUsage: days => API.get('/api/gateway/usage?days=' + (days || 7)),
+  gatewayRequests: (params = {}) => API.get('/api/gateway/requests' + csvQuery(params)),
+  gatewayPoolHealth: () => API.get('/api/gateway/pool-health'),
   // 登录态切换：客户端检出、建档、切换、回滚、绑定账号
   switcherClients: () => API.get('/api/switcher/clients'),
   switcherSnapshot: body => API.post('/api/switcher/snapshot', body),
@@ -167,4 +169,6 @@ const API = {
   },
   adminSettings: () => API.get('/api/admin/settings'),
   saveAdminSettings: body => API.put('/api/admin/settings', body),
+  // F71 全局搜索：账号 / 任务 / 通知记录 / 网关请求日志 / 任务执行日志
+  search: (q, limit) => API.get('/api/search' + csvQuery({ q, limit })),
 };

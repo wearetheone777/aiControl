@@ -1,7 +1,11 @@
-// API 网关：开关与设置、Key 管理、池状态、用量统计
+// API 网关：开关与设置、Key 管理、池状态、用量统计、请求日志
 const POOL_LABEL = { workbuddy: 'WorkBuddy', trae: 'Trae', qoder: 'Qoder', codearts: 'CodeArts', badazi: '百度搭子' };
 const PROTOCOL_LABEL = { openai: 'OpenAI', anthropic: 'Anthropic', codex: 'Codex' };
 let _usageDays = 7;
+let _usageMetric = 'calls';                 // 每日趋势图指标：calls 请求数 / tokens 出词 tokens
+let _reqFilter = { status: '', pool: '', q: '', days: 0 };
+let _reqOffset = 0;
+const REQ_PAGE = 25;
 
 function gatewayHead(state) {
   const tone = state.enabled ? 'ok' : 'gray';
@@ -95,6 +99,56 @@ function gatewayPools(state) {
   </div>`;
 }
 
+// F32 账号池健康：每个账号可用性、余额、冷却倒计时、在途并发、7 日质量与最近失败
+const HEALTH_LABEL = { ready: '可用', cooling: '冷却中', busy: '忙碌', low_balance: '余额不足',
+  no_credential: '缺凭据', expired: '登录失效', restricted: '账号受限', disabled: '已停用' };
+const HEALTH_TONE = { ready: 'ok', cooling: 'orange', busy: 'accent', low_balance: 'orange',
+  no_credential: 'gray', expired: 'failed', restricted: 'failed', disabled: 'gray' };
+
+function gatewayPoolHealth(state) {
+  const h = state.health;
+  const s = h.summary;
+  const rows = h.accounts.map(a => {
+    const c = a.cooling;
+    const cool = c ? `${esc(c.reason || '冷却')} · ${fmtWait(c.retry_after)}后恢复${c.next_probe != null
+      ? ` · 下次测活 ${fmtWait(c.next_probe)}后` : ''}` : '<span class="muted">—</span>';
+    const bal = a.balance == null ? '<span class="muted">—</span>'
+      : `<span class="${a.low_balance ? 'neg' : ''}">${a.balance}</span>${a.low_balance
+        ? `<small class="muted"> &lt; ${a.keep_balance}</small>` : ''}`;
+    const rate = a.ok_rate == null ? '<span class="muted">—</span>'
+      : `${Math.round(a.ok_rate * 100)}% <small class="muted">${a.ok}/${a.calls}${a.avg_ms ? ' · ' + a.avg_ms + ' ms' : ''}</small>`;
+    const fail = a.last_failure
+      ? `<span class="neg">${esc(a.last_failure.code || '失败')}</span> <small class="muted">${esc(a.last_failure.error || '')} · ${fmtDT(a.last_failure.ts)}</small>`
+      : '<span class="muted">—</span>';
+    return `<tr>
+      <td><b>${esc(a.alias)}</b> <span class="muted">#${a.id}</span></td>
+      <td>${esc(POOL_LABEL[a.platform] || a.platform)}</td>
+      <td>${tag(HEALTH_TONE[a.status] || 'gray', HEALTH_LABEL[a.status] || a.status)}</td>
+      <td class="num">${bal}</td>
+      <td class="num muted">${a.inflight} / ${a.concurrency}</td>
+      <td class="wrap">${cool}</td>
+      <td class="num">${rate}</td>
+      <td class="wrap">${fail}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">账号池健康</span>
+      <span class="card-hint">近 ${h.days} 天质量 · 保留阈值 ${h.keep_balance} · 单账号并发 ${h.concurrency} · 在途 ${s.inflight}</span></div>
+    <div class="card-b">
+      <div class="backup-nums">
+        <span>账号<b>${s.total}</b><small>网关池里的全部账号</small></span>
+        <span>可用<b>${s.ready}</b><small>现在能被选中</small></span>
+        <span>冷却中<b>${s.cooling}</b><small>${s.busy} 个忙碌 · ${s.low_balance} 个余额不足</small></span>
+        <span>不可用<b>${s.expired + s.restricted + s.disabled + s.no_credential}</b>
+          <small>失效 ${s.expired} · 受限 ${s.restricted} · 停用 ${s.disabled} · 缺凭据 ${s.no_credential}</small></span>
+      </div>
+      <div class="table-wrap" style="margin-top:14px"><table><thead><tr>
+        <th>账号</th><th>池</th><th>状态</th><th>余额</th><th>并发</th><th>冷却</th><th>7 日成功率</th><th>最近失败</th>
+      </tr></thead><tbody>${rows || emptyRow(8, '网关池里还没有账号')}</tbody></table></div>
+    </div>
+  </div>`;
+}
+
 function gatewayKeys(keys) {
   const row = k => `<div class="channel">
     <div class="row-main"><b>${esc(k.label)}${k.master ? tag('accent', '主 Key') : ''}${k.enabled ? '' : tag('gray', '已禁用')}${k.expired ? tag('failed', '已过期') : ''}</b>
@@ -122,12 +176,12 @@ function gatewayUsage(state) {
   const t = state.totals;
   const latency = (r, key) => (r[key] ? r[key] + ' ms' : '—');
   const table = (title, rows, nameKey) => `<div><div class="section-h"><span>${title}</span></div>
-    <div class="table-wrap"><table><thead><tr><th></th><th>次数</th><th>出词</th><th>P50</th><th>P95</th><th>失败</th></tr></thead><tbody>
+    <div class="table-wrap"><table><thead><tr><th></th><th>次数</th><th>入词</th><th>出词</th><th>P50</th><th>P95</th><th>失败</th></tr></thead><tbody>
       ${rows.length ? rows.map(r => `<tr><td><b>${esc(nameKey === 'account' ? (r.name ? '账号 #' + r.name : '未记账号') : r.name)}</b></td>
-        <td class="num muted">${r.calls}</td><td class="num muted">${r.output_tokens}</td>
+        <td class="num muted">${r.calls}</td><td class="num muted">${r.input_tokens || 0}</td>
+        <td class="num muted">${r.output_tokens}</td>
         <td class="num muted">${latency(r, 'p50_ms')}</td><td class="num muted">${latency(r, 'p95_ms')}</td>
-        <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(6, '还没有请求')}</tbody></table></div></div>`;
-  const errors = state.recent.filter(r => r.status !== 'ok').slice(0, 8);
+        <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(7, '还没有请求')}</tbody></table></div></div>`;
   return `<div class="card">
     <div class="card-h"><span class="card-title">用量</span>
       <span class="card-hint">近 ${state.days} 天 · 记录保留 90 天</span>
@@ -142,27 +196,97 @@ function gatewayUsage(state) {
       </div>
       <div class="grid-2" style="margin-top:14px">${table('按池', state.by_pool, 'pool')}${table('按模型', state.by_model, 'model')}</div>
       <div class="grid-2">${table('按账号', state.by_account, 'account')}${table('按 Key', state.by_key, 'key')}</div>
-      <div class="section-h" style="margin-top:16px"><span>每日</span></div>
+      <div class="section-h" style="margin-top:16px"><span>每日</span>
+        <span class="card-hint">${[['calls', '请求数'], ['tokens', '出词 tokens']].map(([k, label]) =>
+          `<button class="chip chip-btn${_usageMetric === k ? ' active' : ''}" type="button"
+            data-act="gw-metric" data-arg="${k}">${label}</button>`).join(' ')}</span></div>
       <div class="chart" data-chart="gw"></div>
-      <div class="section-h" style="margin-top:16px"><span>最近失败</span></div>
-      ${errors.length ? errors.map(r => `<div class="channel"><div class="row-main">
-        <b>${esc(POOL_LABEL[r.pool] || r.pool)} · ${esc(r.model)}</b>
-        <small>${esc(r.error || r.code)} · ${fmtDT(r.ts)}${r.account_id ? ' · 账号 #' + r.account_id : ''}</small></div>
-        ${tag('failed', r.code || r.status)}</div>`).join('') : '<p class="hint">还没有失败记录。</p>'}
+    </div>
+  </div>`;
+}
+
+// 把毫秒数写成人类可读的等待时长（冷却倒计时 / 测活间隔）
+function fmtWait(seconds) {
+  const s = Math.max(0, Math.round(seconds || 0));
+  if (s >= 3600) return `${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分`;
+  if (s >= 60) return `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+  return `${s} 秒`;
+}
+
+// F52 请求日志：每请求一行（TTFT / 耗时 / token 速率 / 账号 / Key / 状态），支持筛选与分页
+function gatewayRequests(state) {
+  const r = state.requests;
+  const f = _reqFilter;
+  const pools = [...new Set([...Object.keys(POOL_LABEL), ...r.items.map(x => x.pool)])];
+  const chip = (act, arg, active, label) => `<button class="chip chip-btn${active ? ' active' : ''}" type="button"
+    data-act="${act}" data-arg="${arg}">${esc(label)}</button>`;
+  const rows = r.items.map(x => {
+    const ok = x.status === 'ok';
+    const proto = `${PROTOCOL_LABEL[x.protocol] || x.protocol}${x.stream ? ' · 流式' : ' · 非流式'}`;
+    const who = x.account_id ? `<b>${esc(x.account || ('#' + x.account_id))}</b> <span class="muted">#${x.account_id}</span>`
+      : '<span class="muted">—</span>';
+    const keyCell = x.key_id ? esc(x.key || ('#' + x.key_id)) : '<span class="muted">本机</span>';
+    return `<tr>
+      <td class="muted" title="${esc(x.ts)}">${esc((x.ts || '').slice(11, 19))}</td>
+      <td><b>${esc(POOL_LABEL[x.pool] || x.pool)}</b><small class="muted" style="display:block">${esc(x.model)}</small></td>
+      <td class="wrap">${who}</td>
+      <td>${keyCell}</td>
+      <td class="muted">${esc(proto)}</td>
+      <td>${tag(ok ? 'ok' : 'failed', ok ? '成功' : (x.code || '失败'))}</td>
+      <td class="num muted">${x.ttft_ms ? x.ttft_ms + ' ms' : '—'}</td>
+      <td class="num muted">${x.ms ? x.ms + ' ms' : '—'}</td>
+      <td class="num muted">↑${x.input_tokens} ↓${x.output_tokens}</td>
+      <td class="num muted">${x.tps ? x.tps + ' tok/s' : '—'}</td>
+      <td class="wrap">${x.error ? `<span class="neg">${esc(x.error)}</span>` : '<span class="muted">—</span>'}</td>
+    </tr>`;
+  }).join('');
+  const from = r.total ? r.offset + 1 : 0;
+  const to = Math.min(r.offset + r.items.length, r.total);
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">请求日志</span>
+      <span class="card-hint">最新在前 · 第 ${from}–${to} 条，共 ${r.total} 条 · 每页 ${r.limit} 条</span>
+      <span class="card-h-actions"><button class="btn sm" type="button" data-act="gw-req-refresh">${Icon('refresh', 13)}刷新</button></span></div>
+    <div class="card-b">
+      <div class="toolbar" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px">
+        <span>${[['', '全部'], ['ok', '成功'], ['failed', '失败']].map(([v, label]) =>
+          chip('gw-req-status', v, f.status === v, label)).join(' ')}</span>
+        <span>${[[0, '全部时间'], [1, '今天'], [7, '7 天'], [30, '30 天']].map(([v, label]) =>
+          chip('gw-req-days', v, f.days === v, label)).join(' ')}</span>
+        <select id="gw-req-pool" aria-label="按池筛选" style="min-width:120px">
+          <option value="">全部池</option>
+          ${pools.map(p => `<option value="${esc(p)}"${f.pool === p ? ' selected' : ''}>${esc(POOL_LABEL[p] || p)}</option>`).join('')}
+        </select>
+        <input id="gw-req-q" value="${esc(f.q || '')}" placeholder="搜模型 / 错误码 / 错误信息" maxlength="80" style="min-width:200px;flex:1">
+      </div>
+      <div class="table-wrap"><table><thead><tr>
+        <th>时间</th><th>池 / 模型</th><th>账号</th><th>Key</th><th>协议</th><th>状态</th>
+        <th>TTFT</th><th>耗时</th><th>入 / 出 tokens</th><th>速率</th><th>错误</th>
+      </tr></thead><tbody>${rows || emptyRow(11, '没有符合条件的请求')}</tbody></table></div>
+      <div class="form-foot">
+        <span class="hint">速率按首字之后的解码时间算（没有 TTFT 记录时按总耗时算）。</span>
+        <button class="btn sm" type="button" data-act="gw-req-page" data-arg="-1"${r.offset <= 0 ? ' disabled' : ''}>上一页</button>
+        <button class="btn sm" type="button" data-act="gw-req-page" data-arg="1"${r.offset + r.items.length >= r.total ? ' disabled' : ''}>下一页</button>
+      </div>
     </div>
   </div>`;
 }
 
 async function pageGateway() {
-  const state = await API.gateway();
-  const usage = await API.gatewayUsage(_usageDays);
-  const merged = { ...state, ...usage };
-  return { html: gatewayHead(state) + gatewaySettings(state) + gatewayPools(state) + gatewayKeys(state.keys)
-    + gatewayUsage(merged), after: () => {
+  const [state, usage, requests, health] = await Promise.all([
+    API.gateway(), API.gatewayUsage(_usageDays),
+    API.gatewayRequests({ limit: REQ_PAGE, offset: _reqOffset, ..._reqFilter }),
+    API.gatewayPoolHealth(),
+  ]);
+  const merged = { ...state, ...usage, requests, health };
+  return { html: gatewayHead(state) + gatewaySettings(state) + gatewayPools(state) + gatewayPoolHealth(merged)
+    + gatewayKeys(state.keys) + gatewayUsage(merged) + gatewayRequests(merged), after: () => {
       const root = document.querySelector('#content [data-chart="gw"]');
       if (root && merged.daily.length) {
-        renderChart(root, merged.daily.map(d => ({ label: d.date.slice(5), value: d.calls })),
-          { unit: '次请求', tip: p => `<b>${p.value}</b> 次 · ${esc(p.label)}` });
+        const tokens = _usageMetric === 'tokens';
+        const key = tokens ? 'output_tokens' : 'calls';
+        renderChart(root, merged.daily.map(d => ({ label: d.date.slice(5), value: d[key] })),
+          { unit: tokens ? '出词 tokens' : '次请求',
+            tip: p => `<b>${p.value}</b> ${tokens ? 'tokens' : '次'} · ${esc(p.label)}` });
       } else if (root) {
         root.innerHTML = '';
       }

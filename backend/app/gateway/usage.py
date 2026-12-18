@@ -75,12 +75,14 @@ def by(days: int = 7, dimension: str = "pool") -> list[dict]:
               "day": "substr(ts, 1, 10)", "status": "status", "protocol": "protocol"}.get(dimension, "pool")
     rows = db.all(f"SELECT {column} AS name, COUNT(*) AS calls, "
                   "COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, "
+                  "COALESCE(SUM(cached_tokens),0) AS cached_tokens, "
                   "COALESCE(SUM(credits),0) AS credits, COALESCE(AVG(NULLIF(ms,0)),0) AS avg_ms, "
                   "SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS failed "
                   "FROM gateway_usage WHERE ts >= ? GROUP BY name ORDER BY calls DESC LIMIT 50", (_since(days),))
     spans = _spans_by(column, days)
     return [{"name": r["name"], "calls": int(r["calls"]), "input_tokens": int(r["input_tokens"] or 0),
-             "output_tokens": int(r["output_tokens"] or 0), "credits": round(float(r["credits"] or 0), 2),
+             "output_tokens": int(r["output_tokens"] or 0), "cached_tokens": int(r["cached_tokens"] or 0),
+             "credits": round(float(r["credits"] or 0), 2),
              "avg_ms": int(r["avg_ms"] or 0), "p50_ms": percentile(spans.get(r["name"], []), 50),
              "p95_ms": percentile(spans.get(r["name"], []), 95),
              "failed": int(r["failed"] or 0)} for r in rows]
@@ -126,29 +128,123 @@ def account_quality(days: int = 7, pool: str = "", owner_id: int | None = None) 
 def daily(days: int = 14) -> list[dict]:
     rows = db.all("SELECT substr(ts, 1, 10) AS day, COUNT(*) AS calls, "
                   "COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, "
-                  "COALESCE(SUM(credits),0) AS credits, "
+                  "COALESCE(SUM(cached_tokens),0) AS cached_tokens, COALESCE(SUM(credits),0) AS credits, "
                   "SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS failed "
                   "FROM gateway_usage WHERE ts >= ? GROUP BY day ORDER BY day", (_since(days),))
     return [{"date": r["day"], "calls": int(r["calls"]), "input_tokens": int(r["input_tokens"] or 0),
-             "output_tokens": int(r["output_tokens"] or 0), "credits": round(float(r["credits"] or 0), 2),
+             "output_tokens": int(r["output_tokens"] or 0), "cached_tokens": int(r["cached_tokens"] or 0),
+             "credits": round(float(r["credits"] or 0), 2),
              "failed": int(r["failed"] or 0)} for r in rows]
+
+
+def token_speed(output_tokens, ms, ttft_ms: int = 0) -> float:
+    """输出速率（tokens/s，保留 1 位小数）。
+
+    有 TTFT 记录时只算首字之后的解码时间（总耗时减去首字耗时），否则退回按总耗时算；
+    没有输出或没有耗时返回 0（面板显示「—」）。
+    """
+    tokens = int(output_tokens or 0)
+    total = int(ms or 0)
+    first = int(ttft_ms or 0)
+    if tokens <= 0 or total <= 0:
+        return 0.0
+    decode = total - first if 0 < first < total else total
+    return round(tokens * 1000.0 / max(decode, 1), 1)
+
+
+def _labels(rows) -> tuple[dict, dict]:
+    """把日志里的 account_id / key_id 换成别名与 Key 名称（批量查，没有就回落 #ID）。"""
+    account_ids = sorted({int(r["account_id"]) for r in rows if r["account_id"] is not None})
+    key_ids = sorted({int(r["key_id"]) for r in rows if r["key_id"] is not None})
+    accounts, keys = {}, {}
+    if account_ids:
+        marks = ",".join("?" * len(account_ids))
+        for r in db.all(f"SELECT id, alias FROM accounts WHERE id IN ({marks})", tuple(account_ids)):
+            accounts[int(r["id"])] = r["alias"] or ""
+    if key_ids:
+        marks = ",".join("?" * len(key_ids))
+        for r in db.all(f"SELECT id, label FROM gateway_keys WHERE id IN ({marks})", tuple(key_ids)):
+            keys[int(r["id"])] = r["label"] or ""
+    return accounts, keys
+
+
+def _log_item(r, accounts: dict, keys: dict) -> dict:
+    account_id = r["account_id"]
+    key_id = r["key_id"]
+    return {"id": r["id"], "ts": db.iso(r["ts"]), "pool": r["pool"], "model": r["model"],
+            "account_id": account_id,
+            "account": (accounts.get(int(account_id)) or f"#{account_id}") if account_id is not None else "",
+            "key_id": key_id,
+            "key": (keys.get(int(key_id)) or f"#{key_id}") if key_id is not None else "",
+            "protocol": r["protocol"], "stream": bool(r["stream"]), "status": r["status"],
+            "code": r["code"], "error": r["error"],
+            "input_tokens": int(r["input_tokens"] or 0), "output_tokens": int(r["output_tokens"] or 0),
+            "cached_tokens": int(r["cached_tokens"] or 0), "credits": round(float(r["credits"] or 0), 2),
+            "ms": int(r["ms"] or 0), "ttft_ms": int(r["ttft_ms"] or 0),
+            "tps": token_speed(r["output_tokens"], r["ms"], r["ttft_ms"])}
 
 
 def recent(limit: int = 50, status: str = "") -> list[dict]:
     sql = "SELECT * FROM gateway_usage"
-    params: tuple = ()
     if status == "failed":
         sql += " WHERE status != 'ok'"
     sql += " ORDER BY id DESC LIMIT ?"
-    params = (limit,)
-    out = []
-    for r in db.all(sql, params):
-        out.append({"id": r["id"], "ts": db.iso(r["ts"]), "pool": r["pool"], "model": r["model"],
-                    "account_id": r["account_id"], "key_id": r["key_id"], "protocol": r["protocol"],
-                    "stream": bool(r["stream"]), "status": r["status"], "code": r["code"], "error": r["error"],
-                    "input_tokens": r["input_tokens"], "output_tokens": r["output_tokens"],
-                    "credits": round(float(r["credits"] or 0), 2), "ms": r["ms"], "ttft_ms": r["ttft_ms"]})
-    return out
+    rows = db.all(sql, (limit,))
+    accounts, keys = _labels(rows)
+    return [_log_item(r, accounts, keys) for r in rows]
+
+
+def _escape_like(text: str) -> str:
+    """LIKE 通配符转义：用户搜 "100%" 只匹配字面量，不把 % 当任意串。"""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _log_where(status: str, pool: str, model: str, account_id, key_id, q: str, days: int):
+    clauses: list[str] = []
+    params: list = []
+    if status == "ok":
+        clauses.append("status = 'ok'")
+    elif status == "failed":
+        clauses.append("status != 'ok'")
+    if pool:
+        clauses.append("pool = ?")
+        params.append(pool)
+    if model:
+        clauses.append("model = ?")
+        params.append(model)
+    if account_id is not None:
+        clauses.append("account_id = ?")
+        params.append(int(account_id))
+    if key_id is not None:
+        clauses.append("key_id = ?")
+        params.append(int(key_id))
+    if days:
+        clauses.append("ts >= ?")
+        params.append(_since(days))
+    if q:
+        like = f"%{_escape_like(q)}%"
+        clauses.append("(pool LIKE ? ESCAPE '\\' OR model LIKE ? ESCAPE '\\' "
+                       "OR code LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\')")
+        params.extend([like, like, like, like])
+    return clauses, params
+
+
+def logs(limit: int = 50, offset: int = 0, status: str = "", pool: str = "", model: str = "",
+         account_id=None, key_id=None, q: str = "", days: int = 0) -> dict:
+    """F52 网关请求日志：每请求一行，支持状态 / 池 / 模型 / 账号 / Key / 时间窗 / 关键字筛选与分页。
+
+    时间倒序（最新在前）；total 是符合筛选条件的总条数，给面板分页用。
+    """
+    limit = max(1, min(int(limit or 50), 200))
+    offset = max(0, int(offset or 0))
+    clauses, params = _log_where(status, pool, model, account_id, key_id, q, days)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    total = int(db.scalar(f"SELECT COUNT(*) FROM gateway_usage{where}", tuple(params)) or 0)
+    rows = db.all(f"SELECT * FROM gateway_usage{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                  (*params, limit, offset))
+    accounts, keys = _labels(rows)
+    return {"items": [_log_item(r, accounts, keys) for r in rows], "total": total,
+            "limit": limit, "offset": offset}
 
 
 def _since(days: int) -> str:

@@ -641,3 +641,19 @@ html[data-theme="dark"] .official-widget-bar select{background:var(--surface-2);
 .official-widget-shell.is-ready .official-lottery-loading{display:none}
 .official-lottery-empty{padding:18px 0}
 @media (max-width:680px){.card.lottery-real{padding:12px;border-radius:14px}.official-widget-bar select{height:38px}}
+
+/* F71 全局搜索（Ctrl+K）：顶部按钮呼出弹窗，分组结果可键盘上下选择 */
+.gsearch-input{display:flex;align-items:center;gap:8px;position:sticky;top:0;z-index:1;background:var(--surface);padding:2px 0 10px}
+.gsearch-input input{flex:1}
+.gsearch-group{margin-top:4px}
+.gsearch-h{display:flex;align-items:center;justify-content:space-between;padding:10px 4px 4px;font-size:11.5px;font-weight:600;letter-spacing:.02em;color:var(--text-3)}
+.gsearch-h small{font-weight:500;letter-spacing:0;color:var(--text-3)}
+.gsearch-item{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:11px;border:1px solid transparent;cursor:pointer}
+.gsearch-item:hover,.gsearch-item.active{background:var(--hover);border-color:var(--line)}
+.gsearch-item .gs-main{min-width:0;flex:1}
+.gsearch-item .gs-main b{display:block;font-size:13.5px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gsearch-item .gs-main b .muted{font-weight:400}
+.gsearch-item .gs-main small{display:block;margin-top:2px;color:var(--text-2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gsearch-item .gs-side{flex:none;display:flex;align-items:center;gap:6px}
+.gsearch-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:10px;border-top:1px solid var(--line);color:var(--text-3);font-size:11.5px}
+.gsearch-empty{padding:28px 8px;text-align:center;color:var(--text-3);font-size:12.5px}

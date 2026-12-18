@@ -210,6 +210,23 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 面板通知记录：带排队的失败行显示「自动重试 n/2 · HH:MM」，手动「重发」按钮保留。
     - 验证：`tests/test_notify_retry.py` 8 项（排队时间 / 永久错误不排 / 重发成功转 sent / 排满封顶停排 / 未到点与非 failed 跳过 / 手动重发清排队 / skipped 不受影响）；live 服务真实浏览器实测：指向死端口的 Webhook 失败后，通知记录渲染出「自动重试 0/2 · 21:25」与重发按钮。
 
+39. **网关请求日志 / Token 用量透视 / 账号池健康面板（F52 + F35 + F32）**（2026-12-18）：
+    - `usage.logs()` + `GET /api/gateway/requests`：每请求一行，含 TTFT、耗时、入 / 出 / 缓存 tokens、credits、`tps`（输出速率 tok/s，按首字后的解码时间算，没有 TTFT 记录时按总耗时）、账号别名与 Key 名称（批量查，已删除账号回落 `#ID`）；筛选：`status=ok|failed`、`pool`、`model`、`account_id`、`key_id`、`days`（时间窗）、`q`（关键字匹配池 / 模型 / 错误码 / 错误信息，LIKE 的 `% _ \` 已转义）；`limit`（1–200）/ `offset` 分页 + `total`；非法 `status` / 非整数参数回 422。
+    - `usage.by()` / `daily()` 补 `cached_tokens`；面板「API 网关」用量卡：按池 / 模型 / 账号 / Key 表格加「入词」列，每日趋势可在「请求数 / 出词 tokens」之间切换；移除旧的「最近失败」简表（由请求日志的失败筛选取代）。
+    - `pool.health()` + `GET /api/gateway/pool-health`：网关池每个账号一行——状态（ready / cooling / busy / low_balance / no_credential / expired / restricted / disabled）、余额与保留阈值、冷却原因 + 恢复倒计时 + 下次测活 ETA（余额耗尽到早上的不测）、在途并发 / 上限、近 7 天 calls / ok / failed / 成功率 / 平均延迟、最近一次失败（一条分组 SQL 取每账号最新失败 id，再批量取详情）；多用户按 owner 作用域过滤（管理员看全部）。
+    - 面板「API 网关」新增两张卡：「账号池健康」（汇总数字 + 每账号表格，冷却倒计时与等待时长写成「x 分 y 秒后恢复」「下次测活 x 分后」）与「请求日志」（状态 / 时间窗 chip、池下拉、关键字防抖搜索并保留焦点、刷新、上一页 / 下一页）；静态资源版本号同步递增。
+    - 验证：`tests/test_gateway_logs.py` 10 项 + `tests/test_gateway_health.py` 4 项（速率口径 / 别名与 Key 标签 / 各维筛选 / 时间窗 / LIKE 转义 / 分页与钳制 / 缓存聚合 / 接口校验 / 状态分类 / 冷却测活 ETA / 在途并发 / 多用户隔离）；全量 822 项通过；真实浏览器（headless Edge，临时数据目录，5 个账号 + 32 条请求）实测 21 项：页面渲染两张新卡、分页（25 条/页 → 第 26–32 条）、失败筛选（2 条）、关键字搜索（1 条，输入框保留关键词）、池筛选、用量图指标切换、深色 / 浅色主题截图、无未捕获 JS 错误。
+
+40. **全局搜索与快捷键（F71，Ctrl+K / ⌘K）**（2026-12-18）：
+    - 新接口 `GET /api/search?q=&limit=`（`app/api/search.py`，limit 默认 5、钳在 1–20）：一个关键词分组检索账号（别名 / 平台 key / 平台显示名 / 分组 / 标签 / 平台用户名 @username；SQL 不足限额时才解密凭据补用户名）、任务（名称 / cron / adapter_actions）、通知记录（标题 / payload / 事件 / 渠道 / 错误）、网关请求日志（复用 `usage.logs` 的池 / 模型 / 错误码 / 错误信息匹配）与任务执行日志（task_runs.log，命中处取前后摘要并带任务名）；LIKE 的 `% _ \` 转义；多用户下全部走 db 层 owner 隔离；不返回凭据内容。
+    - 面板顶部新增「搜索」按钮，全局监听 Ctrl+K / ⌘K 呼出宽弹窗；输入 180ms 防抖即搜，结果按「账号 / 任务 / 通知记录 / 网关请求 / 任务执行日志」分组、显示每组条数（达到 limit 时标「最多显示 5 条」）；↑ ↓ 高亮移动、Enter 打开、Esc 关闭；点击结果：账号 → 账号页并打开签到明细弹窗、任务 → 任务页、任务执行日志 → 任务页并打开该任务的执行日志、网关请求 → 网关页并预填池 + 模型筛选、通知 → 通知与平台页。
+    - 验证：`tests/test_search.py` 6 项（账号各字段与 @用户名 / 回收站隐身、任务+通知+网关请求+任务日志、限额钳制与空词、LIKE 转义、接口契约与 422、多用户隔离）；全量 828 项通过；真实浏览器（headless Edge，临时数据目录）22 项：真实 Ctrl+K 按键呼出并自动聚焦、四组结果渲染、↓↓ 高亮「早间签到」后 Enter 跳任务页、顶部按钮呼出、Enter 打开账号详情「主力工作号（@alice_wb） · 签到明细」、Esc 关闭、点网关请求带 `q=glm-5&pool=workbuddy` 跳网关页并筛到 1 条、payload 正文命中通知、无结果 / 清空提示、深色主题截图、无未捕获 JS 错误。
+
+41. **诊断包导出（F88）**（2026-12-18）：
+    - `services/diagnostics.py` + `GET /api/diagnostics/export`（multi 下仅管理员）：返回 `aicontrol-diagnostics-YYYYMMDD-HHMMSS.zip`，内含 `README.txt`、`doctor.json`（自检报告）、`config.json`（脱敏配置快照：通知密钥只留 `*_set` 标记、`smtp_user` / `mail_to` 打码成 `a***@domain`、网关 Key 只留元信息不含 `hint` / `key_hash`、网关设置与事件开关）、`stats.json`（15 张业务表行数 + 按平台 × 状态的账号计数，不含别名 / 用户名）、`health.json`（`/healthz` 同源聚合健康快照）。只读不改数据。
+    - 面板「通知与平台」新增「诊断包」卡片，按钮带会话 / 令牌头取 zip 并按 `Content-Disposition` 文件名下载（toast 显示文件名）。
+    - 验证：`tests/test_diagnostics.py` 3 项（zip 文件清单与结构 / 凭据、通知密码、Webhook 地址、网关 Key 明文与前缀均不进包 / 邮箱打码 / 平台×状态计数不含别名 / 下载接口的 `application/zip` 与附件文件名）；全量 831 项通过；真实浏览器（headless Edge，临时数据目录）5 项：设置页渲染卡片与说明、点击导出后 toast 显示 `诊断包已导出：aicontrol-diagnostics-20261218-220250.zip`、无错误提示、无未捕获 JS 错误。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
