@@ -21,6 +21,11 @@ TEMPLATES = (
     {"key": "wb_growth", "name": "WorkBuddy 成长中心", "cron": "30 10 * * *",
      "description": "按「通知与平台」里的逐项开关执行 WorkBuddy 成长中心；不接新任务，不可逆项默认只查不做",
      "actions": [{"platform": "workbuddy", "action": "growth"}]},
+    # 保活：让登录态每隔几小时用上一回，免得长期闲置。用的是只读的余额回读，和「刷新余额」是同一个动作，
+    # 只是跑得更勤；对令牌到期有没有实际帮助没有在真实账号上核对过（见 BACKLOG 的 F11 行）
+    {"key": "keepalive", "name": "保活巡游", "cron": "0 */6 * * *",
+     "description": "每 6 小时回读一次账号余额：登录态定期用上一回，免得长期闲置；只读，不发领取请求",
+     "actions": [{"platform": "all", "action": "balance_sync"}]},
 )
 
 

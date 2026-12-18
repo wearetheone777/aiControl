@@ -75,6 +75,24 @@ def test_global_template_ignores_scope(client):
     assert r.json()["adapter_actions"] == [{"platform": "all", "action": "expire_check"}]
 
 
+def test_keepalive_template_only_reads_balances(client):
+    """保活巡游只带只读的余额回读（没有领取 / 抽奖这类写动作），每 6 小时一次；建好就能跑，同一天再跑不重复记账。"""
+    account_id = add_account("trae")
+    r = client.post("/api/tasks/templates/keepalive", json={})
+    assert r.status_code == 200, r.text
+    task = r.json()
+    assert (task["name"], task["cron"]) == ("保活巡游", "0 */6 * * *")
+    assert task["adapter_actions"] == [{"platform": "all", "action": "balance_sync"}]
+    assert all(a["action"] == "balance_sync" for a in task["adapter_actions"])     # 只读：没有任何写动作
+
+    for _ in range(2):
+        run = client.post(f"/api/tasks/{task['id']}/run", json={})
+        assert run.status_code == 200 and run.json()["ok"] is True, run.text
+    days = db.all("SELECT action, result FROM action_records WHERE account_id = ?", (account_id,))
+    assert len(days) == 1 and days[0]["action"] == "balance_sync"                 # 一天一条，不随运行次数涨
+    assert db.scalar("SELECT COUNT(*) FROM balance_snapshots WHERE account_id = ?", (account_id,)) == 1
+
+
 @pytest.mark.parametrize("key, body, status", [
     ("nope", {}, 404),
     ("morning_checkin", {"cron": "every day"}, 422),

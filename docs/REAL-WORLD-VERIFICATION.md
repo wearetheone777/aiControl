@@ -375,6 +375,10 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 真实浏览器（headless Edge/Chrome，临时数据目录，照 `tools/verify_p14.py` 的做法写的一次性脚本，没有留在仓库里）：运行日志页工具栏有「复制」「打开目录」；页脚末尾是「目录 <临时数据目录>\logs」；点「复制」提示「已复制 1 条日志」，剪贴板里读到的是 `2026-12-19T06:21:52 INFO [app] 服务启动`；`POST /api/runlog/open-folder` 回 200，点「打开目录」提示「已打开日志目录」，桌面上弹出的是资源管理器里那个 logs 文件夹（测完已关掉）；切到 English 后按钮是 Copy / Open folder、悬停提示 Open the log folder in your file manager、页脚 Folder <目录>。截图核对过工具栏排布（深色主题）。
     - 没验证到的：局域网 http 下退回 `execCommand` 的那条复制路径（冒烟是 127.0.0.1，走的是 `navigator.clipboard`）；macOS / Linux 的打开方式只过了单测；手机宽度与浅色主题没看。
 
+72. **保活巡游任务模板（F11 补）**（2026-12-19 06:35 起）：只有本地验证，没有真实联调。
+    - `tests/test_task_templates.py` 12 项：模板原样通过手工新建的校验；只带 `balance_sync` 这一个只读动作；建好后手动执行两次都成功，`action_records` 和 `balance_snapshots` 各只有一条（同一天不重复记账）。全量 1082 项通过（`python -m pytest tests -q`，Git Bash，pytest 退出码 0）。
+    - 未验证：面板「从模板新建」里出现「保活巡游」没有在浏览器里看；「让登录态定期用上一回」对各家平台的令牌到期有没有实际帮助，没有真实账号核对。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
