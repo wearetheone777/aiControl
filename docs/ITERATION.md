@@ -19,9 +19,9 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74 桌面通知、F73 补 账号状态浮窗、F76 补 运行日志复制与打开目录、F11 补 保活巡游模板、F76 补二 切换过程日志已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1083 项**
-- 本机复跑（2026-12-19 06:55 前后，ZCode 的 Git Bash）：**1083 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100 已入）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1119 项**
+- 本机复跑（2026-12-19 07:10 前后，ZCode 的 Git Bash）：**1119 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -43,7 +43,7 @@
 - [ ] **F08：HAR → 自定义平台模板** — P2 / M — 导入 HAR 文件，挑出 probe / checkin / balance 的请求（按 URL 关键词与响应形状猜），生成自定义平台模板草稿，面板里人工确认后才保存；纯本地解析（HAR 是 JSON），补回放用例。
 - [x] **F87 描述更正** — 文档项 — 已更正（2026-12-19）：BACKLOG 的 F87 行原来写着「日志文件轮转仍不适用」，F76 落地后已有 `logs/run.log` 2 MB × 3 份轮转，改成 ✅ 并写清。
 - [x] **F73 桌面托盘** — P1 / M — 已完成到 🟡（2026-12-19）：Tauri 2 `tray-icon`，菜单「打开面板 / 立即签到 / 退出」，关窗收进托盘；只在 Windows / macOS 目标启用。`cargo build` / `cargo test` 通过；一次性标识的调试壳在 Windows 上实际跑过关窗收起、左键显示、菜单三项（REAL-WORLD 第 68 条）。「账号状态浮窗」没做；macOS / Linux 未验证。
-- [ ] **F100 Android 登录 WebView** — P1 / M — 可实现；真机验收单列「未验证」。
+- [x] **F100 Android 登录 WebView** — P1 / M — 已实现到 🟡（2026-12-19，提交 `676993f`）：后端只登记一次待完成的登录（`app/logins/host.py` 的 `HostedLogin`），原生 `LoginActivity` 用 WebView 打开登录页并把「当前地址 + Cookie 快照」经 `PythonBridge` 报回，回跳地址按「粘贴回调链接」同一条路交给流程；巡检线程替面板问进度、按发起人的 owner 作用域落库；`POST /api/login/complete`、`/api/login/open`。`tests/test_login_host.py` 36 项；APK 构建通过（`.toolchain/` 里的 JDK 17 + SDK 35 + Gradle）；headless 浏览器冒烟 22 项（REAL-WORLD 第 74 条）。真机未验证。
 - [ ] **F12 后续：任务执行队列的实时进度** — P2 / M — 定时任务在面板里手动「立即执行」时，逐个动作 / 账号推送进度（可复用 `/api/checkins/run-stream` 的做法与进度弹窗）；先看 `task_service.run_task` 能不能边跑边回调，补单测。
 - [x] **手机宽度下账号页横向溢出** — P2 / S — 已修（`51f7534` 并入：窄屏操作按钮组换行、表格只在自身滚动）。2026-12-19 04:16 复核：390px 视口下账号页 `scrollWidth` = 视口宽（380），没有元素伸出右边，截图核对；只看了浅色主题。
 
@@ -74,9 +74,10 @@
   - F76 补 运行日志页「复制」「打开目录」（`services/runlog.py` 的 `can_open_folder` / `open_folder`、`api/runlog.py` 的 `POST /api/runlog/open-folder`、`pages/runlog.js`）；顺带更正 BACKLOG 的 F87 行（日志轮转已随 F76 落地）。
   - F11 补 保活巡游任务模板（`services/task_templates.py` 的 `keepalive`）。
   - F76 补二 客户端账号切换的过程日志（`api/switcher.py` 的 `_logged`）。
-- 进行中：F100 Android 登录 WebView、F12 后续 任务执行实时进度——半成品已变基到 dev（各有一个 `wip:` 快照提交，上面还有子代理续做的未提交改动），留在工作树 `C:\code\zcode\aic-wt\f100` / `f12q`，分支 `aicr4-f100` / `aicr4-f12q`，接着收尾。子代理两次因账号额度用尽中断：派子代理时要求边做边在它自己的分支上留提交。
-- 验证证据：`python -m pytest tests -q` → 1081 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 12 项、`tests/test_runlog.py` 34 项、`tests/test_i18n.py` 6 项；`cargo build` / `cargo test`（debug）通过，`cargo test` 2 项；REAL-WORLD 第 67–71 条（系统通知、托盘、托盘账号状态在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过；运行日志页复制 / 打开目录在 headless 浏览器里跑过）；`tools/verify_p0.py` 12 项。
-- 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；托盘悬停提示没有真的悬上去看；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F79 只覆盖核心页面，英文系统 / 安卓 / Tauri 壳里没看过，用户数据与界面文字撞车会被翻掉（只有显眼的几处标了不翻译）。
+  - F100 Android 应用内登录页（`backend/app/logins/host.py`、`services/login_service.py` / `api/login.py` / `services/device.py` / `services/host.py`，安卓 `LoginActivity.java` / `AppBridge.java` / `PythonBridge.java` / `bootstrap.py`，前端 `accounts.js` / `ui.js` / `settings.js`）——子代理实现，主控审查后并入。
+- 进行中：F12 后续 任务执行实时进度——子代理已在分支 `aicr4-f12q` 上压好提交（worktree `C:\code\zcode\aic-wt\f12q`），收尾后变基到含 F100 的 dev 再并入。子代理两次因账号额度用尽中断：派子代理时要求边做边在它自己的分支上留提交。
+- 验证证据：`python -m pytest tests -q` → 1119 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 12 项、`tests/test_runlog.py` 35 项、`tests/test_i18n.py` 6 项、`tests/test_task_templates.py` 12 项、`tests/test_login_host.py` 36 项；`cargo build` / `cargo test`（debug）通过，`cargo test` 2 项；`tools/build_apk.py` 构建通过（F100）；REAL-WORLD 第 67–74 条（系统通知、托盘、托盘账号状态在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过；运行日志页复制 / 打开目录在 headless 浏览器里跑过；安卓应用内登录页在伪装成安卓壳的后端 + headless 浏览器里跑过）；`tools/verify_p0.py` 12 项。
+- 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；托盘悬停提示没有真的悬上去看；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F100 真机上没有完成过一次登录入池、APK 没装到设备上跑过；F79 只覆盖核心页面，英文系统 / 安卓 / Tauri 壳里没看过，用户数据与界面文字撞车会被翻掉（只有显眼的几处标了不翻译）。
 
 ### 第三轮（2026-12-19 起）
 
