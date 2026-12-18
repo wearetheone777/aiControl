@@ -114,9 +114,10 @@ function bpRow(a, state, r) {
 }
 
 // 走 /api/checkins/run-stream：每完成一个账号推一条，边跑边出结果，不用等全部跑完。
-// 点「停止」或关掉弹窗就不再跑后面的账号（正在跑的那个会跑完）；结束后刷新列表里的今日状态
-async function batchCheckinStream(ids) {
-  openModal('批量签到', `<div class="bp-head"><b id="bp-count">正在开始…</b>
+// ids 省略 = 全部启用的账号（顶栏「立即签到」用）。点「停止」或关掉弹窗就不再跑后面的账号
+// （正在跑的那个会跑完）；结束后刷新当前页的今日状态
+async function batchCheckinStream(ids, label = '批量签到') {
+  openModal(label, `<div class="bp-head"><b id="bp-count">正在开始…</b>
       <span class="hint">逐个账号签到，账号之间按「错峰」设置等待</span></div>
     <div class="bp-bar"><i id="bp-bar"></i></div>
     <div class="bp-list" id="bp-list"></div>
@@ -135,12 +136,12 @@ async function batchCheckinStream(ids) {
     if (el && queue.has(id)) el.outerHTML = bpRow(queue.get(id), state, r);
   };
   try {
-    await API.streamPost('/api/checkins/run-stream', { ids }, ev => {
+    await API.streamPost('/api/checkins/run-stream', ids ? { ids } : {}, ev => {
       if (ev.type === 'start') {
         total = ev.total;
         ev.queue.forEach(a => queue.set(a.id, a));
         if ($('bp-list')) $('bp-list').innerHTML = ev.queue.map(a => bpRow(a, 'wait')).join('');
-        count(`0 / ${total}`);
+        count(total ? `0 / ${total}` : '没有启用中的账号，没有可签到的');
       } else if (ev.type === 'running') {
         paint(ev.id, 'run');
       } else if (ev.type === 'result') {
@@ -151,8 +152,8 @@ async function batchCheckinStream(ids) {
         if ($('bp-bar')) $('bp-bar').style.width = (total ? Math.round(done * 100 / total) : 100) + '%';
       } else if (ev.type === 'done') {
         outcome = 'done';
-        count(`签到完成：成功 ${ok} / ${total}`);
-        toast(`批量签到：成功 ${ok} / ${total}`);
+        if (total) count(`签到完成：成功 ${ok} / ${total}`);
+        toast(total ? `${label}：成功 ${ok} / ${total}` : '没有启用中的账号');
       }
     }, ctl.signal);
   } catch (err) {
@@ -162,7 +163,7 @@ async function batchCheckinStream(ids) {
     if (outcome === 'stopped') count(`已停止：完成 ${done} / ${total}`);
     else if (outcome === 'lost') {               // 结果可能不完整，如实说
       count(done ? `连接中断：完成 ${done} / ${total}` : '连接中断，没有拿到结果');
-      toast(`批量签到：连接中断，完成 ${done} / ${total}`, 'err');
+      toast(`${label}：连接中断，完成 ${done} / ${total}`, 'err');
     }
     const stop = $('bp-stop');
     if (stop) stop.remove();

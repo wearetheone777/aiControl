@@ -431,11 +431,8 @@ const ACT = {
       render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),
-  // 待办里的"去签到"：和顶栏那个按钮同一件事，省得先跳页再找按钮
-  'checkin-now': el => withLoading(el, async () => {
-    try { const r = await API.runCheckin(); toast(r.message); await render(current); }
-    catch (err) { toast(err.message, 'err'); }
-  }),
+  // 待办里的"去签到"：和顶栏那个按钮同一件事，省得先跳页再找按钮（都走实时进度弹窗）
+  'checkin-now': () => batchCheckinStream(null, '立即签到'),
   'edit-credential': el => openCredentialEditor(+el.dataset.id),
   'close-modal': () => closeModal(),
   'rl-level': el => runlogLevel(el),
@@ -1133,10 +1130,8 @@ document.getElementById('btn-theme').addEventListener('click', () => {
   if (appReady) render(current);
 });
 
-document.getElementById('btn-checkin').addEventListener('click', e => withLoading(e.currentTarget, async () => {
-  try { const r = await API.runCheckin(); toast(r.message); await render(current); }
-  catch (err) { toast(err.message, 'err'); }
-}));
+// 顶栏「立即签到」：全部启用的账号，逐个出结果（F12 实时进度弹窗）
+document.getElementById('btn-checkin').addEventListener('click', () => batchCheckinStream(null, '立即签到'));
 document.getElementById('btn-expire').addEventListener('click', e => withLoading(e.currentTarget, async () => {
   try {
     const r = await API.expireCheck(true);
