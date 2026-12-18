@@ -271,6 +271,19 @@ function backupCard() {
   </div>`;
 }
 
+// F88 诊断包：doctor 自检报告 + 脱敏配置快照 + 数据统计 + 健康快照打成一个 zip
+function diagCard() {
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">诊断包</span>
+      <span class="card-hint">排障用 zip：doctor 自检报告 + 脱敏配置快照 + 数据表统计 + 聚合健康快照</span></div>
+    <div class="card-b">
+      <p class="hint">只读导出，不改任何数据。账号凭据、通知密码 / Webhook 地址、网关 Key 明文与前缀、会话令牌都不会打进包里（邮箱会打码）；多用户模式下仅管理员可以导出，把 zip 外传前仍请自行确认内容。</p>
+      <div class="form-foot"><span class="hint">文件名形如 aicontrol-diagnostics-YYYYMMDD-HHMMSS.zip</span>
+        <button class="btn" type="button" data-act="export-diagnostics">${Icon('file', 14)}导出诊断包</button></div>
+    </div>
+  </div>`;
+}
+
 function backupSummary(info) {
   return `<div class="backup-nums">
     <span>账号<b>${info.accounts}</b><small>新增 ${info.accounts_new} · 同名 ${info.accounts_same}</small></span>
@@ -388,6 +401,7 @@ async function pageSettings() {
     ${desktopCard(caps)}
     ${platformCard(custom)}
     ${backupCard()}
+    ${diagCard()}
     ${growthForm(catalog.growth)}
     <div class="card">
       <div class="card-h"><span class="card-title">平台支持</span><span class="card-hint">可真实签到 ${real.length} · 待实装 ${pending.length} · 其他 ${rest.length}</span></div>

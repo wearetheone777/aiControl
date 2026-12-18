@@ -55,15 +55,15 @@
 | 通知 | 9 个渠道（邮件 / 飞书 / 企微 / 钉钉 / PushPlus / Server酱 / Bark / Telegram / Webhook）、事件去重、日报、测试发送 |
 | 积分 | 每日余额快照、7/14/30 天趋势、过期预警、规则估算、积分流水、CSV 导出（流水 / 签到记录） |
 | 成长中心 | WorkBuddy 9 项（任务领奖、小程序任务、活动任务、礼包补偿、旅行、Buddy 盲盒、补登卡、连登兑换、开盲盒）；写请求上限；不可逆项默认只查不做 |
-| API 网关 | `/gateway/v1` 四路由（chat/completions、messages、responses、models）；池：WorkBuddy / Trae / Qoder / CodeArts / 百度搭子；5 种选号策略；冷却熔断、会话粘连、主/子 Key（日限额、账号白名单）、用量 P50/P95 |
-| 账号管理 | 本机客户端导入（Trae/WorkBuddy/Qoder/百度搭子/豆包/MiniMax/LobsterAI）、浏览器/OAuth/设备码登录（部分平台）、账号列表搜索与状态筛选、凭据编辑 |
+| API 网关 | `/gateway/v1` 四路由（chat/completions、messages、responses、models）；池：WorkBuddy / Trae / Qoder / CodeArts / 百度搭子；5 种选号策略；冷却熔断、会话粘连、主/子 Key（日限额、账号白名单）、用量 P50/P95；请求日志筛选分页、Token 用量透视（含缓存）、账号池健康面板 |
+| 账号管理 | 本机客户端导入（Trae/WorkBuddy/Qoder/百度搭子/豆包/MiniMax/LobsterAI）、浏览器/OAuth/设备码登录（部分平台）、账号列表搜索与状态筛选、全局搜索 Ctrl+K（账号 / 任务 / 通知 / 网关请求 / 任务日志）、凭据编辑 |
 | 登录态切换 | 快照建档 / 切换 / 回滚 / 绑定账号（Trae、Qoder、WorkBuddy、豆包、百度搭子等）；百度搭子支持直接切换客户端内已保存的账号档案；续期归属判定；续期写回 Trae/Qoder 快照与 MiniMax 授权文件 |
 | 账号回收站 | 删除=软删除（30 天可恢复，回到删除前状态），到期自动彻底删除；回收站页恢复/彻底删除/清空（F61） |
 | 网关恢复加速 | 冷却账号按间隔只读测活，登录态恢复提前放回池子并通知（F46）；通知瞬时失败 5 分钟自动重发、封顶 2 次（F24） |
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
-| 数据与运维 | doctor 自检、口令加密跨机备份、定时自动备份与一键还原、加密备份导入预览、截图留证、CLI（scan/import/probe/checkin/doctor） |
+| 数据与运维 | doctor 自检、口令加密跨机备份、定时自动备份与一键还原、加密备份导入预览、诊断包导出、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 808 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 831 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
 
 ---
 
@@ -118,10 +118,10 @@
 |---|---|---|---|---|---|---|
 | F30 | 积分看板升级：KPI / 趋势 / 日热度 / 到期日历分平台互不混装 | 🟡 有合计趋势与过期清单，缺分平台/日热度 | TraeWorkAssistant、NextAgentX | P1 | M | 分平台卡片 + 月底到期日历 + 每日新增柱状图 |
 | F31 | 积分包逐包明细（Qoder / WorkBuddy / MiniMax 套餐余量与到期） | 🟡 百度搭子已完整接入并在积分中心 / 账号详情渲染积分包表格与逐笔流水（F110）；Trae 已带总额/已用，其他平台待补逐包接口 | TraeWorkAssistant、CreditDaddy | P1 | M | 读平台 resource-summary 的 packages 字段，展示「今日 / 长期 / 赠送包」三腿 |
-| F32 | 用量与限流透视：账号 × 模型限流状态、冷却倒计时、余额护栏提示 | 🟡 网关有冷却/失败统计 | NextAgentX、yreidev | P1 | M | 网关页加"账号池健康"面板：每个账号的冷却倒计时、最近失败原因、余额、当前并发 |
+| F32 | 用量与限流透视：账号 × 模型限流状态、冷却倒计时、余额护栏提示 | ✅ 网关页「账号池健康」面板：每个网关池账号一行——状态（可用 / 冷却中 / 忙碌 / 余额不足 / 缺凭据 / 登录失效 / 账号受限 / 已停用）、余额与保留阈值、冷却原因 + 恢复倒计时 + 下次测活 ETA、在途并发 / 上限、近 7 天成功率 / 平均延迟、最近一次失败码与原因；`GET /api/gateway/pool-health`，多用户按 owner 隔离；模型级限流探测（F53）仍未做 | NextAgentX、yreidev | P1 | M | 2026-12-18 完成，tests/test_gateway_health.py 4 项 |
 | F33 | 网关用量按模型/账号的 P50/P95 与费用估算 | ✅ | yreidev | — | — | 已有 P50/P95；费用估算可按平台积分倍率补 |
 | F34 | 积分规则估算更精确：Qoder 当日窗口、MiniMax 30 天、WorkBuddy 月底清零 | ✅ | 88lin、zaoba | — | — | 已实现 |
-| F35 | Token / 上下文用量统计（本地调用日志） | ❌ | TraeWorkAssistant、NextAgentX | P2 | M | 网关已有 input/output/cached tokens；可补"按模型/天/账号"图表页 |
+| F35 | Token / 上下文用量统计（本地调用日志） | ✅ 用量聚合补上缓存命中维度（totals / 按池 / 按模型 / 按账号 / 按 Key / 每日都带 cached_tokens）；按池 / 模型 / 账号 / Key 表格展示入词 / 出词 / P50 / P95 / 失败；每日趋势可在「请求数 / 出词 tokens」之间切换；请求日志显示每请求的入 / 出 tokens 与输出速率（tok/s，按首字后的解码时间算） | TraeWorkAssistant、NextAgentX | P2 | S | 2026-12-18 完成，tests/test_gateway_logs.py |
 
 ### 3.5 API 网关
 
@@ -139,7 +139,7 @@
 | F49 | 联网搜索 / 生图 / web_search 工具代执行 | 🟡 路由表已含 search 模型 | TraeWorkAssistant、yreidev | P2 | M | 把上游搜索接口包成 Anthropic Messages 兼容形态，Codex 走 MCP |
 | F50 | 企业号模型目录：按账号拉取企业开通模型，只派给有该模型的号 | ❌ | yreidev | P2 | M | 企业号专属模型（如 Claude）自动路由 |
 | F51 | 对话隐私头（`X-Private-Data`） | ❌ | yreidev | P2 | S | 上游可配置，默认发送"禁止用对话做训练" |
-| F52 | 网关观测：每请求一行表格日志（TTFB / token 速率 / uid）、`/healthz` 标识、请求日志筛选 | 🟡 用量表有 | linguo、yreidev | P1 | S | 面板「API 网关」加最近请求表 + 过滤；`/healthz` 返回池健康 |
+| F52 | 网关观测：每请求一行表格日志（TTFB / token 速率 / uid）、`/healthz` 标识、请求日志筛选 | ✅ 面板「请求日志」每请求一行（时间 / 池·模型 / 账号 / Key / 协议 / 状态 / TTFT / 耗时 / 入出 tokens / tok/s / 错误）；筛选：成功 / 失败、今天 / 7 天 / 30 天 / 全部时间、池下拉、关键字（模型 / 错误码 / 错误信息，LIKE 通配符已转义）；分页 25 条/页并显示「第 x–y 条，共 n 条」；`GET /api/gateway/requests`；`/healthz` 池健康已有（F85） | linguo、yreidev | P1 | S | 2026-12-18 完成，tests/test_gateway_logs.py 10 项 |
 | F53 | 模型限流探测（账号 × 模型配额）与一键复活 | ❌ | NextAgentX | P2 | M | 面板可测某账号对某模型是否被限流，冷却状态可视 |
 | F54 | 网关 IPv4/IPv6 与多池跨域合池（cn_first / merge / off） | ❌ | yreidev | P1 | M | 与 F05 联动；面板选策略，请求按策略路由 |
 | F55 | 网关凭据批量导出与迁移（导出只含 token 可选、二次确认） | 🟡 有全库备份 | NextAgentX、yreidev | P2 | S | 网关 Key / 账号池的加密导出文件 |
@@ -167,7 +167,7 @@
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
 | F70 | 暗色模式 / 主题切换（浅 / 深 / 跟随系统） | ✅ 深浅主题切换（f8454af） | TraeWorkAssistant、yreidev、NextAgentX | P0 | M | CSS 变量 + `prefers-color-scheme`；图表同步适配 |
-| F71 | 全局搜索与快捷键（`⌘K` / `Ctrl+K` 跨页搜索） | 🟡 账号页搜索 | NextAgentX | P1 | S | 面板顶部搜索框：账号、任务、通知、日志 |
+| F71 | 全局搜索与快捷键（`⌘K` / `Ctrl+K` 跨页搜索） | ✅ 顶部「搜索」按钮与 Ctrl+K / ⌘K 呼出弹窗；一个关键词同搜账号（别名 / @用户名 / 平台 / 分组 / 标签）、任务（名称 / cron / 动作）、通知记录（标题 / 正文 / 事件）、网关请求日志（池 / 模型 / 错误码 / 错误信息）与任务执行日志；分组展示、每组最多 5 条、↑↓ 选择 / Enter 打开（账号开签到明细、任务日志开执行日志、网关请求带池+模型筛选跳网关页）/ Esc 关闭；`GET /api/search?q=&limit=` 多用户按 owner 隔离、LIKE 通配符转义 | NextAgentX | P1 | S | 2026-12-18 完成，tests/test_search.py 6 项 |
 | F72 | 移动端适配与底部标签栏 | ✅ | — | — | — | 已有（≤600px） |
 | F73 | 托盘图标：一键签到、账号状态浮窗、结果通知 | ❌（Tauri 壳无托盘） | CreditDaddy、NextAgentX | P1 | M | Tauri 2 加 tray builder：菜单（打开面板 / 立即签到 / 退出）+ 图标；APK 用系统通知 |
 | F74 | 系统通知 / 桌面通知 | 🟡 Android 系统通知已有，桌面无 | CreditDaddy | P2 | S | 桌面端用 Tauri notification 插件触发签到失败/完成提醒 |
@@ -189,7 +189,7 @@
 | F85 | 健康检查与探活接口（池健康、队列、调度） | ✅ 公开 `/healthz`（聚合池健康 / 冷却数 / 最近错误码 / 调度器，无敏感字段） | linguo、yreidev | P1 | S | `/healthz` 返回各池可用账号数、冷却数、最近错误；供反向代理/LB 使用 |
 | F86 | 优雅停机与在途请求排空 | ✅ | yreidev | — | — | 已有（uvicorn） |
 | F87 | 数据目录占用 / 日志轮转 / 清理策略 | ❌ | NextAgentX | P1 | S | 日志文件按天轮转、保留 7 天；截图/备份过期清理（doctor 已提示尺寸） |
-| F88 | 诊断包导出（脱敏日志 + doctor 报告 + 配置快照） | ❌ | NextAgentX | P2 | S | 一键导出诊断 zip 供排障 |
+| F88 | 诊断包导出（脱敏日志 + doctor 报告 + 配置快照） | ✅ `GET /api/diagnostics/export`（多用户仅管理员）返回 `aicontrol-diagnostics-YYYYMMDD-HHMMSS.zip`：README + doctor.json（自检报告）+ config.json（脱敏配置快照：通知密钥只留 set 标记、邮箱打码、网关 Key 只留元信息不含 hint/hash）+ stats.json（数据表行数 + 平台×状态账号计数，不含别名）+ health.json（`/healthz` 同源）；面板「通知与平台 → 诊断包」一键下载 | NextAgentX | P2 | S | 2026-12-18 完成，tests/test_diagnostics.py 3 项 |
 | F89 | OAuth / 凭据导入导出兼容通用迁移格式 | ❌ | CreditDaddy | P2 | S | 可选：兼容标准 OAuth 迁移 JSON |
 
 ### 3.9 多用户与安全

@@ -29,7 +29,7 @@ from .web import routes as api_routes
 
 # 路由在导入各 API 模块时注册，必须先导入再取
 from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, checkins, dashboard,
-                  doctor as doctor_api, gateway, host as host_api, login, lottery, notify, platforms, tasks,
+                  doctor as doctor_api, gateway, host as host_api, login, lottery, notify, platforms, search, tasks,
                   switcher as switcher_api)  # noqa: F401
 
 

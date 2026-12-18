@@ -66,6 +66,150 @@ function openBatchPrompt(title, label, placeholder, onSubmit) {
   input.focus();
 }
 
+// ---- F71 全局搜索（Ctrl+K）：账号 / 任务 / 通知记录 / 网关请求日志 / 任务执行日志
+let _searchSeq = 0;
+let _searchTimer = null;
+let _searchIndex = -1;
+
+const SEARCH_GROUPS = [['accounts', '账号'], ['tasks', '任务'], ['notifications', '通知记录'],
+  ['requests', '网关请求'], ['task_logs', '任务执行日志']];
+const ACCT_STATUS_TAG = { active: ['ok', '启用'], disabled: ['gray', '停用'],
+  expired: ['failed', '登录失效'], restricted: ['failed', '受限'] };
+
+function searchItemHtml(kind, item, q) {
+  if (kind === 'accounts') {
+    const [tone, label] = ACCT_STATUS_TAG[item.status] || ['gray', item.status];
+    const extra = [item.group_name ? '分组 ' + item.group_name : '',
+      item.tags && item.tags.length ? '标签 ' + item.tags.join('、') : ''].filter(Boolean).join(' · ');
+    return `<div class="gsearch-item" role="option" data-act="gsearch-open" data-kind="account" data-id="${item.id}">
+      ${avatar(item.alias, item.platform)}
+      <div class="gs-main"><b>${esc(item.alias)}${item.username ? ` <span class="muted">@${esc(item.username)}</span>` : ''}</b>
+        <small>${esc(item.platform_name)} · #${item.id}${extra ? ' · ' + esc(extra) : ''}</small></div>
+      <span class="gs-side">${tag(tone, label)}</span></div>`;
+  }
+  if (kind === 'tasks') {
+    return `<div class="gsearch-item" role="option" data-act="gsearch-open" data-kind="task" data-id="${item.id}">
+      <span class="gs-side">${tag(item.enabled ? 'ok' : 'gray', item.enabled ? '启用' : '停用')}</span>
+      <div class="gs-main"><b>${esc(item.name)}</b>
+        <small>${esc(cronText(item.cron))}${item.next_run ? ' · 下次 ' + fmtDT(item.next_run) : ''}</small></div>
+      <span class="gs-side muted">${Icon('tasks', 14)}</span></div>`;
+  }
+  if (kind === 'notifications') {
+    const ev = (typeof EVENT_NAME !== 'undefined' && EVENT_NAME[item.event]) || item.event || '通知';
+    return `<div class="gsearch-item" role="option" data-act="gsearch-open" data-kind="notification" data-id="${item.id}">
+      <div class="gs-main"><b>${esc(item.title || '(无标题)')}</b>
+        <small>${esc(ev)} · ${esc(item.channel)}${item.error ? ' · ' + esc(item.error) : ''} · ${fmtDT(item.sent_at)}</small></div>
+      <span class="gs-side">${tag(item.status)}</span></div>`;
+  }
+  if (kind === 'requests') {
+    const poolName = (typeof POOL_LABEL !== 'undefined' && POOL_LABEL[item.pool]) || item.pool;
+    const ok = item.status === 'ok';
+    return `<div class="gsearch-item" role="option" data-act="gsearch-open" data-kind="request" data-id="${item.id}"
+      data-pool="${esc(item.pool)}" data-model="${esc(item.model)}">
+      <div class="gs-main"><b>${esc(poolName)} · ${esc(item.model)}</b>
+        <small>${esc(item.account || '未记账号')}${item.code ? ' · ' + esc(item.code) : ''}${item.error ? ' · ' + esc(item.error) : ''} · ${fmtDT(item.ts)}</small></div>
+      <span class="gs-side">${tag(ok ? 'ok' : 'failed', ok ? '成功' : '失败')}</span></div>`;
+  }
+  return `<div class="gsearch-item" role="option" data-act="gsearch-open" data-kind="task_log" data-id="${item.id}" data-task="${item.task_id}">
+    <div class="gs-main"><b>${esc(item.task_name)} · ${esc(item.status)}</b>
+      <small>${esc(item.snippet)} · ${fmtDT(item.started_at)}</small></div>
+    <span class="gs-side muted">${Icon('file', 14)}</span></div>`;
+}
+
+function renderSearchResults(data, note) {
+  const box = document.getElementById('gsearch-results');
+  if (!box) return;
+  if (!data) {
+    box.innerHTML = `<div class="gsearch-empty">${esc(note || '')}</div>`;
+    _searchIndex = -1;
+    return;
+  }
+  const html = SEARCH_GROUPS.map(([key, label]) => {
+    const items = data[key] || [];
+    if (!items.length) return '';
+    const capped = data.counts[key] >= data.limit ? `（最多显示 ${data.limit} 条）` : '';
+    return `<div class="gsearch-group"><div class="gsearch-h"><span>${label}</span><small>${items.length} 条${capped}</small></div>
+      ${items.map(item => searchItemHtml(key, item, data.q)).join('')}</div>`;
+  }).join('');
+  box.innerHTML = html || `<div class="gsearch-empty">没有找到和「${esc(data.q)}」匹配的账号、任务、通知或日志</div>`;
+  _searchIndex = -1;
+}
+
+function setSearchActive(index) {
+  const items = [...document.querySelectorAll('#gsearch-results .gsearch-item')];
+  if (!items.length) { _searchIndex = -1; return; }
+  _searchIndex = Math.max(0, Math.min(items.length - 1, index));
+  items.forEach((el, i) => el.classList.toggle('active', i === _searchIndex));
+  if (items[_searchIndex].scrollIntoView) items[_searchIndex].scrollIntoView({ block: 'nearest' });
+}
+
+async function runGlobalSearch(q) {
+  const seq = ++_searchSeq;
+  const box = document.getElementById('gsearch-results');
+  if (!q) {
+    renderSearchResults(null, '输入关键词：账号名 / @用户名 / 平台 / 分组 / 标签 / 任务 / 通知 / 网关模型或错误码 / 任务日志');
+    return;
+  }
+  if (box) box.innerHTML = '<div class="gsearch-empty">搜索中…</div>';
+  try {
+    const data = await API.search(q);
+    if (seq !== _searchSeq) return;
+    renderSearchResults(data);
+  } catch (err) {
+    if (seq !== _searchSeq) return;
+    renderSearchResults(null, '搜索失败：' + err.message);
+  }
+}
+
+function openGlobalSearch() {
+  if (!isAppReady()) return;
+  const existing = document.getElementById('gsearch-input');
+  if (existing) { existing.focus(); existing.select(); return; }
+  _searchSeq++;
+  clearTimeout(_searchTimer);
+  _searchIndex = -1;
+  openModal('全局搜索', `<div class="gsearch">
+    <div class="gsearch-input">${Icon('search', 16)}
+      <input id="gsearch-input" type="search" autocomplete="off" spellcheck="false" maxlength="80"
+        placeholder="搜索账号 / @用户名 / 任务 / 通知 / 网关请求 / 任务日志…" aria-label="全局搜索关键词"></div>
+    <div id="gsearch-results" role="listbox"></div>
+    <div class="gsearch-foot"><span>↑ ↓ 选择 · Enter 打开 · Esc 关闭</span><span>Ctrl / ⌘ + K 随时呼出</span></div>
+  </div>`, true);
+  renderSearchResults(null, '输入关键词：账号名 / @用户名 / 平台 / 分组 / 标签 / 任务 / 通知 / 网关模型或错误码 / 任务日志');
+  const input = document.getElementById('gsearch-input');
+  input.addEventListener('input', () => {
+    const q = input.value.trim();
+    clearTimeout(_searchTimer);
+    _searchTimer = setTimeout(() => runGlobalSearch(q), 180);
+  });
+  input.addEventListener('keydown', e => {
+    const items = [...document.querySelectorAll('#gsearch-results .gsearch-item')];
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (items.length) setSearchActive(_searchIndex + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (items.length) setSearchActive(Math.max(0, _searchIndex - 1)); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const pick = items[_searchIndex >= 0 ? _searchIndex : 0];
+      if (pick) pick.click();
+    }
+  });
+  setTimeout(() => input.focus(), 30);
+}
+
+async function openSearchResult(data) {
+  const kind = data.kind;
+  closeModal();
+  if (kind === 'account') { await render('accounts'); openAccountDetail(+data.id); return; }
+  if (kind === 'task') { await render('tasks'); return; }
+  if (kind === 'notification') { await render('settings'); return; }
+  if (kind === 'request') {
+    _reqFilter = { status: '', pool: data.pool || '', q: data.model || '', days: 0 };
+    _reqOffset = 0;
+    await render('gateway');
+    return;
+  }
+  if (kind === 'task_log') { await render('tasks'); openTaskLogs(+data.task); return; }
+}
+
 const ACT = {
   go: el => render(el.dataset.arg),
   detail: el => openAccountDetail(+el.dataset.id),
@@ -409,6 +553,8 @@ const ACT = {
   'shot': el => openScreenshot(el.dataset.arg),
   // 网关
   'save-gateway': el => saveGateway(el),
+  // F71 全局搜索结果：打开账号详情 / 跳任务 / 跳通知 / 网关请求按池+模型筛 / 任务执行日志
+  'gsearch-open': el => openSearchResult(el.dataset),
   'gw-new-key': () => openNewKey(),
   'gw-create-key': el => createKey(el),
   'gw-add-route': () => {
@@ -431,6 +577,37 @@ const ACT = {
       .catch(err => toast(err.message, 'err'));
   },
   'gw-days': el => { _usageDays = +el.dataset.arg; render(current); },
+  'gw-metric': el => { _usageMetric = el.dataset.arg === 'tokens' ? 'tokens' : 'calls'; render(current); },
+  'gw-req-status': el => { _reqFilter = { ..._reqFilter, status: el.dataset.arg || '' }; _reqOffset = 0; render(current); },
+  'gw-req-days': el => { _reqFilter = { ..._reqFilter, days: +el.dataset.arg || 0 }; _reqOffset = 0; render(current); },
+  'gw-req-page': el => { _reqOffset = Math.max(0, _reqOffset + (+el.dataset.arg || 0) * REQ_PAGE); render(current); },
+  'gw-req-refresh': () => render(current),
+  // F88 诊断包：带会话 / 令牌头取 zip，按后端给的文件名下载
+  'export-diagnostics': el => withLoading(el, async () => {
+    try {
+      const headers = {};
+      const token = sessionStorage.getItem('aic_token');
+      if (token) headers['X-AIC-Token'] = token;
+      const session = sessionStorage.getItem('aic_session');
+      if (session) headers['Authorization'] = 'Bearer ' + session;
+      const r = await fetch('/api/diagnostics/export', { headers });
+      if (!r.ok) {
+        let msg = 'HTTP ' + r.status;
+        try { msg = (await r.json()).detail || msg; } catch (_) {}
+        throw new Error(msg);
+      }
+      const blob = await r.blob();
+      const cd = r.headers.get('content-disposition') || '';
+      const m = /filename="?([^";]+)"?/.exec(cd);
+      const name = m ? m[1] : 'aicontrol-diagnostics.zip';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast('诊断包已导出：' + name);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   // 账号详情里改签到通道
   'save-channel': el => withLoading(el, async () => {
     const select = document.getElementById('acct-channel');
@@ -624,6 +801,7 @@ content.addEventListener('change', async e => {
   if (ch === 'real-lottery-acct') { loadRealLottery(+e.target.dataset.id, e.target.value); return; }
   if (ch === 'acct-group') { _acctGroup = e.target.value || ''; await render(current); return; }
   if (ch === 'acct-tag') { _acctTag = e.target.value || ''; await render(current); return; }
+  if (e.target.id === 'gw-req-pool') { _reqFilter = { ..._reqFilter, pool: e.target.value || '' }; _reqOffset = 0; await render(current); return; }
   if (e.target.id === 'acct-select-all') {
     const checked = e.target.checked;
     document.querySelectorAll('[data-acct-check]').forEach(cb => {
@@ -671,6 +849,20 @@ content.addEventListener('input', e => {
     const input = document.getElementById('acct-search');
     if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
   }, 220);
+});
+// F52 网关请求日志搜索：输入即筛（防抖），保留焦点与光标
+let _gwReqTimer = null;
+content.addEventListener('input', e => {
+  if (e.target.id !== 'gw-req-q') return;
+  _reqFilter = { ..._reqFilter, q: e.target.value || '' };
+  clearTimeout(_gwReqTimer);
+  _gwReqTimer = setTimeout(async () => {
+    _reqOffset = 0;
+    const pos = e.target.selectionStart;
+    await render(current);
+    const input = document.getElementById('gw-req-q');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 250);
 });
 // 通知设置是个真正的表单：在输入框里按回车等于点保存
 content.addEventListener('submit', e => {
@@ -763,6 +955,15 @@ try {
   }
 } catch (e) {}
 applyTheme(currentTheme());
+// F71 全局搜索入口：顶部按钮与 Ctrl+K / ⌘K
+document.getElementById('btn-search').addEventListener('click', () => openGlobalSearch());
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+    if (!isAppReady()) return;
+    e.preventDefault();
+    openGlobalSearch();
+  }
+});
 document.getElementById('btn-theme').addEventListener('click', () => {
   const next = currentTheme() === 'dark' ? 'light' : 'dark';
   try { localStorage.setItem('aic_theme', next); } catch (e) {}

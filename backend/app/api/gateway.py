@@ -81,6 +81,31 @@ def gateway_errors(request, body: dict):
     return usage.recent(min(max(query_int(request, "limit") or 50, 1), 200), status="failed")
 
 
+@endpoint("/api/gateway/pool-health")
+def gateway_pool_health(request, body: dict):
+    """F32 账号池健康：每个网关池账号的可用性、余额、冷却倒计时、在途并发、7 日质量与最近失败。"""
+    return pool.health()
+
+
+@endpoint("/api/gateway/requests")
+def gateway_requests(request, body: dict):
+    """F52 请求日志：每请求一行（TTFT / 耗时 / token 速率 / 账号 / Key），支持筛选与分页。"""
+    status = str(request.query_params.get("status") or "").strip().lower()
+    if status not in ("", "ok", "failed"):
+        raise ApiError(422, "status 只能是 ok 或 failed")
+    params = request.query_params
+    return usage.logs(
+        limit=min(max(query_int(request, "limit") or 50, 1), 200),
+        offset=max(query_int(request, "offset") or 0, 0),
+        status=status,
+        pool=str(params.get("pool") or "").strip(),
+        model=str(params.get("model") or "").strip(),
+        account_id=query_int(request, "account_id"),
+        key_id=query_int(request, "key_id"),
+        q=str(params.get("q") or "").strip()[:80],
+        days=min(max(query_int(request, "days") or 0, 0), 90))
+
+
 def status() -> dict:
     """面板要看的网关全貌。"""
     settings = gw.public()

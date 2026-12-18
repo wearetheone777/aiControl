@@ -535,6 +535,100 @@ def release(account_id: int) -> None:
             _inflight.pop(account_id, None)
 
 
+# ---------------------------------------------------------------- F32 账号池健康面板
+HEALTH_DAYS = 7                 # 健康面板看最近多少天的成功率 / 延迟
+
+
+def health() -> dict:
+    """F32 账号池健康：每个网关池账号一行——余额、冷却倒计时、在途并发、近 7 天质量、最近失败。
+
+    只读聚合，给面板「账号池健康」卡片用；不返回任何凭据内容。多用户下 db 层按当前 owner
+    作用域过滤（普通用户只看自己的账号），冷却状态来自全局 gateway_state，按账号 id 对应。
+    """
+    from ..services import checkin_service as cs
+    from . import usage
+
+    pool_order = list(gw.get("gateway_pool_order") or [])
+    limit = int(gw.get("gateway_account_concurrency") or 1)
+    keep = int(gw.get("gateway_keep_balance") or 0)
+    now = _now()
+    rows = []
+    if pool_order:
+        marks = ",".join("?" * len(pool_order))
+        rows = db.all(f"SELECT * FROM accounts WHERE platform IN ({marks}) AND status != 'deleted' ORDER BY id",
+                      tuple(pool_order))
+    quality = usage.account_quality(days=HEALTH_DAYS)
+    # 每个账号最近一次失败：一条 SQL 取每账号最新失败 id，再取详情（避免逐账号查询）
+    last_fail: dict[int, dict] = {}
+    ids = [int(r["id"]) for r in rows]
+    if ids:
+        marks = ",".join("?" * len(ids))
+        fails = db.all(f"SELECT account_id, MAX(id) AS mid FROM gateway_usage "
+                       f"WHERE status != 'ok' AND account_id IN ({marks}) GROUP BY account_id", tuple(ids))
+        mids = [int(f["mid"]) for f in fails if f["mid"] is not None]
+        if mids:
+            mmarks = ",".join("?" * len(mids))
+            for f in db.all(f"SELECT id, account_id, ts, code, error, model FROM gateway_usage "
+                            f"WHERE id IN ({mmarks})", tuple(mids)):
+                last_fail[int(f["account_id"])] = {"ts": db.iso(f["ts"]), "code": f["code"] or "",
+                                                   "error": (f["error"] or "")[:160], "model": f["model"] or ""}
+    order = {name: index for index, name in enumerate(pool_order)}
+    state_accounts = _load()["accounts"]
+    accounts = []
+    for r in rows:
+        aid = int(r["id"])
+        account_status = str(r["status"] or "active")
+        has_token = _has_token(r)
+        has_ledger, balance = cs.last_known_points(aid)
+        entry = state_accounts.get(str(aid)) or {}
+        until = float(entry.get("until") or 0)
+        cooling = until > now
+        wait = max(0, int(until - now)) if cooling else 0
+        last = float(entry.get("last_probe") or 0)
+        next_probe = (max(0.0, last + probe_interval() - now)
+                      if cooling and probe_enabled() and entry.get("reason") != BALANCE_EXHAUSTED else None)
+        busy = int(_inflight.get(aid, 0))
+        q = quality.get(aid) or {}
+        calls = int(q.get("calls") or 0)
+        low_balance = bool(has_ledger and balance < keep)
+        if account_status == "expired":
+            state_key = "expired"
+        elif account_status == "restricted":
+            state_key = "restricted"
+        elif account_status != "active":
+            state_key = "disabled"
+        elif not has_token:
+            state_key = "no_credential"
+        elif cooling:
+            state_key = "cooling"
+        elif low_balance:
+            state_key = "low_balance"
+        elif busy >= limit:
+            state_key = "busy"
+        else:
+            state_key = "ready"
+        accounts.append({
+            "id": aid, "alias": r["alias"] or f"#{aid}", "platform": r["platform"],
+            "status": state_key, "account_status": account_status,
+            "balance": round(float(balance), 2) if has_ledger else None,
+            "low_balance": low_balance, "keep_balance": keep,
+            "inflight": busy, "concurrency": limit,
+            "cooling": ({"reason": entry.get("reason", ""), "retry_after": wait,
+                         **({"next_probe": int(next_probe)} if next_probe is not None else {})}
+                        if cooling else None),
+            "calls": calls, "ok": int(q.get("ok") or 0), "failed": int(q.get("failed") or 0),
+            "ok_rate": round(float(q.get("ok_rate") or 0.0), 4) if calls else None,
+            "avg_ms": int(q.get("avg_ms") or 0),
+            "last_failure": last_fail.get(aid),
+        })
+    accounts.sort(key=lambda item: (order.get(item["platform"], 99), item["id"]))
+    summary = {"total": len(accounts), "inflight": sum(item["inflight"] for item in accounts)}
+    for key in ("ready", "cooling", "busy", "low_balance", "no_credential", "expired", "restricted", "disabled"):
+        summary[key] = sum(1 for item in accounts if item["status"] == key)
+    return {"accounts": accounts, "summary": summary, "keep_balance": keep,
+            "concurrency": limit, "days": HEALTH_DAYS}
+
+
 def status() -> dict:
     """面板要看的状态：每个池的可用账号数、正在冷却的账号、被冷却的池。"""
     with _lock:
