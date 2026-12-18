@@ -169,6 +169,32 @@ def update(body: dict) -> dict:
     return snapshot()
 
 
+def backup_rows() -> dict:
+    """F55 备份用：库里实际存了值的网关设置（含模型路由表），没存过的取默认值、不进备份。
+
+    这些都是 owner_id=0 的全局明文 JSON，没有一项加密落库，原样导出即可。唯一加密的是池状态 gateway_state
+    （冷却 / 熔断 / 粘连），那是按账号 id 记的运行态、不是配置，换机器后本来就该从头来，不迁移。
+    读写都在 owner_scope(None) 里：调用方可能处在某个用户的作用域内。
+    """
+    with db.owner_scope(None):
+        rows = db.all("SELECT key, value FROM settings WHERE owner_id = 0 AND key IN ("
+                      + ",".join("?" * len(KEYS)) + ")", KEYS)
+    out = {}
+    for row in rows:
+        try:
+            out[row["key"]] = json.loads(row["value"])
+        except ValueError:
+            continue
+    return out
+
+
+def stored_keys() -> set:
+    """F55 备份还原用：本机存过值的网关设置键（同样读全局 owner_id=0）。"""
+    with db.owner_scope(None):
+        return {r["key"] for r in db.all("SELECT key FROM settings WHERE owner_id = 0 AND key IN ("
+                                         + ",".join("?" * len(KEYS)) + ")", KEYS)}
+
+
 def enabled() -> bool:
     return bool(get("gateway_enabled"))
 

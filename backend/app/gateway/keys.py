@@ -306,3 +306,52 @@ def allows_pool(key_row, pool_name: str) -> bool:
 
 def has_any() -> bool:
     return bool(db.scalar("SELECT COUNT(*) FROM gateway_keys WHERE enabled = 1"))
+
+
+# ---------------------------------------------------------------- F55 备份迁移
+# 按库里的存法原样搬运用的列；allow_accounts 单独转成数组，导入时要按账号 id 映射改写（models / pool_scope 也是数组）
+BACKUP_FIELDS = ("label", "kind", "key_hash", "key_hint", "enabled", "daily_limit", "models", "pool_scope",
+                 "expires_at", "total_limit", "created_at", "last_used")
+
+
+def backup_rows() -> list[dict]:
+    """F55 备份用：原样列出 Key（哈希、提示、配额、各项限制、到期、范围）。库里没有明文，也就无从导出。
+
+    多用户下 db 层按当前 owner 过滤，与账号的导出范围一致。
+    """
+    out = []
+    for r in db.all("SELECT * FROM gateway_keys ORDER BY id"):
+        row = {name: r[name] for name in BACKUP_FIELDS}
+        row["allow_accounts"] = [int(x) for x in db.loads(r["allow_accounts"], []) if str(x).isdigit()]
+        # 这两列库里是 JSON 字符串，备份里存成数组（备份文件是给人 / 给别的版本看的）
+        row["models"], row["pool_scope"] = db.loads(r["models"], []), db.loads(r["pool_scope"], [])
+        out.append(row)
+    return out
+
+
+def restore_row(row: dict) -> int:
+    """F55 备份还原：把导出时那一行按原样写回（哈希不重新生成），返回新 id。
+
+    备份文件是外部输入：形状不对就抛 ValueError，由调用方计入跳过，不让一条坏数据打断整次还原。
+    池范围里本机不认识的池（更新版本导出的）直接丢掉——收窄总比放宽安全，也不至于整把 Key 导不进来。
+    """
+    from . import config as gw
+    digest = str(row.get("key_hash") or "")
+    label = str(row.get("label") or "").strip()[:40]
+    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest) or not label:
+        raise ValueError("网关 Key 行不完整")
+    kind = row.get("kind") if row.get("kind") in KINDS else "sub"
+    try:
+        daily, total = clean_total_limit(row.get("daily_limit")), clean_total_limit(row.get("total_limit"))
+        expires, models = clean_expires_at(row.get("expires_at")), clean_models(row.get("models"))
+    except ValueError as e:
+        raise ValueError(f"网关 Key「{label}」的限制不合法：{e}") from None
+    pools = [str(p).strip().lower() for p in (row.get("pool_scope") or [])
+             if isinstance(p, str) and p.strip().lower() in gw.KNOWN_POOLS]
+    allowed = [int(x) for x in (row.get("allow_accounts") or []) if isinstance(x, int) and not isinstance(x, bool)]
+    return db.insert("gateway_keys", {
+        "label": label, "kind": kind, "key_hash": digest, "key_hint": str(row.get("key_hint") or "")[:40],
+        "enabled": 1 if row.get("enabled") else 0, "daily_limit": daily, "allow_accounts": json.dumps(allowed),
+        "models": json.dumps(models, ensure_ascii=False), "pool_scope": json.dumps(pools, ensure_ascii=False),
+        "expires_at": expires, "total_limit": total, "created_at": row.get("created_at") or db.now(),
+        "last_used": row.get("last_used")})

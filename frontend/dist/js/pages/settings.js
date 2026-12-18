@@ -250,20 +250,20 @@ function autoBackupBox() {
 
 function backupCard() {
   return `<div class="card">
-    <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台</span></div>
+    <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台 + 网关 Key / 模型路由</span></div>
     <div class="card-b">
       ${autoBackupBox()}
       <div class="section-h"><span>口令备份（跨机器搬运）</span></div>
       <label class="field" style="max-width:340px">备份口令<input id="bk-pass" type="password" autocomplete="new-password" placeholder="导出和导入要用同一个口令"></label>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="bk-include-cred" checked>
-        <span><b>包含账号凭据与通知密钥</b><small>取消勾选只导出账号元数据（平台 / 别名 / 状态）、非密钥类设置与自定义平台，不含任何 token / Cookie / Webhook 地址 / 密码；文件仍用口令加密，还原后账号要重新填写凭据</small></span></label>
+        <span><b>包含账号凭据与通知密钥</b><small>取消勾选只导出账号元数据（平台 / 别名 / 状态）、非密钥类设置与自定义平台，不含任何 token / Cookie / Webhook 地址 / 密码；文件仍用口令加密，还原后账号要重新填写凭据。网关 Key 里只有哈希，但取消勾选后会按「禁用」带过去，还原后要逐个重新启用</small></span></label>
       <div class="form-foot" style="margin-top:12px"><span class="hint">口令只用来派生密钥（PBKDF2-SHA256 + 随机盐），文件里不存口令；忘了口令这份备份就再也打不开。点导出后先显示导出预览，确认后才落盘。</span>
         <button class="btn" data-act="export-backup">${Icon('send', 14)}导出备份文件</button></div>
       <div class="section-h"><span>导入还原</span></div>
       <label class="field" style="max-width:420px">备份文件<input id="bk-file" type="file" accept="application/json,.json"></label>
       <div class="check-grid">
-        <label class="check"><input type="radio" name="bk-mode" value="merge" checked><span><b>只补本机没有的</b><small>同名账号、已有设置保留本机版本</small></span></label>
-        <label class="check"><input type="radio" name="bk-mode" value="replace"><span><b>覆盖还原</b><small>先清空本机账号、设置与自定义平台</small></span></label>
+        <label class="check"><input type="radio" name="bk-mode" value="merge" checked><span><b>只补本机没有的</b><small>同名账号、已有设置、同一把网关 Key 保留本机版本</small></span></label>
+        <label class="check"><input type="radio" name="bk-mode" value="replace"><span><b>覆盖还原</b><small>先清空本机账号、设置、自定义平台与网关 Key</small></span></label>
       </div>
       <div id="bk-preview"></div>
       <div class="form-foot"><span class="hint" id="bk-file-hint">${_backupFile ? '已选文件：' + esc(_backupFile.name || '备份文件') : '还没选文件。'}</span>
@@ -344,9 +344,11 @@ function backupSummary(info) {
     <span>账号<b>${info.accounts}</b><small>新增 ${info.accounts_new} · 同名 ${info.accounts_same} · ${credNote}</small></span>
     <span>设置<b>${info.settings}</b><small>本机没有的 ${info.settings_new}</small></span>
     <span>自定义平台<b>${info.custom_platforms}</b><small>新增 ${info.custom_platforms_new}</small></span>
+    <span>网关 Key<b>${info.gateway_keys ?? 0}</b><small>新增 ${info.gateway_keys_new ?? 0} · 模型路由 ${info.gateway_routes ?? 0} 条 · 网关设置 ${info.gateway_settings ?? 0} 项</small></span>
+    <span>池成员<b>${info.pool_members ?? 0}</b><small>子 Key 的账号白名单 · 对不上账号 ${info.pool_members_unmatched ?? 0}</small></span>
     <span>导出时间<b class="sm">${esc((info.created_at || '').slice(0, 16).replace('T', ' ')) || '—'}</b>
       <small>${info.missing_platforms.length ? '缺平台：' + info.missing_platforms.join('、') : '平台齐全'}</small></span>
-  </div>${info.includes_credentials === false ? `<p class="hint">${Icon('alert', 14)} 这份备份不含账号凭据（也没有通知密钥）：还原后这些账号要重新填写凭据。</p>` : ''}${info.unreadable_credentials ? `<p class="hint">${Icon('alert', 14)} 有 ${info.unreadable_credentials} 个账号的凭据在导出的机器上就解不开（多半是数据目录换过机器、没带上 .secret.key），还原后这些账号要重新填写凭据。</p>` : ''}`;
+  </div>${info.includes_credentials === false ? `<p class="hint">${Icon('alert', 14)} 这份备份不含账号凭据（也没有通知密钥）：还原后这些账号要重新填写凭据。${info.gateway_keys ? '网关 Key 按禁用状态还原，确认无误后在网关页逐个重新启用。' : ''}</p>` : ''}${info.pool_members_unmatched ? `<p class="hint">${Icon('alert', 14)} 有 ${info.pool_members_unmatched} 条 Key 的账号白名单在备份里对不上账号（账号不在备份里，或缺平台 / 别名），还原时会跳过这几条。</p>` : ''}${info.unreadable_credentials ? `<p class="hint">${Icon('alert', 14)} 有 ${info.unreadable_credentials} 个账号的凭据在导出的机器上就解不开（多半是数据目录换过机器、没带上 .secret.key），还原后这些账号要重新填写凭据。</p>` : ''}`;
 }
 
 // ---------------------------------------------------------------- 桌面能力（通道层）

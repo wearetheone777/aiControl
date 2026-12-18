@@ -6,6 +6,9 @@
 两种还原模式：
   replace 先清空账号 / 设置 / 自定义平台再全部写入（迁移、恢复出厂前的备份用这个）
   merge   只补本机没有的（账号按 平台+别名，自定义平台按 key，设置按 key），已有的保持本机版本
+
+F55：网关也一并带走——网关 Key（库里只有哈希，原样搬，换机器后原来的明文 Key 照常能用）、网关设置与模型路由、
+Key 的账号白名单（账号就是池的成员，按 平台+别名 对到本机的新 id）。
 """
 from __future__ import annotations
 
@@ -48,7 +51,8 @@ def _account_rows(include_credentials: bool = True) -> list[dict]:
             # 是密文却解不开：本机的 .secret.key 和加密时不是同一把。废密文不进备份，给账号打个标记
             if credential == a["credential_ref"] and security.is_ciphertext(credential):
                 credential, unreadable = "", True
-        out.append({"platform": a["platform"], "alias": a["alias"], "status": a["status"],
+        out.append({"id": a["id"],      # F55：导出机器上的 id，导入时拿来改写网关 Key 的账号白名单
+                    "platform": a["platform"], "alias": a["alias"], "status": a["status"],
                     "credential": credential, "unreadable": unreadable,
                     "has_credential": bool(a["credential_ref"]),
                     "created_at": db.iso(a["created_at"]), "last_checkin_at": db.iso(a["last_checkin_at"])})
@@ -76,15 +80,54 @@ def _settings_rows(include_secrets: bool = True) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- F55 网关
+def _gateway_key_rows(include_credentials: bool) -> list[dict]:
+    """网关 Key 按库里的存法原样导出：哈希、提示、配额、各项限制、到期、范围。库里没有明文，也就不导明文。
+
+    include_credentials=False 的规则：Key 哈希不是能用的凭据（拿哈希当 Bearer 过不了 verify），但它是访问控制数据——
+    本机同名的账号如果已经有凭据，还原一把启用着的 Key 就等于凭空放开访问。不含凭据的包对通知密钥项是整项不导
+    （文件里的东西不能替持有者办事）；这里照账号凭据的先例处理：行保留、能用的那一半去掉，等本机主人重新弄好——
+    Key 一律按「禁用」导出，标签 / 配额 / 模型与账号白名单 / 到期照常带走，还原后要在面板里逐个重新启用。
+    """
+    from ..gateway import keys as gw_keys
+    rows = gw_keys.backup_rows()
+    if not include_credentials:
+        for row in rows:
+            row["enabled"] = 0
+    return rows
+
+
+def _gateway_settings_rows() -> dict:
+    """网关设置（含模型路由表）。没有一项是加密落库的，原样导出，不需要像凭据那样解了再加密。
+
+    多用户下网关设置是全局的、只有管理员能改（见 api/gateway）。非管理员的作用域里 owner 一定有值：
+    这时不导出也不还原，免得拿别人的备份改到全局网关。Key 本身是按 owner 存的行，由 db 层照账号那样过滤。
+    """
+    if db.current_owner() is not None:
+        return {}
+    from ..gateway import config as gw
+    return gw.backup_rows()
+
+
+def _routes_count(settings_rows: dict) -> int:
+    routes = (settings_rows or {}).get("gateway_model_routes")
+    return len(routes) if isinstance(routes, dict) else 0
+
+
 def plan(include_credentials: bool = True) -> dict:
     """F81 导出预览：不加密、不落盘，只数一下这次会导出多少东西，给面板在导出前核对。"""
     accounts = db.all("SELECT credential_ref FROM accounts ORDER BY id")
     with_cred = sum(1 for a in accounts if a["credential_ref"])
     settings_rows = _settings_rows(include_credentials)
+    gateway_keys, gateway_settings = _gateway_key_rows(include_credentials), _gateway_settings_rows()
     return {"include_credentials": bool(include_credentials), "accounts": len(accounts),
             "accounts_with_credentials": with_cred if include_credentials else 0,
             "accounts_without_credentials": len(accounts) - with_cred,
-            "settings": len(settings_rows), "custom_platforms": len(_custom_rows())}
+            "settings": len(settings_rows), "custom_platforms": len(_custom_rows()),
+            # F55：池成员 = 各 Key 账号白名单的条数
+            "gateway_keys": len(gateway_keys), "gateway_routes": _routes_count(gateway_settings),
+            "gateway_settings": len(gateway_settings),
+            "pool_members": sum(len(k["allow_accounts"]) for k in gateway_keys)}
 
 
 def _custom_rows() -> list[dict]:
@@ -101,8 +144,11 @@ def export(passphrase: str, include_credentials: bool = True) -> dict:
     """
     salt = os.urandom(16)
     accounts = _account_rows(include_credentials)
+    gateway_keys, gateway_settings = _gateway_key_rows(include_credentials), _gateway_settings_rows()
     payload = {"accounts": accounts, "settings": _settings_rows(include_credentials),
                "custom_platforms": _custom_rows(), "includes_credentials": bool(include_credentials),
+               # F55：老备份没有这两项，导入时按空处理
+               "gateway_keys": gateway_keys, "gateway_settings": gateway_settings,
                "counts": {"accounts": len(accounts)}}
     token = Fernet(_derive(passphrase, salt, ITERATIONS)).encrypt(
         json.dumps(payload, ensure_ascii=False).encode("utf-8"))
@@ -112,6 +158,9 @@ def export(passphrase: str, include_credentials: bool = True) -> dict:
             "summary": {"accounts": len(accounts), "credentials": bool(include_credentials),
                         "settings": len(payload["settings"]),
                         "custom_platforms": len(payload["custom_platforms"]),
+                        "gateway_keys": len(gateway_keys), "gateway_routes": _routes_count(gateway_settings),
+                        "gateway_settings": len(gateway_settings),
+                        "pool_members": sum(len(k["allow_accounts"]) for k in gateway_keys),
                         "unreadable": sum(1 for a in accounts if a["unreadable"])}}
 
 
@@ -145,7 +194,20 @@ def preview(envelope: dict, passphrase: str) -> dict:
     settings_keys = {r["key"] for r in db.all("SELECT key FROM settings")}
     wanted_settings = [key for key in payload.get("settings") or {} if key in SETTING_KEYS]
     platforms = [row for row in payload.get("custom_platforms") or [] if row.get("key")]
+    # F55：网关 Key 按哈希比对（同一把 Key 本机已有就不重复导）；池成员 = Key 的账号白名单条数
+    gw_keys = [row for row in payload.get("gateway_keys") or [] if isinstance(row, dict)]
+    gw_settings = payload.get("gateway_settings")
+    gw_settings = gw_settings if isinstance(gw_settings, dict) else {}
+    members = [old for row in gw_keys for old in (row.get("allow_accounts") or []) if isinstance(old, int)]
+    backup_ids = {a.get("id") for a in accounts}
+    local_hashes = {r["key_hash"] for r in db.all("SELECT key_hash FROM gateway_keys")}
     return {
+        "gateway_keys": len(gw_keys),
+        "gateway_keys_new": sum(1 for row in gw_keys if row.get("key_hash") not in local_hashes),
+        "gateway_routes": _routes_count(gw_settings), "gateway_settings": len(gw_settings),
+        "pool_members": len(members),
+        # 对不上备份里任何一个账号的白名单：还原时会跳过
+        "pool_members_unmatched": sum(1 for old in members if old not in backup_ids),
         "created_at": envelope.get("created_at"), "version": envelope.get("version"),
         "accounts": len(accounts),
         "accounts_new": sum(1 for a in accounts if (a["platform"], str(a["alias"]).strip()) not in known),
@@ -164,7 +226,8 @@ def preview(envelope: dict, passphrase: str) -> dict:
         "missing_platforms": sorted({a["platform"] for a in accounts} - local_platforms
                                     - {row["key"] for row in platforms}),
         "current": {"accounts": db.scalar("SELECT COUNT(*) FROM accounts"),
-                    "settings": len(settings_keys), "custom_platforms": len(local_platforms - set(registry.PLATFORMS))},
+                    "settings": len(settings_keys), "custom_platforms": len(local_platforms - set(registry.PLATFORMS)),
+                    "gateway_keys": db.scalar("SELECT COUNT(*) FROM gateway_keys")},
     }
 
 
@@ -175,6 +238,10 @@ def _clear() -> None:
                       "balance_snapshots", "accounts", "settings", "custom_platforms"):
             c.execute(f"DELETE FROM {table}")
         c.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id IS NOT NULL")
+        # F55：网关 Key 一起清（用量记录保留，key_id 置空，与 keys.delete 一致）。这两句走 db.execute 而不是
+        # 上面的裸 SQL：多用户下按当前 owner 过滤，不会把别人的 Key 也清掉
+        db.execute("DELETE FROM gateway_keys")
+        db.execute("UPDATE gateway_usage SET key_id = NULL WHERE key_id IS NOT NULL")
 
 
 def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
@@ -188,30 +255,42 @@ def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
 
 def _import_payload(payload: dict, mode: str) -> dict:
     summary = {"mode": mode, "accounts": 0, "accounts_skipped": 0, "settings": 0, "settings_skipped": 0,
-               "custom_platforms": 0, "custom_platforms_skipped": 0, "unreadable": 0}
+               "custom_platforms": 0, "custom_platforms_skipped": 0, "unreadable": 0,
+               # F55：Key 按哈希去重；池成员 = Key 的账号白名单条数，对不上账号的不猜、计为跳过
+               "gateway_keys": 0, "gateway_keys_skipped": 0, "gateway_settings": 0, "gateway_settings_skipped": 0,
+               "gateway_routes": 0, "pool_members": 0, "pool_members_skipped": 0}
+    has_gateway = "gateway_keys" in payload or "gateway_settings" in payload
 
     if mode == "replace":
         _clear()
     from ..services import custom_service
 
-    known = {(r["platform"], r["alias"]) for r in db.all("SELECT platform, alias FROM accounts")}
+    # (平台, 别名) → 本机账号 id。备份里的账号 id → 本机 id 另记在 id_map，给网关 Key 的账号白名单改写用
+    known = {(r["platform"], r["alias"]): r["id"] for r in db.all("SELECT id, platform, alias FROM accounts")}
+    id_map: dict = {}
     for item in payload["accounts"]:
         platform = str(item.get("platform") or "")
         alias = str(item.get("alias") or "").strip()
         if not platform or not alias:
             continue
+        source_id = item.get("id")
+        source_id = source_id if isinstance(source_id, int) and not isinstance(source_id, bool) else None
         if (platform, alias) in known:
             summary["accounts_skipped"] += 1
+            if source_id is not None:
+                id_map[source_id] = known[(platform, alias)]
             continue
         # 导出时就解不开的凭据不写回：留空，面板上显示"未配置凭据"，而不是存一段注定签不了的密文
         unreadable = bool(item.get("unreadable"))
         credential = "" if unreadable else str(item.get("credential") or "")
-        db.insert("accounts", {"platform": platform, "alias": alias,
-                               "status": item.get("status") or "active",
-                               "credential_ref": security.encrypt(credential) if credential else "",
-                               "created_at": item.get("created_at") or db.now(),
-                               "last_checkin_at": item.get("last_checkin_at")})
-        known.add((platform, alias))
+        new_id = db.insert("accounts", {"platform": platform, "alias": alias,
+                                        "status": item.get("status") or "active",
+                                        "credential_ref": security.encrypt(credential) if credential else "",
+                                        "created_at": item.get("created_at") or db.now(),
+                                        "last_checkin_at": item.get("last_checkin_at")})
+        known[(platform, alias)] = new_id
+        if source_id is not None:
+            id_map[source_id] = new_id
         summary["accounts"] += 1
         summary["unreadable"] += int(unreadable)
 
@@ -248,14 +327,80 @@ def _import_payload(payload: dict, mode: str) -> dict:
                    (owner, key, json.dumps(value, ensure_ascii=False), db.now()))
         summary["settings"] += 1
 
+    _import_gateway(payload.get("gateway_keys"), payload.get("gateway_settings"), mode, id_map, summary)
+
     custom_service.refresh()
     summary["ok"] = True
     summary["message"] = (f"还原完成：账号 +{summary['accounts']}"
                           + (f"（跳过 {summary['accounts_skipped']}）" if summary["accounts_skipped"] else "")
                           + f"，设置 {summary['settings']} 项，自定义平台 {summary['custom_platforms']} 个"
+                          + (f"，网关 Key {summary['gateway_keys']} 个"
+                             + (f"（跳过 {summary['gateway_keys_skipped']}）" if summary["gateway_keys_skipped"] else "")
+                             + f"，模型路由 {summary['gateway_routes']} 条，网关设置 {summary['gateway_settings']} 项"
+                             # 老备份（F55 之前导出的）没有网关数据，不提免得让人以为丢了
+                             if has_gateway else "")
+                          + (f"；{summary['pool_members_skipped']} 条 Key 的账号白名单在备份里对不上账号，没有带过来"
+                             if summary["pool_members_skipped"] else "")
                           + (f"；其中 {summary['unreadable']} 个账号的凭据在导出的机器上就解不开，要重新填写"
                              if summary["unreadable"] else ""))
     return summary
+
+
+def _import_gateway(key_rows, settings_values, mode: str, id_map: dict, summary: dict) -> None:
+    """F55：还原网关 Key（账号白名单按 id_map 改写成本机 id）与网关设置 / 模型路由。老备份没有这两项，什么都不做。"""
+    from ..gateway import keys as gw_keys
+    local = {r["key_hash"] for r in db.all("SELECT key_hash FROM gateway_keys")}
+    for row in key_rows if isinstance(key_rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        digest = str(row.get("key_hash") or "")
+        if digest in local:
+            # 同一把 Key 本机已有：merge 保留本机版本（覆盖模式下表已清空，走不到这里）
+            summary["gateway_keys_skipped"] += 1
+            continue
+        allowed, dropped = [], 0
+        source = row.get("allow_accounts")
+        for old in source if isinstance(source, list) else []:
+            try:
+                new = id_map.get(int(old))
+            except (TypeError, ValueError):
+                new = None
+            # 对不上（账号不在备份里，或缺平台 / 别名被导入跳过）：这条不猜着填，计为跳过
+            dropped += new is None
+            if new is not None and new not in allowed:
+                allowed.append(new)
+        try:
+            gw_keys.restore_row({**row, "allow_accounts": allowed})
+        except (ValueError, db.sqlite3.IntegrityError):
+            # 行不合法；或哈希撞了 UNIQUE——key_hash 是全库唯一，多用户下同一把 Key 已经在别的 owner 名下
+            summary["gateway_keys_skipped"] += 1
+            continue
+        local.add(digest)
+        summary["gateway_keys"] += 1
+        summary["pool_members"] += len(allowed)
+        summary["pool_members_skipped"] += dropped
+    _import_gateway_settings(settings_values, mode, summary)
+
+
+def _import_gateway_settings(settings_values, mode: str, summary: dict) -> None:
+    from ..gateway import config as gw
+    if not isinstance(settings_values, dict) or db.current_owner() is not None:
+        return      # 非管理员不动全局网关设置，见 _gateway_settings_rows
+    existing = gw.stored_keys()
+    for key, value in settings_values.items():
+        if key not in gw.KEYS:
+            continue
+        if mode == "merge" and key in existing:
+            summary["gateway_settings_skipped"] += 1
+            continue
+        try:
+            gw.update({key: value})      # 与面板保存同一套校验；备份里的值不合法就只跳过这一项
+        except ValueError:
+            summary["gateway_settings_skipped"] += 1
+            continue
+        summary["gateway_settings"] += 1
+        if key == "gateway_model_routes":
+            summary["gateway_routes"] = len(value) if isinstance(value, dict) else 0
 
 
 def filename(now: str | None = None) -> str:
@@ -281,13 +426,18 @@ def _auto_envelope() -> dict:
     """用本机密钥加密的一份完整备份（与口令备份同格式，token 用 Fernet(本机密钥) 加密）。"""
     from .. import config
     accounts = _account_rows()
+    gateway_keys, gateway_settings = _gateway_key_rows(True), _gateway_settings_rows()
     payload = {"accounts": accounts, "settings": _settings_rows(), "custom_platforms": _custom_rows(),
+               "gateway_keys": gateway_keys, "gateway_settings": gateway_settings,
                "counts": {"accounts": len(accounts)}}
     token = security.encrypt(json.dumps(payload, ensure_ascii=False))
     return {"format": FORMAT, "version": VERSION, "created_at": db.now(), "mode": "local_key",
             "kdf": {"name": "local-secret-key"}, "cipher": "fernet", "token": token,
             "summary": {"accounts": len(accounts), "settings": len(payload["settings"]),
                         "custom_platforms": len(payload["custom_platforms"]),
+                        "gateway_keys": len(gateway_keys), "gateway_routes": _routes_count(gateway_settings),
+                        "gateway_settings": len(gateway_settings),
+                        "pool_members": sum(len(k["allow_accounts"]) for k in gateway_keys),
                         "unreadable": sum(1 for a in accounts if a["unreadable"])}}
 
 
