@@ -29,6 +29,18 @@ DEFAULT_DEADLINE = "22:00"          # 当天过了这个时刻不再补跑
 MAX_STAGGER_STEPS = 12
 REPORT_CHECK_DELAY = 20   # 启动 / 改设置后隔多少秒检查一次"日报时间已过但今天还没发"
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def job_next_run(job):
+    """安全读取作业的下次运行时间。
+
+    APScheduler 3.11 起，调度器 stop 状态下 add_job 返回的 Job 还没有 next_run_time 属性
+    （start 后才有）。面板 / 补跑在调度器还没启动时读它会抛 AttributeError——把"尚未排期"
+    当成 None 即可，运行中的行为不变。
+    """
+    return getattr(job, "next_run_time", None)
+
+
 _task_locks: dict[int, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
@@ -329,10 +341,16 @@ class Scheduler:
     def __init__(self):
         self.sched = BackgroundScheduler(timezone=config.TIMEZONE)
         self._running = False
+        self._shut_down = False
 
     def start(self):
         if self._running:
             return
+        # APScheduler 3.11 起 shut down 过的调度器不能再 add_job / reload（SchedulerNotRunningError）。
+        # stop 后重新 start（测试里每个 TestClient 一个生命周期、桌面端重开窗口）时换一个新实例。
+        if self._shut_down:
+            self.sched = BackgroundScheduler(timezone=config.TIMEZONE)
+            self._shut_down = False
         self.sched.start()
         self._running = True
 
@@ -340,6 +358,7 @@ class Scheduler:
         if self._running:
             self.sched.shutdown(wait=False)
             self._running = False
+            self._shut_down = True
 
     def reload(self):
         """从数据库重建全部启用任务的 cron 作业和待执行的补跑，并回写下次运行时间。
@@ -347,6 +366,10 @@ class Scheduler:
         这是全局调度器，必须看到所有 owner 的任务：用户请求里改完任务调用它时，
         外层还带着该用户的 owner 作用域，这里显式切回无作用域，避免把别人的作业删掉。
         """
+        # 关停后仍有接口会触发 reload（设置改动、测试里独立起停的 TestClient）。APScheduler 3.11
+        # 不允许对已 shut down 的调度器增删作业，先重建一个再 reload；正常运行路径下 start() 是空操作。
+        if self._shut_down:
+            self.start()
         with db.owner_scope(None):
             self._reload_locked()
 
@@ -360,7 +383,7 @@ class Scheduler:
                         self._job, validate_cron(task["cron"]), args=[task["id"]],
                         id=f"task_{task['id']}", replace_existing=True,
                         misfire_grace_time=MISFIRE_GRACE, coalesce=True)
-                    next_run = job.next_run_time.replace(tzinfo=None).isoformat()
+                    next_run = job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
                 except ValueError:
                     next_run = None
                 retry_at = self._restore_retry(task)
@@ -388,7 +411,7 @@ class Scheduler:
         job = self.sched.add_job(self._credential_patrol_job, "interval", hours=hours, id="cred_patrol",
                                  replace_existing=True, coalesce=True,
                                  next_run_time=config.now() + timedelta(minutes=2))
-        return job.next_run_time.replace(tzinfo=None).isoformat()
+        return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
 
     @staticmethod
     def _credential_patrol_job():
@@ -427,7 +450,7 @@ class Scheduler:
         job = self.sched.add_job(self._gateway_probe_job, "interval", minutes=5, id="gw_probe",
                                  replace_existing=True, coalesce=True,
                                  next_run_time=config.now() + timedelta(seconds=60))
-        return job.next_run_time.replace(tzinfo=None).isoformat()
+        return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
 
     @staticmethod
     def _gateway_probe_job():
@@ -453,7 +476,7 @@ class Scheduler:
             self.sched.add_job(self._report_job, "date",
                                run_date=config.now() + timedelta(seconds=REPORT_CHECK_DELAY),
                                id="report_check", replace_existing=True)
-            return job.next_run_time.replace(tzinfo=None).isoformat()
+            return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
         if not notifier.event_enabled("daily_report"):
             return None
         hour, minute = settings.report_time()
@@ -461,7 +484,7 @@ class Scheduler:
                                  id="report", replace_existing=True, misfire_grace_time=MISFIRE_GRACE, coalesce=True)
         self.sched.add_job(self._report_job, "date", run_date=config.now() + timedelta(seconds=REPORT_CHECK_DELAY),
                            id="report_check", replace_existing=True)
-        return job.next_run_time.replace(tzinfo=None).isoformat()
+        return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
 
     def _restore_auto_backup(self) -> str | None:
         """定时自动备份（P14）：按设置里的 auto_backup_time 挂一个每日作业；没设置就不挂。"""
@@ -475,7 +498,7 @@ class Scheduler:
                                      coalesce=True)
         except ValueError:
             return None
-        return job.next_run_time.replace(tzinfo=None).isoformat()
+        return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
 
     @staticmethod
     def _auto_backup_job():
@@ -493,8 +516,8 @@ class Scheduler:
         网关冷却测活也不算：它是"顺手做做"的维护动作，安卓端不值得每 5 分钟唤醒一次。
         通知异步重试同理（重发晚几分钟没有影响）。
         """
-        times = [job.next_run_time.replace(tzinfo=None) for job in self.sched.get_jobs()
-                 if job.next_run_time and job.id not in ("report_check", "gw_probe", "notify_retry")]
+        times = [job_next_run(job).replace(tzinfo=None) for job in self.sched.get_jobs()
+                 if job_next_run(job) and job.id not in ("report_check", "gw_probe", "notify_retry")]
         return min(times) if times else None
 
     @staticmethod
@@ -561,7 +584,7 @@ class Scheduler:
             run_task(task_id, kind="retry", step=task["retry_step"] or 1, wait=True)
     def list_jobs(self):
         # 启动后那一次性的日报补发检查是内部动作，不算进面板的作业清单
-        return sorted(({"id": j.id, "next_run": db.iso(str(j.next_run_time))} for j in self.sched.get_jobs()
+        return sorted(({"id": j.id, "next_run": db.iso(str(job_next_run(j)))} for j in self.sched.get_jobs()
                        if j.id != "report_check"), key=lambda x: x["id"])
 
 

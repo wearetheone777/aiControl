@@ -700,7 +700,13 @@ html[data-font="large"]{zoom:1.08}
 .acct-card-stats b{color:var(--text);font-weight:600}
 .acct-card-foot{display:flex;gap:6px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:9px}
 .acct-card-foot .btn{margin:0}
-@media (max-width:600px){.acct-cards{grid-template-columns:1fr}}
+@media (max-width:600px){
+  .acct-cards{grid-template-columns:1fr}
+  /* 账号页横向溢出：操作按钮组在窄屏占满一行、按钮换行，别把整页撑宽 */
+  .acct-card-h-actions{flex:1 1 100%;margin-left:0;min-width:0;justify-content:flex-start}
+  /* 表格限制在自身容器内横向滚动（table-wrap 已有 overflow-x:auto），不把整页撑宽 */
+  .acct-table-wrap{max-width:100%;min-width:0}
+}
 /* F30 分平台概览 / 每日积分进出 / 到期日历 */
 .cr-two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .pf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}

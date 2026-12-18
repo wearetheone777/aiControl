@@ -236,7 +236,7 @@ async function pageAccounts() {
   const listHtml = _acctView === 'cards'
     ? (shown.length ? `<div class="acct-cards">${cards}</div>`
       : emptyBlock(accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」'))
-    : `<div class="table-wrap"><table>
+    : `<div class="table-wrap acct-table-wrap"><table>
       <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
       <tbody>${rows || emptyRow(8, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
     </table></div>`;
@@ -257,7 +257,7 @@ async function pageAccounts() {
     </div>`;
   return `<div class="card">
     <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个${shown.length !== accts.length ? ` · 显示 ${shown.length} 个` : ''}</span>
-      <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
+      <span class="card-h-actions acct-card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
         <span style="display:inline-flex;gap:2px" role="group" aria-label="账号列表视图">
           <button class="chip chip-btn${_acctView === 'table' ? ' active' : ''}" type="button" data-act="acct-view" data-arg="table">表格</button>
           <button class="chip chip-btn${_acctView === 'cards' ? ' active' : ''}" type="button" data-act="acct-view" data-arg="cards">卡片</button>
