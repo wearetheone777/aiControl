@@ -19,9 +19,9 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74 桌面通知、F73 补 账号状态浮窗、F76 补 运行日志复制与打开目录、F11 补 保活巡游模板已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1082 项**
-- 本机复跑（2026-12-19 06:40 前后，ZCode 的 Git Bash）：**1082 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74 桌面通知、F73 补 账号状态浮窗、F76 补 运行日志复制与打开目录、F11 补 保活巡游模板、F76 补二 切换过程日志已入）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1083 项**
+- 本机复跑（2026-12-19 06:55 前后，ZCode 的 Git Bash）：**1083 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -39,6 +39,7 @@
 - [x] **F76 补：运行日志页「复制」「打开目录」** — P2 / S — 已完成（2026-12-19）：「复制」把当前列表复制成纯文本（局域网 http 下退回 `execCommand`）；「打开目录」由后端在文件管理器里打开 `数据目录/logs`（`POST /api/runlog/open-folder`，仅管理员、多用户下进审计，安卓不开）。`tests/test_runlog.py` 34 项 + 真实浏览器冒烟 5 项（REAL-WORLD 第 71 条）。
 - [ ] **F79 补：其余页面英文化** — P2 / M — 积分中心 / API 网关 / 通知设置 / 客户端账号 / 用户与审计的文案补进 `i18n-en.js`（界面文案共 935 条，字典已收 436 条整句 + 90 条样式）；每补一页在真实浏览器里切到 English 看一遍残留中文。等 F100 / F12 并入后再开（它们也改字典，避免冲突）。
 - [x] **F11 补：保活巡游任务模板** — P1 / S — 已完成（2026-12-19）：`task_templates.py` 加 `keepalive`（每 6 小时只读回读一次余额，同一天重复跑不重复记账）。`tests/test_task_templates.py` 12 项。保活效果没有在真实账号上核对；连登管家 / 旅行轮询两类模板挪到 4.2。
+- [x] **F76 补二：客户端账号切换的过程日志** — P2 / S — 已完成（2026-12-19）：`api/switcher.py` 的 `_logged`——建档 / 切换 / 回滚各记一行，成功且中间没有告警是信息、否则警告，没点确认的切换不记。`tests/test_runlog.py` 35 项。
 - [ ] **F08：HAR → 自定义平台模板** — P2 / M — 导入 HAR 文件，挑出 probe / checkin / balance 的请求（按 URL 关键词与响应形状猜），生成自定义平台模板草稿，面板里人工确认后才保存；纯本地解析（HAR 是 JSON），补回放用例。
 - [x] **F87 描述更正** — 文档项 — 已更正（2026-12-19）：BACKLOG 的 F87 行原来写着「日志文件轮转仍不适用」，F76 落地后已有 `logs/run.log` 2 MB × 3 份轮转，改成 ✅ 并写清。
 - [x] **F73 桌面托盘** — P1 / M — 已完成到 🟡（2026-12-19）：Tauri 2 `tray-icon`，菜单「打开面板 / 立即签到 / 退出」，关窗收进托盘；只在 Windows / macOS 目标启用。`cargo build` / `cargo test` 通过；一次性标识的调试壳在 Windows 上实际跑过关窗收起、左键显示、菜单三项（REAL-WORLD 第 68 条）。「账号状态浮窗」没做；macOS / Linux 未验证。
@@ -72,6 +73,7 @@
   - F73 补 账号状态浮窗（`backend/app/services/device.py` 的 `status`、`backend/desktop_main.py` 的 `tray_summary` / `_push_tray_status`、`desktop-tauri/src-tauri` 的 `backend.rs` / `main.rs`）。
   - F76 补 运行日志页「复制」「打开目录」（`services/runlog.py` 的 `can_open_folder` / `open_folder`、`api/runlog.py` 的 `POST /api/runlog/open-folder`、`pages/runlog.js`）；顺带更正 BACKLOG 的 F87 行（日志轮转已随 F76 落地）。
   - F11 补 保活巡游任务模板（`services/task_templates.py` 的 `keepalive`）。
+  - F76 补二 客户端账号切换的过程日志（`api/switcher.py` 的 `_logged`）。
 - 进行中：F100 Android 登录 WebView、F12 后续 任务执行实时进度——半成品已变基到 dev（各有一个 `wip:` 快照提交，上面还有子代理续做的未提交改动），留在工作树 `C:\code\zcode\aic-wt\f100` / `f12q`，分支 `aicr4-f100` / `aicr4-f12q`，接着收尾。子代理两次因账号额度用尽中断：派子代理时要求边做边在它自己的分支上留提交。
 - 验证证据：`python -m pytest tests -q` → 1081 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 12 项、`tests/test_runlog.py` 34 项、`tests/test_i18n.py` 6 项；`cargo build` / `cargo test`（debug）通过，`cargo test` 2 项；REAL-WORLD 第 67–71 条（系统通知、托盘、托盘账号状态在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过；运行日志页复制 / 打开目录在 headless 浏览器里跑过）；`tools/verify_p0.py` 12 项。
 - 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；托盘悬停提示没有真的悬上去看；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F79 只覆盖核心页面，英文系统 / 安卓 / Tauri 壳里没看过，用户数据与界面文字撞车会被翻掉（只有显眼的几处标了不翻译）。
