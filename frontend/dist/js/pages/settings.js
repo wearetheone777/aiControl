@@ -411,12 +411,32 @@ function desktopCard(caps) {
   </div>`;
 }
 
+// F87 存储占用与清理：数据目录按用途拆分的占用 + 一键清理过期数据
+function storageCard(info) {
+  const total = Math.max(1, info.total_bytes);
+  const rows = info.parts.map(p => `<div class="channel">
+      <div class="row-main"><b>${esc(p.name)}</b><small>${esc(p.hint || '')}${p.files ? ' · ' + p.files + ' 个文件' : ''}</small></div>
+      <span class="num" style="margin-left:auto">${fmtBytes(p.bytes)}</span>
+      <span class="muted num" style="width:46px;text-align:right">${p.bytes ? Math.round(p.bytes / total * 100) + '%' : '—'}</span>
+    </div>`).join('');
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">存储占用与清理</span>
+      <span class="card-hint">数据目录 ${esc(info.data_dir)} · 合计 ${fmtBytes(info.total_bytes)}</span></div>
+    <div class="card-b">${rows}
+      <p class="hint">「立即清理」会彻底删除：回收站里超过 30 天的账号、7 天前的留证截图、90 天前的网关用量、超出保留份数的自动备份。账号、设置与手动放进 backups/ 的文件不受影响。</p>
+      <div class="form-foot"><span class="hint">占用为打开本页时的实时统计。</span>
+        <button class="btn" type="button" data-act="cleanup-storage">${Icon('refresh', 14)}立即清理过期数据</button></div>
+    </div>
+  </div>`;
+}
+
 async function pageSettings() {
-  const [cfg, notes, catalog, , custom, caps] = await Promise.all([
+  const [cfg, notes, catalog, , custom, caps, storageInfo] = await Promise.all([
     API.notifyConfig(), API.notifications(_noteFilter), getActions(true), getPlatforms(),
     API.customPlatforms().catch(() => []),
     // 旧后端没有这个接口：没有桌面能力卡片也不影响这一页的其他部分
-    API.capabilities().catch(() => null)]);
+    API.capabilities().catch(() => null),
+    API.storage().catch(() => null)]);
   _autoBackups = await API.autoBackups().then(r => r.data).catch(() => null);
   const real = _platforms.filter(p => p.real);
   const pending = _platforms.filter(p => p.verified && !p.real);
@@ -436,6 +456,7 @@ async function pageSettings() {
     ${platformCard(custom)}
     ${backupCard()}
     ${diagCard()}
+    ${storageInfo ? storageCard(storageInfo) : ''}
     ${growthForm(catalog.growth)}
     <div class="card">
       <div class="card-h"><span class="card-title">平台支持</span><span class="card-hint">可真实签到 ${real.length} · 待实装 ${pending.length} · 其他 ${rest.length}</span></div>

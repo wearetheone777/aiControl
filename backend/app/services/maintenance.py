@@ -122,6 +122,96 @@ def demo_account_ids() -> list[int]:
             if is_demo_account(row)]
 
 
+# ====================================================================== F87 存储占用与清理
+_STORAGE_HINTS = {
+    "database": "SQLite 数据库（含 WAL / SHM）；网关用量保留 90 天",
+    "backups": "自动备份按保留份数轮转，手动放入的文件不动",
+    "screenshots": "通道操作留证截图，保留 7 天自动清理",
+    "browser": "浏览器登录 / 兜底会话的本地配置与登录档案",
+    "other": "密钥、DPAPI 缓存、安装标识与其他文件",
+}
+_STORAGE_NAMES = {"database": "数据库", "backups": "自动备份", "screenshots": "留证截图",
+                  "browser": "浏览器配置", "other": "其他文件"}
+
+
+def _size_of(path) -> tuple[int, int]:
+    """(字节数, 文件数)；目录不存在或个别文件读不到按 0 / 跳过处理。"""
+    total = files = 0
+    try:
+        if path.is_file():
+            return path.stat().st_size, 1
+        if not path.is_dir():
+            return 0, 0
+        for item in path.rglob("*"):
+            try:
+                if item.is_file():
+                    total += item.stat().st_size
+                    files += 1
+            except OSError:
+                continue
+    except OSError:
+        return 0, 0
+    return total, files
+
+
+def _storage_part(key: str, bytes_: int, files: int) -> dict:
+    return {"key": key, "name": _STORAGE_NAMES.get(key, key), "bytes": int(bytes_),
+            "files": int(files), "hint": _STORAGE_HINTS.get(key, "")}
+
+
+def storage() -> dict:
+    """F87 数据目录占用：按用途拆成数据库 / 自动备份 / 截图 / 浏览器配置 / 其他 五项。只读统计。"""
+    from pathlib import Path
+    data = Path(config.DATA_DIR) if not isinstance(config.DATA_DIR, Path) else config.DATA_DIR
+    parts = {key: [0, 0] for key in _STORAGE_HINTS}
+    try:
+        entries = list(data.iterdir()) if data.is_dir() else []
+    except OSError:
+        entries = []
+    for entry in entries:
+        name = entry.name
+        if name.startswith("aicontrol.db"):
+            key = "database"
+        elif name == "backups" and entry.is_dir():
+            key = "backups"
+        elif name == "screenshots" and entry.is_dir():
+            key = "screenshots"
+        elif entry.is_dir() and (name in ("browser", "browser-profiles") or name.startswith("profiles_")):
+            key = "browser"
+        else:
+            key = "other"
+        size, files = _size_of(entry)
+        parts[key][0] += size
+        parts[key][1] += files
+    ordered = [_storage_part(key, *parts[key]) for key in ("database", "backups", "screenshots", "browser", "other")]
+    return {"data_dir": str(data), "total_bytes": sum(item["bytes"] for item in ordered), "parts": ordered}
+
+
+def cleanup() -> dict:
+    """F87 立即清理过期数据：回收站超期账号、7 天前截图、90 天前网关用量、超出的自动备份。
+
+    只删到期的，账号 / 设置 / 手动放进 backups/ 的文件一律不动；返回各动作数量与释放的字节数。
+    """
+    from ..channels import evidence
+    from ..gateway import usage
+    from . import backup_service
+
+    before = storage()["total_bytes"]
+    removed = {
+        "trash": int(purge_expired_trash().get("purged") or 0),
+        "screenshots": int(evidence.prune() or 0),
+        "gateway_usage": int(usage.prune() or 0),
+        "auto_backups": len(backup_service.prune_backups(backup_service.auto_keep())),
+    }
+    after = storage()["total_bytes"]
+    freed = max(0, before - after)
+    parts = [f"回收站 {removed['trash']} 个账号", f"过期截图目录 {removed['screenshots']} 个",
+             f"网关用量 {removed['gateway_usage']} 条", f"旧自动备份 {removed['auto_backups']} 份"]
+    message = "清理完成：" + "、".join(parts) + f"，释放约 {freed / 1024:.1f} KB"
+    return {"ok": True, "message": message, "data": {"removed": removed, "freed_bytes": freed,
+                                                       "before_bytes": before, "after_bytes": after}}
+
+
 def purge_demo_accounts() -> dict:
     """删除全部演示账号（mock 凭据）及其签到 / 积分 / 过期 / 快照 / 动作记录与只提到它们的通知。"""
     ids = demo_account_ids()

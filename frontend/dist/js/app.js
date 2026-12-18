@@ -285,6 +285,12 @@ const ACT = {
   // 自动备份（P14）：立即备份 / 从自动备份还原
   // P14 账号筛选：状态 chip 与搜索框
   'filter-accounts': el => { _acctFilter = el.dataset.arg || 'all'; render(current); },
+  // F67 账号列表视图切换：表格 / 卡片，偏好存 localStorage
+  'acct-view': el => {
+    _acctView = el.dataset.arg === 'cards' ? 'cards' : 'table';
+    try { localStorage.setItem('aic_acct_view', _acctView); } catch (e) {}
+    render(current);
+  },
   'clear-account-filter': () => { _acctQuery = ''; _acctFilter = 'all'; _acctGroup = ''; _acctTag = ''; render(current); },
   // P0 批量操作：对勾选的账号执行 checkin / probe / enable / disable / delete / group / tags
   'batch-clear': () => { _acctSel.clear(); render(current); },
@@ -648,6 +654,17 @@ const ACT = {
     try { localStorage.setItem('aic_dash_cards', JSON.stringify([...hidden])); } catch (e) {}
     el.classList.toggle('active', !hidden.has(key));
     toast((hidden.has(key) ? '已隐藏：' : '已显示：') + found[1]);
+  },
+  // F87 存储清理：确认后删过期数据（回收站超期账号 / 7 天前截图 / 90 天前网关用量 / 超出的自动备份）
+  'cleanup-storage': el => {
+    if (!confirm('清理过期数据？会彻底删除回收站超期账号、7 天前截图、90 天前网关用量和超出的自动备份，不能恢复。')) return;
+    withLoading(el, async () => {
+      try {
+        const r = await API.cleanupStorage();
+        toast(r.message);
+        await render(current);
+      } catch (err) { toast(err.message, 'err'); }
+    });
   },
   // F88 诊断包：带会话 / 令牌头取 zip，按后端给的文件名下载
   'export-diagnostics': el => withLoading(el, async () => {

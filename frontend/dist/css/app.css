@@ -676,3 +676,16 @@ html[data-density="compact"] .channel{padding:9px 0}
 html[data-density="compact"] .form-foot{margin-top:12px;padding-top:12px}
 html[data-font="small"]{zoom:.94}
 html[data-font="large"]{zoom:1.08}
+
+/* F67 账号卡片视图：与表格视图同数据源的网格卡片 */
+.acct-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+.acct-card{border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--surface);display:flex;flex-direction:column;gap:10px;min-width:0}
+.acct-card-h{display:flex;align-items:flex-start;gap:8px}
+.acct-card-name{min-width:0;flex:1}
+.acct-card-name b{display:block;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acct-card-name small{display:block;font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acct-card-stats{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--text-2)}
+.acct-card-stats b{color:var(--text);font-weight:600}
+.acct-card-foot{display:flex;gap:6px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:9px}
+.acct-card-foot .btn{margin:0}
+@media (max-width:600px){.acct-cards{grid-template-columns:1fr}}

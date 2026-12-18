@@ -7,13 +7,25 @@ from __future__ import annotations
 
 from starlette.responses import Response
 
-from ..services import diagnostics, doctor
+from ..services import diagnostics, doctor, maintenance
 from ..web import endpoint
 
 
 @endpoint("/api/doctor", admin=True)
 def run(request, body: dict):
     return doctor.run()
+
+
+@endpoint("/api/maintenance/storage", admin=True)
+def storage_usage(request, body: dict):
+    """F87 数据目录占用：按用途拆分的只读统计。"""
+    return maintenance.storage()
+
+
+@endpoint("/api/maintenance/cleanup", methods=("POST",), admin=True)
+def storage_cleanup(request, body: dict):
+    """F87 立即清理过期数据（回收站超期账号 / 7 天前截图 / 90 天前网关用量 / 超出的自动备份）。"""
+    return maintenance.cleanup()
 
 
 @endpoint("/api/diagnostics/export", admin=True)
