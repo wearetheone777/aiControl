@@ -214,6 +214,15 @@ class _LazyRpc:
         return self._client.http(*args, **kwargs)
 
 
+def refresh_allowed_for(a) -> bool:
+    """这个账号能不能由 aiControl 续期：有凭据、且不是客户端正在登录的账号。
+
+    客户端正在登录时续期权归客户端（§3.9「续期只能有一方」），两边同时轮换 refreshToken 会互相作废。
+    """
+    has_credential = bool(security.decrypt(a["credential_ref"] or "").strip())
+    return not has_credential or not switcher_sync.account_is_client_managed(a)
+
+
 # ---------------------------------------------------------------- 构造
 def build(a, dry_run: bool = False):
     """给一个账号造适配器。所有"拿账号去跑动作"的地方都从这里拿，不要再直接调 factory.get_adapter。"""

@@ -77,8 +77,9 @@ def seed() -> None:
     now = db.now()
     with db.tx() as c:
         for platform, alias, cred in SAMPLES:
-            c.execute("INSERT INTO accounts (platform, alias, status, credential_ref, created_at) VALUES (?,?,?,?,?)",
-                      (platform, alias, "active", json.dumps(cred, ensure_ascii=False), now))
+            c.execute("INSERT INTO accounts (platform, alias, status, credential_ref, credential_issued_at, created_at)"
+                      " VALUES (?,?,?,?,?,?)",
+                      (platform, alias, "active", json.dumps(cred, ensure_ascii=False), now, now))
         for name, cron, actions in (
             ("每日全平台签到", config.DEFAULT_MORNING_CRON, [{"platform": "all", "action": "checkin"}]),
             ("午间补跑 + 过期检查", config.DEFAULT_MAKEUP_CRON,

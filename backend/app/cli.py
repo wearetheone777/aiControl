@@ -46,7 +46,7 @@ def cmd_import(args) -> int:
         return 1
     new_id = db.insert("accounts", {
         "platform": args.platform, "alias": args.alias or label, "status": "active",
-        "credential_ref": security.encrypt(credential),
+        "credential_ref": security.encrypt(credential), "credential_issued_at": db.now(),
         "created_at": db.now()})
     overview = cs.account_overview(new_id)
     print(f"已导入账号 #{new_id}：{overview['alias']}（{overview['platform_name']}）")

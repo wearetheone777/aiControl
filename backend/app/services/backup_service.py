@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .. import db, security
+from ..services import credential_service
 from ..services import settings as st
 
 FORMAT = "aictrl-backup"
@@ -55,7 +56,9 @@ def _account_rows(include_credentials: bool = True) -> list[dict]:
                     "platform": a["platform"], "alias": a["alias"], "status": a["status"],
                     "credential": credential, "unreadable": unreadable,
                     "has_credential": bool(a["credential_ref"]),
-                    "created_at": db.iso(a["created_at"]), "last_checkin_at": db.iso(a["last_checkin_at"])})
+                    "created_at": db.iso(a["created_at"]), "last_checkin_at": db.iso(a["last_checkin_at"]),
+                    # F16：凭据写入时刻跟着走，还原到新机器后令牌年龄不至于从 0 重算
+                    "credential_issued_at": db.iso(a["credential_issued_at"]) if "credential_issued_at" in a.keys() else None})
     return out
 
 
@@ -291,11 +294,13 @@ def _import_payload(payload: dict, mode: str) -> dict:
         # 导出时就解不开的凭据不写回：留空，面板上显示"未配置凭据"，而不是存一段注定签不了的密文
         unreadable = bool(item.get("unreadable"))
         credential = "" if unreadable else str(item.get("credential") or "")
-        new_id = db.insert("accounts", {"platform": platform, "alias": alias,
-                                        "status": item.get("status") or "active",
-                                        "credential_ref": security.encrypt(credential) if credential else "",
-                                        "created_at": item.get("created_at") or db.now(),
-                                        "last_checkin_at": item.get("last_checkin_at")})
+        row = {"platform": platform, "alias": alias, "status": item.get("status") or "active",
+               **credential_service.credential_fields(credential),
+               "created_at": item.get("created_at") or db.now(), "last_checkin_at": item.get("last_checkin_at")}
+        if credential and item.get("credential_issued_at"):
+            # 备份里带了凭据写入时刻就沿用（老备份没有这个字段，用刚才的"现在"）
+            row["credential_issued_at"] = item["credential_issued_at"]
+        new_id = db.insert("accounts", row)
         known[(platform, alias)] = new_id
         if source_id is not None:
             id_map[source_id] = new_id

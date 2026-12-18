@@ -268,9 +268,10 @@ def test_tasks_create_run_logs(client):
     upd = client.put(f"/api/tasks/{t['id']}", json={"enabled": False}).json()
     assert upd["enabled"] is False
     jobs = lambda: [j["id"] for j in client.get("/api/tasks/jobs/now").json()["jobs"]]  # noqa: E731
-    assert jobs() == ["report"]                      # 任务的作业没了，只剩内置的日报作业
+    # 任务的作业没了，只剩内置的日报与 F16 的凭据巡视作业
+    assert jobs() == ["cred_patrol", "report"]
     client.put(f"/api/tasks/{t['id']}", json={"enabled": True})
-    assert jobs() == ["report", f"task_{t['id']}"]
+    assert jobs() == ["cred_patrol", "report", f"task_{t['id']}"]
 
     assert client.delete(f"/api/tasks/{t['id']}").json()["ok"] is True
     assert client.post("/api/tasks/999999/run").status_code == 404

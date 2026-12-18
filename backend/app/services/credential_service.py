@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
-from .. import db, security
+from .. import config, db, security
 from ..adapters.base import AdapterResult
 from ..adapters.credentials import days_left, jwt_exp, timestamp
 from . import channel_service, checkin_service as cs
@@ -11,6 +12,17 @@ from . import channel_service, checkin_service as cs
 
 def _adapter(a):
     return channel_service.build(a, dry_run=True)
+
+
+def credential_fields(credential: str) -> dict:
+    """账号表里"存了一份新凭据"该写的字段：密文 + 写入时刻。
+
+    时刻是 F16 的令牌年龄起点（刷新令牌满 N 天就主动续一次）；空凭据只清值，不刷时间，
+    免得把"删掉凭据"记成"刚拿到新令牌"。
+    """
+    if not credential:
+        return {"credential_ref": ""}
+    return {"credential_ref": security.encrypt(credential), "credential_issued_at": db.now()}
 
 
 def _public(res) -> dict:
@@ -139,3 +151,64 @@ def expiry_risk(a) -> int | None:
     """快过期、过期后签到会失败的凭证，距过期还有多少天（accessToken 或续期令牌，取实际会失效的那个）。"""
     risk = expiry_risk_detail(a)
     return risk["days_left"] if risk else None
+
+
+# ---------------------------------------------------------------- F16 按令牌年龄续期
+# 续期令牌多数是"30 天内没用就作废"或"每次轮换都有寿命"：等 accessToken 过期再续风险太大，
+# 满 15 天就主动换一次，让刷新令牌始终保持在年轻状态。每 6 小时巡视一遍。
+DEFAULT_RENEW_AGE_DAYS = 15
+DEFAULT_PATROL_HOURS = 6
+
+
+def credential_age_days(a, now=None) -> float | None:
+    """凭据（含续期令牌）写入 / 续期到现在多少天。
+
+    优先用 credential_issued_at；老账号没有这个值（补列前的数据）回落到 created_at，
+    两个都没有就返回 None——"算不出来"比"当成 0 天"安全，不会平白触发一次续期。
+    """
+    keys = a.keys()
+    issued = a["credential_issued_at"] if "credential_issued_at" in keys else None
+    base = issued or (a["created_at"] if "created_at" in keys else None)
+    if not base:
+        return None
+    try:
+        started = datetime.fromisoformat(str(base).replace(" ", "T"))
+    except ValueError:
+        return None
+    current = now or config.now()
+    return round(max(0.0, (current - started).total_seconds() / 86400), 2)
+
+
+def renew_candidates(age_days: int = DEFAULT_RENEW_AGE_DAYS, now=None) -> list[dict]:
+    """该主动续期的账号：启用中、有凭据、凭据里带续期令牌、不归客户端管、且满 N 天。"""
+    out = []
+    for a in db.all("SELECT * FROM accounts WHERE status = 'active' AND credential_ref != '' ORDER BY id"):
+        if not channel_service.refresh_allowed_for(a):
+            continue                      # 客户端正在登录：续期归客户端
+        cred = _load(a)
+        if not cred or not _can_refresh(cred):
+            continue                      # 没有续期令牌 / 不支持续期
+        age = credential_age_days(a, now)
+        if age is None or age < age_days:
+            continue
+        out.append({"id": a["id"], "alias": a["alias"], "platform": a["platform"], "age_days": age})
+    return out
+
+
+def patrol(age_days: int = DEFAULT_RENEW_AGE_DAYS, do_refresh: bool = True) -> dict:
+    """巡视一遍：把满 N 天的凭据续一次。返回计数与逐条结果，供日志 / 面板展示。
+
+    续期成功会刷新 credential_issued_at（年龄从这一刻重新起算）；失败如实记，不重试、不标记失效
+    以外的东西（refresh_account 只会在服务端明确拒绝时把账号标成 expired）。
+    """
+    candidates = renew_candidates(age_days)
+    result = {"checked": len(candidates), "renewed": 0, "failed": 0, "items": []}
+    for item in candidates:
+        if not do_refresh:
+            result["items"].append({**item, "ok": None, "message": "演练：只列出不续期"})
+            continue
+        out = refresh_account(item["id"])
+        ok = bool(out.get("ok"))
+        result["renewed" if ok else "failed"] += 1
+        result["items"].append({**item, "ok": ok, "message": out.get("message", ""), "code": out.get("code", "")})
+    return result

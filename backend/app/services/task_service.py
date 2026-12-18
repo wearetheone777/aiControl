@@ -20,6 +20,7 @@ from apscheduler.triggers.cron import CronTrigger
 from .. import config, db
 from ..adapters.base import retryable
 from . import checkin_service as cs
+from . import credential_service
 from . import device, notifier, runner, runlog, settings
 
 MISFIRE_GRACE = 20 * 3600  # 错过后多久之内仍然补跑（秒）。每日签到当天任何时候开机都应该补上，而不是跳到明天
@@ -374,6 +375,34 @@ class Scheduler:
         self._restore_auto_backup()
         self._restore_gateway_probe()
         self._restore_notify_retry()
+        self._restore_credential_patrol()
+
+    def _restore_credential_patrol(self):
+        """F16：每 N 小时（默认 6，0 = 关闭）巡视一遍凭据，续期令牌满 15 天的主动续一次。
+
+        常驻作业，间隔从设置里读；改设置后 reload() 会按新间隔重挂。
+        """
+        hours = int(settings.get("credential_patrol_hours") or 0)
+        if hours <= 0:
+            return None
+        job = self.sched.add_job(self._credential_patrol_job, "interval", hours=hours, id="cred_patrol",
+                                 replace_existing=True, coalesce=True,
+                                 next_run_time=config.now() + timedelta(minutes=2))
+        return job.next_run_time.replace(tzinfo=None).isoformat()
+
+    @staticmethod
+    def _credential_patrol_job():
+        try:
+            with db.owner_scope(None):          # 全局巡视：多用户下所有账号都该保持令牌年轻
+                out = credential_service.patrol(int(settings.get("credential_renew_age_days") or 15))
+        except Exception:
+            runlog.exception("scheduler", "凭据巡视出错；不打断调度线程，下一轮再试")
+            return
+        if not out["checked"]:
+            return                             # 没有到年龄的就不写日志，免得每 6 小时一条噪音
+        tail = f"成功 {out['renewed']}，失败 {out['failed']}" if out["failed"] else f"全部续期成功（{out['renewed']}）"
+        (runlog.warn if out["failed"] else runlog.info)(
+            "credential", f"凭据巡视：{out['checked']} 个账号的续期令牌到龄，{tail}")
 
     def _restore_notify_retry(self) -> str | None:
         """F24：通知瞬时失败的 5 分钟后自动重发，由这个常驻作业按表里排好的 retry_at 执行。"""

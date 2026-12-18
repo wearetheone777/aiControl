@@ -50,8 +50,7 @@ def accounts(request, body: dict):
         extra["tags"] = json.dumps(_clean_tags(body.get("tags")), ensure_ascii=False)
     new_id = db.insert("accounts", {
         "platform": platform, "alias": alias, "status": status,
-        "credential_ref": security.encrypt(credential) if credential else "",
-        "created_at": db.now(), **extra})
+        **creds.credential_fields(credential), "created_at": db.now(), **extra})
     if "channel" in body:
         _save_channel(new_id, body["channel"])
     return account_overview(new_id)
@@ -123,14 +122,14 @@ def import_local(request, body: dict):
     except (LocalImportError, ValueError) as e:
         raise ApiError(422, str(e) or "account_id 必须是整数")
     alias = (optional_str(body, "alias") or "").strip() or label
-    encrypted = security.encrypt(credential)
+    stored = creds.credential_fields(credential)
     if target_id is not None:
         # 重新导入说明已经重新登录：之前因登录失效被标记的账号一并恢复
-        db.update("accounts", target_id, {"credential_ref": encrypted, "status": "active"})
+        db.update("accounts", target_id, {**stored, "status": "active"})
         return account_overview(target_id)
     new_id = db.insert("accounts", {
         "platform": platform, "alias": alias, "status": "active",
-        "credential_ref": encrypted, "created_at": db.now()})
+        **stored, "created_at": db.now()})
     return account_overview(new_id)
 
 
@@ -209,7 +208,7 @@ def import_batch(request, body: dict):
             alias = (str(item.get("alias") or "").strip() or default_label)[:40]
             new_id = db.insert("accounts", {
                 "platform": platform, "alias": alias, "status": "active",
-                "credential_ref": security.encrypt(credential_json), "created_at": db.now()})
+                **creds.credential_fields(credential_json), "created_at": db.now()})
             created += 1
             results.append({"platform": platform, "source": source, "ok": True, "skipped": False,
                             "account_id": new_id, "alias": alias, "message": "已导入"})
@@ -316,7 +315,7 @@ def account_detail(request, body: dict):
             changes[key] = value
     if "credential_ref" in body:
         credential = optional_str(body, "credential_ref") or ""
-        changes["credential_ref"] = security.encrypt(credential) if credential else ""
+        changes.update(creds.credential_fields(credential))
         # 换了新凭据多半是重新登录过：之前因登录失效被标记的账号自动恢复
         row = db.one("SELECT status FROM accounts WHERE id = ?", (account_id,))
         if credential and row["status"] == "expired" and "status" not in changes:

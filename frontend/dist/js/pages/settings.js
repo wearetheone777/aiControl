@@ -43,6 +43,8 @@ function eventsCard(cfg) {
         <label class="field">登录凭证提前几天提醒<input name="cred_warn_days" type="number" min="1" max="90" value="${cfg.cred_warn_days}"></label>
         <label class="field">日报发送时间<input name="daily_report_time" type="time" value="${esc(cfg.daily_report_time)}"></label>
         <label class="field">批量签到错峰上限（秒）<input name="checkin_jitter_seconds" type="number" min="0" max="60" value="${cfg.checkin_jitter_seconds ?? 0}"><small class="hint">多账号批量 / 调度签到时，账号之间随机等 1–N 秒；0 = 关闭</small></label>
+        <label class="field">凭据巡视间隔（小时）<input name="credential_patrol_hours" type="number" min="0" max="168" value="${cfg.credential_patrol_hours ?? 6}"><small class="hint">每隔几小时看一遍凭据；0 = 关闭（改完保存后按新间隔重排）</small></label>
+        <label class="field">续期令牌满几天主动续<input name="credential_renew_age_days" type="number" min="1" max="365" value="${cfg.credential_renew_age_days ?? 15}"><small class="hint">等 accessToken 过期再续风险太大；客户端正在登录的账号不插手</small></label>
       </div>
       <p class="hint">被限流、网络不通这类还会自动补跑的不算问题，等当天补跑结束仍没成才报。登录凭证只提醒不能自动续期的（凭据里没有续期令牌的）；到点时没开机，日报会在下次启动时补发。</p>
     </div>

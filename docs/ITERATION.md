@@ -20,8 +20,8 @@
 
 - 日期：2026-12-19
 - 分支：`dev`，最新提交见 `git log -1`（第三轮：F13 七态结果机）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1024 项**（F13 `tests/test_result_states.py` 27 项 + F14 `tests/test_checkin_window.py` 11 项）
-- 本机复跑（2026-12-19 01:45–01:48，PowerShell）：**1024 passed / 1 failed，退出码 1**——唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`，PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1036 项**
+- 本机复跑（2026-12-19 01:58–02:01，PowerShell）：**1036 passed / 1 failed，退出码 1**——唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`，PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -30,7 +30,7 @@
 
 - [x] **F13 七态结果机** — P1 / S — 已完成（2026-12-19）：`app/services/result_state.py` 收七态，账号总览 / 账号列表 / 积分中心 / 批量签到进度弹窗统一徽标，限流带「N 分钟」与到点时间、页面里每 30 秒就地刷新。`tests/test_result_states.py` 27 项 + 浏览器冒烟 8 项（REAL-WORLD 第 62 条）。
 - [x] **F14 当日守卫 + 窗口轮询** — P1 / S — 已完成（2026-12-19）：`AdapterResult.checkin_after` 承载平台给的绝对开窗时刻，随动作单元 / 记录明细落库；`plan_retry(..., opens_at)` 在阶梯、冷却、开窗三者里取最晚，窗口越过当天截止就不再补。`tests/test_checkin_window.py` 11 项 + 浏览器冒烟 11 项（REAL-WORLD 第 63 条）。
-- [ ] **F16 age-based 续期** — P1 / S — 刷新令牌满 15 天即续期 + 每 6 小时巡视；客户端管理的账号跳过（续期归属已有）；补单测。
+- [x] **F16 age-based 续期** — P1 / S — 已完成（2026-12-19）：`accounts.credential_issued_at` + `credential_service.patrol`，满 15 天主动续、每 6 小时巡视（均可调，0 = 关闭），客户端托管的账号跳过。`tests/test_credential_patrol.py` 12 项 + 设置页冒烟 7 项（REAL-WORLD 第 64 条）。
 - [ ] **F48 推理模型工具调用还原** — P1 / M — 识别回复里的工具调用标记并还原为 `tool_calls`；先写清识别规则与回放样例，补单测。
 - [ ] **F05 + F54 跨域合池与多池路由** — P1 / M — 网关按 `cn_first / merge / off` 路由，IPv4 / IPv6 多池；补单测。
 - [ ] **F74 桌面通知** — P2 / S — Tauri notification 插件触发签到失败 / 完成提醒；无 Rust 工具链时先实现并标「未构建验证」。
@@ -58,9 +58,10 @@
 - 完成：
   - F13 七态结果机（`app/services/result_state.py`、`app/services/checkin_service.py` 的 `account_overview`、`app/api/checkins.py` 的流式事件、`frontend/dist/js/{ui,pages/accounts,pages/credits}.js`）。
   - F14 当日守卫 + 窗口轮询（`app/adapters/base.py` 的 `checkin_after`、`app/adapters/qoder.py`、`app/services/runner.py`、`app/services/task_service.py` 的 `plan_retry`）。
-- 验证证据：`python -m pytest tests -q` → 1024 passed / 1 failed（本机 WSL bash 环境项，见第 7 节）；`tests/test_result_states.py` 27 项、`tests/test_checkin_window.py` 11 项；临时数据目录 + headless Chrome 冒烟 9 项（F13，`REAL-WORLD-VERIFICATION.md` 第 62 条）与 11 项（F14，第 63 条）；`tools/verify_p0.py` 12 项通过。
-- 未验证 / 遗留：限流 / 未开窗徽标是往临时库写记录看的，没在真实平台上遇到真限流、也没有真实 Qoder 账号核对开窗时刻；跨天（23 点后跑、窗口落到次日）没走；浅色主题 / 手机宽度 / 安卓与 Tauri 壳没看；任务执行与成长中心的动作结果还走老的 `tag(result)`；`checkin_after` 目前只有 Qoder 给。
-- 下一轮：F16 age-based 续期。
+  - F16 按令牌年龄续期（`accounts.credential_issued_at` 补列、`app/services/credential_service.py` 的 `credential_fields / credential_age_days / renew_candidates / patrol`、`app/services/task_service.py` 的 `cred_patrol` 作业、`app/services/settings.py` 两个新设置项、`frontend/dist/js/pages/settings.js` 两个输入框）。
+- 验证证据：`python -m pytest tests -q` → 1036 passed / 1 failed（本机 WSL bash 环境项，见第 7 节）；`tests/test_result_states.py` 27 项、`tests/test_checkin_window.py` 11 项、`tests/test_credential_patrol.py` 12 项；临时数据目录 + headless Chrome 冒烟 9 项（F13，`REAL-WORLD-VERIFICATION.md` 第 62 条）、11 项（F14，第 63 条）、7 项（F16，第 64 条）；`tools/verify_p0.py` 12 项通过。
+- 未验证 / 遗留：限流 / 未开窗徽标是往临时库写记录看的，没在真实平台上遇到真限流、也没有真实 Qoder 账号核对开窗时刻；跨天（23 点后跑、窗口落到次日）没走；凭据续期没在真实账号上跑到「满 15 天」这一步，多用户与安卓 / Tauri 壳里的后台巡视没实测；浅色主题 / 手机宽度 / 安卓与 Tauri 壳没看；任务执行与成长中心的动作结果还走老的 `tag(result)`；`checkin_after` 目前只有 Qoder 给。
+- 下一轮：F48 推理模型工具调用还原。
 
 ### 第二轮（2026-12-19 00:09 – 00:53）
 

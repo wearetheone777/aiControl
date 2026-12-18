@@ -113,6 +113,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     credential_ref TEXT NOT NULL DEFAULT '',
     last_checkin_at DATETIME,
     created_at DATETIME,
+    -- 凭据（含续期令牌）最近一次写入 / 续期的时刻：F16 按它算令牌年龄，满 N 天主动续一次
+    credential_issued_at DATETIME,
     -- 签到通道：'' 自动 / http / rpc / cdp / gui（见 services/channel_service.py）
     channel TEXT NOT NULL DEFAULT '',
     group_name TEXT NOT NULL DEFAULT '',
@@ -357,6 +359,8 @@ _MIGRATIONS = (
     ("accounts", "channel", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "group_name", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "tags", "TEXT NOT NULL DEFAULT '[]'"),
+    # F16：凭据写入 / 续期的时刻（令牌年龄），老库自动补列，值留在原处为空（按 created_at 回落）
+    ("accounts", "credential_issued_at", "DATETIME"),
     # F61 回收站：软删除时间（NULL = 未删除）与删除前的状态（恢复时回到它）
     ("accounts", "deleted_at", "DATETIME"),
     ("accounts", "deleted_prev_status", "TEXT NOT NULL DEFAULT ''"),

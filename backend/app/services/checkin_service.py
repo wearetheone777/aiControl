@@ -81,8 +81,10 @@ def save_credential(a, patch: dict) -> list[dict]:
     except ValueError:
         current = {}
     merged = merge_update(current if isinstance(current, dict) else {}, patch)
+    from . import credential_service          # 延迟导入：credential_service 依赖本模块
     db.update("accounts", a["id"], {
-        "credential_ref": security.encrypt(json.dumps(merged, ensure_ascii=False)),
+        # 续期拿到的新令牌同时刷新"凭据写入时刻"，F16 的令牌年龄从这里重新起算
+        **credential_service.credential_fields(json.dumps(merged, ensure_ascii=False)),
         "last_checkin_at": db.now()})
     try:
         from ..switcher import sync as switcher_sync
