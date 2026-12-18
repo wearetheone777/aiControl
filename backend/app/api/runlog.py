@@ -1,4 +1,4 @@
-"""F76 运行日志 API：读最近的运行日志（内存缓冲优先）、清空。F95：内容在写盘前已经脱敏。
+"""F76 运行日志 API：读最近的运行日志（内存缓冲优先）、清空、在文件管理器里打开日志文件夹。F95：内容在写盘前已经脱敏。
 
 多用户模式下运行日志是宿主级数据（不分 owner），读取和清空都只给管理员；single 模式不限制。
 """
@@ -32,3 +32,18 @@ def clear_runlog(request, body: dict):
         auth.audit("runlog.clear", f"清空运行日志，删除轮转备份 {removed} 份",
                    user=getattr(request.state, "user", None), ip=auth.ip_of(request))
     return {"ok": True, "removed": removed, "message": f"运行日志已清空（删除轮转备份 {removed} 份）"}
+
+
+@endpoint("/api/runlog/open-folder", methods=("POST",), admin=True)
+def open_runlog_folder(request, body: dict):
+    """F76 补：在文件管理器里打开日志文件夹。和清空一样只给管理员——它动的是宿主机的桌面。"""
+    if not runlog.can_open_folder():
+        raise ApiError(422, "这台机器上没法打开文件夹：日志在数据目录的 logs 文件夹里")
+    try:
+        path = runlog.open_folder()
+    except OSError as e:
+        raise ApiError(422, f"没能打开日志文件夹：{e}。日志在数据目录的 logs 文件夹里")
+    if config.AUTH_MODE == "multi":
+        auth.audit("runlog.open_folder", "在文件管理器里打开日志文件夹", user=getattr(request.state, "user", None),
+                   ip=auth.ip_of(request))
+    return {"ok": True, "folder": str(path), "message": "已在文件管理器里打开日志文件夹"}

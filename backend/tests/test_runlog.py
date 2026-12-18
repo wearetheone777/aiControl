@@ -7,6 +7,7 @@ import copy
 import json
 import logging.config
 import os
+import sys
 from datetime import datetime, timedelta
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
@@ -273,7 +274,7 @@ def test_install_is_idempotent_and_degrades_silently(logs, monkeypatch):
     assert runlog.read()["lines"] == []
 
 
-def test_api_endpoints(client, logs):
+def test_api_endpoints(client, logs, monkeypatch):
     runlog.info("task", "alpha 任务开始")
     runlog.warn("gateway", "bravo 上游限流")
     runlog.error("api", "charlie GET /api/x 失败")
@@ -284,8 +285,9 @@ def test_api_endpoints(client, logs):
         return [x["message"] for x in r.json()["lines"]]
 
     r = client.get("/api/runlog").json()
-    assert {"lines", "returned", "scanned", "truncated", "file_bytes", "files"} <= set(r)
+    assert {"lines", "returned", "scanned", "truncated", "file_bytes", "files", "folder", "can_open"} <= set(r)
     assert r["file_bytes"] > 0 and r["files"][0]["name"] == "run.log" and r["truncated"] is False
+    assert r["folder"] == str(logs) and r["can_open"] is True                    # 测试跑在桌面 / 浏览器模式下
     assert set(r["lines"][0]) == {"time", "level", "source", "message"}
     assert messages() == ["服务启动", "alpha 任务开始", "bravo 上游限流", "charlie GET /api/x 失败"]
     assert messages(level="warn") == ["bravo 上游限流", "charlie GET /api/x 失败"]   # 级别是层级过滤
@@ -309,6 +311,48 @@ def test_api_endpoints(client, logs):
     assert messages() == ["运行日志已清空（删除轮转备份 0 份）"]                     # 清空本身记一条，之后照常记录
     runlog.error("api", "清空后的新错误")
     assert messages()[-1] == "清空后的新错误"
+
+    # F76 补：打开目录——不真的去开文件管理器，只看它按这台机器的系统走了哪条路、开的是哪个文件夹
+    calls = []
+    monkeypatch.setattr(os, "startfile", lambda p: calls.append(("startfile", str(p))), raising=False)
+    monkeypatch.setattr(runlog, "_spawn", lambda *cmd: calls.append(("spawn", *cmd)))
+    r = client.post("/api/runlog/open-folder")
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True and r.json()["folder"] == str(logs)
+    assert calls == ([("startfile", str(logs))] if sys.platform == "win32" else
+                    [("spawn", "open", str(logs))] if sys.platform == "darwin" else [("spawn", "xdg-open", str(logs))])
+
+
+def test_open_folder_dispatches_by_platform(logs, monkeypatch):
+    """Windows 走 os.startfile，macOS 走 open，其他走 xdg-open；文件夹还没建就先建；系统里没有这个程序时如实报错。"""
+    calls = []
+    real_spawn = runlog._spawn
+    monkeypatch.setattr(os, "startfile", lambda p: calls.append(("startfile", str(p))), raising=False)
+    monkeypatch.setattr(runlog, "_spawn", lambda *cmd: calls.append(("spawn", *cmd)))
+
+    empty = logs.parent / "elsewhere"                   # 日志文件夹还不存在的数据目录
+    monkeypatch.setattr(config, "DATA_DIR", empty)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert runlog.open_folder() == empty / "logs" and (empty / "logs").is_dir()
+    assert calls[-1] == ("startfile", str(empty / "logs"))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    runlog.open_folder()
+    assert calls[-1] == ("spawn", "open", str(empty / "logs"))
+    monkeypatch.setattr(sys, "platform", "linux")
+    runlog.open_folder()
+    assert calls[-1] == ("spawn", "xdg-open", str(empty / "logs"))
+
+    with pytest.raises(OSError, match="没有"):
+        real_spawn("aicontrol-no-such-program-xyz")         # 真去起一个不存在的程序：报的是人话，不是 FileNotFoundError
+
+
+def test_folder_cannot_be_opened_on_android(client, logs, monkeypatch):
+    """安卓壳没有桌面可开：读取接口如实说不能开，打开接口回 422 并告诉用户日志在哪。"""
+    from app.services import host
+    monkeypatch.setattr(host, "form", lambda: host.ANDROID)
+    assert client.get("/api/runlog").json()["can_open"] is False
+    r = client.post("/api/runlog/open-folder")
+    assert r.status_code == 422 and "logs" in r.json()["detail"]
 
 
 def test_api_500_is_logged_without_body(logs):
@@ -352,7 +396,11 @@ def test_runlog_is_admin_only_in_multi_mode(logs, monkeypatch):
         assert c.get("/api/runlog").status_code == 401                              # 没登录
         assert c.get("/api/runlog", headers=alice).status_code == 403               # 普通用户：宿主级数据不给看
         assert c.delete("/api/runlog", headers=alice).status_code == 403
+        assert c.post("/api/runlog/open-folder", headers=alice).status_code == 403
         assert c.get("/api/runlog", headers=admin).json()["lines"][-1]["message"] == "多用户模式下的一条"
         assert c.delete("/api/runlog", headers=admin).status_code == 200
+        monkeypatch.setattr(runlog, "open_folder", lambda: logs)                    # 不真的去开文件管理器
+        assert c.post("/api/runlog/open-folder", headers=admin).status_code == 200
         actions = [item["action"] for item in c.get("/api/admin/audit", headers=admin).json()["items"]]
         assert "runlog.clear" in actions                                            # 清空这种破坏性操作进审计
+        assert "runlog.open_folder" in actions                                      # 在宿主机上开文件夹也进审计

@@ -8,6 +8,7 @@ let _rlFilter = { level: '', hours: 0, q: '' };
 let _rlAuto = false;
 let _rlTimer = null;
 let _rlSeq = 0;
+let _rlLast = null;      // 最近一次画出来的那批日志：复制时照它当前的筛选结果给
 
 function runlogQuery() {
   const q = new URLSearchParams({ limit: RL_LIMIT });
@@ -24,6 +25,7 @@ function runlogLine(x) {
 }
 
 function runlogListHtml(r) {
+  _rlLast = r;
   const lines = r.lines || [], files = r.files || [];
   const total = files.reduce((sum, f) => sum + f.bytes, 0);
   const empty = r.scanned ? '没有符合条件的日志' : '还没有日志：接口异常、调度器或网关报错时会记在这里';
@@ -32,6 +34,7 @@ function runlogListHtml(r) {
     r.truncated ? `符合条件的超过 ${RL_LIMIT} 条，只显示最新 ${RL_LIMIT} 条` : '',
     r.origin === 'file' ? '进程刚启动或日志刚清空，显示的是日志文件回读' : '',
     `日志文件 ${fmtBytes(r.file_bytes)}` + (files.length > 1 ? `（另有 ${files.length - 1} 个轮转备份，合计 ${fmtBytes(total)}）` : ''),
+    `目录 ${r.folder}`,
   ].filter(Boolean).join(' · ');
   return `<div class="rl-list" id="rl-list">${lines.map(runlogLine).join('') || emptyBlock(empty, 'file')}</div>
     <div class="form-foot"><span class="hint">${esc(note)}</span></div>`;
@@ -47,6 +50,8 @@ async function pageRunlog() {
       <span class="card-hint">写盘前已脱敏：令牌、密钥、密码一律记成 ***</span>
       <span class="card-h-actions">
         <label class="check inline" title="每 5 秒刷新一次列表"><input type="checkbox" id="rl-auto"${_rlAuto ? ' checked' : ''}>自动刷新</label>
+        <button class="btn sm" type="button" data-act="rl-copy" title="把当前列表里的日志复制成纯文本">复制</button>${r.can_open ? `
+        <button class="btn sm" type="button" data-act="rl-open" title="在文件管理器里打开日志所在的文件夹">打开目录</button>` : ''}
         <button class="btn sm" type="button" data-act="rl-refresh">${Icon('refresh', 13)}刷新</button>
         <button class="btn sm ghost danger" type="button" data-act="rl-clear" title="清空内存缓冲、日志文件和轮转备份">清空</button></span></div>
     <div class="card-b">
@@ -131,5 +136,37 @@ async function runlogClear(btn) {
     await withLoading(btn, () => API.del('/api/runlog'));
     toast('运行日志已清空');
     await refreshRunlogList();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// 复制当前列表里的日志（就是按现在的筛选看到的那几条，纯文本）。navigator.clipboard 只在 https / localhost 下有，
+// 局域网里用 http 打开面板时退回 execCommand
+function runlogCopyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand('copy');
+  ta.remove();
+  return ok ? Promise.resolve() : Promise.reject(new Error('浏览器不允许复制，请在列表里手动选中复制'));
+}
+
+async function runlogCopy() {
+  const lines = (_rlLast && _rlLast.lines) || [];
+  if (!lines.length) return toast('没有可复制的日志');
+  try {
+    await runlogCopyText(lines.map(x => `${x.time} ${x.level} [${x.source}] ${x.message}`).join('\n'));
+    toast(`已复制 ${lines.length} 条日志`);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// 打开目录：由后端在这台机器的文件管理器里打开（只在桌面安装包 / 本机浏览器模式下有这个按钮）
+async function runlogOpen(btn) {
+  try {
+    await withLoading(btn, () => API.post('/api/runlog/open-folder'));
+    toast('已打开日志目录');
   } catch (err) { toast(err.message, 'err'); }
 }

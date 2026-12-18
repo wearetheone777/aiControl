@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import os
 import re
+import subprocess
+import sys
 import threading
 from collections import deque
 from datetime import datetime, timedelta
@@ -91,6 +94,34 @@ def log_dir() -> Path:
 
 def log_file() -> Path:
     return log_dir() / FILE_NAME
+
+
+def can_open_folder() -> bool:
+    """这台机器上能不能在文件管理器里打开日志文件夹：安卓壳没有桌面可开；桌面安装包和本机浏览器模式可以。"""
+    from . import host
+    return host.form() != host.ANDROID
+
+
+def open_folder() -> Path:
+    """在系统的文件管理器里打开日志文件夹（还没建就先建出来）。系统里没有可用的打开程序时抛 OSError。"""
+    path = log_dir()
+    path.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(path)
+    elif sys.platform == "darwin":
+        _spawn("open", str(path))
+    else:
+        _spawn("xdg-open", str(path))
+    return path
+
+
+def _spawn(*cmd: str) -> None:
+    """另起一个进程去开文件夹：不继承本进程的输入输出，也不挂在它下面一起被回收。"""
+    try:
+        subprocess.Popen(list(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except FileNotFoundError:
+        raise OSError(f"这台机器上没有 {cmd[0]}") from None
 
 
 def _rotated() -> list[Path]:
@@ -309,7 +340,9 @@ def read(q: str = "", level: str = "", hours=None, limit: int = 200) -> dict:
     listing = files()
     return {"lines": hits[-limit:], "returned": min(len(hits), limit), "scanned": scanned,
             "truncated": len(hits) > limit, "origin": origin,
-            "file_bytes": listing[0]["bytes"] if listing else 0, "files": listing}
+            "file_bytes": listing[0]["bytes"] if listing else 0, "files": listing,
+            # F76 补：日志文件夹在哪、这台机器上能不能替用户在文件管理器里打开它
+            "folder": str(log_dir()), "can_open": can_open_folder()}
 
 
 def clear() -> int:

@@ -348,6 +348,12 @@ window.AIC_I18N_EN = {
     "时间范围": "Time range",
     "每 5 秒刷新一次列表": "The list refreshes every 5 seconds",
     "清空内存缓冲、日志文件和轮转备份": "Clear the in-memory buffer, the log file and rotated backups",
+    "打开目录": "Open folder",
+    "把当前列表里的日志复制成纯文本": "Copy the logs currently listed as plain text",
+    "在文件管理器里打开日志所在的文件夹": "Open the log folder in your file manager",
+    "没有可复制的日志": "Nothing to copy",
+    "浏览器不允许复制，请在列表里手动选中复制": "The browser blocked copying — select the lines in the list and copy them manually",
+    "已打开日志目录": "Log folder opened",
     "日志文件": "Log file",
     "Ctrl / ⌘ + K 随时呼出": "Press Ctrl / ⌘ + K any time",
     "↑ ↓ 选择 · Enter 打开 · Esc 关闭": "↑ ↓ to choose · Enter to open · Esc to close",
@@ -456,6 +462,14 @@ window.AIC_I18N_EN = {
       [
         1
       ]
+    ],
+    [
+      "^目录 (.+)$",
+      "Folder $1"
+    ],
+    [
+      "^已复制 (\\d+) 条日志$",
+      "Copied $1 log lines"
     ],
     [
       "^(已上移|已下移|已显示|已隐藏|已清除)：(.+)$",
