@@ -355,6 +355,21 @@ class Scheduler:
         self._restore_report()
         self._restore_auto_backup()
         self._restore_gateway_probe()
+        self._restore_notify_retry()
+
+    def _restore_notify_retry(self) -> str | None:
+        """F24：通知瞬时失败的 5 分钟后自动重发，由这个常驻作业按表里排好的 retry_at 执行。"""
+        self.sched.add_job(self._notify_retry_job, "interval", minutes=5, id="notify_retry",
+                           replace_existing=True, coalesce=True,
+                           next_run_time=config.now() + timedelta(seconds=60))
+        return None
+
+    @staticmethod
+    def _notify_retry_job():
+        try:
+            notifier.retry_due()
+        except Exception:
+            pass     # 重发出错不打断调度线程，下一轮再来
 
     def _restore_gateway_probe(self) -> str | None:
         """F46：每 5 分钟对网关冷却中的账号做一次只读测活，恢复了就提前放回池子。
@@ -429,9 +444,10 @@ class Scheduler:
 
         启动后那一次性的日报补发检查不算：它的作用只是"开机晚了把日报补上"，不值得为此唤醒设备。
         网关冷却测活也不算：它是"顺手做做"的维护动作，安卓端不值得每 5 分钟唤醒一次。
+        通知异步重试同理（重发晚几分钟没有影响）。
         """
         times = [job.next_run_time.replace(tzinfo=None) for job in self.sched.get_jobs()
-                 if job.next_run_time and job.id not in ("report_check", "gw_probe")]
+                 if job.next_run_time and job.id not in ("report_check", "gw_probe", "notify_retry")]
         return min(times) if times else None
 
     @staticmethod

@@ -241,7 +241,10 @@ CREATE TABLE IF NOT EXISTS notifications (
     error TEXT NOT NULL DEFAULT '',
     sent_at DATETIME,
     event TEXT NOT NULL DEFAULT '',
-    dedup_key TEXT NOT NULL DEFAULT ''
+    dedup_key TEXT NOT NULL DEFAULT '',
+    -- F24 通知异步重试：瞬时失败后排下一次自动重发的时间；retry_count 记已自动重试几次
+    retry_at DATETIME,
+    retry_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT NOT NULL,
@@ -357,6 +360,9 @@ _MIGRATIONS = (
     # F61 回收站：软删除时间（NULL = 未删除）与删除前的状态（恢复时回到它）
     ("accounts", "deleted_at", "DATETIME"),
     ("accounts", "deleted_prev_status", "TEXT NOT NULL DEFAULT ''"),
+    # F24 通知异步重试：瞬时失败的记录排下一次自动重发的时间（NULL = 不再自动重试）与已重试次数
+    ("notifications", "retry_at", "DATETIME"),
+    ("notifications", "retry_count", "INTEGER NOT NULL DEFAULT 0"),
     ("gateway_keys", "models", "TEXT NOT NULL DEFAULT '[]'"),
     ("gateway_keys", "pool_scope", "TEXT NOT NULL DEFAULT '[]'"),
     ("gateway_keys", "expires_at", "TEXT"),

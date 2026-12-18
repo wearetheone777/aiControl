@@ -80,8 +80,12 @@ def lottery_record(r) -> dict:
 
 
 def notification(r) -> dict:
+    keys = r.keys()
     return {
         "id": r["id"], "channel": r["channel"], "level": r["level"], "title": r["title"],
         "payload": r["payload"], "status": r["status"], "error": r["error"],
         "sent_at": db.iso(r["sent_at"]), "event": r["event"], "dedup_key": r["dedup_key"],
+        # F24：瞬时失败的自动重发计划（retry_at 为空表示不再自动重试）
+        "retry_at": db.iso(r["retry_at"]) if "retry_at" in keys else None,
+        "retry_count": int(r["retry_count"] or 0) if "retry_count" in keys else 0,
     }

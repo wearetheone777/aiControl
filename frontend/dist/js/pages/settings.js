@@ -5,6 +5,7 @@ const EVENT_NAME = {
   gateway_blocked: '网关被风控拦截', gateway_empty: '网关收到空响应',
 };
 // 通知记录的筛选：'' 全部，'alerts' 只看告警，其余是事件名
+const AUTO_RETRY_MAX = 2;    // F24：与后端 notifier.ASYNC_RETRY_MAX 一致
 let _noteFilter = '';
 
 // 渠道有哪些设置项（标签、占位、是不是密钥、有没有填过）由后端给，这里只负责渲染
@@ -59,7 +60,9 @@ function notesTable(notes, channels) {
       <td><span class="chip">${Icon(icon, 13)}${esc(name)}</span></td>
       <td>${tag({ critical: 'red', warn: 'warn' }[n.level] || 'accent', EVENT_NAME[n.event] || n.event || '通知')}</td>
       <td><div class="cell-inline"><b>${esc(n.title || '—')}</b>${n.error ? `<small title="${esc(n.error)}">${esc(n.error)}</small>` : ''}</div></td>
-      <td>${tag(n.status)}${n.status === 'failed' && n.channel !== 'none' ? ` <button class="btn sm ghost" data-act="resend-notify" data-id="${n.id}">重发</button>` : ''}</td>
+      <td>${tag(n.status)}${n.status === 'failed' && n.channel !== 'none'
+        ? (n.retry_at ? ` <span class="hint" title="瞬时错误会每 5 分钟自动重发一次，最多 ${AUTO_RETRY_MAX} 次">自动重试 ${n.retry_count || 0}/${AUTO_RETRY_MAX} · ${fmtDT(n.retry_at).slice(11)}</span>` : '')
+        + ` <button class="btn sm ghost" data-act="resend-notify" data-id="${n.id}">重发</button>` : ''}</td>
       <td class="num muted">${n.sent_at ? fmtDT(n.sent_at) : '—'}</td>
     </tr>`;
   }).join('');
