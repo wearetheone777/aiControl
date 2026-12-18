@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 #[cfg(not(target_os = "linux"))]
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     WindowEvent,
 };
@@ -32,9 +32,16 @@ static APP_TOKEN: OnceLock<String> = OnceLock::new();
 fn start_backend(app: &tauri::AppHandle) -> Result<(backend::Backend, u16), String> {
     let token = backend::gen_token();
     let _ = APP_TOKEN.set(token.clone());
-    let notify: backend::NotifyHook = {
+    let on_event: backend::HostHook = {
         let handle = app.clone();
-        Box::new(move |title, body| show_notify(&handle, title, body))
+        Box::new(move |event| match event {
+            backend::HostEvent::Notify(title, body) => show_notify(&handle, title, body),
+            // Linux 没有托盘，账号状态摘要没人看
+            #[cfg(not(target_os = "linux"))]
+            backend::HostEvent::Status(info) => show_tray_status(&handle, info),
+            #[cfg(target_os = "linux")]
+            backend::HostEvent::Status(_) => {}
+        })
     };
     let data = data_dir(app);
     std::fs::create_dir_all(&data).map_err(|e| format!("无法创建数据目录: {e}"))?;
@@ -58,11 +65,11 @@ fn start_backend(app: &tauri::AppHandle) -> Result<(backend::Backend, u16), Stri
             res
         };
         if exe.exists() {
-            return backend::spawn(&exe, None, &args, Some(notify));
+            return backend::spawn(&exe, None, &args, Some(on_event));
         }
     }
     if let Some((python, main)) = backend::repo_dev_backend() {
-        return backend::spawn(&python, Some(&main), &args, Some(notify));
+        return backend::spawn(&python, Some(&main), &args, Some(on_event));
     }
     Err("找不到后端程序（aicontrol-backend），请先运行 tools/build_desktop.py 同步".into())
 }
@@ -96,20 +103,47 @@ const TRAY_SHOW: &str = "show";
 const TRAY_CHECKIN: &str = "checkin";
 #[cfg(not(target_os = "linux"))]
 const TRAY_QUIT: &str = "quit";
+/// 菜单顶部那一行账号状态（只读）和「各平台状态」子菜单
+#[cfg(not(target_os = "linux"))]
+const TRAY_HEAD: &str = "status";
+#[cfg(not(target_os = "linux"))]
+const TRAY_PLATFORMS: &str = "status-platforms";
+/// 菜单顶部那一行在收到后端摘要之前的文字
+#[cfg(not(target_os = "linux"))]
+const TRAY_HEAD_WAITING: &str = "正在连接后端…";
+
+/// F73 账号状态：菜单顶部那一行 + 「各平台状态」子菜单里的平台行。
+/// 后端送来摘要之前子菜单里一条都没有，之后按平台增减：能对上的只改文字，多出来的摘掉，不够的补在末尾。
+/// 菜单和菜单项都不重建（不调 set_menu）——托盘在 Windows 上是拿着菜单句柄弹出来的，整份重建会把
+/// 正开着的右键菜单销毁掉。
+#[cfg(not(target_os = "linux"))]
+struct TrayStatus {
+    head: MenuItem<tauri::Wry>,
+    platforms: Submenu<tauri::Wry>,
+    rows: Vec<MenuItem<tauri::Wry>>,
+}
+
+#[cfg(not(target_os = "linux"))]
+static TRAY_STATUS: OnceLock<Mutex<TrayStatus>> = OnceLock::new();
 
 /// 第一次把窗口收进托盘时提示一次「还在后台运行」，免得以为程序已经关了
 #[cfg(not(target_os = "linux"))]
 static TRAY_HINTED: AtomicBool = AtomicBool::new(false);
 
-/// F73 托盘：菜单「打开面板 / 立即签到 / 退出」，左键单击显示窗口。图标直接用应用图标，不另加资源。
-/// 只在 Windows / macOS 上开（原因见 Cargo.toml）。
+/// F73 托盘：菜单「账号状态一行 / 各平台状态 ▸ / 打开面板 / 立即签到 / 退出」，左键单击显示窗口。
+/// 图标直接用应用图标，不另加资源。只在 Windows / macOS 上开（原因见 Cargo.toml）。
 #[cfg(not(target_os = "linux"))]
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    // 账号状态是后端就绪之后才送来的（AIC_STATUS 行，见 backend.rs）
+    let head = MenuItem::with_id(app, TRAY_HEAD, TRAY_HEAD_WAITING, false, None::<&str>)?;
+    let platforms = Submenu::with_id(app, TRAY_PLATFORMS, "各平台状态", true)?;
     let show = MenuItem::with_id(app, TRAY_SHOW, "打开面板", true, None::<&str>)?;
     let checkin = MenuItem::with_id(app, TRAY_CHECKIN, "立即签到", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, TRAY_QUIT, "退出", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&show, &checkin, &sep, &quit])?;
+    let sep_top = PredefinedMenuItem::separator(app)?;
+    let sep_bottom = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&head, &platforms, &sep_top, &show, &checkin, &sep_bottom, &quit])?;
+    let _ = TRAY_STATUS.set(Mutex::new(TrayStatus { head, platforms, rows: Vec::new() }));
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("aiControl")
         .menu(&menu)
@@ -130,6 +164,62 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     }
     tray.build(app)?;
     Ok(())
+}
+
+/// F73 账号状态浮窗：后端送来新的摘要（在读后端 stdout 的线程上），改菜单顶部那一行、各平台的行和悬停提示。
+/// 这些调用都会转到主线程去做，所以菜单开着的时候改文字是安全的。
+#[cfg(not(target_os = "linux"))]
+fn show_tray_status(app: &tauri::AppHandle, info: backend::StatusInfo) {
+    let lines = info.platform_lines();
+    if let Some(st) = TRAY_STATUS.get().and_then(|s| s.lock().ok()) {
+        let mut st = st;
+        // 行不够就建了补在末尾（新建的带着文字，免得闪一下空行）；多出来的从子菜单里摘掉（MenuItem 留着复用）
+        while st.rows.len() < lines.len() {
+            let index = st.rows.len();
+            let text = lines[index].as_str();
+            match MenuItem::with_id(app, format!("{TRAY_PLATFORMS}-{index}"), text, false, None::<&str>) {
+                Ok(row) => {
+                    let appended = st.platforms.append(&row);
+                    if appended.is_ok() {
+                        st.rows.push(row);
+                    } else if let Err(e) = appended {
+                        eprintln!("托盘的「各平台状态」加不进行: {e}");
+                        break;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("托盘的平台行没建出来: {e}");
+                    break;
+                }
+            }
+        }
+        for (row, text) in st.rows.iter().zip(&lines) {
+            if let Err(e) = row.set_text(text) {
+                eprintln!("托盘的平台行没更新: {e}");
+            }
+        }
+        for row in st.rows.iter().skip(lines.len()) {
+            if let Err(e) = st.platforms.remove(row) {
+                eprintln!("托盘的平台行没摘掉: {e}");
+            }
+        }
+        if let Err(e) = st.head.set_text(info.headline()) {
+            eprintln!("托盘的账号状态没更新: {e}");
+        }
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        if let Err(e) = tray.set_tooltip(Some(info.tooltip())) {
+            eprintln!("托盘的悬停提示没更新: {e}");
+        }
+    }
+}
+
+/// 后端没起来时菜单顶部那一行如实说明（错误页窗口关掉就退出了，但菜单别一直写「正在连接」）
+#[cfg(not(target_os = "linux"))]
+fn tray_head_unavailable() {
+    if let Some(st) = TRAY_STATUS.get().and_then(|s| s.lock().ok()) {
+        let _ = st.head.set_text("账号状态不可用（后端没起来）");
+    }
 }
 
 /// 托盘「立即签到」：让面板自己点一下顶栏的「立即签到」，走和手点一样的进度弹窗。
@@ -210,6 +300,8 @@ fn main() {
                     }
                     Err(e) => {
                         eprintln!("后端启动失败: {e}");
+                        #[cfg(not(target_os = "linux"))]
+                        tray_head_unavailable();
                         let page = format!("data:text/html;charset=utf-8,{}", urlencode(&error_page(&e)));
                         // 连错误窗口都建不起来就退出，不留无窗口的空壳进程
                         if show_window(&handle, &page).is_err() {

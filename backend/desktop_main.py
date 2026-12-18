@@ -7,6 +7,8 @@
   运行期间的事件通知（签到没成功、登录失效、积分将过期等）另打一行
   AIC_NOTIFY {"title": "...", "body": "..."}（纯 ASCII，见 services/device.py），壳据此弹系统通知；
   日报不发。stdout 是终端（没人解析）时不打。
+  账号状态摘要另打一行 AIC_STATUS {"total","active","signed","failed","platforms":[...]}（启动后一次，之后每 30 秒
+  算一次、内容变了才打），壳据此重建托盘菜单顶部的状态行（今日已签 / 各平台进度）和悬停提示。
 
 参数：
   --port 0        系统分配空闲端口（壳用这个，避免多实例抢端口）
@@ -86,13 +88,53 @@ def main() -> int:
     print("AIC_READY " + json.dumps({"port": port, "pid": os.getpid()}), flush=True)
 
     try:  # 保持存活；壳 kill 本进程，或壳意外死亡时由 parent-pid 看门狗退出
+        next_status = 0.0
         while not srv.should_exit and _parent_alive(args.parent_pid):
             time.sleep(0.5)
+            if time.monotonic() >= next_status:
+                next_status = time.monotonic() + STATUS_INTERVAL
+                try:
+                    _push_tray_status()
+                except Exception as e:      # 托盘里的状态摘要只是锦上添花，算不出来也不能拖垮后端
+                    from app.services import runlog
+                    runlog.warn("app", f"托盘状态摘要没算出来：{type(e).__name__}: {e}")
     except KeyboardInterrupt:
         pass
     finally:
         server.stop()
     return 0
+
+
+# 托盘里的账号状态多久刷新一次（秒）。内容变了才会写给壳
+STATUS_INTERVAL = 30
+
+
+def tray_summary() -> dict:
+    """托盘里的账号状态摘要：四个数字和总览页同一个口径（启用 = active，今日已签 = 成功 + 已签），
+    外加各平台「已签 / 启用」一行一个（只算启用的账号）。只有数字和平台名，不带账号别名。"""
+    from app import config, db
+    from app.adapters.registry import platform_name
+    from app.api.dashboard import dashboard
+
+    page = dashboard(None, {})
+    accounts, today = page["accounts"], page["today"]
+    rows = db.all(
+        "SELECT a.platform AS platform, COUNT(*) AS active, "
+        "COALESCE(SUM(CASE WHEN r.result IN ('ok', 'already') THEN 1 ELSE 0 END), 0) AS signed "
+        "FROM accounts a LEFT JOIN checkin_records r "
+        "  ON r.account_id = a.id AND r.checkin_date = ? "
+        "WHERE a.status = 'active' GROUP BY a.platform ORDER BY a.platform",
+        (config.today().isoformat(),))
+    return {"total": accounts["total"], "active": accounts["active"],
+            "signed": today["success"] + today["already"], "failed": today["failed"],
+            "platforms": [{"name": platform_name(r["platform"]), "signed": int(r["signed"] or 0),
+                           "active": int(r["active"] or 0)} for r in rows]}
+
+
+def _push_tray_status() -> None:
+    from app.services import device
+
+    device.status(tray_summary())
 
 
 if __name__ == "__main__":

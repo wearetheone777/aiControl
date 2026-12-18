@@ -56,6 +56,40 @@ def notify(title: str, text: str) -> bool:
     return via_android or via_desktop
 
 
+# F73 账号状态：桌面壳的托盘菜单顶部显示今日签到进度（总览两行 + 各平台一行）。desktop_main.py 定期算一份
+# 摘要交给这里，内容变了才写一行 AIC_STATUS {...}，壳读到后重建托盘菜单顶部的状态行、改悬停提示
+_STATUS_PREFIX = "AIC_STATUS "
+_STATUS_COUNTS = ("total", "active", "signed", "failed")
+_last_status: dict | None = None
+
+
+def _clean_status(summary: dict) -> dict:
+    """摘要只留数字和平台名（各平台一行：name / signed / active），别的字段一律不带——这条线会落到壳的日志里。"""
+    clean = {key: summary.get(key) for key in _STATUS_COUNTS}
+    clean["platforms"] = [{key: p.get(key) for key in ("name", "signed", "active")}
+                          for p in (summary.get("platforms") or []) if isinstance(p, dict)]
+    return clean
+
+
+def status(summary: dict) -> bool:
+    """把账号状态摘要交给桌面壳（只在和上一次不同的时候写）。返回这次有没有写。"""
+    global _last_status
+    out = sys.stdout
+    if os.environ.get("AICTRL_HOST") != "desktop" or out is None or out.isatty():
+        return False
+    summary = _clean_status(summary)
+    if summary == _last_status:
+        return False
+    with _stdout_lock:
+        try:
+            out.write(_STATUS_PREFIX + json.dumps(summary, ensure_ascii=True) + "\n")
+            out.flush()
+        except (OSError, ValueError):      # 管道已经关了：壳在退出
+            return False
+    _last_status = summary
+    return True
+
+
 def reschedule() -> bool:
     """任务的调度时间变了，让原生壳重排后台作业。"""
     return call("rescheduleWork")

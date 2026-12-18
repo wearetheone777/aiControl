@@ -31,10 +31,87 @@ struct NotifyInfo {
 enum Line {
     Ready(u16),
     Notify(NotifyInfo),
+    Status(StatusInfo),
     Failed(String),
 }
 
-/// 解析协议行：AIC_READY / AIC_NOTIFY / AIC_ERROR；别的行（比如误打到 stdout 的日志）返回 None。
+/// AIC_STATUS 行里的一个平台：今天签成了几个 / 启用的有几个
+#[derive(Deserialize, Debug, Default, PartialEq)]
+pub struct PlatformInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub signed: u64,
+    #[serde(default)]
+    pub active: u64,
+}
+
+/// AIC_STATUS 行的内容：账号状态摘要（数字口径和总览页一致）+ 各平台一行，托盘菜单顶部显示
+#[derive(Deserialize, Debug, Default, PartialEq)]
+pub struct StatusInfo {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub active: u64,
+    #[serde(default)]
+    pub signed: u64,
+    #[serde(default)]
+    pub failed: u64,
+    #[serde(default)]
+    pub platforms: Vec<PlatformInfo>,
+}
+
+impl StatusInfo {
+    /// 托盘菜单顶部那一行：今日已签 x / y（今天签成的 / 启用的账号），有失败的带在后面
+    pub fn headline(&self) -> String {
+        if self.total == 0 {
+            return "还没有账号".into();
+        }
+        if self.active == 0 {
+            return "没有启用的账号".into();
+        }
+        let mut text = format!("今日已签 {} / {}", self.signed, self.active);
+        if self.failed > 0 {
+            text.push_str(&format!("，失败 {}", self.failed));
+        }
+        text
+    }
+
+    /// 托盘图标的悬停提示。Windows 上限 128 个字符，所以只放一行结论（有停用的账号时带上总数）
+    pub fn tooltip(&self) -> String {
+        let head = self.headline();
+        if self.total > 0 && self.total != self.active {
+            format!("aiControl · {head}（共 {} 个账号）", self.total)
+        } else {
+            format!("aiControl · {head}")
+        }
+    }
+
+    /// 「各平台状态」子菜单里的行，平台名对齐；一个启用的账号都没有时给一行说明
+    pub fn platform_lines(&self) -> Vec<String> {
+        if self.platforms.is_empty() {
+            return vec!["（没有启用的账号）".into()];
+        }
+        let width = self.platforms.iter().map(|p| display_width(&p.name)).max().unwrap_or(0);
+        self.platforms
+            .iter()
+            .map(|p| {
+                let mut line = p.name.clone();
+                for _ in display_width(&p.name)..width {
+                    line.push(' ');
+                }
+                format!("{line}  {} / {}", p.signed, p.active)
+            })
+            .collect()
+    }
+}
+
+/// 一个名字在菜单里大概占几格：汉字这类宽字符按 2 格算（只用来对齐，不必和字体量出来的完全一样）
+fn display_width(text: &str) -> usize {
+    text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// 解析协议行：AIC_READY / AIC_NOTIFY / AIC_STATUS / AIC_ERROR；别的行（比如误打到 stdout 的日志）返回 None。
 fn parse_line(line: &str) -> Option<Line> {
     if let Some(json) = line.strip_prefix(READY_PREFIX) {
         return Some(match serde_json::from_str::<ReadyInfo>(json) {
@@ -44,6 +121,9 @@ fn parse_line(line: &str) -> Option<Line> {
     }
     if let Some(json) = line.strip_prefix(NOTIFY_PREFIX) {
         return serde_json::from_str::<NotifyInfo>(json).ok().map(Line::Notify);
+    }
+    if let Some(json) = line.strip_prefix(STATUS_PREFIX) {
+        return serde_json::from_str::<StatusInfo>(json).ok().map(Line::Status);
     }
     if let Some(json) = line.strip_prefix(ERROR_PREFIX) {
         return Some(Line::Failed(
@@ -60,18 +140,29 @@ const READY_PREFIX: &str = "AIC_READY ";
 const ERROR_PREFIX: &str = "AIC_ERROR ";
 /// F74：后端发系统通知——就绪之后仍用 stdout 打一行 AIC_NOTIFY {"title": "...", "body": "..."}
 const NOTIFY_PREFIX: &str = "AIC_NOTIFY ";
+/// F73：后端发账号状态摘要——打一行 AIC_STATUS {"total": .., "active": .., "signed": .., "failed": ..}
+const STATUS_PREFIX: &str = "AIC_STATUS ";
 
-/// 收到后端的系统通知请求时回调 (title, body)
-pub type NotifyHook = Box<dyn Fn(String, String) + Send + 'static>;
+/// 后端通过 stdout 交给壳的事件
+#[derive(Debug, PartialEq)]
+pub enum HostEvent {
+    /// 弹一条系统通知 (title, body)
+    Notify(String, String),
+    /// 更新托盘菜单里的账号状态
+    Status(StatusInfo),
+}
+
+/// 读到一条后端事件时回调（在读后端 stdout 的线程上）
+pub type HostHook = Box<dyn Fn(HostEvent) + Send + 'static>;
 
 /// 启动后端并等待就绪协议。打包模式传 PyInstaller 目录里的 exe；
 /// 开发模式传 venv python + desktop_main.py（extra 为脚本路径）。
-/// on_notify：后端打印 AIC_NOTIFY 行时回调，用来弹系统通知（窗口收进托盘后也照常）。
+/// on_event：后端打印 AIC_NOTIFY / AIC_STATUS 行时回调（窗口收进托盘后也照常）。
 pub fn spawn(
     exe: &Path,
     extra: Option<&Path>,
     args: &[String],
-    on_notify: Option<NotifyHook>,
+    on_event: Option<HostHook>,
 ) -> Result<(Backend, u16), String> {
     if !exe.exists() {
         return Err(format!("后端程序不存在: {}", exe.display()));
@@ -108,13 +199,18 @@ pub fn spawn(
         for line in std::io::BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
             match parse_line(&line) {
-                // 就绪之后不退出：后端还会用这条管道送来系统通知（顺便把管道排空，后端不会写满卡住）
+                // 就绪之后不退出：后端还会用这条管道送来系统通知和状态摘要（顺便把管道排空，后端不会写满卡住）
                 Some(Line::Ready(port)) => {
                     let _ = tx.send(Ok(port));
                 }
                 Some(Line::Notify(info)) => {
-                    if let Some(notify) = on_notify.as_ref() {
-                        notify(info.title, info.body);
+                    if let Some(hook) = on_event.as_ref() {
+                        hook(HostEvent::Notify(info.title, info.body));
+                    }
+                }
+                Some(Line::Status(info)) => {
+                    if let Some(hook) = on_event.as_ref() {
+                        hook(HostEvent::Status(info));
                     }
                 }
                 Some(Line::Failed(msg)) => {
@@ -190,5 +286,44 @@ mod tests {
         assert_eq!(parse_line("AIC_READY not json").is_some(), true);        // 解析不了按失败处理
         assert_eq!(parse_line("[backend] uvicorn running"), None);
         assert_eq!(parse_line(r#"AIC_NOTIFY {"body": "no title"}"#), None); // 缺标题的通知丢弃，不当成错误
+        // 账号状态摘要：缺的字段按 0 算；不是对象就丢弃
+        let status = parse_line(r#"AIC_STATUS {"total": 5, "active": 3, "signed": 2, "failed": 1}"#);
+        assert_eq!(status, Some(Line::Status(StatusInfo { total: 5, active: 3, signed: 2, failed: 1, ..Default::default() })));
+        assert_eq!(parse_line(r#"AIC_STATUS {"active": 2}"#),
+                   Some(Line::Status(StatusInfo { active: 2, ..Default::default() })));
+        assert_eq!(parse_line(r#"AIC_STATUS "oops""#), None);
+        let with_platforms = parse_line(
+            r#"AIC_STATUS {"active": 3, "signed": 2, "platforms": [{"name": "Trae", "signed": 1, "active": 2},
+                {"name": "\u8c46\u5305", "signed": 1, "active": 1}]}"#);
+        let info = match with_platforms {
+            Some(Line::Status(info)) => info,
+            other => panic!("应解析出状态摘要，得到 {other:?}"),
+        };
+        assert_eq!(info.platforms[1], PlatformInfo { name: "豆包".into(), signed: 1, active: 1 });
+    }
+
+    #[test]
+    fn tray_status_text() {
+        let info = |total, active, signed, failed| StatusInfo { total, active, signed, failed, ..Default::default() };
+        assert_eq!(info(0, 0, 0, 0).headline(), "还没有账号");
+        assert_eq!(info(2, 0, 0, 0).headline(), "没有启用的账号");
+        assert_eq!(info(5, 3, 2, 0).headline(), "今日已签 2 / 3");
+        assert_eq!(info(5, 3, 2, 1).headline(), "今日已签 2 / 3，失败 1");   // 没失败就不提
+        assert_eq!(info(3, 3, 2, 0).tooltip(), "aiControl · 今日已签 2 / 3");     // 都启用：不带总数
+        assert_eq!(info(5, 3, 2, 1).tooltip().chars().count() < 128, true);    // Windows 悬停提示的上限
+        // 有停用的账号（总数 ≠ 启用数）时提示里带总数
+        assert_eq!(info(5, 3, 2, 1).tooltip(), "aiControl · 今日已签 2 / 3，失败 1（共 5 个账号）");
+        assert_eq!(info(3, 3, 2, 1).tooltip(), "aiControl · 今日已签 2 / 3，失败 1");
+        // 各平台一行：平台名按显示宽度对齐（汉字算 2 格），数字用后端给的「已签 / 启用」
+        let mut s = info(5, 3, 2, 1);
+        s.platforms = vec![
+            PlatformInfo { name: "Trae".into(), signed: 1, active: 2 },
+            PlatformInfo { name: "豆包".into(), signed: 1, active: 1 },
+            PlatformInfo { name: "MiniMax Code".into(), signed: 0, active: 0 },
+        ];
+        let pad = " ".repeat(8);                      // 对齐到最长的那行（MiniMax Code，12 格）
+        assert_eq!(s.platform_lines(), vec![format!("Trae{pad}  1 / 2"), format!("豆包{pad}  1 / 1"),
+                                            "MiniMax Code  0 / 0".to_string()]);
+        assert_eq!(info(5, 0, 0, 0).platform_lines(), vec!["（没有启用的账号）"]);
     }
 }
