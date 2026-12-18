@@ -4,7 +4,7 @@ const PAGES = {
   accounts: ['账号详情', '每个 AI 账号的签到与积分情况', pageAccounts],
   credits: ['积分中心', '流水明细与过期预警', pageCredits],
   tasks: ['任务可视化', '自动化任务编排与执行记录', pageTasks],
-  lottery: ['抽奖面板', '积分抽奖与中奖记录', pageLottery],
+  lottery: ['抽奖面板', '百度搭子官方抽奖转盘', pageLottery],
   gateway: ['API 网关', '账号池的兼容接口、Key 与用量', pageGateway],
   switcher: ['客户端账号', '把本机客户端一键切到指定账号的登录态', pageSwitcher],
   settings: ['通知与平台', '通知通道配置与平台支持清单', pageSettings],
@@ -70,7 +70,6 @@ const ACT = {
   go: el => render(el.dataset.arg),
   detail: el => openAccountDetail(+el.dataset.id),
   logs: el => openTaskLogs(+el.dataset.id),
-  records: el => openLotteryRecords(+el.dataset.id),
   // 账号详情里的余额趋势切换 7 / 14 / 30 天
   'trend-days': el => {
     document.querySelectorAll('#modal-root [data-act=trend-days]')
@@ -276,17 +275,6 @@ const ACT = {
       toast(r.message);
       await render(current);
       openTaskLogs(id);
-    } catch (err) { toast(err.message, 'err'); }
-  }),  'draw-real': el => drawRealLottery(el),
-  draw: el => withLoading(el, async () => {
-    const id = +el.dataset.id;
-    const acct = document.getElementById('draw-acct-' + id).value;
-    if (!acct) return toast('请先选择账号', 'err');
-    try {
-      const r = await API.draw(id, acct);
-      toast(r.ok ? `抽奖结果：${r.data.prize}（${r.data.won_points > 0 ? '+' + r.data.won_points : '未中奖'}）` : r.message, r.ok ? 'ok' : 'err');
-      await render(current);
-      openLotteryRecords(id);
     } catch (err) { toast(err.message, 'err'); }
   }),
   'test-channel': el => withLoading(el, async () => {
@@ -613,6 +601,7 @@ modalRoot.addEventListener('change', e => {
 // 账号页的下拉筛选（分组 / 标签）与批量勾选
 content.addEventListener('change', async e => {
   const ch = e.target.dataset.change;
+  if (ch === 'real-lottery-acct') { loadRealLottery(+e.target.dataset.id, e.target.value); return; }
   if (ch === 'acct-group') { _acctGroup = e.target.value || ''; await render(current); return; }
   if (ch === 'acct-tag') { _acctTag = e.target.value || ''; await render(current); return; }
   if (e.target.id === 'acct-select-all') {

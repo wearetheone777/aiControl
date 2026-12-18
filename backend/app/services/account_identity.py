@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.parse
 from pathlib import Path
 
 from ..adapters import local
@@ -98,6 +99,11 @@ def _badazi(cred: dict) -> str:
             return local.read_dumate_auth(pick(cred, "auth_dir") or None).get("display_name", "")
         except Exception:
             return ""
+    # 浏览器登录拿到的 Cookie 里带了 `bce-login-display-name`（URL 编码的账号显示名）
+    for part in str(pick(cred, "cookie") or "").split(";"):
+        name, sep, value = part.strip().partition("=")
+        if sep and name.strip() == "bce-login-display-name" and value.strip():
+            return urllib.parse.unquote(value.strip()).strip()
     return pick(cred, "username")
 
 

@@ -250,6 +250,76 @@ def test_cookie_domain_must_match():
     assert cookie_matches(cookies, "BDUSS", "baidu.com")["value"] == "v"
 
 
+def test_badazi_login_opens_bce_login_page_and_waits_for_console_session():
+    flow = login_service.build_flow("badazi", alias="主号")
+    assert isinstance(flow, BrowserCookieFlow)
+    assert flow.url == login_service.DUMATE_URL
+    parts = urllib.parse.urlsplit(flow.url)
+    assert (parts.scheme, parts.netloc, parts.path) == ("https", "login.bce.baidu.com", "/")
+    assert urllib.parse.parse_qs(parts.query)["redirect"] == [login_service.DUMATE_CONSOLE_URL]
+    assert set(flow.want) == {"bce-user-info", "bce-long-term-sessionid"}
+    assert flow.settle_urls == list(login_service.DUMATE_SETTLE_URLS)
+    assert flow.settle_cookie == ("BDUSS", "baidu.com")
+
+
+def test_badazi_browser_login_creates_account_with_platform_and_username(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(login_service, "_profile_dir", lambda *args: tmp_path / "profile")
+    monkeypatch.setattr(login_service.creds, "probe_account",
+                        lambda account_id: {"ok": True, "result": "ok", "data": {"points": 5}})
+    flow = login_service.build_flow("badazi")
+    assert flow.platform == "badazi"
+    flow._launch = lambda url: None
+    flow._cookies = lambda: [
+        {"name": "BDUSS", "value": "bd", "domain": ".baidu.com", "path": "/"},
+        {"name": "bce-long-term-sessionid", "value": "sess", "domain": ".baidu.com", "path": "/"},
+        {"name": "bce-user-info", "value": "\"csrf\"", "domain": "console.bce.baidu.com", "path": "/"},
+        {"name": "bce-login-display-name", "value": "usecanwe777", "domain": "console.bce.baidu.com", "path": "/"},
+    ]
+    flow.start()
+    session_id = manager.register(flow)
+    done = client.get("/api/login/status", params={"session_id": session_id}).json()
+    assert done["status"] == OK and done["probe"]["ok"] is True
+    assert (done["account"]["platform"], done["account"]["alias"], done["account"]["username"]) == (
+        "badazi", "百度搭子 DuMate", "usecanwe777")
+
+
+def test_cookie_flow_settles_console_session_after_login(tmp_path):
+    state = {"cookies": [
+        {"name": "BDUSS", "value": "bd", "domain": ".baidu.com"},
+        {"name": "bce-user-info", "value": "\"csrf\"", "domain": ".baidu.com"},
+    ]}
+    visited = []
+
+    def navigate(url):
+        visited.append(url)
+        state["cookies"].append({"name": "bce-long-term-sessionid", "value": "sess", "domain": ".baidu.com"})
+
+    flow = BrowserCookieFlow(login_service.DUMATE_URL, tmp_path / "profile", login_service.DUMATE_WANT,
+                             lambda cookies: {"n": len(cookies)}, launch=lambda url: None,
+                             cookies=lambda: state["cookies"], settle_urls=login_service.DUMATE_SETTLE_URLS,
+                             settle_cookie=("BDUSS", "baidu.com"), navigate=navigate)
+    flow.start()
+    done = flow.poll()
+    assert (done["status"], done["credential"]) == (OK, {"n": 3})
+    assert visited == [login_service.DUMATE_SETTLE_URLS[0]]
+
+
+def test_cookie_flow_only_settles_after_login_then_tries_next_settle_url(tmp_path):
+    state = {"cookies": [{"name": "bce-user-info", "value": "x", "domain": ".baidu.com"}]}
+    visited = []
+    flow = BrowserCookieFlow(login_service.DUMATE_URL, tmp_path / "profile", login_service.DUMATE_WANT,
+                             dict, launch=lambda url: None, cookies=lambda: state["cookies"],
+                             settle_urls=login_service.DUMATE_SETTLE_URLS,
+                             settle_cookie=("BDUSS", "baidu.com"), navigate=visited.append)
+    flow.start()
+    assert flow.poll()["status"] == PENDING and visited == []
+    state["cookies"].append({"name": "BDUSS", "value": "bd", "domain": ".baidu.com"})
+    waiting = flow.poll()
+    assert waiting["status"] == PENDING and "控制台会话" in waiting["message"]
+    assert visited == [login_service.DUMATE_SETTLE_URLS[0]]
+    assert flow.poll()["status"] == PENDING and visited == list(login_service.DUMATE_SETTLE_URLS)
+
+
 def test_cookie_flow_fails_when_the_window_is_closed(tmp_path):
     class Closed:
         def poll(self):
@@ -698,7 +768,7 @@ def test_login_api_wires_every_platform_to_its_flow(client, monkeypatch):
     # 百度搭子要开浏览器窗口：没装 Chrome / Edge 时如实说明
     monkeypatch.setattr(login_browser, "find_browser", lambda: None)
     monkeypatch.setattr(login_service, "BrowserCookieFlow",
-                        lambda *args: BrowserCookieFlow(*args, launch=None, cookies=lambda: []))
+                        lambda *args, **kwargs: BrowserCookieFlow(*args, launch=None, cookies=lambda: [], **kwargs))
     refused = client.post("/api/login/start", json={"platform": "badazi"})
     assert refused.status_code == 422 and "Chrome" in refused.json()["detail"]
 

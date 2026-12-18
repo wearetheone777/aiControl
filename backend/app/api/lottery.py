@@ -89,8 +89,11 @@ def draw(request, body: dict):
         account_id = int(request.query_params.get("account_id"))
     except (TypeError, ValueError):
         raise ApiError(422, "account_id 必须是整数")
-    if not get_account(account_id):
+    a = get_account(account_id)
+    if not a:
         raise ApiError(404, "活动或账号不存在")
+    if a["platform"] != lottery["platform"]:
+        raise ApiError(422, "账号平台与这个抽奖活动的平台不一致")
     r = run_lottery(account_id, lottery)
     return {"ok": r.get("ok", False), "message": r.get("message", ""), "data": r}
 

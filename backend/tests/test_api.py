@@ -290,6 +290,11 @@ def test_lottery_flow(client):
     assert client.get(f"/api/accounts/{a['id']}").json()["points_after"] == 107
 
     assert client.post(f"/api/lottery/{l['id']}/draw", params={"account_id": 999}).status_code == 404
+    other = client.post("/api/accounts", json={"platform": "trae", "alias": "别的平台",
+                                                "credential_ref": json.dumps({"mock": True})}).json()
+    mismatch = client.post(f"/api/lottery/{l['id']}/draw", params={"account_id": other["id"]})
+    assert mismatch.status_code == 422 and "平台不一致" in mismatch.json()["detail"]
+    assert len(client.get(f"/api/lottery/{l['id']}/records").json()) == 1
     assert client.delete(f"/api/lottery/{l['id']}").json()["ok"] is True
     assert client.get("/api/lottery").json() == []
 

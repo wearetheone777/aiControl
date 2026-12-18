@@ -695,6 +695,13 @@ def test_switcher_bind_checks_snapshot(api):
                         json={"client": KEY, "uid": "ghost", "account_id": account["id"]})
     assert response.status_code == 404 and "建档" in response.json()["detail"]
 
+def test_badazi_identity_username_reads_browser_login_display_name():
+    from app.services import account_identity
+    cred = json.dumps({"cookie": "BDUSS=bd; bce-login-display-name=%E6%B5%8B%E8%AF%95%E5%8F%B7; bce-user-info=x",
+                       "csrf": "x"})
+    assert account_identity.username_of("badazi", cred) == "测试号"
+
+
 def test_badazi_identity_username_reads_active_profile_display_name(tmp_path):
     from app.services import account_identity
     _write_dumate_auth(tmp_path, "a")

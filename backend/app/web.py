@@ -34,6 +34,17 @@ SECURITY_HEADERS = (
      "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"),
 )
 
+# 官方百度搭子 H5 页面（/app/booster 同源代理）需要加载 now.bdstatic.com 的脚本 / 样式与官方接口；
+# 仅该路径使用宽松策略，面板自身的严格 CSP 保持不变。
+OFFICIAL_APP_CSP = (
+    "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://*.baidu.com https://*.bdstatic.com https://*.bcebos.com; "
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://*.baidu.com https://*.bdstatic.com; "
+    "style-src 'self' 'unsafe-inline' https://*.baidu.com https://*.bdstatic.com; "
+    "img-src 'self' data: blob: https:; font-src 'self' data: https:; "
+    "connect-src 'self' https: ws: wss:; frame-src 'self' https:; worker-src 'self' blob:; "
+    "frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self' https://*.baidu.com"
+)
+
 _UNSAFE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _HOST_CHECK_EXEMPT = {"/healthz", "/api/health"}
@@ -50,11 +61,23 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        path = scope.get("path") or ""
+        official_page = path == "/app" or path.startswith("/app/")
+        static = not (path.startswith("/api/") or path.startswith("/gateway/")
+                      or path in ("/healthz", "/api/health") or official_page)
+
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 for key, value in SECURITY_HEADERS:
                     headers[key] = value
+                if official_page:
+                    headers["Content-Security-Policy"] = OFFICIAL_APP_CSP
+                    headers["X-Frame-Options"] = "SAMEORIGIN"
+                if static:
+                    # 面板是零构建静态页，JS/CSS 文件名不变；no-cache 让浏览器每次用 ETag 校验，
+                    # 避免更新后仍跑内存/缓存里的旧脚本（旧抽奖页曾因此继续显示所有平台账号）。
+                    headers["Cache-Control"] = "no-cache"
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
@@ -197,7 +220,8 @@ class TokenMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if path != "/api/health":
+        official_proxy = path.startswith("/api/dumate/") or path.startswith("/api/dumate-anonymous/")
+        if path != "/api/health" and not official_proxy:
             supplied = headers.get(b"x-aic-token", b"")
             if not hmac.compare_digest(supplied, self.token):
                 await JSONResponse({"detail": "访问令牌缺失或无效"}, status_code=401)(scope, receive, send)

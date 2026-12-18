@@ -60,6 +60,10 @@ def test_security_headers_on_api_static_and_errors(client):
         assert "camera=()" in r.headers["permissions-policy"]
         csp = r.headers["content-security-policy"]
         assert "default-src 'self'" in csp and "frame-ancestors 'none'" in csp and "object-src 'none'" in csp
+    # 静态资源必须每次校验（JS/CSS 文件名不带哈希），API 不强制 no-cache
+    assert client.get("/").headers.get("cache-control") == "no-cache"
+    assert client.get("/js/pages/lottery.js").headers.get("cache-control") == "no-cache"
+    assert "cache-control" not in client.get("/api/health").headers
 
 
 def test_allowed_hosts_validation(client, monkeypatch):
@@ -475,6 +479,66 @@ def test_account_overview_exposes_platform_username(client, monkeypatch):
     monkeypatch.setattr(local_mod, "read_doubao_work", lambda p: {"cookie": "uid_tt=abc; sessionid=s", "username": "豆包小明"})
     aid3 = add_account(client, platform="doubao", alias="豆包", cred=json.dumps({"cookie": "uid_tt=abc; sessionid=x"}))
     assert client.get(f"/api/accounts/{aid3}").json()["username"] == "豆包小明"
+
+def test_official_lottery_proxy_page_and_api(client, monkeypatch):
+    from app.services import official_lottery as off
+    monkeypatch.setattr(off, "_start_prefetch", lambda account: None)
+    aid = add_account(client, platform="badazi", alias="官方页",
+                      cred=json.dumps({"cookie": "BDUSS=b; bce-user-info=\"csrf1\"", "csrf": "csrf1"}))
+    monkeypatch.setattr(off, "_fetch_page",
+                        lambda url: (200, "<!doctype html><title>百度搭子</title><body>official</body>",
+                                     "text/html; charset=utf-8"))
+    calls = []
+
+    class FakeResp:
+        status_code = 200
+        content = b'{"success":true,"result":{"remaining_draws":1}}'
+        text = content.decode()
+        headers = {"content-type": "application/json; charset=utf-8"}
+
+    def fake_forward(method, path_query, headers, body):
+        calls.append((method, path_query, headers, body))
+        return FakeResp()
+
+    monkeypatch.setattr(off, "_forward", fake_forward)
+    r = client.get(f"/app/booster?account_id={aid}")
+    assert r.status_code == 200 and "百度搭子" in r.text and "official" in r.text
+    assert "https://*.bdstatic.com" in r.headers["content-security-policy"]
+    assert "frame-ancestors 'self'" in r.headers["content-security-policy"]
+    assert "default-src 'self'" in r.headers["content-security-policy"]
+    assert f"aic_official_acct={aid}" in r.headers.get("set-cookie", "")
+    assert r.headers.get("cache-control") == "no-store"
+
+    r = client.get("/api/dumate/activity/growth-plan/draw/status?x=1")
+    assert r.status_code == 200 and r.json()["result"]["remaining_draws"] == 1
+    method, path_query, headers, body = calls[-1]
+    assert (method, path_query) == ("GET", "/api/dumate/activity/growth-plan/draw/status?x=1")
+    assert "BDUSS=b" in headers["Cookie"] and headers["csrftoken"] == "csrf1"
+    assert headers["Origin"] == off.API_UPSTREAM
+
+    r = client.post("/api/dumate/activity/growth-plan/draw", content=b'{"request_id":"r1"}',
+                    headers={"Content-Type": "application/json"})
+    assert r.status_code == 200 and calls[-1][0] == "POST" and calls[-1][3] == b'{"request_id":"r1"}'
+    assert client.get("/api/dumate-not-a-proxy").status_code in (404, 405)
+
+    trae = add_account(client, platform="trae", alias="别的平台",
+                       cred=json.dumps({"token": "t", "device_id": "d"}))
+    assert client.get(f"/app/booster?account_id={trae}").status_code == 404
+    client.cookies.clear()
+    # 没有本地 cookie 时回落第一个百度搭子账号（直接打开 /app/booster 也能用）
+    assert client.get("/api/dumate/user/info").status_code == 200
+    assert "BDUSS=b" in calls[-1][2]["Cookie"]
+
+
+def test_official_lottery_proxy_page_falls_back_on_upstream_error(client, monkeypatch):
+    from app.services import official_lottery as off
+    monkeypatch.setattr(off, "_start_prefetch", lambda account: None)
+    add_account(client, platform="badazi", alias="官方页",
+                cred=json.dumps({"cookie": "c=1", "csrf": "x"}))
+    monkeypatch.setattr(off, "_fetch_page", lambda url: (_ for _ in ()).throw(RuntimeError("boom")))
+    r = client.get("/app/booster")
+    assert r.status_code == 502 and "官方页面暂时打不开" in r.text
+
 
 def test_platform_lottery_auto_config_and_managed_draw(client, monkeypatch, tmp_path):
     import os

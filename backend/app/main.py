@@ -21,7 +21,7 @@ from . import config
 from .db import init_db
 from .seed import retire_demos, seed
 from .services import auth as auth_service
-from .services import custom_service
+from .services import custom_service, official_lottery
 from .services.task_service import scheduler
 from .gateway import server as gateway_server
 from .web import HostOriginMiddleware, SecurityHeadersMiddleware, TokenMiddleware
@@ -68,8 +68,8 @@ async def healthz(request):
 
 
 def build_app() -> Starlette:
-    paths = [*api_routes(), *gateway_server.routes(), Route("/api/health", health, methods=["GET"]),
-             Route("/healthz", healthz, methods=["GET"])]
+    paths = [*api_routes(), *gateway_server.routes(), *official_lottery.routes(),
+             Route("/api/health", health, methods=["GET"]), Route("/healthz", healthz, methods=["GET"])]
     static = static_dir()
     if static is not None:
         paths.append(Mount("/", app=StaticFiles(directory=str(static), html=True), name="spa"))

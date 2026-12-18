@@ -266,18 +266,39 @@ def main() -> int:
                 bad("积分中心显示真实积分工作台", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 180)")))
         else:
             ok("积分中心真实积分检查（本机无百度搭子登录态，跳过）")
-        # 7) 抽奖面板：百度搭子平台真实抽奖（只读查看状态与奖品池，不点击抽奖）
+        # 7) 抽奖面板：只嵌入百度搭子官方抽奖转盘弹窗（只读查看，不点击抽奖）
         page.eval("document.querySelector('.nav-item[data-page=lottery]')?.click()")
-        if page.wait_for("(document.getElementById('content')?.textContent || '').includes('平台真实抽奖') && (document.getElementById('content')?.textContent || '').includes('百度搭子积分抽奖') && (document.getElementById('content')?.textContent || '').includes('剩余抽奖次数') && (document.getElementById('content')?.textContent || '').includes('奖品池')", 25):
+        if page.wait_for("!!document.querySelector('.lottery-real select') && !!document.querySelector('.official-lottery-frame')", 25):
             text = page.eval("document.getElementById('content').textContent") or ""
-            if all(word in text for word in ("我的中奖记录", "MacBook Air", "立即抽奖")):
-                ok("抽奖面板显示百度搭子真实抽奖", "剩余次数 / 奖品池 / 我的中奖记录")
+            has_select = page.eval("!!document.querySelector('.lottery-real select')")
+            if has_select and "百度搭子积分抽奖" not in text and "badazi" not in text and not page.eval("!!document.querySelector('[data-act=official-lottery-open]')"):
+                ok("抽奖面板只保留账号选择与官方抽奖转盘")
             else:
-                bad("抽奖面板真实抽奖内容", text[:200])
-            if page.eval("!!document.querySelector('[data-act=draw-real]')"):
-                ok("抽奖面板有真实抽奖按钮（冒烟不点击，不消耗真实次数）")
+                bad("抽奖面板只保留账号选择与官方抽奖转盘", text[:200])
+            opts = page.eval("(() => { const s = document.querySelector('.lottery-real select'); return s ? Array.from(s.options).slice(1).map(o => o.textContent) : []; })()") or []
+            if opts and all("百度搭子" in o for o in opts) and not any("P1" in o for o in opts):
+                ok("真实抽奖账号只列该平台账号", f"{len(opts)} 个")
             else:
-                bad("抽奖面板真实抽奖按钮")
+                bad("真实抽奖账号只列该平台账号", str(opts))
+            src = page.eval("document.querySelector('.official-lottery-frame')?.getAttribute('src') || ''") or ""
+            if src.startswith("/app/booster?account_id="):
+                ok("官方抽奖页同源代理地址", src)
+            else:
+                bad("官方抽奖页同源代理地址", src)
+            loaded = page.wait_for("(() => { try { const f = document.querySelector('.official-lottery-frame'); const t = (f.contentDocument?.body?.innerText || ''); return !!document.querySelector('.official-widget-shell.is-ready') && t.includes('MacBook Air') && !t.includes('双端签到') && !t.includes('我的奖品') && !t.includes('抽中了'); } catch (e) { return false; } })()", 40)
+            if loaded:
+                ok("官方抽奖转盘已在面板内加载（只截取转盘弹窗）")
+            else:
+                bad("官方抽奖转盘已在面板内加载", str(page.eval("(() => { try { return (document.querySelector('.official-lottery-frame')?.contentDocument?.body?.innerText || '').slice(0, 120); } catch (e) { return String(e); } })()")))
+            # 切换账号后仍只显示转盘弹窗，不能回到完整充能计划页面/任务弹窗
+            opts_values = page.eval("[...document.querySelectorAll('.lottery-real select option')].map(o => o.value).filter(Boolean)") or []
+            if len(opts_values) >= 2:
+                page.eval("(() => { const s = document.querySelector('.lottery-real select'); s.value = " + json.dumps(opts_values[1]) + "; s.dispatchEvent(new Event('change', { bubbles: true })); })()")
+                switched = page.wait_for("(() => { try { const f = document.querySelector('.official-lottery-frame'); const t = (f.contentDocument?.body?.innerText || ''); return !!document.querySelector('.official-widget-shell.is-ready') && f.src.includes('account_id=' + " + json.dumps(opts_values[1]) + ") && t.includes('MacBook Air') && !t.includes('双端签到') && !t.includes('每日推荐任务') && !t.includes('抽中了'); } catch (e) { return false; } })()", 35)
+                if switched:
+                    ok("切换百度搭子账号后仍只显示官方转盘")
+                else:
+                    bad("切换百度搭子账号后仍只显示官方转盘", str(page.eval("(() => { try { const f=document.querySelector('.official-lottery-frame'); return {src:f?.src, ready:!!document.querySelector('.official-widget-shell.is-ready'), text:(f?.contentDocument?.body?.innerText || '').slice(0,120)}; } catch(e) { return String(e); } })()")))
         else:
             bad("抽奖面板显示百度搭子真实抽奖", str(page.eval("(document.getElementById('content')?.textContent || '').slice(0, 200)")))
         # 8) 客户端账号页 / 百度搭子 DuMate 账号档案探测

@@ -338,18 +338,6 @@ td.wrap.name small{display:block;margin-top:2px;font-size:12px;color:var(--text-
 .growth-mode{flex:none;width:132px}
 
 /* ---------- 抽奖卡片 ---------- */
-.lottery{padding:18px 20px 16px}
-.lottery-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.lottery-cost{display:flex;align-items:baseline;gap:6px;margin:14px 0 10px;font-size:12.5px;color:var(--text-3)}
-.lottery-cost b{font-size:22px;font-weight:600;color:var(--text);letter-spacing:-.02em}
-.prizes{padding:4px 0 14px}
-.prize{display:flex;align-items:center;gap:10px;padding:7px 0}
-.prize+.prize{border-top:1px dashed var(--line)}
-.prize-name{width:76px;flex:none;font-size:12.5px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.prize-bar{flex:1;height:6px;border-radius:999px;background:var(--surface-2);overflow:hidden}
-.prize-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#9aa8ff,#4f6bf5)}
-.prize-w{width:40px;flex:none;text-align:right;font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums}
-.lottery-actions{display:flex;gap:8px;padding-top:14px;border-top:1px solid var(--line)}
 .lottery-actions select{flex:1;min-width:0}
 select,input{height:34px;padding:0 10px;border:1px solid var(--line-2);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;font-size:13px;outline:none;transition:border-color .15s,box-shadow .15s}
 select:focus,input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -633,3 +621,23 @@ code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1
 .real-prize{display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font-size:12.5px;min-width:0}
 .real-prize b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .real-prize .tag{flex:none}
+
+/* 抽奖页：系统原生白卡片，账号选择 + 放大后的官方转盘 */
+.lottery-page{display:block;padding:0}
+.card.lottery-real{display:block;width:100%;max-width:none;padding:18px 20px 20px;border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:var(--shadow-sm);overflow:hidden}
+html[data-theme="dark"] .card.lottery-real{background:var(--surface);border-color:var(--line);box-shadow:var(--shadow-sm)}
+.lottery-real .official-widget-bar{width:100%;max-width:903px;margin:0 auto;padding:0 0 14px;border-bottom:0}
+
+/* 百度搭子官方抽奖转盘（同源代理 iframe，只截取官方「好运充能站」弹窗；按卡片宽度等比放大/缩小） */
+.official-widget-bar{display:flex;align-items:center;gap:10px}
+.official-widget-bar select{flex:1;width:100%;min-width:0;margin-left:0;height:36px;border-radius:9px;border:1px solid var(--line-2);background:var(--surface);box-shadow:none;padding:0 10px;font-weight:400;color:var(--text)}
+.official-widget-bar select:hover{border-color:var(--btn-hover-line)}
+.official-widget-bar select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(79,107,245,.14)}
+html[data-theme="dark"] .official-widget-bar select{background:var(--surface-2);border-color:var(--line-2);box-shadow:none}
+.official-widget-shell{position:relative;width:100%;max-width:903px;height:756px;margin:0 auto;overflow:hidden;border-radius:14px;background:var(--surface-2)}
+.official-lottery-frame{display:block;width:645px;height:540px;border:0;background:transparent;transform-origin:top left;opacity:0;transition:opacity .2s}
+.official-widget-shell.is-ready .official-lottery-frame{opacity:1}
+.official-lottery-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:8px;color:var(--text-3);font-size:12.5px;background:var(--surface-2);border-radius:14px;z-index:2}
+.official-widget-shell.is-ready .official-lottery-loading{display:none}
+.official-lottery-empty{padding:18px 0}
+@media (max-width:680px){.card.lottery-real{padding:12px;border-radius:14px}.official-widget-bar select{height:38px}}

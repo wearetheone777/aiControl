@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from ..channels.cdp import Cdp, CdpError, free_port
+from ..channels.cdp import Cdp, CdpError, Page, free_port, targets
 from .base import FAILED, OK, PENDING, LoginError, LoginFlow
 
 _WINDOW_FLAGS = ("--no-first-run", "--no-default-browser-check", "--new-window")
@@ -58,7 +58,7 @@ class BrowserCookieFlow(LoginFlow):
     kind = "cookie"
 
     def __init__(self, url: str, profile_dir, want: dict[str, str], extract, wait: int = 300,
-                 launch=None, cookies=None):
+                 launch=None, cookies=None, settle_urls=(), settle_cookie=None, navigate=None):
         super().__init__(wait)
         self.url = url
         self.profile_dir = Path(profile_dir)
@@ -66,6 +66,10 @@ class BrowserCookieFlow(LoginFlow):
         self._extract = extract
         self._launch = launch        # 测试里换成空函数
         self._cookies = cookies      # 测试里直接给 Cookie 列表
+        self.settle_urls = list(settle_urls)   # 登录后需要依次访问的域（拿只在目标域种下的会话 Cookie）
+        self.settle_cookie = settle_cookie     # (name, suffix)：出现它说明已登录，可以主动去目标域建立会话
+        self._navigate = navigate    # 测试里换成记录导航；None 时走 CDP
+        self._settle_at = 0
         self._process = None
         self._cdp = None
         self._missing = list(self.want)
@@ -105,10 +109,53 @@ class BrowserCookieFlow(LoginFlow):
             return {"status": PENDING, "message": self.hint}
         self._missing = [name for name, suffix in self.want.items() if not cookie_matches(available, name, suffix)]
         if self._missing:
-            return {"status": PENDING, "message": f"还没登录或页面还在跳转；还缺 {', '.join(self._missing)}"}
+            if self._settle_once(available):
+                try:
+                    available = self._read_cookies()
+                except CdpError:
+                    return {"status": PENDING, "message": self.hint}
+                self._missing = [name for name, suffix in self.want.items()
+                                 if not cookie_matches(available, name, suffix)]
+            if self._missing:
+                if (self.settle_cookie and self._settle_at
+                        and cookie_matches(available, *self.settle_cookie)):
+                    return {"status": PENDING, "message": "已检测到登录，正在建立控制台会话…"}
+                return {"status": PENDING, "message": f"还没登录或页面还在跳转；还缺 {', '.join(self._missing)}"}
         self.close()
         # 整份 Cookie 都交给 extract：拼完整的 Cookie 头需要其中的每一条
         return {"status": OK, "message": "登录成功", "credential": self._extract(available), "label": None}
+
+    def _settle_once(self, cookies: list[dict]) -> bool:
+        """已登录但还缺目标域会话 Cookie 时，主动把窗口带到目标站一次（只做一次，下一次轮询再补下一个地址）。
+        百度智能云的 console 会话 Cookie（bce-long-term-sessionid）只在访问 console 域时才由服务端种下。"""
+        if (not self.settle_urls or self._settle_at >= len(self.settle_urls)
+                or not self.settle_cookie):
+            return False
+        name, suffix = self.settle_cookie
+        if not cookie_matches(cookies, name, suffix):
+            return False
+        url = self.settle_urls[self._settle_at]
+        self._settle_at += 1
+        try:
+            if self._navigate is not None:
+                self._navigate(url)
+            else:
+                self._navigate_via_cdp(url)
+        except CdpError:
+            pass
+        return True
+
+    def _navigate_via_cdp(self, url: str) -> None:
+        pages = [t for t in targets(self.port)
+                 if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+        if not pages:
+            raise CdpError("登录窗口里没有可用的页面")
+        page = next((p for p in pages if str(p.get("url") or "").startswith("http")), pages[0])
+        conn = Page(str(page["webSocketDebuggerUrl"]), timeout=15)
+        try:
+            conn.navigate(url, timeout=15)
+        finally:
+            conn.close()
 
     def close(self) -> None:
         if self._closed:

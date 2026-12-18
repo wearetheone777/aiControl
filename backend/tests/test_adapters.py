@@ -420,6 +420,19 @@ DM_QUOTA_OPEN = {"code": 0, "success": True, "result": {
     "subscription": []}}
 
 
+def test_dumate_cookie_header_prefers_most_specific_domain():
+    cookies = [
+        {"name": "BDUSS", "value": "parent", "domain": ".baidu.com", "path": "/"},
+        {"name": "bce-user-info", "value": "\"stale\"", "domain": ".baidu.com", "path": "/"},
+        {"name": "BDUSS", "value": "console", "domain": "console.bce.baidu.com", "path": "/"},
+        {"name": "bce-user-info", "value": "\"csrf-console\"", "domain": "console.bce.baidu.com", "path": "/"},
+        {"name": "other", "value": "x", "domain": "example.com", "path": "/"},
+    ]
+    cookie, csrf = local.cookie_header(cookies)
+    assert cookie == 'BDUSS=console; bce-user-info="csrf-console"'
+    assert csrf == "csrf-console"
+
+
 def test_dumate_balance_reads_real_quota_overview():
     fake = Fake({DM_QUOTA: [(200, DM_QUOTA_OPEN)]})
     res = dumate_adapter(fake).balance()

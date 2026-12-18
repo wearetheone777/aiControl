@@ -411,17 +411,27 @@ def dumate_dir(auth_dir: str | None = None) -> Path:
 
 
 def cookie_header(cookies: list, host: str = DUMATE_COOKIE_HOST, csrf_name: str = DUMATE_CSRF_COOKIE) -> tuple[str, str]:
-    """挑出能发给 host 的 Cookie 拼成请求头，并取出 csrftoken（去掉包着的引号）。"""
-    parts, csrf = [], ""
+    """挑出能发给 host 的 Cookie 拼成请求头，并取出 csrftoken（去掉包着的引号）。
+
+    浏览器导出的 Cookie 里同名 Cookie 可能同时存在于 .baidu.com 和 console.bce.baidu.com
+    （路径也不同）；按浏览器规则只取域/路径最具体的那一条，避免把过期或父域的值拼进去。"""
+    chosen: dict[str, tuple[tuple[int, int], dict]] = {}
     for item in cookies:
         if not isinstance(item, dict) or not item.get("value"):
             continue
         domain = str(item.get("domain") or "").lstrip(".")
         if domain and not (host == domain or host.endswith("." + domain)):
             continue
-        parts.append(f"{item['name']}={item['value']}")
-        if item.get("name") == csrf_name:
-            csrf = str(item["value"]).strip("\"'")
+        name = str(item.get("name") or "")
+        if not name:
+            continue
+        score = (len(domain), len(str(item.get("path") or "/")))
+        previous = chosen.get(name)
+        if previous is None or score >= previous[0]:
+            chosen[name] = (score, item)
+    parts = [f"{item['name']}={item['value']}" for _, item in chosen.values()]
+    csrf_item = chosen.get(csrf_name)
+    csrf = str(csrf_item[1]["value"]).strip("\"'") if csrf_item else ""
     return "; ".join(parts), csrf
 
 
