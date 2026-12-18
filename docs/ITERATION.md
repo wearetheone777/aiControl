@@ -19,9 +19,9 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交见 `git log -1`（第三轮：F13 / F14 / F16 / F48 / F05+F54 合池部分）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1060 项**
-- 本机复跑（2026-12-19 02:35–02:38，PowerShell）：**1060 passed / 1 failed，退出码 1**——唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`，PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74 桌面通知已入）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1068 项**
+- 本机复跑（2026-12-19 04:12–04:18，ZCode 的 Git Bash）：**1068 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -33,12 +33,12 @@
 - [x] **F16 age-based 续期** — P1 / S — 已完成（2026-12-19）：`accounts.credential_issued_at` + `credential_service.patrol`，满 15 天主动续、每 6 小时巡视（均可调，0 = 关闭），客户端托管的账号跳过。`tests/test_credential_patrol.py` 12 项 + 设置页冒烟 7 项（REAL-WORLD 第 64 条）。
 - [x] **F48 推理模型工具调用还原** — P1 / M — 已完成（2026-12-19）：`app/gateway/tooltext.py`（规则写在模块头，只在请求声明 `tools` 时启用，流式用 `StreamFilter` 扣片再拼），非流式 / 流式 / Anthropic 出口都还原。`tests/test_tooltext.py` 13 项 + `tests/test_gateway.py` 5 项（REAL-WORLD 第 65 条）。
 - [x] **F05 + F54 跨域合池（策略部分）** — P1 / M — 已完成（2026-12-19）：`gateway_cross_domain` 三档（`merge` 默认 / `cn_first` / `off`），`pool.edition_of` 从凭据判国内 / 国际，候选与账号池健康带 `edition`，面板「调度设置」下拉。`tests/test_gateway.py` 6 项 + 浏览器冒烟 8 项（REAL-WORLD 第 66 条）。**F54 的 IPv4 / IPv6 地址族多池未做**（需真实网络条件），已记进 BACKLOG 🟡 与第 7 节
-- [ ] **F74 桌面通知** — P2 / S — Tauri notification 插件触发签到失败 / 完成提醒；无 Rust 工具链时先实现并标「未构建验证」。
+- [x] **F74 桌面通知** — P2 / S — 已完成（2026-12-19，提交 `a1b3c8a`）：后端 `services/device.py` 在桌面壳下写一行 `AIC_NOTIFY` 协议，Tauri 壳收到后用 `tauri-plugin-notification` 弹系统通知。`tests/test_device_notify.py` 7 项、全量 1068 项；`cargo build` 通过、`cargo test` 1 项；用 `desktop_main.py` 子进程核对协议（REAL-WORLD 第 67 条）。未验证：通知没在真实桌面上弹出来看过。
 - [ ] **F79 网站 i18n（简中 / English）** — P2 / M — 前端文案抽 key，先英文化核心页面。
 - [ ] **F73 桌面托盘** — P1 / M — Tauri 2 tray builder（打开面板 / 立即签到 / 退出）；本机无 Rust 工具链时同上标注。
 - [ ] **F100 Android 登录 WebView** — P1 / M — 可实现；真机验收单列「未验证」。
 - [ ] **F12 后续：任务执行队列的实时进度** — P2 / M — 定时任务在面板里手动「立即执行」时，逐个动作 / 账号推送进度（可复用 `/api/checkins/run-stream` 的做法与进度弹窗）；先看 `task_service.run_task` 能不能边跑边回调，补单测。
-- [ ] **手机宽度下账号页横向溢出** — P2 / S — 390px 时账号页右上角操作按钮组（`.card-h-actions`）伸到 530px、表格伸到 849px，整页能横向滚动（弹窗关掉后一样，总览页没有）；2026-12-19 做 F12 手机宽度检查时发现，原有问题，未修。
+- [x] **手机宽度下账号页横向溢出** — P2 / S — 已修（`51f7534` 并入：窄屏操作按钮组换行、表格只在自身滚动）。2026-12-19 04:16 复核：390px 视口下账号页 `scrollWidth` = 视口宽（380），没有元素伸出右边，截图核对；只看了浅色主题。
 
 （队列空了：从 `FEATURE-BACKLOG.md` 里再挑无需真实条件的 ❌ / 🟡 项，先追加到本节再开工。）
 
@@ -53,6 +53,15 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第四轮（2026-12-19 04:05 起）
+
+- 完成：
+  - F74 桌面通知（`app/services/device.py`、`desktop_main.py` 协议说明、`desktop-tauri/src-tauri` 的 Cargo.toml / backend.rs / main.rs）。
+  - 复核「手机宽度下账号页横向溢出」：`51f7534` 已修，390px 下不再横向滚动。
+- 进行中（子代理，各自在独立工作树里）：F100 Android 登录 WebView、F12 后续 任务执行实时进度；主控接着做 F73 桌面托盘、F79 i18n。
+- 验证证据：`python -m pytest tests -q` → 1068 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 7 项；`cargo build` / `cargo test`（debug）通过；REAL-WORLD 第 67 条。
+- 未验证 / 遗留：F74 的系统通知没有在真实桌面上弹出来看过（壳会用真实桌面数据目录，不能拿它来跑）；macOS / Linux、点通知回到窗口没做。
 
 ### 第三轮（2026-12-19 起）
 
@@ -103,6 +112,7 @@
 - **`verify_panel.py` 要在 `verify_docker.py` 之后跑**：它最后一步要看到 `verify_docker` 建出的 `p12user`；只跑前者会报「管理员页读到测试用户」失败，不是回归。
 - **种子数据不放演示账号**：`seed.py` 的 `SAMPLES` 为空，冒烟 / 手测要的演示账号得自己加（凭据 `{"mock": true, "points": …}`，走不出网的 Mock 适配器）；不要拿真实形状的账号做批量签到。
 - **线程池里的 owner 作用域**：接口包装里的 `db.owner_scope` 只在 `run_in_threadpool(fn)` 期间有效；离开它继续干活的代码（SSE 生成器、后台线程）要凭 `request_owner(request)` 每段重新绑定，`with` 不能跨 `yield` 持有（下一段可能换线程）。
+- **桌面壳（Tauri）不能在本机直接运行验证**：`app_data_dir()` 是 `%APPDATA%\com.aicontrol.desktop\data`（真实数据目录），所以壳里的功能只做到 `cargo build` / `cargo test`，运行表现要标「未验证」。本机 Rust 工具链与 rsproxy 镜像是通的（`~/.cargo/config.toml`）；依赖的 API 以 `~/.cargo/registry/src/*/tauri-2.13.0` 等源码为准，别凭印象写（通知插件 2.8.1 的 `init()` 不带参数，网上常见的是旧版写法）。
 
 ## 8. 每轮收工清单
 
