@@ -638,6 +638,17 @@ const ACT = {
       btn.classList.toggle('active', btn.dataset.value === value));
     toast('外观已更新');
   },
+  // F78 首页卡片显隐：点一下切换并记进 localStorage，选中态直接改 class（下次回总览页生效）
+  'toggle-dash-card': el => {
+    const key = el.dataset.arg;
+    const found = DASH_CARDS.find(([k]) => k === key);
+    if (!found) return;
+    const hidden = new Set(hiddenDashCards());
+    if (hidden.has(key)) hidden.delete(key); else hidden.add(key);
+    try { localStorage.setItem('aic_dash_cards', JSON.stringify([...hidden])); } catch (e) {}
+    el.classList.toggle('active', !hidden.has(key));
+    toast((hidden.has(key) ? '已隐藏：' : '已显示：') + found[1]);
+  },
   // F88 诊断包：带会话 / 令牌头取 zip，按后端给的文件名下载
   'export-diagnostics': el => withLoading(el, async () => {
     try {
@@ -1033,6 +1044,16 @@ function applyAppearance(next) {
   });
 }
 applyAppearance();
+// ---- F78 首页卡片显隐（localStorage：aic_dash_cards = 被隐藏的卡片 key 数组；只存在这台设备）
+const DASH_CARDS = [['stats', '指标卡'], ['trend', '签到趋势'], ['balance', '余额趋势'],
+  ['todo', '待办'], ['expiring', '即将过期'], ['tasks', '任务条']];
+function hiddenDashCards() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('aic_dash_cards') || '[]');
+    return Array.isArray(raw) ? raw.filter(x => typeof x === 'string') : [];
+  } catch (e) { return []; }
+}
+function dashCardVisible(key) { return !hiddenDashCards().includes(key); }
 // F71 全局搜索入口：顶部按钮与 Ctrl+K / ⌘K
 document.getElementById('btn-search').addEventListener('click', () => openGlobalSearch());
 document.addEventListener('keydown', e => {
