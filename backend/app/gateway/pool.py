@@ -386,6 +386,136 @@ def _trim_sticky() -> None:
             sticky.pop(key, None)
 
 
+# ---------------------------------------------------------------- F46 冷却自动测活
+# 冷却中的账号定期做一次只读 probe：登录态恢复了就提前出冷却，不等冷却自然到期。
+# 只测值得测的：账号被平台明确限制（restricted）或 401 判定登录失效的，probe 通过与否各有含义；
+# 整池冷却（11128）不在这里处理——那是风控信号，主动撞它没有意义。
+PROBE_MIN_REMAINING = 120.0     # 剩余不足 2 分钟的等它自然到期，测了也省不了多少
+SWEEP_INTERVAL_SECONDS = 30 * 60
+
+
+def probe_enabled() -> bool:
+    """面板可调：gateway_probe_minutes，0 = 关闭自动测活。"""
+    try:
+        return int(gw.get("gateway_probe_minutes") or 0) > 0
+    except Exception:
+        return True
+
+
+def probe_interval() -> float:
+    try:
+        return max(60.0, float(gw.get("gateway_probe_minutes") or (SWEEP_INTERVAL_SECONDS // 60)) * 60)
+    except Exception:
+        return float(SWEEP_INTERVAL_SECONDS)
+
+
+def recovery_candidates(now: float | None = None) -> list[dict]:
+    """现在值得测活的冷却账号：剩余时间够长、距上次测试超过间隔。不要求网关开着（只读、不打扰上游太密）。"""
+    now = _now() if now is None else now
+    interval = probe_interval()
+    out = []
+    for text, entry in list(_load()["accounts"].items()):
+        until = float(entry.get("until") or 0)
+        if until <= now + PROBE_MIN_REMAINING:
+            continue
+        if entry.get("reason") == BALANCE_EXHAUSTED and until > now + 3600:
+            # 余额耗尽是等到早上的，测活只会白白消耗
+            continue
+        last = float(entry.get("last_probe") or 0)
+        if now - last < interval:
+            continue
+        try:
+            account_id = int(text)
+        except (TypeError, ValueError):
+            continue
+        out.append({"account_id": account_id, "reason": str(entry.get("reason") or ""), "retry_after": until - now})
+    return out
+
+
+def mark_probe(account_id: int) -> None:
+    """记一次测活时间（不论成败），按间隔节流；不延长冷却。"""
+    with _lock:
+        entry = _load()["accounts"].get(str(account_id))
+        if entry is not None:
+            entry["last_probe"] = _now()
+            _save()
+
+
+def recover_account(account_id: int) -> None:
+    """测活通过：提前解除这个账号的冷却与熔断计数。"""
+    with _lock:
+        state = _load()
+        if state["accounts"].pop(str(account_id), None) is not None:
+            for pool_entry in state["pools"].values():
+                pool_entry.pop("trips", None)
+            _save()
+
+
+def sweep_probe(transport=None) -> dict:
+    """一轮测活：对冷却中的账号只读探测，登录态好了就提前出冷却并记一条通知。
+
+    probe 走 HTTP 适配器（不经客户端通道，不消耗签到 / 对话额度）；transport 供测试注入假上游。
+    返回 {"checked": n, "recovered": [id...], "expired": [id...], "waiting": n}。
+    """
+    from ..services import checkin_service as cs
+
+    if not probe_enabled():
+        return {"checked": 0, "recovered": [], "expired": [], "waiting": 0, "disabled": True}
+    candidates = recovery_candidates()
+    if not candidates:
+        return {"checked": 0, "recovered": [], "expired": [], "waiting": 0}
+    rows = {int(r["id"]): r for r in db.all(
+        "SELECT * FROM accounts WHERE status != 'deleted' ORDER BY id")}
+    recovered, expired, checked = [], [], 0
+    for item in candidates:
+        row = rows.get(item["account_id"])
+        if row is None:
+            with _lock:
+                if _load()["accounts"].pop(str(item["account_id"]), None) is not None:
+                    _save()
+            continue
+        checked += 1
+        # 多用户：探测与通知都按账号 owner 的作用域执行，读各自的通知配置
+        owner = int(row["owner_id"] or 0) if config.AUTH_MODE == "multi" else None
+        try:
+            with db.owner_scope(owner):
+                result = _probe_one(row, transport)
+                if result == "ok":
+                    recover_account(row["id"])           # 解除冷却即清掉整条状态
+                    recovered.append(int(row["id"]))
+                    _notify_recovered(row)
+                    continue
+                mark_probe(row["id"])                    # 不论结论如何都记一次，按间隔节流
+                if result == "no_session":
+                    # 登录态确实没了：冷却继续挂着，但账号标成失效，恢复链路交给签到 / 续期那边
+                    cs.mark_status(row, "expired", "网关测活：登录态已失效")
+                    expired.append(int(row["id"]))
+                elif result == "restricted":
+                    cs.mark_restricted(row["id"])
+        except Exception:
+            mark_probe(row["id"])     # 探测本身出错不影响调度线程
+    return {"checked": checked, "recovered": recovered, "expired": expired,
+            "waiting": max(len(candidates) - checked, 0)}
+
+
+def _probe_one(row, transport=None) -> str:
+    from ..services import channel_service
+    adapter = channel_service.http_adapter(row, dry_run=True, transport=transport)
+    res = adapter.probe()
+    return res.result if res.result in ("ok", "no_session", "restricted") else "other"
+
+
+def _notify_recovered(row) -> None:
+    """恢复是好消息：只在网关事件开关开着时记一条，同一账号当天一次。"""
+    try:
+        from ..services import notifier
+        msg = notifier.message(f"网关账号已恢复：{row['alias']}",
+                               ["冷却中的账号测活通过，已提前放回账号池。"], "info")
+        notifier.emit("gateway_recovered", msg, account_id=row["id"])
+    except Exception:
+        pass
+
+
 def acquire(account_id: int) -> bool:
     """占一个并发名额；满了返回 False（上层换下一个账号）。"""
     limit = int(gw.get("gateway_account_concurrency") or 1)
@@ -416,13 +546,20 @@ def status() -> dict:
                            "available": len(candidates(pool)), "total": int(db.scalar(
                                "SELECT COUNT(*) FROM accounts WHERE platform = ?", (pool,)) or 0)}
         cooling = []
+        now = _now()
         for text, entry in state["accounts"].items():
             until = float(entry.get("until") or 0)
-            if until > _now():
-                row = db.one("SELECT alias FROM accounts WHERE id = ?", (int(text),))
+            if until > now:
+                row = db.one("SELECT alias FROM accounts WHERE id = ? AND status != 'deleted'", (int(text),))
                 if not row:
                     continue            # 多用户下别把其他 owner 的账号 id / 冷却原因显示出来
+                last = float(entry.get("last_probe") or 0)
+                # 下次自动测活还要等多久（没开测活就不给这个字段）
+                next_probe = (max(0.0, last + probe_interval() - now) if probe_enabled()
+                              and entry.get("reason") != BALANCE_EXHAUSTED else None)
                 cooling.append({"account_id": int(text), "alias": row["alias"] or f"#{text}",
-                                "reason": entry.get("reason", ""), "retry_after": int(until - _now())})
+                                "reason": entry.get("reason", ""), "retry_after": int(until - now),
+                                "probed": bool(last), **({"next_probe": int(next_probe)} if next_probe is not None else {})})
         return {"pools": pools, "cooling": cooling, "inflight": dict(_inflight),
-                "strategy": gw.get("gateway_strategy"), "keep_balance": gw.get("gateway_keep_balance")}
+                "strategy": gw.get("gateway_strategy"), "keep_balance": gw.get("gateway_keep_balance"),
+                "probe_minutes": int(gw.get("gateway_probe_minutes") or 0)}

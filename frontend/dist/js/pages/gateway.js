@@ -46,6 +46,7 @@ function gatewaySettings(state) {
         ${num('gateway_sticky_minutes', '会话粘连（分钟）', '同一会话在这段时间内固定用同一个账号')}
         ${num('gateway_keepalive_seconds', 'SSE 空闲（秒）', '上游安静多久发一次 keep-alive 注释帧')}
         ${num('gateway_timeout_seconds', '上游超时（秒）', '整个请求的等待上限')}
+        ${num('gateway_probe_minutes', '冷却测活间隔（分钟）', '每这么久对冷却中的账号只读探测一次，恢复了提前放回池子；0 = 关闭')}
       </div>
       <div class="section-h" style="margin-top:18px"><span>池顺序</span><span class="card-hint">${order}</span></div>
       <label class="field">跨池顺序（逗号分隔，靠前的先用）
@@ -77,8 +78,10 @@ function gatewayPools(state) {
       <td class="num muted">${p.available} / ${p.total}</td>
       <td class="wrap">${p.ready ? '<span class="muted">—</span>'
         : esc(p.reason || '冷却') + ' · ' + p.retry_after + ' 秒后恢复'}</td></tr>`).join('');
+  const probe = c => c.next_probe == null ? ''
+    : ` · ${c.probed ? '下次测活' : '将测活'} ${Math.round(c.next_probe / 60)} 分钟后`;
   const cooling = state.cooling.length ? state.cooling.map(c => `<div class="channel">
-      <div class="row-main"><b>${esc(c.alias)}</b><small>${esc(c.reason)} · ${c.retry_after} 秒后恢复</small></div>
+      <div class="row-main"><b>${esc(c.alias)}</b><small>${esc(c.reason)} · ${c.retry_after} 秒后恢复${esc(probe(c))}</small></div>
     </div>`).join('')
     : '<p class="hint">没有正在冷却的账号。</p>';
   return `<div class="card">

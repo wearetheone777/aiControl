@@ -18,7 +18,7 @@ KNOWN_POOLS = ("workbuddy", "trae", "qoder", "codearts", "badazi")
 KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
         "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
         "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds",
-        "gateway_ip_allowlist")
+        "gateway_ip_allowlist", "gateway_probe_minutes")
 DEFAULTS = {
     "gateway_enabled": False,
     "gateway_strategy": "expire",
@@ -31,10 +31,13 @@ DEFAULTS = {
     "gateway_model_routes": {},          # 模型名 → 池（覆盖默认顺序）
     "gateway_timeout_seconds": 180,      # 上游整体超时
     "gateway_ip_allowlist": [],          # 允许访问网关的来源 IP / CIDR，空表示不限
+    # F46 冷却自动测活：每 N 分钟对冷却中的账号做一次只读探测，登录态恢复了就提前放回池子；0 = 关闭
+    "gateway_probe_minutes": 30,
 }
 RANGES = {"gateway_keep_balance": (0, 10 ** 9), "gateway_account_concurrency": (1, 32),
           "gateway_max_switches": (0, 10), "gateway_sticky_minutes": (0, 240),
-          "gateway_keepalive_seconds": (1, 120), "gateway_timeout_seconds": (10, 1800)}
+          "gateway_keepalive_seconds": (1, 120), "gateway_timeout_seconds": (10, 1800),
+          "gateway_probe_minutes": (0, 1440)}
 
 
 def get(key: str):

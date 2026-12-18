@@ -16,3 +16,12 @@ def _no_background_report_check(monkeypatch):
     from app.services import task_service as ts
 
     monkeypatch.setattr(ts, "REPORT_CHECK_DELAY", 3600)
+
+
+@pytest.fixture(autouse=True)
+def _no_gateway_probe_job(monkeypatch):
+    """F46 的 5 分钟冷却测活作业不挂进测试调度器：它会在慢机器上跑到一半的
+    网关用例中途解除冷却，让断言随机翻车。测活本身由 test_gateway_probe.py 直接调函数测。"""
+    from app.services import task_service as ts
+
+    monkeypatch.setattr(ts.Scheduler, "_restore_gateway_probe", lambda self: None)

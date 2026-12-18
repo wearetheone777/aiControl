@@ -354,6 +354,30 @@ class Scheduler:
         device.reschedule()
         self._restore_report()
         self._restore_auto_backup()
+        self._restore_gateway_probe()
+
+    def _restore_gateway_probe(self) -> str | None:
+        """F46：每 5 分钟对网关冷却中的账号做一次只读测活，恢复了就提前放回池子。
+
+        常驻作业，不区分网关是否开着——探测本身按 gateway_enabled 与 gateway_probe_minutes 短路，
+        没开时只是一个空转的 interval，开销可忽略，也免去改设置后重新挂作业。
+        """
+        job = self.sched.add_job(self._gateway_probe_job, "interval", minutes=5, id="gw_probe",
+                                 replace_existing=True, coalesce=True,
+                                 next_run_time=config.now() + timedelta(seconds=60))
+        return job.next_run_time.replace(tzinfo=None).isoformat()
+
+    @staticmethod
+    def _gateway_probe_job():
+        from ..gateway import config as gw
+        from ..gateway import pool
+        if not gw.enabled() or not pool.probe_enabled():
+            return
+        try:
+            with db.owner_scope(None):
+                pool.sweep_probe()
+        except Exception:
+            pass     # 测活失败不打断调度线程；下一轮再来
 
     def _restore_report(self) -> str | None:
         """日报：single 模式按设置里的时间挂 cron；multi 模式每 15 分钟检查一次各 owner 的日报时间。
@@ -404,9 +428,10 @@ class Scheduler:
         """常驻作业里最早的一个运行时间（安卓壳据此排后台唤醒）；没有作业返回 None。
 
         启动后那一次性的日报补发检查不算：它的作用只是"开机晚了把日报补上"，不值得为此唤醒设备。
+        网关冷却测活也不算：它是"顺手做做"的维护动作，安卓端不值得每 5 分钟唤醒一次。
         """
         times = [job.next_run_time.replace(tzinfo=None) for job in self.sched.get_jobs()
-                 if job.next_run_time and job.id != "report_check"]
+                 if job.next_run_time and job.id not in ("report_check", "gw_probe")]
         return min(times) if times else None
 
     @staticmethod
