@@ -61,9 +61,9 @@
 | 账号回收站 | 删除=软删除（30 天可恢复，回到删除前状态），到期自动彻底删除；回收站页恢复/彻底删除/清空（F61） |
 | 网关恢复加速 | 冷却账号按间隔只读测活，登录态恢复提前放回池子并通知（F46）；通知瞬时失败 5 分钟自动重发、封顶 2 次（F24） |
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
-| 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览、诊断包导出、截图留证、CLI（scan/import/probe/checkin/doctor） |
+| 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览、诊断包导出、存储占用与清理、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 850 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 853 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
 
 ---
 
@@ -156,7 +156,7 @@
 | F64 | 设备标识隔离与重置（Trae 6 层设备号、豆包快照切换） | 🟡 已有设备号提取 | TraeWorkAssistant | P2 | L | 涉及"生成/重置设备标识"——与 §3.4 红线冲突，先做"每账号独立设备号派生"的只读方案，重置需人工确认 |
 | F65 | WorkBuddy 客户端热切换（免重启） | ❌ | CreditDaddy、ddGuo | P2 | M | 观察客户端是否有热加载信号，否则仍走退出-写入-重启 |
 | F66 | 账号登录态过期提醒 + 一键重新登录 | ✅ | CreditDaddy | — | — | 已有待办 + 浏览器登录 |
-| F67 | 账号卡片/表格双视图与程序位切换 | 🟡 仅表格视图 | NextAgentX | P2 | M | 卡片视图展示连登、余额、渠道、最近执行 |
+| F67 | 账号卡片/表格双视图与程序位切换 | ✅ 账号页右上角「表格 / 卡片」chip 切换（localStorage `aic_acct_view` 持久化）；卡片（auto-fill 网格，移动端单列）展示头像、别名、@平台用户名、平台、分组 / 标签、今日状态（含需浏览器登录）、今日获得积分、签到前后积分、累计 / 连续天数、成功 / 失败数、通道与操作按钮；表格与卡片共用同一套显示要素；搜索 / 筛选 / 批量勾选在两种视图下都可用；每账号指定签到通道（程序位）此前已有 | NextAgentX | P2 | M | 2026-12-18 完成，真实浏览器验证 13 项 |
 | F68 | 客户端权限诊断（macOS 钥匙串 / 磁盘访问） | 🟡 doctor 新增「文件权限」检查：POSIX 下检查 `.secret.key` 权限位（同组 / 其他用户可读则 warn 并提示 `chmod 600`），Windows 下说明由用户配置目录 ACL 控制；密钥缺权限位判断函数 `_mode_warn` 有单测。macOS 钥匙串 / 磁盘访问（Full Disk Access）专项探测未做 | NextAgentX | P2 | S | 2026-12-18 完成，tests/test_doctor.py 新增 2 项 |
 | F108 | 百度搭子 DuMate 接入客户端账号切换：auth.json 账号档案探测 / 多档案直接切换 / 仅快照 auth.json + .cookie-key / 六步切换与回滚 | ✅ 真实客户端只读探测两个档案（我谁敌 / usecanwe777），切换流程在假 auth.json 上完整跑通 | 自研（本机客户端实际布局核对） | P0 | M | 客户端账号页显示已保存账号档案，可直接切到另一个档案，无需重新登录 |
 | F109 | 百度搭子真实积分：`quota_overview` 可用余额（total-used）与积分包明细，签到成功后自动刷新 | ✅ 真实账号 #11 回读 4529 积分（total 15690 / used 11160.63，14 个未用完的包），已回填账号 #11 快照 | 自研（参考 dumate2api MIT） | P0 | S | 积分中心显示平台真实可用积分，不再只是本地签到流水推算 |
@@ -188,7 +188,7 @@
 | F84 | Docker 多后端/单文件部署、Linux systemd 一键安装 | ✅ `deploy/ai-control.service` 单元模板 + `tools/install_systemd.sh`（建系统用户 / tar 同步代码排除数据与构建产物 / venv 装依赖 / sed 填占位符写 `/etc/systemd/system/ai-control.service` / daemon-reload + enable + restart，支持 `--dir --port --user --data-dir --host --no-start`；`ProtectSystem=full`、`NoNewPrivileges=true`、`PrivateTmp=true`、优雅停机 30s、口令走 `/etc/ai-control.env`） | yreidev、workbuddy2api-hub | P2 | S | 2026-12-18 完成，tests/test_deploy_template.py 2 项 |
 | F85 | 健康检查与探活接口（池健康、队列、调度） | ✅ 公开 `/healthz`（聚合池健康 / 冷却数 / 最近错误码 / 调度器，无敏感字段） | linguo、yreidev | P1 | S | `/healthz` 返回各池可用账号数、冷却数、最近错误；供反向代理/LB 使用 |
 | F86 | 优雅停机与在途请求排空 | ✅ | yreidev | — | — | 已有（uvicorn） |
-| F87 | 数据目录占用 / 日志轮转 / 清理策略 | ❌ | NextAgentX | P1 | S | 日志文件按天轮转、保留 7 天；截图/备份过期清理（doctor 已提示尺寸） |
+| F87 | 数据目录占用 / 日志轮转 / 清理策略 | 🟡 数据占用与清理已做：`maintenance.storage()` 按用途拆分占用（数据库 / 自动备份 / 截图 / 浏览器配置 / 其他）+ 设置页「存储占用与清理」卡片；`maintenance.cleanup()` 一键清理回收站超期账号 / 7 天前截图 / 90 天前网关用量 / 超出的自动备份并回报释放字节数；网关用量此前没有任何调用方清理（prune 未接线），现在启动时清一次（main.py）+ 手动清理；日志文件轮转仍不适用（本服务不落运行日志文件，日志在 stdout / journald / logcat） | NextAgentX | P1 | S | 2026-12-18 完成，tests/test_storage_maintenance.py 3 项 |
 | F88 | 诊断包导出（脱敏日志 + doctor 报告 + 配置快照） | ✅ `GET /api/diagnostics/export`（多用户仅管理员）返回 `aicontrol-diagnostics-YYYYMMDD-HHMMSS.zip`：README + doctor.json（自检报告）+ config.json（脱敏配置快照：通知密钥只留 set 标记、邮箱打码、网关 Key 只留元信息不含 hint/hash）+ stats.json（数据表行数 + 平台×状态账号计数，不含别名）+ health.json（`/healthz` 同源）；面板「通知与平台 → 诊断包」一键下载 | NextAgentX | P2 | S | 2026-12-18 完成，tests/test_diagnostics.py 3 项 |
 | F89 | OAuth / 凭据导入导出兼容通用迁移格式 | ❌ | CreditDaddy | P2 | S | 可选：兼容标准 OAuth 迁移 JSON |
 

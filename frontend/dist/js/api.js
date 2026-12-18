@@ -174,4 +174,7 @@ const API = {
   saveAdminSettings: body => API.put('/api/admin/settings', body),
   // F71 全局搜索：账号 / 任务 / 通知记录 / 网关请求日志 / 任务执行日志
   search: (q, limit) => API.get('/api/search' + csvQuery({ q, limit })),
+  // F87 存储占用与清理
+  storage: () => API.get('/api/maintenance/storage'),
+  cleanupStorage: () => API.post('/api/maintenance/cleanup', {}),
 };

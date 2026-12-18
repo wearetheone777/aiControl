@@ -49,6 +49,8 @@ async def lifespan(app):
     custom_service.refresh()      # 自定义平台要先进注册表，seed / 调度都可能用到
     from .services import maintenance
     maintenance.purge_expired_trash()   # F61：回收站里超过保留期的账号彻底删除
+    from .gateway import usage as gateway_usage
+    gateway_usage.prune()               # F87：网关用量保留 90 天，启动时清理一次（面板也能手动清理）
     if config.SEED_ON_START:
         seed()
     retire_demos()                # 老库里早期种子的演示账号：平台有了真实适配器后补上显式的演示标记

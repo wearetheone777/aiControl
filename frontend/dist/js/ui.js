@@ -217,3 +217,13 @@ function closeOverlay() {
   return true;
 }
 window.AIC = { closeOverlay };
+
+// F87 字节数格式化：B / KB / MB / GB（给存储占用卡片用）
+const fmtBytes = n => {
+  const v = Math.max(0, Number(n) || 0);
+  if (v < 1024) return Math.round(v) + ' B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let x = v, i = -1;
+  do { x /= 1024; i += 1; } while (x >= 1024 && i < units.length - 1);
+  return (x >= 100 ? x.toFixed(0) : x.toFixed(1)) + ' ' + units[i];
+};

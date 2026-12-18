@@ -49,6 +49,9 @@ let _acctFilter = 'all';
 let _acctGroup = '';          // 按分组筛选：'' 全部；'__none__' 未分组；其余是分组名
 let _acctTag = '';            // 按标签筛选：'' 全部；其余是标签名
 let _acctSel = new Set();     // 多选：当前勾选的账号 id
+// F67 账号列表视图：table 表格 / cards 卡片；偏好记在 localStorage
+let _acctView = 'table';
+try { _acctView = localStorage.getItem('aic_acct_view') === 'cards' ? 'cards' : 'table'; } catch (e) {}
 
 function accountMatches(a, q, filter, group, tag) {
   if (filter && filter !== 'all') {
@@ -105,7 +108,8 @@ async function pageAccounts() {
   const alive = new Set(accts.map(a => a.id));
   [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
   const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter, _acctGroup, _acctTag));
-  const rows = shown.map(a => {
+  // 表格行与卡片视图共用同一份「账号显示要素」，免得两处口径不一致
+  const acctBits = a => {
     let status;
     if (a.status === 'expired') status = tag('no_session');
     else if (a.status === 'restricted') status = tag('restricted');
@@ -122,17 +126,48 @@ async function pageAccounts() {
     const tg = (a.tags || []).map(t => `<span class="chip" title="标签">${esc(t)}</span> `).join('');
     const meta = (grp || tg) ? `<small class="acct-meta">${grp}${tg}</small>` : '';
     const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
+    const person = `${a.username ? '<span class="acct-uname">@' + esc(a.username) + '</span> · ' : ''}${esc(a.platform_name || a.platform)}${esc(tier)}`;
+    const actions = `${btn('run-one', 'play', '签到')}${a.real ? btn('probe', 'check', '测试') : ''}${btn('edit-credential', 'file', '凭据')}${btn('detail', 'file', '明细')}`;
+    return { status, ok, fail, via, meta, person, actions };
+  };
+  const rows = shown.map(a => {
+    const b = acctBits(a);
     return `<tr>
       <td><input class="acct-check" type="checkbox" data-acct-check="${a.id}"${_acctSel.has(a.id) ? ' checked' : ''} aria-label="选择 ${esc(a.alias)}"></td>
-      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${a.username ? '<span class="acct-uname">@' + esc(a.username) + '</span> · ' : ''}${esc(a.platform_name || a.platform)}${esc(tier)}</small>${via}${meta}</div></div></td>
-      <td>${status}</td>
+      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div></div></td>
+      <td>${b.status}</td>
       <td>${a.today_gained > 0 ? `<span class="pos">+${a.today_gained}</span>` : '<span class="muted">—</span>'}</td>
       <td class="num muted">${a.points_before ?? '—'}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${a.points_after ?? '—'}</b></td>
       <td class="muted">累计 <b>${a.total_days}</b><span class="sep">·</span>${streakText(a)}</td>
-      <td>${tag(ok ? 'ok' : 'none', ok + ' 成功')}${fail ? tag('failed', fail + ' 失败') : ''}</td>
-      <td style="text-align:right;white-space:nowrap">${btn('run-one', 'play', '签到')}${a.real ? btn('probe', 'check', '测试') : ''}${btn('edit-credential', 'file', '凭据')}${btn('detail', 'file', '明细')}</td>
+      <td>${tag(b.ok ? 'ok' : 'none', b.ok + ' 成功')}${b.fail ? tag('failed', b.fail + ' 失败') : ''}</td>
+      <td style="text-align:right;white-space:nowrap">${b.actions}</td>
     </tr>`;
   }).join('');
+  const cards = shown.map(a => {
+    const b = acctBits(a);
+    return `<div class="acct-card">
+      <div class="acct-card-h">
+        <input class="acct-check" type="checkbox" data-acct-check="${a.id}"${_acctSel.has(a.id) ? ' checked' : ''} aria-label="选择 ${esc(a.alias)}">
+        ${avatar(a.alias, a.platform)}
+        <div class="acct-card-name"><b>${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div>
+      </div>
+      <div>${b.status}</div>
+      <div class="acct-card-stats">
+        <span>今日获得 <b class="${a.today_gained > 0 ? 'pos' : 'muted'}">${a.today_gained > 0 ? '+' + a.today_gained : '—'}</b></span>
+        <span>积分 <b>${a.points_before ?? '—'}</b><span class="arrow">${Icon('arrow', 12)}</span><b class="after">${a.points_after ?? '—'}</b></span>
+        <span>累计 <b>${a.total_days}</b> 天 · ${streakText(a)}</span>
+        <span>${tag(b.ok ? 'ok' : 'none', b.ok + ' 成功')}${b.fail ? tag('failed', b.fail + ' 失败') : ''}</span>
+      </div>
+      <div class="acct-card-foot">${b.actions}</div>
+    </div>`;
+  }).join('');
+  const listHtml = _acctView === 'cards'
+    ? (shown.length ? `<div class="acct-cards">${cards}</div>`
+      : emptyBlock(accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」'))
+    : `<div class="table-wrap"><table>
+      <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
+      <tbody>${rows || emptyRow(8, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
+    </table></div>`;
   const filters = [['all', '全部'], ['pending', '今日未签到'], ['failed', '有失败'], ['expired', '登录失效'], ['restricted', '受限'], ['disabled', '已停用']];
   const groupsList = groupOptions(accts, groups.groups);
   const tagsList = tagOptions(accts, groups.tags);
@@ -151,15 +186,16 @@ async function pageAccounts() {
   return `<div class="card">
     <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个${shown.length !== accts.length ? ` · 显示 ${shown.length} 个` : ''}</span>
       <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
+        <span style="display:inline-flex;gap:2px" role="group" aria-label="账号列表视图">
+          <button class="chip chip-btn${_acctView === 'table' ? ' active' : ''}" type="button" data-act="acct-view" data-arg="table">表格</button>
+          <button class="chip chip-btn${_acctView === 'cards' ? ' active' : ''}" type="button" data-act="acct-view" data-arg="cards">卡片</button>
+        </span>
         <button class="btn sm ghost" data-act="export-accounts-csv">${Icon('send', 13)}导出 CSV</button>
         <button class="btn sm ghost" data-act="open-trash" title="删除的账号在这里恢复或彻底删除">${Icon('file', 13)}回收站${trashCount ? ` (${trashCount})` : ''}</button>
         ${canUseHost() ? `<button class="btn sm" data-act="scan-all">${Icon('sparkles', 13)}发现本机账号</button>` : ''}
         <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button>
       </span></div>
-    <div class="card-b" style="padding-top:8px">${accts.length ? filterBar + batchBar(shown, accts.length) : ''}<div class="table-wrap"><table>
-      <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
-      <tbody>${rows || emptyRow(8, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
-    </table></div></div>
+    <div class="card-b" style="padding-top:8px">${accts.length ? filterBar + batchBar(shown, accts.length) : ''}${listHtml}</div>
   </div>`;
 }
 
