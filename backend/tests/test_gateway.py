@@ -691,6 +691,58 @@ def test_anthropic_entry_restores_tool_text_into_tool_use(gateway_on):
     assert not [b for b in data["content"] if b.get("type") == "text" and "<tool_call>" in b.get("text", "")]
 
 
+# ---------------------------------------------------------------- F05 / F54 跨域合池
+def test_cross_domain_merge_is_the_default_and_keeps_both_domains(gateway_on):
+    cn = account(alias="国内", cred={**WB_CRED, "edition": "cn"})
+    intl = account(alias="国际", cred={**WB_CRED, "accessToken": "at-2", "edition": "intl"})
+    assert gw.get("gateway_cross_domain") == "merge"
+    picks = pool.candidates("workbuddy")
+    assert {item["id"] for item in picks} == {cn, intl}
+    assert {item["edition"] for item in picks} == {"cn", "intl"}
+    assert pool.edition_of(db.one("SELECT * FROM accounts WHERE id = ?", (intl,))) == "intl"
+    assert pool.edition_of(db.one("SELECT * FROM accounts WHERE id = ?", (cn,))) == "cn"
+
+
+def test_international_domain_is_recognised_from_the_domain_field(gateway_on):
+    intl = account(cred={**WB_CRED, "domain": "www.workbuddy.ai"})
+    assert pool.edition_of(db.one("SELECT * FROM accounts WHERE id = ?", (intl,))) == "intl"
+    broken = account(cred={**WB_CRED, "edition": "intl"})
+    db.update("accounts", broken, {"credential_ref": security.encrypt("{坏掉的")})
+    assert pool.edition_of(db.one("SELECT * FROM accounts WHERE id = ?", (broken,))) == "cn"   # 读不出来按国内
+
+
+def test_cross_domain_cn_first_prefers_domestic_and_falls_back(gateway_on):
+    gw.update({"gateway_cross_domain": "cn_first"})
+    cn = account(alias="国内", cred={**WB_CRED, "edition": "cn"})
+    intl = account(alias="国际", cred={**WB_CRED, "accessToken": "at-2", "edition": "intl"})
+    assert [item["id"] for item in pool.candidates("workbuddy")] == [cn]
+    pool.on_upstream_error("workbuddy", cn, 429, "429", retry_after=600)      # 国内在冷却
+    assert [item["id"] for item in pool.candidates("workbuddy")] == [intl]    # 才轮到国际
+
+
+def test_cross_domain_off_never_uses_international_accounts(gateway_on):
+    gw.update({"gateway_cross_domain": "off"})
+    account(alias="国际", cred={**WB_CRED, "edition": "intl"})
+    assert pool.candidates("workbuddy") == []
+    cn = account(alias="国内", cred={**WB_CRED, "edition": "cn"})
+    assert [item["id"] for item in pool.candidates("workbuddy")] == [cn]
+
+
+def test_cross_domain_setting_is_saved_and_validated(gateway_on):
+    saved = gateway_on.put("/api/gateway", json={"gateway_cross_domain": "cn_first"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["settings"]["gateway_cross_domain"] == "cn_first"
+    assert saved.json()["cross_domain"]["cn_first"]
+    assert gateway_on.put("/api/gateway", json={"gateway_cross_domain": "随便"}).status_code == 422
+
+
+def test_pool_health_labels_the_edition(gateway_on):
+    account(alias="国际", cred={**WB_CRED, "edition": "intl"})
+    account(alias="国内", cred={**WB_CRED, "accessToken": "at-2", "edition": "cn"})
+    rows = {row["alias"]: row for row in pool.health()["accounts"]}
+    assert (rows["国际"]["edition"], rows["国内"]["edition"]) == ("intl", "cn")
+
+
 def test_request_sent_to_the_upstream_carries_the_documented_shape(gateway_on):
     account()
     FakeClient.responses = [FakeStream(sse(["ok"]))]

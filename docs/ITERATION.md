@@ -19,9 +19,9 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交见 `git log -1`（第三轮：F13 / F14 / F16 / F48）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1054 项**
-- 本机复跑（2026-12-19 02:15–02:18，PowerShell）：**1054 passed / 1 failed，退出码 1**——唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`，PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 分支：`dev`，最新提交见 `git log -1`（第三轮：F13 / F14 / F16 / F48 / F05+F54 合池部分）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1060 项**
+- 本机复跑（2026-12-19 02:35–02:38，PowerShell）：**1060 passed / 1 failed，退出码 1**——唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`，PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -32,7 +32,7 @@
 - [x] **F14 当日守卫 + 窗口轮询** — P1 / S — 已完成（2026-12-19）：`AdapterResult.checkin_after` 承载平台给的绝对开窗时刻，随动作单元 / 记录明细落库；`plan_retry(..., opens_at)` 在阶梯、冷却、开窗三者里取最晚，窗口越过当天截止就不再补。`tests/test_checkin_window.py` 11 项 + 浏览器冒烟 11 项（REAL-WORLD 第 63 条）。
 - [x] **F16 age-based 续期** — P1 / S — 已完成（2026-12-19）：`accounts.credential_issued_at` + `credential_service.patrol`，满 15 天主动续、每 6 小时巡视（均可调，0 = 关闭），客户端托管的账号跳过。`tests/test_credential_patrol.py` 12 项 + 设置页冒烟 7 项（REAL-WORLD 第 64 条）。
 - [x] **F48 推理模型工具调用还原** — P1 / M — 已完成（2026-12-19）：`app/gateway/tooltext.py`（规则写在模块头，只在请求声明 `tools` 时启用，流式用 `StreamFilter` 扣片再拼），非流式 / 流式 / Anthropic 出口都还原。`tests/test_tooltext.py` 13 项 + `tests/test_gateway.py` 5 项（REAL-WORLD 第 65 条）。
-- [ ] **F05 + F54 跨域合池与多池路由** — P1 / M — 网关按 `cn_first / merge / off` 路由，IPv4 / IPv6 多池；补单测。
+- [x] **F05 + F54 跨域合池（策略部分）** — P1 / M — 已完成（2026-12-19）：`gateway_cross_domain` 三档（`merge` 默认 / `cn_first` / `off`），`pool.edition_of` 从凭据判国内 / 国际，候选与账号池健康带 `edition`，面板「调度设置」下拉。`tests/test_gateway.py` 6 项 + 浏览器冒烟 8 项（REAL-WORLD 第 66 条）。**F54 的 IPv4 / IPv6 地址族多池未做**（需真实网络条件），已记进 BACKLOG 🟡 与第 7 节
 - [ ] **F74 桌面通知** — P2 / S — Tauri notification 插件触发签到失败 / 完成提醒；无 Rust 工具链时先实现并标「未构建验证」。
 - [ ] **F79 网站 i18n（简中 / English）** — P2 / M — 前端文案抽 key，先英文化核心页面。
 - [ ] **F73 桌面托盘** — P1 / M — Tauri 2 tray builder（打开面板 / 立即签到 / 退出）；本机无 Rust 工具链时同上标注。
@@ -48,6 +48,7 @@
 - **F20** 真实通知渠道核对（需真实渠道凭据）。
 - **F10** 成长中心事件链完整版（涉及平台条款与写请求上限，需拍板）。
 - **F42** 按号代理（L 级，跨数据模型与网关路由，先给设计再动手）。
+- **F54 的 IPv4 / IPv6 地址族多池** — 同一上游按地址族分组、按家族挑号与计冷却；需要真实网络条件核对，先给设计再动手（F05 / F54 的跨域合池那半已在第三轮做完）。
 - 任何发版相关：F101 / F102 / F103、版本号、GitHub Release、CI / 发布流程。
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
@@ -60,9 +61,10 @@
   - F14 当日守卫 + 窗口轮询（`app/adapters/base.py` 的 `checkin_after`、`app/adapters/qoder.py`、`app/services/runner.py`、`app/services/task_service.py` 的 `plan_retry`）。
   - F16 按令牌年龄续期（`accounts.credential_issued_at` 补列、`app/services/credential_service.py` 的 `credential_fields / credential_age_days / renew_candidates / patrol`、`app/services/task_service.py` 的 `cred_patrol` 作业、`app/services/settings.py` 两个新设置项、`frontend/dist/js/pages/settings.js` 两个输入框）。
   - F48 推理模型工具调用还原（`app/gateway/tooltext.py`、`app/gateway/server.py` 的 `_restore_tool_text / _tool_frames / StreamFilter` 接入）。
-- 验证证据：`python -m pytest tests -q` → 1054 passed / 1 failed（本机 WSL bash 环境项，见第 7 节）；`tests/test_result_states.py` 27 项、`tests/test_checkin_window.py` 11 项、`tests/test_credential_patrol.py` 12 项、`tests/test_tooltext.py` 13 项（+ `test_gateway.py` 新增 5 项）；临时数据目录 + headless Chrome 冒烟 9 项（F13，`REAL-WORLD-VERIFICATION.md` 第 62 条）、11 项（F14，第 63 条）、7 项（F16，第 64 条）；`tools/verify_p0.py` 12 项通过。
-- 未验证 / 遗留：限流 / 未开窗徽标是往临时库写记录看的，没在真实平台上遇到真限流、也没有真实 Qoder 账号核对开窗时刻；跨天（23 点后跑、窗口落到次日）没走；凭据续期没在真实账号上跑到「满 15 天」这一步，多用户与安卓 / Tauri 壳里的后台巡视没实测；工具调用还原没对真实推理模型跑过（范例是手写的常见形态），全角竖线标记没认；浅色主题 / 手机宽度 / 安卓与 Tauri 壳没看；任务执行与成长中心的动作结果还走老的 `tag(result)`；`checkin_after` 目前只有 Qoder 给。
-- 下一轮：F05 + F54 跨域合池与多池路由。
+  - F05 + F54 跨域合池（`app/gateway/config.py` 的 `CROSS_DOMAIN / gateway_cross_domain`、`app/gateway/pool.py` 的 `edition_of / candidates / health`、`app/api/gateway.py` 状态里带 `cross_domain`、`frontend/dist/js/pages/gateway.js` 下拉与「国际版」标记）。
+- 验证证据：`python -m pytest tests -q` → 1060 passed / 1 failed（本机 WSL bash 环境项，见第 7 节）；`tests/test_result_states.py` 27 项、`tests/test_checkin_window.py` 11 项、`tests/test_credential_patrol.py` 12 项、`tests/test_tooltext.py` 13 项、`test_gateway.py` 新增 5 项（F48）+ 6 项（F05 合池）；临时数据目录 + headless Chrome 冒烟 9 项（F13，`REAL-WORLD-VERIFICATION.md` 第 62 条）、11 项（F14，第 63 条）、7 项（F16，第 64 条）、8 项（F05，第 66 条）；`tools/verify_p0.py` 12 项通过。
+- 未验证 / 遗留：限流 / 未开窗徽标是往临时库写记录看的，没在真实平台上遇到真限流、也没有真实 Qoder 账号核对开窗时刻；跨天（23 点后跑、窗口落到次日）没走；凭据续期没在真实账号上跑到「满 15 天」这一步，多用户与安卓 / Tauri 壳里的后台巡视没实测；工具调用还原没对真实推理模型跑过（范例是手写的常见形态），全角竖线标记没认；跨域合池只有国内版真实账号（WorkBuddy `codebuddy.cn`），国际版凭据没有真号，**IPv4 / IPv6 地址族多池未做**（F54 只完成了合池那半）；`edition` 只能从凭据推、账号表没有独立列，面板也没有按版本筛选账号；浅色主题 / 手机宽度 / 安卓与 Tauri 壳没看；任务执行与成长中心的动作结果还走老的 `tag(result)`；`checkin_after` 目前只有 Qoder 给。
+- 下一轮：F74 桌面通知（Tauri notification 插件；无 Rust 工具链时实现并标「未构建验证」）。
 
 ### 第二轮（2026-12-19 00:09 – 00:53）
 

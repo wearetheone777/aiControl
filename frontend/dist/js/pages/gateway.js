@@ -68,6 +68,8 @@ function gatewaySettings(state) {
       <div class="notify-nums">
         <label class="field">选号策略<select data-gw="gateway_strategy">
           ${Object.entries(state.strategies).map(([k, v]) => `<option value="${k}"${s.gateway_strategy === k ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+        <label class="field">国内 / 国际合池<select data-gw="gateway_cross_domain">
+          ${Object.entries(state.cross_domain || {}).map(([k, v]) => `<option value="${k}"${s.gateway_cross_domain === k ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select><small class="hint">同一平台国内版与国际版账号怎么进池：合并 / 国内优先 / 只走国内</small></label>
         ${num('gateway_keep_balance', '余额保留阈值', '低于这个余额的账号不参与网关')}
         ${num('gateway_account_concurrency', '单账号并发', '同一个账号同时跑几个请求')}
         ${num('gateway_max_switches', '每请求最多换号', '首字发出后不再换号')}
@@ -158,7 +160,8 @@ function gatewayPoolHealth(state) {
     const action = ops.length ? `<span style="display:inline-flex;gap:6px;flex-wrap:wrap">${ops.join('')}</span>`
       : '<span class="muted">—</span>';
     return `<tr>
-      <td><b>${esc(a.alias)}</b> <span class="muted">#${a.id}</span></td>
+      <td><b>${esc(a.alias)}</b> <span class="muted">#${a.id}</span>${a.edition === 'intl'
+        ? ' ' + tag('gray', '国际版') : ''}</td>
       <td>${esc(POOL_LABEL[a.platform] || a.platform)}</td>
       <td>${tag(HEALTH_TONE[a.status] || 'gray', HEALTH_LABEL[a.status] || a.status)}</td>
       <td class="num">${bal}</td>
@@ -388,7 +391,7 @@ async function saveGateway(btn) {
       body[key] = input.value.split(/[,，\s]+/).filter(Boolean);
     } else if (key === 'gateway_extra_headers') {
       try { body[key] = parseHeaderLines(input.value); } catch (err) { return toast(err.message, 'err'); }
-    } else if (key === 'gateway_strategy') {
+    } else if (key === 'gateway_strategy' || key === 'gateway_cross_domain') {
       body[key] = input.value;
     } else {
       body[key] = Number(input.value);

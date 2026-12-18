@@ -272,6 +272,7 @@ def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[
             return []
     strategy = gw.get("gateway_strategy")
     keep = int(gw.get("gateway_keep_balance") or 0)
+    cross = str(gw.get("gateway_cross_domain") or "merge")
     owner = _key_owner(key_row)
     if owner is None:
         rows = db.all("SELECT * FROM accounts WHERE platform = ? AND status = 'active' ORDER BY id", (pool,))
@@ -280,6 +281,9 @@ def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[
                       (pool, owner))
     out = []
     for a in rows:
+        edition = edition_of(a)
+        if cross == "off" and edition == "intl":
+            continue                            # 不混池：国际账号根本不进这个池
         if not _allowed_by_key(key_row, a["id"]):
             continue
         ready, _wait = account_ready(a["id"])
@@ -292,8 +296,10 @@ def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[
             continue
         busy = _inflight.get(a["id"], 0) >= int(gw.get("gateway_account_concurrency") or 1)
         out.append({"id": a["id"], "alias": a["alias"], "platform": pool, "balance": balance,
-                    "expires_at": _expiry(a), "model": model, "busy": busy,
+                    "edition": edition, "expires_at": _expiry(a), "model": model, "busy": busy,
                     "inflight": _inflight.get(a["id"], 0)})
+    if cross == "cn_first" and out and any(item["edition"] == "cn" for item in out):
+        out = [item for item in out if item["edition"] == "cn"]      # 国内有可用的就用国内的
     if strategy == "balance":
         out.sort(key=lambda item: (-item["balance"], item["id"]))
     elif strategy == "round":
@@ -358,6 +364,18 @@ def _has_token(a) -> bool:
         return bool(load_common(a).token)
     except Exception:
         return False
+
+
+def edition_of(a) -> str:
+    """账号属于平台的国内版还是国际版（凭据里 edition=intl，或域名是国际站）。
+
+    读不出来（没有凭据 / 解析失败）按国内版算：老库里绝大多数是国内号，猜错也只是少用一个。
+    """
+    from .upstreams.base import load_common
+    try:
+        return "intl" if load_common(a).intl else "cn"
+    except Exception:
+        return "cn"
 
 
 def _expiry(a) -> float:
@@ -664,6 +682,8 @@ def health() -> dict:
             state_key = "ready"
         accounts.append({
             "id": aid, "alias": r["alias"] or f"#{aid}", "platform": r["platform"],
+            # F05：国内版 / 国际版（面板上给个标记，合池策略是 cn_first / off 时一眼看出选了谁）
+            "edition": edition_of(r),
             "status": state_key, "account_status": account_status,
             "balance": round(float(balance), 2) if has_ledger else None,
             "low_balance": low_balance, "keep_balance": keep,

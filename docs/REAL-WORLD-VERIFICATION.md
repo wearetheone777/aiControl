@@ -342,6 +342,10 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 识别规则与边界写在 `backend/app/gateway/tooltext.py` 模块头；`tests/test_tooltext.py` 13 项（id 由 name+arguments 决定、标签块 / 别名 / 代码块 / 整段 JSON 四种形态、合法但不是调用的 JSON 原样保留、arguments 无法解析时整块留作正文、同名同参 id 一致、流式跨片还原、正文立即下发、半截标记流结束时当正文、非法块原样吐出、块前后正文保留、末尾半个标记扣住）。
     - 网关链路：`tests/test_gateway.py` 新增 5 项（用现成的假上游回放器，不联网）——非流式把 `<tool_call>` 正文还原成 `tool_calls` 且 `finish_reason=tool_calls`；请求没声明 `tools` 时同一段文本原样留在 `content`、`finish_reason=stop`；流式里被切成 `"<tool_"` + `'call>{...}'` + `"</tool_call>"` 三段也能还原（帧里先有 id + name、再拼出 arguments 增量，标记不漏给客户端，收尾 `tool_calls`）；上游断在半截标记上时整段当正文下发；Anthropic 出口变成 `tool_use` 块、`stop_reason=tool_use`。全量 1054 项通过（`python -m pytest tests -q`，pytest 退出码 0；仅 `test_deploy_template` 因本机 WSL bash 失败）。
 
+66. **网关跨域合池（F05 / F54 的合池部分）**（2026-12-19 02:30 起）：
+    - 单测：`tests/test_gateway.py` 6 项（默认 `merge` 时国内 + 国际都在候选里且带 `edition`；国际域名 `www.workbuddy.ai` 认成国际版、凭据坏掉时按国内版；`cn_first` 先只给国内、国内冷却后才回落国际；`off` 时国际账号不进候选、国内账号照旧；`/api/gateway` 保存策略并校验非法值 422；账号池健康的行带 `edition`）。全量 1060 项通过（`python -m pytest tests -q`，pytest 退出码 0；仅 `test_deploy_template` 因本机 WSL bash 失败）。
+    - 真实浏览器（临时数据目录，headless Chrome，深色主题）：开了网关、建了国内 / 国际两个 WorkBuddy 账号后打开「API 网关」页，「调度设置」里出现「国内 / 国际合池」下拉（默认「国内国际混在一个池」、三个选项齐全）；账号池健康表里国际号带「国际版」标记；把下拉改成「先用国内，国内都不可用才用国际」保存后，接口 `settings.gateway_cross_domain=cn_first`、toast「网关设置已保存」、页面重画后下拉仍是新值。8 项通过、截图核对（`%TEMP%\aicontrol-f05-gateway.png`）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -384,6 +388,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 当日守卫 + 窗口轮询（F14）：Qoder 的 10:05 来自公开实现（活动 10:00 刷新留 5 分钟），**没有真实 Qoder 账号**核对过下发时刻是否确实在这个点；跨天没验证（23 点后跑、窗口算到次日的情形没走过）；`checkin_after` 只接了 Qoder，其它平台（Trae 9074 之类的冷却）仍只给 `retry_after`。
 - 按令牌年龄续期（F16）：没有真实账号跑到过「满 15 天自动续一次」这一步（演示账号走 Mock，续期是桩返回）；老账号的 `credential_issued_at` 为空、实际用的是建号时间，这会把「建号很久但刚重新导入凭据」的账号提前判成到龄；连续两次续期失败时的退避没做（下一轮巡视会再试一次）；安卓 / Tauri 壳与多用户模式下后台巡视没实测。
 - 推理模型工具调用还原（F48）：没有任何真实推理模型（DeepSeek 系等）跑过，范例是按常见形态手写的；参考实现里那种全角竖线（`<|tool_call|>…<|/tool_call|>`）标记没认；还原后只改 `finish_reason` 与 `content`，不会校验 name 是否在请求声明的 tools 里；Codex 出口的还原只有代码审阅、没有用例。
+- 网关跨域合池（F05 / F54）：真实账号只在国内版（WorkBuddy `codebuddy.cn`）跑过，国际版账号没有真实凭据，`cn_first` 的回落路径只有回放验证；IPv4 / IPv6 地址族多池完全没做；`edition` 只能从凭据里推断，账号表没有独立列，面板也没有按版本筛选账号。
 
 ## 记录模板
 

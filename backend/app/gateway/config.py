@@ -14,12 +14,17 @@ from .. import config, db
 
 STRATEGIES = {"expire": "最早过期优先", "balance": "余额最多优先", "round": "轮询",
               "weighted": "加权随机（余额 × 成功率）", "p2c": "P2C（成功率 / 延迟二选一）"}
+# F05 / F54 跨域合池：同一平台的国内版与国际版账号怎么进池
+CROSS_DOMAIN = {"merge": "国内国际混在一个池", "cn_first": "先用国内，国内都不可用才用国际",
+                "off": "不混池，只走国内"}
 DEFAULT_POOL_ORDER = ["workbuddy", "trae", "qoder", "codearts", "badazi"]
 KNOWN_POOLS = ("workbuddy", "trae", "qoder", "codearts", "badazi")
 KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
         "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
         "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds",
-        "gateway_ip_allowlist", "gateway_probe_minutes", "gateway_extra_headers")
+        "gateway_ip_allowlist", "gateway_probe_minutes", "gateway_extra_headers",
+        # F05 / F54：同一平台国内 / 国际双域的合池策略
+        "gateway_cross_domain")
 DEFAULTS = {
     "gateway_enabled": False,
     "gateway_strategy": "expire",
@@ -36,6 +41,9 @@ DEFAULTS = {
     "gateway_probe_minutes": 30,
     # F51 对话隐私头：随每个上游请求带上的自定义头（头名 → 值），如 X-Private-Data；上游已设置的同名头不覆盖
     "gateway_extra_headers": {},
+    # merge 国内国际混在一个池里（老行为）；cn_first 先用国内、国内都不可用才用国际；
+    # off 不混池，只走国内（国际账号不进这个池）
+    "gateway_cross_domain": "merge",
 }
 
 # RFC 7230 的 token：头名只允许这些字符
@@ -133,6 +141,10 @@ def update(body: dict) -> dict:
             changes[key] = routes
         elif key == "gateway_extra_headers":
             changes[key] = clean_extra_headers(value)
+        elif key == "gateway_cross_domain":
+            if value not in CROSS_DOMAIN:
+                raise ValueError("gateway_cross_domain 只能是：" + " / ".join(CROSS_DOMAIN))
+            changes[key] = value
         elif key == "gateway_ip_allowlist":
             if not isinstance(value, list):
                 raise ValueError("gateway_ip_allowlist 要是 IP / CIDR 字符串数组")
@@ -232,7 +244,8 @@ def extra_headers() -> dict:
 
 
 def public() -> dict:
-    return {"settings": snapshot(), "strategies": STRATEGIES, "defaults": DEFAULTS, "ranges": RANGES,
+    return {"settings": snapshot(), "strategies": STRATEGIES, "cross_domain": CROSS_DOMAIN,
+            "defaults": DEFAULTS, "ranges": RANGES,
             "pools": DEFAULT_POOL_ORDER, "loopback": listen_is_loopback()}
 
 

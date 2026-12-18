@@ -169,6 +169,7 @@ def status() -> dict:
     settings = gw.public()
     state = pool.status()
     return {"enabled": gw.enabled(), "settings": settings["settings"], "strategies": settings["strategies"],
+            "cross_domain": settings["cross_domain"],
             "defaults": settings["defaults"], "ranges": settings["ranges"],
             "base_url": f"http://{_host()}/gateway", "loopback": settings["loopback"],
             "pools": state["pools"], "cooling": state["cooling"], "inflight": state["inflight"],
