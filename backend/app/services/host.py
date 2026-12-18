@@ -42,6 +42,8 @@ CAPABILITIES = {
     "gateway": ("OpenAI 兼容网关", "把账号池的额度以 OpenAI / Anthropic / Codex 兼容协议暴露给本机其他工具，"
                           "路径前缀 /gateway，默认关闭"),
     "browser_fallback": ("浏览器兜底", "站点只认浏览器会话、返回质询页或 HTML 时，用系统 Edge / Chrome 补上"),
+    "login_webview": ("应用内登录页", "安卓 App 在应用内打开平台登录页，登录后自动读取登录态并回到面板；"
+                                     "桌面端和浏览器模式改用系统浏览器登录"),
 }
 LATER = ()      # 后续期才做的能力：宿主再强也不可用（当前没有）
 
@@ -70,6 +72,7 @@ def capable(name: str) -> bool:
         "login_switch": windows and not android,
         "gateway": not android,
         "browser_fallback": not android,
+        "login_webview": android,       # 只有安卓壳带内置登录页（原生 LoginActivity）
     }.get(name, False)
 
 

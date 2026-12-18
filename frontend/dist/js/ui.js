@@ -172,6 +172,18 @@ const platformName = key => {
   return hit ? hit.name : key;
 };
 
+let _caps = null, _capsReq;
+// 宿主能力矩阵（GET /api/capabilities）：这台设备支持哪些能力。面板据此决定入口怎么摆——
+// 安卓上没有本机客户端导入，「浏览器登录」走应用内登录页（F100）而不是系统浏览器。
+// 拿不到（旧后端、接口出错）就当都支持：宁可照旧显示，也不凭空藏掉入口
+function getCapabilities(refresh = false) {
+  if (refresh || !_capsReq) {
+    _capsReq = API.capabilities().then(caps => (_caps = caps)).catch(() => { _capsReq = null; return null; });
+  }
+  return _capsReq;
+}
+function capOK(name) { return !(_caps && _caps.capabilities && _caps.capabilities[name] === false); }
+
 let _catalog = {}, _catalogReq;
 // 动作目录 + 成长中心设置：用到时取一次；设置改过后用 getActions(true) 重新取
 function getActions(refresh = false) {

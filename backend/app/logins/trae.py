@@ -102,6 +102,7 @@ class TraeLoginFlow(LoginFlow):
         self.http = JsonClient(transport)
         self._open = open_browser        # 测试里换成空函数；None 表示真的打开系统浏览器
         self._server = None
+        self.callback_url = ""           # 授权页登录后跳回的地址；外部宿主（安卓登录页）靠它认出回跳
 
     def start(self) -> None:
         if not DEVICE_ID.match(self.device_id):
@@ -113,6 +114,7 @@ class TraeLoginFlow(LoginFlow):
         self._server.flow = self
         threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
         port = self._server.server_address[1]
+        self.callback_url = f"http://127.0.0.1:{port}{CALLBACK_PATH}"
         # machine_id 只出现在登录链接里，代表"这份安装"；用的是数据目录里的固定标识，不每次登录换新号
         self.url = build_login_url(install_id().replace("-", ""), self.device_id, port)
         self.hint = "在浏览器里登录 Trae；登录完成后页面会自动跳回本机"

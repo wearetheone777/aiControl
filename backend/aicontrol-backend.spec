@@ -46,10 +46,11 @@ a = Analysis(
         "app.db_scope", "app.services.auth", "app.api.auth", "app.api.admin",
         # 浏览器兜底（P10）：系统浏览器启动、页面内请求、模板驱动的浏览器适配器、登录接口
         "app.channels.browser", "app.adapters.browser", "app.api.browser",
-        # 浏览器登录：各平台的登录流程与公共部件（回调监听、调试协议、登录窗口）
-        "app.services.login_service", "app.services.credential_service",
+        # 浏览器登录：各平台的登录流程与公共部件（回调监听、调试协议、登录窗口）；
+        # F100 的 logins.host（应用内登录页的宿主会话）与原生挂钩 services.device 只在安卓壳里被用到，一并列出
+        "app.services.login_service", "app.services.credential_service", "app.services.device",
         "app.logins.base", "app.logins.manager", "app.logins.installation", "app.logins.trae",
-        "app.logins.qoder", "app.logins.workbuddy", "app.logins.cdp", "app.logins.browser",
+        "app.logins.qoder", "app.logins.workbuddy", "app.logins.cdp", "app.logins.browser", "app.logins.host",
         # APScheduler / uvicorn 按字符串动态导入，显式列出防漏
         # （3.11 起 executors/default.py 并入了 base.py，旧名字会让打包多一条"找不到"的告警）
         "apscheduler.triggers.cron", "apscheduler.triggers.date", "apscheduler.jobstores.memory",

@@ -108,6 +108,8 @@ const API = {
   loginStatus: id => API.get('/api/login/status?session_id=' + encodeURIComponent(id)),
   loginCallback: (id, url) => API.post('/api/login/callback', { session_id: id, url }),
   cancelLogin: id => API.post('/api/login/cancel', { session_id: id }),
+  // F100 应用内登录页（安卓）：登录页被关掉、或当初没能打开时，让宿主再开一次
+  openLogin: id => API.post('/api/login/open', { session_id: id }),
   checkins: id => API.get('/api/checkins' + (id ? '?account_id=' + id : '')),
   runCheckin: id => API.post('/api/checkins/run' + (id ? '?account_id=' + id : '')),
   ledger: () => API.get('/api/credits/ledger'),

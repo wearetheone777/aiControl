@@ -363,6 +363,8 @@ function backupSummary(info) {
 // 安卓上没有桌面客户端，后端回的矩阵全是"不支持"，整张卡片不显示
 const FORM_NAME = { desktop: '桌面安装包', browser: '浏览器模式', android: '安卓 App' };
 const OS_NAME = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
+// 只属于安卓的能力（应用内登录页，F100）：这张卡片在安卓上本来就不显示，别处在桌面端报"不支持"
+const ANDROID_ONLY = new Set(['login_webview']);
 
 function capabilityRow(key, caps) {
   const meta = caps.labels[key];
@@ -431,7 +433,7 @@ function desktopCard(caps) {
     <div class="card-h"><span class="card-title">桌面能力</span><span class="card-hint">${esc(where)}</span></div>
     <div class="card-b">
       <p class="hint">除 HTTP 接口外的能力都依赖这台电脑上的客户端或系统接口。账号可以在「账号详情」里指定签到通道；这里的两个开关决定什么时候自动改走客户端。</p>
-      <div class="check-grid">${Object.keys(caps.labels).map(key => capabilityRow(key, caps)).join('')}</div>
+      <div class="check-grid">${Object.keys(caps.labels).filter(key => !ANDROID_ONLY.has(key)).map(key => capabilityRow(key, caps)).join('')}</div>
       <div class="section-h" style="margin-top:18px"><span>通道开关</span></div>
       <div class="check-grid">${flags}</div>
       <div class="section-h" style="margin-top:18px"><span>可接管的客户端</span>

@@ -4,6 +4,8 @@
 - 桌面（F74）：desktop_main.py 启动时把 AICTRL_HOST 设为 desktop，stdout 连着 Tauri 壳——系统通知
   打成一行 AIC_NOTIFY {"title": ..., "body": ...}，壳读到后弹出。不在壳里（浏览器模式、直接在
   终端里跑）时跳过。
+- 安卓应用内登录页（F100）：open_login / login_navigate / login_done 经 AppBridge 交给原生 LoginActivity。
+  老壳里没有这些方法（supports 先问一声）时，登录照旧走"后端自己开浏览器"那条路。
 """
 from __future__ import annotations
 
@@ -47,6 +49,16 @@ def _desktop_notify(title: str, text: str) -> bool:
         except (OSError, ValueError):      # 管道已经关了：壳在退出，通知没人收
             return False
     return True
+
+
+def supports(method: str) -> bool:
+    """原生壳有没有这个方法。安卓上后端和 Java 壳打进同一个 APK，正常总是同时升级；
+    这里仍然先问一声：壳里没有的方法，后端要走老路（把登录链接交给用户自己在浏览器里打开）。"""
+    try:
+        from java import jclass
+        return getattr(jclass(_BRIDGE), method, None) is not None
+    except Exception:
+        return False
 
 
 def notify(title: str, text: str) -> bool:
@@ -93,3 +105,19 @@ def status(summary: dict) -> bool:
 def reschedule() -> bool:
     """任务的调度时间变了，让原生壳重排后台作业。"""
     return call("rescheduleWork")
+
+
+def open_login(session_id: str, description: str) -> bool:
+    """请壳打开应用内登录页。description 是 logins.host.HostedLogin.describe() 的 JSON：
+    只有要打开的地址、要拦截的回跳地址、要读 Cookie 的地址和时限，没有凭据。"""
+    return call("openLogin", session_id, description)
+
+
+def login_navigate(session_id: str, url: str) -> bool:
+    """登录流程要让登录页访问一个地址（补建控制台会话），由壳把页面带过去。"""
+    return call("loginNavigate", session_id, url)
+
+
+def login_done(session_id: str, state: str, message: str) -> bool:
+    """这次登录有了结论，请壳关掉登录页。只告诉它成没成（ok / failed / cancelled）和一句话原因。"""
+    return call("loginDone", session_id, state, message)

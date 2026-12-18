@@ -3,6 +3,7 @@
 后端模块在导入时读取环境变量，所以必须先设好 AICTRL_* 再导入 app.server。
 本文件不依赖后端以外的任何东西，保证壳在服务启动失败时也能拿到明确的错误信息。
 """
+import json
 import os
 import socket
 import sys
@@ -113,6 +114,54 @@ def next_due() -> int:
             return 0
         local = datetime.fromisoformat(row["n"].replace(" ", "T"))
     return int(local.replace(tzinfo=ZoneInfo(TIMEZONE)).timestamp())
+
+
+NOT_RUNNING = "面板服务还没起来"
+
+
+def _running() -> bool:
+    """面板服务起来之前不导入后端模块：后端在导入时读环境变量（数据目录等），那时 _run 还没设好，
+    抢先导入会让这个进程里的后端一直用错的目录。进程被系统回收后又恢复了登录页时会碰上这种情况。"""
+    return status()["running"]
+
+
+def login_report(session_id: str, url: str, cookies_json: str) -> dict:
+    """应用内登录页（F100）：原生壳把登录页当前地址和 Cookie 快照交回后端。
+
+    cookies_json 是 JSON 数组，每项 {"name", "value", "url"}；url 是登录页当前地址。
+    总回 {"status": ok|pending|failed, "message": …}，不抛异常：壳那边只认这两个字段。
+    凭据只进后端，这里和接口一样不往回带。
+    """
+    if not _running():
+        return {"status": "pending", "message": NOT_RUNNING}     # 壳会隔两秒再报：服务起来了会话多半已不在，到时再收尾
+    try:
+        cookies = json.loads(cookies_json or "[]")
+    except ValueError:
+        cookies = []
+    return _login_call("host_complete", session_id, url or "", cookies if isinstance(cookies, list) else [])
+
+
+def login_cancel(session_id: str) -> dict:
+    """用户在登录页上点了取消（或按了返回）。登录恰好已经成功时后端不动结论，照样回 ok。"""
+    if not _running():
+        return {"status": "failed", "message": "登录会话不存在或已经结束，请重新发起"}
+    return _login_call("cancel", session_id)
+
+
+def _login_call(name: str, session_id: str, *args) -> dict:
+    from app.services import login_service
+
+    try:
+        return getattr(login_service, name)(session_id, *args)
+    except LookupError:
+        return {"status": "failed", "message": "登录会话不存在或已经结束，请重新发起"}
+    except login_service.LoginError as e:
+        return {"status": "failed", "message": str(e)}
+    except Exception as e:  # 没预料到的异常：记进运行日志（写盘前脱敏），给壳一句结论
+        from app.services import runlog
+
+        runlog.exception("login", "应用内登录页交回登录态时出错")
+        return {"status": "failed", "message": f"登录服务出错（{type(e).__name__}），请重新发起"}
 
 
 def run_due() -> str:

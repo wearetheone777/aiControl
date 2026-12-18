@@ -1,4 +1,11 @@
-"""浏览器登录：起一个登录流程，拿到凭据后写进账号（新建，或覆盖指定账号的凭据）。"""
+"""浏览器登录：起一个登录流程，拿到凭据后写进账号（新建，或覆盖指定账号的凭据）。
+
+两种走法，取决于宿主（F100）：
+  桌面 / 浏览器模式：后端自己拉起系统浏览器，面板轮询 GET /api/login/status；
+  安卓壳（只有应用内登录页）：后端不拉浏览器，把地址交给原生壳打开（HostedLogin），壳把登录页的
+  跳转和 Cookie 报回来（POST /api/login/complete，壳内直接走 bootstrap.login_report），
+  后端巡检进度、落库后通知壳关登录页。两种走法的 status / cancel 响应同形，面板不用区分。
+"""
 from __future__ import annotations
 
 import hashlib
@@ -15,10 +22,12 @@ from ..adapters.local import cookie_header
 from ..logins import manager
 from ..logins.base import OK, PENDING, LoginError
 from ..logins.browser import BrowserCookieFlow
+from ..logins.host import HostedCookieFlow, HostedLogin, normalize_cookies
 from ..logins.qoder import QoderLoginFlow
 from ..logins.trae import TraeLoginFlow
 from ..logins.workbuddy import WorkBuddyLoginFlow
-from . import checkin_service as cs, credential_service as creds
+from . import checkin_service as cs, credential_service as creds, device, runlog
+from . import host as host_service
 
 DUMATE_CONSOLE_URL = "https://console.bce.baidu.com/"
 # 直接打开 console 里的搭子页不是登录页；登录入口在 bce 通行证，登录后回跳到 console 域。
@@ -31,6 +40,8 @@ DUMATE_SETTLE_URLS = (
 )
 DOUBAO_URL = "https://www.doubao.com/"
 _SAFE_NAME = re.compile(r"[^0-9A-Za-z._-]+")
+HOSTED = "webview"       # start 响应里 host 字段的值：这次登录由应用内登录页完成（空串 = 后端自己开浏览器）
+HOSTED_HINT = "在应用内的登录页完成登录，登录完成后会自动回到面板"
 
 
 def _dumate_credential(cookies: list) -> dict:
@@ -58,27 +69,36 @@ def _profile_dir(platform: str, alias: str, account_id: int | None):
     return config.DATA_DIR / "browser-profiles" / platform / name
 
 
-def build_flow(platform: str, options: dict | None = None, account_id: int | None = None, alias: str = ""):
+def build_flow(platform: str, options: dict | None = None, account_id: int | None = None, alias: str = "",
+               in_app: bool = False):
+    """造登录流程。in_app=True 走应用内登录页：不拉系统浏览器、不开浏览器窗口，登录页和 Cookie 都由宿主负责。"""
     meta = (registry.get_platform(platform) or {}).get("login") or {}
     if not meta:
         raise LoginError(f"{registry.platform_name(platform)} 不支持浏览器登录")
     options = options or {}
     edition = str(options.get("edition") or "cn")
+    # 应用内登录页的流程不自己开浏览器：交给宿主的地址就是 self.url
+    open_in_app = (lambda url: None) if in_app else None
     if platform == "trae":
-        flow = TraeLoginFlow(device_id=options.get("device_id", ""))
+        flow = TraeLoginFlow(device_id=options.get("device_id", ""), open_browser=open_in_app) if in_app \
+            else TraeLoginFlow(device_id=options.get("device_id", ""))
     elif platform == "badazi":
-        flow = BrowserCookieFlow(DUMATE_URL, _profile_dir(platform, alias, account_id), DUMATE_WANT,
-                                 _dumate_credential, settle_urls=DUMATE_SETTLE_URLS,
-                                 settle_cookie=("BDUSS", "baidu.com"))
+        dumate = dict(settle_urls=DUMATE_SETTLE_URLS, settle_cookie=("BDUSS", "baidu.com"))
+        flow = HostedCookieFlow(DUMATE_URL, DUMATE_WANT, _dumate_credential, **dumate) if in_app else \
+            BrowserCookieFlow(DUMATE_URL, _profile_dir(platform, alias, account_id), DUMATE_WANT,
+                              _dumate_credential, **dumate)
     elif platform == "doubao":
         # 等到 sessionid 出现就算登录完成：签到要的就是这条会话 Cookie（参考实现：最少需要一个 sessionid 类 Cookie）
-        flow = BrowserCookieFlow(DOUBAO_URL, _profile_dir(platform, alias, account_id),
-                                 {"sessionid": "doubao.com"}, _doubao_credential)
+        want = {"sessionid": "doubao.com"}
+        flow = HostedCookieFlow(DOUBAO_URL, want, _doubao_credential) if in_app else \
+            BrowserCookieFlow(DOUBAO_URL, _profile_dir(platform, alias, account_id), want, _doubao_credential)
     elif platform == "qoder":
         # 设备号优先用本机客户端自己的；没有就用这份安装的固定标识
-        flow = QoderLoginFlow(edition, machine_id=options.get("machine_id") or local.qoder_machine_id(edition))
+        machine_id = options.get("machine_id") or local.qoder_machine_id(edition)
+        flow = QoderLoginFlow(edition, machine_id=machine_id, open_browser=open_in_app) if in_app else \
+            QoderLoginFlow(edition, machine_id=machine_id)
     elif platform == "workbuddy":
-        flow = WorkBuddyLoginFlow(edition)
+        flow = WorkBuddyLoginFlow(edition, open_browser=open_in_app) if in_app else WorkBuddyLoginFlow(edition)
     else:
         raise LoginError(f"{registry.platform_name(platform)} 的浏览器登录还没有接上")
     # 每个平台都把 platform 标到流程上：写新账号时靠它落库（BrowserCookieFlow 没有类级默认值，漏设会入库空平台）
@@ -88,8 +108,36 @@ def build_flow(platform: str, options: dict | None = None, account_id: int | Non
     return flow
 
 
+def in_app_login() -> bool:
+    """这台宿主用不用应用内登录页：安卓壳（能力矩阵 login_webview）且原生壳带 openLogin。"""
+    return host_service.capable("login_webview") and device.supports("openLogin")
+
+
+def _open_page(session: HostedLogin) -> bool:
+    return device.open_login(session.session_id, json.dumps(session.describe(), ensure_ascii=False))
+
+
+def _host_done(session: HostedLogin, status: str, message: str) -> None:
+    device.login_done(session.session_id, status, message)
+
+
+def _host_navigate(session: HostedLogin, url: str) -> None:
+    device.login_navigate(session.session_id, url)
+
+
+def _sweep() -> None:
+    """宿主登录的结论会留在登记表里等面板来读；一直没人读的（弹窗早关了）过一阵就清掉。"""
+    for session_id, flow in manager.entries():
+        if getattr(flow, "expired", None) and flow.expired():
+            manager.drop(session_id)
+
+
 def start(platform: str, options: dict | None = None, account_id: int | None = None, alias: str = "") -> dict:
-    flow = build_flow(platform, options, account_id, alias)
+    in_app = in_app_login()
+    if in_app:
+        flow = build_flow(platform, options, account_id, alias, in_app=True)
+    else:
+        flow = build_flow(platform, options, account_id, alias)
     try:
         flow.start()
     except LoginError:
@@ -97,8 +145,32 @@ def start(platform: str, options: dict | None = None, account_id: int | None = N
     except Exception as e:
         flow.close()
         raise LoginError(f"登录流程启动失败：{type(e).__name__}: {e}") from None
-    return {"session_id": manager.register(flow), "platform": platform, "kind": flow.kind,
-            "url": flow.url, "message": flow.hint, "expires_in": max(int(flow.deadline - time.time()), 0)}
+    info = {"session_id": "", "platform": platform, "kind": flow.kind,
+            "url": flow.url, "message": flow.hint, "expires_in": max(int(flow.deadline - time.time()), 0),
+            # 应用内登录页（F100）用到的三项；后端自己开浏览器时为空，面板照旧
+            "host": "", "callback": "", "cookie_urls": []}
+    if not in_app:
+        info["session_id"] = manager.register(flow)
+        return info
+    _sweep()
+    # 落库多半不在发起登录的那个请求里发生：巡检线程、宿主的报回线程都没有请求上下文。
+    # 记下发起人的 owner 作用域，HostedLogin 每次问进度前照它重新绑定（multi 模式下不绑，账号会落到 owner_id=0）
+    owner = db.current_owner(), db.current_write_owner()
+    session = HostedLogin(flow, _write_account, _host_done, _host_navigate,
+                          scope=lambda: db.owner_scope(owner[0], write_owner=owner[1]))
+    info["session_id"] = session.session_id = manager.register(session)
+    if _open_page(session):
+        info.update(host=HOSTED, callback=session.callback, cookie_urls=session.cookie_urls)
+        flow.hint = info["message"] = HOSTED_HINT
+    elif flow.kind == "cookie":
+        # Cookie 类平台的登录态只能从应用内登录页带回来：页面打不开就别让面板干等
+        manager.drop(session.session_id)
+        raise LoginError(f"应用内登录页没能打开：这台设备上 {registry.platform_name(platform)} 只能手填凭据")
+    else:
+        # 回跳到本机、设备授权轮询这两类在系统浏览器里一样能完成：退回"自己打开链接"
+        runlog.warn("login", "应用内登录页没能打开，这次登录改为在浏览器里打开链接")
+    session.watch()
+    return info
 
 
 def status(session_id: str) -> dict:
@@ -110,8 +182,15 @@ def status(session_id: str) -> dict:
     if result["status"] == PENDING:
         return result
     manager.drop(session_id)
-    if result["status"] != OK:
+    if result["status"] != OK or getattr(flow, "settled", False):
+        # 失败的结论不写库；宿主登录的结论是巡检线程落过库的，这里只把它交给面板
         return result
+    return _write_account(flow, result)
+
+
+def _write_account(flow, result: dict) -> dict:
+    """拿到凭据的结论写进账号（新建，或覆盖 flow.account_id 指定的账号），带上一次测试连接的结果。
+    响应里不带回凭据：它只进加密存储。"""
     credential = security.encrypt(json.dumps(result.pop("credential"), ensure_ascii=False))
     name = flow.alias or result.get("label") or registry.platform_name(flow.platform)
     if flow.account_id:
@@ -128,6 +207,34 @@ def status(session_id: str) -> dict:
     return result
 
 
+def host_complete(session_id: str, url: str, cookies=None) -> dict:
+    """宿主把登录页的当前地址和 Cookie 快照交回来（安卓壳：bootstrap.login_report；也可走接口）。
+    回给宿主的只有进度：凭据只进加密存储。"""
+    flow = manager.get(session_id)
+    if flow is None:
+        raise LookupError(session_id)
+    if not hasattr(flow, "report"):
+        raise LoginError("这次登录不是由应用内登录页发起的")
+    return flow.report(url or "", normalize_cookies(cookies))
+
+
+def reopen(session_id: str) -> dict:
+    """让宿主再打开一次应用内登录页（页面被关掉了、或当初没能打开时）。"""
+    flow = manager.get(session_id)
+    if flow is None:
+        raise LookupError(session_id)
+    if not isinstance(flow, HostedLogin):
+        raise LoginError("这次登录不是由应用内登录页发起的")
+    if flow.settled:
+        raise LoginError("这次登录已经结束，请重新发起")
+    if time.time() > flow.deadline:
+        # 巡检还没来得及报超时：这时重开登录页，用户刚开始填就会被超时收掉，直接让他重新发起
+        raise LoginError("这次登录已经超时，请重新发起")
+    if not _open_page(flow):
+        raise LoginError("应用内登录页没能打开，请重新发起")
+    return {"ok": True, "message": "登录页已打开"}
+
+
 def submit_callback(session_id: str, value: str) -> dict:
     flow = manager.get(session_id)
     if flow is None:
@@ -140,6 +247,10 @@ def cancel(session_id: str) -> dict:
     flow = manager.get(session_id)
     if flow is None:
         raise LookupError(session_id)
+    if hasattr(flow, "report"):
+        # 宿主登录多半是在登录页上点的取消：面板那边的轮询还在跑，把"已取消"的结论留给它读一次
+        flow.cancel()
+        return {"ok": True, "message": "已取消"}
     manager.drop(session_id)
     flow.cancel()
     return {"ok": True, "message": "已取消"}

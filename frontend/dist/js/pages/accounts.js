@@ -175,7 +175,7 @@ async function batchCheckinStream(ids, label = '批量签到') {
 async function pageAccounts() {
   const [accts, groups, trashCount] = await Promise.all([
     API.accounts(), API.accountGroups().catch(() => ({ groups: [], tags: [] })),
-    API.trashList().then(t => t.length).catch(() => 0)]);
+    API.trashList().then(t => t.length).catch(() => 0), getCapabilities()]);
   // 清理已经不存在的勾选（账号被删 / 换页后）
   const alive = new Set(accts.map(a => a.id));
   [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
@@ -265,7 +265,7 @@ async function pageAccounts() {
         </span>
         <button class="btn sm ghost" data-act="export-accounts-csv">${Icon('send', 13)}导出 CSV</button>
         <button class="btn sm ghost" data-act="open-trash" title="删除的账号在这里恢复或彻底删除">${Icon('file', 13)}回收站${trashCount ? ` (${trashCount})` : ''}</button>
-        ${canUseHost() ? `<button class="btn sm" data-act="scan-all">${Icon('sparkles', 13)}发现本机账号</button>` : ''}
+        ${canUseHost() && capOK('local_import') ? `<button class="btn sm" data-act="scan-all">${Icon('sparkles', 13)}发现本机账号</button>` : ''}
         <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button>
       </span></div>
     <div class="card-b" style="padding-top:8px">${accts.length ? filterBar + batchBar(shown, accts.length) : ''}${listHtml}</div>
@@ -540,16 +540,20 @@ function loginEditionField(p) {
 }
 
 // 两种免手填的方式放在同一个区块里：读本机客户端的登录态、在浏览器里登录后自动写入。
-// target 有值时写入已有账号（覆盖凭据），否则属于"添加账号"流程
+// target 有值时写入已有账号（覆盖凭据），否则属于"添加账号"流程。
+// 按宿主能力摆入口：没有本机客户端的宿主（安卓）不显示导入；「浏览器登录」在哪儿打开由后端决定
+// （安卓壳是应用内登录页，见 waitingMarkup），按钮名不变
 function loginOptionsBox(p, target) {
-  if (!p || !canUseHost() || (!p.local_import && !p.login)) return '';
+  if (!p) return '';
+  const canImport = !!p.local_import && capOK('local_import');
+  if (!canUseHost() || (!canImport && !p.login)) return '';
   const t = target ? ` data-target="${target}"` : '';
   const buttons = [
-    p.local_import ? `<button class="btn sm" data-act="scan-local"${t}>${Icon('sparkles', 13)}从本机客户端导入</button>` : '',
+    canImport ? `<button class="btn sm" data-act="scan-local"${t}>${Icon('sparkles', 13)}从本机客户端导入</button>` : '',
     p.login ? `<button class="btn sm primary" data-act="start-login"${t}>${Icon('play', 13)}浏览器登录</button>` : '',
   ].filter(Boolean).join('');
   const hints = [
-    p.local_import && '读取这台电脑上已登录客户端的登录态（只读，不改客户端文件）',
+    canImport && '读取这台电脑上已登录客户端的登录态（只读，不改客户端文件）',
     p.login && p.login.hint,
   ].filter(Boolean).join('；');
   return `<div class="local-import" data-platform="${esc(p.key)}">${loginEditionField(p)}${buttons}
@@ -568,7 +572,7 @@ function renderAddPlatform() {
 }
 
 async function openAddAccount() {
-  await getPlatforms();
+  await Promise.all([getPlatforms(), getCapabilities()]);
   openModal('添加账号', `
     <label class="field">平台<select id="add-platform" data-change="add-platform">${platformOptions()}</select></label>
     <div id="add-platform-body"></div>
@@ -585,12 +589,13 @@ async function openAddAccount() {
 }
 
 async function openCredentialEditor(id) {
-  const [accts] = await Promise.all([API.accounts(), getPlatforms()]);
+  const [accts] = await Promise.all([API.accounts(), getPlatforms(), getCapabilities()]);
   const a = accts.find(x => x.id === id);
   if (!a) return toast('账号不存在', 'err');
   const p = _platforms.find(x => x.key === a.platform);
+  const other = canUseHost() ? `，或者用浏览器登录${capOK('local_import') ? ' / 本机客户端导入' : ''}覆盖` : '';
   openModal(`更新凭据 · ${a.alias}`, `
-    <p class="hint">已保存的凭据不会回显：在下面重新填写${canUseHost() ? '，或者用浏览器登录 / 本机客户端导入覆盖' : ''}。</p>
+    <p class="hint">已保存的凭据不会回显：在下面重新填写${other}。</p>
     ${loginOptionsBox(p, a.id)}
     <div class="form-grid" id="add-cred">${credentialFields(p)}</div>
     <div class="form-foot stick"><button class="btn" data-act="close-modal">取消</button>
@@ -688,7 +693,15 @@ async function discoverImport(btn) {
 }
 
 // ---------------------------------------------------------------- 浏览器登录
+// s.host === 'webview'：这次登录在应用内登录页里进行（安卓壳，F100）。登录页由壳打开、盯着，
+// 这里不需要登录链接，也不需要粘回调链接；页面被关掉时可以让宿主再开一次
 function waitingMarkup(s) {
+  if (s.host === 'webview') {
+    return `<div class="login-wait">
+    <p class="hint" data-role="status">${esc(s.message)}</p>
+    <div><button class="btn sm" data-act="reopen-login">${Icon('refresh', 14)}重新打开登录页</button>
+      <button class="btn sm ghost" data-act="cancel-login">取消登录</button></div></div>`;
+  }
   return `<div class="login-wait">
     <p class="hint" data-role="status">${esc(s.message)}</p>
     <div class="field">登录链接（浏览器没有自动打开时，复制到浏览器里打开）
@@ -720,6 +733,8 @@ async function startLogin(btn) {
   box.querySelector('.scan-result').innerHTML = waitingMarkup(session);
   box.dataset.session = session.session_id;
   delete box.dataset.done;
+  // 应用内登录页（安卓壳）：登录在另一个页面上进行，面板这边只剩轮询进度；提示一声登录页已经打开了
+  if (session.host === 'webview') toast('登录页已打开');
   pollLogin(box, session.session_id);
 }
 
@@ -750,6 +765,7 @@ async function handleLoginResult(box, r) {
   if (r.status === 'failed') {
     panel.querySelector('[data-role=status]').textContent = `${r.message}。可以重新点「浏览器登录」`;
     panel.querySelector('[data-act=cancel-login]')?.remove();
+    panel.querySelector('[data-act=reopen-login]')?.remove();        // 应用内登录页那次已经结束了
     panel.querySelector('[data-role=callback]')?.closest('.field')?.remove();     // 会话已结束，再粘也没有用
     return;
   }
@@ -767,9 +783,15 @@ async function handleLoginResult(box, r) {
 
 async function cancelLogin(btn) {
   const box = btn.closest('.local-import');
+  const session = box.dataset.session;
   try {
-    await API.cancelLogin(box.dataset.session);
+    await API.cancelLogin(session);
     if (box.dataset.done) return;                 // 取消请求还在路上时登录恰好成功了：以成功为准
+    // 应用内登录页那一次（安卓壳）：取消时登录恰好已经有了结论，后端会留着它等面板读——读得到"已成功"就以它为准，
+    // 账号已经建了，不能报成"已取消"。读不到（自己开浏览器那一路，取消后会话就作废了）照旧
+    const verdict = await API.loginStatus(session).catch(() => null);
+    if (box.dataset.done) return;
+    if (verdict && verdict.status === 'ok') return handleLoginResult(box, verdict);
     box.dataset.done = '1';
     box.querySelector('.login-wait')?.remove();
     toast('已取消登录');
@@ -782,8 +804,18 @@ async function copyLoginUrl(btn) {
   catch { input.select(); toast('请按 Ctrl+C 复制选中的链接'); }
 }
 
-function openLoginUrl(btn) {
+async function openLoginUrl(btn) {
   window.open(btn.parentElement.querySelector('input').value, '_blank');
+}
+
+// 应用内登录页被关掉了（切回面板、系统回收）：让宿主对着同一个会话再开一次，登录进度不丢
+async function reopenLogin(btn) {
+  const box = btn.closest('.local-import');
+  if (box.dataset.done) return toast('这次登录已经结束，请重新点「浏览器登录」', 'err');
+  try {
+    await withLoading(btn, () => API.openLogin(box.dataset.session));
+    toast('登录页已打开');
+  } catch (err) { toast(err.message, 'err'); }
 }
 
 async function pasteCallback(btn) {

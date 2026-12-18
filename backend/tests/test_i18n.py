@@ -20,6 +20,7 @@ RUNTIME_JOINED = {
     "当前积分（平台实时）": "pages/accounts.js 账号详情：'当前积分' + 条件里的'（平台实时）'",
     "已保存的凭据不会回显：在下面重新填写。": "pages/accounts.js 更新凭据弹窗，条件为空时",
     "已保存的凭据不会回显：在下面重新填写，或者用浏览器登录 / 本机客户端导入覆盖。": "pages/accounts.js 更新凭据弹窗，条件成立时",
+    "已保存的凭据不会回显：在下面重新填写，或者用浏览器登录覆盖。": "pages/accounts.js 更新凭据弹窗，宿主读不了本机客户端（安卓）时，F100",
     "版本：国内版": "pages/accounts.js 发现本机账号：'版本：' + EDITION_NAME",
     "版本：国际版": "pages/accounts.js 发现本机账号：'版本：' + EDITION_NAME",
 }

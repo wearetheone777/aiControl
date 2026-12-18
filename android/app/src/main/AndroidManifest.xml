@@ -30,6 +30,16 @@
             </intent-filter>
         </activity>
 
+        <!-- 应用内登录页（F100）：平台登录页在应用内打开，登录后把登录态交回后端。
+             不导出：只由本应用里的后端发起（AppBridge.openLogin） -->
+        <activity
+            android:name=".LoginActivity"
+            android:exported="false"
+            android:label="@string/login_title"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode" />
+
         <!-- specialUse：常驻运行本地面板与定时签到，不属于系统列举的任何现成类型 -->
         <service
             android:name=".ServerService"

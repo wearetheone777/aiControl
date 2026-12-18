@@ -77,6 +77,16 @@ final class PythonBridge {
         return bootstrap().callAttr("run_due").toString();
     }
 
+    /** 应用内登录页（F100）：交回登录页当前地址和 Cookie 快照（JSON 数组）。回 {status, message}，没有凭据。 */
+    static PyObject loginReport(String sessionId, String url, String cookies) {
+        return bootstrap().callAttr("login_report", sessionId, url, cookies);
+    }
+
+    /** 用户在登录页上取消了。 */
+    static void loginCancel(String sessionId) {
+        bootstrap().callAttr("login_cancel", sessionId);
+    }
+
     static void stop() {
         try {
             bootstrap().callAttr("stop");

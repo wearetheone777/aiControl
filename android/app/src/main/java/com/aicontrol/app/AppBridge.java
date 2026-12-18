@@ -44,4 +44,30 @@ public class AppBridge {
             new Handler(Looper.getMainLooper()).post(() -> Schedule.refresh(app));
         }
     }
+
+    // ---- 应用内登录页（F100）。后端入口：app/services/device.py。三个方法都只把事情交给主线程，
+    //      不在 Python 的调用栈里开界面：登录页那边报回时又要调 Python，同一个线程套进去会卡死。
+
+    /** 打开登录页。description 是 JSON：要打开的地址、要盯的回跳地址、要读 Cookie 的地址、时限——没有凭据。 */
+    public static boolean openLogin(String sessionId, String description) {
+        if (app == null) {
+            return false;
+        }
+        new Handler(Looper.getMainLooper()).post(() -> LoginActivity.open(app, sessionId, description));
+        return true;
+    }
+
+    /** 登录流程要让登录页访问一个地址（补建会话 Cookie）。 */
+    public static void loginNavigate(String sessionId, String url) {
+        if (app != null) {
+            new Handler(Looper.getMainLooper()).post(() -> LoginActivity.navigate(sessionId, url));
+        }
+    }
+
+    /** 这次登录有了结论，请登录页收尾。status 是 ok / failed / cancelled。 */
+    public static void loginDone(String sessionId, String status, String message) {
+        if (app != null) {
+            new Handler(Looper.getMainLooper()).post(() -> LoginActivity.done(sessionId, status, message));
+        }
+    }
 }

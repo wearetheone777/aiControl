@@ -446,6 +446,7 @@ const ACT = {
   'discover-import': el => discoverImport(el),
   'start-login': el => startLogin(el),
   'cancel-login': el => cancelLogin(el),
+  'reopen-login': el => reopenLogin(el),
   'copy-login-url': el => copyLoginUrl(el),
   'open-login-url': el => openLoginUrl(el),
   'paste-callback': el => pasteCallback(el),
@@ -1204,10 +1205,11 @@ function refreshHealth() {
   API.health().then(() => setHealth(true)).catch(() => setHealth(false));
 }
 function refreshCapabilities() {
-  API.capabilities().then(caps => {
+  getCapabilities().then(caps => {
+    if (!caps) return;
     const nav = document.getElementById('nav-switcher');
     if (nav) nav.hidden = (AUTH.mode === 'multi' && !isAdmin()) || !(caps && caps.capabilities && caps.capabilities.login_switch);
-  }).catch(() => {});
+  });
 }
 
 document.getElementById('btn-password').addEventListener('click', () => {

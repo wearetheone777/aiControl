@@ -5,4 +5,15 @@
     <string name="service_text">定时签到与积分过期提醒已开启</string>
     <string name="channel_service">签到服务</string>
     <string name="channel_alert">过期预警</string>
+    <!-- 应用内登录页（F100） -->
+    <string name="login_title">登录</string>
+    <string name="login_cancel">取消</string>
+    <string name="login_retry">重试</string>
+    <string name="login_hint">请在本页完成登录，完成后会自动回到面板；扫码、验证码需要你自己完成。</string>
+    <string name="login_saving">登录成功，正在保存登录态…</string>
+    <string name="login_done">登录成功</string>
+    <string name="login_failed">登录没有完成</string>
+    <string name="login_timeout">等待登录超时，请回到面板重新发起</string>
+    <string name="login_load_failed">登录页加载失败</string>
+    <string name="login_load_failed_text">请检查网络后重试，或者回到面板重新发起。</string>
 </resources>

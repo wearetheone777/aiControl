@@ -23,6 +23,12 @@ def get(session_id: str):
         return _FLOWS.get(session_id)
 
 
+def entries() -> list[tuple[str, object]]:
+    """当前登记的全部会话（快照）。宿主登录的结论会留到面板来读，login_service 靠它清理没人读的。"""
+    with _LOCK:
+        return list(_FLOWS.items())
+
+
 def drop(session_id: str) -> None:
     with _LOCK:
         flow = _FLOWS.pop(session_id, None)
