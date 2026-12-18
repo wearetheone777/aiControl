@@ -8,7 +8,8 @@ const RUN_NAME = { success: '全部完成', partial: '部分完成', failed: '�
 const MODE_NAME = { off: '关闭', inspect: '只查不做', auto: '自动执行' };
 const MODE_LEVEL = { off: 0, inspect: 1, auto: 2 };
 // 成长中心里"只查不做"的子项查到了可做的事、但按设置没有执行：和"本来就没得做"分开显示
-const inspected = u => u.result === 'already' && !!u.detail?.actionable;
+// （执行日志里的结果把它放在 detail.actionable，实时进度的事件把它放在顶层）
+const inspected = u => u.result === 'already' && !!(u.actionable ?? u.detail?.actionable);
 const resultTag = u => tag(inspected(u) ? 'dry_run' : u.result, inspected(u) ? '只查未做' : (RESULT_NAME[u.result] || u.result));
 const growthName = key => (_catalog.growth?.items || []).find(i => i.key === key)?.name || key;
 // 任务编辑弹窗两次 change 事件之间要记住的状态：各动作原来的平台、已选的成长中心子项
@@ -38,7 +39,7 @@ async function pageTasks() {
         <label class="switch" title="${t.enabled ? '停用任务' : '启用任务'}"><input type="checkbox" data-act="toggle" data-id="${t.id}"${t.enabled ? ' checked' : ''}><i></i></label>
         <button class="btn sm" data-act="edit-task" data-id="${t.id}">${Icon('file', 14)}编辑</button>
         <button class="btn sm" data-act="logs" data-id="${t.id}">日志</button>
-        <button class="btn sm primary" data-act="run-task" data-id="${t.id}">${Icon('play', 13)}立即运行</button>
+        <button class="btn sm primary" data-act="run-task" data-id="${t.id}" data-name="${esc(t.name)}">${Icon('play', 13)}立即运行</button>
       </div>
     </div>`;
   }).join('');
@@ -279,6 +280,135 @@ async function useTemplate(btn) {
     toast(`已创建「${task.name}」`);
     await render(current);
   } catch (err) { toast(err.message, 'err'); }
+}
+
+// ---------------------------------------------------------------- 立即执行（实时进度）
+// F12 后续：「立即执行」不再等整个任务跑完才出结果，而是走进度弹窗（外壳在 pages/progress.js，和批量签到共用）：
+// 走 /api/tasks/{id}/run-stream，每出一条结果画一行。执行本身还是服务端那一条 run_task（和定时、同步接口同一个）。
+//
+// 行 = 账号 × 动作，按任务的动作顺序排。state：wait 等待中 / run 执行中 / done 已出结果 / skip 没有执行到 /
+// unknown 断开时正在跑、结果没收到。成长中心这类一个账号出多条子项的动作：主行是这一组的汇总，每条子项各占一行
+// 缩进在下面、不计进进度。结果徽标是 F13 的七态（和账号页、批量签到弹窗同一套文字，事件里带 state_text）；
+// 另有两种七态表达不了的，沿用执行日志里的叫法：当天已有结论没再跑的、成长中心「只查未做」的。
+// 补跑：outcome 是 pending 的项等任务阶梯补跑；排没排上（过了截止时间 / 次数用完）要等汇总事件才知道，
+// 所以「待补跑」「今天不再补跑」的标记在收到 done 之后才落上去。
+let _retryPlanned;                 // undefined 还没收到汇总；true 排了补跑；false 今天不再补跑
+
+function taskRow(item, state, r) {
+  const account = item.id != null;                 // 不针对单个账号的项（过期检查、未知动作、无匹配账号）没有账号
+  const what = item.target ? `${item.action_name}·${item.target_name}` : (item.action_name || item.action);
+  const lead = item.sub                           // 子项行：不重复头像和账号，只写这一条是什么
+    ? `<div class="row-main"><b>${esc(item.target_name || what)}</b><small>${esc(item.action_name)} · 第 ${item.unit + 1} 项</small></div>`
+    : `${avatar(item.alias || what, String(item.key))}
+      <div class="row-main"><b${account ? ' data-i18n-skip' : ''}>${esc(item.alias || what)}</b><small>${esc([item.platform ? platformName(item.platform) : '', what].filter(Boolean).join(' · '))}</small></div>`;
+  let pts = '';
+  if (state === 'done' && !r.skipped && r.gained_points) pts = r.gained_points > 0
+    ? `<span class="pts">+${r.gained_points}<small>积分</small></span>` : `<span class="pts danger">${r.gained_points}<small>积分</small></span>`;
+  let status;
+  if (state === 'wait') status = tag('none', '等待中');
+  else if (state === 'run') status = `<span class="tag accent bp-run"><span class="spinner"></span>执行中</span>`;
+  else if (state === 'skip') status = tag('none', '未执行');
+  else if (state === 'unknown') status = tag('orange', '结果未收到，见执行日志');
+  else if (r.skipped) status = `<span class="bp-res">${tag('skipped', '已有结论，未重复执行')}<small>${esc(r.message || '')}</small></span>`;
+  else if (r.multi) status = `<span class="bp-res">${tag(r.tone, r.label)}<small>${esc(r.note)}</small></span>`;
+  else if (inspected(r)) status = `<span class="bp-res">${tag('dry_run', '只查未做')}<small>${esc(r.message || '')}</small></span>`;
+  else {
+    // 七态徽标：状态文字以后端 state_text 为准（限流 N 分钟 / 待确认 / 未开窗），限流的挂上到点时间会倒数
+    const mark = r.outcome === 'pending' && _retryPlanned !== undefined
+      ? `<span class="tp-note${_retryPlanned ? '' : ' off'}">${_retryPlanned ? '待补跑' : '今天不再补跑'}</span>` : '';
+    status = `<span class="bp-res">${stateTag({ today_state: r.state, today_state_kind: r.state_kind, today_state_text: r.state_text, today_retry_at: r.retry_at })}${mark}<small title="${esc(r.message || '')}">${esc(r.message || '')}</small></span>`;
+  }
+  return `<div class="row bp-row tp-row${item.sub ? ' sub' : ''} ${state}">${lead}${pts}${status}</div>`;
+}
+
+// 一个账号 × 动作的多条子项收齐后，主行画汇总：徽标取最差的一档，说明里是各档的数量
+function groupSummary(group) {
+  const list = group.list.filter(Boolean);
+  const ok = list.filter(e => e.ok).length;
+  const pending = list.filter(e => e.outcome === 'pending').length;
+  const failed = list.length - ok - pending;
+  const retryText = _retryPlanned === false ? '今天不再补跑' : '待补跑';
+  const note = [`共 ${group.units} 项`, `成功 ${ok}`];
+  if (pending) note.push(`${retryText} ${pending}`);
+  if (failed) note.push(`失败 ${failed}`);
+  return { multi: true, label: failed ? '失败' : (pending ? retryText : '已完成'), tone: failed ? 'failed' : (pending ? 'orange' : 'ok'),
+    note: note.join(' · '), gained_points: list.reduce((sum, e) => sum + (e.skipped ? 0 : e.gained_points), 0) };
+}
+
+// 汇总里"几点补跑"：和同步接口那句话（执行完成：…，N 项将于 HH:MM 补跑）同一个口径
+const retryTime = ev => fmtDT(ev.retry_at).slice(11);
+
+async function runTaskStream(id, name = '') {
+  const heading = n => (n ? `任务「${n}」 · 立即执行` : '任务 · 立即执行');
+  const leftovers = { wait: 'skip', run: 'unknown' };     // 没跑到 / 断开时正在跑的行：收场时标清楚，不留「等待中」「执行中」
+  const logsButton = `<button class="btn sm" data-act="logs" data-id="${id}">${Icon('file', 14)}执行日志</button>`;
+  const view = openProgress({
+    title: heading(name), row: taskRow, label: '任务执行', wide: true, extra: logsButton, stackHead: true, leftovers,
+    hint: '逐个账号、逐个动作执行，出一条结果显示一条；账号之间按「错峰」设置等待',
+    stopped: v => `已停止：已出结果 ${v.done} 项，后面的没有执行`,
+    lost: v => ({ headline: v.done ? `连接中断：已出结果 ${v.done} 项，其余见执行日志` : '连接中断，没有拿到结果',
+      toast: `任务执行：连接中断，已出结果 ${v.done} 项` }),
+  });
+  _retryPlanned = undefined;
+  const groups = new Map();                // key → { units, list }：这个账号 × 动作收到的结果（多子项的先攒着）
+  const markRetry = () => {                // 汇总事件到了：等补跑的行标上到底还补不补（重画一遍即可）
+    groups.forEach((group, key) => {
+      if (!group.list.some(e => e && e.outcome === 'pending')) return;
+      if (group.units > 1) {
+        view.update(key, 'done', groupSummary(group));
+        group.list.forEach((e, i) => e && view.update(`${key}#${i}`, 'done', e));
+      } else view.update(key, 'done', group.list[0]);
+    });
+  };
+  await view.run(`/api/tasks/${id}/run-stream`, {}, ev => {
+    if (ev.type === 'start') {
+      if (ev.name) view.title(heading(ev.name));
+      view.setRows(ev.queue);                    // 预估队列：先列出「等待中」，实际结果以推上来的为准
+      view.tick();
+    } else if (ev.type === 'running') {
+      if (!view.update(ev.key, 'run')) view.add(ev, 'run', undefined, { beforeIndex: ev.index });
+    } else if (ev.type === 'result') {
+      const group = groups.get(ev.key) || { units: 1, list: [] };
+      group.units = Math.max(group.units, ev.units || 1);
+      group.list[ev.unit] = ev;
+      groups.set(ev.key, group);
+      if (group.units > 1) {                     // 一个账号 × 动作的多条子项：每条各占一行，接在前一条后面，不计进度
+        const key = `${ev.key}#${ev.unit}`;
+        if (!view.has(key)) {
+          view.add({ ...ev, key, sub: true }, 'done', ev,
+            { after: ev.unit > 0 ? `${ev.key}#${ev.unit - 1}` : ev.key, uncounted: true });
+        }
+        if (group.list.filter(Boolean).length >= group.units) {      // 收齐了：主行画这一组的汇总
+          const summary = groupSummary(group);
+          if (!view.update(ev.key, 'done', summary)) view.add(ev, 'done', summary, { beforeIndex: ev.index });
+        }
+      } else if (!view.update(ev.key, 'done', ev)) {
+        view.add(ev, 'done', ev, { beforeIndex: ev.index });   // 不在预估里的（未知动作、无匹配账号）：按动作顺序插
+      }
+      view.tick();
+    } else if (ev.type === 'done') {
+      _retryPlanned = !!ev.retry_at;
+      markRetry();
+      // 成 / 败 / 待补跑：汇总里的 failed 把等补跑的也算在里头，这里拆开说，三个数不重复
+      const counts = [`成功 ${ev.ok}`, `失败 ${ev.failed - ev.pending}`];
+      if (ev.pending) counts.push(`待补跑 ${ev.pending}`);
+      counts.push(`共 ${ev.total}${ev.skipped ? `（另有 ${ev.skipped} 项当天已有结论，未重复执行）` : ''}`);
+      const retry = ev.retry_at ? `${ev.pending} 项将于 ${retryTime(ev)} 补跑`
+        : (ev.pending ? `${ev.pending} 项没完成，今天不再补跑` : '');
+      const done = `执行完成：${RUN_NAME[ev.status] || ev.status}`;
+      view.finish({
+        headline: ev.aborted ? `已中止：${counts.join(' · ')}` : [done, ...counts, retry].filter(Boolean).join(' · '),
+        toast: ev.aborted ? `任务已中止：成功 ${ev.ok} 失败 ${ev.failed} 共 ${ev.total}`
+          : `${done}${ev.retry_at ? `，${ev.pending} 项将于 ${retryTime(ev)} 补跑` : ''}`,
+        toastType: ev.status === 'failed' ? 'err' : 'ok', leftovers,
+      });
+      if (!ev.aborted) view.fill();              // 没轮到的行已标「未执行」：进度条按真正跑了的算到头
+    } else if (ev.type === 'busy') {
+      view.finish({ headline: ev.message, toast: ev.message, toastType: 'err', extra: '' });
+    } else if (ev.type === 'error') {
+      view.finish({ headline: `出错：${ev.message}`, toast: ev.message, toastType: 'err', leftovers });
+    }
+  });
 }
 
 // ---------------------------------------------------------------- 执行日志

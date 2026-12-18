@@ -75,9 +75,13 @@ def _now() -> datetime:
     return config.now()
 
 
-def label(state: str, seconds: int = 0, code: str = "") -> str:
-    """带倒计时的状态文字：限流说还剩几分钟，待确认说几分钟后复核，未开窗说几分钟后补跑。"""
-    text = STATES.get(state, state)
+def label(state: str, seconds: int = 0, code: str = "", *, done_text: str = "已签") -> str:
+    """带倒计时的状态文字：限流说还剩几分钟，待确认说几分钟后复核，未开窗说几分钟后补跑。
+
+    done_text 是 ok 态的文字：账号页说「已签」；任务进度里签到以外的动作（刷新余额、领奖励…）成了也是这一态，
+    换成「已完成」更贴切——状态还是同一个，只是叫法不同。
+    """
+    text = done_text if state == "ok" else STATES.get(state, state)
     if state == "limited":
         if str(code or "") in WINDOW_CODES:          # 平台活动还没到开放时间，和"被限流"分开说
             return f"未开窗 {span(seconds)}" if seconds > 0 else "未开窗（可再试）"
@@ -102,11 +106,11 @@ def kind_of(state: str, code: str = "") -> str:
 
 
 def describe(result: str | None, code: str = "", retry_after: int = 0, finished_at=None,
-             now: datetime | None = None, checkin_after=None) -> dict:
+             now: datetime | None = None, checkin_after=None, *, done_text: str = "已签") -> dict:
     """一条签到结果 → {state, text, retry_after, retry_at}；retry_at 是到点再试的绝对时间。
 
     checkin_after 是适配器 / 守卫给的"开窗时刻"（绝对时间），有它就以它为准——比"跑完 + N 秒"
-    更准，进程重启后也还指得对。
+    更准，进程重启后也还指得对。done_text 只管 ok 态叫什么（见 label）。
     """
     state = state_of(result, code)
     current = now or _now()
@@ -119,5 +123,5 @@ def describe(result: str | None, code: str = "", retry_after: int = 0, finished_
     if opens is not None:
         seconds = max(0, int((opens - current).total_seconds()))
         retry_at = opens.isoformat(timespec="seconds") if seconds > 0 else None
-    return {"state": state, "kind": kind_of(state, code), "text": label(state, seconds, code),
+    return {"state": state, "kind": kind_of(state, code), "text": label(state, seconds, code, done_text=done_text),
             "retry_after": seconds, "retry_at": retry_at}

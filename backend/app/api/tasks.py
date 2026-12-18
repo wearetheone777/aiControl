@@ -1,15 +1,18 @@
-"""任务可视化 API：任务的增删改查、立即运行、补跑的取消，以及各次运行的动作结果。"""
+"""任务可视化 API：任务的增删改查、立即运行（含实时进度）、补跑的取消，以及各次运行的动作结果。"""
 from __future__ import annotations
 
 import json
+import queue
+import threading
 
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 
 from .. import db
 from ..adapters import registry
 from ..serialize import task as task_json, task_run as task_run_json
-from ..services import export_service, runner, task_templates as templates
-from ..services.task_service import TaskBusy, normalize_options, public_options, run_task, scheduler, validate_cron
+from ..services import export_service, runner, runlog, task_templates as templates
+from ..services.task_service import (TaskAborted, TaskBusy, normalize_options, public_options, run_task, scheduler,
+                                     task_running, validate_cron)
 from ..web import ApiError, endpoint, path_int, path_key, query_int
 
 
@@ -172,6 +175,112 @@ def run_now(request, body: dict):
         raise ApiError(409, "任务正在运行，等上一次跑完再试")
     pending = f"，{r['pending']} 项将于 {r['retry_at'][11:16]} 补跑" if r["retry_at"] else ""
     return {"ok": r["status"] in ("success", "partial"), "message": f"执行完成：{r['status']}{pending}", "data": r}
+
+
+def _sse(event: dict) -> str:
+    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+_SUMMARY_KEYS = ("task_id", "run_id", "status", "ok", "failed", "total", "pending", "skipped", "retry_at", "aborted")
+BUSY_MESSAGE = "任务正在运行，等上一次跑完再试"
+
+
+def _stream_events(task_id: int, cancel: threading.Event):
+    """「立即执行」的实时进度（SSE 文本）的生成器：在线程池里逐段生成，每段只是把队列里的下一条事件交出去。
+
+    任务本身在独立线程里跑，和同步接口、调度线程走的是同一个 run_task：按任务自己的 owner 绑定作用域。
+    这个生成器不碰数据库，所以不需要每段重新绑定（新线程也没有请求的作用域可继承）。
+
+    客户端断开时 cancel 被置上（见 _TaskStreamResponse，不靠关生成器）：工作线程在"正要开始下一项"时看到它就
+    抛 TaskAborted。手上的那一项跑完后运行记录照常收尾（状态落成已结束、该补跑的照常排、任务锁释放），
+    不会一直挂着「运行中」；收尾在工作线程自己的流程里，不依赖这个生成器还有没有人在读。
+    """
+    events: queue.Queue = queue.Queue()
+
+    def progress(event: dict) -> None:
+        if event["type"] == "check":              # 执行线程在错峰等待之后问一句：只看有没有断开，不往流里写
+            if cancel.is_set():
+                raise TaskAborted()
+            return
+        if cancel.is_set() and event["type"] == "running":
+            raise TaskAborted()
+        events.put(event)
+
+    def worker() -> None:
+        try:
+            r = run_task(task_id, progress=progress)
+            events.put({"type": "done", **{key: r[key] for key in _SUMMARY_KEYS if key in r}})
+        except TaskBusy:
+            events.put({"type": "busy", "message": BUSY_MESSAGE})
+        except LookupError as e:                    # 接口校验之后、开跑之前任务被删了
+            events.put({"type": "error", "message": str(e)})
+        except Exception as e:
+            runlog.exception("task", f"任务 {task_id} 流式执行出错")
+            events.put({"type": "error", "message": f"{type(e).__name__}: {e}"})
+        finally:
+            events.put(None)                       # 收尾标记：不管怎样都让生成器停下来
+
+    thread = threading.Thread(target=worker, name=f"aic-task-stream-{task_id}", daemon=True)
+    try:
+        try:
+            thread.start()
+        except RuntimeError as e:                  # 起不了线程（系统资源耗尽）：如实报错，不留半截
+            yield _sse({"type": "error", "message": f"无法开始执行：{e}"})
+            return
+        while True:
+            try:
+                event = events.get(timeout=5)
+            except queue.Empty:                    # 手上那一项还没跑完：接着等（超时只是不让线程无限期睡死）
+                continue
+            if event is None:
+                return
+            yield _sse(event)
+    finally:
+        cancel.set()                               # 兜底：生成器被关掉时也算断开
+
+
+class _TaskStreamResponse(StreamingResponse):
+    """SSE 响应。客户端断开要在第一时间让执行线程知道——Starlette 发现断开后只是取消流任务，并不会去关
+    生成器（要等垃圾回收），所以这里自己盯着：receive 报 http.disconnect、send 写不出去、或者整个响应被取消
+    （服务停机）都置取消标记。只覆写 __call__，流的收发仍交给 StreamingResponse。"""
+
+    def __init__(self, task_id: int):
+        self.cancel = threading.Event()
+        super().__init__(_stream_events(task_id, self.cancel), media_type="text/event-stream",
+                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    async def __call__(self, scope, receive, send):
+        async def watched_receive():
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                self.cancel.set()
+            return message
+
+        async def guarded_send(message):
+            try:
+                await send(message)
+            except OSError:                        # 写不出去 = 连接已经没了
+                self.cancel.set()
+                raise
+
+        try:
+            await super().__call__(scope, watched_receive, guarded_send)
+        except BaseException:
+            self.cancel.set()
+            raise
+
+
+@endpoint("/api/tasks/{task_id}/run-stream", methods=("POST",))
+def run_now_stream(request, body: dict):
+    """F12 后续：手动「立即执行」的实时进度（SSE）。执行和 POST /run 是同一条路径（run_task），只是多了进度回调：
+    先推 start（预估队列），之后每正要开始一项推 running、每出一条结果推 result（账号、动作、结果、积分、原因），
+    最后 done 汇总。同一个任务正在跑时和 POST /run 一样回 409（开跑前查一次；查完到开跑之间撞上的，流里回一条 busy）。
+    点「停止」或断开后手上的那一项跑完就停。"""
+    task_id = path_int(request, "task_id")
+    _get_task(task_id)
+    if task_running(task_id):
+        raise ApiError(409, BUSY_MESSAGE)
+    return _TaskStreamResponse(task_id)
 
 
 @endpoint("/api/tasks/{task_id}/retry", methods=("DELETE",))

@@ -449,7 +449,20 @@ window.AIC_I18N_EN = {
     "还没配置通知渠道": "No notification channel configured",
     "告警和日报现在只留在面板里，发不出去": "Alerts and the daily report stay in the panel for now and can't be sent",
     "停用任务": "Disable task",
-    "启用任务": "Enable task"
+    "启用任务": "Enable task",
+    "任务 · 立即执行": "Task · Run now",
+    "逐个账号、逐个动作执行，出一条结果显示一条；账号之间按「错峰」设置等待": "Runs account by account and action by action, showing each result as it arrives; waits between accounts as set under “Stagger”",
+    "执行中": "Running",
+    "未执行": "Not run",
+    "结果未收到，见执行日志": "Result not received — see the run log",
+    "已有结论，未重复执行": "Settled earlier today, not run again",
+    "部分完成": "Partially done",
+    "待补跑": "To retry",
+    "今天不再补跑": "No more retries today",
+    "失败": "Failed",
+    "执行日志": "Run log",
+    "任务执行": "Task run",
+    "任务正在运行，等上一次跑完再试": "The task is still running — wait for it to finish"
   },
   "pattern": [
     [
@@ -858,6 +871,83 @@ window.AIC_I18N_EN = {
     [
       "^工作日 (\\d\\d:\\d\\d)$",
       "Weekdays at $1"
+    ],
+    [
+      "^任务「(.+)」 · 立即执行$",
+      "Run now · task “$1”"
+    ],
+    [
+      "^执行完成：(.+?)，(\\d+) 项将于 (\\d\\d:\\d\\d) 补跑$",
+      "Finished: $1, $2 will be retried at $3",
+      [
+        1
+      ]
+    ],
+    [
+      "^执行完成：(.+)$",
+      "Finished: $1",
+      [
+        1
+      ]
+    ],
+    [
+      "^任务已中止：成功 (\\d+) 失败 (\\d+) 共 (\\d+)$",
+      "Task stopped: $1 succeeded, $2 failed, $3 in total"
+    ],
+    [
+      "^已中止：(.+)$",
+      "Stopped: $1",
+      [
+        1
+      ]
+    ],
+    [
+      "^(\\d+) 项将于 (\\d\\d:\\d\\d) 补跑$",
+      "$1 will be retried at $2"
+    ],
+    [
+      "^(\\d+) 项没完成，今天不再补跑$",
+      "$1 unfinished, no more retries today"
+    ],
+    [
+      "^共 (\\d+)（另有 (\\d+) 项当天已有结论，未重复执行）$",
+      "$1 in total (another $2 settled earlier today, not run again)"
+    ],
+    [
+      "^已停止：已出结果 (\\d+) 项，后面的没有执行$",
+      "Stopped: $1 done, the rest were not run"
+    ],
+    [
+      "^连接中断：已出结果 (\\d+) 项，其余见执行日志$",
+      "Connection lost: $1 done — see the run log for the rest"
+    ],
+    [
+      "^任务执行：连接中断，已出结果 (\\d+) 项$",
+      "Task run: connection lost, $1 done"
+    ],
+    [
+      "^共 (\\d+) 项$",
+      "$1 items"
+    ],
+    [
+      "^共 (\\d+)$",
+      "$1 in total"
+    ],
+    [
+      "^成功 (\\d+)$",
+      "$1 succeeded"
+    ],
+    [
+      "^失败 (\\d+)$",
+      "$1 failed"
+    ],
+    [
+      "^待补跑 (\\d+)$",
+      "$1 to retry"
+    ],
+    [
+      "^第 (\\d+) 项$",
+      "item $1"
     ]
   ]
 };

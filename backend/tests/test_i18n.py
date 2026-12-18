@@ -25,12 +25,13 @@ RUNTIME_JOINED = {
     "版本：国际版": "pages/accounts.js 发现本机账号：'版本：' + EDITION_NAME",
 }
 
-# 后端生成、直接显示在核心页面上的文字（待办标题、服务启动 / 停止）：按后端源码检查
+# 后端生成、直接显示在核心页面上的文字（待办标题、服务启动 / 停止、任务正在运行的 409）：按后端源码检查
 BACKEND_ORIGIN = {
     "服务启动": "main.py",
     "服务停止": "main.py",
     "还没配置通知渠道": "services/credit_service.py",
     "告警和日报现在只留在面板里，发不出去": "services/credit_service.py",
+    "任务正在运行，等上一次跑完再试": "api/tasks.py",
 }
 BACKEND_APP = Path(__file__).resolve().parents[1] / "app"
 
@@ -134,6 +135,17 @@ assert.strictEqual(resolveLang('en', 'zh-CN'), 'en');
 assert.strictEqual(resolveLang('auto', 'en-GB'), 'en');
 assert.strictEqual(resolveLang(null, 'zh-CN'), 'zh');
 assert.strictEqual(resolveLang(null, 'en'), 'en');
+// F12 后续：任务「立即执行」的实时进度弹窗（pages/progress.js + pages/tasks.js）
+assert.strictEqual(t('任务「早间签到」 · 立即执行'), 'Run now · task “早间签到”');      // 标题：任务名是用户起的，原样留着
+assert.strictEqual(t('任务 · 立即执行'), 'Task · Run now');
+assert.strictEqual(t('执行完成：部分完成，1 项将于 08:05 补跑'), 'Finished: Partially done, 1 will be retried at 08:05');
+assert.strictEqual(t('执行完成：全部完成'), 'Finished: All done');
+assert.strictEqual(t('执行完成：部分完成 · 成功 1 · 失败 1 · 待补跑 1 · 共 3（另有 2 项当天已有结论，未重复执行） · 1 项将于 08:05 补跑'),
+  'Finished: Partially done · 1 succeeded · 1 failed · 1 to retry · 3 in total (another 2 settled earlier today, not run again) · 1 will be retried at 08:05');
+assert.strictEqual(t('已停止：已出结果 3 项，后面的没有执行'), 'Stopped: 3 done, the rest were not run');
+assert.strictEqual(t('任务正在运行，等上一次跑完再试'), 'The task is still running — wait for it to finish');
+assert.strictEqual(t('成长中心 · 第 1 项'), 'Growth Center · item 1');
+assert.strictEqual(t('已中止：成功 1 · 失败 1 · 共 3'), 'Stopped: 1 succeeded · 1 failed · 3 in total');
 """, "utf-8")
     out = subprocess.run([NODE, str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert out.returncode == 0, out.stderr

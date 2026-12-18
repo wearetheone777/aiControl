@@ -560,6 +560,23 @@ code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1
 .bp-res{display:flex;align-items:center;gap:8px;min-width:0;max-width:55%}
 .bp-res small{font-size:12px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bp-run .spinner{width:11px;height:11px;border-width:2px;border-color:color-mix(in srgb,currentColor 25%,transparent);border-top-color:currentColor}
+/* F12 后续：任务进度的行。同一个账号 × 动作的多条子项（成长中心）缩进到账号名下面，不重复头像；
+   没执行到的 / 断开时结果没收到 的行淡一点；等补跑的项在徽标后面加一个小标记（排不上补跑的换成灰色） */
+.bp-row.skip,.bp-row.unknown{opacity:.7}
+.bp-head.stack{flex-direction:column;align-items:flex-start;gap:2px}
+.bp-head.stack b{white-space:normal;line-height:1.45}
+.tp-row.sub{padding-left:42px}
+.tp-row.sub .row-main b{font-weight:400;font-size:12.5px;color:var(--text-2)}
+.tp-row .pts{margin-right:0}
+.tp-note{font-size:12px;color:var(--warn);white-space:nowrap}
+.tp-note.off{color:var(--text-3)}
+/* 手机宽度：一行放不下「账号 + 积分 + 徽标和原因」，结果另起一行、缩进到账号名下面，不把名字挤成一个字一行 */
+@media (max-width:600px){
+  .tp-row{flex-wrap:wrap;row-gap:4px}
+  .tp-row>.row-main{flex:1 1 140px}
+  .tp-row>.bp-res{flex:1 1 100%;max-width:100%;padding-left:42px}
+  .tp-row.sub>.bp-res{padding-left:0}
+}
 .batch-actions{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
 .acct-check{width:15px;height:15px;margin:0;accent-color:var(--accent);cursor:pointer;vertical-align:middle}
 .acct-meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}

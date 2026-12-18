@@ -100,16 +100,18 @@ function batchBar(shown, total) {
   </div>`;
 }
 
-// F12 批量签到实时进度：进度弹窗里的一行。state：wait 等待中 / run 签到中 / done 已出结果
+// F12 批量签到实时进度：进度弹窗里的一行（弹窗外壳在 pages/progress.js，任务页「立即执行」共用）。
+// state：wait 等待中 / run 签到中 / done 已出结果
 function bpRow(a, state, r) {
   const status = state === 'wait' ? tag('none', '等待中')
     : state === 'run' ? `<span class="tag accent bp-run"><span class="spinner"></span>签到中</span>`
     // F13 七态：跟账号页徽标同一套状态（限流 N 分钟 / 待确认），r 里是流式事件带的 state
     : `<span class="bp-res">${stateTag({ today_state: r.state, today_state_kind: r.state_kind, today_state_text: r.state_text, today_retry_at: r.retry_at })}<small>${esc(r.message || '')}</small></span>`;
   const pts = state === 'done' && r.gained_points > 0 ? `<span class="pts">+${r.gained_points}<small>积分</small></span>` : '';
+  // 账号名是用户自己起的：英文界面下也不翻译（data-i18n-skip）
   return `<div class="row bp-row ${state}" data-bp-id="${a.id}">
     ${avatar(a.alias, String(a.id))}
-    <div class="row-main"><b>${esc(a.alias || '#' + a.id)}</b><small>${esc(a.platform || '')}</small></div>
+    <div class="row-main"><b data-i18n-skip>${esc(a.alias || '#' + a.id)}</b><small>${esc(a.platform || '')}</small></div>
     ${pts}${status}
   </div>`;
 }
@@ -118,58 +120,30 @@ function bpRow(a, state, r) {
 // ids 省略 = 全部启用的账号（顶栏「立即签到」用）。点「停止」或关掉弹窗就不再跑后面的账号
 // （正在跑的那个会跑完）；结束后刷新当前页的今日状态
 async function batchCheckinStream(ids, label = '批量签到') {
-  openModal(label, `<div class="bp-head"><b id="bp-count">正在开始…</b>
-      <span class="hint">逐个账号签到，账号之间按「错峰」设置等待</span></div>
-    <div class="bp-bar"><i id="bp-bar"></i></div>
-    <div class="bp-list" id="bp-list"></div>
-    <div class="form-foot"><button class="btn ghost" id="bp-stop">停止</button>
-      <button class="btn" data-act="close-modal">关闭</button></div>`);
-  const $ = id => document.getElementById(id);
-  const ctl = new AbortController();
-  $('bp-stop').onclick = () => ctl.abort();
-  onModalClose(() => ctl.abort());
-  const queue = new Map();                       // id → 队列里的账号（running / result 事件只带 id）
-  let total = 0, done = 0, ok = 0;
-  let outcome = 'lost';                          // 收到 done 才算跑完；lost = 没收到 done 连接就断了
-  const count = text => { if ($('bp-count')) $('bp-count').textContent = text; };
-  const paint = (id, state, r) => {
-    const el = document.querySelector(`#bp-list [data-bp-id="${id}"]`);
-    if (el && queue.has(id)) el.outerHTML = bpRow(queue.get(id), state, r);
-  };
-  try {
-    await API.streamPost('/api/checkins/run-stream', ids ? { ids } : {}, ev => {
-      if (ev.type === 'start') {
-        total = ev.total;
-        ev.queue.forEach(a => queue.set(a.id, a));
-        if ($('bp-list')) $('bp-list').innerHTML = ev.queue.map(a => bpRow(a, 'wait')).join('');
-        count(total ? `0 / ${total}` : '没有启用中的账号，没有可签到的');
-      } else if (ev.type === 'running') {
-        paint(ev.id, 'run');
-      } else if (ev.type === 'result') {
-        done += 1;
-        if (ev.ok) ok += 1;
-        paint(ev.id, 'done', ev);
-        count(`${done} / ${total}`);
-        if ($('bp-bar')) $('bp-bar').style.width = (total ? Math.round(done * 100 / total) : 100) + '%';
-      } else if (ev.type === 'done') {
-        outcome = 'done';
-        if (total) count(`签到完成：成功 ${ok} / ${total}`);
-        toast(total ? `${label}：成功 ${ok} / ${total}` : '没有启用中的账号');
-      }
-    }, ctl.signal);
-  } catch (err) {
-    if (err.name === 'AbortError') outcome = 'stopped';
-    else { outcome = 'error'; count(`出错：${err.message}`); toast(err.message, 'err'); }
-  } finally {
-    if (outcome === 'stopped') count(`已停止：完成 ${done} / ${total}`);
-    else if (outcome === 'lost') {               // 结果可能不完整，如实说
-      count(done ? `连接中断：完成 ${done} / ${total}` : '连接中断，没有拿到结果');
-      toast(`${label}：连接中断，完成 ${done} / ${total}`, 'err');
+  const view = openProgress({
+    title: label, label, row: bpRow,
+    hint: '逐个账号签到，账号之间按「错峰」设置等待',
+    stopped: v => `已停止：完成 ${v.done} / ${v.total}`,
+    lost: v => ({ headline: v.done ? `连接中断：完成 ${v.done} / ${v.total}` : '连接中断，没有拿到结果' }),
+  });
+  let ok = 0;
+  await view.run('/api/checkins/run-stream', ids ? { ids } : {}, ev => {
+    if (ev.type === 'start') {
+      view.setRows(ev.queue);
+      view.count(ev.total ? `0 / ${ev.total}` : '没有启用中的账号，没有可签到的');
+    } else if (ev.type === 'running') {
+      view.update(ev.id, 'run');
+    } else if (ev.type === 'result') {
+      if (ev.ok) ok += 1;
+      view.update(ev.id, 'done', ev);
+      view.tick();
+    } else if (ev.type === 'done') {
+      view.finish({
+        headline: ev.total ? `签到完成：成功 ${ok} / ${ev.total}` : '',
+        toast: ev.total ? `${label}：成功 ${ok} / ${ev.total}` : '没有启用中的账号',
+      });
     }
-    const stop = $('bp-stop');
-    if (stop) stop.remove();
-    await render(current);
-  }
+  });
 }
 
 async function pageAccounts() {

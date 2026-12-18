@@ -483,15 +483,8 @@ const ACT = {
       await render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),
-  'run-task': el => withLoading(el, async () => {
-    const id = +el.dataset.id;
-    try {
-      const r = await API.runTask(id);
-      toast(r.message);
-      await render(current);
-      openTaskLogs(id);
-    } catch (err) { toast(err.message, 'err'); }
-  }),
+  // F12 后续：「立即运行」走实时进度弹窗（逐项出结果），跑完在里面给「执行日志」入口
+  'run-task': el => runTaskStream(+el.dataset.id, el.dataset.name || ''),
   'test-channel': el => withLoading(el, async () => {
     // 测试用的是存下来的值：先把这一个渠道的设置存了再发
     const body = {};

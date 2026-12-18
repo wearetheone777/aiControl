@@ -21,7 +21,7 @@ from .. import config, db
 from ..adapters.base import retryable
 from . import checkin_service as cs
 from . import credential_service
-from . import device, notifier, runner, runlog, settings
+from . import device, notifier, result_state, runner, runlog, settings
 
 MISFIRE_GRACE = 20 * 3600  # 错过后多久之内仍然补跑（秒）。每日签到当天任何时候开机都应该补上，而不是跳到明天
 DEFAULT_STAGGER = [5, 15, 30, 60]   # 补跑阶梯：每一轮距上一轮的分钟数
@@ -49,9 +49,18 @@ class TaskBusy(RuntimeError):
     """同一个任务上一次还没跑完。"""
 
 
+class TaskAborted(RuntimeError):
+    """流式执行时客户端断开：由进度回调在"正要开始下一项"时抛出，手上这一项跑完后不再往下走。"""
+
+
 def _task_lock(task_id: int) -> threading.Lock:
     with _locks_guard:
         return _task_locks.setdefault(task_id, threading.Lock())
+
+
+def task_running(task_id: int) -> bool:
+    """这个任务此刻是否正在执行（面板的流式接口开流前先问一次，正在跑就直接回 409，不开一条空流）。"""
+    return _task_lock(task_id).locked()
 
 
 def _log(run_id: int, line: str) -> None:
@@ -187,11 +196,122 @@ def _log_unit(run_id: int, unit: dict, kind: str) -> None:
     _log(run_id, f"[{mark}] {unit['alias']}/{unit['platform']} {_label(unit)}: {unit['message']}{gained}{wait}")
 
 
-def run_task(task_id: int, kind: str = "schedule", step: int = 0, wait: bool = False) -> dict:
+# ------------------------------------------------------------------ 实时进度（流式接口用）
+GLOBAL_ALIAS = "全部账号"     # 过期检查这类不针对单个账号的项，在进度里占一行
+CHECKIN_ACTIONS = ("checkin", "reconcile")   # 签到这一类：七态里 ok 叫「已签」，其余动作成了叫「已完成」
+
+
+def _name(action: str) -> str:
+    return runner.ACTION_NAMES.get(action, action)
+
+
+def _plan(task, retry_run: bool) -> list[dict]:
+    """流式进度的预估队列：按任务的动作顺序列出将要执行的项（只读，不发任何请求）。
+
+    成长中心一个账号会出多条子项，这里先按 1 项估，结果出来后以实际为准；
+    账号在执行中途失效（被标成 expired）时后面的动作不再轮到它，预估里多出来的行由面板标成「未执行」。
+    每项带 index（第几个动作）：执行时才冒出来的行（未知动作、无匹配账号）靠它插回原来的位置。
+    """
+    queue = []
+    for index, action in enumerate(db.loads(task["adapter_actions"], [])):
+        act = action.get("action", "checkin")
+        if act == "expire_check":
+            if not retry_run:
+                queue.append({"key": f"{index}:global", "index": index, "id": None, "alias": GLOBAL_ALIAS,
+                              "platform": "", "action": act, "action_name": _name(act)})
+            continue
+        if act not in runner.ACCOUNT_ACTIONS:
+            continue            # 执行时会报一条失败，到时再出这一行
+        for account_id in _account_ids(action):
+            account = cs.get_account(account_id)
+            queue.append({"key": f"{index}:{account_id}", "index": index, "id": account_id,
+                          "alias": account["alias"] if account else "", "platform": account["platform"] if account else "",
+                          "action": act, "action_name": _name(act)})
+    return queue
+
+
+def _running_event(index: int, account_id: int, action: str) -> dict:
+    account = cs.get_account(account_id)
+    return {"type": "running", "key": f"{index}:{account_id}", "index": index, "id": account_id,
+            "alias": account["alias"] if account else "", "platform": account["platform"] if account else "",
+            "action": action, "action_name": _name(action)}
+
+
+def _unit_event(unit: dict, index: int, number: int, units: int = 1) -> dict:
+    """一条动作结果 → result 事件。字段和落进执行日志的 unit 同口径，不带 detail（只抽出面板要用的 actionable）。
+
+    state / state_kind / state_text / retry_at 是 F13 的七态，和账号页徽标、批量签到弹窗同一套文字
+    （限流 N 分钟、待确认（N 分钟后复核）、未开窗 N 分钟，retry_at 是到点时间）；
+    outcome 是任务这一层的结论（done 当天了结 / pending 等补跑 / fail 要人处理），ok = outcome 是 done。
+    units 是这个账号 × 这个动作一共出了几条结果：大于 1（成长中心子项）时面板把每条各画一行。
+
+    当天已有结论的签到（runner._checkin 合并的是签到记录的形状）没有 retry_after / checkin_after / code，
+    这里一律按缺省值补，和 _log_unit 只在待补跑时才读它们一个道理。
+    """
+    outcome = _classify(unit)
+    state = result_state.describe(
+        unit["result"], unit.get("code") or "", unit.get("retry_after") or 0,
+        checkin_after=unit.get("checkin_after") or "",
+        done_text="已签" if unit["action"] in CHECKIN_ACTIONS else "已完成")
+    return {"type": "result", "key": f"{index}:{unit['account_id']}", "unit": number, "units": units, "index": index,
+            "id": unit["account_id"], "alias": unit["alias"], "platform": unit["platform"],
+            "action": unit["action"], "action_name": _name(unit["action"]),
+            "target": unit["target"], "target_name": unit["target_name"],
+            "state": state["state"], "state_kind": state["kind"], "state_text": state["text"],
+            "retry_at": state["retry_at"],
+            "outcome": outcome, "result": unit["result"], "code": unit.get("code") or "", "ok": outcome == "done",
+            "gained_points": unit["gained_points"], "message": unit["message"],
+            "skipped": bool(unit.get("skipped")), "attempts": unit.get("attempts") or 1,
+            "actionable": bool((unit.get("detail") or {}).get("actionable"))}
+
+
+def _start_event(task, kind: str, step: int, run_id: int, retry_run: bool) -> dict:
+    queue = _plan(task, retry_run)
+    return {"type": "start", "task_id": task["id"], "name": task["name"], "kind": kind, "step": step,
+            "run_id": run_id, "total": len(queue), "queue": queue}
+
+
+def _step_event(index: int, key: str, action: str, message: str, *, alias: str = "", platform: str = "",
+                ok: bool = False) -> dict:
+    """不针对单个账号的项（过期检查、未知动作、无匹配账号）的 result 事件；字段和 _unit_event 对齐。"""
+    text = "已完成" if ok else "失败"
+    return {"type": "result", "key": key, "unit": 0, "units": 1, "index": index, "id": None, "alias": alias,
+            "platform": platform, "action": action, "action_name": _name(action), "target": "",
+            "target_name": _name(action),
+            "state": "ok" if ok else "failed", "state_kind": "ok" if ok else "failed", "state_text": text,
+            "retry_at": None,
+            "outcome": "done" if ok else "fail", "result": "ok" if ok else "failed", "code": "", "ok": ok,
+            "gained_points": 0, "message": message, "skipped": False, "attempts": 1, "actionable": False}
+
+
+def _emitter(progress):
+    """把进度回调包一层（不传回调返回 None）。进度是附带品：拼事件 / 送事件出了错只记一条运行日志，
+    任务照常执行；TaskAborted 例外——那是客户端断开，照常往上抛。"""
+    if not progress:
+        return None
+
+    def emit(make_event):
+        try:
+            progress(make_event() if callable(make_event) else make_event)
+        except TaskAborted:
+            raise
+        except Exception:
+            runlog.exception("task", "任务的进度事件出错；任务照常执行")
+
+    def check():
+        """不产生事件，只问一句"客户端还在吗"：断开了就抛 TaskAborted（流式接口那一层认这种事件）。"""
+        emit({"type": "check"})
+
+    emit.check = check
+    return emit
+
+
+def run_task(task_id: int, kind: str = "schedule", step: int = 0, wait: bool = False, progress=None) -> dict:
     """执行一个任务的全部动作，返回这次运行的汇总。
 
     kind 是 schedule（定时 / 手动）或 retry（补跑）；step 是这是第几次补跑。
     同一个任务不并发跑：wait=True 时等上一个结束（调度作业用），否则抛 TaskBusy（面板的"立即运行"）。
+    progress 是可选的进度回调（流式接口用，见 _run）；定时 / 补跑 / 同步接口都不传。
     """
     task = db.one("SELECT * FROM tasks WHERE id = ?", (task_id,))
     if not task:
@@ -203,12 +323,19 @@ def run_task(task_id: int, kind: str = "schedule", step: int = 0, wait: bool = F
         # 后台调度线程没有请求上下文；按任务自己的 owner 执行，避免跨用户操作账号、
         # 也避免记录落到 owner_id=0 让用户看不到。
         with db.owner_scope(int(task["owner_id"] or 0)):
-            return _run(task, kind, step)
+            return _run(task, kind, step, progress)
     finally:
         lock.release()
 
 
-def _run(task, kind: str, step: int) -> dict:
+def _run(task, kind: str, step: int, progress=None) -> dict:
+    """执行一个任务的全部动作。progress 是可选的进度回调：正要开始一项时收到 running 事件，
+    每出一条结果收到 result 事件（字段见 _unit_event），之前先有一条 start（预估队列）。
+    不传时和原来完全一样。
+
+    回调只会在 running 事件上抛 TaskAborted（客户端断开了）：那一项不再执行，已出结果的项照常留着，
+    运行记录按已执行的部分收尾——不会一直挂在「运行中」，任务的锁也照常释放。
+    """
     task_id = task["id"]
     options = task_options(task)
     stagger = options["stagger"]
@@ -219,66 +346,101 @@ def _run(task, kind: str, step: int) -> dict:
     _log(run_id, f"{head}: {task['name']}")
     units: list[dict] = []
     ok = failed = total = skipped = 0
-    for action in db.loads(task["adapter_actions"], []):
-        act = action.get("action", "checkin")
-        if act == "expire_check":
-            if retry_run:
-                continue        # 过期检查对全部账号生效，首次运行已经查过
-            total += 1
-            r = cs.check_expiries(do_notify=True)
-            broken = [f"{key}：{res['message']}" for key, res in r["channels"].items() if res["status"] == "failed"]
-            if broken:
-                failed += 1
-                _log(run_id, f"[FAIL] 过期检查: 通知没发出去 " + "；".join(broken))
-            else:
-                ok += 1
-                cred = f" 凭证{len(r['cred_expiring'])}" if r["cred_expiring"] else ""
-                _log(run_id, f"[OK] 过期检查: 紧急{len(r['critical'])} 预警{len(r['warn'])}{cred}")
-            continue
+    aborted = False
+    emit = _emitter(progress)      # 不传回调时是 None：下面每处进度都跳过，和原来完全一样
+    try:
+        if emit:
+            emit(lambda: _start_event(task, kind, step, run_id, retry_run))
 
-        if act not in runner.ACCOUNT_ACTIONS:
-            _log(run_id, f"[FAIL] 未知动作：{act}")
-            failed += 1
-            total += 1
-            continue
-        account_ids = _account_ids(action)
-        if not account_ids:
-            _log(run_id, f"[FAIL] 无匹配账号: platform={action.get('platform', '')} account_id={action.get('account_id')}")
-            failed += 1
-            total += 1
-            continue
-
-        for account_index, account_id in enumerate(account_ids):
-            if act in ("checkin", "reconcile"):
-                cs.jitter(account_index, len(account_ids))
-            try:
-                results = runner.run_action(account_id, act, action.get("options"), only_pending=retry_run)
-            except Exception as e:  # 单个账号出错不影响其余账号；错误原样留给日志
-                account = cs.get_account(account_id) or {}
-                results = [{"account_id": account_id, "alias": account["alias"] if account else "",
-                            "platform": account["platform"] if account else "", "action": act, "target": "",
-                            "target_name": runner.ACTION_NAMES[act], "result": "failed", "code": "exception",
-                            "gained_points": 0, "writes": 0, "attempts": 1, "retry_after": 0,
-                            "message": f"{type(e).__name__}: {e}", "skipped": False, "detail": {}}]
-            for unit in results:
-                units.append(unit)
-                state = _classify(unit)
-                if unit.get("skipped"):
-                    skipped += 1
-                    if retry_run:
-                        continue        # 补跑只汇报这次真正又跑了一遍的
+        for index, action in enumerate(db.loads(task["adapter_actions"], [])):
+            act = action.get("action", "checkin")
+            if act == "expire_check":
+                if retry_run:
+                    continue        # 过期检查对全部账号生效，首次运行已经查过
+                row_key = f"{index}:global"
+                if emit:
+                    emit(lambda: {"type": "running", "key": row_key, "index": index, "id": None,
+                                  "alias": GLOBAL_ALIAS, "platform": "", "action": act, "action_name": _name(act)})
                 total += 1
-                if state == "done":
-                    ok += 1
-                else:
+                r = cs.check_expiries(do_notify=True)
+                broken = [f"{channel}：{res['message']}" for channel, res in r["channels"].items()
+                          if res["status"] == "failed"]
+                if broken:
                     failed += 1
-                _log_unit(run_id, unit, state)
+                    message = "通知没发出去 " + "；".join(broken)
+                    _log(run_id, f"[FAIL] 过期检查: {message}")
+                else:
+                    ok += 1
+                    cred = f" 凭证{len(r['cred_expiring'])}" if r["cred_expiring"] else ""
+                    message = f"紧急{len(r['critical'])} 预警{len(r['warn'])}{cred}"
+                    _log(run_id, f"[OK] 过期检查: {message}")
+                if emit:
+                    emit(lambda: _step_event(index, row_key, act, message, alias=GLOBAL_ALIAS, ok=not broken))
+                continue
 
-    status = "success" if failed == 0 else ("partial" if ok else "failed")
+            if act not in runner.ACCOUNT_ACTIONS:
+                message = f"未知动作：{act}"
+                if emit:
+                    emit(lambda: _step_event(index, f"{index}:-", act, message))
+                _log(run_id, f"[FAIL] {message}")
+                failed += 1
+                total += 1
+                continue
+            account_ids = _account_ids(action)
+            if not account_ids:
+                message = f"无匹配账号: platform={action.get('platform', '')} account_id={action.get('account_id')}"
+                if emit:
+                    emit(lambda: _step_event(index, f"{index}:-", act, message, platform=action.get("platform", "")))
+                _log(run_id, f"[FAIL] {message}")
+                failed += 1
+                total += 1
+                continue
+
+            for account_index, account_id in enumerate(account_ids):
+                if emit:                          # 先报"开始"再错峰等待：面板上看得出轮到它了
+                    emit(lambda: _running_event(index, account_id, act))
+                if act in ("checkin", "reconcile"):
+                    cs.jitter(account_index, len(account_ids))
+                    if emit:                      # 等待期间客户端断开的：这一项还没开始，不再执行
+                        emit.check()
+                try:
+                    results = runner.run_action(account_id, act, action.get("options"), only_pending=retry_run)
+                except Exception as e:  # 单个账号出错不影响其余账号；错误原样留给日志
+                    account = cs.get_account(account_id) or {}
+                    results = [{"account_id": account_id, "alias": account["alias"] if account else "",
+                                "platform": account["platform"] if account else "", "action": act, "target": "",
+                                "target_name": runner.ACTION_NAMES[act], "result": "failed", "code": "exception",
+                                "gained_points": 0, "writes": 0, "attempts": 1, "retry_after": 0,
+                                "message": f"{type(e).__name__}: {e}", "skipped": False, "detail": {}}]
+                for number, unit in enumerate(results):
+                    units.append(unit)
+                    state = _classify(unit)
+                    if unit.get("skipped"):
+                        skipped += 1
+                        if retry_run:
+                            continue        # 补跑只汇报这次真正又跑了一遍的
+                    total += 1
+                    if state == "done":
+                        ok += 1
+                    else:
+                        failed += 1
+                    _log_unit(run_id, unit, state)
+                    if emit:
+                        emit(lambda: _unit_event(unit, index, number, len(results)))
+    except TaskAborted:
+        aborted = True
+        _log(run_id, f"[ABORT] 客户端断开连接，任务中止：已执行 {total} 项，后面的没有执行")
+
+    if aborted:                  # 中止的运行不算"全部完成"：跑了并有成功的记部分完成，否则记未完成
+        status = "partial" if ok else "failed"
+    else:
+        status = "success" if failed == 0 else ("partial" if ok else "failed")
     tail = f"（另有 {skipped} 项当天已有结论，未重复执行）" if skipped else ""
-    _log(run_id, f"完成: 成功{ok} 失败{failed} 共{total}{tail}")
+    _log(run_id, f"完成: 成功{ok} 失败{failed} 共{total}{tail}" + ("（已中止）" if aborted else ""))
     # 运行日志里留一行摘要：后台跑的任务在「运行日志」页看得到它什么时候跑过、结果如何（明细仍在执行日志里）
     summary = f"任务「{task['name']}」{'第 ' + str(step) + ' 次补跑' if retry_run else '定时 / 手动运行'}：成功{ok} 失败{failed} 共{total}{tail}"
+    if aborted:
+        summary += "，已中止（客户端断开连接）"
     (runlog.warn if failed else runlog.info)("task", summary)
 
     pending = [unit["retry_after"] for unit in units if _classify(unit) == "pending"]
@@ -300,9 +462,12 @@ def _run(task, kind: str, step: int) -> dict:
     scheduler.schedule_retry(task_id, retry_at)
     _alert_failures(units, retry_at)
 
-    return {"task_id": task_id, "status": status, "ok": ok, "failed": failed, "total": total, "pending": len(pending),
-            "skipped": skipped, "kind": kind, "step": step, "retry_at": _iso(retry_at), "results": units,
-            "log": db.one("SELECT log FROM task_runs WHERE id = ?", (run_id,))["log"], "run_id": run_id}
+    out = {"task_id": task_id, "status": status, "ok": ok, "failed": failed, "total": total, "pending": len(pending),
+           "skipped": skipped, "kind": kind, "step": step, "retry_at": _iso(retry_at), "results": units,
+           "log": db.one("SELECT log FROM task_runs WHERE id = ?", (run_id,))["log"], "run_id": run_id}
+    if aborted:                  # 只有流式执行被打断过才带这个键；同步接口的返回和原来一样
+        out["aborted"] = True
+    return out
 
 
 def validate_cron(cron: str) -> CronTrigger:
