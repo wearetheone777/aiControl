@@ -19,9 +19,9 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1143 项**
-- 本机复跑（2026-12-19 07:25 前后，ZCode 的 Git Bash）：**1143 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续、F08 已入）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1157 项**
+- 本机复跑（2026-12-19 07:50 前后，ZCode 的 Git Bash）：**1157 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -40,7 +40,7 @@
 - [ ] **F79 补：其余页面英文化** — P2 / M — 积分中心 / API 网关 / 通知设置 / 客户端账号 / 用户与审计的文案补进 `i18n-en.js`（界面文案共 935 条，字典已收 436 条整句 + 90 条样式）；每补一页在真实浏览器里切到 English 看一遍残留中文。等 F100 / F12 并入后再开（它们也改字典，避免冲突）。
 - [x] **F11 补：保活巡游任务模板** — P1 / S — 已完成（2026-12-19）：`task_templates.py` 加 `keepalive`（每 6 小时只读回读一次余额，同一天重复跑不重复记账）。`tests/test_task_templates.py` 12 项。保活效果没有在真实账号上核对；连登管家 / 旅行轮询两类模板挪到 4.2。
 - [x] **F76 补二：客户端账号切换的过程日志** — P2 / S — 已完成（2026-12-19）：`api/switcher.py` 的 `_logged`——建档 / 切换 / 回滚各记一行，成功且中间没有告警是信息、否则警告，没点确认的切换不记。`tests/test_runlog.py` 35 项。
-- [ ] **F08：HAR → 自定义平台模板** — P2 / M — 导入 HAR 文件，挑出 probe / checkin / balance 的请求（按 URL 关键词与响应形状猜），生成自定义平台模板草稿，面板里人工确认后才保存；纯本地解析（HAR 是 JSON），补回放用例。
+- [x] **F08：HAR → 自定义平台模板** — P2 / M — 已完成到 🟡（2026-12-19）：`services/har_import.py` + `POST /api/platforms/har-import`（只猜不存）；设置页「新建自定义平台」里选 HAR 文件 → 挑出签到 / 查余额 / 查登录态的请求、凭据换成占位符、从响应里认出余额字段，填好表单由人过目后保存。`tests/test_har_import.py` 14 项 + 真实浏览器冒烟 6 项（REAL-WORLD 第 76 条）。真实站点的 HAR 里猜得准不准未验证；「浏览器录制」没做。
 - [x] **F87 描述更正** — 文档项 — 已更正（2026-12-19）：BACKLOG 的 F87 行原来写着「日志文件轮转仍不适用」，F76 落地后已有 `logs/run.log` 2 MB × 3 份轮转，改成 ✅ 并写清。
 - [x] **F73 桌面托盘** — P1 / M — 已完成到 🟡（2026-12-19）：Tauri 2 `tray-icon`，菜单「打开面板 / 立即签到 / 退出」，关窗收进托盘；只在 Windows / macOS 目标启用。`cargo build` / `cargo test` 通过；一次性标识的调试壳在 Windows 上实际跑过关窗收起、左键显示、菜单三项（REAL-WORLD 第 68 条）。「账号状态浮窗」没做；macOS / Linux 未验证。
 - [x] **F100 Android 登录 WebView** — P1 / M — 已实现到 🟡（2026-12-19，提交 `676993f`）：后端只登记一次待完成的登录（`app/logins/host.py` 的 `HostedLogin`），原生 `LoginActivity` 用 WebView 打开登录页并把「当前地址 + Cookie 快照」经 `PythonBridge` 报回，回跳地址按「粘贴回调链接」同一条路交给流程；巡检线程替面板问进度、按发起人的 owner 作用域落库；`POST /api/login/complete`、`/api/login/open`。`tests/test_login_host.py` 36 项；APK 构建通过（`.toolchain/` 里的 JDK 17 + SDK 35 + Gradle）；headless 浏览器冒烟 22 项（REAL-WORLD 第 74 条）。真机未验证。
@@ -76,8 +76,9 @@
   - F76 补二 客户端账号切换的过程日志（`api/switcher.py` 的 `_logged`）。
   - F100 Android 应用内登录页（`backend/app/logins/host.py`、`services/login_service.py` / `api/login.py` / `services/device.py` / `services/host.py`，安卓 `LoginActivity.java` / `AppBridge.java` / `PythonBridge.java` / `bootstrap.py`，前端 `accounts.js` / `ui.js` / `settings.js`）——子代理实现，主控审查后并入。
   - F12 后续 任务执行队列的实时进度（`api/tasks.py` 的 `run-stream`、`task_service.run_task` 的进度回调与 `TaskAborted`、`result_state` 的 `done_text`、前端共用的 `pages/progress.js`、`pages/tasks.js`、`pages/accounts.js`）——子代理实现，主控审查后并入。
-- 进行中：F08 HAR → 自定义平台模板（主控在做：后端 `services/har_import.py` + `POST /api/platforms/har-import` + 设置页编辑器）。子代理两次因账号额度用尽中断：派子代理时要求边做边在它自己的分支上留提交。
-- 验证证据：`python -m pytest tests -q` → 1143 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 12 项、`tests/test_runlog.py` 35 项、`tests/test_i18n.py` 6 项、`tests/test_task_templates.py` 12 项、`tests/test_login_host.py` 36 项、`tests/test_task_stream.py` 24 项；`cargo build` / `cargo test`（debug）通过，`cargo test` 2 项；`tools/build_apk.py` 构建通过（F100）；REAL-WORLD 第 67–75 条（系统通知、托盘、托盘账号状态在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过；运行日志页复制 / 打开目录在 headless 浏览器里跑过；安卓应用内登录页在伪装成安卓壳的后端 + headless 浏览器里跑过；任务实时进度在 headless 浏览器里跑过）；`tools/verify_p0.py` 12 项。
+  - F08 从 HAR 归纳自定义平台模板（`services/har_import.py`、`api/platforms.py` 的 `POST /api/platforms/har-import`、`pages/settings.js` 的「从 HAR 文件猜一份」）。
+- 进行中：无（候选队列见第 4 节）。子代理两次因账号额度用尽中断：派子代理时要求边做边在它自己的分支上留提交。
+- 验证证据：`python -m pytest tests -q` → 1157 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 12 项、`tests/test_runlog.py` 35 项、`tests/test_i18n.py` 6 项、`tests/test_task_templates.py` 12 项、`tests/test_login_host.py` 36 项、`tests/test_task_stream.py` 24 项、`tests/test_har_import.py` 14 项；`cargo build` / `cargo test`（debug）通过，`cargo test` 2 项；`tools/build_apk.py` 构建通过（F100）；REAL-WORLD 第 67–76 条（系统通知、托盘、托盘账号状态在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过；运行日志页复制 / 打开目录、任务实时进度、HAR 导入在 headless 浏览器里跑过；安卓应用内登录页在伪装成安卓壳的后端 + headless 浏览器里跑过）；`tools/verify_p0.py` 12 项。
 - 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；托盘悬停提示没有真的悬上去看；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F100 真机上没有完成过一次登录入池、APK 没装到设备上跑过；F79 只覆盖核心页面，英文系统 / 安卓 / Tauri 壳里没看过，用户数据与界面文字撞车会被翻掉（只有显眼的几处标了不翻译）。
 
 ### 第三轮（2026-12-19 起）
@@ -119,6 +120,7 @@
 ## 7. 已知坑（踩过的，别再踩）
 
 - **全量测试看汇总行与退出码**：`| tail` 会吞掉失败（第一轮教训）。存在「单跑过、全量挂」的用例（别的测试改过日志器 propagate），以全量结果为准，查因改实现，不要改断言敷衍。
+- **全量要留完整日志、别和别的测试同时跑**：2026-12-19 07:30 的一次全量里 `tests/test_diagnostics.py::test_export_endpoint_returns_zip_attachment` 失败过一次（当时同时在跑另外两份 pytest、机器负载高），单独跑与之后两次全量都通过；当时只留了汇总行，没拿到断言详情。再遇到先看是不是同时跑了多份测试，并把完整输出落到文件里再查。
 - **日志处理器被 uvicorn 清掉**：uvicorn 重配日志会移除既有处理器；每次 `install()` 时补挂，并保证同一条记录只落一次（见 `services/runlog.py` 桥接）。
 - **网关选号池并发**：粘连账号占不到名额时曾原地死循环；轮询计数 `round` 未初始化曾 `KeyError`；改 `gateway/pool.py` 先看 `test_gateway_*` 回归用例。
 - **多用户模式（`AICTRL_AUTH=multi`）**：清理 / 覆盖数据必须按 owner 限定，不能整表 DELETE（曾出过跨用户清空缺陷）。
