@@ -52,7 +52,7 @@
 | 签到通道 | HTTP、客户端代发（wbipc）、CDP 接管、界面点击（GUI 坐标）、浏览器兜底（系统 Edge/Chrome 页面内 fetch + 豆包点击适配器）；`ChainedAdapter` 自动回退 |
 | 验证码/风控 | 不做人机验证自动破解；遇到质询页只识别 + 等待上限 + 通知人工；`11-128` 整池冷却、`11140` 标记受限 |
 | 任务调度 | cron 任务、启停、执行日志、阶梯补跑、重启补跑、WorkManager（Android）；定时备份（本机密钥） |
-| 通知 | 9 个渠道（邮件 / 飞书 / 企微 / 钉钉 / PushPlus / Server酱 / Bark / Telegram / Webhook）、事件去重、日报、测试发送 |
+| 通知 | 13 个渠道（邮件 / 飞书 / 企微群机器人 / 企业微信应用 / 钉钉 / PushPlus / Server酱 / Bark / Telegram / Discord / Slack / ntfy / Webhook）、事件去重、日报、测试发送 |
 | 积分 | 每日余额快照、7/14/30 天趋势、过期预警、规则估算、积分流水、CSV 导出（流水 / 签到记录） |
 | 成长中心 | WorkBuddy 9 项（任务领奖、小程序任务、活动任务、礼包补偿、旅行、Buddy 盲盒、补登卡、连登兑换、开盲盒）；写请求上限；不可逆项默认只查不做 |
 | API 网关 | `/gateway/v1` 四路由（chat/completions、messages、responses、models）；池：WorkBuddy / Trae / Qoder / CodeArts / 百度搭子；5 种选号策略；冷却熔断、会话粘连、主/子 Key（日限额、账号白名单）、用量 P50/P95；请求日志筛选分页、Token 用量透视（含缓存）、账号池健康面板 |
@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览、诊断包导出、存储占用与清理、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 854 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 925 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
 
 ---
 
@@ -91,7 +91,7 @@
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
 | F10 | 成长任务一键完成（WorkBuddy 17 项：对话/领养/画布/模板/专家/技能/主题/资料库等） | 🟡 已接 9 项，缺事件链补全 | workbuddy2api-panel、TraeWorkAssistant | P0 | L | 参考实现用纯 API 触发任务事件链（含对话、领养前置修复、桌面事件链）；只做不伪造进度类，需评估平台条款风险；验收：每项单独开关、只领已完成奖励、写请求上限 |
-| F11 | 定时任务族细分化：签到（早/晚）、连登管家（兑换+抽奖）、活跃上报、旅行、token 保活 各自独立开关与时间点 | 🟡 通配 cron 可拼，但无专用任务模板 | workbuddy2api-panel、88lin | P1 | M | 面板内置任务模板：早签到 / 晚补签 / 连登管家 / 旅行轮询 / 保活巡游；验收：一键创建三类任务 |
+| F11 | 定时任务族细分化：签到（早/晚）、连登管家（兑换+抽奖）、活跃上报、旅行、token 保活 各自独立开关与时间点 | ✅ 任务模板已做：内置早间签到（08:05）/ 晚间补签（20:00）/ 刷新余额（07:40）/ 过期检查（09:00）/ WorkBuddy 成长中心（10:30）五个模板，任务页「从模板新建」一键创建，可选账号范围（默认按模板自带范围，建好后照常编辑）；`GET /api/tasks/templates`、`POST /api/tasks/templates/{key}`（可改名称 / 时间 / 范围或绑定账号，校验与手工新建共用 `_validated`；过期检查是全局动作，不写入账号范围）；连登管家 / 旅行轮询 / 保活巡游三类模板未做 | workbuddy2api-panel、88lin | P1 | M | 2026-12-18 完成，tests/test_task_templates.py 11 项，真实浏览器 3 步走通 |
 | F12 | 批量签到与任务执行队列（多选账号、按分组、实时进度、跳过已签/过期） | ✅ 多选 + `POST /api/accounts/batch`（f8454af，同步返回逐项结果，无 SSE 进度） | TraeWorkAssistant、NextAgentX | P0 | M | 面板账号列表加多选 + 批量签到/测试/启用停用；后端 `POST /api/checks/run` 接收 id 列表，SSE 或轮询进度 |
 | F13 | 七态结果机（已签 / 今日未签 / 无可领 / 限流 N 分钟 / 待确认 / 失败 / 令牌失效） | 🟡 已有多数结果态，缺「待确认」「限流 N 分钟」独立展示 | ggzhzc、TraeWorkAssistant | P1 | S | 统一 result 枚举与面板徽标；`cooldown` 显示倒计时与下次重试时间 |
 | F14 | 当日守卫 + 轮询补签：两次定时 + 轮询到窗口开放（如 Qoder 10:00 开窗） | 🟡 补跑阶梯已有，缺窗口轮询 | oracis、88lin、BingLi37 | P1 | S | `checkin_after`（下一次可领时间）纳入调度：到点前不强制重试，到点后自动补跑 |
@@ -107,7 +107,7 @@
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
 | F20 | 真实渠道发送核对（邮件 / 飞书 / 企业微信等） | 🟡 有实现，有真实凭据未核对 | Sitoi/dailycheckin、ggzhzc | P0 | S | 需要用户提供至少一个真实渠道；核对各渠道的请求格式与响应判定，补发送失败告警 |
-| F21 | 更多通知渠道：QQ 官方机器人、Bark 分组、企业微信应用消息、钉钉加签、Discord/Slack | 🟡 9 个渠道已覆盖主流 | Sitoi、ggzhzc | P2 | S | 按需添加；每个渠道补本地回放测试 |
+| F21 | 更多通知渠道：QQ 官方机器人、Bark 分组、企业微信应用消息、钉钉加签、Discord/Slack | 🟡 已加 Discord / Slack / 企业微信应用消息（access_token 缓存到快过期，失效自动重取重发一次）/ ntfy，Bark 分组可配（`bark_group`），共 13 个渠道；钉钉加签此前已有；QQ 官方机器人未做。新渠道全部只有本地回放验证，没有对真实端点发过请求，各平台错误码按记忆里的接口形状写的回放、未对照最新文档 | Sitoi、ggzhzc | P2 | S | 2026-12-18 完成，tests/test_notify_channels_extra.py 50 项 |
 | F22 | 通知内容增强：签到资产与收益趋势、连登天数、下次执行时间 | ✅ 日报新增：近 7 天积分进出（获得 / 消耗 / 净，窗口内无流水不出行）、最长连登（今天已签账号里 streak_days 最大且 >1）、下一次任务（启用任务里最早的 next_run；有更早的 retry_at 时写「等待补跑」）；原有的今日积分 / 需要处理 / 即将过期汇总保留 | king78big、NextAgentX | P2 | S | 2026-12-18 完成，tests/test_report_extra.py 5 项（含多用户按 owner 隔离） |
 | F23 | 异常红牌告警 + 失败原因日志（账号级、一次告警后静默） | ✅ | DewellNaa、ggzhzc | — | — | 已有 `no_session`/`restricted`/`checkin_failed` 去重 |
 | F24 | 通知渠道真实发送失败时的重试与降级 | ✅ 瞬时错误同步重试一次（3ad78e6）+ 面板手动重发；异步重试已做：瞬时失败自动排 5 分钟后的重发（最多 2 次，4xx 配置类不排），成功直接转 sent 并清排队，面板显示「自动重试 n/2」 | Sitoi | P2 | S | 验收：tests/test_notify_retry.py 8 项 |
@@ -132,13 +132,13 @@
 | F42 | 按号代理：每个账号独立 HTTP/SOCKS5 代理槽、批量导入、连通测试、出口 IP 查看、到期提醒 | ❌ | yreidev、workbuddy2api-hub | P1 | L | 代理池 CRUD；账号绑定代理；请求时走代理；关联风控冷却按出口分组 |
 | F43 | 主备入口与 HTTPDNS 切换、按入口熔断 | ❌ | yreidev | P2 | M | WorkBuddy / Trae 等多入口域名，上游失败自动切备用入口 |
 | F44 | 上游出站请求头对齐官方客户端（UA、X-IDE-*、设备头、会话 id 形状） | 🟡 已有部分对齐 | yreidev、workbuddy2api-panel | P1 | M | 建"官方客户端对照"表；UA/头字段可配置 |
-| F45 | 会话缓存与粘性增强：客户端无会话 id 时派生稳定会话 id（UUID v7），存盘重启不变，换号先回到历史账号 | 🟡 粘性会话已随 `gateway_state` 落盘重启不丢；未做 UUID v7 派生 | yreidev | P1 | S | 把粘性会话落盘（SQLite 或文件），重启不丢 |
+| F45 | 会话缓存与粘性增强：客户端无会话 id 时派生稳定会话 id（UUID v7），存盘重启不变，换号先回到历史账号 | 🟡 派生已做：请求没有显式会话标识（`user` / `session_id` / `conversation_id` / `prompt_cache_key`）时，取 `metadata.user_id` / `X-Session-Id` / `X-Conversation-Id` / 系统提示词哈希作线索，HMAC-SHA256(服务端密钥, Key id:本地日期:线索) 填 v7 随机位、时间戳位取当天零点——同一 Key + 同一用户当天 id 完全一致、跨天换号、换 Key 或换用户即不同；粘性会话仍随 `gateway_state` 落盘；没有任何线索时保持原行为（首条用户消息哈希）；显式标识原样使用，跨 Key 共享粘连记录这一点未改 | yreidev | P1 | S | 2026-12-18 完成，tests/test_gateway_session_headers.py（含两个账号的粘连路由） |
 | F46 | 模型级错误处置：限流 / 余额不足 / 登录失效分别处置、自动换号重试；冷却账号定时测活提前恢复 | ✅ 冷却/熔断已有；自动测活：冷却中账号按 `gateway_probe_minutes`（默认 30 分钟）只读 probe，恢复即提前出冷却并记 `gateway_recovered` 通知（网关事件组、当天去重）；no_session 标失效、restricted 标受限；余额耗尽到早上的不测；调度器每 5 分钟扫一轮，面板显示下次测活 ETA | yreidev、workbuddy2api-panel | P1 | S | 验收：tests/test_gateway_probe.py 10 项（候选节流 / 恢复 / 熔断计数清除 / 状态清理 / 异常容错 / 调度短路由） |
 | F47 | 流式 / 非流式统一：出站强制 stream、SSE 白名单重建、非流式本地聚合 | ✅ | linguo、yreidev | — | — | 已实现 |
 | F48 | 推理模型兼容：`reasoning_content` 回填、thinking 块、effort 档位、工具调用还原 | 🟡 推理链贯通已有，缺工具调用标记还原 | linguo、TraeWorkAssistant | P1 | M | 参考实现能识别 DeepSeek 系全角竖线工具调用标记并还原 `tool_calls` |
 | F49 | 联网搜索 / 生图 / web_search 工具代执行 | 🟡 路由表已含 search 模型 | TraeWorkAssistant、yreidev | P2 | M | 把上游搜索接口包成 Anthropic Messages 兼容形态，Codex 走 MCP |
 | F50 | 企业号模型目录：按账号拉取企业开通模型，只派给有该模型的号 | ❌ | yreidev | P2 | M | 企业号专属模型（如 Claude）自动路由 |
-| F51 | 对话隐私头（`X-Private-Data`） | ❌ | yreidev | P2 | S | 上游可配置，默认发送"禁止用对话做训练" |
+| F51 | 对话隐私头（`X-Private-Data`） | 🟡 可配置但默认不发：网关设置新增「自定义出站请求头」（`gateway_extra_headers`，`Name: value` 行或 JSON 对象；保存时校验头名 token / 值无换行；不覆盖适配器已设的同名头，不注入 host 等传输层头）+「加上禁止训练头」预设（`POST /api/gateway/privacy-headers` 写入 `X-Private-Data: true`）；取值 `true` 是自定的，没查到官方约定；对签名上游（CodeArts）签名后追加的头是否被接受未验证 | yreidev | P2 | S | 2026-12-18 完成，tests/test_gateway_session_headers.py |
 | F52 | 网关观测：每请求一行表格日志（TTFB / token 速率 / uid）、`/healthz` 标识、请求日志筛选 | ✅ 面板「请求日志」每请求一行（时间 / 池·模型 / 账号 / Key / 协议 / 状态 / TTFT / 耗时 / 入出 tokens / tok/s / 错误）；筛选：成功 / 失败、今天 / 7 天 / 30 天 / 全部时间、池下拉、关键字（模型 / 错误码 / 错误信息，LIKE 通配符已转义）；分页 25 条/页并显示「第 x–y 条，共 n 条」；`GET /api/gateway/requests`；`/healthz` 池健康已有（F85） | linguo、yreidev | P1 | S | 2026-12-18 完成，tests/test_gateway_logs.py 10 项 |
 | F53 | 模型限流探测（账号 × 模型配额）与一键复活 | 🟡 一键复活 + 账号级测活已做：账号池健康面板每行有「解除冷却」（清冷却与熔断计数放回池子，二次确认，幂等）与「测活」（只读 probe，通过即解除冷却并记 `gateway_recovered` 通知，no_session / restricted 如实标记）；`POST /api/gateway/pool-health/{id}/revive` 与 `/probe`，多用户按 owner 隔离；模型级限流探测（账号 × 模型配额）仍未做 | NextAgentX | P2 | M | 2026-12-18 完成，tests/test_gateway_health.py 新增 4 项 |
 | F54 | 网关 IPv4/IPv6 与多池跨域合池（cn_first / merge / off） | ❌ | yreidev | P1 | M | 与 F05 联动；面板选策略，请求按策略路由 |
