@@ -20,8 +20,8 @@
 
 - 日期：2026-12-19
 - 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74 桌面通知已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1068 项**
-- 本机复跑（2026-12-19 04:12–04:18，ZCode 的 Git Bash）：**1068 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1074 项**
+- 本机复跑（2026-12-19 06:00–06:03，ZCode 的 Git Bash）：**1074 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -34,7 +34,8 @@
 - [x] **F48 推理模型工具调用还原** — P1 / M — 已完成（2026-12-19）：`app/gateway/tooltext.py`（规则写在模块头，只在请求声明 `tools` 时启用，流式用 `StreamFilter` 扣片再拼），非流式 / 流式 / Anthropic 出口都还原。`tests/test_tooltext.py` 13 项 + `tests/test_gateway.py` 5 项（REAL-WORLD 第 65 条）。
 - [x] **F05 + F54 跨域合池（策略部分）** — P1 / M — 已完成（2026-12-19）：`gateway_cross_domain` 三档（`merge` 默认 / `cn_first` / `off`），`pool.edition_of` 从凭据判国内 / 国际，候选与账号池健康带 `edition`，面板「调度设置」下拉。`tests/test_gateway.py` 6 项 + 浏览器冒烟 8 项（REAL-WORLD 第 66 条）。**F54 的 IPv4 / IPv6 地址族多池未做**（需真实网络条件），已记进 BACKLOG 🟡 与第 7 节
 - [x] **F74 桌面通知** — P2 / S — 已完成（2026-12-19，提交 `a1b3c8a`）：后端 `services/device.py` 在桌面壳下写一行 `AIC_NOTIFY` 协议，Tauri 壳收到后用 `tauri-plugin-notification` 弹系统通知。`tests/test_device_notify.py` 7 项、全量 1068 项；`cargo build` 通过、`cargo test` 1 项；用 `desktop_main.py` 子进程核对协议（REAL-WORLD 第 67 条）。未验证：通知没在真实桌面上弹出来看过。
-- [ ] **F79 网站 i18n（简中 / English）** — P2 / M — 前端文案抽 key，先英文化核心页面。
+- [x] **F79 网站 i18n（简中 / English）** — P2 / M — 核心页面已英文化（2026-12-19，状态 🟡）：`frontend/dist/js/i18n.js` 在 DOM 层按字典 `i18n-en.js` 翻译，设置页「外观 → 语言」可切、默认跟随浏览器。`tests/test_i18n.py` 6 项 + 真实浏览器实测（REAL-WORLD 第 69 条）。**剩余工作**：积分中心 / API 网关 / 通知设置 / 客户端账号 / 用户与审计的文案补进字典（界面文案共 935 条，字典已收 436 条整句 + 90 条样式）。
+- [ ] **F73 补：账号状态浮窗** — P2 / M — 托盘悬停 / 点开时显示各平台账号状态；F73 的托盘、一键签到、结果通知已做，只剩这一项。
 - [x] **F73 桌面托盘** — P1 / M — 已完成到 🟡（2026-12-19）：Tauri 2 `tray-icon`，菜单「打开面板 / 立即签到 / 退出」，关窗收进托盘；只在 Windows / macOS 目标启用。`cargo build` / `cargo test` 通过；一次性标识的调试壳在 Windows 上实际跑过关窗收起、左键显示、菜单三项（REAL-WORLD 第 68 条）。「账号状态浮窗」没做；macOS / Linux 未验证。
 - [ ] **F100 Android 登录 WebView** — P1 / M — 可实现；真机验收单列「未验证」。
 - [ ] **F12 后续：任务执行队列的实时进度** — P2 / M — 定时任务在面板里手动「立即执行」时，逐个动作 / 账号推送进度（可复用 `/api/checkins/run-stream` 的做法与进度弹窗）；先看 `task_service.run_task` 能不能边跑边回调，补单测。
@@ -59,10 +60,11 @@
 - 完成：
   - F74 桌面通知（`app/services/device.py`、`desktop_main.py` 协议说明、`desktop-tauri/src-tauri` 的 Cargo.toml / backend.rs / main.rs）。
   - F73 桌面托盘（`desktop-tauri/src-tauri` 的 Cargo.toml / main.rs）：托盘菜单、关窗收进托盘、托盘「立即签到」让面板点顶栏按钮、「退出」回收后端。
+  - F79 界面语言（`frontend/dist/js/i18n.js`、`i18n-en.js`、`index.html` 首屏脚本与加载顺序、`pages/settings.js` 的语言选择、`app.js` 的 `set-lang`、账号 / 任务页给用户数据加 `data-i18n-skip`）：核心页面英文化。
   - 复核「手机宽度下账号页横向溢出」：`51f7534` 已修，390px 下不再横向滚动。
-- 进行中：F100 Android 登录 WebView、F12 后续 任务执行实时进度（子代理做到一半时账号额度用尽退出，半成品留在工作树 `C:\code\zcode\aic-wt\f100` / `f12q`，分支 `aicr4-f100` / `aicr4-f12q`，主控接手收尾）；之后 F79 i18n。
-- 验证证据：`python -m pytest tests -q` → 1068 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 7 项；`cargo build` / `cargo test`（debug）通过；REAL-WORLD 第 67–68 条（系统通知与托盘都在一次性标识的调试壳上实际跑过）。
-- 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F73 的「账号状态浮窗」没做。
+- 进行中：F100 Android 登录 WebView、F12 后续 任务执行实时进度（子代理做到一半时账号额度用尽退出，半成品留在工作树 `C:\code\zcode\aic-wt\f100` / `f12q`，分支 `aicr4-f100` / `aicr4-f12q`，主控接手收尾）。
+- 验证证据：`python -m pytest tests -q` → 1074 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 7 项、`tests/test_i18n.py` 6 项；`cargo build` / `cargo test`（debug）通过；REAL-WORLD 第 67–69 条（系统通知与托盘在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过）；`tools/verify_p0.py` 12 项。
+- 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F73 的「账号状态浮窗」没做；F79 只覆盖核心页面，英文系统 / 安卓 / Tauri 壳里没看过，用户数据与界面文字撞车会被翻掉（只有显眼的几处标了不翻译）。
 
 ### 第三轮（2026-12-19 起）
 
@@ -115,6 +117,7 @@
 - **线程池里的 owner 作用域**：接口包装里的 `db.owner_scope` 只在 `run_in_threadpool(fn)` 期间有效；离开它继续干活的代码（SSE 生成器、后台线程）要凭 `request_owner(request)` 每段重新绑定，`with` 不能跨 `yield` 持有（下一段可能换线程）。
 - **桌面壳（Tauri）在本机的验证办法**：默认标识的数据目录是 `%APPDATA%\com.aicontrol.desktop\data`（真实数据），不能直接跑；用 `TAURI_CONFIG='{"identifier":"com.aicontrol.desktop.scratchr4"}' cargo build` 构建一次性标识的调试壳，数据落到单独的临时目录，测完删目录、再 `cargo build` 回正常标识（壳还开着时 exe 被占用，编译会报「拒绝访问」）。本机 Rust 工具链与 rsproxy 镜像是通的（`~/.cargo/config.toml`）；依赖的 API 以 `~/.cargo/registry/src/*/tauri-2.13.0` 等源码为准，别凭印象写（通知插件 2.8.1 的 `init()` 不带参数，网上常见的是旧版写法）。自动化托盘：模拟鼠标在 Win11 的托盘溢出区里不生效；右键菜单可以直接给托盘窗口（类名 `tray_icon_app`）发 `6002` 消息、`lParam=WM_RBUTTONUP`。UI Automation 对整个桌面做 Descendants 查找会卡住几十秒到几分钟，只在具体窗口 / 菜单里找。
 - **本机 git 可能报 `unable to parse command-line config`**：环境里 `GIT_CONFIG_COUNT=10` 但缺 `GIT_CONFIG_VALUE_0`（2026-12-19 05:05 起，来自宿主环境），每条 git 命令前加 `GIT_CONFIG_COUNT=0` 即可；不要去改系统环境变量。
+- **界面文案与英文字典（F79）**：面板代码照旧写中文，英文靠 `frontend/dist/js/i18n.js` 在 DOM 层按 `i18n-en.js` 翻。新增 / 修改界面文案后要在字典里补一行（`tests/test_i18n.py` 会报出字典里已经找不到的旧条目）；带插值的句子写成整段匹配的正则样式，别用子串替换；紧跟在数字后面的单位（「积分」「项」）译文要带前导空格。显示用户自己起的名字的地方（账号名、任务名、分组、标签）要加 `data-i18n-skip`。冒烟脚本断言中文文案，开头要先把 `aic_lang` 钉成 `zh` 再刷新。
 
 ## 8. 每轮收工清单
 
