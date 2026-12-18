@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 986 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 1157 项 pytest（2026-12-19）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_channels） |
 
 ---
 
@@ -131,7 +131,7 @@
 | F41 | 子 Key 增强：到期时间、月度/总量上限、模型白名单、分组/账号池范围 | ✅ `models` / `pool_scope` / `expires_at` / `total_limit` 已在鉴权与 `/v1/models` 求交 | yreidev、TraeWorkAssistant | P1 | M | `gateway_keys` 加 `models`、`expires_at`、`pool_scope`、`total_limit`；网关鉴权时求交 |
 | F42 | 按号代理：每个账号独立 HTTP/SOCKS5 代理槽、批量导入、连通测试、出口 IP 查看、到期提醒 | ❌ | yreidev、workbuddy2api-hub | P1 | L | 代理池 CRUD；账号绑定代理；请求时走代理；关联风控冷却按出口分组 |
 | F43 | 主备入口与 HTTPDNS 切换、按入口熔断 | ❌ | yreidev | P2 | M | WorkBuddy / Trae 等多入口域名，上游失败自动切备用入口 |
-| F44 | 上游出站请求头对齐官方客户端（UA、X-IDE-*、设备头、会话 id 形状） | 🟡 已有部分对齐 | yreidev、workbuddy2api-panel | P1 | M | 建"官方客户端对照"表；UA/头字段可配置 |
+| F44 | 上游出站请求头对齐官方客户端（UA、X-IDE-*、设备头、会话 id 形状） | 🟡 已有部分对齐；UA / 头字段可配置这一半有了（2026-12-19 核对） | yreidev、workbuddy2api-panel | P1 | M | 「UA / 头字段可配置」已有：网关设置里的自定义出站请求头（F51 的 `gateway_extra_headers`，`Name: value` 行或 JSON 对象）可以给上游补 UA、X-IDE-* 这类头，不覆盖适配器已设的同名头。没做的：「官方客户端对照」表——要有真实客户端的抓包才能建，各平台默认发的头是否和官方客户端一致没有核对过 |
 | F45 | 会话缓存与粘性增强：客户端无会话 id 时派生稳定会话 id（UUID v7），存盘重启不变，换号先回到历史账号 | 🟡 派生已做：请求没有显式会话标识（`user` / `session_id` / `conversation_id` / `prompt_cache_key`）时，取 `metadata.user_id` / `X-Session-Id` / `X-Conversation-Id` / 系统提示词哈希作线索，HMAC-SHA256(服务端密钥, Key id:本地日期:线索) 填 v7 随机位、时间戳位取当天零点——同一 Key + 同一用户当天 id 完全一致、跨天换号、换 Key 或换用户即不同；粘性会话仍随 `gateway_state` 落盘；没有任何线索时保持原行为（首条用户消息哈希）；显式标识原样使用，跨 Key 共享粘连记录这一点未改 | yreidev | P1 | S | 2026-12-18 完成，tests/test_gateway_session_headers.py（含两个账号的粘连路由） |
 | F46 | 模型级错误处置：限流 / 余额不足 / 登录失效分别处置、自动换号重试；冷却账号定时测活提前恢复 | ✅ 冷却/熔断已有；自动测活：冷却中账号按 `gateway_probe_minutes`（默认 30 分钟）只读 probe，恢复即提前出冷却并记 `gateway_recovered` 通知（网关事件组、当天去重）；no_session 标失效、restricted 标受限；余额耗尽到早上的不测；调度器每 5 分钟扫一轮，面板显示下次测活 ETA | yreidev、workbuddy2api-panel | P1 | S | 验收：tests/test_gateway_probe.py 10 项（候选节流 / 恢复 / 熔断计数清除 / 状态清理 / 异常容错 / 调度短路由） |
 | F47 | 流式 / 非流式统一：出站强制 stream、SSE 白名单重建、非流式本地聚合 | ✅ | linguo、yreidev | — | — | 已实现 |
@@ -262,7 +262,7 @@ F04 新平台、F07 会话额度站点、F08 HAR 模板、F21 更多通知渠道
 | 成长中心 / 任务自动化 | WorkBuddy 9 项 | WorkBuddy 17–19 项事件链 + 小程序 / 活动 |
 | 网关 | 5 池 + 5 策略 + 三协议 + P50/P95 | 多平台池 + 模型路由 + 按号代理 + 企业模型目录 + 搜索 / 生图 |
 | 账号管理 | 搜索 / 筛选 / 导入 / 登录 | 分组、批量、回收站、卡片视图、扫码 / PAT / 抓包导入 |
-| 界面 | 单浅色主题、表格视图 | 暗色 / 多主题、托盘、`⌘K`、卡片视图、桌面通知 |
-| 运维 | doctor、定时备份、Docker、APK | 一键更新、诊断包、HTTPDNS、日志轮转、systemd |
+| 界面 | 深浅主题、主题色 / 密度 / 字号、托盘与桌面通知（Windows 实测）、Ctrl+K、卡片视图、运行日志页；界面语言简中 / English（核心页面已英文化，其余页面在补，见 F79） | 暗色 / 多主题、托盘、`⌘K`、卡片视图、桌面通知 |
+| 运维 | doctor、定时备份、Docker、APK、运行日志与脱敏、诊断包、systemd 安装模板、存储占用与清理、日志轮转 | 一键更新、诊断包、HTTPDNS、日志轮转、systemd |
 
 > 本清单作为后续迭代依据；新增条目请直接在此文件追加编号（F107 起）。
