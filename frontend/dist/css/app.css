@@ -548,6 +548,18 @@ code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .batch-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-radius:11px;background:var(--surface-2)}
 .batch-bar.active{border-color:var(--accent);background:var(--accent-soft)}
+/* F12 批量签到进度弹窗 */
+.bp-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:10px}
+.bp-head b{font-size:14px;font-weight:600;white-space:nowrap}
+.bp-bar{height:6px;margin:10px 0 4px;border-radius:999px;background:var(--surface-2);overflow:hidden}
+.bp-bar i{display:block;width:0;height:100%;border-radius:999px;background:var(--accent);transition:width .25s}
+.bp-list{max-height:min(52vh,460px);overflow:auto}
+.bp-list .row:first-child{border-top:0}
+.bp-row.wait{opacity:.7}
+.bp-row.run{padding-left:8px;padding-right:8px;border-radius:10px;background:var(--accent-soft)}
+.bp-res{display:flex;align-items:center;gap:8px;min-width:0;max-width:55%}
+.bp-res small{font-size:12px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bp-run .spinner{width:11px;height:11px;border-width:2px;border-color:color-mix(in srgb,currentColor 25%,transparent);border-top-color:currentColor}
 .batch-actions{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
 .acct-check{width:15px;height:15px;margin:0;accent-color:var(--accent);cursor:pointer;vertical-align:middle}
 .acct-meta{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}

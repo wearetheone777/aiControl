@@ -249,6 +249,15 @@ def require_admin(request) -> None:
         raise ApiError(403, "多用户模式下只有管理员可以使用宿主级功能")
 
 
+def request_owner(request) -> tuple[int | None, int | None]:
+    """当前请求的 owner 作用域 (读, 写)：single 模式不过滤（都是 None）；multi 模式管理员读全部
+    （owner=None）但写入归自己，普通用户读写都归自己。接口要离开请求线程继续干活时（流式响应）凭它重新绑定作用域。"""
+    if config.AUTH_MODE != "multi":
+        return None, None
+    # 管理员 owner_id=None（读全部），但写入归属管理员自己，避免新建资源落到 owner_id=0
+    return (getattr(request.state, "owner_id", None), getattr(request.state, "session_owner_id", None))
+
+
 def endpoint(path: str, methods: tuple[str, ...] = ("GET",), admin: bool = False):
     def deco(fn):
         async def view(request):
@@ -264,12 +273,7 @@ def endpoint(path: str, methods: tuple[str, ...] = ("GET",), admin: bool = False
                     raise ApiError(400, "请求体必须是 JSON 对象")
                 # P11 multi 模式：把当前会话的 owner 绑到请求上下文，db 层自动隔离。
                 # single 模式没有 owner_id，db.owner_scope(None) 等价于不过滤。
-                if config.AUTH_MODE == "multi":
-                    owner_id = getattr(request.state, "owner_id", None)
-                    # 管理员 owner_id=None（读全部），但写入归属管理员自己，避免新建资源落到 owner_id=0
-                    write_owner = getattr(request.state, "session_owner_id", None)
-                else:
-                    owner_id = write_owner = None
+                owner_id, write_owner = request_owner(request)
                 with db.owner_scope(owner_id, write_owner=write_owner):
                     out = await run_in_threadpool(fn, request, body)
                     if isinstance(out, Response):

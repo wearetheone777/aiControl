@@ -38,9 +38,13 @@ function toast(msg, type = 'ok') {
 }
 
 const _onEsc = e => { if (e.key === 'Escape') closeModal(); };
+// 关闭弹窗时的收尾钩子：弹窗里有没做完的事（进行中的批量签到）靠它停下来；只管当前这一个弹窗
+let _modalOnClose = null;
+const onModalClose = fn => { _modalOnClose = fn; };
 // wide：放宽表格的弹窗（账号详情、执行日志），默认宽度放不下五列
 function openModal(title, body, wide = false) {
   const root = document.getElementById('modal-root');
+  _modalOnClose = null;
   root.innerHTML = `<div class="modal-mask"><div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <div class="modal-h"><h3>${esc(title)}</h3><button class="icon-btn" data-close aria-label="关闭">${Icon('x', 16)}</button></div>
     <div class="modal-b">${body}</div></div></div>`;
@@ -52,6 +56,9 @@ function openModal(title, body, wide = false) {
 function closeModal() {
   document.getElementById('modal-root').innerHTML = '';
   document.removeEventListener('keydown', _onEsc);
+  const hook = _modalOnClose;
+  _modalOnClose = null;
+  if (hook) hook();
 }
 
 // 头像底色 / 字色跟随主题（暗色模式由 CSS 变量覆盖）

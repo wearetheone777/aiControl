@@ -1,15 +1,17 @@
 """签到、积分流水、过期 API。"""
 from __future__ import annotations
 
+import json
+
 from .. import db
 from ..adapters.base import OK_RESULTS
 from ..serialize import checkin as checkin_json, ledger as ledger_json
 from ..services import checkin_service as cs
 from ..services import credit_service as credit_service
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 
 from ..services import export_service
-from ..web import endpoint, query_int
+from ..web import ApiError, endpoint, query_int, request_owner
 
 
 @endpoint("/api/checkins")
@@ -32,6 +34,71 @@ def run_checkins(request, body: dict):
         results.append(cs.run_checkin(account_id))
     ok = sum(1 for r in results if r["result"] in OK_RESULTS)
     return {"ok": ok > 0, "message": f"签到完成：成功{ok}/{len(results)}", "data": results}
+
+
+def _sse(event: dict) -> str:
+    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+def _stream_events(queue: list[dict], owner_id: int | None, write_owner: int | None):
+    """逐个账号签到、逐条推送的生成器（SSE 文本）。客户端断开时 Starlette 会把它关掉：
+    手上的账号跑完就不往下走，没轮到的不执行。
+
+    它在线程池里逐段执行，请求时的 owner 作用域到不了这里，所以每段执行前各自重新绑定一次
+    （否则 multi 模式下签到记录会落到 owner_id=0）；with 不能跨 yield 持有——下一段可能换线程，上下文是新的。
+    """
+    def scoped(fn):
+        with db.owner_scope(owner_id, write_owner=write_owner):
+            return fn()
+
+    total = len(queue)
+    yield _sse({"type": "start", "total": total,
+                "queue": [{"id": q["id"], "alias": q["alias"], "platform": q["platform"]} for q in queue]})
+    ok = 0
+    for index, item in enumerate(queue):
+        if item["missing"]:
+            result = {"ok": False, "result": "failed", "message": "账号不存在"}
+        else:
+            scoped(lambda: cs.jitter(index, total))
+            yield _sse({"type": "running", "index": index, "id": item["id"]})
+            try:
+                r = scoped(lambda: cs.run_checkin(item["id"]))
+                result = {"ok": r.get("result") in OK_RESULTS, "result": r.get("result"),
+                          "gained_points": r.get("gained_points", 0), "message": r.get("message", "")}
+            except Exception as e:          # 单个账号出错不影响后面的账号
+                result = {"ok": False, "result": "failed", "message": f"{type(e).__name__}: {e}"}
+        ok += 1 if result["ok"] else 0
+        yield _sse({"type": "result", "index": index, "total": total, "id": item["id"], **result})
+    yield _sse({"type": "done", "total": total, "ok": ok})
+
+
+@endpoint("/api/checkins/run-stream", methods=("POST",))
+def run_checkins_stream(request, body: dict):
+    """F12 批量签到的实时进度：每完成一个账号推一条（SSE），面板不用等全部跑完才看到结果。
+
+    body 的 ids 省略时 = 当前全部启用的账号。看不到的 / 已删除的 id 不执行，但照常推一条「账号不存在」，
+    让总数和勾选数对得上。
+    """
+    raw_ids = body.get("ids")
+    if raw_ids is None:
+        ids = [r["id"] for r in db.all("SELECT id FROM accounts WHERE status = 'active' ORDER BY id")]
+    elif isinstance(raw_ids, list) and raw_ids:
+        ids = []
+        for value in raw_ids:
+            try:
+                ids.append(int(value))
+            except (TypeError, ValueError):
+                raise ApiError(422, "ids 里只能有整数") from None
+    else:
+        raise ApiError(422, "ids 必须是非空数组")
+    ids = list(dict.fromkeys(ids))          # 勾选里重复的只跑一次
+    queue = []
+    for account_id in ids:
+        row = db.one("SELECT id, alias, platform FROM accounts WHERE id = ? AND status != 'deleted'", (account_id,))
+        queue.append({"id": account_id, "alias": row["alias"] if row else "",
+                      "platform": row["platform"] if row else "", "missing": row is None})
+    return StreamingResponse(_stream_events(queue, *request_owner(request)), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @endpoint("/api/credits/ledger")

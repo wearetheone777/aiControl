@@ -502,6 +502,27 @@ def test_user_can_change_own_password(client):
                       headers=_hdr(fresh)).status_code == 422
 
 
+def test_batch_checkin_stream_stays_in_owner_scope(client):
+    """F12：流式批量签到在线程池里逐段执行，每段都要重新绑定 owner——普通用户的签到记录落在自己名下，
+    别的用户的账号 id 当作不存在、不去执行。"""
+    admin = _init(client)["token"]
+    _add_user(client, admin, "bob")
+    bob = _user_token(client, "bob")
+    mine = _add_account(client, bob, "bob-acct")["id"]
+    theirs = _add_account(client, admin, "admin-acct")["id"]
+    r = client.post("/api/checkins/run-stream", json={"ids": [mine, theirs]}, headers=_hdr(bob))
+    assert r.status_code == 200, r.text
+    events = [json.loads(line[5:]) for line in r.text.split("\n\n") if line.startswith("data:")]
+    assert events[0]["total"] == 2
+    assert [e["id"] for e in events if e["type"] == "running"] == [mine]
+    results = {e["id"]: e for e in events if e["type"] == "result"}
+    assert results[mine]["ok"] is True
+    assert (results[theirs]["ok"], results[theirs]["message"]) == (False, "账号不存在")
+    assert events[-1] == {"type": "done", "total": 2, "ok": 1}
+    assert db.one("SELECT owner_id FROM checkin_records WHERE account_id = ?", (mine,))["owner_id"] == _me_id(client, bob)
+    assert db.one("SELECT 1 FROM checkin_records WHERE account_id = ?", (theirs,)) is None
+
+
 def test_orphan_data_list_transfer_and_purge(client):
     admin = _init(client)["token"]
     admin_id = _me_id(client, admin)

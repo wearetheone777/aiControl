@@ -39,10 +39,11 @@ async function render(page) {
 }
 
 // P0 批量操作：把勾选的账号 id 发给 /api/accounts/batch，汇总结果并用 toast 报告
+// （批量签到不在这里：它走实时进度弹窗，见 accounts.js 的 batchCheckinStream）
 async function runBatch(btn, action, extra = {}) {
   const ids = [..._acctSel];
   if (!ids.length) return toast('先勾选账号', 'err');
-  const labels = { checkin: '批量签到', probe: '批量测试', enable: '批量启用', disable: '批量停用',
+  const labels = { probe: '批量测试', enable: '批量启用', disable: '批量停用',
     delete: '移入回收站', group: '设置分组', tags: '设置标签' };
   try {
     const r = await withLoading(btn, () => API.batchAccounts({ ids, action, ...extra }));
@@ -296,7 +297,12 @@ const ACT = {
   'clear-account-filter': () => { _acctQuery = ''; _acctFilter = 'all'; _acctGroup = ''; _acctTag = ''; render(current); },
   // P0 批量操作：对勾选的账号执行 checkin / probe / enable / disable / delete / group / tags
   'batch-clear': () => { _acctSel.clear(); render(current); },
-  'batch-checkin': el => runBatch(el, 'checkin'),
+  // F12：批量签到走实时进度弹窗（逐个账号出结果），其余批量操作仍是一次请求
+  'batch-checkin': () => {
+    const ids = [..._acctSel];
+    if (!ids.length) return toast('先勾选账号', 'err');
+    return batchCheckinStream(ids);
+  },
   'batch-probe': el => runBatch(el, 'probe'),
   'batch-enable': el => runBatch(el, 'enable'),
   'batch-disable': el => runBatch(el, 'disable'),

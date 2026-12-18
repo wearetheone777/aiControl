@@ -133,13 +133,13 @@ def main() -> int:
             page.eval("localStorage.setItem('aic_theme', 'light'); document.documentElement.setAttribute('data-theme', 'light')")
         time.sleep(0.3)
 
-        # 2) 账号页：多选 + 批量设分组 / 批量签到 / 分组筛选
+        # 2) 账号页：多选 + 批量设分组 / 批量签到 / 分组筛选（种子数据不放演示账号，账号就是上面加的那两个）
         page.eval("document.querySelector('.nav-item[data-page=accounts]')?.click()")
-        if page.wait_for("!!document.querySelector('.batch-bar') && document.querySelectorAll('[data-acct-check]').length >= 3", 10):
+        if page.wait_for("!!document.querySelector('.batch-bar') && document.querySelectorAll('[data-acct-check]').length >= 2", 10):
             ok("账号页有多选与批量条")
         else:
             bad("账号页有多选与批量条")
-        # 勾选后两个（两个演示账号；第一个是真实的 CodeArts 演示号，走真实适配器会慢）
+        # 勾选后两个（两个演示账号，都走不出网的 Mock）
         page.eval("""(() => { const all = [...document.querySelectorAll('[data-acct-check]')];
             const cbs = all.slice(-2);
             cbs.forEach(cb => { cb.click(); }); return cbs.length; })()""")
@@ -147,12 +147,15 @@ def main() -> int:
             ok("勾选 2 个账号")
         else:
             bad("勾选 2 个账号", str(page.eval("document.querySelector('[data-role=batch-count]')?.textContent")))
+        # F12：批量签到是实时进度弹窗，逐个出结果，跑完标题写「签到完成」
         page.eval("document.querySelector('[data-act=batch-checkin]').click()")
-        if page.wait_for("(document.getElementById('toast')?.textContent || '').includes('批量签到')", 10):
-            ok("批量签到", str(page.eval("document.getElementById('toast').textContent")))
+        if page.wait_for("(document.getElementById('bp-count')?.textContent || '').includes('签到完成')", 10):
+            ok("批量签到", str(page.eval("document.getElementById('bp-count').textContent")) + "，" +
+               str(page.eval("[...document.querySelectorAll('#bp-list .bp-row')].map(r => r.className.split(' ').pop()).join('/')")))
         else:
-            bad("批量签到", repr(page.eval("document.getElementById('toast')?.textContent")) + " | " +
+            bad("批量签到", repr(page.eval("document.getElementById('bp-count')?.textContent")) + " | " +
                 repr(page.eval("(() => { try { return typeof ACT['batch-checkin'] + ':' + (window._err || ''); } catch (e) { return String(e); } })()")))
+        page.eval("closeModal()")
         time.sleep(0.6)
         # 分组下拉筛选
         if page.eval("!!document.getElementById('acct-group-filter')"):

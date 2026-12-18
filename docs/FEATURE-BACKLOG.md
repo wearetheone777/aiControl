@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 974 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 986 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
 
 ---
 
@@ -92,7 +92,7 @@
 |---|---|---|---|---|---|---|
 | F10 | 成长任务一键完成（WorkBuddy 17 项：对话/领养/画布/模板/专家/技能/主题/资料库等） | 🟡 已接 9 项，缺事件链补全 | workbuddy2api-panel、TraeWorkAssistant | P0 | L | 参考实现用纯 API 触发任务事件链（含对话、领养前置修复、桌面事件链）；只做不伪造进度类，需评估平台条款风险；验收：每项单独开关、只领已完成奖励、写请求上限 |
 | F11 | 定时任务族细分化：签到（早/晚）、连登管家（兑换+抽奖）、活跃上报、旅行、token 保活 各自独立开关与时间点 | ✅ 任务模板已做：内置早间签到（08:05）/ 晚间补签（20:00）/ 刷新余额（07:40）/ 过期检查（09:00）/ WorkBuddy 成长中心（10:30）五个模板，任务页「从模板新建」一键创建，可选账号范围（默认按模板自带范围，建好后照常编辑）；`GET /api/tasks/templates`、`POST /api/tasks/templates/{key}`（可改名称 / 时间 / 范围或绑定账号，校验与手工新建共用 `_validated`；过期检查是全局动作，不写入账号范围）；连登管家 / 旅行轮询 / 保活巡游三类模板未做 | workbuddy2api-panel、88lin | P1 | M | 2026-12-18 完成，tests/test_task_templates.py 11 项，真实浏览器 3 步走通 |
-| F12 | 批量签到与任务执行队列（多选账号、按分组、实时进度、跳过已签/过期） | ✅ 多选 + `POST /api/accounts/batch`（f8454af，同步返回逐项结果，无 SSE 进度） | TraeWorkAssistant、NextAgentX | P0 | M | 面板账号列表加多选 + 批量签到/测试/启用停用；后端 `POST /api/checks/run` 接收 id 列表，SSE 或轮询进度 |
+| F12 | 批量签到与任务执行队列（多选账号、按分组、实时进度、跳过已签/过期） | ✅ 多选 + 批量操作（`POST /api/accounts/batch`，f8454af）；批量签到实时进度已做（2026-12-19）；任务执行队列的实时进度未做 | TraeWorkAssistant、NextAgentX | P0 | M | 账号页多选后可批量签到 / 测试 / 启停 / 设分组 / 设标签 / 删除（按分组整批：先用分组筛选再「全选当前」）。批量签到走 `POST /api/checkins/run-stream`（SSE）：先推 start（队列），之后每个账号推 running / result，最后 done；已签过的照常返回「已签到」，登录失效 / 受限的账号如实报结果、不悄悄跳过；看不到的 id 报「账号不存在」，重复 id 只跑一次，错峰设置照常生效；点「停止」或关掉弹窗后，手上的账号跑完、后面的不再执行；没收到 done 就断线时提示「连接中断」。流在线程池里逐段生成，每段重新绑定 owner（multi 下普通用户的签到记录落在他自己名下，有用例）。总览页「立即签到」仍是一次请求 |
 | F13 | 七态结果机（已签 / 今日未签 / 无可领 / 限流 N 分钟 / 待确认 / 失败 / 令牌失效） | 🟡 已有多数结果态，缺「待确认」「限流 N 分钟」独立展示 | ggzhzc、TraeWorkAssistant | P1 | S | 统一 result 枚举与面板徽标；`cooldown` 显示倒计时与下次重试时间 |
 | F14 | 当日守卫 + 轮询补签：两次定时 + 轮询到窗口开放（如 Qoder 10:00 开窗） | 🟡 补跑阶梯已有，缺窗口轮询 | oracis、88lin、BingLi37 | P1 | S | `checkin_after`（下一次可领时间）纳入调度：到点前不强制重试，到点后自动补跑 |
 | F15 | WorkBuddy 成长中心「事件链」：旅行 / Buddy / 领养 / 抽奖次数轮询 | 🟡 旅行/盲盒/领养（`buddy_adopt`）已接，缺活动任务轮询 | 88lin、workbuddy2api-panel | P1 | M | 补领养 `first_buddy`（参考实现已修复 travelAdopt 前置）与活动任务轮询；不可逆动作保持"只查不做"默认 |

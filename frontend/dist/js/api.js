@@ -16,14 +16,19 @@ function csvQuery(obj) {
   return s ? '?' + s : '';
 }
 
+// 所有请求共用的登录头：桌面 / 浏览器壳的访问令牌，多用户模式的会话
+function authHeaders(headers = {}) {
+  const token = sessionStorage.getItem('aic_token');
+  if (token) headers['X-AIC-Token'] = token;
+  const session = sessionStorage.getItem('aic_session');
+  if (session) headers['Authorization'] = 'Bearer ' + session;
+  return headers;
+}
+
 // 统一 API 封装
 const API = {
   async req(path, opts = {}) {
-    const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
-    const token = sessionStorage.getItem('aic_token');
-    if (token) headers['X-AIC-Token'] = token;
-    const session = sessionStorage.getItem('aic_session');
-    if (session) headers['Authorization'] = 'Bearer ' + session;
+    const headers = authHeaders({ 'Content-Type': 'application/json', ...(opts.headers || {}) });
     const r = await fetch(path, { ...opts, headers });
     const ct = r.headers.get('content-type') || '';
     const data = ct.includes('json') ? await r.json() : await r.text();
@@ -42,6 +47,37 @@ const API = {
       throw err;
     }
     return data;
+  },
+  // 流式接口（SSE）：带上和 req 一样的登录头，每来一条 data: 就回调一次 onEvent(解析后的 JSON)。
+  // signal 用来中途停止（浏览器会断开连接，服务端就不再往下跑）
+  async streamPost(path, body, onEvent, signal) {
+    const r = await fetch(path, { method: 'POST', signal,
+      headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
+      body: JSON.stringify(body || {}) });
+    if (!r.ok) {
+      let data = null;
+      try { data = await r.json(); } catch (e) { /* 非 JSON 的错误体 */ }
+      const err = new Error((data && (data.detail || data.message)) || 'HTTP ' + r.status);
+      err.status = r.status;
+      if (r.status === 401) {
+        sessionStorage.removeItem('aic_session');
+        window.dispatchEvent(new CustomEvent('aic:unauthorized'));
+      }
+      throw err;
+    }
+    const reader = r.body.getReader(), decoder = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      parts.forEach(part => {
+        const line = part.split('\n').find(l => l.startsWith('data:'));
+        if (line) onEvent(JSON.parse(line.slice(5).trim()));
+      });
+    }
   },
   get(p) { return this.req(p); },
   post(p, body) { return this.req(p, { method: 'POST', body: body ? JSON.stringify(body) : undefined }); },
