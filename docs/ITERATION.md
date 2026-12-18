@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交 `7fff82c`（第二轮收尾）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **974 项**（README 与提交 `7fff82c` 记录为 974 passed）
-- 本机复跑（2026-12-19 00:34–00:37）：**973 passed, 1 failed**。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——本机 PATH 上的 `bash` 是 WindowsApps 的 WSL bash，不认 `C:\...` 路径（报 `/bin/bash: C:codezcode... No such file or directory`），属环境问题、不是代码缺陷；CI（ubuntu / windows runner）通过。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–60 条）
+- 分支：`dev`，最新提交 `4981504`（F12 批量签到实时进度）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **986 项**（README 与提交 `4981504` 记录为 986 passed）
+- 本机复跑（2026-12-19 00:46–00:49，ZCode 的 Git Bash 里）：**986 passed，退出码 0**。这个环境里 PATH 上的 `bash` 是 Git Bash，所以 `test_deploy_template` 那一项也能过；从别的 shell 跑时它仍可能因为 PATH 上是 WSL bash 而失败（见第 7 节），属环境问题、不是代码缺陷。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -55,11 +55,11 @@
 
 - 状态：未开始（Agent 接手后从这里开始写）
 
-### 第二轮（2026-12-19 00:09 – 00:33）
+### 第二轮（2026-12-19 00:09 – 00:53）
 
-- 完成：F76 / F95 运行日志修好并入（脱敏桥接改挂根记录器 + 直接挂 uvicorn 日志器，`test_runlog.py` 32 项）；F30 积分看板分平台（`test_credits_platform.py` 4 项）；F78 首页卡片排序（纯前端）；F55 备份带网关数据（`test_backup_gateway.py` 10 项，复核补 2 项、修多用户覆盖导入跨用户清空缺陷）；运行日志补任务摘要与网关异常；全量 974 项通过。
-- 证据：提交 `7fff82c` / `18f8a2b` / `899e98c` / `7ddb119` / `e18ad97` / `fa7293a` / `88268ae`；`REAL-WORLD-VERIFICATION.md` 第 60 条；多用户面板回归 13 项通过。
-- 未验证 / 遗留：备份导入预览界面没有实际走一遍（只核对了导出预览文字与备份卡片说明）；运行日志补充与 F30 的面板表现只在本机浏览器冒烟，未上真机。
+- 完成：F76 / F95 运行日志修好并入（脱敏桥接改挂根记录器 + 直接挂 uvicorn 日志器，`test_runlog.py` 32 项）；F30 积分看板分平台（`test_credits_platform.py` 4 项）；F78 首页卡片排序（纯前端）；F55 备份带网关数据（`test_backup_gateway.py` 10 项，复核补 2 项、修多用户覆盖导入跨用户清空缺陷）；运行日志补任务摘要与网关异常；F12 批量签到实时进度（`POST /api/checkins/run-stream` SSE + 进度弹窗，`test_checkin_stream.py` 11 项 + 多用户归属 1 项；顺手修了 `tools/verify_p0.py` 里一直失败的一条过时断言）；全量 986 项通过。
+- 证据：提交 `4981504` / `7fff82c` / `18f8a2b` / `899e98c` / `7ddb119` / `e18ad97` / `fa7293a` / `88268ae`；`REAL-WORLD-VERIFICATION.md` 第 60–61 条；多用户 `verify_docker.py` 10 项 + `verify_panel.py` 13 项通过；`verify_p0.py` 12 项通过。
+- 未验证 / 遗留：备份导入预览界面没有实际走一遍（只核对了导出预览文字与备份卡片说明）；运行日志补充与 F30 的面板表现只在本机浏览器冒烟，未上真机；F12 的「签到中」一行只在演示账号上跑过、没用真实平台账号跑过流式，总览页「立即签到」仍是一次请求，任务执行队列的实时进度没做。
 
 ### 第一轮（2026-12-18）
 
@@ -88,6 +88,9 @@
 - **Windows 换行**：文件文本模式读写会把换行变 `\r\n`（日志回读丢过一个 `\r`）；写日志 / 读回对比时注意。
 - **本机 WSL bash 导致 `test_deploy_template` 失败**：PATH 里的 `bash` 是 `WindowsApps\bash.exe`（WSL，GNU bash x86_64-pc-linux-gnu），执行 `bash -n C:\...\install_systemd.sh` 时反斜杠被吞、报 No such file or directory。不是代码问题，本机没有 Git Bash，Linux / CI 上通过；不要为它改测试或跳过断言。
 - **前端无构建**：改完刷新浏览器即可；冒烟脚本用 headless Chrome / Edge，本机需已安装。
+- **`verify_panel.py` 要在 `verify_docker.py` 之后跑**：它最后一步要看到 `verify_docker` 建出的 `p12user`；只跑前者会报「管理员页读到测试用户」失败，不是回归。
+- **种子数据不放演示账号**：`seed.py` 的 `SAMPLES` 为空，冒烟 / 手测要的演示账号得自己加（凭据 `{"mock": true, "points": …}`，走不出网的 Mock 适配器）；不要拿真实形状的账号做批量签到。
+- **线程池里的 owner 作用域**：接口包装里的 `db.owner_scope` 只在 `run_in_threadpool(fn)` 期间有效；离开它继续干活的代码（SSE 生成器、后台线程）要凭 `request_owner(request)` 每段重新绑定，`with` 不能跨 `yield` 持有（下一段可能换线程）。
 
 ## 8. 每轮收工清单
 
