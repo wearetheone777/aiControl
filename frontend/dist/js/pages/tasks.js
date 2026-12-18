@@ -46,6 +46,7 @@ async function pageTasks() {
     <div class="card-h"><span class="card-title">自动化任务</span>${head}
       <span class="card-h-actions" style="display:flex;gap:6px">
         <button class="btn sm ghost" data-act="export-task-runs-csv">${Icon('send', 13)}导出日志 CSV</button>
+        <button class="btn sm" data-act="new-from-template" title="从内置模板一键创建">${Icon('file', 14)}从模板新建</button>
         <button class="btn primary sm" data-act="new-task">${Icon('tasks', 14)}新建任务</button>
       </span></div>
     <div style="padding-bottom:4px">${body || emptyBlock('还没有任务，点右上角「新建任务」', 'tasks')}</div>
@@ -243,6 +244,39 @@ async function cancelRetry(btn) {
   try {
     await withLoading(btn, () => API.cancelRetry(+btn.dataset.id));
     toast('已取消补跑');
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// ---------------------------------------------------------------- 模板
+// 内置模板是预填好的任务：选一个、（可选）换个账号范围就建好了，之后照常编辑
+async function openTaskTemplates() {
+  let list;
+  try { [list] = await Promise.all([API.taskTemplates(), getPlatforms()]); }
+  catch (err) { return toast(err.message, 'err'); }
+  const rows = list.map(t => `
+    <div style="display:flex;align-items:center;gap:16px;padding:13px 0;border-top:1px solid var(--line)">
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><b>${esc(t.name)}</b>
+          <span class="chip mono">${Icon('clock', 12)}${esc(cronText(t.cron))}</span></div>
+        <div class="hint" style="margin-top:4px">${esc(t.description)}</div>
+      </div>
+      <button class="btn sm primary" data-act="use-template" data-key="${esc(t.key)}" data-global="${t.global ? '1' : ''}">${Icon('check', 13)}使用</button>
+    </div>`).join('');
+  // 范围第一项是"按模板默认"：不动就保留模板自带的范围（比如成长中心只给 WorkBuddy 账号跑）
+  openModal('从模板新建任务', `
+    <label class="field">账号范围<select id="tpl-platform"><option value="">按模板默认范围</option>${scopeOptions('')}</select>
+      <span class="hint" style="display:block">只在模板指定的账号范围上生效；「过期检查」对全部账号生效，不受影响。建好后随时可以编辑。</span></label>
+    ${rows}
+    <div class="form-foot stick"><button class="btn" data-act="close-modal">取消</button></div>`);
+}
+
+async function useTemplate(btn) {
+  const scope = document.getElementById('tpl-platform')?.value;
+  try {
+    const task = await withLoading(btn, () => API.createTaskFromTemplate(btn.dataset.key, scope && !btn.dataset.global ? { platform: scope } : {}));
+    closeModal();
+    toast(`已创建「${task.name}」`);
     await render(current);
   } catch (err) { toast(err.message, 'err'); }
 }

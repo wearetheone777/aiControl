@@ -8,9 +8,9 @@ from starlette.responses import Response
 from .. import db
 from ..adapters import registry
 from ..serialize import task as task_json, task_run as task_run_json
-from ..services import export_service, runner
+from ..services import export_service, runner, task_templates as templates
 from ..services.task_service import TaskBusy, normalize_options, public_options, run_task, scheduler, validate_cron
-from ..web import ApiError, endpoint, path_int, query_int
+from ..web import ApiError, endpoint, path_int, path_key, query_int
 
 
 def _get_task(task_id: int):
@@ -112,6 +112,35 @@ def task_runs_csv(request, body: dict):
     text = export_service.task_runs_csv(task_id, days)
     return Response(text, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{export_service.filename("task-runs")}"'})
+
+
+@endpoint("/api/tasks/templates")
+def task_templates(request, body: dict):
+    """F11：内置任务模板清单。必须放在 /api/tasks/{task_id} 之前注册。"""
+    return [{**templates.public(tpl), "global": all(a["action"] in runner.GLOBAL_ACTIONS for a in tpl["actions"])}
+            for tpl in templates.all_templates()]
+
+
+@endpoint("/api/tasks/templates/{key}", methods=("POST",))
+def task_from_template(request, body: dict):
+    """F11：按模板建任务。可以改名称 / 运行时间 / 账号范围，或绑定到指定账号；
+    校验与手工新建完全一致（平台、cron、账号归属都再查一遍）。"""
+    tpl = templates.get(path_key(request, "key"))
+    if not tpl:
+        raise ApiError(404, "模板不存在")
+    actions = [dict(action) for action in tpl["actions"]]
+    platform, account_id = body.get("platform"), body.get("account_id")
+    if platform or account_id:
+        for action in actions:
+            if action["action"] not in runner.GLOBAL_ACTIONS:   # 过期检查对全部账号生效，不看账号范围
+                action["platform"] = platform or "all"
+                if account_id:
+                    action["account_id"] = account_id
+    payload = {"name": body.get("name") or tpl["name"], "cron": body.get("cron") or tpl["cron"],
+               "adapter_actions": actions, "enabled": body.get("enabled", True)}
+    task_id = db.insert("tasks", {**_validated(payload, partial=False), "created_at": db.now()})
+    scheduler.reload()  # next_run 由调度器回写
+    return _task_out(_get_task(task_id))
 
 
 @endpoint("/api/tasks/{task_id}", methods=("GET", "PUT", "DELETE"))
