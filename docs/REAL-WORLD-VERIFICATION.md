@@ -383,6 +383,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - `tests/test_runlog.py` 35 项（新增 1 项：经接口做建档 / 切换 / 回滚，流程换成假实现，运行日志里各有且只有一行——成功是信息、回滚失败是警告、没点确认的切换不记）。全量 1083 项通过（`python -m pytest tests -q`，Git Bash，pytest 退出码 0）。
     - 未验证：真实客户端切换时写出来的那一行长什么样（步骤里的告警文字来自真实探测）没看过；运行日志页里按来源 `switcher` 筛选没在浏览器里点。
 
+74. **Android 应用内登录页（F100）**（2026-12-19 06:30–07:05，子代理实现，主控审查后并入 `676993f`）：
+    - 单测：`tests/test_login_host.py` 36 项——五个平台（Trae / Qoder / WorkBuddy / 百度搭子 / 豆包）在「安卓壳」下的宿主登录流程（原生壳用假的顶替，平台响应用回放器，不联网）：Cookie 报回与落库（只落一次、不回显凭据）、回跳拦截、巡检线程（出错不退出、第一次失败记运行日志）、并发读者只落一份、取消 / 超时 / 重开 / 清理、非法输入、multi 模式的 401 / 403 与 owner 归属（去掉重新绑定会落到 `owner_id=0`）、桌面行为不变、`bootstrap.py` 直连入口。并入后全量 1119 项通过（`python -m pytest tests -q`，Git Bash，pytest 退出码 0）。
+    - APK 构建：worktree 的 `.toolchain/` 里装着 JDK 17 + Android SDK 35 + Gradle（`tools/setup_android.py` 装的），`tools/build_apk.py` → `BUILD SUCCESSFUL`；`LoginActivity` / `AppBridge` / `PythonBridge` 进了 dex，`app/logins/host.pyc` 同步进包，清单里声明了登录页。产物在 `C:\code\zcode\aic-wt\f100\dist\aiControl-2.1.0-release.apk`（44.7 MB，git 忽略目录）。
+    - 真实浏览器冒烟 22 项（headless Chrome，把后端伪装成安卓壳 + 假的原生壳，临时数据目录；一次性脚本，没有留在仓库里）：等待框走应用内登录分支、发起提示「登录页已打开」、壳收到同一会话的 `openLogin` 且说明里没有凭据、重开登录页、交回登录态后只建一个账号并自动收尾、取消、英文文案。
+    - 审查（主控）：WebView 开了 JavaScript 与 DOM 存储（登录页要用），关了文件 / content 访问，不挂 JS 桥、不改 UA、没有放过 SSL 错误的代码，只放行 http(s) 与本程序自己的结果页；`/api/login/complete`、`/api/login/open` 都是宿主级接口（仅管理员）。
+    - 未验证：真机上没有完成过一次登录入池（各平台登录页在 WebView 里能不能走完、回跳拦截、Cookie 读取、登录页被系统回收后的恢复都只在回放里对过）；APK 没有装到设备上跑过；英文界面下后端生成的等待提示仍是中文。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
