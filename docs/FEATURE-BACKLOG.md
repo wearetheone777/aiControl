@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览、诊断包导出、存储占用与清理、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 853 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 854 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
 
 ---
 
@@ -183,7 +183,7 @@
 |---|---|---|---|---|---|---|
 | F80 | 定时自动备份与一键还原 | ✅ | — | — | — | 已做（本机密钥、保留份数） |
 | F81 | 跨机迁移：口令加密备份 + 只含非凭据的导出 | ✅ 口令备份 + 导出预览（`POST /api/backup/plan` → 面板弹窗显示账号 / 设置 / 自定义平台数量与是否含凭据，确认后才加密导出）+ 不含凭据导出（`include_credentials=false`：账号只导平台 / 别名 / 状态元数据，通知密钥类设置不导，不含任何 token / Cookie / Webhook 地址 / 密码；仍用口令加密）；导入预览标明「不含凭据 / 含凭据（n 个）」 | NextAgentX | P1 | S | 2026-12-18 完成，tests/test_backup_export.py 4 项 |
-| F82 | CSV / 数据导出（流水、签到记录、账号清单） | ✅ 流水 / 签到 / 账号清单 / 任务运行日志 CSV，均支持时间范围参数 | qd-today | P1 | S | 加账号清单 CSV、任务执行日志 CSV；导出支持时间范围 |
+| F82 | CSV / 数据导出（流水、签到记录、账号清单） | ✅ 流水 / 签到 / 账号清单 / 任务运行日志 CSV，均支持时间范围参数；另加网关请求日志 CSV（`/api/gateway/requests.csv`，沿用请求日志筛选，最多 1000 条、不含凭据） | qd-today | P1 | S | 加账号清单 CSV、任务执行日志 CSV；导出支持时间范围 |
 | F83 | 应用内升级（旧 JSON → SQLite、备份迁移） | ✅ | TraeWorkAssistant | — | — | 已有迁移机制 |
 | F84 | Docker 多后端/单文件部署、Linux systemd 一键安装 | ✅ `deploy/ai-control.service` 单元模板 + `tools/install_systemd.sh`（建系统用户 / tar 同步代码排除数据与构建产物 / venv 装依赖 / sed 填占位符写 `/etc/systemd/system/ai-control.service` / daemon-reload + enable + restart，支持 `--dir --port --user --data-dir --host --no-start`；`ProtectSystem=full`、`NoNewPrivileges=true`、`PrivateTmp=true`、优雅停机 30s、口令走 `/etc/ai-control.env`） | yreidev、workbuddy2api-hub | P2 | S | 2026-12-18 完成，tests/test_deploy_template.py 2 项 |
 | F85 | 健康检查与探活接口（池健康、队列、调度） | ✅ 公开 `/healthz`（聚合池健康 / 冷却数 / 最近错误码 / 调度器，无敏感字段） | linguo、yreidev | P1 | S | `/healthz` 返回各池可用账号数、冷却数、最近错误；供反向代理/LB 使用 |

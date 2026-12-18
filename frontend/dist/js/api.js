@@ -136,6 +136,7 @@ const API = {
   deleteGatewayKey: id => API.del('/api/gateway/keys/' + id),
   gatewayUsage: days => API.get('/api/gateway/usage?days=' + (days || 7)),
   gatewayRequests: (params = {}) => API.get('/api/gateway/requests' + csvQuery(params)),
+  gatewayRequestsCsv: (params = {}) => API.get('/api/gateway/requests.csv' + csvQuery(params)),
   gatewayPoolHealth: () => API.get('/api/gateway/pool-health'),
   gatewayPoolRevive: id => API.post('/api/gateway/pool-health/' + id + '/revive'),
   gatewayPoolProbe: id => API.post('/api/gateway/pool-health/' + id + '/probe'),

@@ -255,7 +255,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 47. **宿主能力探测提速（设置页渲染卡顿修复）**（2026-12-18）：
     - 现象：F77 浏览器验证时发现设置页每次重绘要等约 4.3 秒，`/api/capabilities` 里的 `clients.listening()` 为每个客户端 spec 调 `cdp.version(port)`（HTTP 默认 5 秒超时），本机 WorkBuddy / CodeArts 调试端口没开时 Windows 回环连接要等约 2 秒才失败，两个 spec 合计约 4.1 秒。
     - 修复：`channels/clients.py` 的 `listening()` 先做一次 0.25 秒超时的 TCP `connect_ex` 探测，连不上直接返回 False，连上了再走 CDP `/json/version`。
-    - 验证：`tests/test_clients_probe.py` 2 项（关闭端口 < 1 秒返回 False；本地假 CDP HTTP 服务端口返回 True、无端口为 False）；`host.snapshot()` 本机实测 4.35 秒 → 0.77 秒（两个没开的调试端口各最多 0.25 秒探测 + 进程枚举）；真实浏览器实测设置页整页渲染约 0.72–0.95 秒（修前仅 `/api/capabilities` 就要 4.3 秒）；全量 853 项通过。
+    - 验证：`tests/test_clients_probe.py` 2 项（关闭端口 < 1 秒返回 False；本地假 CDP HTTP 服务端口返回 True、无端口为 False）；`host.snapshot()` 本机实测 4.35 秒 → 0.77 秒（两个没开的调试端口各最多 0.25 秒探测 + 进程枚举）；真实浏览器实测设置页整页渲染约 0.72–0.95 秒（修前仅 `/api/capabilities` 就要 4.3 秒）；全量 854 项通过。
 
 48. **总览页卡片显隐偏好（F78）**（2026-12-18）：
     - `app.js`：`DASH_CARDS` 六项与 `hiddenDashCards()` / `dashCardVisible()`（localStorage `aic_dash_cards` 存被隐藏的 key 数组），`toggle-dash-card` 点击切换、改选中态并 toast；`settings.js` 外观卡片加「首页卡片」一组 chip；`dashboard.js` 按 `dashCardVisible` 条件渲染指标卡 / 趋势两图 / 待办与即将过期 / 任务条，两图都被隐藏时不画整行、全部隐藏时显示「首页卡片都已隐藏」及恢复入口。
@@ -263,7 +263,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 
 49. **doctor 文件权限诊断（F68 部分）**（2026-12-18）：
     - `services/doctor.py` 新增 `_permissions(checks)`（`key="permissions"`，插在 `secret_key` 之后）：POSIX 下读 `.secret.key` 权限位，`mode & 0o077` 非零（同组 / 其他用户可读）报 warn 并提示 `chmod 600`，否则 ok；Windows 下报 ok 说明由用户配置目录 ACL 控制；密钥不存在时不重复报告（交给 `secret_key` 项）。`_mode_warn(mode)` 为纯函数便于单测。
-    - 验证：`tests/test_doctor.py` 新增 2 项（权限位阈值 0o600/0o400 不告警、0o640/0o644/0o660 告警；`_permissions` 输出结构与完整自检包含该项）；原有 test_doctor 7 项全部通过；全量 853 项通过；CLI `doctor` 实测 14 项检查 / 0 失败。
+    - 验证：`tests/test_doctor.py` 新增 2 项（权限位阈值 0o600/0o400 不告警、0o640/0o644/0o660 告警；`_permissions` 输出结构与完整自检包含该项）；原有 test_doctor 7 项全部通过；全量 854 项通过；CLI `doctor` 实测 14 项检查 / 0 失败。
 
 50. **数据目录占用与过期数据清理（F87 部分）**（2026-12-18）：
     - `maintenance.storage()`：把数据目录顶层条目按用途归类——数据库（`aicontrol.db*`）、自动备份（`backups/`）、留证截图（`screenshots/`）、浏览器配置（`browser/`、`browser-profiles/`、`profiles_*`）、其他；返回字节数 / 文件数 / 合计与说明。`maintenance.cleanup()`：依次执行回收站超期清理（30 天）、`evidence.prune()`（7 天前截图目录）、`usage.prune()`（90 天前网关用量）、`prune_backups(auto_keep())`（只动 auto-*），返回各动作数量、清理前后字节与释放量及汇总文案。
@@ -274,6 +274,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 51. **账号列表卡片视图（F67）**（2026-12-18）：
     - `accounts.js`：把表格行与卡片视图的显示要素抽成 `acctBits(a)`（状态标签 / 成功失败计数 / 平台分级 / 通道 / 分组标签 / 按钮），新增 `acct-view` 切换（localStorage `aic_acct_view`）与卡片网格渲染（`.acct-cards` / `.acct-card`，带多选勾选框、统计行与操作按钮）；`app.js` 加 `acct-view` 动作；`app.css` 补卡片样式（auto-fill 网格，≤600px 单列）。
     - 验证：无后端改动，全量 853 项通过；真实浏览器（headless Edge，临时数据目录，3 个账号含分组 / 标签 / 今日已签记录）13 项：默认表格 3 行、切换到卡片 3 张且 localStorage 记住、卡片内容含别名 @alice_wb 团队A 常用 积分 100→112 累计 / 连续、状态标签（成功 / 未签到 / 已停用）、每张卡按钮齐全并有勾选框、卡片「明细」打开账号详情弹窗、卡片视图下搜索过滤为 1 张、刷新后保持卡片视图、切回表格视图并记住偏好、无未捕获 JS 错误；卡片视图截图核对。
+
+52. **网关请求日志 CSV 导出（F52 补充 / F82 延伸）**（2026-12-18）：
+    - `export_service.gateway_requests_csv(limit, **filters)` + `GET /api/gateway/requests.csv`：筛选参数与 `/api/gateway/requests` 完全一致（status / pool / model / account_id / key_id / q / days），最新在前、最多 1000 条，UTF-8 BOM，RFC 4180 转义；列：时间 / 池 / 模型 / 账号 / Key / 协议 / 流式 / 状态 / 错误码 / 错误信息 / 入词 / 出词 / 缓存 / credits / 首字耗时 / 总耗时 / 输出速率，不含凭据；非法 status 回 422。
+    - 面板「请求日志」卡头新增「导出 CSV」按钮：按当前筛选导出（toast 提示「当前筛选最多 1000 条，不含凭据」）。
+    - 验证：`tests/test_gateway_logs.py` 新增 1 项（BOM / 表头 / 最新在前 / 逗号引号转义 / 筛选生效 / 422）；全量 854 项通过；真实浏览器网关页 28 项（新增「按当前筛选导出请求日志 CSV（toast）」）全部通过。
 
 ## 实测覆盖到的平台（真实）
 

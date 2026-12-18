@@ -141,3 +141,28 @@ def task_runs_csv(task_id: int | None = None, days: int | None = None) -> str:
 
 def filename(kind: str) -> str:
     return f"aicontrol-{kind}-{config.today().isoformat()}.csv"
+
+
+# ---------------------------------------------------------------- F52 补：网关请求日志 CSV
+GATEWAY_REQUEST_COLUMNS = ("时间", "池", "模型", "账号", "Key", "协议", "流式", "状态", "错误码", "错误信息",
+                           "入词", "出词", "缓存", "credits", "首字耗时(ms)", "总耗时(ms)", "输出速率(tok/s)")
+MAX_GATEWAY_EXPORT_ROWS = 1000
+
+
+def gateway_requests_csv(limit: int = MAX_GATEWAY_EXPORT_ROWS, **filters) -> str:
+    """网关请求日志 CSV：筛选条件与 GET /api/gateway/requests 完全一致（status/pool/model/account_id/key_id/q/days）。
+
+    最多导出 1000 条（最新在前）；不含任何凭据或 Key 明文（只带账号别名与 Key 名称）。
+    """
+    from ..gateway import usage
+
+    limit = max(1, min(int(limit or MAX_GATEWAY_EXPORT_ROWS), MAX_GATEWAY_EXPORT_ROWS))
+    page = usage.logs(limit=limit, offset=0, **filters)
+    rows: list[list] = []
+    for item in page["items"]:
+        rows.append([item["ts"], item["pool"], item["model"], item["account"], item["key"],
+                     item["protocol"], "是" if item["stream"] else "否",
+                     "成功" if item["status"] == "ok" else "失败", item["code"], item["error"],
+                     item["input_tokens"], item["output_tokens"], item["cached_tokens"], item["credits"],
+                     item["ttft_ms"], item["ms"], item["tps"]])
+    return _csv(GATEWAY_REQUEST_COLUMNS, rows)
