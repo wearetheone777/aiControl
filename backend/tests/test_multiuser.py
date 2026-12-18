@@ -549,3 +549,22 @@ def test_audit_log_pagination_and_filters(client):
     assert logins["total"] >= 1 and all(item["action"] == "login" for item in logins["items"])
     filtered = client.get("/api/admin/audit?username=admin&limit=50", headers=_hdr(admin)).json()
     assert all("admin" in item["username"] for item in filtered["items"])
+
+
+def test_runlog_is_admin_only_in_multi_mode(client, tmp_path, monkeypatch, request):
+    """F76：运行日志是宿主级数据——multi 下没登录 401、普通用户 403，只有管理员能读和清。"""
+    from app.services import runlog
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    runlog.uninstall()
+    assert runlog.install() is True
+    request.addfinalizer(runlog.uninstall)          # 关掉日志文件，Windows 上临时目录才删得掉
+    admin = _init(client)["token"]
+    _add_user(client, admin, "bob")
+    bob = _user_token(client, "bob")
+    runlog.info("app", "多用户模式下的一条")
+    assert client.get("/api/runlog").status_code == 401
+    assert client.get("/api/runlog", headers=_hdr(bob)).status_code == 403
+    assert client.delete("/api/runlog", headers=_hdr(bob)).status_code == 403
+    lines = client.get("/api/runlog", headers=_hdr(admin)).json()["lines"]
+    assert [x["message"] for x in lines] == ["多用户模式下的一条"]
+    assert client.delete("/api/runlog", headers=_hdr(admin)).json()["ok"] is True
