@@ -74,6 +74,15 @@ def main() -> int:
         else:
             print("后端没起来"); return 2
         ok("后端就绪", base)
+        # 种子里早就不放演示账号了（seed.py 的 SAMPLES 是空的；没有账号时账号页也不画搜索框）：
+        # 照 verify_p0 的做法自己加两个 mock 账号，第二个的名字里带 CodeArts 给搜索用
+        def post(path, payload):
+            req = urllib.request.Request(base + path, data=json.dumps(payload).encode(),
+                                         headers={"Content-Type": "application/json"})
+            return json.loads(urllib.request.urlopen(req).read())
+        cred = json.dumps({"mock": True, "points": 100, "signin_points": 10})
+        post("/api/accounts", {"platform": "minimax", "alias": "演示甲", "credential_ref": cred})
+        post("/api/accounts", {"platform": "minimax", "alias": "CodeArts 演示", "credential_ref": cred})
         browser = subprocess.Popen(
             [exe, "--headless=new", f"--remote-debugging-port={bport}", f"--user-data-dir={profile}",
              "--no-first-run", "--no-default-browser-check", "--disable-gpu", base],
@@ -95,7 +104,7 @@ def main() -> int:
             print("面板没加载出来"); return 2
         ok("面板加载", page.eval("document.title") or "")
 
-        # 1) 账号详情：搜索框 + 筛选 chip（演示种子 2 个账号，搜 "CodeArts" 应只剩 1 行）
+        # 1) 账号详情：搜索框 + 筛选 chip（自己加的 2 个 mock 账号，搜 "CodeArts" 应只剩 1 行）
         page.eval("document.querySelector('.nav-item[data-page=accounts]')?.click()")
         if page.wait_for("!!document.getElementById('acct-search')", 10):
             ok("账号页有搜索框")

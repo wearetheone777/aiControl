@@ -401,6 +401,9 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 真实浏览器（headless Edge/Chrome，临时数据目录，一次性脚本，没有留在仓库里）6 项通过：「新建自定义平台」弹窗里有「从 HAR 文件猜一份」；选一个不是 HAR 的文件提示「不像 HAR 文件…」、表单不动；用 CDP 把合成 HAR 塞进文件框后标识 / 名称 / 凭据字段（token、cookie）/ 模板都填好、要核对的地方列出来，提示「已按 HAR 填好表单：认出 2 个凭据字段，请核对后保存」；点保存后自定义平台建好（步骤 balance / checkin / probe）；编辑已有平台的弹窗没有 HAR 入口；English 下是 Choose HAR file / Draft one from a HAR file。截图核对过弹窗排布（深色主题）。
     - 未验证：真实的 HAR（各大站点、New API 一类）里猜得准不准——只有合成样本，没有拿真实站点的 HAR 试过；猜测规则（地址关键词、字段名）覆盖面有限，猜错了靠人过目纠正。
 
+77. **合并后的冒烟回归**（2026-12-19 07:55–08:10，临时数据目录，真实 Chrome 159 headless）：这一轮并入的前端改动多（F12 / F100 / F08），把项目自带的冒烟脚本跑了一遍——`tools/verify_p0.py` 12 项、`verify_p1.py` 30 项、`verify_p14.py` 12 项、`verify_docker.py` 10 项、`verify_panel.py` 13 项，全部 exit 0（多用户那两项对着一个 `AICTRL_AUTH=multi` 的临时实例跑，先 docker 后 panel）。
+    - `verify_p14.py` 第一遍失败在「账号页有搜索框」：脚本假设种子里有演示账号（搜 CodeArts 剩 1 行），而 `seed.py` 的 `SAMPLES` 早就清空了，没有账号时账号页也不画搜索框——不是这一轮带来的回归（先用一次性脚本确认页面没有 JS 报错、只是「共 0 个」）。改成照 `verify_p0` 自己建两个 mock 账号后 12 项通过。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
