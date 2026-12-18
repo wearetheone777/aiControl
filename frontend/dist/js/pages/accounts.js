@@ -194,8 +194,9 @@ async function pageAccounts() {
     const tier = a.real || !TIER_SHORT[a.tier] ? '' : ` · ${TIER_SHORT[a.tier]}`;
     // 指定过通道的账号在名字下面标出来：经客户端签的用的是客户端里当前登录的账号，和凭据无关
     const via = a.channel ? `<small>经${esc(CHANNEL_NAME[a.channel] || a.channel)}</small>` : '';
-    const grp = a.group_name ? `<span class="chip" title="分组">${esc(a.group_name)}</span> ` : '';
-    const tg = (a.tags || []).map(t => `<span class="chip" title="标签">${esc(t)}</span> `).join('');
+    // 分组 / 标签 / 账号名是用户自己起的名字：英文界面下也不翻译（data-i18n-skip）
+    const grp = a.group_name ? `<span class="chip" data-i18n-skip title="分组">${esc(a.group_name)}</span> ` : '';
+    const tg = (a.tags || []).map(t => `<span class="chip" data-i18n-skip title="标签">${esc(t)}</span> `).join('');
     const meta = (grp || tg) ? `<small class="acct-meta">${grp}${tg}</small>` : '';
     const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
     const person = `${a.username ? '<span class="acct-uname">@' + esc(a.username) + '</span> · ' : ''}${esc(a.platform_name || a.platform)}${esc(tier)}`;
@@ -206,7 +207,7 @@ async function pageAccounts() {
     const b = acctBits(a);
     return `<tr>
       <td><input class="acct-check" type="checkbox" data-acct-check="${a.id}"${_acctSel.has(a.id) ? ' checked' : ''} aria-label="选择 ${esc(a.alias)}"></td>
-      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div></div></td>
+      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b data-i18n-skip>${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div></div></td>
       <td>${b.status}</td>
       <td>${a.today_gained > 0 ? `<span class="pos">+${a.today_gained}</span>` : '<span class="muted">—</span>'}</td>
       <td class="num muted">${a.points_before ?? '—'}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${a.points_after ?? '—'}</b></td>
@@ -221,7 +222,7 @@ async function pageAccounts() {
       <div class="acct-card-h">
         <input class="acct-check" type="checkbox" data-acct-check="${a.id}"${_acctSel.has(a.id) ? ' checked' : ''} aria-label="选择 ${esc(a.alias)}">
         ${avatar(a.alias, a.platform)}
-        <div class="acct-card-name"><b>${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div>
+        <div class="acct-card-name"><b data-i18n-skip>${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div>
       </div>
       <div>${b.status}</div>
       <div class="acct-card-stats">

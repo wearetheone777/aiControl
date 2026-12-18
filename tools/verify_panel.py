@@ -76,6 +76,10 @@ def main() -> int:
             return 2
         page = cdp.Page(target["webSocketDebuggerUrl"])
         page.viewport(1280, 900)
+        # F79：界面语言默认跟随浏览器，这里断言的都是中文文案——先钉成简体中文再刷新
+        page.wait_for("location.protocol === 'http:' && document.readyState !== 'loading'", 20)
+        page.eval("localStorage.setItem('aic_lang', 'zh'); location.reload()")
+        time.sleep(1.5)
 
         if not page.wait_for("!!document.querySelector('#auth-form')", 20):
             bad("登录页", "没有出现 #auth-form")

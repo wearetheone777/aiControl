@@ -87,6 +87,10 @@ def main() -> int:
             print("没有页面 target"); return 2
         page = cdp.Page(target["webSocketDebuggerUrl"])
         page.viewport(1280, 900)
+        # F79：界面语言默认跟随浏览器，这里断言的都是中文文案——先钉成简体中文再刷新
+        page.wait_for("location.protocol === 'http:' && document.readyState !== 'loading'", 20)
+        page.eval("localStorage.setItem('aic_lang', 'zh'); location.reload()")
+        time.sleep(1.5)
         if not page.wait_for("!!document.querySelector('.app') && !document.querySelector('.app').hidden", 25):
             print("面板没加载出来"); return 2
         ok("面板加载", page.eval("document.title") or "")

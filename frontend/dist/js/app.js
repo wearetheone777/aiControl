@@ -665,6 +665,8 @@ const ACT = {
       btn.classList.toggle('active', btn.dataset.value === value));
     toast('外观已更新');
   },
+  // F79 界面语言：存进 localStorage 后整页刷新（静态导航和已经画出来的页面一起换语言）
+  'set-lang': el => I18N.set(el.dataset.value),
   // F78 首页卡片显隐：点一下切换并记进 localStorage，选中态直接改 class（下次回总览页生效）
   'toggle-dash-card': el => {
     const key = el.dataset.arg;

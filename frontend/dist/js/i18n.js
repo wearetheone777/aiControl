@@ -1,0 +1,137 @@
+// F79 网站国际化（简中 / English）。
+// 零构建的面板没有编译期的文案替换：页面代码照旧写中文，这里在 DOM 层做翻译——英文界面下，凡是文字节点、
+// title / placeholder / aria-label / alt 里的中文在字典（js/i18n-en.js）里登记过，就换成英文；之后页面每次
+// 改动 DOM，都由 MutationObserver 接着翻。字典里没有的（后端生成的长句、日志内容、别的页面还没补的文案）
+// 保持原样，所以英文界面暂时会是中英混排，字典逐步补。
+// 不翻译的：script / style / textarea 里的内容，以及标了 data-i18n-skip 的元素（账号名、任务名、分组、标签
+// 这些用户自己起的名字，免得和界面文字撞车时被换掉）。其它地方的用户数据如果正好和某条界面文字一模一样，
+// 会被当成界面文字翻掉——这是这种做法的已知局限。
+// 语言：localStorage 的 aic_lang（zh / en），没存过就看浏览器语言是不是英文（index.html 的内联脚本在首屏前
+// 把 <html lang> 设好）。切换语言是存偏好后整页刷新。
+(function () {
+  const DICT = (typeof window !== 'undefined' && window.AIC_I18N_EN) || { exact: {}, pattern: [] };
+  const HAS_CJK = /[\u4e00-\u9fff]/;
+  const MAX = 300;                       // 更长的多半是日志或后端的长句，不在字典里，不用白查
+  const ATTRS = ['title', 'placeholder', 'aria-label', 'alt'];
+  const SKIP = 'script, style, noscript, textarea, [data-i18n-skip], [translate="no"]';
+  const compiled = new Map();
+
+  // 一段文字（已 trim）→ 英文；字典里没有就原样返回。depth 防止字典里的样式互相套着匹配时停不下来
+  function translate(core, depth) {
+    if (!core || core.length > MAX || !HAS_CJK.test(core)) return core;
+    if (Object.prototype.hasOwnProperty.call(DICT.exact, core)) return DICT.exact[core];
+    for (const [source, replacement, groups] of DICT.pattern) {
+      let re = compiled.get(source);
+      if (!re) {
+        try { re = new RegExp(source); } catch (e) { re = null; }
+        compiled.set(source, re);
+      }
+      if (!re) continue;
+      const m = re.exec(core);
+      if (!m) continue;
+      return replacement.replace(/\$(\d+)/g, (all, n) => {
+        const part = m[n] == null ? '' : m[n];
+        return depth < 3 && groups && groups.includes(+n) ? translate(part, depth + 1) : part;
+      });
+    }
+    // 几段文字用「 · 」接成的整句（运行日志的统计行、带账号名的标题…）：逐段再试一遍，哪段在字典里就换哪段
+    const parts = core.split(' · ');
+    if (parts.length > 1 && depth < 3) {
+      const out = parts.map(part => translate(part, depth + 1));
+      if (out.some((part, i) => part !== parts[i])) return out.join(' · ');
+    }
+    return core;
+  }
+
+  function t(text) {
+    const core = String(text).trim();
+    const out = translate(core, 0);
+    return out === core ? String(text) : out;
+  }
+
+  // 存过的偏好（zh / en）优先；没存过（auto）时浏览器语言以 en 开头就用英文
+  function resolveLang(stored, browserLanguage) {
+    if (stored === 'zh' || stored === 'en') return stored;
+    return String(browserLanguage || '').toLowerCase().indexOf('en') === 0 ? 'en' : 'zh';
+  }
+
+  function stored() {
+    try { return localStorage.getItem('aic_lang') || 'auto'; } catch (e) { return 'auto'; }
+  }
+
+  let lang = 'zh';
+  const I18N = window.I18N = {
+    t,
+    resolveLang,
+    stored,
+    get lang() { return lang; },
+    set(next) {
+      try {
+        if (next === 'auto') localStorage.removeItem('aic_lang');
+        else localStorage.setItem('aic_lang', next);
+      } catch (e) {}
+      location.reload();
+    },
+  };
+  // 纯函数部分单独挂出来，测试在没有 DOM 的环境里也能跑
+  window.AIC_I18N_CORE = { t, translate, resolveLang };
+
+  if (typeof document === 'undefined') return;
+
+  lang = resolveLang(stored(), navigator.language);
+
+  function translateTextNode(node) {
+    const raw = node.nodeValue;
+    const core = raw.trim();
+    if (!core || core.length > MAX || !HAS_CJK.test(core)) return;
+    if (node.parentElement && node.parentElement.closest(SKIP)) return;
+    const out = translate(core, 0);
+    if (out !== core) node.nodeValue = raw.replace(core, () => out);      // 保留首尾空白
+  }
+
+  function translateElement(el) {
+    if (!el.getAttribute) return;
+    for (const name of ATTRS) {
+      const raw = el.getAttribute(name);
+      if (!raw) continue;
+      const core = raw.trim();
+      const out = translate(core, 0);
+      if (out !== core) el.setAttribute(name, raw.replace(core, () => out));
+    }
+  }
+
+  function translateRoot(root) {
+    if (lang !== 'en' || !root) return;
+    if (root.nodeType === 3) return translateTextNode(root);
+    if (root.nodeType !== 1 && root.nodeType !== 9 && root.nodeType !== 11) return;
+    if (root.nodeType === 1) translateElement(root);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      // 标了不翻译的元素自己还要过一遍属性（分组 / 标签的提示文字），只是不进它的文字内容
+      acceptNode(node) { return NodeFilter.FILTER_ACCEPT; },
+    });
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeType === 1) translateElement(node);
+      else translateTextNode(node);
+    }
+  }
+
+  if (lang === 'en') {
+    translateRoot(document.documentElement);
+    // 自己改文字 / 属性也会进来：改完已经是英文（不含中文），再查一次字典不会命中，不会循环
+    new MutationObserver(records => {
+      for (const r of records) {
+        if (r.type === 'childList') r.addedNodes.forEach(translateRoot);
+        else if (r.type === 'characterData') translateTextNode(r.target);
+        else if (r.type === 'attributes') translateElement(r.target);
+      }
+    }).observe(document.documentElement, {
+      childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS,
+    });
+    // confirm / prompt 的文字不经过 DOM，在这里翻
+    for (const name of ['confirm', 'prompt']) {
+      const native = window[name];
+      if (typeof native !== 'function') continue;
+      window[name] = function (message) { return native.call(window, t(message)); };
+    }
+  }
+})();

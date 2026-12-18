@@ -1,0 +1,846 @@
+// F79 英文字典（简中 → English）。由 js/i18n.js 在英文界面下使用：页面代码照旧写中文，
+// 这里登记英文。exact 是整段文字完全相等的；pattern 是 [正则, 替换, 需要再翻一遍的捕获组号]，
+// 按顺序取第一个匹配上的，$1… 是捕获组。新增界面文字后在这里补一行即可，
+// backend/tests/test_i18n.py 会检查字典里的中文确实还出现在前端源码里。
+// 目前覆盖：登录、导航与顶栏、总览、账号、任务、运行日志；其余页面还是中文，逐步补。
+window.AIC_I18N_EN = {
+  "exact": {
+    "aiControl · AI 签到管理平台": "aiControl · AI check-in manager",
+    "AI 签到管理平台": "AI check-in manager",
+    "监控": "Monitor",
+    "自动化": "Automation",
+    "总览": "Overview",
+    "账号详情": "Accounts",
+    "积分中心": "Points",
+    "任务可视化": "Tasks",
+    "抽奖面板": "Lottery",
+    "API 网关": "API gateway",
+    "运行日志": "Run log",
+    "客户端账号": "Client accounts",
+    "通知与平台": "Notifications & platforms",
+    "用户与审计": "Users & audit",
+    "搜索": "Search",
+    "深色": "Dark",
+    "浅色": "Light",
+    "服务运行中": "Service running",
+    "服务离线": "Service offline",
+    "立即签到": "Check in now",
+    "过期检查": "Expiry check",
+    "全局搜索": "Global search",
+    "全局搜索（Ctrl+K）": "Global search (Ctrl+K)",
+    "切换浅色 / 深色": "Switch light / dark",
+    "退出登录": "Log out",
+    "修改密码": "Change password",
+    "主导航": "Main navigation",
+    "今日签到与积分全景": "Today's check-ins and points at a glance",
+    "每个 AI 账号的签到与积分情况": "Check-ins and points of every AI account",
+    "流水明细与过期预警": "Points ledger and expiry alerts",
+    "自动化任务编排与执行记录": "Task scheduling and run history",
+    "百度搭子官方抽奖转盘": "Official Baidu Badazi lottery wheel",
+    "账号池的兼容接口、Key 与用量": "Compatible endpoints, keys and usage of the account pools",
+    "服务端运行日志（写盘前已脱敏）": "Server run log (redacted before it is written to disk)",
+    "把本机客户端一键切到指定账号的登录态": "Switch the local desktop client to a chosen account in one click",
+    "通知通道配置与平台支持清单": "Notification channels and platform support",
+    "多用户账号、操作审计与全局设置": "Multi-user accounts, audit log and global settings",
+    "保存": "Save",
+    "取消": "Cancel",
+    "关闭": "Close",
+    "打开": "Open",
+    "复制": "Copy",
+    "刷新": "Refresh",
+    "停止": "Stop",
+    "编辑": "Edit",
+    "删除": "Delete",
+    "应用": "Apply",
+    "设置": "Settings",
+    "查看": "View",
+    "恢复": "Restore",
+    "彻底删除": "Delete permanently",
+    "确认导出": "Export",
+    "导出 CSV": "Export CSV",
+    "立即运行": "Run now",
+    "登录": "Log in",
+    "签到": "Check in",
+    "测试": "Test",
+    "明细": "Details",
+    "凭据": "Credentials",
+    "账号": "Account",
+    "任务": "Task",
+    "平台": "Platform",
+    "分组": "Group",
+    "标签": "Tag",
+    "密钥": "Key",
+    "通知": "Notifications",
+    "通知记录": "Notification history",
+    "结果": "Result",
+    "说明": "Description",
+    "动作": "Action",
+    "日期": "Date",
+    "版本": "Edition",
+    "用户名": "Username",
+    "密码": "Password",
+    "清空": "Clear",
+    "全部": "All",
+    "积分": " points",
+    "项": " items",
+    "累计": "Total",
+    "连续": "streak",
+    "本期": "this period",
+    "获得": "Earned",
+    "已启用": "Enabled",
+    "已停用": "Disabled",
+    "启用": "Enable",
+    "停用": "Disable",
+    "自动": "Auto",
+    "受限": "Restricted",
+    "登录失效": "Session expired",
+    "成功": "Success",
+    "已签到": "Checked in",
+    "今日未签": "Not checked in today",
+    "今日未签到": "Not checked in today",
+    "已发送": "Sent",
+    "已跳过": "Skipped",
+    "待发送": "Pending",
+    "部分成功": "Partially done",
+    "已完成": "Completed",
+    "未完成": "Unfinished",
+    "运行中": "Running",
+    "无签到活动": "No check-in activity",
+    "稍后重试": "Retry later",
+    "设备号已用": "Device already used",
+    "未实装": "Not built yet",
+    "演练": "Dry run",
+    "账号受限": "Account restricted",
+    "渠道拦截": "Blocked by channel",
+    "不支持": "Not supported",
+    "无可领": "Nothing to claim",
+    "限流": "Rate-limited",
+    "限流（可再试）": "Rate-limited (can retry)",
+    "待确认": "Unconfirmed",
+    "已关闭": "Closed",
+    "已删除": "Deleted",
+    "已清除": "Cleared",
+    "已还原": "Restored",
+    "已上移": "Moved up",
+    "已下移": "Moved down",
+    "已显示": "Shown",
+    "已隐藏": "Hidden",
+    "内存扫描": "Memory scan",
+    "国内版": "CN edition",
+    "国际版": "International edition",
+    "待实装": "Not built yet",
+    "待验证": "Unverified",
+    "无签到机制": "No check-in",
+    "需浏览器 / GUI": "Needs browser / GUI",
+    "需浏览器登录": "Browser login needed",
+    "HTTP 接口": "HTTP API",
+    "客户端代发": "Sent via client",
+    "客户端接管": "Client takeover",
+    "界面点击": "UI clicks",
+    "浏览器登录": "Browser login",
+    "添加账号": "Add account",
+    "等待中": "Waiting",
+    "签到中": "Checking in",
+    "成长中心": "Growth Center",
+    "巡检补签": "Retry missed check-ins",
+    "领任务奖励": "Claim task rewards",
+    "刷新余额": "Refresh balance",
+    "抽奖": "Lottery",
+    "豆包": "Doubao",
+    "百度搭子": "Baidu Badazi",
+    "登录 aiControl": "Log in to aiControl",
+    "用你的账号登录，继续管理签到平台。": "Log in to keep managing your check-ins.",
+    "注册账号": "Sign up",
+    "注册并登录": "Sign up and log in",
+    "注册后直接登录，账号和数据只属于你自己。": "You are logged in right after signing up; the account and its data are yours alone.",
+    "创建管理员": "Create administrator",
+    "初始化管理员": "Set up administrator",
+    "第一次进入多用户模式，先设置管理员账号。": "This is the first time in multi-user mode — set up the administrator account first.",
+    "用户名和密码都要填": "Enter both username and password",
+    "两次输入的密码不一致": "The two passwords don't match",
+    "操作失败": "Action failed",
+    "账号总数": "Accounts",
+    "今日签到成功": "Checked in today",
+    "今日获得积分": "Points earned today",
+    "待处理": "To handle",
+    "启用中": "Enabled",
+    "流水累计": "Ledger total",
+    "一切正常": "All good",
+    "一切正常，没有要处理的事": "All good — nothing to handle",
+    "任务总数": "Tasks",
+    "上次执行": "Last run",
+    "尚未运行": "Not run yet",
+    "查看任务": "View tasks",
+    "近 7 日签到趋势": "Check-in trend, last 7 days",
+    "成功次数": "Successful check-ins",
+    "近 14 日余额": "Balance, last 14 days",
+    "全部账号合计": "All accounts combined",
+    "待办": "To do",
+    "出问题时才出现": "Appears when something needs attention",
+    "即将过期": "Expiring soon",
+    "按剩余天数排序": "Sorted by days left",
+    "通知设置": "Notification settings",
+    "暂无即将过期的积分": "No points expiring soon",
+    "去签到": "Check in",
+    "首页卡片都已隐藏": "All overview cards are hidden",
+    "到「通知与平台 → 外观 → 首页卡片」里可以把它们重新打开。": "You can turn them back on under “Notifications & platforms → Appearance → Overview cards”.",
+    "给账号加一个「刷新余额」动作，或在任务里勾上它，就会开始记录每天的真实余额。": "Add a “Refresh balance” action to an account, or tick it in a task, and the real daily balance starts being recorded.",
+    "（沿用上次快照）": "(carried over from the previous snapshot)",
+    "，其余沿用上一次（图上空心点）": " (the rest carry over the previous one; hollow dots on the chart)",
+    "今日获得": "Earned today",
+    "余额趋势": "Balance trend",
+    "全部分组": "All groups",
+    "全部标签": "All tags",
+    "全部账号": "All accounts",
+    "未分组": "Ungrouped",
+    "表格": "Table",
+    "卡片": "Cards",
+    "勾选账号后可批量操作": "Tick accounts to run bulk actions",
+    "批量签到": "Check in (batch)",
+    "批量测试": "Test (batch)",
+    "批量启用": "Enable (batch)",
+    "批量停用": "Disable (batch)",
+    "设分组": "Set group",
+    "设标签": "Set tags",
+    "设置分组": "Set group",
+    "设置标签": "Set tags",
+    "取消选择": "Clear selection",
+    "移入回收站": "Move to Recycle Bin",
+    "发现本机账号": "Accounts found on this computer",
+    "账号回收站": "Account Recycle Bin",
+    "回收站": "Recycle bin",
+    "还没有账号，点右上角「添加账号」": "No accounts yet — click “Add account” in the top right",
+    "没有匹配的账号": "No matching accounts",
+    "账号不存在": "Account not found",
+    "账号名称": "Account name",
+    "签到记录": "Check-in records",
+    "签到天数": "Days checked in",
+    "签到前 → 签到后": "Before → after",
+    "今日签到": "Today",
+    "累计签到": "Total check-ins",
+    "获得积分": "Points earned",
+    "积分变化": "Points change",
+    "最近结果": "Latest result",
+    "成功 / 失败": "OK / failed",
+    "可恢复": "Recoverable",
+    "删除时间": "Deleted",
+    "子项": "Item",
+    "选择": "Select",
+    "关闭窗口": "Close window",
+    "再次检查": "Check again",
+    "再试一次": "Try again",
+    "取消登录": "Cancel login",
+    "正在开始…": "Starting…",
+    "正在读取余额记录…": "Loading balance history…",
+    "通道留证截图": "Channel evidence screenshot",
+    "（按平台规则估算）": " (estimated from the platform's rules)",
+    "暂时算不出变化。": "The change cannot be computed yet.",
+    "有失败": "Some failed",
+    "没有启用中的账号": "No enabled accounts",
+    "没有启用中的账号，没有可签到的": "No enabled accounts, nothing to check in",
+    "连接中断，没有拿到结果": "Connection lost, no result",
+    "已取消登录": "Login cancelled",
+    "已导入账号": "Account imported",
+    "已用本机登录态更新凭据": "Credentials updated from the local session",
+    "登录链接已复制": "Login link copied",
+    "先勾选账号": "Select accounts first",
+    "先勾选要导入的登录态": "Select the sessions to import first",
+    "凭据必须是 JSON 对象": "Credentials must be a JSON object",
+    "平台没有上报连续天数，这是本机按签到记录数出来的": "The platform doesn't report streak days; this is counted locally from check-in records",
+    "逐个账号签到，账号之间按「错峰」设置等待": "Accounts are checked in one by one, waiting in between as set under “Stagger”",
+    "凭据在本机加密保存，不会回显。": "Credentials are encrypted on this machine and never shown again.",
+    "凭据（JSON，可选；已实装的平台之外只用于演示）": "Credentials (JSON, optional; only used for demos on platforms without real support)",
+    "分组（可选）": "Group (optional)",
+    "标签（可选，逗号分隔）": "Tags (optional, comma-separated)",
+    "删除的账号保留 30 天，到期后自动彻底删除。恢复会回到删除前的状态；彻底删除会连带签到记录与积分流水，不可恢复。": "Deleted accounts stay here for 30 days and are then removed permanently. Restoring brings an account back to its previous state; deleting permanently also removes its check-in records and points ledger entries — this cannot be undone.",
+    "只读取这台电脑上已登录客户端的登录态，不改动客户端文件；已导入过的凭据会自动跳过。": "Only reads the saved sessions of clients logged in on this computer and never changes client files; credentials that were already imported are skipped.",
+    "读取这台电脑上已登录客户端的登录态（只读，不改客户端文件）": "Read saved sessions of clients logged in on this computer (read-only, client files are not changed)",
+    "登录链接（浏览器没有自动打开时，复制到浏览器里打开）": "Login link (if the browser didn't open by itself, copy it into the browser)",
+    "窗口保持打开，登录好之后点下面的「再次检查」；不想再用了就点「关闭窗口」。": "Keep this window open and click “Check again” below once you have logged in; click “Close window” to give up.",
+    "自定义平台：按面板里配置的请求模板发请求，改了模板下次签到就生效": "Custom platform: requests follow the template configured in the panel; a changed template applies from the next check-in",
+    "请先填写设备号：浏览器登录不会注册设备，要用装过 Trae 客户端的机器上的那个号": "Enter the device ID first: browser login doesn't register a device, so use the one from a machine that had the Trae client installed",
+    "请先粘贴回调链接": "Paste the callback link first",
+    "请填写凭据，或用「从本机客户端导入」": "Enter credentials, or use “Import from the local client”",
+    "请填写账号名称": "Enter an account name",
+    "请按 Ctrl+C 复制选中的链接": "Press Ctrl+C to copy the selected link",
+    "这个平台没有签到机制，添加后不会产生签到记录": "This platform has no check-in, so the account will have no check-in records",
+    "这个平台还没有实装真实签到，签到时会如实显示\"未实装\"": "Real check-in isn't built for this platform yet; a check-in will honestly report “Not built yet”",
+    "这个账号还没有余额快照：跑一次「刷新余额」或签到后就会记录每天的真实余额。": "This account has no balance snapshots yet: run “Refresh balance” or check in once and the real daily balance starts being recorded.",
+    "这次登录已经结束，请重新点「浏览器登录」": "This login has ended — click “Browser login” again",
+    "这台设备不支持": "Not supported on this device",
+    "至少要留一个凭据字段": "Keep at least one credential field",
+    "当前积分": "Points",
+    "当前积分（平台实时）": "Points (live from the platform)",
+    "已保存的凭据不会回显：在下面重新填写。": "Saved credentials are never shown again: enter them again below.",
+    "已保存的凭据不会回显：在下面重新填写，或者用浏览器登录 / 本机客户端导入覆盖。": "Saved credentials are never shown again: enter them again below, or overwrite them via browser login / import from the local client.",
+    "版本：国内版": "Edition: CN",
+    "版本：国际版": "Edition: International",
+    "签到通道": "Check-in channel",
+    "保存通道": "Save channel",
+    "保存并测试": "Save & test",
+    "查询": "Query",
+    "执行": "Run",
+    "截图": "Screenshot",
+    "新建任务": "New task",
+    "编辑任务": "Edit task",
+    "从模板新建任务": "New task from template",
+    "从模板新建": "New from template",
+    "任务名称": "Task name",
+    "任务不存在": "Task not found",
+    "任务已保存": "Task saved",
+    "任务已创建": "Task created",
+    "任务已删除": "Task deleted",
+    "已取消补跑": "Retry cancelled",
+    "补跑": "retry",
+    "补跑 · 取消": "retry · cancel",
+    "上次运行": "Last run",
+    "下次运行": "Next run",
+    "自动化任务": "Automated tasks",
+    "账号范围": "Account scope",
+    "账号范围与动作": "Account scope and actions",
+    "全部启用中的账号": "All enabled accounts",
+    "全部完成": "All done",
+    "运行时间": "Schedule",
+    "运行时间（cron，五段：分 时 日 月 周）": "Schedule (cron, five fields: min hour day month weekday)",
+    "启用这个任务": "Enable this task",
+    "当天截止": "Daily cutoff",
+    "没做完时自动补跑": "Retry automatically when unfinished",
+    "每隔多久补跑一次（分钟）": "Retry interval (minutes)",
+    "调度器未启动": "Scheduler not running",
+    "日志": "Log",
+    "任务执行日志": "Task run log",
+    "导出日志 CSV": "Export log CSV",
+    "暂无执行日志": "No run log yet",
+    "无需处理": "Nothing to do",
+    "按设置": "Use settings",
+    "按模板默认范围": "Template default",
+    "只查不做": "Check only",
+    "只查未做": "Checked, not done",
+    "自动执行": "Run automatically",
+    "各动作的平台不同（保持原样）": "Platforms differ per action (left as is)",
+    "至少勾选一个动作": "Pick at least one action",
+    "请填写任务名称": "Enter a task name",
+    "补跑间隔要填 1–720 之间的分钟数，多个用逗号分隔": "Retry intervals must be minutes between 1 and 720, separated by commas",
+    "要有 5 段：分 时 日 月 周，例如 0 8 * * *": "Use 5 fields: min hour day month weekday, e.g. 0 8 * * *",
+    "只在模板指定的账号范围上生效；「过期检查」对全部账号生效，不受影响。建好后随时可以编辑。": "Only applies to the account scope given by the template; “Expiry check” applies to all accounts regardless. You can edit it any time after creation.",
+    "成长中心子项：留「按设置」就用「通知与平台」里的开关；这里只能把子项关掉或降成只查，不能把只查不做的改成自动。": "Growth Center items: leave “Use settings” to follow the switches under “Notifications & platforms”; here an item can only be turned off or reduced to check-only, never upgraded from check-only to automatic.",
+    "被限流、网络不通、服务端异常的项目按上面的间隔各补跑一次，只补当天还没有结论的账号和动作。需要人处理的（登录失效、账号受限、渠道拦截）不补跑。": "Items that were rate-limited, hit network errors or server errors are retried once at each interval above, only for accounts and actions still unresolved today. Things that need a person (expired session, restricted account, blocked by channel) are not retried.",
+    "从内置模板一键创建": "Create from a built-in template in one click",
+    "例如：早间签到": "e.g. Morning check-in",
+    "取消这次补跑": "Cancel this retry",
+    "被限流、网络不通的项目按这个间隔自动补跑": "Items that were rate-limited or hit network errors are retried at these intervals",
+    "错误": "Errors",
+    "警告": "Warning",
+    "严重": "Critical",
+    "信息": "Info",
+    "全部时间": "All time",
+    "最近 1 小时": "Last hour",
+    "最近 24 小时": "Last 24 hours",
+    "最近 7 天": "Last 7 days",
+    "自动刷新": "Auto-refresh",
+    "再点一次确认清空": "Click again to confirm clearing",
+    "运行日志已清空": "Run log cleared",
+    "没有符合条件的日志": "No log entries match",
+    "还没有日志：接口异常、调度器或网关报错时会记在这里": "No log entries yet — API errors and scheduler or gateway errors will be recorded here",
+    "进程刚启动或日志刚清空，显示的是日志文件回读": "The process just started or the log was just cleared; this was read back from the log file",
+    "写盘前已脱敏：令牌、密钥、密码一律记成 ***": "Redacted before writing to disk: tokens, keys and passwords are always logged as ***",
+    "搜来源 / 内容": "Search source / message",
+    "时间范围": "Time range",
+    "每 5 秒刷新一次列表": "The list refreshes every 5 seconds",
+    "清空内存缓冲、日志文件和轮转备份": "Clear the in-memory buffer, the log file and rotated backups",
+    "日志文件": "Log file",
+    "Ctrl / ⌘ + K 随时呼出": "Press Ctrl / ⌘ + K any time",
+    "↑ ↓ 选择 · Enter 打开 · Esc 关闭": "↑ ↓ to choose · Enter to open · Esc to close",
+    "公开模型 → 池 / 上游模型": "Public model → pool / upstream model",
+    "网关设置": "Gateway settings",
+    "请求模板与字段定义": "Request template and field definitions",
+    "模型路由": "Model routes",
+    "网关 Key": "Gateway keys",
+    "自定义平台": "Custom platforms",
+    "Key 已启用": "Key enabled",
+    "Key 已禁用": "Key disabled",
+    "X / Y 是 0 到 1 之间的比例": "X / Y are ratios between 0 and 1",
+    "任务运行日志已导出": "Task run log exported",
+    "保留份数要在 1–60 之间": "Keep between 1 and 60 backups",
+    "先刷新并选中一个窗口": "Refresh and select a window first",
+    "先勾选要分组的账号": "Select the accounts to group first",
+    "先勾选要删除的账号": "Select the accounts to delete first",
+    "先勾选要设标签的账号": "Select the accounts to tag first",
+    "先填备份口令": "Enter the backup passphrase first",
+    "先选一个备份文件": "Choose a backup file first",
+    "分组名（留空 = 移出分组）": "Group name (leave empty to remove from the group)",
+    "外观已更新": "Appearance updated",
+    "导出参数已失效，请重新点导出": "Export parameters have expired — click Export again",
+    "导出预览": "Export preview",
+    "已关闭定时自动备份": "Scheduled automatic backup turned off",
+    "成长中心设置已保存": "Growth Center settings saved",
+    "搜索失败：": "Search failed: ",
+    "标签（逗号分隔，留空 = 清空标签）": "Tags (comma-separated; leave empty to clear)",
+    "没有匹配的窗口": "No matching window",
+    "流水已导出": "Ledger exported",
+    "签到记录已导出": "Check-in records exported",
+    "账号清单已导出": "Account list exported",
+    "网关请求": "Gateway requests",
+    "请求日志已导出：当前筛选最多 1000 条，不含凭据": "Request log exported: up to 1000 rows for the current filter, no credentials",
+    "通知设置已保存": "Notification settings saved",
+    "清理过期数据？会彻底删除回收站超期账号、7 天前截图、90 天前网关用量和超出的自动备份，不能恢复。": "Clean up expired data? This permanently deletes accounts past their Recycle Bin period, screenshots older than 7 days, gateway usage older than 90 days and surplus automatic backups. It cannot be undone.",
+    "清空回收站？里面的账号及其签到记录、积分流水会全部彻底删除，不能恢复。": "Empty the Recycle Bin? The accounts in it, together with their check-in records and points ledger entries, will be deleted permanently. This cannot be undone.",
+    "覆盖还原会先清空本机的账号、通知设置与自定义平台，确定继续？": "A replace-restore first clears the accounts, notification settings and custom platforms on this machine. Continue?",
+    "输入关键词：账号名 / @用户名 / 平台 / 分组 / 标签 / 任务 / 通知 / 网关模型或错误码 / 任务日志": "Type a keyword: account / @username / platform / group / tag / task / notification / gateway model or error code / task log",
+    "搜索账号 / @用户名 / 任务 / 通知 / 网关请求 / 任务日志…": "Search accounts / @usernames / tasks / notifications / gateway requests / task logs…",
+    "搜索账号 / 平台 / 标签…": "Search accounts / platforms / tags…",
+    "搜索账号": "Search accounts",
+    "全局搜索关键词": "Global search keyword",
+    "工作号": "work account",
+    "主力, 常用": "primary, paid",
+    "例如：主号、工作号": "e.g. main, work",
+    "例如：主力, 付费": "e.g. primary, paid",
+    "例如：工作号": "e.g. work account",
+    "按分组筛选": "Filter by group",
+    "按标签筛选": "Filter by tag",
+    "账号列表视图": "Account list view",
+    "点击后的窗口截图": "Screenshot of the window after clicking",
+    "签到时的界面截图": "Screenshot of the UI at check-in time",
+    "这次动作经的通道": "Channel used for this action",
+    "登录链接": "Login link",
+    "删除的账号在这里恢复或彻底删除": "Restore accounts here or delete them permanently",
+    "外观": "Appearance",
+    "语言 / Language": "Language / 语言",
+    "界面语言：默认跟随浏览器，只存在这台设备": "UI language: follows the browser by default; stored on this device only",
+    "主题色 / 界面密度 / 字体大小 · 只存在这台设备的浏览器里，点一下立即生效": "Accent color / density / font size · stored only in this device's browser, applied immediately",
+    "主题色": "Accent color",
+    "浅色 / 深色主题各有适配": "Both the light and dark themes are adapted",
+    "默认蓝": "Indigo",
+    "翡翠绿": "Emerald",
+    "琥珀橙": "Amber",
+    "玫红": "Rose",
+    "紫罗兰": "Violet",
+    "界面密度": "Density",
+    "舒适": "Comfortable",
+    "紧凑": "Compact",
+    "小": "Small",
+    "标准": "Normal",
+    "大": "Large",
+    "按时间先后": "Newest first",
+    "紧凑会压缩内容间距、卡片内边距与表格行高": "Compact tightens spacing, card padding and row height",
+    "字体大小": "Font size",
+    "整页等比缩放（小 94% / 标准 / 大 108%）": "Scales the whole page (small 94% / normal / large 108%)",
+    "首页卡片": "Overview cards",
+    "点一下显示 / 隐藏总览页的对应卡片，箭头调整先后（只存在这台设备）": "Click to show / hide the matching card on the overview page; the arrows change the order (stored on this device only)",
+    "显示顺序（从上到下）": "Display order (top to bottom)",
+    "指标卡": "Stats",
+    "签到趋势": "Check-in trend",
+    "任务条": "Task strip",
+    "上移": "Move up",
+    "下移": "Move down",
+    "已签": "Checked in",
+    "令牌失效": "Session expired",
+    "服务启动": "Service started",
+    "服务停止": "Service stopped",
+    "还没配置通知渠道": "No notification channel configured",
+    "告警和日报现在只留在面板里，发不出去": "Alerts and the daily report stay in the panel for now and can't be sent",
+    "停用任务": "Disable task",
+    "启用任务": "Enable task"
+  },
+  "pattern": [
+    [
+      "^(.+?)：完成 (\\d+)/(\\d+)$",
+      "$1: $2 of $3 done",
+      [
+        1
+      ]
+    ],
+    [
+      "^(立即签到|批量签到)：成功 (.+?) / (.+)$",
+      "$1: $2 of $3 succeeded",
+      [
+        1
+      ]
+    ],
+    [
+      "^(已上移|已下移|已显示|已隐藏|已清除)：(.+)$",
+      "$1: $2",
+      [
+        1
+      ]
+    ],
+    [
+      "^搜索失败：(.+)$",
+      "Search failed: $1"
+    ],
+    [
+      "^（最多显示 (\\d+) 条）$",
+      "(showing up to $1)"
+    ],
+    [
+      "^，(.+?) 分钟后可再试$",
+      ", retry in $1 min"
+    ],
+    [
+      "^找到 (\\d+) 个窗口$",
+      "$1 windows found"
+    ],
+    [
+      "^没有找到和「(.+)」匹配的账号、任务、通知或日志$",
+      "Nothing matches “$1” among accounts, tasks, notifications or logs"
+    ],
+    [
+      "^删除自定义平台「(.+)」？该平台的账号要先删掉。$",
+      "Delete custom platform “$1”? Delete its accounts first."
+    ],
+    [
+      "^把选中的 (\\d+) 个账号移入回收站？回收站保留 30 天，期间可恢复；到期后自动彻底删除。$",
+      "Move $1 selected accounts to the Recycle Bin? They stay there for 30 days and can be restored; after that they are deleted permanently."
+    ],
+    [
+      "^彻底删除「(.+)」？签到记录与积分流水会一起删除，不能恢复。$",
+      "Permanently delete “$1”? Its check-in records and points ledger entries go with it. This cannot be undone."
+    ],
+    [
+      "^已开启：每天 (.+?) 自动备份，保留 (\\d+) 份$",
+      "On: automatic backup daily at $1, keeping $2 copies"
+    ],
+    [
+      "^用自动备份 (.+?) 覆盖还原？当前的账号、设置与自定义平台会被替换。$",
+      "Restore from the automatic backup $1 and overwrite? Current accounts, settings and custom platforms will be replaced."
+    ],
+    [
+      "^删除网关 Key「(.+)」？正在用它的工具会立刻连不上。$",
+      "Delete gateway key “$1”? Tools using it will lose access immediately."
+    ],
+    [
+      "^解除「(.+)」的冷却，立即放回账号池？如果平台仍在限流或账号确实有问题，下一次请求会再触发冷却与告警。$",
+      "Lift the cooldown on “$1” and put it back in the pool now? If the platform is still rate-limiting or the account really has a problem, the next request will trigger the cooldown and alert again."
+    ],
+    [
+      "^为「(.+)」设置新密码（至少 8 位）：$",
+      "Set a new password for “$1” (at least 8 characters):"
+    ],
+    [
+      "^获取 WorkBuddy 密钥（(.+?)）：会读取 WorkBuddy 客户端进程的内存，或临时把客户端带调试口启动一次。\\n只读，不改客户端的任何文件；杀毒软件可能对此提示。继续？$",
+      "Get the WorkBuddy key ($1): reads the WorkBuddy client's process memory, or temporarily starts the client once with a debugging port.\nRead-only — no client files are changed; antivirus software may warn about this. Continue?",
+      [
+        1
+      ]
+    ],
+    [
+      "^\\s*· 今日已签到(，连签 (.+?) 天)?(，加油站积分 (.+?))?\\s*$",
+      " · Checked in today$1$3",
+      [
+        1,
+        3
+      ]
+    ],
+    [
+      "^\\s*· 今日未签到(，连签 (.+?) 天)?(，加油站积分 (.+?))?\\s*$",
+      " · Not checked in today$1$3",
+      [
+        1,
+        3
+      ]
+    ],
+    [
+      "^，连签 (.+) 天$",
+      ", $1-day streak"
+    ],
+    [
+      "^，加油站积分 (.+)$",
+      ", $1 station points"
+    ],
+    [
+      "^点击位置：屏幕 \\((.+)\\)。窗口没显示出来时截到的是黑屏。$",
+      "Click position: screen ($1). If the window isn't visible the screenshot comes out black."
+    ],
+    [
+      "^还有 (.+?) 项，见积分中心$",
+      "$1 more — see Points"
+    ],
+    [
+      "^余额取平台回读到的真实值，(.+?) 天有快照(，其余沿用上一次（图上空心点）)?。(.*)$",
+      "Balances are real values read back from the platform; snapshots cover $1 of the days$2. $3",
+      [
+        2,
+        3
+      ]
+    ],
+    [
+      "^两周内多了 (.+) 分。$",
+      "Up $1 points in the last two weeks."
+    ],
+    [
+      "^两周内少了 (.+) 分。$",
+      "Down $1 points in the last two weeks."
+    ],
+    [
+      "^已签到 (.+?) · 失败 (.+)$",
+      "already $1 · failed $2"
+    ],
+    [
+      "^共 (.+?) 件事 · 7 天内过期 (.+) 分$",
+      "$1 things · $2 points expiring within 7 days"
+    ],
+    [
+      "^(.+?) 过期(（按平台规则估算）)?$",
+      "expires $1$2",
+      [
+        2
+      ]
+    ],
+    [
+      "^(.+?) 天后$",
+      "in $1 days"
+    ],
+    [
+      "^(.+) 项要处理$",
+      "$1 to handle"
+    ],
+    [
+      "^积分 · (.+)$",
+      "points · $1"
+    ],
+    [
+      "^全选当前 (.+?) 个$",
+      "Select all $1 shown"
+    ],
+    [
+      "^已选 (.+?) 个$",
+      "$1 selected"
+    ],
+    [
+      "^签到完成：成功 (.+?) / (.+)$",
+      "Done: $1 of $2 succeeded"
+    ],
+    [
+      "^出错：(.+)$",
+      "Error: $1"
+    ],
+    [
+      "^已停止：完成 (.+?) / (.+)$",
+      "Stopped: $1 of $2 done"
+    ],
+    [
+      "^连接中断：完成 (.+?) / (.+)$",
+      "Connection lost: $1 of $2 done"
+    ],
+    [
+      "^经(.+)$",
+      "via $1",
+      [
+        1
+      ]
+    ],
+    [
+      "^(.+) 成功$",
+      "$1 OK"
+    ],
+    [
+      "^(.+) 失败$",
+      "$1 failed"
+    ],
+    [
+      "^选择 (.+)$",
+      "Select $1"
+    ],
+    [
+      "^签到通道：(.+)$",
+      "Check-in channel: $1",
+      [
+        1
+      ]
+    ],
+    [
+      "^积分时效：(.+?)。平台没报过期日时，过期提醒按这条规则估算。$",
+      "Points validity: $1. When the platform reports no expiry date, expiry alerts are estimated from this rule."
+    ],
+    [
+      "^这段时间多了 (.+) 分。$",
+      "Up $1 points over this period."
+    ],
+    [
+      "^这段时间少了 (.+) 分。$",
+      "Down $1 points over this period."
+    ],
+    [
+      "^每个账号每天最多 (.+?) 个写请求 · 开关在「通知与平台」里改$",
+      "At most $1 write requests per account per day · the switches are under “Notifications & platforms”"
+    ],
+    [
+      "^请填写(.+)$",
+      "Please fill in $1",
+      [
+        1
+      ]
+    ],
+    [
+      "^更新凭据 · (.+)$",
+      "Update credentials · $1"
+    ],
+    [
+      "^登录态正常，余额 (.+)$",
+      "Session OK, balance $1"
+    ],
+    [
+      "^这台电脑上没有找到 (.+?) 的登录态。请先安装客户端并登录一次，再点一遍。$",
+      "No saved session for $1 was found on this computer. Install the client and log in once, then try again."
+    ],
+    [
+      "^共发现 (.+?) 个可导入登录态$",
+      "$1 importable sessions found"
+    ],
+    [
+      "^已写入 (.+?)，但测试连接没通过：(.+)$",
+      "Saved $1, but the connection test failed: $2"
+    ],
+    [
+      "^调度器运行中 · (.+?) 个任务作业( · 日报 (.+))?$",
+      "Scheduler running · $1 task jobs$2",
+      [
+        2
+      ]
+    ],
+    [
+      "^ · 日报 (.+)$",
+      " · daily report $1"
+    ],
+    [
+      "^ 目前只有 (.+?) 接入。$",
+      " Only $1 is supported so far."
+    ],
+    [
+      "^第 (.+?) 段「(.+?)」不是合法的取值$",
+      "Field $1 (“$2”) is not a valid value"
+    ],
+    [
+      "^第 (.+?) 段「(.+?)」超出范围 (.+?)–(.+)$",
+      "Field $1 (“$2”) is out of range $3–$4"
+    ],
+    [
+      "^已创建「(.+)」$",
+      "Created “$1”"
+    ],
+    [
+      "^(.+) 补跑 · 取消$",
+      "retry $1 · cancel"
+    ],
+    [
+      "^(.+) 分钟后补跑 · (.+?) 截止$",
+      "retry after $1 min · until $2"
+    ],
+    [
+      "^(.+) 分钟后补跑$",
+      "retry after $1 min"
+    ],
+    [
+      "^· 耗时 (.+?)s$",
+      "· took $1s"
+    ],
+    [
+      "^按时间先后 · 共 (.+?) 条（扫描 (.+?) 条）$",
+      "Newest first · $1 shown ($2 scanned)"
+    ],
+    [
+      "^符合条件的超过 (\\d+) 条，只显示最新 (\\d+) 条$",
+      "More than $1 entries match; showing the latest $2"
+    ],
+    [
+      "^日志文件 (.+)$",
+      "Log file $1"
+    ],
+    [
+      "^共 (.+?) 条（扫描 (.+?) 条）$",
+      "$1 shown ($2 scanned)"
+    ],
+    [
+      "^（另有 (.+?) 个轮转备份，合计 (.+?)）$",
+      " (plus $1 rotated backups, $2 in total)"
+    ],
+    [
+      "^限流 (\\d+) 分钟$",
+      "Rate-limited, $1 min"
+    ],
+    [
+      "^待确认（(\\d+) 分钟后复核）$",
+      "Unconfirmed (recheck in $1 min)"
+    ],
+    [
+      "^未开窗 (.+)$",
+      "Opens in $1"
+    ],
+    [
+      "^到点再试：(.+)$",
+      "Retry at $1"
+    ],
+    [
+      "^启用中 (.+)$",
+      "$1 enabled"
+    ],
+    [
+      "^流水累计 (.+)$",
+      "ledger total $1"
+    ],
+    [
+      "^共 (.+?) 个$",
+      "$1 total"
+    ],
+    [
+      "^(\\d+) 个账号登录失效$",
+      "$1 account(s) with expired sessions"
+    ],
+    [
+      "^(\\d+) 个账号被平台限制$",
+      "$1 account(s) restricted by the platform"
+    ],
+    [
+      "^(\\d+) 个账号今天还没有签到结论$",
+      "$1 account(s) not checked in yet today"
+    ],
+    [
+      "^(\\d+) 个账号今天没签成$",
+      "$1 account(s) failed to check in today"
+    ],
+    [
+      "^(\\d+) 个任务在等补跑$",
+      "$1 task(s) waiting to retry"
+    ],
+    [
+      "^(\\d+) 笔积分 (\\d+) 天内过期$",
+      "$1 points entries expiring within $2 days"
+    ],
+    [
+      "^(\\d+) 个账号的登录凭证快过期$",
+      "$1 account(s) whose credentials are about to expire"
+    ],
+    [
+      "^结果分布：(.+)；已停自动补跑的会另外告警$",
+      "Results: $1; items no longer retried automatically are alerted separately"
+    ],
+    [
+      "^(.+)：重新登录后才会继续签到$",
+      "$1: check-ins resume after logging in again"
+    ],
+    [
+      "^(.+)：任务已跳过它们，请先到平台上确认$",
+      "$1: tasks skip them — confirm on the platform first"
+    ],
+    [
+      "^(.+)：可以手动跑一次签到$",
+      "$1: you can run a check-in manually"
+    ],
+    [
+      "^最近一次 (.+?)；(.+)$",
+      "next $1; $2"
+    ],
+    [
+      "^合计 (.+) 分，最早 (.+)$",
+      "$1 points in total, earliest $2"
+    ],
+    [
+      "^每天 (\\d\\d:\\d\\d)$",
+      "Daily at $1"
+    ],
+    [
+      "^工作日 (\\d\\d:\\d\\d)$",
+      "Weekdays at $1"
+    ]
+  ]
+};

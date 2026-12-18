@@ -26,7 +26,7 @@ async function pageTasks() {
       ? `<button class="chip orange" data-act="cancel-retry" data-id="${t.id}" title="取消这次补跑">${Icon('clock', 12)}${fmtDT(t.retry_at)} 补跑 · 取消</button>` : '';
     return `<div class="task">
       <div class="task-main">
-        <div class="task-name">${esc(t.name)}${tag(t.enabled ? 'ok' : 'gray', t.enabled ? '启用' : '停用')}${retry}</div>
+        <div class="task-name"><span data-i18n-skip>${esc(t.name)}</span>${tag(t.enabled ? 'ok' : 'gray', t.enabled ? '已启用' : '已停用')}${retry}</div>
         <div class="task-meta"><span class="chip mono">${Icon('clock', 12)}${esc(cronText(t.cron))}</span>${steps}
           <span class="chip" title="被限流、网络不通的项目按这个间隔自动补跑">${Icon('refresh', 12)}${(t.options?.stagger || []).join(' / ')} 分钟后补跑 · ${t.options?.deadline || '22:00'} 截止</span></div>
       </div>
@@ -257,7 +257,7 @@ async function openTaskTemplates() {
   const rows = list.map(t => `
     <div style="display:flex;align-items:center;gap:16px;padding:13px 0;border-top:1px solid var(--line)">
       <div style="flex:1;min-width:0">
-        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><b>${esc(t.name)}</b>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><b data-i18n-skip>${esc(t.name)}</b>
           <span class="chip mono">${Icon('clock', 12)}${esc(cronText(t.cron))}</span></div>
         <div class="hint" style="margin-top:4px">${esc(t.description)}</div>
       </div>

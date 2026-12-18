@@ -280,6 +280,8 @@ const APPEARANCE_ACCENTS = [['indigo', '默认蓝', '#4f6bf5'], ['emerald', '翡
   ['amber', '琥珀橙', '#d97706'], ['rose', '玫红', '#e0457b'], ['violet', '紫罗兰', '#7357d6']];
 const APPEARANCE_DENSITIES = [['comfortable', '舒适'], ['compact', '紧凑']];
 const APPEARANCE_FONTS = [['small', '小'], ['normal', '标准'], ['large', '大']];
+// F79 界面语言：auto 跟随浏览器；选项文字两种语言都写上，免得切过去之后找不到怎么切回来
+const I18N_LANGS = [['auto', '跟随浏览器 / Auto'], ['zh', '简体中文'], ['en', 'English']];
 
 function appearanceCard() {
   const cur = currentAppearance();
@@ -296,6 +298,9 @@ function appearanceCard() {
       <div class="pills">${APPEARANCE_DENSITIES.map(([key, name]) => chip('density', key, name)).join('')}</div>
       <div class="section-h" style="margin-top:16px"><span>字体大小</span><span class="card-hint">整页等比缩放（小 94% / 标准 / 大 108%）</span></div>
       <div class="pills">${APPEARANCE_FONTS.map(([key, name]) => chip('font', key, name)).join('')}</div>
+      <div class="section-h" style="margin-top:16px"><span>语言 / Language</span><span class="card-hint">界面语言：默认跟随浏览器，只存在这台设备</span></div>
+      <div class="pills">${I18N_LANGS.map(([key, name]) => `<button class="chip chip-btn${I18N.stored() === key ? ' active' : ''}"
+        type="button" data-act="set-lang" data-value="${key}" data-i18n-skip>${esc(name)}</button>`).join('')}</div>
       <div class="section-h" style="margin-top:16px"><span>首页卡片</span><span class="card-hint">点一下显示 / 隐藏总览页的对应卡片，箭头调整先后（只存在这台设备）</span></div>
       <div class="pills" id="dash-pills">${dashCardsListHtml().pills}</div>
       <div class="hint" style="margin-top:10px">显示顺序（从上到下）</div>
