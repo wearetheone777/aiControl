@@ -16,7 +16,7 @@ def snapshot() -> dict:
         "COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) AS active, "
         "COALESCE(SUM(CASE WHEN status = 'expired' THEN 1 ELSE 0 END), 0) AS expired, "
         "COALESCE(SUM(CASE WHEN status = 'restricted' THEN 1 ELSE 0 END), 0) AS restricted "
-        "FROM accounts") or {}
+        "FROM accounts WHERE status != 'deleted'") or {}
     out = {
         "ok": True,
         "service": "aiControl",

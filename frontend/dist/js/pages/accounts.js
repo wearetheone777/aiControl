@@ -1,5 +1,25 @@
 // 账号详情、添加账号、凭据维护
 const EDITION_NAME = { cn: '国内版', intl: '国际版' };
+
+// F61 回收站：软删除的账号在这里恢复（回到删除前的状态）或彻底删除（连带签到 / 积分记录）
+async function openTrash() {
+  let items;
+  try { items = await API.trashList(); } catch (err) { return toast(err.message, 'err'); }
+  const rows = items.map(t => `<tr>
+      <td><div class="cell-person">${avatar(t.alias, t.platform)}<div><b>${esc(t.alias)}</b><small>${esc(t.platform_name || t.platform)} · 删除前 ${esc(t.prev_status === 'active' ? '启用' : t.prev_status === 'disabled' ? '已停用' : t.prev_status)}</small></div></div></td>
+      <td class="muted">${esc((t.deleted_at || '').slice(0, 16).replace('T', ' '))}</td>
+      <td>${t.expired ? '<span class="tag failed">已到期</span>' : `<span class="tag ok">剩 ${t.days_left} 天</span>`}</td>
+      <td style="text-align:right;white-space:nowrap">
+        <button class="btn sm" data-act="trash-restore" data-id="${t.id}">${Icon('check', 13)}恢复</button>
+        <button class="btn sm ghost danger" data-act="trash-purge" data-id="${t.id}" data-alias="${esc(t.alias)}">${Icon('x', 13)}彻底删除</button></td>
+    </tr>`).join('');
+  openModal('账号回收站', `<div class="card-b" style="padding:0">
+    <div class="table-wrap"><table><thead><tr><th>账号</th><th>删除时间</th><th>可恢复</th><th></th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="4" class="muted" style="text-align:center;padding:18px">回收站是空的</td></tr>'}</tbody></table></div></div>
+    <p class="hint">删除的账号保留 30 天，到期后自动彻底删除。恢复会回到删除前的状态；彻底删除会连带签到记录与积分流水，不可恢复。</p>
+    ${items.length ? `<div class="form-foot"><button class="btn ghost danger" data-act="trash-purge-all">${Icon('x', 13)}清空回收站</button>
+      <button class="btn" data-act="close-modal">关闭</button></div>` : ''}`, true);
+}
 const TIER_SHORT = { B: '待实装', C: '需浏览器 / GUI', D: '待验证', none: '无签到机制' };
 // 签到通道：账号可以指定走哪条；'' 是自动（HTTP 优先，必要时按开关回退到本机客户端）
 const CHANNEL_NAME = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击' };
@@ -78,7 +98,9 @@ function batchBar(shown, total) {
 }
 
 async function pageAccounts() {
-  const [accts, groups] = await Promise.all([API.accounts(), API.accountGroups().catch(() => ({ groups: [], tags: [] }))]);
+  const [accts, groups, trashCount] = await Promise.all([
+    API.accounts(), API.accountGroups().catch(() => ({ groups: [], tags: [] })),
+    API.trashList().then(t => t.length).catch(() => 0)]);
   // 清理已经不存在的勾选（账号被删 / 换页后）
   const alive = new Set(accts.map(a => a.id));
   [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
@@ -130,6 +152,7 @@ async function pageAccounts() {
     <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个${shown.length !== accts.length ? ` · 显示 ${shown.length} 个` : ''}</span>
       <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn sm ghost" data-act="export-accounts-csv">${Icon('send', 13)}导出 CSV</button>
+        <button class="btn sm ghost" data-act="open-trash" title="删除的账号在这里恢复或彻底删除">${Icon('file', 13)}回收站${trashCount ? ` (${trashCount})` : ''}</button>
         ${canUseHost() ? `<button class="btn sm" data-act="scan-all">${Icon('sparkles', 13)}发现本机账号</button>` : ''}
         <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button>
       </span></div>

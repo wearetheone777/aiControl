@@ -24,8 +24,9 @@ MAX_WAIT = 300
 
 
 def _account(account_id: int):
-    from .. import db
-    row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    from ..services import checkin_service as cs
+    # 回收站里的账号不可操作（软删除视为不存在）
+    row = cs.get_account(account_id)
     if row is None:
         raise ApiError(404, "账号不存在")
     return row

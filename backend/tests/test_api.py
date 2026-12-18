@@ -89,7 +89,7 @@ def test_api_token(client, monkeypatch):
 def test_dashboard_shape(client):
     d = client.get("/api/dashboard").json()
     assert set(d) == {"accounts", "today", "expiring", "trend", "tasks"}
-    assert set(d["accounts"]) == {"total", "active"} and d["accounts"]["total"] == 0
+    assert set(d["accounts"]) == {"total", "active", "trashed"} and d["accounts"]["total"] == 0
     assert set(d["today"]) == {"success", "already", "failed", "gained_points", "ledger_points"}
     assert set(d["expiring"]) == {"count", "points_7d", "items"}
     assert len(d["trend"]) == 7 and set(d["trend"][0]) == {"date", "success", "points"}
@@ -126,7 +126,10 @@ def test_account_crud(client):
 
 
 def test_account_with_history_can_be_deleted(client):
-    """签过到的账号带着余额快照和流水，照样要能删（回归：快照表的外键曾让删除报 500）。"""
+    """签过到的账号带着余额快照和流水，照样要能删（回归：快照表的外键曾让删除报 500）。
+
+    F61 起删除是软删除（进回收站、保留关联记录），彻底删除走回收站 purge——
+    两条路径都不能被外键卡住。"""
     a = make_account(client)
     db.insert("balance_snapshots", {"account_id": a["id"], "day": TODAY, "balance": 100, "source": "checkin",
                                     "ts": db.now()})
@@ -134,6 +137,9 @@ def test_account_with_history_can_be_deleted(client):
                                 "reason": "signin"})
 
     assert client.delete(f"/api/accounts/{a['id']}").json()["ok"] is True
+    # 软删除：回收站里能查到，关联记录还在（可恢复）
+    assert [x["id"] for x in client.get("/api/accounts/trash").json()] == [a["id"]]
+    assert client.post(f"/api/accounts/trash/{a['id']}/purge", json={}).json()["ok"] is True
     for table in ("balance_snapshots", "point_ledgers", "checkin_records", "point_expiries", "action_records"):
         assert db.scalar(f"SELECT COUNT(*) FROM {table} WHERE account_id = ?", (a["id"],)) == 0
 

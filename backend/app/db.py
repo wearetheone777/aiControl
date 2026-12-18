@@ -354,6 +354,9 @@ _MIGRATIONS = (
     ("accounts", "channel", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "group_name", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "tags", "TEXT NOT NULL DEFAULT '[]'"),
+    # F61 回收站：软删除时间（NULL = 未删除）与删除前的状态（恢复时回到它）
+    ("accounts", "deleted_at", "DATETIME"),
+    ("accounts", "deleted_prev_status", "TEXT NOT NULL DEFAULT ''"),
     ("gateway_keys", "models", "TEXT NOT NULL DEFAULT '[]'"),
     ("gateway_keys", "pool_scope", "TEXT NOT NULL DEFAULT '[]'"),
     ("gateway_keys", "expires_at", "TEXT"),

@@ -41,7 +41,7 @@ async function runBatch(btn, action, extra = {}) {
   const ids = [..._acctSel];
   if (!ids.length) return toast('先勾选账号', 'err');
   const labels = { checkin: '批量签到', probe: '批量测试', enable: '批量启用', disable: '批量停用',
-    delete: '批量删除', group: '设置分组', tags: '设置标签' };
+    delete: '移入回收站', group: '设置分组', tags: '设置标签' };
   try {
     const r = await withLoading(btn, () => API.batchAccounts({ ids, action, ...extra }));
     const okCount = (r.data || []).filter(x => x.ok).length;
@@ -149,8 +149,28 @@ const ACT = {
   'batch-disable': el => runBatch(el, 'disable'),
   'batch-delete': el => {
     if (!_acctSel.size) return toast('先勾选要删除的账号', 'err');
-    if (!confirm(`删除选中的 ${_acctSel.size} 个账号？签到记录、积分流水会一起删除，不能恢复。`)) return;
+    if (!confirm(`把选中的 ${_acctSel.size} 个账号移入回收站？回收站保留 30 天，期间可恢复；到期后自动彻底删除。`)) return;
     runBatch(el, 'delete');
+  },
+  // F61 回收站
+  'open-trash': () => openTrash(),
+  'trash-restore': el => withLoading(el, async () => {
+    try { const r = await API.trashRestore(+el.dataset.id); toast(r.message); await render(current); await openTrash(); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
+  'trash-purge': el => {
+    if (!confirm(`彻底删除「${el.dataset.alias}」？签到记录与积分流水会一起删除，不能恢复。`)) return;
+    withLoading(el, async () => {
+      try { const r = await API.trashPurge(+el.dataset.id); toast(r.message); await render(current); await openTrash(); }
+      catch (err) { toast(err.message, 'err'); }
+    });
+  },
+  'trash-purge-all': el => {
+    if (!confirm('清空回收站？里面的账号及其签到记录、积分流水会全部彻底删除，不能恢复。')) return;
+    withLoading(el, async () => {
+      try { const r = await API.trashPurgeAll(); toast(r.message); await render(current); await openTrash(); }
+      catch (err) { toast(err.message, 'err'); }
+    });
   },
   'batch-group': el => {
     if (!_acctSel.size) return toast('先勾选要分组的账号', 'err');

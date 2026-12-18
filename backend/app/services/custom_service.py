@@ -141,7 +141,8 @@ def delete(key: str) -> dict:
     owner = _owner()
     if not db.one("SELECT key FROM custom_platforms WHERE key = ? AND owner_id = ?", (key, owner)):
         raise LookupError(key)
-    used = db.all("SELECT alias FROM accounts WHERE platform = ? ORDER BY id", (key,))
+    # 回收站里的账号不算"在用"：到期自动彻底删除，恢复时平台若已不在会在恢复结果里提示
+    used = db.all("SELECT alias FROM accounts WHERE platform = ? AND status != 'deleted' ORDER BY id", (key,))
     if used:
         raise ValueError("还有账号在用：" + "、".join(r["alias"] for r in used[:5])
                          + ("等" if len(used) > 5 else "") + "。请先删掉这些账号。")
@@ -155,7 +156,7 @@ def public(key: str) -> dict:
     entry = get(key) or {}
     steps = (entry.get("template") or {}).get("steps") or {}
     return {**entry, "steps": sorted(steps), "accounts": db.scalar(
-        "SELECT COUNT(*) FROM accounts WHERE platform = ?", (key,))}
+        "SELECT COUNT(*) FROM accounts WHERE platform = ? AND status != 'deleted'", (key,))}
 
 
 def _visible_rows() -> list:

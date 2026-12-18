@@ -31,8 +31,10 @@ def dashboard(request, body: dict):
 
     return {
         "accounts": {
-            "total": db.scalar("SELECT COUNT(*) FROM accounts"),
+            "total": db.scalar("SELECT COUNT(*) FROM accounts WHERE status != 'deleted'"),
             "active": db.scalar("SELECT COUNT(*) FROM accounts WHERE status = 'active'"),
+            # 回收站里的账号数（软删除，未过期前可恢复）
+            "trashed": db.scalar("SELECT COUNT(*) FROM accounts WHERE status = 'deleted'"),
         },
         "today": {
             "success": sum(1 for r in recs if r["result"] == "ok"),

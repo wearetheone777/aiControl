@@ -43,8 +43,12 @@ _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after
 PROBLEM_RESULTS = ("failed", "no_session", "no_entry", "device_rejected", "restricted", "channel_blocked", "cooldown")
 
 
-def get_account(account_id: int):
-    return db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+def get_account(account_id: int, include_trashed: bool = False):
+    """按 id 取账号。回收站（软删除）里的账号默认视为不存在——所有执行链路
+    （签到 / 续期 / 网关 / 抽奖 / 任务）都不会碰它，只有回收站接口能列与恢复。"""
+    if include_trashed:
+        return db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    return db.one("SELECT * FROM accounts WHERE id = ? AND status != 'deleted'", (account_id,))
 
 
 def last_known_points(account_id: int) -> tuple[bool, int]:

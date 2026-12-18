@@ -11,20 +11,24 @@ from ..adapters.local import LocalImportError
 from ..services import channel_service
 from ..services import credential_service as creds
 from ..services import export_service
+from ..services import maintenance
 from ..services.checkin_service import account_overview, jitter
 from ..services.checkin_service import run_checkin as cs_run_checkin
 from ..web import ApiError, endpoint, optional_str, path_int, query_int, require_admin, require_str
 
 ACCOUNT_STATUSES = ("active", "disabled")
 # 删账号时要一起清掉的表：这些表的 account_id 都是 NOT NULL 外键，漏掉任何一张，删除就会撞外键约束
-ACCOUNT_ROW_TABLES = ("checkin_records", "action_records", "point_ledgers", "point_expiries", "balance_snapshots",
-                      "account_profiles")
+# （单一来源在 maintenance 模块，回收站彻底删除与演示账号清理共用同一张清单）
+ACCOUNT_ROW_TABLES = maintenance.ACCOUNT_ROW_TABLES
+# 主列表要排除回收站账号（软删除的停在 deleted 状态）
+_NOT_TRASHED = "status != 'deleted'"
 
 
 @endpoint("/api/accounts", methods=("GET", "POST"))
 def accounts(request, body: dict):
     if request.method == "GET":
-        return [account_overview(r["id"]) for r in db.all("SELECT id FROM accounts ORDER BY id")]
+        rows = db.all(f"SELECT id FROM accounts WHERE {_NOT_TRASHED} ORDER BY id")
+        return [account_overview(r["id"]) for r in rows]
 
     platform = require_str(body, "platform")
     entry = registry.get_platform(platform)
@@ -82,7 +86,7 @@ def _clean_tags(value) -> list[str]:
 
 def _save_channel(account_id: int, channel) -> None:
     """账号的签到通道：空串是自动；其余必须是这个平台在这台宿主上能选的。"""
-    row = db.one("SELECT platform FROM accounts WHERE id = ?", (account_id,))
+    row = db.one(f"SELECT platform FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,))
     if row is None:
         raise ApiError(404, "账号不存在")
     channel = channel or ""
@@ -109,7 +113,7 @@ def import_local(request, body: dict):
     target = optional_str(body, "account_id")
     target_id = int(target) if target else None
     if target_id is not None:
-        row = db.one("SELECT platform FROM accounts WHERE id = ?", (target_id,))
+        row = db.one(f"SELECT platform FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (target_id,))
         if not row:
             raise ApiError(404, "账号不存在")
         if row["platform"] != platform:
@@ -156,7 +160,8 @@ def _find_credential_duplicate(platform: str, credential_json: str):
         target = json.loads(credential_json)
     except ValueError:
         return None
-    for row in db.all("SELECT id, credential_ref FROM accounts WHERE platform = ? ORDER BY id", (platform,)):
+    for row in db.all(f"SELECT id, credential_ref FROM accounts WHERE platform = ? AND {_NOT_TRASHED} "
+                  "ORDER BY id", (platform,)):
         if not row["credential_ref"]:
             continue
         try:
@@ -229,8 +234,8 @@ def accounts_csv(request, body: dict):
 
 @endpoint("/api/accounts/groups")
 def account_groups(request, body: dict):
-    """账号页筛选用的分组与标签清单：[{name, count}] × 2。"""
-    rows = db.all("SELECT group_name, tags FROM accounts")
+    """账号页筛选用的分组与标签清单：[{name, count}] × 2（回收站里的账号不计）。"""
+    rows = db.all(f"SELECT group_name, tags FROM accounts WHERE {_NOT_TRASHED}")
     groups: dict[str, int] = {}
     tags: dict[str, int] = {}
     for row in rows:
@@ -244,18 +249,61 @@ def account_groups(request, body: dict):
             "tags": [{"name": k, "count": v} for k, v in sorted(tags.items())]}
 
 
+@endpoint("/api/accounts/trash")
+def trash_list(request, body: dict):
+    """回收站列表：打开时顺手清掉超过保留期的（软删除 30 天后可恢复，到期彻底删除）。"""
+    maintenance.purge_expired_trash()
+    return maintenance.trash_list()
+
+
+@endpoint("/api/accounts/trash/{account_id}/restore", methods=("POST",))
+def trash_restore(request, body: dict):
+    account_id = path_int(request, "account_id")
+    try:
+        r = maintenance.restore(account_id)
+    except LookupError:
+        raise ApiError(404, "账号不存在") from None
+    if not r["ok"]:
+        raise ApiError(422, r["message"])
+    return r
+
+
+@endpoint("/api/accounts/trash/{account_id}/purge", methods=("POST",))
+def trash_purge(request, body: dict):
+    """彻底删除回收站里的一个账号（连带签到 / 积分 / 快照记录，不可恢复）。"""
+    account_id = path_int(request, "account_id")
+    row = db.one("SELECT alias, status FROM accounts WHERE id = ?", (account_id,))
+    if row is None:
+        raise ApiError(404, "账号不存在")
+    if row["status"] != maintenance.DELETED_STATUS:
+        raise ApiError(422, "只能彻底删除回收站里的账号")
+    removed = maintenance.purge_accounts([account_id])
+    return {"ok": True, "alias": row["alias"], "message": "已彻底删除",
+            "removed": removed.get("removed", {})}
+
+
+@endpoint("/api/accounts/trash/purge-all", methods=("POST",))
+def trash_purge_all(request, body: dict):
+    """清空回收站。"""
+    ids = [entry["id"] for entry in maintenance.trash_list()]
+    removed = maintenance.purge_accounts(ids)
+    return {"ok": True, "message": f"已彻底删除 {len(removed['accounts'])} 个账号",
+            "purged": len(removed["accounts"]), "removed": removed.get("removed", {})}
+
+
 @endpoint("/api/accounts/{account_id}", methods=("GET", "PUT", "DELETE"))
 def account_detail(request, body: dict):
     account_id = path_int(request, "account_id")
-    if not db.one("SELECT id FROM accounts WHERE id = ?", (account_id,)):
+    # 回收站里的账号对常规增删改查不可见（要经 /api/trash 恢复或彻底删除）
+    if not db.one(f"SELECT id FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,)):
         raise ApiError(404, "账号不存在")
 
     if request.method == "GET":
         return account_overview(account_id)
 
     if request.method == "DELETE":
-        _delete_account(account_id)
-        return {"ok": True, "message": "已删除"}
+        r = maintenance.soft_delete(account_id)
+        return {"ok": True, "message": r["message"]}
 
     changes = {}
     for key in ("alias", "status"):
@@ -309,7 +357,7 @@ def account_points(request, body: dict):
     supported=false（面板保留本地记账流水，不冒充平台真实流水）。
     """
     account_id = path_int(request, "account_id")
-    row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    row = db.one(f"SELECT * FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,))
     if not row:
         raise ApiError(404, "账号不存在")
     days = max(1, min(query_int(request, "days") or 30, 365))
@@ -332,18 +380,10 @@ def account_points(request, body: dict):
 @endpoint("/api/accounts/{account_id}/credential")
 def credential(request, body: dict):
     """只返回凭据的状态（是否已设置、版本、距过期天数），永不返回凭据本身。"""
-    row = db.one("SELECT * FROM accounts WHERE id = ?", (path_int(request, "account_id"),))
+    row = db.one(f"SELECT * FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (path_int(request, "account_id"),))
     if not row:
         raise ApiError(404, "账号不存在")
     return creds.credential_status(row)
-
-
-def _delete_account(account_id: int) -> None:
-    with db.tx() as c:
-        for table in ACCOUNT_ROW_TABLES:
-            c.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
-        c.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id = ?", (account_id,))
-        c.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
 
 
 @endpoint("/api/accounts/batch", methods=("POST",))
@@ -367,11 +407,12 @@ def accounts_batch(request, body: dict):
     group = _clean_group(body.get("group_name")) if action == "group" else ""
     tags = _clean_tags(body.get("tags")) if action == "tags" else []
     results = []
-    checkin_total = (sum(1 for account_id in ids if db.one("SELECT 1 FROM accounts WHERE id = ?", (account_id,)))
+    checkin_total = (sum(1 for account_id in ids if db.one(f"SELECT 1 FROM accounts WHERE id = ? AND {_NOT_TRASHED}",
+                                                      (account_id,)))
                      if action == "checkin" else 0)
     checkin_done = 0
     for account_id in ids:
-        row = db.one("SELECT id, alias, status FROM accounts WHERE id = ?", (account_id,))
+        row = db.one(f"SELECT id, alias, status FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,))
         if not row:
             results.append({"id": account_id, "ok": False, "message": "账号不存在"})
             continue
@@ -394,8 +435,8 @@ def accounts_batch(request, body: dict):
                 results.append({"id": account_id, "alias": row["alias"], "ok": True, "status": status,
                                 "message": "已启用" if status == "active" else "已停用"})
             elif action == "delete":
-                _delete_account(account_id)
-                results.append({"id": account_id, "alias": row["alias"], "ok": True, "message": "已删除"})
+                r = maintenance.soft_delete(account_id)
+                results.append({"id": account_id, "alias": row["alias"], "ok": True, "message": r["message"]})
             elif action == "group":
                 db.update("accounts", account_id, {"group_name": group})
                 results.append({"id": account_id, "alias": row["alias"], "ok": True, "group_name": group,
