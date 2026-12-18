@@ -61,9 +61,9 @@
 | 账号回收站 | 删除=软删除（30 天可恢复，回到删除前状态），到期自动彻底删除；回收站页恢复/彻底删除/清空（F61） |
 | 网关恢复加速 | 冷却账号按间隔只读测活，登录态恢复提前放回池子并通知（F46）；通知瞬时失败 5 分钟自动重发、封顶 2 次（F24） |
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
-| 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览、诊断包导出、存储占用与清理、截图留证、CLI（scan/import/probe/checkin/doctor） |
+| 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 925 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 961 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
 
 ---
 
@@ -116,7 +116,7 @@
 
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
-| F30 | 积分看板升级：KPI / 趋势 / 日热度 / 到期日历分平台互不混装 | 🟡 有合计趋势与过期清单，缺分平台/日热度 | TraeWorkAssistant、NextAgentX | P1 | M | 分平台卡片 + 月底到期日历 + 每日新增柱状图 |
+| F30 | 积分看板升级：KPI / 趋势 / 日热度 / 到期日历分平台互不混装 | ✅ 积分页新增三块：分平台概览（每个平台的账号数 / 已知余额合计 / 近 N 天积分进出 / N 天内将过期积分与最近过期日，点卡片只看该平台的账号）、近 30 天每日积分进出柱状图（获得与消耗各自按最大值缩放）、未来 60 天到期日历（红 ≤ 7 天 / 橙 ≤ 30 天 / 浅色 31–60 天，悬停看当天哪些账号的积分过期）；`GET /api/credits/by-platform?days=`，口径与余额趋势一致（不含回收站与演示账号），没有快照的账号单独计数、不按 0 冒充。「月底清零」的专门日历视图未单独做 | TraeWorkAssistant、NextAgentX | P1 | M | 2026-12-19 完成，tests/test_credits_platform.py 4 项，真实浏览器核对渲染与卡片筛选 |
 | F31 | 积分包逐包明细（Qoder / WorkBuddy / MiniMax 套餐余量与到期） | 🟡 百度搭子已完整接入并在积分中心 / 账号详情渲染积分包表格与逐笔流水（F110）；Trae 已带总额/已用，其他平台待补逐包接口 | TraeWorkAssistant、CreditDaddy | P1 | M | 读平台 resource-summary 的 packages 字段，展示「今日 / 长期 / 赠送包」三腿 |
 | F32 | 用量与限流透视：账号 × 模型限流状态、冷却倒计时、余额护栏提示 | ✅ 网关页「账号池健康」面板：每个网关池账号一行——状态（可用 / 冷却中 / 忙碌 / 余额不足 / 缺凭据 / 登录失效 / 账号受限 / 已停用）、余额与保留阈值、冷却原因 + 恢复倒计时 + 下次测活 ETA、在途并发 / 上限、近 7 天成功率 / 平均延迟、最近一次失败码与原因；`GET /api/gateway/pool-health`，多用户按 owner 隔离；每行可「测活」或「解除冷却」（见 F53） | NextAgentX、yreidev | P1 | M | 2026-12-18 完成，tests/test_gateway_health.py 8 项 |
 | F33 | 网关用量按模型/账号的 P50/P95 与费用估算 | ✅ | yreidev | — | — | 已有 P50/P95；费用估算可按平台积分倍率补 |
@@ -172,7 +172,7 @@
 | F73 | 托盘图标：一键签到、账号状态浮窗、结果通知 | ❌（Tauri 壳无托盘） | CreditDaddy、NextAgentX | P1 | M | Tauri 2 加 tray builder：菜单（打开面板 / 立即签到 / 退出）+ 图标；APK 用系统通知 |
 | F74 | 系统通知 / 桌面通知 | 🟡 Android 系统通知已有，桌面无 | CreditDaddy | P2 | S | 桌面端用 Tauri notification 插件触发签到失败/完成提醒 |
 | F75 | 面板一键更新 / 版本提醒 | ❌ | yreidev、NextAgentX | P2 | L | Tauri updater + 桌面版；Android 应用内更新（需签名方案） |
-| F76 | 操作日志页（筛选/复制/打开目录/清空） | 🟡 半成品在本地分支 `wip/f76-runlog`，未并入 dev：运行日志落数据目录 `logs/run.log`（2 MB 轮转留 3 份）+ 内存缓冲，接口 500 与根记录器 WARNING 及以上入文件，面板「运行日志」页（等级 / 时间范围 / 关键词 / 自动刷新 / 清空），`tests/test_runlog.py` 31 项单跑通过；并入 dev 后全量回归有 1 项失败（`test_root_logger_warnings_are_captured`：单跑通过、全量失败，已查明是 `uvicorn` 日志器不向根记录器传播、桥接抓不到它的告警——真实部署下同样抓不到），按「全绿才并入」撤回 | NextAgentX | P1 | M | 并入前先把脱敏处理器显式挂到 `uvicorn` / `apscheduler` 日志器上（它们不向根记录器传播），并让用例套上 uvicorn 默认日志配置再断言；复制、打开目录未做 |
+| F76 | 操作日志页（筛选/复制/打开目录/清空） | ✅ 运行日志落文件：数据目录 `logs/run.log`（2 MB 轮转留 3 份）+ 内存缓冲 500 条，重启时预读文件末尾；桥接挂在根记录器和 `uvicorn` 日志器上（uvicorn 默认日志配置把 propagate 关了，只挂根记录器抓不到它的告警），每次 install() 补挂；记接口未处理异常（500，含异常栈，不记请求体与查询串）、调度器里通知重发 / 网关测活 / 自动备份三个维护作业的异常、服务启动 / 停止；面板「运行日志」页按至少级别 / 时间范围 / 关键词筛选，5 秒自动刷新、刷新、清空（二次确认）；`GET` / `DELETE /api/runlog`，多用户下仅管理员、导航里只对管理员显示。任务 / 网关 / 切换的业务过程日志还没接进来；复制、打开目录未做 | NextAgentX | P1 | M | 2026-12-19 完成，tests/test_runlog.py 32 项（含按 uvicorn 默认日志配置仍能抓到、被清掉后补挂），真实浏览器验证 |
 | F77 | 主题色 / 密度 / 字体大小偏好 | ✅ 设置页「外观」卡片：5 种主题色（默认蓝 / 翡翠绿 / 琥珀橙 / 玫红 / 紫罗兰，浅色与深色主题各自适配 `--accent*` 变量）、界面密度（舒适 / 紧凑：压缩内容间距、卡片内边距、表格行高、列表行高）、字体大小（小 94% / 标准 / 大 108% 整页 zoom）；localStorage 持久化（`aic_accent` / `aic_density` / `aic_font`），index.html 内联脚本首屏前应用；点选即时生效不重绘整页 | TraeWorkAssistant | P2 | S | 2026-12-18 完成，无后端改动（全量 843 项仍通过）；真实浏览器验证 18 项 |
 | F78 | 数据面板首页自定义卡片显隐 | 🟡 显隐已做：设置页「外观 → 首页卡片」6 个开关（指标卡 / 签到趋势 / 余额趋势 / 待办 / 即将过期 / 任务条），localStorage `aic_dash_cards` 持久化，总览页按偏好不渲染被隐藏的卡片，全隐藏时显示兜底提示；卡片排序未做 | CreditDaddy | P2 | S | 2026-12-18 完成，真实浏览器验证 14 项 |
 | F79 | 网站 i18n（简体中文 / English） | ❌ | NextAgentX | P2 | M | 前端文案抽 key；先英文化核心页面 |
@@ -201,7 +201,7 @@
 | F92 | Host 头校验 / CSRF / IP 白名单 | ✅ `AICTRL_ALLOWED_HOSTS` + 写请求 Origin 同源校验 + 网关 `gateway_ip_allowlist`（IP / CIDR） | CreditDaddy、yreidev | P1 | S | 非环回监听时校 Host、Origin；网关 IP 白名单配置 |
 | F93 | 安全响应头（CSP 等） | ✅ CSP / X-Content-Type-Options / X-Frame-Options / Referrer-Policy / Permissions-Policy | linguo、yreidev | P1 | S | 面板响应加 CSP / X-Content-Type-Options / Referrer-Policy |
 | F94 | 本地加密保险库（DPAPI 保护的主密码） | 🟡 Fernet + `.secret.key` 已有 | TraeWorkAssistant | P2 | M | 可选：密钥落盘用 OS 凭据保护（当前 `.secret.key` 明文文件） |
-| F95 | 凭据脱敏日志白名单（写盘前脱敏 token/JWT/Bearer） | 🟡 脱敏函数 `runlog.redact` 已随 F76 的半成品写好（JWT / Bearer / 敏感键值 / Cookie 头 / PEM / 长十六进制与 base64，18 组用例），在本地分支 `wip/f76-runlog` 上，未并入 dev；任务执行日志与通知记录没有过这套脱敏 | NextAgentX、tslshuli | P1 | S | 随 F76 一起并入 |
+| F95 | 凭据脱敏日志白名单（写盘前脱敏 token/JWT/Bearer） | ✅ 运行日志在写盘和进缓冲之前统一脱敏（`runlog.redact`）：JWT、Bearer / Basic、敏感键的值（查询串 / JSON / k=v）、Cookie / Authorization 头、PEM 私钥、32 位以上的十六进制与 base64 长串一律换成 ***；cron、URL 路径、短 ID 这些普通文本不动。只作用于运行日志这一个出口，任务执行日志与通知记录没有过这套脱敏 | NextAgentX、tslshuli | P1 | S | 2026-12-19 完成，tests/test_runlog.py 里 18 组脱敏用例 + 写盘后回读文件确认不含原令牌 |
 | F96 | 写请求日上限与不可逆动作只查不做 | ✅ | 88lin、qingzhu | — | — | 成长中心已有 |
 | F97 | 隐私授权窗口（隔离一次性浏览器会话） | 🟡 有每账号独立 profile | CreditDaddy | P2 | S | 浏览器登录用一次性 profile，登录后清理 |
 | F98 | 回调签名 / 外部联动（Webhook 回调、配额卡推送） | ❌ | CreditDaddy | P2 | L | 可选：向外部面板推送配额卡，带签名与限流 |
