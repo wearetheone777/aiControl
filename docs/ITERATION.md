@@ -19,16 +19,16 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交 `d5eba21`（F12 补完：顶栏「立即签到」也走进度弹窗）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **986 项**（README 与提交 `d5eba21` 记录为 986 passed）
-- 本机复跑（2026-12-19 00:46–00:59，ZCode 的 Git Bash 里两次）：**986 passed，退出码 0**。这个环境里 PATH 上的 `bash` 是 Git Bash，所以 `test_deploy_template` 那一项也能过；从别的 shell 跑时它仍可能因为 PATH 上是 WSL bash 而失败（见第 7 节），属环境问题、不是代码缺陷。每轮复跑以 pytest 自己的汇总行为准
+- 分支：`dev`，最新提交见 `git log -1`（第三轮：F13 七态结果机）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1012 项**（F13 新增 `tests/test_result_states.py` 27 项）
+- 本机复跑（2026-12-19 01:24–01:27，PowerShell）：**1012 passed / 1 failed，退出码 1**——唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`，PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
-- [ ] **F13 七态结果机** — P1 / S — 统一 result 枚举与面板徽标；`cooldown` 显示「限流 N 分钟」倒计时与下次重试时间；补单测 + 面板冒烟。
+- [x] **F13 七态结果机** — P1 / S — 已完成（2026-12-19）：`app/services/result_state.py` 收七态，账号总览 / 账号列表 / 积分中心 / 批量签到进度弹窗统一徽标，限流带「N 分钟」与到点时间、页面里每 30 秒就地刷新。`tests/test_result_states.py` 27 项 + 浏览器冒烟 8 项（REAL-WORLD 第 62 条）。
 - [ ] **F14 当日守卫 + 窗口轮询** — P1 / S — `checkin_after` 纳入调度：窗口开放前不强行重试、到点自动补跑（参考 Qoder 10:00 开窗）；补单测。
 - [ ] **F16 age-based 续期** — P1 / S — 刷新令牌满 15 天即续期 + 每 6 小时巡视；客户端管理的账号跳过（续期归属已有）；补单测。
 - [ ] **F48 推理模型工具调用还原** — P1 / M — 识别回复里的工具调用标记并还原为 `tool_calls`；先写清识别规则与回放样例，补单测。
@@ -55,7 +55,10 @@
 
 ### 第三轮（2026-12-19 起）
 
-- 状态：未开始（Agent 接手后从这里开始写）
+- 完成：F13 七态结果机（`app/services/result_state.py`、`app/services/checkin_service.py` 的 `account_overview`、`app/api/checkins.py` 的流式事件、`frontend/dist/js/{ui,pages/accounts,pages/credits}.js`）。
+- 验证证据：`python -m pytest tests -q` → 1012 passed / 1 failed（本机 WSL bash 环境项，见第 7 节）；`tests/test_result_states.py` 27 项；临时数据目录 + headless Chrome 冒烟 8 项（`REAL-WORLD-VERIFICATION.md` 第 62 条，截图 `%TEMP%\aicontrol-f13-states.png`）。
+- 未验证 / 遗留：限流徽标是往临时库写记录看的，没在真实平台上遇到真限流；浅色主题 / 手机宽度 / 安卓与 Tauri 壳没看；任务执行与成长中心的动作结果还走老的 `tag(result)`。
+- 下一轮：F14 当日守卫 + 窗口轮询（`checkin_after` 纳入调度）。
 
 ### 第二轮（2026-12-19 00:09 – 00:53）
 
