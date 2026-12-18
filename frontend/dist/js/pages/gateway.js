@@ -254,7 +254,9 @@ function gatewayRequests(state) {
   return `<div class="card">
     <div class="card-h"><span class="card-title">请求日志</span>
       <span class="card-hint">最新在前 · 第 ${from}–${to} 条，共 ${r.total} 条 · 每页 ${r.limit} 条</span>
-      <span class="card-h-actions"><button class="btn sm" type="button" data-act="gw-req-refresh">${Icon('refresh', 13)}刷新</button></span></div>
+      <span class="card-h-actions">
+        <button class="btn sm ghost" type="button" data-act="gw-req-csv" title="按当前筛选导出（最多 1000 条，不含凭据）">${Icon('send', 13)}导出 CSV</button>
+        <button class="btn sm" type="button" data-act="gw-req-refresh">${Icon('refresh', 13)}刷新</button></span></div>
     <div class="card-b">
       <div class="toolbar" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px">
         <span>${[['', '全部'], ['ok', '成功'], ['failed', '失败']].map(([v, label]) =>

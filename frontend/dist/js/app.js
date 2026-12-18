@@ -617,6 +617,14 @@ const ACT = {
   'gw-req-days': el => { _reqFilter = { ..._reqFilter, days: +el.dataset.arg || 0 }; _reqOffset = 0; render(current); },
   'gw-req-page': el => { _reqOffset = Math.max(0, _reqOffset + (+el.dataset.arg || 0) * REQ_PAGE); render(current); },
   'gw-req-refresh': () => render(current),
+  // F52 补：按当前请求日志筛选导出 CSV（最多 1000 条）
+  'gw-req-csv': el => withLoading(el, async () => {
+    try {
+      const text = await API.gatewayRequestsCsv({ ..._reqFilter, limit: 1000 });
+      downloadText('aicontrol-gateway-requests-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      toast('请求日志已导出：当前筛选最多 1000 条，不含凭据');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   // F53 账号池健康里的单账号操作：只读测活 / 手动解除冷却
   'gw-probe': el => withLoading(el, async () => {
     try {

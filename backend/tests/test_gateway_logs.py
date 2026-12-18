@@ -187,3 +187,28 @@ def test_requests_endpoint_filters_paginates_and_validates(client):
     assert client.get("/api/gateway/requests?status=weird").status_code == 422
     assert client.get("/api/gateway/requests?account_id=abc").status_code == 422
     assert client.get("/api/gateway/requests?limit=abc").status_code == 422
+
+
+def test_requests_csv_export_follows_filters_and_escapes(client):
+    a, b = account("CSV甲"), account("CSV乙", platform="trae")
+    entry("workbuddy", "wb-pro", a, status="ok", usage_payload={"input": 5, "output": 10}, ms=900, ttft_ms=100)
+    entry("trae", "solo", b, status="failed", code="429", error="rate, \"limited\"", ms=300, ttft_ms=0)
+    r = client.get("/api/gateway/requests.csv")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    assert r.headers["content-disposition"].startswith('attachment; filename="aicontrol-gateway-requests-')
+    assert r.headers["content-disposition"].endswith('.csv"')
+    text = r.text
+    assert text.startswith("﻿")                      # UTF-8 BOM
+    lines = text.lstrip("﻿").strip().splitlines()
+    assert lines[0].split(",")[:4] == ["时间", "池", "模型", "账号"]
+    assert len(lines) == 3                                # 表头 + 2 条，最新在前
+    assert "失败" in lines[1] and "CSV乙" in lines[1]
+    assert 'rate, ""limited""' in lines[1]               # 逗号 / 引号按 RFC 4180 转义
+    assert "成功" in lines[2] and "CSV甲" in lines[2]
+
+    failed = client.get("/api/gateway/requests.csv?status=failed&pool=trae")
+    body = failed.text.lstrip("﻿").strip().splitlines()
+    assert len(body) == 2 and "CSV甲" not in failed.text and "CSV乙" in body[1] and "失败" in body[1]
+    assert client.get("/api/gateway/requests.csv?status=bogus").status_code == 422
+    assert client.get("/api/gateway/requests.csv?q=limited").text.count("CSV乙") == 1

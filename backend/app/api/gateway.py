@@ -10,7 +10,9 @@ from ..gateway import keys as gw_keys
 from ..gateway import pool, usage
 from ..gateway import config as gw
 from ..gateway.upstreams import base as upstreams
+from ..services import export_service
 from ..web import ApiError, endpoint, path_int, query_int
+from starlette.responses import Response
 
 
 @endpoint("/api/gateway", methods=("GET", "PUT"))
@@ -79,6 +81,26 @@ def gateway_usage(request, body: dict):
 @endpoint("/api/gateway/errors")
 def gateway_errors(request, body: dict):
     return usage.recent(min(max(query_int(request, "limit") or 50, 1), 200), status="failed")
+
+
+@endpoint("/api/gateway/requests.csv")
+def gateway_requests_csv(request, body: dict):
+    """F52 补：按当前筛选导出请求日志 CSV（最新在前，最多 1000 条，不含凭据）。"""
+    params = request.query_params
+    status = str(params.get("status") or "").strip().lower()
+    if status not in ("", "ok", "failed"):
+        raise ApiError(422, "status 只能是 ok 或 failed")
+    text = export_service.gateway_requests_csv(
+        limit=min(max(query_int(request, "limit") or export_service.MAX_GATEWAY_EXPORT_ROWS, 1),
+                  export_service.MAX_GATEWAY_EXPORT_ROWS),
+        status=status, pool=str(params.get("pool") or "").strip(),
+        model=str(params.get("model") or "").strip(),
+        account_id=query_int(request, "account_id"), key_id=query_int(request, "key_id"),
+        q=str(params.get("q") or "").strip()[:80],
+        days=min(max(query_int(request, "days") or 0, 0), 90))
+    return Response(text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{export_service.filename("gateway-requests")}"'})
 
 
 @endpoint("/api/gateway/pool-health")
