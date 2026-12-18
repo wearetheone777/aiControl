@@ -21,7 +21,7 @@ import re
 import smtplib
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
@@ -162,21 +162,111 @@ def _stamp(status: str):
     return db.now() if status in ("sent", "failed") else None
 
 
-def _insert(c, channel: str, msg: dict, status: str, error: str, key: str) -> int:
+def _insert(c, channel: str, msg: dict, status: str, error: str, key: str, retry_at: str | None = None) -> int:
     cur = c.execute(
-        "INSERT INTO notifications (channel, level, title, payload, status, error, event, dedup_key, sent_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO notifications (channel, level, title, payload, status, error, event, dedup_key, sent_at, "
+        "retry_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (channel, msg["level"], msg["title"], plain(msg)[:500], status, error[:500], msg.get("event", ""), key,
-         _stamp(status)))
+         _stamp(status), retry_at))
     return int(cur.lastrowid)
 
 
-def _record(channel: str, msg: dict, status: str, error: str, key: str, row_id: int | None = None) -> None:
+def _record(channel: str, msg: dict, status: str, error: str, key: str, row_id: int | None = None,
+            retry_at: str | None = None) -> None:
     if row_id:
-        db.update("notifications", row_id, {"status": status, "error": error[:500], "sent_at": _stamp(status)})
+        changes = {"status": status, "error": error[:500], "sent_at": _stamp(status)}
+        if status == "failed":
+            changes["retry_at"] = retry_at
+        elif status in ("sent", "skipped"):
+            changes["retry_at"] = None      # 发出去 / 确定跳过就不再自动重试
+        db.update("notifications", row_id, changes)
     else:
         with db.tx() as c:
-            _insert(c, channel, msg, status, error, key)
+            _insert(c, channel, msg, status, error, key, retry_at=retry_at)
+
+
+# 发送失败后的重试：一次瞬时失败（超时 / 连接断开 / 5xx）隔几秒再试一次，仍失败才记 failed。
+RETRY_ATTEMPTS = 1
+RETRY_DELAY = 1.0        # 测试里会 monkeypatch 成 0
+# F24：同步重试也没救回来的瞬时失败，隔 5 分钟由调度器再异步试一次，最多 2 次；
+# 4xx 配置类错误不排（重试也不会成）。成功后该行直接变 sent，面板可见。
+ASYNC_RETRY_SECONDS = 300
+ASYNC_RETRY_MAX = 2
+
+
+def _async_retry_at(row_id: int | None) -> str | None:
+    """下一次自动重发的时间；次数已用尽返回 None（不再排）。"""
+    if row_id:
+        current = db.one("SELECT retry_count FROM notifications WHERE id = ?", (row_id,))
+        if current is not None and int(current["retry_count"] or 0) >= ASYNC_RETRY_MAX:
+            return None
+    return (config.now() + timedelta(seconds=ASYNC_RETRY_SECONDS)).isoformat(timespec="microseconds")
+
+
+def _permanent_error(error: str) -> bool:
+    """4xx / 配置类错误不值得重试：401 鉴权失败、404 地址错、token 无效。"""
+    text = (error or "").lower()
+    if any(word in text for word in ("unauthorized", "invalid", "token", "不存在", "无权", "格式")):
+        return True
+    m = re.search(r"\b(4\d\d)\b", text)
+    return bool(m and m.group(1) not in ("408", "429"))
+
+
+def retry_due(now: datetime | None = None, transport=None) -> dict:
+    """F24：到点的失败通知按原渠道自动重发（调度器每 5 分钟跑一轮）。
+
+    只处理 deliver 里排了 retry_at 的行（瞬时错误），最多 ASYNC_RETRY_MAX 次；
+    多用户模式按那条通知的 owner 作用域执行，用他自己的渠道配置与通知内容。
+    返回 {"checked", "sent", "failed", "done"}——done 是次数用尽 / 记录消失，不再排重试。
+    """
+    stamp = (now or config.now()).isoformat(timespec="microseconds")
+    with db.owner_scope(None):   # 跨 owner 扫表，逐条再切回各自作用域发送
+        rows = db.all("SELECT id, owner_id, retry_count FROM notifications "
+                      "WHERE status = 'failed' AND retry_at IS NOT NULL AND retry_at <= ? ORDER BY id LIMIT 20",
+                      (stamp,))
+    out = {"checked": len(rows), "sent": 0, "failed": 0, "done": 0}
+    for row in rows:
+        used = int(row["retry_count"] or 0)
+        if used >= ASYNC_RETRY_MAX:
+            db.update("notifications", row["id"], {"retry_at": None})
+            out["done"] += 1
+            continue
+        db.update("notifications", row["id"], {"retry_count": used + 1})
+        owner = row["owner_id"]
+        scope = int(owner or 0) if config.AUTH_MODE == "multi" and owner is not None else None
+        try:
+            with db.owner_scope(scope):
+                r = resend_failed(row["id"], transport=transport)
+        except LookupError:
+            out["done"] += 1          # 行已经被删（用户数据清理）
+            continue
+        except Exception:
+            out["failed"] += 1        # 重发本身炸了也不影响下一轮；retry_at 由 deliver 更新或保持
+            continue
+        if r.get("ok"):
+            out["sent"] += 1
+        else:
+            out["failed"] += 1
+        # 永久错误 / 跳过：deliver 已把 retry_at 清掉；瞬时错误再失败则排上了下一次
+    return out
+
+
+def resend_failed(row_id: int, transport=None) -> dict:
+    """把一条 failed 的通知按原渠道重发一次；成功后该记录改为 sent（不再重复发）。"""
+    row = db.one("SELECT * FROM notifications WHERE id = ?", (row_id,))
+    if row is None:
+        raise LookupError(row_id)
+    if row["status"] != "failed":
+        return {"ok": False, "status": row["status"], "message": "这条记录不是发送失败状态，无需重发"}
+    ch = channel(row["channel"])
+    if ch is None:
+        return {"ok": False, "status": "failed", "message": f"未知渠道：{row['channel']}"}
+    msg = message(row["title"], str(row["payload"] or "").splitlines()[1:], row["level"] or "info")
+    msg["event"] = row["event"] or ""
+    result = ch.deliver(msg, event=row["event"] or "", dedup_key=row["dedup_key"] or "", row_id=row["id"],
+                        transport=transport)
+    # deliver 不论成败都会写 sent_at 与 status；重发成功时 row 变为 sent
+    return result
 
 
 class Channel:
@@ -216,12 +306,24 @@ class Channel:
             note = f"{self.name}未配置"
             _record(self.key, msg, "skipped", note, dedup_key, row_id)
             return {"ok": False, "status": "skipped", "message": note}
-        try:
-            note = self.send(msg, transport)
-        except Exception as e:
-            error = str(e) if isinstance(e, SendError) else f"{type(e).__name__}: {e}"
-            _record(self.key, msg, "failed", error, dedup_key, row_id)
-            return {"ok": False, "status": "failed", "message": error}
+        note = error = None
+        for attempt in range(RETRY_ATTEMPTS + 1):
+            try:
+                note = self.send(msg, transport)
+                error = None
+                break
+            except Exception as e:
+                error = str(e) if isinstance(e, SendError) else f"{type(e).__name__}: {e}"
+                # 失败重试一次（瞬时网络错误 / 5xx 常见）；4xx 类业务错误重试也没用
+                if attempt < RETRY_ATTEMPTS and not _permanent_error(error):
+                    time.sleep(RETRY_DELAY)
+                    continue
+                break
+        if error is not None:
+            # 瞬时失败排一次 5 分钟后的自动重发（配置类错误排了也白发；重发次数用尽后不再排）
+            retry_at = None if _permanent_error(error) else _async_retry_at(row_id)
+            _record(self.key, msg, "failed", error, dedup_key, row_id, retry_at=retry_at)
+            return {"ok": False, "status": "failed", "message": error, "retry_scheduled": bool(retry_at)}
         _record(self.key, msg, "sent", "", dedup_key, row_id)
         return {"ok": True, "status": "sent", "message": note}
 

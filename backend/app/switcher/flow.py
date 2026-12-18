@@ -96,11 +96,12 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
         _emit(steps, "precheck", "error", "切换会关闭并重启客户端，请在面板确认后再提交")
         return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "未确认"}
 
-    # ── 1 预检：目标快照存在；确认客户端当前登录的是谁 ────────────────────────
+    # ── 1 预检：目标快照存在（或客户端里已保存该账号档案）；确认客户端当前登录的是谁 ────────
     info = profiles.probe(key, uid)
-    if not info["exists"]:
+    has_profile = identity.has_profile(spec, uid)
+    if not info["exists"] and not has_profile:
         _emit(steps, "precheck", "error",
-              f"账号 {uid} 没有快照，请先在客户端登录该账号并点「为当前账号建档」")
+              f"账号 {uid} 没有快照，且客户端里也没有这个账号档案：请先在客户端登录该账号并点「为当前账号建档」")
         return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "没有快照"}
     marker = profiles.get_current(key)
     live = probe_fn(spec)
@@ -118,11 +119,13 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
                 "message": f"{stop_msg}：请手动退出客户端后重试"}
 
     # ── 3 备份当前：存为 last；探测 uid 与标记一致才回写账号槽 ───────────────
-    profiles.backup_last(key, live_dir, probed_uid=live.uid if live.logged_in else marker)
+    profiles.backup_last(key, live_dir, probed_uid=live.uid if live.logged_in else marker,
+                         snapshot_files=spec.get("snapshot_files"))
     _emit(steps, "backup", "ok", "切换前的现场已备份到 last 快照")
     if live.logged_in and live.uid == marker:
         try:
-            profiles.save(key, live.uid, live_dir, meta={"probed_uid": live.uid})
+            profiles.save(key, live.uid, live_dir, meta={"probed_uid": live.uid},
+                          snapshot_files=spec.get("snapshot_files"))
             _emit(steps, "backup", "ok", f"客户端当前登录的账号 {live.uid} 的登录态已回写其快照")
         except ProfileError as e:
             _emit(steps, "backup", "warn", f"回写账号 {live.uid} 的快照失败（不影响切换）：{e.message}")
@@ -132,24 +135,30 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
     else:
         _emit(steps, "backup", "warn", "客户端当前没有可识别的登录会话，跳过回写账号槽")
 
-    # ── 4 清残留 + 还原目标快照 ────────────────────────────────────────────
+    # ── 4 清残留 + 切换账号：客户端内已保存目标档案就直接切档案，否则还原目标快照 ──
     removed = clean_residue(spec, live_dir)
     if removed:
         _emit(steps, "restore", "info", f"已清理残留文件：{'、'.join(removed)}")
+    target_in_client = identity.has_profile(spec, uid)
     try:
-        result = profiles.restore(key, uid, live_dir)
-        _emit(steps, "restore", "ok", f"已还原账号 {uid} 的快照（{result['files']} 个文件）")
-    except ProfileError as e:
-        # 快照无效（主快照与 .bak 都不可用）：先还原 last（= 切换前现场）再重启，
-        # 与 §3.9 第 6 步一致；restore 是先读全量再写，失败时 live 没被改过
-        _emit(steps, "restore", "error", f"还原快照失败：{e.message}")
+        if target_in_client:
+            switched = identity.switch_to_profile(spec, uid)
+            label = f"（{switched['name']}）" if switched.get("name") else ""
+            _emit(steps, "restore", "ok", f"已切换到账号 {uid}{label}（客户端内已保存的账号档案）")
+        else:
+            result = profiles.restore(key, uid, live_dir)
+            _emit(steps, "restore", "ok", f"已还原账号 {uid} 的快照（{result['files']} 个文件）")
+    except Exception as e:
+        # 快照/档案切换失败：先还原 last（= 切换前现场）再重启，与 §3.9 第 6 步一致
+        reason = getattr(e, "message", "") or str(e)
+        _emit(steps, "restore", "error", f"切换到账号 {uid} 失败：{reason}")
         try:
             last = profiles.restore_last(key, live_dir)
             _emit(steps, "rollback", "ok", f"已还原切换前的 last 快照（{last['files']} 个文件）")
         except ProfileError as re:
             _emit(steps, "rollback", "warn", f"last 快照也不可用：{re.message}")
         return _fail(steps, uid, stop_fn, start_fn, spec,
-                     f"还原账号 {uid} 的快照失败：{e.message}")
+                     f"切换到账号 {uid} 失败：{reason}")
 
     # ── 5 重启客户端 ───────────────────────────────────────────────────────
     started, start_msg = start_fn(spec)
@@ -227,7 +236,8 @@ def save_current(key: str, uid: str, spec: dict, *,
         _start_quiet(steps, start_fn, spec)
         return {"ok": False, "steps": steps, "message": "当前登录与目标账号不一致"}
     try:
-        result = profiles.save(key, uid, live_dir, meta={"probed_uid": live.uid or uid})
+        result = profiles.save(key, uid, live_dir, meta={"probed_uid": live.uid or uid},
+                               snapshot_files=spec.get("snapshot_files"))
         profiles.set_current(key, uid)
         _emit(steps, "backup", "ok",
               f"账号 {uid} 的快照已保存（{result['files']} 个文件，含两代备份）")

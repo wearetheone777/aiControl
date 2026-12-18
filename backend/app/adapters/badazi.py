@@ -11,14 +11,24 @@ csrftoken 取自名为 bce-user-info 的 Cookie 值（去掉引号）。
 """
 from __future__ import annotations
 
+import uuid
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from .. import config
 from .base import AdapterResult
 from .credentials import CredentialError, pick
-from .http import HttpAdapter
+from .http import HttpAdapter, NetworkError
 from .local import LocalImportError, cookie_header, read_dumate_cookies
 
 API_BASE = "https://console.bce.baidu.com"
 INFO_PATH = "/api/dumate/points/loginBonusInfo"
 CLAIM_PATH = "/api/dumate/points/loginBonus"
+BALANCE_PATH = "/api/dumate/points/quota_overview?clientType=desktop&timezone=Asia%2FShanghai"
+USAGE_PATH = "/api/dumate/points/records/usage"
+CHARGE_PATH = "/api/dumate/points/records/charge"
+LOTTERY_STATUS_PATH = "/api/dumate/activity/growth-plan/draw/status"
+LOTTERY_DRAW_PATH = "/api/dumate/activity/growth-plan/draw"
 DAILY_POINTS = 500              # 参考实现 README 标注的每日额度；领取接口偶尔只回 true 不带数额时用它
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36")
@@ -33,21 +43,123 @@ def _int(value) -> int:
     return int(round(value))
 
 
+def _num(value) -> float | None:
+    """接口里的积分数可能是数字字符串；缺失 / 非数值返回 None（不能回填 0，那会被当成余额耗尽）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and abs(number) != float("inf") else None
+
+
+def _tz():
+    try:
+        return ZoneInfo(config.TIMEZONE)
+    except Exception:
+        return timezone.utc
+
+
+def _day(value) -> str:
+    """秒级时间戳 → YYYY-MM-DD（按配置时区，与「今天」口径一致）；解析不了返回空串。"""
+    number = _num(value)
+    if number is None or number <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(number, _tz()).date().isoformat()
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _iso_time(value) -> str:
+    """秒级时间戳 → 本地时区 ISO 时间字符串（前端 fmtDT 直接解析）；解析不了返回空串。"""
+    number = _num(value)
+    if number is None or number <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(number, _tz()).replace(tzinfo=None).isoformat(timespec="seconds")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _all_packages(result: dict) -> list[dict]:
+    """quota_overview 的订阅 + 增量积分包（全部，含已用完的）。"""
+    out = []
+    items = list(result.get("subscription") or []) + list(result.get("incremental") or [])
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        total, used = _num(item.get("totalPoints")), _num(item.get("usedPoints"))
+        left = max(0.0, total - used) if total is not None and used is not None else None
+        out.append({"total": None if total is None else round(total, 2),
+                    "used": None if used is None else round(used, 2),
+                    "left": None if left is None else round(left, 2),
+                    "expire_at": _day(item.get("pointsExpireDate") or item.get("expireDate")),
+                    "start_at": _day(item.get("startDate")),
+                    "package_type": str(item.get("packageType") or ""),
+                    "source": str(item.get("source") or ""),
+                    "product": str(item.get("product") or ""),
+                    "status": str(item.get("status") or "")})
+    out.sort(key=lambda p: (p["expire_at"] or "9999-12-31", -(p["left"] or 0)))
+    return out
+
+
+def _packages(result: dict) -> list[dict]:
+    """积分包里还有剩余的条目（订阅 + 增量）。只用于展示明细，不参与余额口径。"""
+    return [p for p in _all_packages(result) if (p.get("left") or 0) > 0]
+
+
+def _prize_item(raw) -> dict:
+    """DuMate 抽奖奖品 / 中奖记录条目的统一形状。"""
+    if not isinstance(raw, dict):
+        return {}
+    value = _num(raw.get("prize_value") if raw.get("prize_value") is not None else raw.get("value"))
+    if value is not None:
+        value = int(value) if value == int(value) else round(value, 2)
+    prize_id = raw.get("prize_id") if raw.get("prize_id") is not None else raw.get("id")
+    record_id = raw.get("draw_record_id") or raw.get("record_id") or ""
+    return {"id": prize_id, "name": str(raw.get("prize_name") or raw.get("name") or "").strip(),
+            "type": str(raw.get("prize_type") or raw.get("type") or "").strip().upper(),
+            "value": value, "status": str(raw.get("status") or "").strip(),
+            "draw_time": str(raw.get("draw_time") or "").strip(), "record_id": str(record_id),
+            "icon": str(raw.get("icon") or "").strip()}
+
+
+def _expiry_groups(packages: list[dict]) -> list[dict]:
+    """把未用完的积分包按过期日合并（point_expiries 需要整数分）。"""
+    groups: dict[str, float] = {}
+    for p in packages:
+        day, left = p.get("expire_at"), p.get("left") or 0
+        if day and left > 0:
+            groups[day] = groups.get(day, 0.0) + float(left)
+    return [{"expire_at": day, "points": int(round(points))} for day, points in sorted(groups.items())
+            if int(round(points)) > 0]
+
+
+def resolve_cookie(cred: dict) -> tuple[str, str]:
+    """从账号凭据里取出 (Cookie 头, csrftoken)。签到适配器与网关上游共用这一份解析。
+
+    支持三种形状：本机桌面端（local，运行时读加密 Cookie 罐）、浏览器登录 / 手填的
+    {"cookie", "csrf"}、以及 Electron Cookie 数组 {"cookies": [...]}。
+    """
+    if cred.get("local"):
+        return read_dumate_cookies(pick(cred, "auth_dir") or None)
+    if isinstance(cred.get("cookies"), list):
+        # 手填时也接受 Electron Cookie 数组（和客户端解密出来的形状一致）
+        return cookie_header(cred["cookies"])
+    return pick(cred, "cookie"), pick(cred, "csrf")
+
+
 class DumateAdapter(HttpAdapter):
     platform_key = "badazi"
     platform_name = "百度搭子"
-    capabilities = ("probe", "checkin", "balance")
+    capabilities = ("probe", "checkin", "balance", "lottery")
 
     def prepare(self) -> None:
         super().prepare()
         try:
-            if self.cred.get("local"):
-                self.cookie, self.csrf = read_dumate_cookies(pick(self.cred, "auth_dir") or None)
-            elif isinstance(self.cred.get("cookies"), list):
-                # 手填时也接受 Electron Cookie 数组（和客户端解密出来的形状一致）
-                self.cookie, self.csrf = cookie_header(self.cred["cookies"])
-            else:
-                self.cookie, self.csrf = pick(self.cred, "cookie"), pick(self.cred, "csrf")
+            self.cookie, self.csrf = resolve_cookie(self.cred)
         except LocalImportError as e:
             raise CredentialError(str(e)) from None
         if not self.cookie:
@@ -113,7 +225,7 @@ class DumateAdapter(HttpAdapter):
             return AdapterResult(result="failed", code=str(reply.status),
                                  message=f"状态接口异常（HTTP {reply.status}：{self._relogin_hint(reply)}）")
         if self._result_of(reply).get("hasIssued"):
-            return AdapterResult(result="already", message="今日已签到")
+            return self._with_balance(AdapterResult(result="already", message="今日已签到"))
 
         if self.dry_run:
             return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起领取")
@@ -125,15 +237,284 @@ class DumateAdapter(HttpAdapter):
         if self._succeeded(claim):
             got = _int(claim.dict.get("result"))
             detail = {"gained_source": "server"} if got else {"gained_source": "documented_daily_points"}
-            return AdapterResult(result="ok", gained_points=got or DAILY_POINTS,
-                                 message=f"签到成功 +{got or DAILY_POINTS} 积分", detail=detail)
+            return self._with_balance(AdapterResult(result="ok", gained_points=got or DAILY_POINTS,
+                                                    message=f"签到成功 +{got or DAILY_POINTS} 积分", detail=detail))
 
         # 领取没回成功：同一天重复领取是幂等的，回查一次，已发就按已签到处理
         again = self._info()
         if self._succeeded(again) and self._result_of(again).get("hasIssued"):
-            return AdapterResult(result="already", code=str(claim.status), message="今日已签到")
+            return self._with_balance(AdapterResult(result="already", code=str(claim.status), message="今日已签到"))
         if any(word in self._relogin_hint(claim) for word in _RELOGIN_WORDS):
             return AdapterResult(result="no_session", session_valid=False, code=str(claim.status),
                                  message=f"领取失败：{self._relogin_hint(claim)}")
         return AdapterResult(result="failed", code=str(claim.status),
                              message=f"领取失败（HTTP {claim.status}）：{self._relogin_hint(claim)}")
+
+    def _quota(self) -> tuple[dict | None, AdapterResult | None]:
+        """读 quota_overview 并归一化：({total, used, left, packages}, None) 或 (None, 错误结果)。"""
+        reply = self.send("GET", API_BASE + BALANCE_PATH, self._headers())
+        if self._session_invalid(reply):
+            return None, AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
+                                       message="登录态已失效，请重新登录百度搭子桌面端")
+        if not self._succeeded(reply):
+            return None, AdapterResult(result="failed", code=str(reply.status),
+                                       message=f"积分接口异常（HTTP {reply.status}：{self._relogin_hint(reply)}）")
+        result = self._result_of(reply)
+        total, used = _num(result.get("totalPoints")), _num(result.get("usedPoints"))
+        if total is None or used is None:
+            return None, AdapterResult(result="no_entry", message="积分接口没有返回总量或已用量，按本地流水记账")
+        packages = _all_packages(result)
+        return {"total": total, "used": used, "left": max(0.0, total - used),
+                "is_subscribed": bool(result.get("isSubscribed")), "packages": packages}, None
+
+    def _balance(self) -> AdapterResult:
+        """真实可用积分：quota_overview 的 totalPoints - usedPoints（只算搭子自己的积分包）。
+
+        参考实现 dumate2api（MIT）的 src/dumate-web.js：顶层 totalPoints 会混入别的百度产品的包，
+        usedPoints 是已用量；可用量必须按 total - used 算，缺失任一字段都不能回填 0（那会被读成余额耗尽）。
+        incremental / subscription 里还有剩余（left > 0）的包放进 detail 的 packages，并按过期日合并成
+        detail.expiries 交给积分中心做真实过期提醒。
+        """
+        quota, error = self._quota()
+        if error is not None:
+            return error
+        left = quota["left"]
+        points = int(left)                     # 向下取整：余额是小数时分位不虚报
+        packages = [p for p in quota["packages"] if (p.get("left") or 0) > 0]
+        detail = {"points": points, "points_exact": round(left, 2), "total_points": round(quota["total"], 2),
+                  "used_points": round(quota["used"], 2), "is_subscribed": quota["is_subscribed"],
+                  "packages": packages[:20], "package_count": len(packages),
+                  "expiries": _expiry_groups(packages)}
+        return AdapterResult(result="ok", points_before=points, points_after=points,
+                             message=f"余额查询成功：可用 {points} 积分"
+                                     + (f"（{len(packages)} 个未用完的积分包）" if packages else ""),
+                             detail=detail)
+
+    def points_detail(self, days: int = 30, limit: int = 30) -> dict:
+        """真实积分详情（只读）：余额与积分包 + 近 N 天消耗 / 发放流水（平台逐笔记录）。
+
+        使用 quota_overview + records/usage + records/charge；startAt/endAt 是秒级时间戳。
+        每个来源独立返回 ok/error：余额拿不到时整体失败，某个流水接口失败只影响该区块。
+        """
+        try:
+            days = max(1, min(int(days or 30), 365))
+        except (TypeError, ValueError):
+            days = 30
+        try:
+            limit = max(1, min(int(limit or 30), 100))
+        except (TypeError, ValueError):
+            limit = 30
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "supported": True, "error": f"凭据不可用：{e}"}
+        try:
+            quota, error = self._quota()
+            if error is not None:
+                return {"ok": False, "supported": True, "code": error.code, "error": error.message}
+            now = int(datetime.now(timezone.utc).timestamp())
+            start = now - days * 86400
+            usage = self._records(USAGE_PATH, start, now, limit, "消耗")
+            charge = self._records(CHARGE_PATH, start, now, limit, "发放")
+            left = quota["left"]
+            active = [p for p in quota["packages"] if (p.get("left") or 0) > 0]
+            return {
+                "ok": True, "supported": True, "days": days, "limit": limit,
+                "fetched_at": config.now().isoformat(timespec="seconds"),
+                "balance": {"points": int(left), "points_exact": round(left, 2),
+                            "total": round(quota["total"], 2), "used": round(quota["used"], 2),
+                            "is_subscribed": quota["is_subscribed"]},
+                "packages": quota["packages"], "packages_supported": True,
+                "active_package_count": len(active), "records_supported": True,
+                "expiries": _expiry_groups(active),
+                "usage": usage, "charge": charge,
+            }
+        except NetworkError as e:
+            return {"ok": False, "supported": True, "code": "network", "error": f"网络不可达：{e}"}
+        except Exception as e:
+            return {"ok": False, "supported": True, "code": "error",
+                    "error": f"读取积分详情失败：{type(e).__name__}: {e}"}
+
+    def _records(self, path: str, start: int, end: int, limit: int, kind: str) -> dict:
+        url = f"{API_BASE}{path}?startAt={start}&endAt={end}&page=1&limit={limit}"
+        reply = self.send("GET", url, self._headers())
+        if self._session_invalid(reply):
+            return {"ok": False, "error": "登录态已失效，请重新登录百度搭子桌面端", "items": [],
+                    "total_count": 0, "consumed_points": 0.0}
+        if not self._succeeded(reply):
+            return {"ok": False, "error": f"平台{kind}流水查询失败：{self._relogin_hint(reply)}",
+                    "items": [], "total_count": 0, "consumed_points": 0.0}
+        result = self._result_of(reply)
+        raw = result.get("list") if isinstance(result.get("list"), list) else []
+        items = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            change = _num(item.get("pointsChange"))
+            if path == USAGE_PATH:
+                ext = item.get("ext") if isinstance(item.get("ext"), dict) else {}
+                items.append({
+                    "ts": _iso_time(item.get("createdAt")),
+                    "change": None if change is None else round(change, 2),
+                    "reason": str(item.get("reason") or "").strip()[:120],
+                    "operation": str(item.get("operationName") or "").strip()[:120],
+                    "conversation": str(item.get("conversationName") or "").strip()[:80],
+                    "skill_code": str(item.get("skillAPICode") or "").strip()[:80],
+                    "skill_calls": _int(item.get("skillAPICallCnt")),
+                    "product": str(ext.get("product") or ""),
+                    "service_name": str(ext.get("serviceName") or ""),
+                })
+            else:
+                items.append({
+                    "ts": _iso_time(item.get("createdAt")),
+                    "change": None if change is None else round(change, 2),
+                    "package_type": str(item.get("packageType") or ""),
+                    "source": str(item.get("source") or ""),
+                    "change_type": str(item.get("changeType") or ""),
+                    "expires_at": _day(item.get("expiredAt")),
+                    "package_id": str(item.get("packageId") or ""),
+                })
+        consumed = _num(result.get("consumedPoints"))
+        return {"ok": True, "error": "", "items": items,
+                "total_count": _int(result.get("totalCount")),
+                "consumed_points": round(consumed, 2) if (path == USAGE_PATH and consumed is not None) else None}
+
+    def lottery_status(self) -> dict:
+        """百度搭子平台真实抽奖状态（只读）：剩余次数、奖品池、我的中奖记录、最近中奖播报。"""
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "supported": True, "code": "no_credential", "error": f"凭据不可用：{e}",
+                    "remaining_draws": None, "prizes": [], "my_prizes": [], "winning_records": []}
+        try:
+            reply = self.send("GET", API_BASE + LOTTERY_STATUS_PATH, self._headers())
+            if self._session_invalid(reply):
+                return {"ok": False, "supported": True, "code": "no_session",
+                        "error": "登录态已失效，请重新登录百度搭子桌面端",
+                        "remaining_draws": None, "prizes": [], "my_prizes": [], "winning_records": []}
+            if not self._succeeded(reply):
+                return {"ok": False, "supported": True, "code": str(reply.status),
+                        "error": f"抽奖状态查询失败：{self._relogin_hint(reply)}",
+                        "remaining_draws": None, "prizes": [], "my_prizes": [], "winning_records": []}
+            result = self._result_of(reply)
+            raw_remaining = result.get("remaining_draws")
+            if raw_remaining is None:
+                raw_remaining = result.get("remainingDraws")
+            prizes = [_prize_item(item) for item in (result.get("prizes") or []) if isinstance(item, dict)]
+            mine = [_prize_item(item) for item in (result.get("my_prizes") or []) if isinstance(item, dict)]
+            winners = []
+            for item in (result.get("winning_records") or [])[:30]:
+                if not isinstance(item, dict):
+                    continue
+                entry = _prize_item(item)
+                entry["user"] = str(item.get("user_display_name") or "").strip()[:40]
+                winners.append(entry)
+            return {"ok": True, "supported": True,
+                    "remaining_draws": _int(raw_remaining) if raw_remaining is not None else None,
+                    "prizes": prizes, "my_prizes": mine[:100], "winning_records": winners,
+                    "fetched_at": config.now().isoformat(timespec="seconds")}
+        except NetworkError as e:
+            return {"ok": False, "supported": True, "code": "network", "error": f"网络不可达：{e}",
+                    "remaining_draws": None, "prizes": [], "my_prizes": [], "winning_records": []}
+        except Exception as e:
+            return {"ok": False, "supported": True, "code": "error",
+                    "error": f"读取抽奖状态失败：{type(e).__name__}: {e}",
+                    "remaining_draws": None, "prizes": [], "my_prizes": [], "winning_records": []}
+
+    def lottery(self, lottery: dict | None = None) -> AdapterResult:
+        """平台真实抽奖：先查剩余次数，有次数才 POST draw（每次请求生成新的 request_id 幂等键）。
+
+        平台积分/会员类奖品抽到即到账，不需要额外领奖；实物奖在中奖记录里标 status，不会自动提交任何地址。
+        奖品如果是积分，返回前回读一次真实余额（points_after），本地流水/快照才能和平台一致。
+        """
+        status = self.lottery_status()
+        if not status.get("ok"):
+            code = str(status.get("code") or "")
+            if code == "no_session":
+                return AdapterResult(result="no_session", session_valid=False, code=code,
+                                     message=status.get("error", "登录态已失效"))
+            return AdapterResult(result="failed", code=code, message=status.get("error", "抽奖状态查询失败"))
+        remaining = status.get("remaining_draws")
+        if self.dry_run:
+            return AdapterResult(result="dry_run", writes=0,
+                                 message=f"dry_run：当前剩余 {remaining if remaining is not None else '?'} 次抽奖机会，未实际抽奖",
+                                 detail={"remaining_draws": remaining})
+        if remaining is not None and int(remaining) <= 0:
+            return AdapterResult(result="already", code="no_draws", message="今日没有抽奖次数了",
+                                 detail={"remaining_draws": 0})
+        try:
+            reply = self.send("POST", API_BASE + LOTTERY_DRAW_PATH, self._headers(),
+                              {"request_id": str(uuid.uuid4())})
+        except NetworkError as e:
+            return AdapterResult(result="cooldown", code="network", retry_after=300, writes=1,
+                                 message=f"网络不可达，稍后自动重试（{e}）")
+        if self._session_invalid(reply):
+            return AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
+                                 message="登录态已失效，请重新登录百度搭子桌面端")
+        if not self._succeeded(reply):
+            message = self._relogin_hint(reply)
+            low = message.lower()
+            if any(word in low or word in message for word in ("剩余次数不足", "抽奖次数", "已用完", "no chance", "chance", "次数不足")):
+                return AdapterResult(result="already", code=str(reply.status), writes=1, message=f"没有抽奖次数了：{message}")
+            if reply.status == 429:
+                return AdapterResult(result="cooldown", code="429", retry_after=60, writes=1,
+                                     message=f"抽奖被限流：{message}")
+            if reply.status >= 500:
+                return AdapterResult(result="cooldown", code=str(reply.status), retry_after=300, writes=1,
+                                     message=f"抽奖服务异常（HTTP {reply.status}）：{message}")
+            return AdapterResult(result="failed", code=str(reply.status), writes=1,
+                                 message=f"抽奖失败（HTTP {reply.status}）：{message}")
+        data = self._result_of(reply)
+        candidates = [data]
+        for key in ("prize", "prize_info", "record", "draw_record"):
+            if isinstance(data.get(key), dict):
+                candidates.append(data[key])
+        prize = {}
+        for source in candidates:
+            item = _prize_item(source)
+            if item.get("name"):
+                prize = item
+                if item.get("type") or item.get("value") is not None:
+                    break
+        name = prize.get("name") or "未知奖品"
+        ptype = prize.get("type") or ""
+        value = prize.get("value")
+        points = int(value) if ptype == "POINTS" and value is not None else (
+            int(value) if (value is not None and "积分" in name) else 0)
+        raw_remaining = data.get("remaining_draws")
+        if raw_remaining is None:
+            raw_remaining = data.get("remainingDraws")
+        remaining_after = _int(raw_remaining) if raw_remaining is not None else (
+            int(remaining) - 1 if remaining is not None else None)
+        points_after = 0
+        if points > 0:
+            try:
+                bal = self._balance()
+                if bal.result == "ok":
+                    points_after = bal.points_after
+            except Exception:
+                points_after = 0
+        detail = {"prize": name, "prize_type": ptype, "prize_value": value,
+                  "draw_record_id": prize.get("record_id", ""), "status": prize.get("status", ""),
+                  "remaining_draws": remaining_after, "platform_managed": True}
+        if prize.get("status"):
+            detail["prize_status"] = prize["status"]
+        message = f"抽奖成功：{name}" + (f"（+{points} 积分）" if points > 0 else "")
+        if remaining_after is not None:
+            message += f"，剩余 {remaining_after} 次抽奖机会"
+        return AdapterResult(result="ok", gained_points=points, points_after=points_after, writes=1,
+                             message=message, detail=detail)
+
+    def _with_balance(self, result: AdapterResult) -> AdapterResult:
+        """签到成功后补真实余额与小数的精确值 / 积分包明细；余额取不到不影响签到结论。"""
+        try:
+            balance = self._balance()
+        except NetworkError:
+            return result
+        if balance.result == "ok":
+            result.points_after = balance.points_after
+            for key in ("points", "points_exact", "total_points", "used_points", "is_subscribed",
+                        "packages", "package_count", "expiries"):
+                if key in balance.detail:
+                    result.detail[key] = balance.detail[key]
+        return result

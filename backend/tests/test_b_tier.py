@@ -187,12 +187,13 @@ def test_doubao_temporary_rejection_is_verified_before_failing(replay):
     fake.routes[("POST", D_DETAIL)] = [d_detail(checked=False)]
     fake.routes[("POST", D_RECORDS)] = [d_records(), d_records(today_record())]
     assert Doubao().checkin().result == "already"
-    # 详情说没签、流水里也没有：才是失败，带着拒绝码交给补跑阶梯稍后再试
+    # 详情说没签、流水里也没有：才是失败；710010702 不自动重试（反复裸请求会被风控降权），
+    # 并标记 needs_browser，让通道链改走「浏览器点击」通道
     fake.requests.clear()
     fake.routes[("POST", D_RECORDS)] = [d_records()]
     res = Doubao().checkin()
     assert (res.result, res.code) == ("failed", "710010702") and "710010702" in res.message
-    assert retryable(res.result, res.code)
+    assert res.needs_browser is True and retryable(res.result, res.code) is False
 
 
 def test_doubao_business_failures_are_reported(replay):
@@ -585,8 +586,12 @@ def test_zhipu_needs_a_token_and_a_device_id():
 def test_seed_no_longer_seeds_demo_accounts_for_real_platforms(client):
     seed.seed()
     seeded = {r["platform"] for r in db.all("SELECT DISTINCT platform FROM accounts")}
-    assert seeded == {"codearts", "minimax"} and not seeded & set(REAL_ADAPTERS)
-    assert db.scalar("SELECT platform FROM lotteries WHERE name LIKE '%每日抽奖'") not in REAL_ADAPTERS
+    # 所有原来放过示例的平台都已实装真实适配器：新库不再播种演示账号
+    assert seeded == set() and not seeded & set(REAL_ADAPTERS)
+    assert seed.SAMPLES == []
+    # 演示抽奖挂在没有真实适配器的平台上；CodeArts 接入真实适配器后，演示抽奖换个平台
+    lottery_platform = db.scalar("SELECT platform FROM lotteries WHERE name LIKE '%每日抽奖'")
+    assert lottery_platform not in REAL_ADAPTERS
 
 
 def test_untouched_demo_accounts_from_old_seeds_keep_working_as_demos(client):
@@ -600,7 +605,7 @@ def test_untouched_demo_accounts_from_old_seeds_keep_working_as_demos(client):
     real = account("doubao", D_COOKIE, alias="真号")
     untouched = db.scalar("SELECT id FROM accounts WHERE alias = '智谱清言-演示' AND id != ?", (edited,))
 
-    assert seed.retire_demos() == 2 and seed.retire_demos() == 0      # 幂等
+    assert seed.retire_demos() == 4 and seed.retire_demos() == 0      # 幂等（含 CodeArts 旧示例）
     stored = {r["id"]: json.loads(security.decrypt(r["credential_ref"])) for r in db.all("SELECT id, credential_ref FROM accounts")}
     assert stored[edited] == {**seed._RETIRED[0][2], "points": 999}   # 用户改过的账号不动
     assert stored[real] == D_COOKIE and stored[untouched]["mock"] is True
@@ -608,9 +613,20 @@ def test_untouched_demo_accounts_from_old_seeds_keep_working_as_demos(client):
     def adapter_of(account_id):
         a = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
         return get_adapter(a["platform"], credential=security.decrypt(a["credential_ref"]))
+
     # 原样的示例账号照旧走演示适配器；真实凭据走真实适配器；改过又没补标记的如实报凭据不可用
     assert isinstance(adapter_of(untouched), MockAdapter) and isinstance(adapter_of(real), dbapi.DoubaoAdapter)
     assert adapter_of(edited).probe().code == "no_credential"
+
+
+def test_renamed_old_demo_account_still_marked_as_demo(client):
+    """用户改过别名 / 平台的旧演示账号，凭据形状没动也要补上 mock 标记，不能被真实适配器当成真号。"""
+    renamed = db.insert("accounts", {"platform": "trae", "alias": "Trae-工作号", "status": "active",
+                                     "credential_ref": json.dumps(seed._RETIRED[0][2]), "created_at": db.now()})
+    assert seed.retire_demos() == 1
+    stored = json.loads(security.decrypt(
+        db.one("SELECT credential_ref FROM accounts WHERE id = ?", (renamed,))["credential_ref"]))
+    assert stored["mock"] is True
 
 
 def test_doubao_browser_login_waits_for_the_session_cookie(tmp_path, monkeypatch):

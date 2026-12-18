@@ -1,0 +1,252 @@
+# 真实环境联调记录（P12）
+
+> 目的：把"只在本地回放里跑过"的适配器 / 通道逐步换成真实平台结果。本文只记录结论，不记录令牌、Cookie、昵称或邮箱。
+> 最近更新：2026-12-17
+
+## 怎么跑
+
+在 `backend/` 目录（仓库自带 venv）：
+
+```bash
+python -m app.cli doctor                 # 先确认环境：数据目录、密钥、数据库、任务、网关
+python -m app.cli probe --all            # 只读：登录态 + 余额，不签到、不记账
+python -m app.cli probe 7 --json         # 单账号，看详细结果（输出里不含凭据）
+python -m app.cli checkin 7              # 真实签到（会写记录；确认后再跑）
+python -m app.cli checkin --all          # 全部启用中的账号各签一次
+```
+
+- `probe` 只调用只读接口；遇到 token 快到期时可能自动续期（新凭据会写回账号库）。
+- 出现 `11128`（请求指纹拦截）或 `11140`（账号受限）立即停止，不改写请求绕过。
+- 同一账号一天只跑一次真实签到；重复跑应返回 `already`。
+- 本机导入：`python -m app.cli scan <platform>` → `python -m app.cli import <platform> --source <来源> --alias <名字>`。
+
+## 结果
+
+| # | 平台 | 版本 | 来源 | 只读探测 | 签到 | 备注 |
+|---|---|---|---|---|---|---|
+| 1 | 豆包 | CN | 旧演示 | ok（Mock） | 未跑 | 演示数据 |
+| 2 | 智谱清言 | CN | 旧演示 | ok（Mock） | 未跑 | 演示数据 |
+| 3 | Trae | CN | 旧演示 | ok（Mock） | 未跑 | 演示数据 |
+| 4 | MiniMax | CN | 旧演示 | ok（Mock） | 未跑 | 平台未实装 |
+| 5 | WorkBuddy | 国际版（edition=intl） | 本机导入 | ok，今日未签到，today_credits=75，expires_in_days=356，余额 364 | **ok，+75（364→439，连签 3 天，回查确认）**；重复跑 `already` | 2026-12-17 修复后首次真实写路径；国际版实际有签到与成长中心 |
+| 6 | WorkBuddy | CN | 本机导入 | no_session，续期被拒 | 未跑 | 已标 expired，需重新登录后导入 |
+| 7 | Trae | CN | 本机导入 | ok，今日未签到，今日 50 分，余额 2760 | **ok，+50，回查确认**；重复跑 `already` | 真实写路径首次跑通 |
+| 8 | Trae | 国际版 | 本机导入 | 修复后返回 `intl`（无签到活动，按设计） | 未跑 | 修复了本地导入不识别国际版 host 的问题 |
+| 9 | Qoder | CN | 本机导入 | ok，campaigns=2 | cooldown `not_open`：10:00（UTC+8）刷新，约 549 分钟后 | 次日 10 点后可再跑真实领取 |
+| 10 | Qoder | 国际版 | 本机导入 | ok，campaigns=2 | cooldown `not_open`：同上 | 同上；国际版每设备每日一个账号的限制待 10 点后验证 |
+| 11 | 百度搭子 | CN | 本机导入 | ok，今日未签到，连签 16 天 | **ok，+500**；重复跑 `already` | 真实写路径首次跑通 |
+| 12 | 豆包 | CN | 本机导入（豆包工作 Default） | ok，今日未签到，余额 2300，上次签到 2026-12-16，连签 3 天 | failed `710010702`（HTTP 与浏览器点击均被拒；04:07 复测仍被拒，复核未签） | 真实读数正常；账号仍在风控期，见下 |
+| 13 | 豆包 | CN | 本机导入（豆包工作 Profile 2） | ok，今日未签到，余额 2300 | failed `710010702` | 与 Default 同一账号（会话指纹一致） |
+
+## 本轮发现并修复
+
+1. **改名后的旧演示账号被真实适配器当成真号**：P0 起真实平台必须显式写 `"mock": true`，但早期种子账号只按"平台 + 别名"匹配，用户改过别名或平台后匹配不到，探测/签到会报"凭据不可用"。
+   - 修复：`seed.retire_demos()` 改为按**凭据形状**匹配已知示例（整份 JSON 相等、且不含 token/cookie 等真实字段），不再依赖别名。
+   - 测试：`tests/test_b_tier.py::test_renamed_old_demo_account_still_marked_as_demo`。
+2. **`python -m app.cli probe` 只能测一个账号**：联调时逐个敲 ID 太慢，新增 `probe --all [--json]`。
+3. **`doctor` 自检**：新增 `app/services/doctor.py`、`GET /api/doctor`、`python -m app.cli doctor`，覆盖数据目录 / 密钥 / 数据库 / 凭据 / 宿主 / 通知 / 任务 / 网关 / 截图 / 时区。
+4. **Trae 国际版本机导入被当成国内版**：`%APPDATA%\Trae`（国际版客户端）的 `storage.json` 里 host 是 `*.trae.ai`，`local.read_trae` 原来一律写 `edition: "cn"` 且不带 host，导致国际版凭据会被送到国内接口。
+   - 修复：`read_trae` 读登录信息里的 `host`，只接受白名单（`api.trae.cn` / `api.trae.com.cn` / `api.trae.ai` / `*.trae.ai`），国际版 host 标 `edition: "intl"` 并带上 `host`；未知 host 不写入，防止被改过的本地文件把请求引到任意地址。
+   - 测试：`tests/test_adapters.py::test_import_trae_international_is_recognized_by_host`、`test_import_trae_ignores_unknown_host`。
+5. **WorkBuddy 凭据的 `expiresAt` 是毫秒时间戳**：本机导入的凭据里 `expiresAt` 原样是毫秒值，适配器当秒用，`expires_in_days` 显示 21138757 天，凭证到期提醒永远不会触发。
+   - 修复：`WorkBuddyAdapter.prepare` 改用 `credentials.timestamp()` 统一换算（秒/毫秒/ISO 都认）。
+   - 实测：账号 #5 修复前 `expires_in_days=21138757`，修复后 `356`。
+6. **豆包工作客户端无法从本机导入**：本机装了豆包工作（`%LOCALAPPDATA%\DoubaoWork\User Data`，Chromium 内核，Default / Profile 2 两个配置），里面已有 `.doubao.com` 的会话 Cookie，但豆包被登记为 `local_import: False`、`local.PLATFORMS` 也没有 `doubao`，面板没有"从本机客户端导入"入口，`scan doubao` 直接报非法参数。
+   - 修复：`local.py` 新增 `doubao_work_profiles()` / `read_doubao_work()`：只读复制 `Cookies` 库（连同 `-wal`/`-shm`），用 `Local State` 里 DPAPI 保护的 `os_crypt` 密钥解 v10 Cookie（去掉 32 字节 host 哈希前缀），只取 `.doubao.com` 的会话类 Cookie、跳过过期项；`PLATFORMS` 加入 `doubao`，registry 的 `local_import` 改为 `True`。
+   - 测试：`tests/test_adapters.py::test_import_doubao_work_reads_chromium_cookies`、`test_import_doubao_work_reports_empty_profile`、`test_doubao_metadata_allows_local_import`。
+   - 实测：`scan doubao` 列出 Default / Profile 2；导入 #12 / #13 后 `probe` 通过（余额 2300、今日未签到、连签 3 天、上次签到 2026-12-16）。两个配置解出的会话 Cookie 指纹一致，是同一个账号。
+   - 签到写路径：`checkin 12` / `checkin 13` 返回平台码 `710010702`（`{"msg":"系统错误","message":"system error"}`），复核详情仍显示今日未签到、流水无今日记录，适配器按既有逻辑报 failed 并说明"可能是灰度、风控或时段限制，稍后会自动重试"。这次发送的请求与参考实现一致（先 report 点击，再带 scene 和带 biz_params 各试一次），没有拿到成功回执；需次日或换个时段再试，确认是否是账号维度的限制。
+7. **豆包签到 710010702：接入「浏览器点击」通道**（2026-12-17）：
+   - 公开排查（`hiclaw168-163/auto-signin-kit`、`llm011/buddy-proxy`、`shuanglongdujian/dsh-doubao-signin`、`tututashu/doubao-auto-checkin`）一致指出：活动页前端由 `bdms.js` 生成 `a_bogus` 等签名与设备参数，裸 HTTP 请求缺这一层会被判异常流量；反复裸请求还可能让整个会话被降权；可行做法是让官方页面自己在浏览器里发请求——打开 `www.doubao.com/pc/agent-explore`、注入登录 Cookie、UA 对齐 `SamanthaDoubao/<版本>`，用真实 CDP 鼠标事件点原生「立即签到」按钮，再回读页面状态。
+   - 新增 `backend/app/adapters/doubao_browser.py`（`DoubaoClickAdapter`）：无头 Edge/Chrome（复用 `channels/browser.py` 的每账号 profile 与调试端口），不注入页面 JS、不 hook fetch；未签到页面点击后 9 秒内回读确认，出现「签到失败，请稍后重试」直接返回 `failed`/`710010702`，不再反复点击。
+   - 接线：`channel_service.options("doubao")` 增加「浏览器」选项，自动链在 HTTP 返回 `needs_browser` 时切到该通道；`doubao.py` 的 `710010702` 结果带 `needs_browser=True`，并把 `710010702` 加进 `NO_RETRY_CODES`（当天补跑阶梯不再自动重试裸接口）。
+   - 本机实测（账号 #12，Chrome 内核 Edge headless 159）：`DoubaoClickAdapter.probe()` → `ok`，余额 2300、连签 3 天、今日未签到；`checkin()` 点击原生按钮后页面弹「签到失败，请稍后重试」→ 返回 `failed`/`710010702`，只点一次。`python -m app.cli checkin 12` 走自动链：HTTP 被拒 → 自动切到浏览器点击 → 同样被平台拒绝。说明**该账号当前处于平台侧风控期**（接口读与页面点击都被拒），不是本机请求构造问题；待风控过后再验证成功路径。
+   - 测试：`tests/test_doubao_browser.py` 9 项（点击/回读/已签跳过/风控拒绝只点一次/dry_run/登录墙/通道选项/自动链切换）。
+
+8. **WorkBuddy 国际版其实有每日签到与成长中心**（2026-12-17 真实账号 #5 联调发现）：
+   - 适配器此前对 `edition=intl` 一律返回 `inactive/"WorkBuddy 国际版没有每日签到活动"`，成长中心直接 `unsupported/intl`。
+   - 实测 `www.workbuddy.ai` 的 `/v2/billing/meter/checkin-activity-status` 返回 `active=true, today_checked_in=false, daily_credit=25, today_credit=75, streak_days=2`；`/v2/billing/meter/daily-checkin` 写路径成功 +75（364→439），回查确认 `today_checked_in=true`；重复执行 `checkin 5` 返回 `already`。
+   - 成长中心 `/v2/activity/growth/*` 同路径可用（只读 inspect 联调）：`tasks` 200（字段是 `code`/`status=available`，无 `task_code`/`accept_status`）、`mp_tasks` 同列表、`activities` 空任务、`gifts` 404 跳过、`travel/status` 返回空对象（记 `inactive/no_travel`）、`buddy/quota` 返回 `affordable=0`、`streak` 连登 2 天无补登卡、`redeem/summary` 入门档 `available`（只查不做）、`lottery/chances` 余额 0。
+   - 写路径试探（只发了一次 `tasks/accept`，1 个写请求）：对列表里的 5 个 `code` 返回 `task not found` —— 国际版没有可用的接单接口，适配器改为国际版只领已完成任务奖励、不调接单；`/billing/meter/get-user-resource-summary` 返回的 `TotalCredits` 是数字字符串 `"364.1200001"`，`_num()` 兼容数字字符串（余额解析 364）。
+   - 修复提交 `dffcb24`：`workbuddy.py`、`registry.py`（国际版 `editions.checkin=True`）、`test_adapters.py`/`test_growth.py`/`test_checkin_flow.py`。
+9. **真实数据目录被测试清理函数误清空与恢复**（2026-12-17 02:48）：调试网关策略时在 `backend/` 目录下直接跑了未设 `AICTRL_DATA_DIR` 的临时脚本并调用 `db.reset_data()`，命中了默认数据目录 `backend/data/aicontrol.db`，全部业务表被 DELETE（settings 只余脚本写入的 2 行）。
+   - 处置：先整库备份到 `backend/data-backup-20261217/`；SQLite 默认不擦除空闲页，`tools/recover_rows.py` 扫叶子页残存记录，恢复出 6 个真实账号（凭据均可解密）、任务、签到记录 10 条、通知、网关 Key 与 7 条用量、12 项 settings；被覆盖的 #1–4 旧演示账号从 `data-legacy-20261212` 补回（mock 标记），#5/#6 为当前本机客户端登录态重新导入，#7 Trae CN 凭据从页尾残片解出（与当前客户端一致）后导入；`sqlite_sequence` 复位。
+   - 防护：`db.reset_data()` 在默认数据目录（`backend/data`）上调用直接抛错，需显式 `AICTRL_ALLOW_DATA_RESET=1`（提交 `7a45991`）；测试 `tests/test_reset_guard.py`。
+   - 恢复后 `doctor` 13 项检查 0 失败，13 个账号凭据全部可解密；历史流水/签到记录中已彻底被覆盖的旧行（如演示账号 12-13 的流水）无法找回，摘要里如实注明。
+10. **豆包签到复测**（2026-12-17 04:07，账号 #12）：`checkin 12` 自动链 HTTP → 浏览器点击，仍被平台拒绝 `710010702`，页面弹「签到失败，请稍后重试」，只点一次，截图 `doubao-a12-doubao-browser-failed-040716-445.png`。登录态与只读余额（2300）正常，判定为账号侧风控未解除，未再重试。
+
+11. **MiniMax Code 接入（签名 HTTP 接口）**（2026-12-17）：参考实现 `borncode-app/dsh-minimax-checkin`（MIT）不是浏览器自动化，而是带签名的 HTTP 接口：`GET /minimax-cloud/api/v1/signin/status`、`POST /minimax-cloud/api/v1/signin/claim`，签名头 `x-timestamp` / `x-signature` / `yy` 与客户端一致（`app/adapters/minimax.py`）。
+    - 新增 `MiniMaxAdapter`（probe / checkin；401 时用 OAuth2 refresh_token 续期，并把轮换后的令牌写回 `~/.minimax/auth/.../auth.json` 和 `auth-state.json`，避免与 MiniMax Code 客户端互相作废）；`local.py` 增加从本机 `%USERPROFILE%\.minimax\auth\prod\<region>\mcode-public\auth.json` 导入（`scan minimax` / `import minimax`）。
+    - 签名与参考实现逐字节核对（Node 算出的向量与 Python 一致）；`tests/test_minimax.py` 14 项回放测试通过。
+    - 教训：探测 OAuth 续期端点时直接用库里的 refresh_token 发了一次请求，令牌被轮换却没保存新值，本机 MiniMax Code 需要重新登录。之后才把"只读测试不主动续期"和"续期必写回"做成适配器行为。
+    - **真实账号验证（2026-12-17 20:12 在客户端重新登录后）**：`scan minimax` → `import minimax` 得 #14（MiniMax Code-CN）；`probe 14` → `ok`，今日已签到、连登 3 天、今日 400 积分；`checkin 14` → `already`（幂等跳过）；另用适配器签名直接 POST 一次 `/signin/claim` 验证 POST 签名：HTTP 200、`base_resp.status_code=0`、`claim_result=2`（已领过，幂等），字段 `claim_id / day_no / points / expire_at_ms / panel` 与参考实现一致。
+    - 实测同一轮里还验证了续期：`probe` 401/到期触发 OAuth refresh 成功，新 accessToken/refreshToken 写回账号 #14 和 `~/.minimax/auth/.../auth.json` + `auth-state.json`（generation 21），与客户端文件一致。
+    - 发现并修复：accessToken 只有 12 小时（`expires_in=43200`），原续期余量 24 小时导致每次探测都续期一次（令牌被白白轮换）；余量改为 30 分钟（参考实现默认 10 分钟），加回归测试 `test_token_expiring_in_hours_is_not_refreshed_every_run` / `test_token_expiring_within_margin_refreshes_before_call`。
+
+12. **CodeArts（华为云码道）HTTP 适配器**（2026-12-17）：按 smart-open/TraeWorkAssistant（MIT）的 `tasks/codearts_*.rs` 独立实现 `app/adapters/codearts.py`——SDK-HMAC-SHA256 签名（复用网关上游的 `sign_request`，与参考实现的 ops_delivery 向量逐字节一致），`/v1/ops/delivery?channel=IDE` 四态预检 → `/v1/ops/claim`（幂等键）→ `/v1/ops/confirm`；`/snap-manager/v1/statistics/plugin` 取积分（metrics 总额/已用/剩余/到期日）；带 `agent-type: PromptCenter` 参与签名与客户端指纹头。CodeArts 从 C 级 GUI 升为 A 级 HTTP，`tests/test_codearts_adapter.py` 13 项回放测试通过；**没有真实 AK/SK 账号，未做真实联调**（可用凭据里填 ak/sk 后跑 `probe`/`checkin`）。
+13. **WorkBuddy 成长中心新增「领养 Buddy」子项**（2026-12-17）：`buddy/info` 查有无 Buddy → `buddy/agreement` → `buddy/first`；门槛未达标（`first_buddy task not completed yet`）记 `already/threshold` 不重试；**不伪造活跃上报**（参考实现靠 `chat_request_send` 上报解锁门槛，本项目不做）。默认"只查不做"。真实账号 #5（国际版）只读检查：`buddy/info` 返回 `buddy=null` → 提示"还没有 Buddy，可以同意协议并领养第一只（只查不做）"；写路径（agreement/first）未对真实账号执行。
+14. **通知发送失败重试与手动重发**（2026-12-17）：`Channel.deliver` 对瞬时错误（超时/5xx/网络）重试一次（4xx/鉴权不重试）；新增 `POST /api/notify/resend` 与面板「重发」按钮，把 failed 记录按原渠道再发一次。测试见 `tests/test_notify.py`。
+15. **百度搭子接入 API 网关池**（2026-12-17）：百度搭子此前只有签到 / 本机导入 / 浏览器登录适配器，网关四个池里没有它。按同作者仓库 `wearetheone777/dumate2api`（MIT，`src/web-pool.js` 等）的实现新增 `app/gateway/upstreams/badazi.py`：复用账号库里的 badazi 凭据（桌面端 `local` Cookie 罐 / 浏览器登录或手填 Cookie / Electron cookies 数组）→ `GET console.bce.baidu.com`（容灾 `www.dumate.cn`）`/api/dumate/app/token/get` 换 app token（缓存 1 小时，提前 5 分钟刷新）→ `POST dumate-svc.baidu.com/gateway/apis/v1/chat/completions`，带 `X-Dumate-Client-Type: web`、`X-Dumate-Account-Id: global`；出站恒 `stream:true` + `stream_options.include_usage`，标准 OpenAI SSE 解析（含 `reasoning_content` / `tool_calls` / usage）；chat 401 作废缓存并由网关 `_attempt` 对同账号重试一次；`/v1/models` 列出云端模型（`badazi/model-text` 等）；老库保存的池顺序自动追加新池。
+    - 真实只读：本机账号 #11 的 Cookie（`local: true`）换 token 成功（token 36 字符），`GET /gateway/apis/v1/models` 返回 200、47 个模型（`model-text`、`glm-53`、`deepseek-v4-pro`、`kimi-k31` 等在列）。
+    - 真实网关调用（在真实库的临时副本上，任务已停用，避免打断正在跑的调度；真实库未改动）：POST `/gateway/v1/chat/completions` `badazi/model-text` 非流式（max_tokens=16）返回 200，`reasoning_content` 有内容、`finish_reason=length`、usage 36/16，`gateway_usage` 记 `pool=badazi`；流式请求 10 帧 SSE 到 `[DONE]`，usage 33/17，ttft 约 6.6 秒；两次后账号 #11 状态仍为 `active`。共消耗极少量积分（按 token 计）。
+    - 测试：`tests/test_gateway_upstreams.py` 新增 8 项（请求构造与客户端头、三种 Cookie 凭据形状、换票容灾 / 401 不换域、token 缓存与作废刷新、解析器、错误映射、候选过滤、401 刷新后同账号重试的完整流式转发）；`tests/test_gateway_upstreams.py::test_all_five_pools_are_registered`。
+16. **百度搭子接入客户端账号切换**（2026-12-17）：本机 DuMate 1.0.101 客户端（`%APPDATA%\qianfan-desktop-app`，2.3 GB 含缓存）的登录态在 `auth.json` + `.cookie-key`：`auth.json` 里 `accountProfiles` 保存多个账号档案（每档含加密 Cookie 与 `bceAccountId`，对应 `qianfan_desk_xdg/<bceAccountId>` 独立数据目录），`activeProfileId` 指定当前账号、顶层 `cookies` 与当前档案的 `encryptedCookies` 完全一致。
+    - 新增 `app/switcher/clients/badazi_cn.json` 与身份探测 `dumate_auth`（`local.read_dumate_auth`）：解密当前 Cookie 罐、取当前档案的 `bceAccountId` 作 uid、显示昵称；只读实测本机客户端：检测到 2 个档案（我谁敌 `02bf4698…` / usecanwe777 `f6e70d01…`），当前登录 `usecanwe777`（`logged_in=true`）。
+    - 多档案直接切换：`local.activate_dumate_profile` 在客户端关闭后只改 `auth.json` 的 `activeProfileId` 与顶层 `cookies`（取目标档案自己的 `encryptedCookies`，不解密、不合成），其余档案原样保留、原子替换；六步流程（`flow.switch`）优先走档案切换，没有档案时回退到快照还原，回滚仍走 `last`。
+    - 快照瘦身：`profiles.save/backup_last` 支持 `snapshot_files` 白名单，百度搭子只收 `auth.json` 与 `.cookie-key` 两个文件（避免把 2.3 GB 缓存与按账号分开的 `qianfan_desk_xdg` 数据复制进加密快照）；面板「客户端账号」页新增「客户端已保存的账号档案」列表与一键切换按钮。
+    - 测试：`tests/test_switcher.py` 新增 7 项（定位配置、真实格式 auth.json 探测当前档案、只快照指定文件、缺失文件报错、两账号快照来回切、两档案直接来回切 + 回滚、未知档案拒绝）；**真实客户端的切换（会改写真实登录账号）未执行**，只做了只读探测。
+
+17. **百度搭子接入真实积分（quota_overview）**（2026-12-17）：此前百度搭子只记签到 +500 的本地流水，账号详情显示 500，和平台真实余额不一致。新增 `DumateAdapter._balance`：`GET console.bce.baidu.com/api/dumate/points/quota_overview?clientType=desktop&timezone=Asia%2FShanghai`，可用积分 = `totalPoints - usedPoints`（缺失任一字段按 `no_entry` 处理，不回填 0）；`incremental` / `subscription` 里还有剩余（left > 0）的包写进 detail 的 `packages`（类型 / product / 剩余 / 过期日），签到成功 / 已签后 `_with_balance` 自动补一次真实余额。
+    - 真实账号 #11（usecanwe777）实测：`totalPoints=15690.00`、`usedPoints=11160.63` → **可用 4529 积分**（精确 4529.37），14 个未用完积分包，最早到期 2027-01-10；`probe` / `checkin` / `balance` 这条链路在临时副本上回放通过，真实签到未重跑（今日已签）。
+    - 回填：在真实数据上对账号 #11 执行 `balance_sync`（只读平台、写本地流水与余额快照），`/api/accounts/11` 现在 `points_after=4529`、`balance_source=snapshot`，并补了一条 `adjust` 校准流水（本地 500 → 平台 4529）。
+    - 测试：`tests/test_adapters.py` 新增 5 项（真实 quota 解析 / 缺 used 不填 0 / 登录失效 / 签到后刷新真实余额 / 已签后刷新）；同时把 Qoder 国际版测试固定到上午时间，避免 23 点后因活动收尾从 cooldown 变 inactive。
+18. **积分中心接入平台真实积分详情页**（2026-12-18）：此前积分中心和账号「签到明细」只显示本地 `point_ledgers`（签到 +500、adjust 校准）与本地过期记录，用户看到的是"不是真实积分"。新增 `DumateAdapter.points_detail(days, limit)` 与 `GET /api/accounts/{id}/points`（只读）：
+    - `quota_overview`：余额 + **全部**积分包（55 个里 15 个未用完、40 个已用完；保留 total/used/left/expire_at/package_type/product/status）；未用完包按过期日合并进 `detail.expiries`，`register_expiry` 按 `ref_id=pkg:<日期>` 原地同步进 `point_expiries`（保留 notified_flags，不再出现的日期删除）。
+    - `records/usage?startAt&endAt&page&limit`（秒级时间戳）：归一化时间、变动（负数）、reason/operation/conversation/skill_code/skill_calls/product，返回窗口内 `totalCount` 与 `consumedPoints`；`records/charge` 同理返回来源 / 类型 / 变动 / 到期日。每个来源独立 `ok/error`，一个挂不影响余额与其他区块。
+    - 真实账号 #11 实测（2026-12-18）：余额 `total 16090 - used 11060.63 = 5029.37`（整数 5029，15 个未用完包）；8 个到期日 2027-01-10 ~ 2027-01-17 共 5029 分已写入 `point_expiries`；近 7 天消耗 892 笔合计 5499.06 分，发放 19 笔（首条 2026-12-18 签到 +500，到期 2027-01-17）。
+    - 已对账号 #11 重新执行 `balance_sync`：`points_after=5029`、`balance_source=snapshot`，本地流水新增 adjust +500；积分中心页面（headless Edge 实测）显示「平台真实积分 · 百度搭子-真实」：可用积分、总积分/已用、未用完积分包、近 N 天消耗/发放，含积分包 / 消耗记录 / 发放记录三张表；本地流水改名为「本地记账流水」并注明不是平台逐笔流水。账号「签到明细」弹窗同样展示平台实时积分区块，当前积分优先显示平台实时值。
+    - 测试：`tests/test_adapters.py` 新增 3 项（真实 quota+records 解析与查询参数 / 单个来源失败仍返回余额 / 无凭据失败）；`tests/test_p1.py` 新增 2 项（积分包过期同步幂等 / API 委托与不支持说明）；`tools/verify_p1.py` 增到 20 项并通过。
+19. **积分中心多账号重构 + 所有平台 / 通道统一真实积分入口**（2026-12-18）：反馈"多账号要能区分账号、所有通道都要支持、重设计页面"。
+    - 后端：`BaseAdapter.points_detail` 默认实现调用各适配器自己的 `balance()`，所有平台（含自定义模板的 `balance` 步骤）都能走统一结构 `{ok, balance, packages, expiries, usage, charge, packages_supported, records_supported}`；Trae `_balance` 补 `total_points / used_points` 供总额/已用展示；百度搭子保持完整明细；演示账号（MockAdapter）明确返回 supported=false；`channel_service.http_adapter` 忽略账号指定的客户端通道（rpc/cdp/gui/browser）直接走 HTTP 读余额，客户端管理的账号仍不主动续期。
+    - 真实账号全量只读检查（真实库临时副本）：`#5 WorkBuddy 439`、`#7 Trae CN 2810`、`#11 百度搭子 5029`（15 个未用完包）、`#12/#13 豆包 2700` 返回实时余额；`#6 WorkBuddy 401`、`#8 Trae 国际版 404`、`#9/#10 Qoder` 与 `#14 MiniMax` 如实返回无余额接口/失效原因；演示账号 #1–#4 标为演示；14 个账号合计约 4.1 秒（前端并发加载并有 15 秒缓存，切换账号不重复请求）。
+    - 前端重设计：积分中心顶部新增「选择账号」卡片网格（每个账号显示头像、别名、平台 · #ID · 通道、实时/本地积分来源、今日签到状态），点卡片切换下方的「<账号> · 积分详情」；详情区有账号身份横幅（别名 / #ID / 平台 / 通道 / 状态 / 最近成功）、天数 7/30/90 与刷新、平台真实积分（余额/积分包/消耗/发放；不支持的平台明确提示并展示本地记录概览）；本地流水表加「账号」列并支持「仅当前账号 / 全部账号」切换；过期清单标注全部账号。
+    - 浏览器冒烟：`tools/verify_p1.py` 增至 22 项全过（多账号卡片、真实积分区块、切换到 P1甲 账号详情与本地记录）。
+20. **积分中心二次重设计：岗位化多账号工作台 + 清理演示/测试数据**（2026-12-18）：用户反馈"测试数据不要了、要看到不同账号名称、不同通道可切换、参考别人的设计"。
+    - 清理测试数据：新增 `services/maintenance.py`（`demo_account_ids` / `purge_demo_accounts`）与 `account_overview.demo` 标记；真实库先备份（`data-backup-20261218-before-demo-purge/aicontrol.db`）后删除 4 个旧演示账号（#1 豆包-主号、#2 智谱清言-01、#3 Trae-工作号、#4 MiniMax-测试）及其 6 条签到、4 条流水、6 条过期、4 条快照照与 7 条只提到演示账号的通知；剩余 10 个真实账号。积分中心同时过滤 `demo=true` 的账号及其本地记录。
+    - 参考 TraeWorkAssistant / CreditDaddy / NextAgentX 的「platform/channel tabs + account sidebar + detail pane」布局重设计积分中心：顶部「平台通道」标签按平台分组筛选账号并显示数量；下方左侧「账号列表」（搜索框 + 账号行：头像、以账号名称为主标题、平台 · #ID · 通道 · 今日状态、右侧实时/本地积分与来源）；右侧选中账号详情（大号账号名、#ID、平台、状态、最近成功；改名按钮、签到明细、刷新；7/30/90 天；签到通道按钮组可直接切自动 / HTTP / 客户端代发 / 接管 / 浏览器并落库；平台真实积分区；本地记录概览）；本地流水带账号列并可切换仅当前账号 / 全部账号。
+    - 账号详情支持在积分中心内直接改名（`PUT /api/accounts/{id}` alias）与切换签到通道（`channel`），方便账号多时按名称区分。
+    - 浏览器冒烟：`tools/verify_p1.py` 增到 25 项全过（账号名称列表、平台用户名显示、演示账号隐藏、切换账号、详情内切换签到通道、平台通道标签筛选）。
+    - 测试：`test_p1.py` 新增演示标记与清理测试；全量 764 项通过。
+21. **账号用户名提取与展示**（2026-12-18）：用户反馈"还有没显示账号的用户名"。新增 `services/account_identity.username_of`，只读凭据与本机客户端信息提取平台用户名，写入 `GET /api/accounts` 的 `username` 字段（取不到返回空串，不拿别名冒充）：
+    - WorkBuddy：JWT `preferred_username`（#5 → kwan10322@gmail.com，#6 → 15702971251）；Trae：本机 storage.json 的 `account.username`（#7 → 最好的权威157，#8 → wearetheone777）；Qoder：auth.v1.dat 的 `user.name`（#9 → aliyun8745841618，#10 → githubfan452）；百度搭子：当前档案 `displayName`（#11 → usecanwe777）；豆包工作：按 Cookie `uid_tt` 匹配本机配置，读 `Preferences` 的 `saman.last_user.user_name`（#12 → user_VsDVNZo7nE，#13 → 536831148）；MiniMax：`%APPDATA%/MiniMax/minimax-agent-*-config.json` 的 `sharedUser.userName`（#14 → MiniMax176273）。
+    - 同时给 `local.read_trae` / `read_qoder` / `read_doubao_work` 补 `username` 字段，新导入的凭据直接带用户名；真实账号 10 个全部成功提取用户名。
+    - 前端：积分中心左侧账号行与右侧详情大字区显示 `@用户名`（以及详情横幅「用户名：@xxx」）；账号详情页表格与「签到明细」弹窗标题也带用户名；搜索支持按用户名查。
+    - 测试：新增 WorkBuddy JWT / Trae / Qoder / 豆包 / 百度搭子用户名提取与 `account_overview.username` 测试；全量 767 项通过；`verify_p1.py` 25 项通过（含 `@usecanwe777` 显示）。
+22. **百度搭子积分抽奖接入**（2026-12-18）：百度搭子成长计划里有平台抽奖（`/api/dumate/activity/growth-plan/draw/status`、`POST .../draw`），此前抽奖面板只有本地配置权重随机。
+    - 适配器：`DumateAdapter.capabilities` 增 `lottery`；`lottery_status()` 归一化剩余次数 / 奖品池（名称、类型 PHYSICAL/POINTS/MEMBERSHIP/SURPRISE、价值）/ 我的中奖记录 / 最近中奖播报；`lottery()` 先查剩余次数，有次数才 POST `{request_id: uuid4}`，按平台奖池与积分奖回读真实余额，`detail.platform_managed=True`。没有次数/未到/失败不落记录不扣分。
+    - 接入面板与任务：`GET /api/lottery` 在存在百度搭子账号时自动补一条「百度搭子积分抽奖」配置（`cost_points=0`、`real=true`）；新增 `GET /api/lottery/{id}/status?account_id=`；`run_lottery` 对平台真实抽奖不扣本地积分，只在中奖为积分时按平台回读余额记流水；任务 `lottery` 动作对 `already/inactive/cooldown` 等结果正确归类。抽奖面板分出「平台真实抽奖」区：账号选择（显示备注名 + @用户名）、剩余次数、奖品池、我的中奖记录、立即抽奖（确认后执行，只消耗平台次数）。
+    - 真实账号 #11 只读状态：`remaining_draws=1`，奖品池 8 个（MacBook Air / AirPods / 搭子Pro月卡 / 1000积分 / 500积分 / 搭子Max月卡 / 惊喜积分包 / 300积分），我的中奖记录 100 条（最近均为 10积分 SUCCESS），最近中奖播报 30 条。**没有执行真实抽奖**（会消耗账号仅剩的 1 次机会，留给用户在面板手动抽）；抽奖写路径用本地回放测试覆盖。
+    - 测试：`tests/test_adapters.py` 新增 4 项（状态归一化 / 抽奖带 request_id 并回读余额 / 无次数不发写请求 / dry_run 只读状态）；`tests/test_p1.py` 新增平台抽奖配置自动创建与 managed 抽奖不扣本地积分；全量 772 项通过；`tools/verify_p1.py` 增至 27 项通过（只读查看抽奖状态，不点击抽奖）。
+23. **百度搭子浏览器登录地址与 console 会话修复**（2026-12-18）：用户反馈「浏览器添加地址不对，打开的页面不是登录页面」。此前 `DUMATE_URL` 直接指向 `https://console.bce.baidu.com/dumate/enterprise/console`（实测 200 但页面标题是「百度搭子管理平台」，不是登录页）。
+    - 登录入口改为百度智能云通行证 `https://login.bce.baidu.com/?redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F`（实测标题「百度智能云-登录」）；等待的 Cookie 增加 console 域会话 `bce-long-term-sessionid`（调 `/api/dumate/*` 必需，只在访问过 console 域后种下）。
+    - `BrowserCookieFlow` 支持登录后 `settle_urls`：检测到 `BDUSS` 但还缺 console 域会话时，通过 CDP 把窗口依次带到 `https://console.bce.baidu.com/` 与 `https://console.bce.baidu.com/ai/#/app/dumate/overview` 建立会话，期间提示「已检测到登录，正在建立控制台会话…」，拿到全部 Cookie 后关窗并写入账号。
+    - 测试：`tests/test_login.py` 新增 3 项（登录地址与等待 Cookie 配置 / 登录后自动访问 console 域拿会话并成功 / 未登录不主动跳转且按顺序尝试 settle 地址）；另修 `cookie_header` 同名 Cookie 优先取最具体域/路径（避免父域过期 `bce-user-info` 覆盖 console 值）；全量 776 项通过。**真实浏览器账号登录未在本轮代点完成**，需用户重新点击「浏览器登录」在百度智能云登录页登录确认。
+
+24. **浏览器登录写库补全平台字段 + 百度搭子用户名提取**（2026-12-18）：用户通过修复后的浏览器登录完成百度账号登录并添加账号，但账号列表出现一行空白账号（`platform=""`、`alias=""`、用户名 `?`、待验证、积分 0）。
+    - 根因：`BrowserCookieFlow` 没有类级 `platform` 默认值，`login_service.build_flow` 未给流程写 `flow.platform`，登录成功后按 `flow.platform` 入库变成空平台；`BrowserCookieFlow` 的 `kind="cookie"` 导致 fallback 平台名也为空。
+    - 修复：`build_flow` 统一设置 `flow.platform = platform`；`account_identity._badazi` 支持从浏览器登录 Cookie 的 `bce-login-display-name`（URL 解码）提取用户名。
+    - 真实账号 #15 修复：把已写入的账号 #15 改回 `platform=badazi`、`alias=百度搭子 DuMate`，用户名识别为 `usecanwe777`；真实 `probe_account(15)` 通过（登录态正常，今日已签到，余额 5029），`balance_sync` 回读 5029 分 / 15 个未用完积分包并写入快照；该账号与已有 #11 为同一百度账号。
+    - 测试：`tests/test_login.py` 新增浏览器 Cookie 登录建号端到端测试（平台 / 别名 / 用户名），`tests/test_switcher.py` 新增浏览器 Cookie 用户名提取测试；全量 778 项通过。
+
+25. **抽奖面板转盘动效 + 真实抽奖账号按平台过滤 + 静态资源防缓存**（2026-12-18）：用户反馈抽奖页仍显示别的通道账号、要求显示转盘和抽奖动效。
+    - 账号过滤：真实抽奖卡片左侧下拉只保留 `account.platform === lottery.platform && !demo` 的账号（百度搭子活动只列百度搭子账号，不再出现 WorkBuddy/Trae/Qoder/豆包/MiniMax）；后端 `POST /api/lottery/{id}/draw` 同步校验账号平台必须与活动平台一致，否则 422「账号平台与这个抽奖活动的平台不一致」。
+    - 抽奖转盘与动效：真实抽奖状态区新增 SVG 转盘（按平台奖品池动态分片、彩色奖区、指针、中心按钮；无奖池时显示占位）、抽奖按钮触发转盘无限加速旋转 → 等平台结果返回 → 按中奖品名（匹配奖池或稳定落点）减速停在对应奖区，中奖奖区高亮；抽中后显示带彩带飘落/弹入动效的结果横幅（奖品名、获得积分、平台消息），随后静默回读平台状态刷新剩余次数与中奖记录；`prefers-reduced-motion` 下缩短动效。修复页面 select 的 `real-lottery-acct` change 监听（之前只挂在弹窗根节点上，页面内切换账号不触发）。
+    - 旧脚本缓存：用户端此前继续跑旧版 lottery.js（显示所有账号的本地奖池式卡片）。`SecurityHeadersMiddleware` 对静态页 / JS / CSS 加 `Cache-Control: no-cache`（ETag 校验），`index.html` 的 JS/CSS 引用统一加 `?v=2026121802`。
+    - 验证：`tests/test_p1.py` 安全响应头用例补静态 no-cache 断言；`tests/test_api.py` 抽奖流补跨平台账号 422 断言；全量 778 项通过；`tools/verify_p1.py` 29 项全过（新增「真实抽奖账号只列该平台账号」「抽奖转盘与指针已渲染」）；headless 浏览器实拍：真实 #11 只读加载 8 个奖区；页面内回放 draw 响应（不请求真实抽奖接口）验证旋转状态、结果横幅、彩带、中奖高亮与剩余次数刷新；真实账号剩余次数仍为 1、中奖记录仍为 100（未消耗真实机会）。
+
+26. **抽奖面板改用百度搭子官方「充能计划」页面**（2026-12-18）：用户反馈自绘转盘太丑，官方网页本身有抽奖页（`https://dumate.baidu.com/app/booster`，官方 H5「搭子充能计划 / 好运充能站」），直接用官方的。
+    - 后端新增 `app/services/official_lottery.py`：本地 `/app`、`/app/{path}` 代理官方 H5 HTML（从 `dumate.baidu.com` 取回，资源仍走官方 CDN `now.bdstatic.com`），按 `?account_id=` 校验百度搭子账号并写 HttpOnly 本地 cookie `aic_official_acct`；`/api/dumate/*` 与 `/api/dumate-anonymous/*` 代理到百度上游，按本地 cookie 注入该账号的 Cookie 与 `csrftoken`（上游 `dumate.baidu.com`，裸 403 forbidden 时回落 `console.bce.baidu.com`），响应不缓存。账号 Cookie 不下发前端。
+    - CSP：仅 `/app/` 官方页面使用放宽策略（允许 `*.bdstatic.com` / `*.baidu.com` 的脚本、样式与图片；`frame-ancestors 'self'`、`X-Frame-Options: SAMEORIGIN`），面板自身严格 CSP 不变；single 模式 TokenMiddleware 放行 `/api/dumate/*` 与 `/api/dumate-anonymous/*` 供同源 iframe 使用（multi 模式仍需登录令牌）。
+    - 前端 `lottery.js`：真实抽奖卡片改为同源 iframe 嵌入 `/app/booster?account_id=...`（高度 920px），账号下拉只列该平台非演示账号（当前两个百度搭子账号），切换账号重载 iframe 让官方页以所选账号登录；保留「新窗口打开官方抽奖页」；删除自绘转盘/动效 JS 与 CSS；本地奖池活动保持不变。
+    - 真实验证：live 服务 `GET /app/booster?account_id=11` 返回官方 H5（CSP 放行、Set-Cookie），`/api/dumate/user/info` 以账号 #11 返回 `usecanwe777`，`draw/status` 返回剩余 1 次；headless 浏览器直接打开与在面板 iframe 内均渲染出官方「搭子{充能计划}」页面（5,129 积分、x1 去抽奖、双端签到、任务区、官方抽奖入口）；**未点击官方抽奖按钮，真实剩余次数仍为 1**。
+    - 测试：`tests/test_p1.py` 新增 2 项（官方页代理 + cookie 注入 + API 转发原文 + 平台校验 + 失败兜底页）；全量 780 项通过；`tools/verify_p1.py` 29 项全过（含「抽奖面板嵌入百度搭子官方抽奖页」「真实抽奖账号只列该平台账号」「官方抽奖页同源代理地址」「官方抽奖页已在面板内加载」）。
+
+27. **只嵌入官方抽奖转盘弹窗，不再嵌入完整页面**（2026-12-18）：用户反馈「只用把抽奖转盘接入进去，不要那么多，不用嵌入完整的页面」。
+    - 官方 H5 的抽奖入口是页面内按钮（`go-prize-btn` 图片），点击后打开 `[data-app-modal]` 官方「好运充能站」弹窗（645×680，3×3 奖品格 + 中心「立即充能」+ 我的奖品 + 最近中奖播报）。
+    - 前端 `lottery.js` 改为同源 iframe 加载 `/app/booster?account_id=...` 后自动点击官方入口打开弹窗，再在 iframe 内（同源可访问 DOM）隔离弹窗：隐藏官方背景页面/侧栏/任务区/签到区等所有兄弟节点，只显示官方抽奖弹窗本身，隐藏官方关闭按钮、去掉遮罩背景；弹窗内容、抽奖按钮、官方抽奖动效与中奖弹窗全部保持官方原样。iframe 视口固定 645×680，按容器宽度等比缩放；加载期间显示占位，超时提示可新窗口打开。
+    - 账号切换仍重载 `/app/booster?account_id=...` 重新截取；「新窗口打开官方页」保留为完整官方页入口。
+    - 验证：live 面板 headless 实测只显示官方「好运充能站」转盘卡片（标题、日期、3×3 奖品、中心按钮、我的奖品、最近中奖播报），iframe 内文不含「双端签到」等外层页面内容；未点击官方抽奖按钮，真实剩余次数仍为 1；`node --check` 通过；`tools/verify_p1.py` 29 项全过（新增只截取转盘弹窗断言）。
+
+28. **抽奖页精简 + 官方转盘首屏提速**（2026-12-18）：用户反馈「不用打开官方窗口了，刚进入页面太卡了半天才进入，优化吧；不要接入很多，别的冗余的功能不需要了」。
+    - 界面精简：删掉「新窗口打开官方页」入口、平台章节标题与说明、卡片状态标签/额外提示；卡片只保留账号下拉（仅百度搭子账号）和官方「好运充能站」转盘弹窗，本地奖池活动仅在确有活动时显示。
+    - 加载优化：官方 H5 首屏原本被 `/activity/growth-plan/tasks`（上游 3~9 秒）卡住到 5.7 秒才出现抽奖入口。后端代理改为：① 抽奖弹窗打开即并行预热官方只读接口（user/info、activity/status、draw/status、modules、page/status 等）；② 只读 GET 响应按账号做短 TTL 内存缓存并合并并发在途请求；③ 上游 API 优先用更快的 `console.bce.baidu.com`，404/403 回落 `dumate.baidu.com`；④ 隐藏的任务列表接口 `/activity/growth-plan/tasks` 在缓存未命中时立即返回空 `groups`（不影响抽奖次数/转盘/中奖记录），后台再拉真实数据缓存；`draw/status` 不缓存保持实时。
+    - 实测（headless 全新 profile）：进入抽奖页到官方转盘就绪由 6.6 秒降到 2.59 秒（同一浏览器第二次 2.05 秒）；面板只显示官方转盘卡片，iframe 内文无「双端签到」等外层内容；未点击抽奖按钮，真实剩余次数仍为 1。
+    - 测试：代理相关定向测试通过；`tools/verify_p1.py` 29 项通过（更新为「抽奖面板只嵌入百度搭子官方抽奖转盘」并校验无新窗口入口）。
+
+29. **删除中奖播报与我的奖品相关入口**（2026-12-18）：用户反馈底部其他用户领取/中奖信息不关心并要求删除相关功能。
+    - `isolateOfficialModal` 在官方弹窗里隐藏含「抽中了」的底部播报条和「我的奖品 →」入口，只保留官方「好运充能站」标题/日期、3×3 奖品格与中心「立即充能」按钮；官方弹窗内容高度从 680 收到 540，iframe 视口、卡片与父容器同步收紧，去掉底部空白。
+    - 验证：live 面板 headless 实测只显示官方抽奖转盘本体，iframe 内无「抽中了」「我的奖品」「双端签到」文案；未点击抽奖按钮，真实剩余次数仍为 1；浏览器冒烟 29 项通过（冒烟断言更新为无中奖播报/我的奖品）。
+
+30. **修复官方抽奖结果弹窗不显示**（2026-12-18）：用户真实抽中 20 积分后反馈「抽奖领取多少积分的弹窗都没有显示」。
+    - 根因：截取官方转盘时把抽奖弹窗 overlay 强制 `z-index: 9999`，而官方中奖结果弹窗（`恭喜中奖！` / `抽中 20 积分`）是另一个 `[data-app-modal]` portal，官方 `zIndex: 70`，被压在下层不可见。
+    - 修复：去掉强制 z-index，保留官方弹窗层级（转盘 60、中奖结果 70）；遮罩、居中与结果弹窗自带入场动画全部由官方原样呈现。
+    - 验证：临时副本服务拦截 `draw/status`（remaining=1）和 `POST draw` 回放 20 积分（不消耗真实次数），headless 实际点击「立即充能」，转盘动画结束后显示官方「恭喜中奖！ / 抽中 20 积分 / 有效期 1 个月 请尽快使用 / 已为您自动发送到账」弹窗并正常覆盖在转盘上方；真实账号状态未改动（用户此前真实抽中 20 积分，当前剩余 0 次）。
+
+31. **抽奖卡片布局与系统统一**（2026-12-18）：用户反馈官方转盘在整页中间单独一块很突兀。
+    - 抽奖真实卡片宽度收紧为与官方转盘同宽（647px 含边框：645 内容 + 1px 边框），左对齐内容区，不再占满整行把转盘悬在中间；卡片内边距归零，账号选择栏与转盘同宽同一张卡片内，加载占位与卡片底色统一；切换浅色/深色主题时卡片随系统主题，官方转盘紧贴卡片底边圆角。
+    - 验证：浅色主题 headless 实测卡片 647px、内部转盘 645×540、缩放 1.0，布局对齐页面内容区；浏览器冒烟 29 项通过。
+
+32. **抽奖页只保留账号选择与官方抽奖转盘**（2026-12-18）：用户要求「删除所有冗余的功能，只保留抽奖转盘和账号选择」。
+    - 前端 `lottery.js` 删除卡片头（图标/标题/状态文案/副标题）与本地奖池活动卡片、中奖记录弹窗；页面内容只剩账号下拉框 + 官方「好运充能站」转盘弹窗卡片，账号下拉铺满卡片宽度。删除 `app.js` 中本地抽奖/记录动作与 `api.js` 中不再使用的 `lotteryRecords`/`lotteryStatus`/`draw` 前端封装；删除对应的本地奖池 CSS。页面副标题改为「百度搭子官方抽奖转盘」。
+    - 验证：浅色主题 headless 实测抽奖内容区仅账号下拉 + 官方转盘（卡片 647px，内容区文本只含账号选项），浏览器冒烟 29 项通过（断言更新为无冗余标题/无新窗口入口/仅有账号选择与转盘）。
+
+33. **修复切换百度搭子账号后回到完整页面/任务弹窗**（2026-12-18）：用户切换账号后截图显示变成官方「每日推荐任务 / 邀请码福利」弹窗，不是抽奖转盘。
+    - 根因：切换账号时 `iframe.src` 重载后立即启动轮询，第一轮读到旧文档里已打开的转盘弹窗，误判已就绪并停止监听；新文档加载完毕后在完整「充能计划」页面，未再触发/截取官方转盘弹窗。
+    - 修复：切换账号时先清掉旧轮询、移除就绪态，用递增 generation + iframe `onload` 等新文档加载完成后再启动截取，避免命中旧页面。
+    - 验证：live 面板 headless 切换 #11 → #15（1.53s）后仍只显示官方「好运充能站」转盘（`MacBook Air / 剩余 0 次机会`），iframe 内无「双端签到」「每日推荐任务」；浏览器冒烟新增「切换百度搭子账号后仍只显示官方转盘」，共 30 项通过。
+
+34. **抽奖页视觉统一重做**（2026-12-18）：用户反馈当前抽奖页很丑，改成整页渐变舞台卡。
+    - 保留账号选择 + 官方转盘的极简功能不变，重做容器视觉：卡片铺满内容区宽度（与系统其他卡片栅格一致），淡蓝紫渐变背景 + 圆角投影；账号选择（645px 宽、系统风格圆角下拉框）与官方转盘在卡片内居中纵向排列；浅色/深色主题分别使用浅色/深色渐变舞台（深色背景 + 暗色下拉框），不再出现小卡片孤立在页面中间或白框套转盘。
+    - 验证：浅色/深色主题 headless 实拍均已检查，浏览器冒烟 30 项通过。
+
+35. **抽奖页回归系统原生白卡 + 官方转盘放大铺满**（2026-12-18）：用户仍反馈很丑；前几版装饰性渐变卡片与系统简洁白卡风格不一致。
+    - 改为与其他页面一致的系统白卡片（`--surface` / `--line` / 16px 圆角 / 轻阴影），账号下拉恢复系统标准输入框样式、与内容同宽（最大 903px）。
+    - 官方转盘按卡片可用宽度等比放大（最高 1.4 倍：903×756，官方弹窗内容通过 iframe 内 CSS zoom 放大保持清晰），窄屏回退等比缩小；官方中奖结果弹窗同样按 zoom 放大居中显示（470→658 宽），不再只是一小块悬浮在页面中间。
+    - 验证：浅色/深色主题 headless 实拍检查；回放 20 积分抽奖验证结果弹窗在放大布局下正常显示；浏览器冒烟 30 项通过。
+
+36. **账号回收站（F61，软删除 / 30 天恢复 / 到期清理）**（2026-12-18）：自主开发轮，按 FEATURE-BACKLOG P1 排期实现。
+    - `accounts` 新增 `deleted_at` / `deleted_prev_status` 列（`_MIGRATIONS` 自动迁移）；`DELETE /api/accounts/{id}` 与批量 `delete` 改为软删除（status='deleted'），面板列表 / 详情 / 批量 / 任务绑定 / 网关选号 / 调度 / 积分中心 / 待办 / `/healthz` / 统计一律把回收站账号当不存在（`cs.get_account` 默认过滤，恢复只走回收站接口）。
+    - 新接口：`GET /api/accounts/trash`（打开时顺带清理超期）、`POST /api/accounts/trash/{id}/restore`（回到删除前状态，不悄悄复活 expired/disabled）、`POST /api/accounts/trash/{id}/purge`、`POST /api/accounts/trash/purge-all`；`purge_accounts` 逐表清关联记录（与演示账号清理共用 `ACCOUNT_ROW_TABLES` 单一来源），服务启动跑一次 `purge_expired_trash()`。
+    - 面板：账号页头部「回收站 (n)」按钮 → 弹窗（删除时间 / 剩余可恢复天数 / 恢复 / 彻底删除 / 清空，二次确认）；批量删除文案改「移入回收站」。
+    - 验证：`tests/test_trash.py` 10 项（软删隐身 / 恢复回填状态 / 到期清理 / purge 清干净外键表 / 任务与批量隔离 / 趋势与工作台不计入）；真实浏览器（headless Edge）实测回收站弹窗打开、列表显示「回收站演示 · 剩 30 天」、点恢复后账号回到列表且按钮计数归零；全量 790 项通过。
+
+37. **网关冷却账号自动测活（F46，提前恢复）**（2026-12-18）：
+    - `pool.sweep_probe()`：对冷却中的账号按 `gateway_probe_minutes`（新网关设置，默认 30 分钟，0=关闭）间隔做只读 HTTP probe；通过 → 解除冷却 / 清熔断计数 / 记 `gateway_recovered` 通知（归网关事件组，当天去重）；`no_session` → 标账号失效；`restricted` → 标受限；余额耗尽到早上的不测；账号被物理删除 / 进回收站 → 顺带清掉网关状态。探测异常只记节流时间，不影响调度线程。
+    - 调度器常驻 `gw_probe` 作业每 5 分钟扫一轮（网关没开时直接返回；不计入安卓 next_run 唤醒，测试 conftest 默认不挂）。`/api/gateway` 的 cooling 项新增 `probed` / `next_probe`，面板冷却列表显示「下次测活 X 分钟后」，调度设置加「冷却测活间隔（分钟）」。
+    - 验证：`tests/test_gateway_probe.py` 10 项（候选与节流 / 恢复与状态清理 / 熔断计数清除 / 无渠道时通知落库为 skipped / 已删除账号清理 / 调度入口短路与真实一轮 / 异常容错）；全量 808 项通过；真实浏览器实测网关页测活输入框默认 30。
+
+38. **通知瞬时失败 5 分钟异步重试（F24）**（2026-12-18）：
+    - `notifications` 新增 `retry_at` / `retry_count`（迁移补列）。`deliver` 瞬时失败（非 4xx / 配置类）自动排 5 分钟后的重发，封顶 2 次后不再排；成功后该行直接转 `sent` 并清排队；手动重发语义不变（成功同样清排队）。`retry_due()` 按 owner 作用域执行，多用户各用各的渠道配置；调度器 `notify_retry` 作业每 5 分钟跑一轮（不计入安卓唤醒）。
+    - 面板通知记录：带排队的失败行显示「自动重试 n/2 · HH:MM」，手动「重发」按钮保留。
+    - 验证：`tests/test_notify_retry.py` 8 项（排队时间 / 永久错误不排 / 重发成功转 sent / 排满封顶停排 / 未到点与非 failed 跳过 / 手动重发清排队 / skipped 不受影响）；live 服务真实浏览器实测：指向死端口的 Webhook 失败后，通知记录渲染出「自动重试 0/2 · 21:25」与重发按钮。
+
+## 实测覆盖到的平台（真实）
+
+| 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
+|---|---|---|---|---|
+| Trae | CN | ✅ | ✅ | ✅ |
+| Trae | 国际版 | ✅（识别 `intl`，无签到活动） | 未跑 | — |
+| Qoder | CN | ✅ | ✅ 返回 `cooldown/not_open`（窗口未开） | — |
+| Qoder | 国际版 | ✅ | ✅ 返回 `cooldown/not_open` | — |
+| 百度搭子 | CN | ✅ | ✅ | ✅ |
+| 豆包 | CN | ✅（本机导入豆包工作；浏览器点击通道探测也通过） | HTTP 与浏览器点击均被平台 710010702 拒绝（登录态与读接口正常，当前为账号风控期） | — |
+| WorkBuddy | 国际版 | ✅（余额/签到/成长中心只读） | ✅ +75，回查确认 | ✅ `already` |
+| WorkBuddy | CN | ❌ no_session（401，续期被拒，需重新登录） | 未跑 | — |
+| MiniMax | Code（CN） | ✅ probe ok：已签到、连登 3、今日 400；续期写回客户端授权文件 | POST `/signin/claim` 真实返回 `claim_result=2`（今日已由客户端领取，幂等）；待明日未签到时验证领取成功路径 | — |
+| CodeArts | CN | 适配器已接入（签名向量与参考实现一致）；无真实 AK/SK 账号，未联调 | 未跑 | — |
+
+## 还没验证
+
+- 豆包的签到成功路径：本机豆包工作导入、只读探测通过，浏览器点击通道也能打开活动页并点到原生「立即签到」按钮，但平台返回「签到失败，请稍后重试」/ `710010702`；需要等风控解除或换个账号再验证一次成功回执。
+- WorkBuddy 成长中心的真实写路径（已完成任务奖励领取 / 能量开 Buddy 盲盒 / 连登兑换）：账号 #5 国际版当前没有可领项与能量/机会；国际版没有接单接口。国内版账号 #6 登录态 401，需重新登录后联调。
+- 通知渠道真实发送（邮件 / 飞书 / 企业微信等）：本机 `settings` 里 `feishu_webhook` / SMTP 均为空，没有真实渠道凭据；只能验证到本地接收端与格式回放。
+- MiniMax Code 的**真实领取成功路径**（`claim_result=1`，+积分到账）：验证当天客户端已先签过，接口返回的是已领过（`claim_result=2`）；明天 10 点前后未在客户端签到时跑一次 `checkin 14` 即可确认。
+- 浏览器兜底扩面：AgentRouter（需 GitHub OAuth 登录）没有可用账号；豆包工作网页已由浏览器点击通道覆盖。
+- 豆包工作客户端里两个配置（Default / Profile 2）解出的是同一个账号；如果有第二个账号需要另配一个客户端登录。
+- Qoder 两个版本在 10:00（UTC+8）开窗后的真实领取（当前只能验证到 `not_open` 分支）。
+- Trae 国际版只验证到"识别为 intl、按设计返回无签到活动"；余额接口未做（按计划国际版没有签到活动）。
+- Qoder 国际版"每设备每日一个账号"、Trae 一设备一账号等平台限制：需要多个账号。
+- 网关 Trae / Qoder / CodeArts 三个池对真实服务发对话请求（需先有真实账号并开启网关）；百度搭子池已对真实服务做过非流式与流式各一次（见上第 15 条），401 刷新重试走的是本地回放。
+- 登录态切换的写路径（会关闭并重启客户端，需单独安排时间）；百度搭子档案切换与快照流程已在假客户端目录跑通，真实客户端的切换尚未执行（会改变当前登录账号）。
+
+## 记录模板
+
+```
+日期：
+账号 # / 平台 / 版本：
+命令：
+结果：ok / already / inactive / no_session / restricted / cooldown / failed / device_rejected
+错误码：
+结论（适配器问题 / 平台限制 / 凭据问题）：
+修复提交：
+```

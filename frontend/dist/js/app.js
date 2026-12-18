@@ -4,7 +4,7 @@ const PAGES = {
   accounts: ['账号详情', '每个 AI 账号的签到与积分情况', pageAccounts],
   credits: ['积分中心', '流水明细与过期预警', pageCredits],
   tasks: ['任务可视化', '自动化任务编排与执行记录', pageTasks],
-  lottery: ['抽奖面板', '积分抽奖与中奖记录', pageLottery],
+  lottery: ['抽奖面板', '百度搭子官方抽奖转盘', pageLottery],
   gateway: ['API 网关', '账号池的兼容接口、Key 与用量', pageGateway],
   switcher: ['客户端账号', '把本机客户端一键切到指定账号的登录态', pageSwitcher],
   settings: ['通知与平台', '通知通道配置与平台支持清单', pageSettings],
@@ -36,11 +36,40 @@ async function render(page) {
   }
 }
 
+// P0 批量操作：把勾选的账号 id 发给 /api/accounts/batch，汇总结果并用 toast 报告
+async function runBatch(btn, action, extra = {}) {
+  const ids = [..._acctSel];
+  if (!ids.length) return toast('先勾选账号', 'err');
+  const labels = { checkin: '批量签到', probe: '批量测试', enable: '批量启用', disable: '批量停用',
+    delete: '移入回收站', group: '设置分组', tags: '设置标签' };
+  try {
+    const r = await withLoading(btn, () => API.batchAccounts({ ids, action, ...extra }));
+    const okCount = (r.data || []).filter(x => x.ok).length;
+    toast(`${labels[action] || action}：完成 ${okCount}/${ids.length}`);
+    if (action === 'delete') _acctSel.clear();
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function openBatchPrompt(title, label, placeholder, onSubmit) {
+  openModal(title, `<label class="field">${esc(label)}<input id="batch-value" placeholder="${esc(placeholder)}" maxlength="120"></label>
+    <div class="form-foot stick"><button class="btn" data-act="close-modal">取消</button>
+      <button class="btn primary" id="batch-ok">${Icon('check', 14)}应用</button></div>`);
+  const input = document.getElementById('batch-value');
+  const submit = async () => {
+    const value = input.value.trim();
+    closeModal();
+    await onSubmit(value);
+  };
+  document.getElementById('batch-ok').addEventListener('click', submit);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+  input.focus();
+}
+
 const ACT = {
   go: el => render(el.dataset.arg),
   detail: el => openAccountDetail(+el.dataset.id),
   logs: el => openTaskLogs(+el.dataset.id),
-  records: el => openLotteryRecords(+el.dataset.id),
   // 账号详情里的余额趋势切换 7 / 14 / 30 天
   'trend-days': el => {
     document.querySelectorAll('#modal-root [data-act=trend-days]')
@@ -69,6 +98,120 @@ const ACT = {
     API.deletePlatform(el.dataset.arg).then(() => getPlatforms(true)).then(() => { toast('已删除'); render(current); })
       .catch(err => toast(err.message, 'err'));
   },
+  // P14 数据导出：积分流水 / 签到记录 CSV（不含凭据）
+  'export-ledger-csv': el => withLoading(el, async () => {
+    try {
+      const text = await API.ledgerCsv();
+      downloadText('aicontrol-ledger-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      toast('流水已导出');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'export-checkins-csv': el => withLoading(el, async () => {
+    try {
+      const text = await API.checkinsCsv();
+      downloadText('aicontrol-checkins-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      toast('签到记录已导出');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  // P1 数据导出：账号清单 / 任务运行日志 CSV（不含凭据）
+  'export-accounts-csv': el => withLoading(el, async () => {
+    try {
+      const text = await API.accountsCsv();
+      downloadText('aicontrol-accounts-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      toast('账号清单已导出');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'export-task-runs-csv': el => withLoading(el, async () => {
+    try {
+      const text = await API.taskRunsCsv();
+      downloadText('aicontrol-task-runs-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      toast('任务运行日志已导出');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  // 真实积分详情：切换最近 N 天 / 重新读取平台数据
+  'credits-days': el => { _creditsDays = +el.dataset.arg || 30; render(current); },
+  'credits-select': el => { _creditsSel = +el.dataset.arg; render(current); },
+  'credits-channel-tab': el => { _creditsChannel = el.dataset.arg || 'all'; render(current); },
+  'credits-ledger-scope': el => { _creditsLedgerAll = el.dataset.arg === 'all'; render(current); },
+  'credits-set-channel': el => creditsSetChannel(el),
+  'credits-rename': el => creditsRename(el),
+  'credits-rename-save': el => creditsSaveAlias(el),
+  'refresh-credits': () => creditsRefresh(),
+  // 自动备份（P14）：立即备份 / 从自动备份还原
+  // P14 账号筛选：状态 chip 与搜索框
+  'filter-accounts': el => { _acctFilter = el.dataset.arg || 'all'; render(current); },
+  'clear-account-filter': () => { _acctQuery = ''; _acctFilter = 'all'; _acctGroup = ''; _acctTag = ''; render(current); },
+  // P0 批量操作：对勾选的账号执行 checkin / probe / enable / disable / delete / group / tags
+  'batch-clear': () => { _acctSel.clear(); render(current); },
+  'batch-checkin': el => runBatch(el, 'checkin'),
+  'batch-probe': el => runBatch(el, 'probe'),
+  'batch-enable': el => runBatch(el, 'enable'),
+  'batch-disable': el => runBatch(el, 'disable'),
+  'batch-delete': el => {
+    if (!_acctSel.size) return toast('先勾选要删除的账号', 'err');
+    if (!confirm(`把选中的 ${_acctSel.size} 个账号移入回收站？回收站保留 30 天，期间可恢复；到期后自动彻底删除。`)) return;
+    runBatch(el, 'delete');
+  },
+  // F61 回收站
+  'open-trash': () => openTrash(),
+  'trash-restore': el => withLoading(el, async () => {
+    try { const r = await API.trashRestore(+el.dataset.id); toast(r.message); await render(current); await openTrash(); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
+  'trash-purge': el => {
+    if (!confirm(`彻底删除「${el.dataset.alias}」？签到记录与积分流水会一起删除，不能恢复。`)) return;
+    withLoading(el, async () => {
+      try { const r = await API.trashPurge(+el.dataset.id); toast(r.message); await render(current); await openTrash(); }
+      catch (err) { toast(err.message, 'err'); }
+    });
+  },
+  'trash-purge-all': el => {
+    if (!confirm('清空回收站？里面的账号及其签到记录、积分流水会全部彻底删除，不能恢复。')) return;
+    withLoading(el, async () => {
+      try { const r = await API.trashPurgeAll(); toast(r.message); await render(current); await openTrash(); }
+      catch (err) { toast(err.message, 'err'); }
+    });
+  },
+  'batch-group': el => {
+    if (!_acctSel.size) return toast('先勾选要分组的账号', 'err');
+    openBatchPrompt('设分组', '分组名（留空 = 移出分组）', '工作号', async val => {
+      await runBatch(el, 'group', { group_name: val });
+    });
+  },
+  'batch-tags': el => {
+    if (!_acctSel.size) return toast('先勾选要设标签的账号', 'err');
+    openBatchPrompt('设标签', '标签（逗号分隔，留空 = 清空标签）', '主力, 常用', async val => {
+      await runBatch(el, 'tags', { tags: val });
+    });
+  },
+  'run-auto-backup': el => withLoading(el, async () => {
+    try { const r = await API.runAutoBackup(); toast(r.message); await render(current); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
+  'save-auto-backup': el => withLoading(el, async () => {
+    const time = (document.getElementById('auto-backup-time')?.value || '').trim();
+    const keepRaw = document.getElementById('auto-backup-keep')?.value;
+    const keep = parseInt(keepRaw, 10);
+    if (!Number.isInteger(keep) || keep < 1 || keep > 60) return toast('保留份数要在 1–60 之间', 'err');
+    try {
+      await API.saveNotifyConfig({ auto_backup_time: time, auto_backup_keep: keep });
+      toast(time ? `已开启：每天 ${time} 自动备份，保留 ${keep} 份` : '已关闭定时自动备份');
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'restore-auto-backup': el => withLoading(el, async () => {
+    const name = el.dataset.arg;
+    if (!confirm(`用自动备份 ${name} 覆盖还原？当前的账号、设置与自定义平台会被替换。`)) return;
+    try {
+      const r = await API.restoreAutoBackup(name, 'replace');
+      toast(r.message || '已还原'); await getPlatforms(true); await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  // P0 通知：重发一条 failed 的通知
+  'resend-notify': el => withLoading(el, async () => {
+    try { const r = await API.resendNotify(+el.dataset.id); toast(r.message, r.ok ? 'ok' : 'err'); await render(current); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
   // 备份
   'export-backup': el => withLoading(el, async () => {
     try {
@@ -107,6 +250,8 @@ const ACT = {
   'close-modal': () => closeModal(),
   'scan-local': el => scanLocal(el),
   'import-local': el => importLocal(el),
+  'scan-all': el => openDiscover(el),
+  'discover-import': el => discoverImport(el),
   'start-login': el => startLogin(el),
   'cancel-login': el => cancelLogin(el),
   'copy-login-url': el => copyLoginUrl(el),
@@ -150,16 +295,6 @@ const ACT = {
       toast(r.message);
       await render(current);
       openTaskLogs(id);
-    } catch (err) { toast(err.message, 'err'); }
-  }),  draw: el => withLoading(el, async () => {
-    const id = +el.dataset.id;
-    const acct = document.getElementById('draw-acct-' + id).value;
-    if (!acct) return toast('请先选择账号', 'err');
-    try {
-      const r = await API.draw(id, acct);
-      toast(r.ok ? `抽奖结果：${r.data.prize}（${r.data.won_points > 0 ? '+' + r.data.won_points : '未中奖'}）` : r.message, r.ok ? 'ok' : 'err');
-      await render(current);
-      openLotteryRecords(id);
     } catch (err) { toast(err.message, 'err'); }
   }),
   'test-channel': el => withLoading(el, async () => {
@@ -278,8 +413,9 @@ const ACT = {
   'gw-create-key': el => createKey(el),
   'gw-add-route': () => {
     const box = document.getElementById('gw-routes');
-    box.insertAdjacentHTML('beforeend', '<div class="field-row" data-route-row><input data-rm placeholder="模型名" maxlength="60">'
-      + '<input data-rp placeholder="池，如 workbuddy" maxlength="20"></div>');
+    box.insertAdjacentHTML('beforeend', '<div class="field-row" data-route-row><input data-rm placeholder="公开模型名" maxlength="60">'
+      + '<input data-rp placeholder="池，如 workbuddy" maxlength="20">'
+      + '<input data-ru placeholder="上游模型名（可空）" maxlength="60"></div>');
     box.lastElementChild.querySelector('[data-rm]').focus();
   },
   'gw-toggle-key': el => withLoading(el, async () => {
@@ -479,9 +615,63 @@ modalRoot.addEventListener('click', e => {
 modalRoot.addEventListener('change', e => {
   if (e.target.dataset.change === 'add-platform') renderAddPlatform();
   if (e.target.dataset.change === 'acct-channel') syncChannelHint();
+  if (e.target.dataset.change === 'real-lottery-acct') { loadRealLottery(+e.target.dataset.id, e.target.value); }
   if (e.target.closest('#task-form')) syncTaskEditor();
 });
+// 账号页的下拉筛选（分组 / 标签）与批量勾选
+content.addEventListener('change', async e => {
+  const ch = e.target.dataset.change;
+  if (ch === 'real-lottery-acct') { loadRealLottery(+e.target.dataset.id, e.target.value); return; }
+  if (ch === 'acct-group') { _acctGroup = e.target.value || ''; await render(current); return; }
+  if (ch === 'acct-tag') { _acctTag = e.target.value || ''; await render(current); return; }
+  if (e.target.id === 'acct-select-all') {
+    const checked = e.target.checked;
+    document.querySelectorAll('[data-acct-check]').forEach(cb => {
+      const id = +cb.dataset.acctCheck;
+      if (checked) _acctSel.add(id); else _acctSel.delete(id);
+    });
+    await render(current);
+    return;
+  }
+  if (e.target.dataset && e.target.dataset.acctCheck !== undefined) {
+    const id = +e.target.dataset.acctCheck;
+    if (e.target.checked) _acctSel.add(id); else _acctSel.delete(id);
+    // 只更新批量栏文字，不必整页重绘（避免丢失滚动位置）
+    const bar = document.querySelector('.batch-bar');
+    if (bar) {
+      bar.classList.toggle('active', _acctSel.size > 0);
+      const hint = bar.querySelector('[data-role="batch-count"]');
+      if (hint) hint.textContent = _acctSel.size ? `已选 ${_acctSel.size} 个` : '勾选账号后可批量操作';
+    }
+  }
+});
 modalRoot.addEventListener('input', e => { if (e.target.id === 'task-cron') syncCronHint(); });
+// 积分中心账号搜索：输入即筛（详情走 15 秒缓存，不会重复打平台接口）
+let _creditsSearchTimer = null;
+content.addEventListener('input', e => {
+  if (e.target.id !== 'credits-search') return;
+  _creditsQuery = e.target.value || '';
+  clearTimeout(_creditsSearchTimer);
+  _creditsSearchTimer = setTimeout(async () => {
+    const pos = e.target.selectionStart;
+    await render('credits');
+    const input = document.getElementById('credits-search');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 220);
+});
+// 账号搜索：输入即筛，记下关键词，重新渲染列表时保留；焦点不丢靠渲染后还原
+let _acctSearchTimer = null;
+content.addEventListener('input', e => {
+  if (e.target.id !== 'acct-search') return;
+  _acctQuery = e.target.value || '';
+  clearTimeout(_acctSearchTimer);
+  _acctSearchTimer = setTimeout(async () => {
+    const pos = e.target.selectionStart;
+    await render(current);
+    const input = document.getElementById('acct-search');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 220);
+});
 // 通知设置是个真正的表单：在输入框里按回车等于点保存
 content.addEventListener('submit', e => {
   if (e.target.id === 'notify-form') {
@@ -550,6 +740,35 @@ document.querySelectorAll('.nav-item').forEach(a => {
   const go = () => render(a.dataset.page);
   a.addEventListener('click', go);
   a.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+});
+
+// ---- 暗色模式（P0）：localStorage 记住选择；没选过跟随系统
+function currentTheme() { return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'; }
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.setAttribute('content', theme === 'dark' ? '#0f1115' : '#f6f7f9');
+  const btn = document.getElementById('btn-theme');
+  if (btn) {
+    btn.querySelector('[data-icon]').innerHTML = svgOf(theme === 'dark' ? 'sun' : 'moon');
+    const label = btn.querySelector('.btn-text');
+    if (label) label.textContent = theme === 'dark' ? '浅色' : '深色';
+  }
+}
+try {
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', ev => {
+      if (!localStorage.getItem('aic_theme')) { applyTheme(ev.matches ? 'dark' : 'light'); if (appReady) render(current); }
+    });
+  }
+} catch (e) {}
+applyTheme(currentTheme());
+document.getElementById('btn-theme').addEventListener('click', () => {
+  const next = currentTheme() === 'dark' ? 'light' : 'dark';
+  try { localStorage.setItem('aic_theme', next); } catch (e) {}
+  applyTheme(next);
+  // 趋势图是内联 SVG：重绘当前页让新主题的变量生效（render 很快，数据不变）
+  if (appReady) render(current);
 });
 
 document.getElementById('btn-checkin').addEventListener('click', e => withLoading(e.currentTarget, async () => {

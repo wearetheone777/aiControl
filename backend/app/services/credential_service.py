@@ -21,7 +21,9 @@ def _public(res) -> dict:
 
 def _keep(a, res) -> None:
     if res.detail.get("credential_update"):
-        cs.save_credential(a, res.detail["credential_update"])
+        notes = cs.save_credential(a, res.detail["credential_update"])
+        if notes:
+            res.detail["snapshot"] = notes
 
 
 def _mark(a, res) -> None:

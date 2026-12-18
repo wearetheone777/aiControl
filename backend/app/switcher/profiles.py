@@ -93,20 +93,49 @@ def set_current(key: str, uid: str) -> None:
 
 # ---------------------------------------------------------------- 加密容器
 
-def _encrypt_tree(plain: Path, out: Path) -> None:
-    """把目录整棵加密成一个文件：每个文件一段 {"path", "data"}，整体 Fernet。
+def _files_to_snapshot(plain: Path, only: list[str] | None = None) -> list[Path]:
+    """要进快照的文件：默认整目录；配置了 snapshot_files 时只取列出的文件 / 子目录。
+
+    百度搭子这类 Electron 客户端的数据目录含着数 GB 的缓存与运行时文件，登录态只在
+    auth.json 与 .cookie-key 两个文件里，整目录快照既慢又会把缓存复制进加密容器。
+    """
+    if not only:
+        return [path for path in sorted(plain.rglob("*")) if path.is_file()]
+    out: list[Path] = []
+    seen: set[Path] = set()
+    for rel in only:
+        text = str(rel or "").replace("\\", "/").strip("/")
+        if not text or ".." in text.split("/"):
+            continue
+        target = plain.joinpath(*text.split("/"))
+        if target.is_file():
+            candidates = [target]
+        elif target.is_dir():
+            candidates = sorted(path for path in target.rglob("*") if path.is_file())
+        else:
+            candidates = []
+        for path in candidates:
+            key = path.relative_to(plain)
+            if key not in seen:
+                seen.add(key)
+                out.append(path)
+    return out
+
+
+def _encrypt_tree(plain: Path, out: Path, only: list[str] | None = None) -> int:
+    """把目录（或 only 指定的文件）加密成一个文件：每个文件一段 {"path", "data"}，整体 Fernet。
 
     为什么单文件：快照目录可能上百个文件（豆包的 Chromium profile），按文件散存时
     逐文件加密也做得到，但单文件更便于整体校验（坏一个文件就整份不可用），
-    也避免明文残片留在数据目录。
+    也避免明文残片留在数据目录。返回写进快照的文件数。
     """
     payload: list[dict] = []
-    for path in sorted(plain.rglob("*")):
-        if path.is_file():
-            payload.append({"path": str(path.relative_to(plain)).replace("\\", "/"),
-                            "data": base64.b64encode(path.read_bytes()).decode("ascii")})
+    for path in _files_to_snapshot(plain, only):
+        payload.append({"path": str(path.relative_to(plain)).replace("\\", "/"),
+                        "data": base64.b64encode(path.read_bytes()).decode("ascii")})
     manifest = {"version": 1, "files": payload}
     out.write_text(security.encrypt(json.dumps(manifest, ensure_ascii=False)), encoding="utf-8")
+    return len(payload)
 
 
 def _decrypt_tree(blob: Path) -> list[dict]:
@@ -122,27 +151,31 @@ def _decrypt_tree(blob: Path) -> list[dict]:
 
 # ---------------------------------------------------------------- 建档与备份
 
-def save(key: str, uid: str, live_dir: Path, meta: dict | None = None) -> dict:
-    """把客户端当前落盘的登录态整份存为 <uid> 快照，覆盖前把旧快照轮转到 .bak / .bak2。
+def save(key: str, uid: str, live_dir: Path, meta: dict | None = None,
+         snapshot_files: list[str] | None = None) -> dict:
+    """把客户端当前落盘的登录态存为 <uid> 快照，覆盖前把旧快照轮转到 .bak / .bak2。
 
     live_dir：客户端实际的登录态数据目录（或 auth 文件所在目录），调用方按定位配置给出。
+    snapshot_files：定位配置里的可选文件清单；为空时快照整个目录（历史行为）。
     返回 {"uid", "files", "bytes", "rotated"}。
     """
     live_dir = Path(live_dir)
     if not live_dir.is_dir():
         raise ProfileError(f"客户端的登录态目录不存在：{live_dir}", "no_live_dir")
+    if snapshot_files and not _files_to_snapshot(live_dir, snapshot_files):
+        raise ProfileError(f"要快照的登录态文件不存在（{live_dir}）：{'、'.join(snapshot_files)}", "no_live_files")
     target = slot_dir(key, uid)
     target.parent.mkdir(parents=True, exist_ok=True)
     _rotate(target)
     temp = target.with_suffix(".tmp")
     if temp.exists():
         shutil.rmtree(temp)
-    _encrypt_tree(live_dir, temp)
+    file_count = _encrypt_tree(live_dir, temp, snapshot_files)
     temp.replace(target)
     blob_size = target.stat().st_size
-    write_meta(key, uid, {"saved_at": db.now(), "files": _count_files(live_dir),
+    write_meta(key, uid, {"saved_at": db.now(), "files": file_count,
                           "bytes": blob_size, "machine": _machine_label(), **(meta or {})})
-    return {"uid": uid, "files": _count_files(live_dir), "bytes": blob_size, "rotated": _rotated}
+    return {"uid": uid, "files": file_count, "bytes": blob_size, "rotated": _rotated}
 
 
 _rotated = False
@@ -276,19 +309,22 @@ def write_files(key: str, uid: str, files: list[dict], meta: dict | None = None)
     return {"uid": uid, "files": len(payload), "bytes": target.stat().st_size}
 
 
-def backup_last(key: str, live_dir: Path, probed_uid: str = "") -> bool:
-    """切换前把客户端现场存为 last 快照。没有现场（目录不存在）返回 False。"""
+def backup_last(key: str, live_dir: Path, probed_uid: str = "",
+                snapshot_files: list[str] | None = None) -> bool:
+    """切换前把客户端现场存为 last 快照。没有现场（或没有可快照的登录态文件）返回 False。"""
     live_dir = Path(live_dir)
     if not live_dir.is_dir():
+        return False
+    if snapshot_files and not _files_to_snapshot(live_dir, snapshot_files):
         return False
     target = last_slot(key)
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_suffix(".tmp")
     if temp.exists():
         shutil.rmtree(temp)
-    _encrypt_tree(live_dir, temp)
+    file_count = _encrypt_tree(live_dir, temp, snapshot_files)
     temp.replace(target)
-    write_meta(key, "last", {"saved_at": db.now(), "files": _count_files(live_dir),
+    write_meta(key, "last", {"saved_at": db.now(), "files": file_count,
                              "machine": _machine_label(), "probed_uid": probed_uid,
                              "note": "切换前现场备份，回滚用"})
     return True

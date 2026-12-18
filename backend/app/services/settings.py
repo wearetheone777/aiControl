@@ -11,13 +11,15 @@ import re
 from .. import config, db, security
 
 TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_api_host", "telegram_proxy",
-             "daily_report_time")
+             "daily_report_time", "auto_backup_time")
 SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhook", "dingtalk_access_token",
                "dingtalk_secret", "pushplus_token", "serverchan_sendkey", "bark_url", "telegram_token",
                "webhook_url", "webhook_token")
 # 整数键 → 允许的取值范围
 RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critical_days": (0, 3650),
-          "cred_warn_days": (1, 90)}
+          "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60),
+          # P1 错峰：多账号批量 / 调度签到时，账号之间随机等待 1–N 秒；0 = 关闭
+          "checkin_jitter_seconds": (0, 60)}
 
 DEFAULT_REPORT_TIME = "21:30"
 # 告警开关。一组可以管几个事件：积分过期分紧急、预警两级，但只关一起关
@@ -48,6 +50,9 @@ _DEFAULTS = {
     "expire_critical_days": lambda: config.EXPIRE_CRITICAL_DAYS,
     "cred_warn_days": lambda: 7,
     "daily_report_time": lambda: DEFAULT_REPORT_TIME,
+    "auto_backup_time": lambda: "",
+    "auto_backup_keep": lambda: 7,
+    "checkin_jitter_seconds": lambda: 0,
     "notify_events": lambda: None,
 }
 
@@ -65,6 +70,7 @@ _PATTERNS = {
     "telegram_proxy": (r"^(https?|socks5)://\S+$", "代理地址要以 http:// 或 socks5:// 开头"),
     "webhook_url": (r"^https?://\S+$", "Webhook 地址要以 http:// 或 https:// 开头"),
     "daily_report_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "日报时间要是「HH:MM」形式"),
+    "auto_backup_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "自动备份时间要是「HH:MM」形式（留空关闭）"),
 }
 
 
@@ -120,6 +126,21 @@ def enabled_events() -> set[str]:
     return set(_ALL_GROUPS)
 
 
+def auto_backup_time() -> tuple[int, int] | None:
+    """自动备份的时间（时, 分）；没设置（空串）返回 None 表示关闭。"""
+    raw = str(get("auto_backup_time") or "").strip()
+    if not raw:
+        return None
+    try:
+        hour, _, minute = raw.partition(":")
+        hour, minute = int(hour), int(minute)
+        if not (0 <= hour < 24 and 0 <= minute < 60):
+            return None
+    except ValueError:
+        return None
+    return hour, minute
+
+
 def report_time() -> tuple[int, int]:
     """日报时间的（时, 分）。库里存了不合法的值（手工改过库）时回落到默认。"""
     try:
@@ -145,6 +166,9 @@ def public() -> dict:
         "expire_warn_days": warn, "expire_critical_days": critical,
         "cred_warn_days": cred_warn_days(),
         "daily_report_time": f"{hour:02d}:{minute:02d}",
+        "auto_backup_time": str(get("auto_backup_time") or ""),
+        "auto_backup_keep": int(get("auto_backup_keep")),
+        "checkin_jitter_seconds": int(get("checkin_jitter_seconds") or 0),
         "events": {group["key"]: group["key"] in enabled for group in EVENT_GROUPS},
     }
 
@@ -193,6 +217,9 @@ def update(patch: dict) -> dict:
     if "daily_report_time" in data:
         hour, _, minute = data["daily_report_time"].partition(":")
         data["daily_report_time"] = f"{int(hour):02d}:{int(minute):02d}"
+    if data.get("auto_backup_time"):
+        hour, _, minute = data["auto_backup_time"].partition(":")
+        data["auto_backup_time"] = f"{int(hour):02d}:{int(minute):02d}"
 
     if data:
         owner = db.write_owner()

@@ -19,6 +19,8 @@ from .qoder import QoderAdapter
 from .trae import TraeAdapter
 from .workbuddy import WorkBuddyAdapter
 from .zhipu import ZhipuAdapter
+from .minimax import MiniMaxAdapter
+from .codearts import CodeArtsAdapter
 
 REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     TraeAdapter.platform_key: TraeAdapter,
@@ -28,6 +30,8 @@ REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     DoubaoAdapter.platform_key: DoubaoAdapter,
     LobsterAiAdapter.platform_key: LobsterAiAdapter,
     ZhipuAdapter.platform_key: ZhipuAdapter,
+    MiniMaxAdapter.platform_key: MiniMaxAdapter,
+    CodeArtsAdapter.platform_key: CodeArtsAdapter,
 }
 
 

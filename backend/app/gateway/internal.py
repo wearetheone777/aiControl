@@ -63,6 +63,11 @@ class ChatRequest:
     session_key: str = ""
     protocol: str = "openai"
     raw: dict = field(default_factory=dict)
+    upstream_model: str = ""                        # 模型路由改写后的上游真实模型名（空则用 model）
+
+    @property
+    def model_for_upstream(self) -> str:
+        return self.upstream_model or self.model
 
     @property
     def system(self) -> list:

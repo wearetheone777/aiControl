@@ -6,15 +6,19 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 
 from .. import config, db
 
-STRATEGIES = {"expire": "最早过期优先", "balance": "余额最多优先", "round": "轮询"}
-DEFAULT_POOL_ORDER = ["workbuddy", "trae", "qoder", "codearts"]
+STRATEGIES = {"expire": "最早过期优先", "balance": "余额最多优先", "round": "轮询",
+              "weighted": "加权随机（余额 × 成功率）", "p2c": "P2C（成功率 / 延迟二选一）"}
+DEFAULT_POOL_ORDER = ["workbuddy", "trae", "qoder", "codearts", "badazi"]
+KNOWN_POOLS = ("workbuddy", "trae", "qoder", "codearts", "badazi")
 KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
         "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
-        "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds")
+        "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds",
+        "gateway_ip_allowlist", "gateway_probe_minutes")
 DEFAULTS = {
     "gateway_enabled": False,
     "gateway_strategy": "expire",
@@ -26,10 +30,14 @@ DEFAULTS = {
     "gateway_keepalive_seconds": 15,     # SSE 空闲多久发一次注释帧
     "gateway_model_routes": {},          # 模型名 → 池（覆盖默认顺序）
     "gateway_timeout_seconds": 180,      # 上游整体超时
+    "gateway_ip_allowlist": [],          # 允许访问网关的来源 IP / CIDR，空表示不限
+    # F46 冷却自动测活：每 N 分钟对冷却中的账号做一次只读探测，登录态恢复了就提前放回池子；0 = 关闭
+    "gateway_probe_minutes": 30,
 }
 RANGES = {"gateway_keep_balance": (0, 10 ** 9), "gateway_account_concurrency": (1, 32),
           "gateway_max_switches": (0, 10), "gateway_sticky_minutes": (0, 240),
-          "gateway_keepalive_seconds": (1, 120), "gateway_timeout_seconds": (10, 1800)}
+          "gateway_keepalive_seconds": (1, 120), "gateway_timeout_seconds": (10, 1800),
+          "gateway_probe_minutes": (0, 1440)}
 
 
 def get(key: str):
@@ -41,6 +49,10 @@ def get(key: str):
     value = json.loads(row["value"])
     if key == "gateway_enabled":
         return bool(value)
+    if key == "gateway_pool_order":
+        # 老库保存的池顺序可能没有后来新增的池（如百度搭子）：自动追加在末尾，避免新池永远不被选中
+        saved = [str(p).strip().lower() for p in value if str(p).strip()] if isinstance(value, list) else []
+        return saved + [p for p in DEFAULT_POOL_ORDER if p not in saved]
     return value
 
 
@@ -67,9 +79,46 @@ def update(body: dict) -> dict:
             changes[key] = pools
         elif key == "gateway_model_routes":
             if not isinstance(value, dict):
-                raise ValueError("gateway_model_routes 要是一个对象（模型名 → 池）")
-            changes[key] = {str(k).strip(): str(v).strip().lower() for k, v in value.items()
-                            if str(k).strip() and str(v).strip()}
+                raise ValueError("gateway_model_routes 要是一个对象（模型名 → 池，或模型名 → {pool, model}）")
+            routes = {}
+            for model, target in value.items():
+                name = str(model).strip()
+                if not name or target is None:
+                    continue
+                if isinstance(target, dict):
+                    pool = str(target.get("pool") or "").strip().lower()
+                    upstream = str(target.get("model") or "").strip()
+                    if not pool and not upstream:
+                        continue
+                    if pool and pool not in KNOWN_POOLS:
+                        raise ValueError(f"模型路由「{name}」的池不认识：{pool}")
+                    routes[name] = ({"pool": pool} if pool else {}) | ({"model": upstream} if upstream else {})
+                else:
+                    pool = str(target).strip().lower()
+                    if not pool:
+                        continue
+                    if pool not in KNOWN_POOLS:
+                        raise ValueError(f"模型路由「{name}」的池不认识：{pool}")
+                    routes[name] = pool
+            changes[key] = routes
+        elif key == "gateway_ip_allowlist":
+            if not isinstance(value, list):
+                raise ValueError("gateway_ip_allowlist 要是 IP / CIDR 字符串数组")
+            networks = []
+            for item in value:
+                text = str(item).strip()
+                if not text:
+                    continue
+                try:
+                    if "/" in text:
+                        network = str(ipaddress.ip_network(text, strict=False))
+                    else:
+                        network = str(ipaddress.ip_address(text))
+                except ValueError:
+                    raise ValueError(f"IP 白名单项不合法：{text}") from None
+                if network not in networks:
+                    networks.append(network)
+            changes[key] = networks
         else:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"{key} 要是一个整数")
@@ -97,6 +146,46 @@ def listen_is_loopback() -> bool:
     return str(getattr(config, "LISTEN_HOST", "127.0.0.1") or "127.0.0.1").strip() in ("127.0.0.1", "localhost", "::1")
 
 
+def ip_allowed(client_ip: str) -> bool:
+    """来源 IP 是否在网关白名单里（空名单放行所有来源）。"""
+    allowed = get("gateway_ip_allowlist") or []
+    if not allowed:
+        return True
+    try:
+        addr = ipaddress.ip_address(str(client_ip or "").split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    for item in allowed:
+        try:
+            network = ipaddress.ip_network(str(item), strict=False)
+        except ValueError:
+            continue
+        if addr.version == network.version and addr in network:
+            return True
+    return False
+
+
 def public() -> dict:
     return {"settings": snapshot(), "strategies": STRATEGIES, "defaults": DEFAULTS, "ranges": RANGES,
             "pools": DEFAULT_POOL_ORDER, "loopback": listen_is_loopback()}
+
+
+def route_for(model: str) -> dict:
+    """模型路由：把公开模型名解析成 {"pool": 池或空, "model": 上游真实模型名或空}。
+
+    支持两种写法：字符串（只指定池）和对象 {"pool": ..., "model": ...}（同时改写上游模型名）。
+    精确匹配优先；再尝试去掉 "公开模型/" 前缀后的模型名。
+    """
+    routes = get("gateway_model_routes") or {}
+    name = str(model or "").strip()
+    target = routes.get(name)
+    if target is None and "/" in name:
+        target = routes.get(name.split("/", 1)[1])
+    if isinstance(target, str):
+        return {"pool": target.strip().lower(), "model": ""}
+    if isinstance(target, dict):
+        return {"pool": str(target.get("pool") or "").strip().lower(),
+                "model": str(target.get("model") or "").strip()}
+    return {"pool": "", "model": ""}

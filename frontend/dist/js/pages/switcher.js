@@ -23,12 +23,29 @@ function swClientCard(c) {
         <span>已建档<b>${(c.slots || []).length}</b><small>快照按账号两代备份 + last</small></span>
         <span>登录态目录<b class="sm">${esc(c.live_dir)}</b><small>${c.installed ? '只在本机生效' : '这台机器没装这个客户端'}</small></span>
       </div>
+      ${swProfileRows(c)}
       ${slots || emptyBlock('还没有建档的账号：先在客户端登录账号，再点「为当前账号建档」', 'user')}
       <div class="form-foot"><span class="hint">${esc(c.note || '')}</span>
         ${c.marker ? `<button class="btn ghost" data-act="sw-rollback" data-key="${esc(c.key)}">${Icon('refresh', 14)}回滚到上一个账号</button>` : ''}
         <button class="btn primary" data-act="sw-snapshot" data-key="${esc(c.key)}">${Icon('user', 14)}为当前账号建档</button></div>
     </div>
   </div>`;
+}
+
+// 客户端内已保存的账号档案（百度搭子 DuMate 等多档案客户端）：可直接切换，不要求先建档
+function swProfileRows(client) {
+  const profiles = client.profiles || [];
+  if (!profiles.length) return '';
+  const rows = profiles.map(p => `<div class="channel">
+    <div class="row-main"><b>${esc(p.name || p.uid)}${p.active ? ' ' + tag('accent', '当前登录') : ''}</b>
+      <small>${esc(p.uid)} · ${p.has_cookies ? '已保存登录态' : '没有保存 Cookie'}</small></div>
+    ${p.active ? '' : (p.has_cookies
+      ? `<button class="btn sm primary" data-act="sw-switch" data-key="${esc(client.key)}" data-uid="${esc(p.uid)}"
+          data-name="${esc(client.name)}">${Icon('play', 12)}切换到此账号</button>`
+      : tag('orange', '缺少 Cookie，请重新登录'))}
+  </div>`).join('');
+  return `<div class="section-h" style="margin-top:14px"><span>客户端已保存的账号档案</span>
+    <span class="card-hint">在客户端里登录过的账号会自动出现在这里，可直接切换</span></div>${rows}`;
 }
 
 function swSlotRow(client, slot) {
@@ -63,7 +80,7 @@ async function pageSwitcher() {
         失败自动回滚。切换会关闭并重启客户端，里面的未保存内容可能丢失。
         快照可能有绑定本机与 Windows 用户的内容（DPAPI / safeStorage），换机器后无法还原。</p></div>
     </div>
-    ${installed.map(swClientCard).join('') || `<div class="card">${emptyBlock('没有检出可切换的客户端（Trae / WorkBuddy / CodeBuddy / Qoder / 豆包）', 'inbox')}</div>`}
+    ${installed.map(swClientCard).join('') || `<div class="card">${emptyBlock('没有检出可切换的客户端（Trae / WorkBuddy / CodeBuddy / Qoder / 豆包 / 百度搭子）', 'inbox')}</div>`}
     ${missingLine ? `<div class="card"><div class="card-b">${missingLine}</div></div>` : ''}`;
 }
 

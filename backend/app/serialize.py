@@ -5,11 +5,15 @@ from . import db
 
 
 def account(a) -> dict:
+    keys = a.keys()
     return {
         "id": a["id"], "platform": a["platform"], "alias": a["alias"], "status": a["status"],
         "last_checkin_at": db.iso(a["last_checkin_at"]), "created_at": db.iso(a["created_at"]),
         # 签到通道：'' 自动 / http / rpc / cdp / gui
-        "channel": a["channel"] if "channel" in a.keys() else "",
+        "channel": a["channel"] if "channel" in keys else "",
+        # P0：账号分组（一个分组名）与标签（字符串数组）
+        "group_name": (a["group_name"] if "group_name" in keys else "") or "",
+        "tags": db.loads(a["tags"], []) if "tags" in keys else [],
     }
 
 
@@ -76,8 +80,12 @@ def lottery_record(r) -> dict:
 
 
 def notification(r) -> dict:
+    keys = r.keys()
     return {
         "id": r["id"], "channel": r["channel"], "level": r["level"], "title": r["title"],
         "payload": r["payload"], "status": r["status"], "error": r["error"],
         "sent_at": db.iso(r["sent_at"]), "event": r["event"], "dedup_key": r["dedup_key"],
+        # F24：瞬时失败的自动重发计划（retry_at 为空表示不再自动重试）
+        "retry_at": db.iso(r["retry_at"]) if "retry_at" in keys else None,
+        "retry_count": int(r["retry_count"] or 0) if "retry_count" in keys else 0,
     }

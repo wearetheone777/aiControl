@@ -44,7 +44,10 @@ async function pageTasks() {
   }).join('');
   return `<div class="card">
     <div class="card-h"><span class="card-title">自动化任务</span>${head}
-      <button class="btn primary sm" data-act="new-task">${Icon('tasks', 14)}新建任务</button></div>
+      <span class="card-h-actions" style="display:flex;gap:6px">
+        <button class="btn sm ghost" data-act="export-task-runs-csv">${Icon('send', 13)}导出日志 CSV</button>
+        <button class="btn primary sm" data-act="new-task">${Icon('tasks', 14)}新建任务</button>
+      </span></div>
     <div style="padding-bottom:4px">${body || emptyBlock('还没有任务，点右上角「新建任务」', 'tasks')}</div>
   </div>`;
 }

@@ -19,7 +19,8 @@ class MockAdapter(BaseAdapter):
     verified = True
     capabilities = ("probe", "checkin", "claim", "balance", "reconcile", "lottery", "growth")
     # 成长中心演示值：子项 → (自动执行时发几个写请求, 到账积分)
-    GROWTH_DEMO = {"tasks": (2, 15), "travel": (2, 20), "makeup_card": (1, 0),
+    GROWTH_DEMO = {"tasks": (2, 15), "mp_tasks": (2, 10), "activities": (1, 20), "gifts": (1, 30),
+                   "travel": (2, 20), "buddy_adopt": (2, 300), "buddy_box": (1, 5), "makeup_card": (1, 0),
                    "streak_exchange": (1, 50), "blind_box": (1, 10)}
 
     def __init__(self, platform_key: str = "mock", credential: str | None = None, dry_run: bool = False):

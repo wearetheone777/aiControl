@@ -23,21 +23,22 @@ a = Analysis(
         # 真实签到适配器：工厂按平台名查表构造，静态分析看不到，显式列出防漏
         "app.adapters.base", "app.adapters.factory", "app.adapters.http", "app.adapters.credentials",
         "app.adapters.trae", "app.adapters.workbuddy", "app.adapters.qoder", "app.adapters.badazi",
-        "app.adapters.doubao", "app.adapters.lobsterai", "app.adapters.zhipu",
+        "app.adapters.doubao", "app.adapters.doubao_browser", "app.adapters.lobsterai", "app.adapters.zhipu",
+        "app.adapters.minimax", "app.adapters.codearts",
         "app.adapters.local", "app.adapters.generic", "app.adapters.client",
         # 任务体系：动作入口、成长中心设置、按账号的执行锁；积分中心的快照 / 趋势 / 待办；
         # 自定义平台与加密备份由面板按需调用，同样列出来防漏
         "app.services.runner", "app.services.growth_policy", "app.services.locks", "app.services.credit_service",
         "app.services.custom_service", "app.services.backup_service",
         # 通道层（P7）：宿主能力矩阵、通道选择、CDP 接管、界面点击、进程密钥、本机 RPC、截图留证
-        "app.services.host", "app.services.channel_service",
+        "app.services.host", "app.services.channel_service", "app.services.health",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
         # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到
         "app.gateway.server", "app.gateway.pool", "app.gateway.keys", "app.gateway.usage",
         "app.gateway.internal", "app.gateway.config",
         "app.gateway.upstreams.workbuddy", "app.gateway.upstreams.trae",
-        "app.gateway.upstreams.qoder", "app.gateway.upstreams.codearts",
+        "app.gateway.upstreams.qoder", "app.gateway.upstreams.codearts", "app.gateway.upstreams.badazi",
         # 登录态切换（P9）：快照库、六步流程、定位配置加载与身份探测按需 import
         "app.api.switcher", "app.switcher.profiles", "app.switcher.flow", "app.switcher.locator",
         "app.switcher.identity", "app.switcher.sync",

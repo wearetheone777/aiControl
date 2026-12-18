@@ -46,7 +46,7 @@ DONE_RESULTS = (*OK_RESULTS, UNSUPPORTED)
 _DETAIL_KEYS = ("points", "actionable", "notes", "failures", "earlier", "prize", "campaigns", "today_checked_in",
                 "today_credits", "edition", "expires_at", "expires_in_days", "gained_source",
                 # 通道：这次动作经的是哪条通道、从哪条回退过来的、留证截图
-                "channel", "fallback_from", "fallback_failed", "screenshot", "client_account")
+                "channel", "fallback_from", "fallback_failed", "screenshot", "client_account", "snapshot", "toast")
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
 _CAPABILITY = {"balance_sync": "balance", "reconcile": "checkin"}   # 动作名和适配器能力名不一致的在这里对应
@@ -90,7 +90,9 @@ def _from_record(a, row, skipped: bool = False) -> dict:
 def _after(a, res) -> None:
     """动作结果的副作用：续期拿到的新凭据回写账号库；登录失效、账号受限如实标记并发告警。"""
     if res.detail.get("credential_update"):
-        cs.save_credential(a, res.detail["credential_update"])
+        notes = cs.save_credential(a, res.detail["credential_update"])
+        if notes:
+            res.detail["snapshot"] = notes
     if res.result == "no_session" and not res.session_valid:
         cs.mark_status(a, "expired", res.message)
     elif res.result == "restricted":
@@ -238,6 +240,9 @@ def _lottery(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict]:
                                 message=r["message"], detail={"prize": r["prize"]})
         elif r.get("result") == "no_entry":
             res = AdapterResult(result=UNSUPPORTED, code="no_entry", message=r["message"])
+        elif r.get("result") in ("already", "inactive", "dry_run", "cooldown", "no_session", "restricted",
+                                 "channel_blocked"):
+            res = AdapterResult(result=r["result"], code=str(r.get("code") or ""), message=r.get("message", ""))
         elif r.get("message") == "积分不足":
             res = AdapterResult(result="inactive", code="no_points", message="积分不足，没有抽奖")
         else:

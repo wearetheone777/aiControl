@@ -16,3 +16,14 @@ def _no_background_report_check(monkeypatch):
     from app.services import task_service as ts
 
     monkeypatch.setattr(ts, "REPORT_CHECK_DELAY", 3600)
+
+
+@pytest.fixture(autouse=True)
+def _no_gateway_probe_job(monkeypatch):
+    """F46 的 5 分钟冷却测活、F24 的通知异步重试两个维护作业不挂进测试调度器：
+    前者会在慢机器上跑到一半的网关用例中途解除冷却，后者会往通知记录里插重发结果，
+    都会让断言随机翻车。两者都由各自的测试直接调函数验证。"""
+    from app.services import task_service as ts
+
+    monkeypatch.setattr(ts.Scheduler, "_restore_gateway_probe", lambda self: None)
+    monkeypatch.setattr(ts.Scheduler, "_restore_notify_retry", lambda self: None)

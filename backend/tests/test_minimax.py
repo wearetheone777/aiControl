@@ -1,0 +1,192 @@
+"""MiniMax Code 适配器测试：签名与接口形状来自 borncode-app/dsh-minimax-checkin（MIT），用 httpx.MockTransport 回放。"""
+import json
+import os
+import time
+from pathlib import Path
+
+os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
+os.environ["AICTRL_SEED"] = "0"
+
+from helpers import Fake  # noqa: E402
+
+from app.adapters import local, minimax  # noqa: E402
+from app.adapters.factory import get_adapter  # noqa: E402
+
+STATUS_PATH = "/minimax-cloud/api/v1/signin/status"
+CLAIM_PATH = "/minimax-cloud/api/v1/signin/claim"
+TOKEN_PATH = "/oauth2/token"
+STATUS = ("GET", STATUS_PATH)
+CLAIM = ("POST", CLAIM_PATH)
+TOKEN = ("POST", TOKEN_PATH)
+
+CRED = {"accessToken": "mm-access-1", "refreshToken": "mm-refresh-1",
+        "expiresAtMs": 4102444800000, "edition": "cn"}
+
+
+def ok(data):
+    return (200, {"base_resp": {"status_code": 0, "status_msg": ""}, "data": data})
+
+
+def panel(days, **extra):
+    return ok({"days": days, **extra})
+
+
+UNCLAIMED = [
+    {"day_no": 1, "points": 20, "bonus_points": 0, "status": 3, "is_today": False},
+    {"day_no": 2, "points": 20, "bonus_points": 0, "status": 2, "is_today": True},
+]
+CLAIMED = [
+    {"day_no": 1, "points": 20, "bonus_points": 0, "status": 3, "is_today": False},
+    {"day_no": 2, "points": 20, "bonus_points": 0, "status": 3, "is_today": True},
+]
+
+
+def mm(fake, **cred):
+    return get_adapter("minimax", credential=json.dumps({**CRED, **cred}), transport=fake)
+
+
+def test_signature_matches_reference_vector(monkeypatch):
+    monkeypatch.setattr(minimax, "_timezone_offset", lambda: "28800")
+    monkeypatch.setattr(minimax, "_os_name", lambda: "Windows")
+    monkeypatch.setattr(minimax, "SIGNATURE_SALT", "SALT")
+    signed, headers = minimax.signed_request(STATUS_PATH, "GET", "", "tok", time_ms=1797400000000)
+    assert signed == (STATUS_PATH + "?device_platform=web&biz_id=3&app_id=3001&version_code=22201"
+                      "&unix=1797400000000&timezone_offset=28800&is_desktop=1&desktop_version=3.1.14"
+                      "&sys_language=en&lang=en&device_id=0&os_name=Windows&browser_name=Chrome"
+                      "&user_id=0&screen_width=1920&screen_height=1080&client=desktop")
+    assert headers["x-signature"] == "d34745368f7f17edca4405e2d28b2d53"
+    assert headers["yy"] == "9fae06b1424cca46fb0346e21e48e46b"
+    # POST 时签名把请求体拼进去
+    _signed, post_headers = minimax.signed_request(CLAIM_PATH, "POST", "{}", "tok", time_ms=1797400000000)
+    assert post_headers["x-signature"] != headers["x-signature"]
+    assert post_headers["authorization"] == "Bearer tok" and post_headers["x-timestamp"] == "1797400000"
+
+
+def test_probe_reports_today_state_and_streak():
+    fake = Fake({STATUS: [panel(UNCLAIMED)]})
+    res = mm(fake).probe()
+    assert (res.result, res.detail["today_checked_in"], res.detail["streak"]) == ("ok", False, 1)
+    assert fake.requests[0][1] == "agent.minimax.cn" and fake.requests[0][2] == STATUS_PATH
+    assert "client=desktop" in fake.requests[0][5] and fake.headers()["authorization"] == "Bearer mm-access-1"
+
+
+def test_probe_reports_claimed_today():
+    fake = Fake({STATUS: [panel(CLAIMED)]})
+    res = mm(fake).probe()
+    assert (res.result, res.detail["today_checked_in"], res.detail["streak"]) == ("ok", True, 2)
+
+
+def test_checkin_claims_today_reward():
+    fake = Fake({STATUS: [panel(UNCLAIMED)],
+                 CLAIM: [ok({"claim_id": "c1", "claim_result": 1, "day_no": 2, "points": 20})]})
+    res = mm(fake).checkin()
+    assert (res.result, res.gained_points, res.writes, res.streak_days) == ("ok", 20, 1, 2)
+    assert fake.paths() == [STATUS_PATH, CLAIM_PATH]
+    assert fake.requests[1][4] == b"{}" and fake.requests[1][3]["x-signature"]
+
+
+def test_checkin_already_claimed_from_claim_result():
+    fake = Fake({STATUS: [panel(UNCLAIMED)],
+                 CLAIM: [ok({"claim_id": "c1", "claim_result": 2, "points": 0})]})
+    res = mm(fake).checkin()
+    assert res.result == "already"
+
+
+def test_checkin_already_skips_write_when_panel_says_claimed():
+    fake = Fake({STATUS: [panel(CLAIMED)]})
+    res = mm(fake).checkin()
+    assert res.result == "already" and CLAIM[1] not in fake.paths()
+
+
+def test_checkin_not_claimable_day_fails_without_write():
+    fake = Fake({STATUS: [panel([{"day_no": 1, "points": 0, "status": 4, "is_today": True}])]})
+    res = mm(fake).checkin()
+    assert (res.result, res.code) == ("failed", "not_claimable") and CLAIM[1] not in fake.paths()
+
+
+def test_dry_run_never_claims():
+    fake = Fake({STATUS: [panel(UNCLAIMED)]})
+    res = get_adapter("minimax", credential=json.dumps(CRED), transport=fake, dry_run=True).checkin()
+    assert res.result == "dry_run" and CLAIM[1] not in fake.paths()
+
+
+def test_401_refreshes_token_and_retries():
+    refreshed = {"access_token": "mm-access-2", "refresh_token": "mm-refresh-2", "expires_in": 43200,
+                 "token_type": "Bearer", "scope": "agent.default"}
+    fake = Fake({STATUS: [(401, {"error": "unauthorized"}), panel(UNCLAIMED)],
+                 TOKEN: [(200, refreshed)], CLAIM: [ok({"claim_result": 1, "points": 20})]})
+    res = mm(fake).checkin()
+    assert res.result == "ok" and res.gained_points == 20
+    assert TOKEN[1] in fake.paths()
+    update = res.detail["credential_update"]
+    assert (update["accessToken"], update["refreshToken"]) == ("mm-access-2", "mm-refresh-2")
+    assert fake.requests[1][1] == "account.minimax.cn"
+    assert b"grant_type=refresh_token" in fake.requests[1][4]
+    # 续期后的请求用新令牌
+    assert fake.headers(2)["authorization"] == "Bearer mm-access-2"
+
+
+def test_invalid_grant_marks_session_expired():
+    fake = Fake({STATUS: [(401, {"error": "unauthorized"})],
+                 TOKEN: [(400, {"error": "invalid_grant", "error_description": "refresh token no longer usable"})]})
+    res = mm(fake).probe()
+    assert (res.result, res.session_valid, res.code) == ("no_session", False, "401")
+
+
+def test_token_expiring_in_hours_is_not_refreshed_every_run():
+    """MiniMax accessToken 只有 12 小时；余量 30 分钟，12 小时有效期的令牌探测时不该触发续期。"""
+    fake = Fake({STATUS: [panel(UNCLAIMED)]})
+    fresh = {"accessToken": "mm-access-1", "refreshToken": "mm-refresh-1",
+             "expiresAtMs": int((time.time() + 12 * 3600) * 1000), "edition": "cn"}
+    res = mm(fake, **fresh).probe()
+    assert res.result == "ok" and TOKEN[1] not in fake.paths()
+
+
+def test_token_expiring_within_margin_refreshes_before_call():
+    fake = Fake({TOKEN: [(200, {"access_token": "mm-access-2", "refresh_token": "mm-refresh-2", "expires_in": 43200})],
+                 STATUS: [panel(UNCLAIMED)]})
+    soon = {"accessToken": "mm-access-1", "refreshToken": "mm-refresh-1",
+            "expiresAtMs": int((time.time() + 10 * 60) * 1000), "edition": "cn"}
+    res = mm(fake, **soon).probe()
+    assert res.result == "ok" and fake.paths() == [TOKEN[1], STATUS_PATH]
+    assert res.detail["credential_update"]["accessToken"] == "mm-access-2"
+
+
+def test_intl_edition_uses_io_endpoints():
+    fake = Fake({STATUS: [panel(UNCLAIMED)]})
+    res = mm(fake, edition="intl").probe()
+    assert res.result == "ok" and fake.requests[0][1] == "agent.minimax.io"
+
+
+def test_stale_refresh_token_is_not_written_when_client_rotated(tmp_path):
+    auth = tmp_path / "auth.json"
+    state = tmp_path / "auth-state.json"
+    auth.write_text(json.dumps({"schemaVersion": 1, "records": {"k": {
+        "accessToken": "a1", "refreshToken": "client-refreshed", "expiresAtMs": 1, "generation": 3}}}),
+        encoding="utf-8")
+    state.write_text(json.dumps({"schemaVersion": 2, "generation": 3}), encoding="utf-8")
+    assert local.save_minimax_auth(auth, "old-refresh", "a2", "r2", 123) is False
+    assert json.loads(auth.read_text(encoding="utf-8"))["records"]["k"]["accessToken"] == "a1"
+
+
+def test_refresh_writes_back_to_client_auth_store(tmp_path):
+    auth = tmp_path / "auth.json"
+    state = tmp_path / "auth-state.json"
+    auth.write_text(json.dumps({"schemaVersion": 1, "records": {"k": {
+        "accessToken": "a1", "refreshToken": "r1", "expiresAtMs": 1, "generation": 3,
+        "loginEpoch": "e1"}}}), encoding="utf-8")
+    state.write_text(json.dumps({"schemaVersion": 2, "generation": 3}), encoding="utf-8")
+    assert local.save_minimax_auth(auth, "r1", "a2", "r2", 123) is True
+    rec = json.loads(auth.read_text(encoding="utf-8"))["records"]["k"]
+    assert (rec["accessToken"], rec["refreshToken"], rec["expiresAtMs"], rec["generation"]) == ("a2", "r2", 123, 4)
+    assert json.loads(state.read_text(encoding="utf-8"))["generation"] == 4
+
+
+def test_local_import_reads_minimax_auth_file(tmp_path):
+    region = tmp_path / "auth" / "prod" / "cn" / "mcode-public"
+    region.mkdir(parents=True)
+    (region / "auth.json").write_text(json.dumps({"schemaVersion": 1, "records": {"k": {
+        "accessToken": "a1", "refreshToken": "r1", "expiresAtMs": 4102444800000}}}), encoding="utf-8")
+    cred = local.read_minimax(region / "auth.json")
+    assert (cred["accessToken"], cred["refreshToken"], cred["edition"]) == ("a1", "r1", "cn")
+    assert cred["authFile"] == str(region / "auth.json")

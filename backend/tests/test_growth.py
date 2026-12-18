@@ -33,6 +33,17 @@ REDEEM_SUMMARY = ("GET", G + "/redeem/summary")
 REDEEM = ("POST", G + "/redeem")
 CHANCES = ("GET", G + "/lottery/chances")
 DRAW = ("POST", G + "/lottery/draw")
+BANNER = ("GET", "/v2/activity/workbuddy/banner")
+PORTAL = "/portal/activity/tasks"
+GIFT_STATUS = ("POST", "/billing/meter/check-gift-claimed")
+GIFT_CLAIM = ("POST", "/billing/meter/claim-gift")
+COMP_STATUS = ("POST", "/billing/meter/compensation-status")
+COMP_CLAIM = ("POST", "/billing/meter/claim-compensation")
+BUDDY_QUOTA = ("GET", G + "/buddy/quota")
+BUDDY_INFO = ("GET", G + "/buddy/info")
+BUDDY_AGREEMENT = ("POST", G + "/buddy/agreement")
+BUDDY_FIRST = ("POST", G + "/buddy/first")
+BUDDY_OPEN = ("POST", G + "/buddy/open")
 RESOURCE = ("POST", "/billing/meter/get-user-resource-summary")
 WB_STATUS = ("POST", "/v2/billing/meter/checkin-activity-status")
 WB_CLAIM = ("POST", "/v2/billing/meter/daily-checkin")
@@ -274,13 +285,21 @@ def test_inspect_mode_only_sends_queries():
     routes = {TASKS: [ok({"tasks": [DONE_CHAT, FRESH]})], LEVEL_TASKS: [LEVEL_404],
               TRAVEL_STATUS: [ok({"state": "arrived", "record_id": 7})], STREAK: [ok(STREAK_BODY)],
               HEATMAP: [ok(HEATMAP_BODY)], REDEEM_SUMMARY: [ok({"starter_status": "available"})],
-              CHANCES: [ok({"balance": 2})]}
+              CHANCES: [ok({"balance": 2})],
+              BANNER: [ok({"activity_id": "campaign_reporter_2026"})],
+              ("GET", PORTAL): [ok({"tasks": [{"task_code": "t1", "title": "活动任务", "target_count": 1}],
+                                    "progress": [{"task_code": "t1", "progress": 1}]})],
+              GIFT_STATUS: [ok({"active": True, "claimed": False, "credit_num": 100})],
+              COMP_STATUS: [ok({"active": False, "claimed": True})],
+              BUDDY_QUOTA: [ok({"affordable": 1, "max_open_count": 1})],
+              BUDDY_INFO: [ok({"buddy": None})]}
     fake = Fake(routes)
     out = wb(fake).growth({key: "inspect" for key in workbuddy.GROWTH_ITEMS})
     assert set(out) == set(workbuddy.GROWTH_ITEMS)
     assert all(res.result == "already" and res.writes == 0 and res.detail["actionable"] for res in out.values())
     assert all("只查不做" in res.message for res in out.values())
-    assert posts(fake) == [] and all(row[0] == "GET" for row in fake.requests)
+    assert posts(fake) == [GIFT_STATUS[1], COMP_STATUS[1]] and all(
+        row[0] == "GET" or row[2] in (GIFT_STATUS[1], COMP_STATUS[1]) for row in fake.requests)
 
 
 def test_off_items_are_skipped_entirely():
@@ -362,10 +381,32 @@ def test_dry_run_growth_only_queries():
     assert (res.result, res.writes) == ("dry_run", 0) and posts(fake) == [] and "未发起写请求" in res.message
 
 
-def test_international_edition_has_no_growth_center_here():
-    fake = Fake({})
-    out = wb(fake, domain="workbuddy.ai").growth({"tasks": "auto"})
-    assert (out["tasks"].result, out["tasks"].code) == ("unsupported", "intl") and fake.requests == []
+def test_international_edition_growth_uses_code_status_and_skips_accept():
+    """国际版（www.workbuddy.ai）共用 /v2/activity/growth/*：任务字段是 code/status（available/completed），
+    没有接单接口，只领已完成奖励；Buddy 旅行接口返回空对象，记 inactive。"""
+    intl_task = {"task_id": 1, "code": "first_chat", "title": "完成一次对话", "status": "available"}
+    intl_done = {"task_id": 2, "code": "daily_chat", "title": "每日对话", "status": "completed"}
+    fake = Fake({TASKS: [ok({"tasks": [intl_task, intl_done]})],
+                 ("POST", G + "/tasks/daily_chat/claim"): [ok({"credit": 25})],
+                 RESOURCE: [ok({"TotalCredits": 75})],
+                 TRAVEL_STATUS: [ok({})],
+                 LEVEL_TASKS: [LEVEL_404]})
+    out = wb(fake, domain="workbuddy.ai").growth({"tasks": "auto", "travel": "auto"})
+    assert (out["tasks"].result, out["tasks"].gained_points, out["tasks"].writes) == ("ok", 25, 1)
+    assert ACCEPT[1] not in fake.paths()                       # 国际版不调接单接口
+    assert fake.paths()[:2] == [TASKS[1], "/v2/activity/growth/tasks/daily_chat/claim"]
+    assert (out["travel"].result, out["travel"].code) == ("inactive", "no_travel")
+
+
+def test_international_edition_growth_nothing_to_claim_sends_no_writes():
+    intl_task = {"task_id": 1, "code": "first_chat", "title": "完成一次对话", "status": "available"}
+    fake = Fake({TASKS: [ok({"tasks": [intl_task]})], LEVEL_TASKS: [LEVEL_404],
+                 BUDDY_QUOTA: [ok({"affordable": 0, "balance": 0, "cost_per_open": 10, "max_open_count": 5})],
+                 CHANCES: [ok({"balance": 0})]})
+    out = wb(fake, domain="workbuddy.ai").growth({"tasks": "auto", "mp_tasks": "auto", "buddy_box": "inspect",
+                                                   "blind_box": "inspect"}, max_writes=0)
+    assert all(res.writes == 0 for res in out.values()) and posts(fake) == []
+    assert out["tasks"].result == "already" and out["mp_tasks"].result == "already"
 
 
 def test_missing_credential_is_a_configuration_problem():
@@ -393,3 +434,109 @@ def test_status_query_refusal_is_reported_before_auth_failure():
     res = wb(fake).probe()
     assert (res.result, res.session_valid) == ("restricted", True)
     assert ("/v2/plugin/auth/token/refresh") not in fake.paths()
+
+
+# ---------------------------------------------------------------- 小程序任务 / 活动任务 / 礼包补偿 / Buddy 盲盒
+def test_mp_tasks_uses_miniprogram_channel_and_claims():
+    fake = Fake({TASKS: [ok({"tasks": [DONE_CHAT]})],
+                 ("POST", G + "/tasks/daily_chat/claim"): [ok({"credit": 100})],
+                 ACCEPT: [ok({"results": []})], RESOURCE: [ok({"TotalCredits": 1500})]})
+    res = wb(fake).growth({"mp_tasks": "auto"})["mp_tasks"]
+    assert (res.result, res.gained_points) == ("ok", 100)
+    assert fake.headers(0)["x-client-platform"] == "miniprogram"
+    assert fake.paths()[0] == TASKS[1] and fake.paths()[1] == "/v2/activity/growth/tasks/daily_chat/claim"
+
+
+def test_mp_tasks_unavailable_channel_is_inactive():
+    fake = Fake({TASKS: [(403, {"msg": "forbidden"})]})
+    res = wb(fake).growth({"mp_tasks": "auto"})["mp_tasks"]
+    assert (res.result, res.code) == ("inactive", "mp_unavailable")
+
+
+def test_activities_claims_only_completed_portal_tasks():
+    fake = Fake({BANNER: [ok({"activity_id": "campaign_x", "action": {"url": "https://x/?activity_code=campaign_y"}})],
+                 ("GET", PORTAL): [ok({"tasks": [
+                     {"task_code": "done_one", "title": "已完成", "target_count": 1, "reward_credit": 50},
+                     {"task_code": "wip", "title": "进行中", "target_count": 3, "reward_credit": 10}],
+                     "progress": [{"task_code": "done_one", "progress": 1},
+                                  {"task_code": "wip", "progress": 1}]}),
+                     ok({"tasks": [], "progress": []})],
+                 ("POST", f"{PORTAL}/done_one/claim"): [ok({"credit": 50})],
+                 RESOURCE: [ok({"TotalCredits": 1550})]})
+    res = wb(fake).growth({"activities": "auto"})["activities"]
+    assert (res.result, res.gained_points, res.writes) == ("ok", 50, 1)
+    assert "领活动「已完成」+50 积分" in res.message
+    assert all(row[3].get("x-client-platform") == "miniprogram" for row in fake.requests if row[2].startswith(PORTAL))
+
+
+def test_activities_nothing_ready_is_already():
+    fake = Fake({BANNER: [ok({"activity_id": "campaign_x"})],
+                 ("GET", PORTAL): [ok({"tasks": [{"task_code": "wip", "title": "进行中", "target_count": 3}],
+                                       "progress": [{"task_code": "wip", "progress": 1}]})]})
+    res = wb(fake).growth({"activities": "auto"})["activities"]
+    assert (res.result, res.writes) == ("already", 0)
+
+
+def test_gifts_claims_active_unclaimed_items():
+    fake = Fake({GIFT_STATUS: [ok({"active": True, "claimed": False, "credit_num": 100})],
+                 GIFT_CLAIM: [ok({"credit": 100})],
+                 COMP_STATUS: [ok({"active": True, "claimed": False, "credit_num": 50})],
+                 COMP_CLAIM: [ok({"credit": 50})], RESOURCE: [ok({"TotalCredits": 1650})]})
+    res = wb(fake).growth({"gifts": "auto"})["gifts"]
+    assert (res.result, res.gained_points, res.writes) == ("ok", 150, 2)
+    assert "领新手礼包 +100 积分" in res.message and "领补偿积分 +50 积分" in res.message
+
+
+def test_gifts_nothing_to_claim_is_already():
+    fake = Fake({GIFT_STATUS: [ok({"active": True, "claimed": True})],
+                 COMP_STATUS: [ok({"active": False, "claimed": False})]})
+    res = wb(fake).growth({"gifts": "auto"})["gifts"]
+    assert (res.result, res.writes) == ("already", 0) and posts(fake) == [GIFT_STATUS[1], COMP_STATUS[1]]
+
+
+def test_buddy_box_opens_once_when_energy_enough():
+    fake = Fake({BUDDY_QUOTA: [ok({"affordable": 2, "max_open_count": 2})],
+                 BUDDY_OPEN: [ok({"buddy": "小新"})]})
+    res = wb(fake).growth({"buddy_box": "auto"})["buddy_box"]
+    assert (res.result, res.writes) == ("ok", 1)
+    assert json.loads(fake.requests[1][4]) == {"count": 1, "client_token": fake.requests[1][4].decode().split('"client_token":"')[1].split('"')[0]}
+    assert "开 Buddy 盲盒获得：小新" in res.message
+
+
+def test_buddy_box_skips_when_not_enough_energy():
+    fake = Fake({BUDDY_QUOTA: [ok({"affordable": 0, "max_open_count": 1})]})
+    res = wb(fake).growth({"buddy_box": "auto"})["buddy_box"]
+    assert res.result == "already" and posts(fake) == []
+
+
+# ---------------------------------------------------------------- 领养 Buddy
+def test_buddy_adopt_skips_when_already_has_buddy():
+    fake = Fake({BUDDY_INFO: [ok({"buddy": {"id": 1, "name": "小橘"}})]})
+    res = wb(fake).growth({"buddy_adopt": "inspect"})["buddy_adopt"]
+    assert res.result == "already" and "小橘" in res.message and posts(fake) == []
+
+
+def test_buddy_adopt_inspect_only_queries():
+    fake = Fake({BUDDY_INFO: [ok({"buddy": None})]})
+    res = wb(fake).growth({"buddy_adopt": "inspect"})["buddy_adopt"]
+    assert res.result == "already" and res.detail.get("actionable") and res.writes == 0 and posts(fake) == []
+
+
+def test_buddy_adopt_agrees_then_adopts():
+    fake = Fake({BUDDY_INFO: [ok({"buddy": None})],
+                 BUDDY_AGREEMENT: [ok({})],
+                 BUDDY_FIRST: [ok({"credit": 300, "energy": 8})],
+                 RESOURCE: [ok({"TotalCredits": 1300})]})
+    res = wb(fake).growth({"buddy_adopt": "auto"})["buddy_adopt"]
+    assert (res.result, res.gained_points, res.writes) == ("ok", 300, 2)
+    assert json.loads(fake.requests[1][4]) == {"agree": True}
+    assert json.loads(fake.requests[2][4]) == {}
+    assert "领养 Buddy 成功" in res.message and res.points_after == 1300
+
+
+def test_buddy_adopt_threshold_not_met_is_skipped():
+    fake = Fake({BUDDY_INFO: [ok({"buddy": None})],
+                 BUDDY_AGREEMENT: [ok({})],
+                 BUDDY_FIRST: [(400, {"code": 40001, "msg": "first_buddy task not completed yet"})]})
+    res = wb(fake).growth({"buddy_adopt": "auto"})["buddy_adopt"]
+    assert (res.result, res.code) == ("already", "threshold") and "门槛" in res.message

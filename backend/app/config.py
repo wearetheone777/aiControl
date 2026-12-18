@@ -62,6 +62,11 @@ LISTEN_PORT = int(os.getenv("AICTRL_LISTEN_PORT", "0") or 0)
 # 安卓端由原生壳生成并随页面 URL 传入——手机上其他 App 同样能访问 127.0.0.1。
 API_TOKEN = os.getenv("AICTRL_TOKEN", "")
 
+# 允许的 Host 头（逗号分隔的 host 或 host:port）。留空不限制；设置后只接受列表里的 Host
+# 与环回地址（127.0.0.1 / localhost / ::1），防 DNS 重绑定。反向代理后面部署时填对外域名。
+ALLOWED_HOSTS = tuple(value.strip().lower() for value in os.getenv("AICTRL_ALLOWED_HOSTS", "").split(",")
+                      if value.strip())
+
 # 鉴权模式：single 保持原来的本地行为；multi 启用登录、会话与 owner 隔离。
 # 桌面端与 APK 不设这个变量，恒为 single。
 AUTH_MODE = os.getenv("AICTRL_AUTH", "single").strip().lower()

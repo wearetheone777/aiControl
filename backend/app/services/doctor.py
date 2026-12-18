@@ -1,0 +1,342 @@
+"""运行环境自检：把"平台接口没问题、是本机配置坏了"这类问题先暴露出来。
+
+只做只读检查，不改数据库、不创建密钥、不发网络请求（客户端探测也只读文件/进程）。
+结果是分级列表，任一项 fail 时 CLI 返回非 0；面板 / 接口拿到的是同一份结构。
+
+检查项：
+  数据目录可写与磁盘余量；SQLite quick_check 与老库待补列；
+  .secret.key 是否在、能否加解密；账号凭据能否用本机密钥解开；
+  宿主能力、检出客户端、登录态切换配置；通知渠道配置与最近失败；
+  启用任务、待补跑、今日签到覆盖；网关监听与 Key；截图留证体积；时区/鉴权模式。
+"""
+from __future__ import annotations
+
+import os
+import shutil
+from datetime import timedelta
+from pathlib import Path
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from .. import config, db, security
+from ..channels import evidence
+from ..gateway import config as gateway_config
+from . import host, notifier
+
+MIN_FREE_BYTES = 200 * 1024 * 1024
+SCREENSHOT_WARN_BYTES = 500 * 1024 * 1024
+
+
+def _strip(text: str | None) -> str:
+    return (text or "").strip()
+
+
+def _data_dir(checks: list[dict]) -> None:
+    path = Path(config.DATA_DIR)
+    try:
+        free = shutil.disk_usage(str(path)).free
+    except OSError as e:
+        checks.append(_item("data_dir", "fail", "数据目录", f"{path} 不可访问：{e}",
+                            "检查 AICTRL_DATA_DIR 是否存在、当前用户有没有权限"))
+        return
+    if not os.access(str(path), os.W_OK):
+        checks.append(_item("data_dir", "fail", "数据目录", f"{path} 不可写",
+                            "换一个可写目录，或用有权限的用户运行"))
+        return
+    level, hint = "ok", ""
+    if free < MIN_FREE_BYTES:
+        level = "warn"
+        hint = "磁盘剩余不足 200 MB，数据库和截图写入可能失败"
+    checks.append(_item("data_dir", level, "数据目录", f"{path}（剩余 {free / 1024 / 1024:.0f} MB）", hint))
+
+
+def _secret_key(checks: list[dict]) -> bool:
+    """返回密钥是否可用。不可用时后续依赖解密的检查跳过，避免误判成"凭据全坏"。"""
+    accounts = db.scalar("SELECT COUNT(*) FROM accounts") or 0
+    has_credential = int(db.scalar(
+        "SELECT COUNT(*) FROM accounts WHERE credential_ref IS NOT NULL AND credential_ref != ''") or 0)
+    if not config.SECRET_KEY_PATH.exists():
+        level = "fail" if has_credential else "warn"
+        checks.append(_item("secret_key", level, "加密密钥",
+                            f"{config.SECRET_KEY_PATH} 不存在" + (f"，但已有 {has_credential} 个账号凭据" if has_credential else ""),
+                            "首次启动会自动生成；如果是从别的机器搬来的数据目录，必须同时带上原来的 .secret.key，否则凭据解不开"))
+        return False
+    try:
+        key = config.SECRET_KEY_PATH.read_bytes().strip()
+        fernet = Fernet(key)
+        token = fernet.encrypt(b"doctor")
+        if fernet.decrypt(token) != b"doctor":
+            raise InvalidToken("roundtrip")
+    except (OSError, ValueError, InvalidToken) as e:
+        checks.append(_item("secret_key", "fail", "加密密钥",
+                            f"{config.SECRET_KEY_PATH} 不可用：{type(e).__name__}",
+                            "恢复原来的 .secret.key；没有备份时只能重新填写全部账号凭据和通知密钥"))
+        return False
+    checks.append(_item("secret_key", "ok", "加密密钥", f"{config.SECRET_KEY_PATH} 可读写，加解密往返正常",
+                        "" if accounts else "目前还没有账号"))
+    return True
+
+
+def _database(checks: list[dict]) -> None:
+    try:
+        row = db.conn().execute("PRAGMA quick_check").fetchone()
+        result = str(row[0]) if row else ""
+        tables = int(db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'") or 0)
+        pending = db.pending_columns()
+    except Exception as e:                     # sqlite3 的错误类型随场景不同，统一报出来
+        checks.append(_item("database", "fail", "数据库", f"打不开或检查失败：{type(e).__name__}: {e}",
+                            "确认数据目录里 aicontrol.db 没有损坏；必要时从备份恢复"))
+        return
+    if result.lower() != "ok":
+        checks.append(_item("database", "fail", "数据库", f"PRAGMA quick_check 返回 {result or '空'}",
+                            "数据库可能损坏：先停止服务并备份 aicontrol.db，再从备份恢复"))
+        return
+    if pending:
+        checks.append(_item("database", "warn", "数据库",
+                            f"quick_check 正常，{tables} 张表；有 {len(pending)} 个待补列：{'、'.join(pending[:5])}",
+                            "重启服务会自动补列；如果反复出现，检查数据库是否只读"))
+        return
+    checks.append(_item("database", "ok", "数据库", f"quick_check 正常，{tables} 张表，结构已是最新", ""))
+
+
+def _credentials(checks: list[dict], key_ok: bool) -> None:
+    if not key_ok:
+        checks.append(_item("credentials", "warn", "账号凭据", "密钥不可用，跳过凭据解密检查",
+                            "先修复 .secret.key，再跑一次 doctor"))
+        return
+    accounts = db.all("SELECT id, alias, credential_ref FROM accounts ORDER BY id")
+    if not accounts:
+        checks.append(_item("credentials", "ok", "账号凭据", "还没有账号", "在面板或命令行添加账号后再检查"))
+        return
+    broken, missing = [], []
+    for a in accounts:
+        ref = _strip(a["credential_ref"])
+        if not ref:
+            missing.append(a["alias"] or f"#{a['id']}")
+            continue
+        # decrypt 对解不开的密文会原样返回：只有"看起来是密文、解出来还是原文"才算坏
+        if security.is_ciphertext(ref) and security.decrypt(ref) == ref:
+            broken.append(a["alias"] or f"#{a['id']}")
+    if broken:
+        checks.append(_item("credentials", "fail", "账号凭据",
+                            f"{len(broken)} 个账号的凭据解不开：{'、'.join(broken[:3])}"
+                            + ("等" if len(broken) > 3 else ""),
+                            "多半是数据目录换过机器但没带 .secret.key；恢复原密钥，或重新填写这些账号的凭据"))
+        return
+    message = f"{len(accounts)} 个账号，凭据均可解密"
+    if missing:
+        message += f"；{len(missing)} 个账号没有填凭据（走客户端通道或还没配置）"
+    checks.append(_item("credentials", "ok", "账号凭据", message, ""))
+
+
+def _host(checks: list[dict], include_host: bool) -> None:
+    if not include_host:
+        return
+    try:
+        form = host.form()
+        caps = host.capabilities()
+        present = host.client_list()
+        installed = [c["name"] for c in present if c.get("installed")]
+        available = [host.CAPABILITIES[key][0] for key, ok in caps.items() if ok]
+    except Exception as e:
+        checks.append(_item("host", "warn", "宿主能力", f"探测失败：{type(e).__name__}: {e}",
+                            "这台机器上的客户端/进程信息可能读不全，不影响 HTTP 签到"))
+        return
+    hint = ""
+    level = "ok"
+    if form in (host.DESKTOP, host.BROWSER) and not installed:
+        level, hint = "warn", "没有检出可接管的 AI 客户端；只使用 HTTP 适配器时这是正常的"
+    checks.append(_item("host", level, "宿主能力",
+                        f"运行形态：{form}；可用：{'、'.join(available) or '无'}；"
+                        f"检出客户端：{'、'.join(installed) or '无'}", hint))
+
+    try:
+        from ..switcher import locator
+        specs = locator.all()
+        installed_switch = [spec["name"] for spec in specs.values() if locator.installed(spec)]
+    except Exception as e:
+        checks.append(_item("switcher", "warn", "登录态切换", f"定位配置读取失败：{type(e).__name__}",
+                            "检查 app/switcher/clients 与数据目录 switcher-clients 下的 JSON"))
+        return
+    if not installed_switch:
+        checks.append(_item("switcher", "warn", "登录态切换", "没有检出支持切换的客户端",
+                            "只使用 HTTP / 浏览器通道时可以忽略"))
+    else:
+        checks.append(_item("switcher", "ok", "登录态切换",
+                            f"{len(installed_switch)} 个客户端可切换：{'、'.join(installed_switch[:5])}"
+                            + ("等" if len(installed_switch) > 5 else ""), ""))
+
+
+def _notify(checks: list[dict]) -> None:
+    try:
+        configured = [ch.name for ch in notifier.CHANNELS if ch.configured()]
+    except Exception as e:
+        checks.append(_item("notify", "warn", "通知渠道", f"渠道配置读取失败：{type(e).__name__}: {e}", ""))
+        configured = []
+    if not configured:
+        checks.append(_item("notify", "warn", "通知渠道", "没有配置任何通知渠道",
+                            "签到失败、登录失效和日报都不会推送到手机/邮箱；在「通知与平台」里至少配一个"))
+    else:
+        checks.append(_item("notify", "ok", "通知渠道", f"已配置 {len(configured)} 个：{'、'.join(configured)}", ""))
+    try:
+        since = (config.now() - timedelta(days=1)).isoformat(sep=" ")
+        failed = int(db.scalar(
+            "SELECT COUNT(*) FROM notifications WHERE status = 'failed' AND COALESCE(sent_at, '') >= ?",
+            (since,)) or 0)
+    except Exception:
+        failed = 0
+    if failed:
+        checks.append(_item("notify_failed", "warn", "最近发送失败", f"过去 24 小时有 {failed} 条通知发送失败",
+                            "到「通知记录」里看失败原因，必要时重新发送测试消息"))
+
+
+def _backups(checks: list[dict]) -> None:
+    """自动备份（P14）：是否开启、最近一份多大 / 多久前、目录里有多少份。只读目录，不触发备份。"""
+    try:
+        from . import backup_service, settings as st
+        when = st.auto_backup_time()
+        files = backup_service.list_backups()
+    except Exception as e:
+        checks.append(_item("backup", "warn", "自动备份", f"备份目录读取失败：{type(e).__name__}: {e}", ""))
+        return
+    if not when:
+        msg = f"未开启定时备份" + (f"（backups/ 下已有 {len(files)} 份自动备份）" if files else "")
+        checks.append(_item("backup", "warn", "自动备份", msg,
+                            "在「通知与平台 → 备份与迁移」里设一个每日自动备份时间；换机器 / 误删时能还原"))
+        return
+    folder = backup_service.backups_dir()
+    size = sum(f["size"] for f in files)
+    checks.append(_item("backup", "ok", "自动备份",
+                        f"每天 {when[0]:02d}:{when[1]:02d} 自动备份，保留最近 {backup_service.auto_keep()} 份；"
+                        f"当前 {len(files)} 份，{size / 1024:.0f} KB（目录 {folder}）", ""))
+
+
+def _tasks(checks: list[dict]) -> None:
+    rows = db.all("SELECT id, name, enabled, next_run, retry_at FROM tasks ORDER BY id")
+    enabled = [t for t in rows if t["enabled"]]
+    waiting = [t for t in enabled if _strip(t["retry_at"])]
+    if not enabled:
+        checks.append(_item("tasks", "warn", "定时任务", "没有启用中的任务",
+                            "签到不会被自动调度；在「任务」页启用或新建一个"))
+    else:
+        upcoming = [t["next_run"] for t in enabled if _strip(t["next_run"])]
+        checks.append(_item("tasks", "ok", "定时任务",
+                            f"{len(enabled)} 个任务启用中" + (f"，最近一次 {min(upcoming)}" if upcoming else "，暂无排期"),
+                            ""))
+    if waiting:
+        checks.append(_item("task_retry", "warn", "待补跑",
+                            f"{len(waiting)} 个任务在等补跑：{'、'.join(t['name'] for t in waiting[:3])}"
+                            + ("等" if len(waiting) > 3 else ""),
+                            "确认服务持续运行；补跑时间写在数据库里，重启后不会丢"))
+    try:
+        active = int(db.scalar("SELECT COUNT(*) FROM accounts WHERE status = 'active'") or 0)
+        done = int(db.scalar(
+            "SELECT COUNT(DISTINCT account_id) FROM checkin_records WHERE checkin_date = ? "
+            "AND result IN ('ok', 'already', 'inactive')", (config.today().isoformat(),)) or 0)
+    except Exception:
+        active = done = 0
+    if active:
+        checks.append(_item("today", "ok" if done else "warn", "今日签到",
+                            f"{done}/{active} 个活跃账号今天已有结论" if done else f"{active} 个活跃账号今天还没有结论",
+                            "" if done else "如果任务还没到点可以忽略；到点后仍为空，检查任务是否启用"))
+
+
+def _gateway(checks: list[dict]) -> None:
+    try:
+        enabled = gateway_config.enabled()
+        loopback = gateway_config.listen_is_loopback()
+        keys = int(db.scalar("SELECT COUNT(*) FROM gateway_keys WHERE enabled = 1") or 0)
+    except Exception as e:
+        checks.append(_item("gateway", "warn", "API 网关", f"配置读取失败：{type(e).__name__}: {e}", ""))
+        return
+    if not enabled:
+        checks.append(_item("gateway", "ok", "API 网关", "未启用", "需要时在「API 网关」页打开"))
+        return
+    if not loopback and not keys:
+        checks.append(_item("gateway", "fail", "API 网关",
+                            f"监听 {config.LISTEN_HOST}（非环回）且没有启用的 Key",
+                            "对外监听必须至少启用一个网关 Key，否则 /gateway 请求会被拒绝"))
+    elif not loopback:
+        checks.append(_item("gateway", "warn", "API 网关",
+                            f"监听 {config.LISTEN_HOST}（非环回），已启用 {keys} 个 Key",
+                            "确认前面有 TLS 反向代理；明文 HTTP 会把 Key 和对话内容暴露在网络上"))
+    elif not keys:
+        checks.append(_item("gateway", "warn", "API 网关",
+                            "已启用但没有 Key：仅允许本机无鉴权访问",
+                            "如果同机其他程序也能访问 127.0.0.1，建议创建一个 Key"))
+    else:
+        checks.append(_item("gateway", "ok", "API 网关",
+                            f"已启用，本机监听，{keys} 个 Key", ""))
+
+
+def _screenshots(checks: list[dict]) -> None:
+    try:
+        root = evidence.root()
+        if not root.exists():
+            checks.append(_item("screenshots", "ok", "截图留证", "还没有截图", ""))
+            return
+        files = [p for p in root.rglob("*.png") if p.is_file()]
+        size = sum(p.stat().st_size for p in files)
+    except OSError as e:
+        checks.append(_item("screenshots", "warn", "截图留证", f"目录读取失败：{e}", ""))
+        return
+    level = "warn" if size > SCREENSHOT_WARN_BYTES else "ok"
+    checks.append(_item("screenshots", level, "截图留证",
+                        f"{len(files)} 张，{size / 1024 / 1024:.1f} MB（目录 {root}）",
+                        "超过 500 MB 时检查清理是否正常" if level == "warn" else ""))
+
+
+def _auth(checks: list[dict]) -> None:
+    loopback = str(config.LISTEN_HOST or "127.0.0.1") in ("127.0.0.1", "localhost", "::1")
+    if config.AUTH_MODE != "multi":
+        checks.append(_item("auth", "ok", "鉴权模式", "single（单用户，无登录页）",
+                            "" if loopback or config.API_TOKEN else "single 模式监听非环回地址时必须设置 AICTRL_TOKEN"))
+        return
+    try:
+        users = int(db.scalar("SELECT COUNT(*) FROM users") or 0)
+    except Exception:
+        users = 0
+    if not users:
+        hint = "首次访问会要求初始化管理员"
+        level = "warn"
+    else:
+        hint, level = "", "ok"
+    if not loopback and not config.SETUP_TOKEN and not users:
+        level = "warn"
+        hint = ("对外监听且没有设置 AICTRL_SETUP_TOKEN：服务刚启动时可能被别人抢先初始化管理员；"
+                "建议设置 SETUP_TOKEN 再启动")
+    checks.append(_item("auth", level, "鉴权模式",
+                        f"multi（多用户），已有 {users} 个用户" if users else "multi（多用户），还没有管理员", hint))
+
+
+def _clock(checks: list[dict]) -> None:
+    checks.append(_item("clock", "ok", "时区与时间",
+                        f"{config.TIMEZONE}，当前 {config.now():%Y-%m-%d %H:%M:%S}",
+                        ""))
+
+
+def _item(key: str, level: str, title: str, message: str, hint: str = "") -> dict:
+    return {"key": key, "level": level, "title": title, "message": message, "hint": hint}
+
+
+def run(include_host: bool = True) -> dict:
+    """跑一遍检查。include_host=False 用于测试或不需要探测本机客户端的环境。"""
+    checks: list[dict] = []
+    _data_dir(checks)
+    key_ok = _secret_key(checks)
+    _database(checks)
+    _credentials(checks, key_ok)
+    if include_host:
+        _host(checks, True)
+    _notify(checks)
+    _backups(checks)
+    _tasks(checks)
+    _gateway(checks)
+    _screenshots(checks)
+    _auth(checks)
+    _clock(checks)
+    summary = {"ok": 0, "warn": 0, "fail": 0}
+    for item in checks:
+        summary[item["level"]] = summary.get(item["level"], 0) + 1
+    return {"ok": summary["fail"] == 0, "generated_at": db.now(),
+            "host": host.form(), "summary": summary, "checks": checks}

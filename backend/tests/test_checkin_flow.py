@@ -134,13 +134,13 @@ def test_task_treats_no_activity_as_done_and_cooldown_as_pending(monkeypatch):
                  WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": 5}})]})
     route_all(monkeypatch, fake)
     add("qoder", {"token": "q1", "edition": "cn"})
-    add("workbuddy", {**WB, "domain": "workbuddy.ai"})      # 国际版：没有签到活动
+    add("workbuddy", {**WB, "domain": "workbuddy.ai"})      # 国际版同一组接口：活动未开启按 inactive 处理
     task_id = db.insert("tasks", {
         "name": "每日签到", "cron": "0 8 * * *", "enabled": 1,
         "adapter_actions": json.dumps([{"platform": "all", "action": "checkin"}]), "created_at": db.now()})
     r = ts.run_task(task_id)
     assert (r["ok"], r["failed"], r["status"]) == (1, 1, "partial")
-    assert "到点再领" in r["log"] and "国际版没有每日签到活动" in r["log"]
+    assert "到点再领" in r["log"] and "签到活动未开启" in r["log"]
 
 
 # ---------------------------------------------------------------- 凭据
@@ -266,11 +266,11 @@ def test_platform_catalog_marks_real_adapters(client):
     # P6 接入的三个平台：都有真实适配器；豆包走浏览器登录，有道 LobsterAI 可从桌面端导入
     for key in ("doubao", "zhipu", "youdao"):
         assert plats[key]["real"] is True and plats[key]["tier"] == "A", key
-    assert plats["doubao"]["local_import"] is False and plats["youdao"]["local_import"] is True
-    assert plats["minimax"]["real"] is False and plats["minimax"]["verified"] is True and plats["minimax"]["tier"] == "B"
+    assert plats["doubao"]["local_import"] is True and plats["youdao"]["local_import"] is True
+    assert plats["minimax"]["real"] is True and plats["minimax"]["verified"] is True and plats["minimax"]["tier"] == "A"
     assert plats["kimi"]["tier"] == "none" and plats["kimi"]["tier_label"] == "无签到机制"
     assert plats["qoder"]["editions"]["intl"]["checkin"] is True
-    assert plats["workbuddy"]["editions"]["intl"]["checkin"] is False
+    assert plats["workbuddy"]["editions"]["intl"]["checkin"] is True
 
 
 def test_probe_endpoint_is_read_only(client, monkeypatch):

@@ -8,6 +8,14 @@
   history.replaceState(null, '', u.pathname + u.search + u.hash);
 })();
 
+// CSV 导出用的查询串：空值不拼
+function csvQuery(obj) {
+  const q = new URLSearchParams();
+  Object.entries(obj || {}).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') q.set(k, v); });
+  const s = q.toString();
+  return s ? '?' + s : '';
+}
+
 // 统一 API 封装
 const API = {
   async req(path, opts = {}) {
@@ -44,11 +52,22 @@ const API = {
   platforms: () => API.get('/api/dashboard/platforms'),
   accounts: () => API.get('/api/accounts'),
   addAccount: body => API.post('/api/accounts', body),
+  accountGroups: () => API.get('/api/accounts/groups'),
+  batchAccounts: body => API.post('/api/accounts/batch', body),
+  trashList: () => API.get('/api/accounts/trash'),
+  trashRestore: id => API.post('/api/accounts/trash/' + id + '/restore', {}),
+  trashPurge: id => API.post('/api/accounts/trash/' + id + '/purge', {}),
+  trashPurgeAll: () => API.post('/api/accounts/trash/purge-all', {}),
   updateAccount: (id, body) => API.put('/api/accounts/' + id, body),
   probeAccount: id => API.post(`/api/accounts/${id}/probe`),
+  accountPoints: (id, days) => API.get(`/api/accounts/${id}/points` + csvQuery({ days })),
   refreshAccount: id => API.post(`/api/accounts/${id}/refresh`),
   scanLocal: platform => API.get('/api/import/scan?platform=' + encodeURIComponent(platform)),
+  scanAllLocal: () => API.get('/api/import/scan-all'),
   importLocal: body => API.post('/api/accounts/import', body),
+  importBatch: body => API.post('/api/accounts/import-batch', body),
+  accountsCsv: () => API.get('/api/accounts.csv'),
+  taskRunsCsv: (taskId, days) => API.get('/api/tasks/runs.csv' + csvQuery({ task_id: taskId, days })),
   startLogin: body => API.post('/api/login/start', body),
   loginStatus: id => API.get('/api/login/status?session_id=' + encodeURIComponent(id)),
   loginCallback: (id, url) => API.post('/api/login/callback', { session_id: id, url }),
@@ -56,6 +75,12 @@ const API = {
   checkins: id => API.get('/api/checkins' + (id ? '?account_id=' + id : '')),
   runCheckin: id => API.post('/api/checkins/run' + (id ? '?account_id=' + id : '')),
   ledger: () => API.get('/api/credits/ledger'),
+  ledgerCsv: (id, days) => API.get('/api/credits/ledger.csv' + csvQuery({ account_id: id, days })),
+  checkinsCsv: (id, days) => API.get('/api/checkins.csv' + csvQuery({ account_id: id, days })),
+  resendNotify: id => API.post('/api/notify/resend', { id }),
+  autoBackups: () => API.get('/api/backup/auto'),
+  runAutoBackup: () => API.post('/api/backup/auto'),
+  restoreAutoBackup: (filename, mode) => API.post('/api/backup/auto/restore', { filename, mode }),
   expiries: () => API.get('/api/credits/expiries'),
   // 余额趋势：accountId 传空是全部账号合计，days 是 7 / 14 / 30
   creditTrend: (accountId, days) => API.get('/api/credits/trend?' + new URLSearchParams(
@@ -76,8 +101,6 @@ const API = {
   accountActions: id => API.get('/api/accounts/' + id + '/actions'),
   runAction: (id, body) => API.post('/api/accounts/' + id + '/actions/run', body),
   lotteries: () => API.get('/api/lottery'),
-  lotteryRecords: id => API.get('/api/lottery/' + id + '/records'),
-  draw: (id, acct) => API.post(`/api/lottery/${id}/draw?account_id=${acct}`),
   notifications: event => API.get('/api/notify' + (event ? '?event=' + encodeURIComponent(event) : '')),
   notifyConfig: () => API.get('/api/notify/config'),
   saveNotifyConfig: body => API.put('/api/notify/config', body),

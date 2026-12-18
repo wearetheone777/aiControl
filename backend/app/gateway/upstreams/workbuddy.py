@@ -86,7 +86,7 @@ def build_body(req, uid: str, conv_id: str) -> dict:
     messages = merge_messages(req.messages)
     if messages and messages[0].get("role") != "system":
         messages.insert(0, {"role": "system", "content": FALLBACK_SYSTEM})
-    body: dict = {"model": req.model, "messages": messages, "stream": True}
+    body: dict = {"model": req.model_for_upstream, "messages": messages, "stream": True}
     if req.tools:
         body["tools"] = [{"type": "function", "function": {"name": tool.name, "description": tool.description,
                                                             "parameters": tool.parameters or {}}}

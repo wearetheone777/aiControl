@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -113,7 +114,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     last_checkin_at DATETIME,
     created_at DATETIME,
     -- 签到通道：'' 自动 / http / rpc / cdp / gui（见 services/channel_service.py）
-    channel TEXT NOT NULL DEFAULT ''
+    channel TEXT NOT NULL DEFAULT '',
+    group_name TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS checkin_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -238,7 +241,10 @@ CREATE TABLE IF NOT EXISTS notifications (
     error TEXT NOT NULL DEFAULT '',
     sent_at DATETIME,
     event TEXT NOT NULL DEFAULT '',
-    dedup_key TEXT NOT NULL DEFAULT ''
+    dedup_key TEXT NOT NULL DEFAULT '',
+    -- F24 通知异步重试：瞬时失败后排下一次自动重发的时间；retry_count 记已自动重试几次
+    retry_at DATETIME,
+    retry_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT NOT NULL,
@@ -269,6 +275,11 @@ CREATE TABLE IF NOT EXISTS gateway_keys (
     enabled INTEGER NOT NULL DEFAULT 1,
     daily_limit INTEGER NOT NULL DEFAULT 0,
     allow_accounts TEXT NOT NULL DEFAULT '[]',
+    -- P1 子 Key 增强：模型白名单（支持 * 通配）、池范围、到期时间、总请求上限
+    models TEXT NOT NULL DEFAULT '[]',
+    pool_scope TEXT NOT NULL DEFAULT '[]',
+    expires_at TEXT,
+    total_limit INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME,
     last_used DATETIME
 );
@@ -344,12 +355,35 @@ _MIGRATIONS = (
     ("point_expiries", "source", "TEXT NOT NULL DEFAULT 'reported'"),
     ("point_expiries", "ref_id", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "channel", "TEXT NOT NULL DEFAULT ''"),
+    ("accounts", "group_name", "TEXT NOT NULL DEFAULT ''"),
+    ("accounts", "tags", "TEXT NOT NULL DEFAULT '[]'"),
+    # F61 回收站：软删除时间（NULL = 未删除）与删除前的状态（恢复时回到它）
+    ("accounts", "deleted_at", "DATETIME"),
+    ("accounts", "deleted_prev_status", "TEXT NOT NULL DEFAULT ''"),
+    # F24 通知异步重试：瞬时失败的记录排下一次自动重发的时间（NULL = 不再自动重试）与已重试次数
+    ("notifications", "retry_at", "DATETIME"),
+    ("notifications", "retry_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("gateway_keys", "models", "TEXT NOT NULL DEFAULT '[]'"),
+    ("gateway_keys", "pool_scope", "TEXT NOT NULL DEFAULT '[]'"),
+    ("gateway_keys", "expires_at", "TEXT"),
+    ("gateway_keys", "total_limit", "INTEGER NOT NULL DEFAULT 0"),
     # P11 数据归属：所有业务表都加可空 owner_id，老库回填给第一位管理员的 owner_id（见 migrate 末尾）
     *((table, "owner_id", "INTEGER NOT NULL DEFAULT 0") for table in (
         "users", "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "action_records",
         "tasks", "task_runs", "lotteries", "lottery_records", "notifications", "settings", "custom_platforms",
         "gateway_keys", "gateway_usage", "account_profiles")),
 )
+
+
+def pending_columns() -> list[str]:
+    """还没补上的列（只读，不执行 ALTER）。doctor 用它检查老库升级状态。"""
+    c = conn()
+    out = []
+    for table, column, _ddl in _MIGRATIONS:
+        existing = {row["name"] for row in c.execute(f"PRAGMA table_info({table})")}
+        if existing and column not in existing:
+            out.append(f"{table}.{column}")
+    return out
 
 
 def migrate() -> list[str]:
@@ -399,7 +433,21 @@ def migrate() -> list[str]:
 
 
 def reset_data() -> None:
-    """清空全部业务表（测试用），表结构保留。"""
+    """清空全部业务表（测试用），表结构保留。
+
+    防误用：默认数据目录（backend/data，也就是真实账号库）上禁止调用——忘了设 AICTRL_DATA_DIR
+    就在真实目录里跑测试/脚本，会把用户账号清空。真要在本机演示库上清空，先显式设
+    AICTRL_ALLOW_DATA_RESET=1。
+    """
+    default_dir = (config.BASE_DIR / "data").resolve()
+    try:
+        target = config.DATA_DIR.resolve()
+    except OSError:
+        target = default_dir
+    if target == default_dir and os.getenv("AICTRL_ALLOW_DATA_RESET") != "1":
+        raise RuntimeError(
+            "拒绝清空默认数据目录（真实账号库）：reset_data() 只用于测试，请先设 AICTRL_DATA_DIR 指向临时目录；"
+            "确实要清空演示库请显式设 AICTRL_ALLOW_DATA_RESET=1")
     with tx() as c:
         for table in TABLES:
             c.execute(f"DELETE FROM {table}")

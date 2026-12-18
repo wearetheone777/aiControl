@@ -56,6 +56,9 @@ def routes() -> list[Route]:
 def authorize(request) -> dict | None:
     if not gw.enabled():
         raise Refused(404, "API 网关未开启：在面板「API 网关」页打开后再用", "gateway_disabled")
+    client = getattr(request, "client", None)
+    if not gw.ip_allowed(getattr(client, "host", "") or ""):
+        raise Refused(403, "来源 IP 不在网关 IP 白名单里", "ip_not_allowed")
     token = request.headers.get("authorization") or request.query_params.get("api_key") or ""
     if not str(token).strip():
         # 多用户模式不允许匿名使用网关：即使只监听回环，也要先建 Key
@@ -78,13 +81,13 @@ def _error(protocol: str, message: str, code: str, status: int) -> Response:
     return JSONResponse(internal.error_body(message, code, status), status_code=status)
 
 
-def pool_order(req: internal.ChatRequest) -> list[str]:
-    """这次请求按什么顺序试哪些池：模型前缀 > 模型路由表 > 全局顺序。"""
-    registered = upstreams.available_pools()
-    if req.pool and req.pool in registered:
-        return [req.pool]
-    routes_map = gw.get("gateway_model_routes") or {}
-    override = str(routes_map.get(req.model) or "").strip().lower()
+def pool_order(req: internal.ChatRequest, key=None) -> list[str]:
+    """这次请求按什么顺序试哪些池：模型前缀 > 模型路由表 > 全局顺序；子 Key 的池范围在这里求交。"""
+    all_pools = upstreams.available_pools()
+    registered = [name for name in all_pools if keys.allows_pool(key, name)]
+    if req.pool and req.pool in all_pools:
+        return [req.pool] if req.pool in registered else []
+    override = gw.route_for(req.model).get("pool") or ""
     order = [str(p).strip().lower() for p in (gw.get("gateway_pool_order") or [])]
     pools = ([override] if override in registered else []) + [p for p in order if p in registered]
     return pools or registered
@@ -133,10 +136,34 @@ async def _json(request):
 def _model_list(key=None) -> list[dict]:
     out = []
     for name in upstreams.available_pools():
+        if not keys.allows_pool(key, name):
+            continue
         out.append({"id": name, "object": "model", "created": int(time.time()), "owned_by": name})
+        # 上游声明了内置模型清单的（如百度搭子云端网关），也一并列出来
+        for model_name in getattr(upstreams.get(name), "MODELS", ()) or ():
+            out.append({"id": f"{name}/{model_name}", "object": "model", "created": int(time.time()),
+                        "owned_by": name})
         for account in pool.candidates(name, key)[:1]:
             out.append({"id": f"{name}/{account.get('model') or 'default'}", "object": "model",
                         "created": int(time.time()), "owned_by": name})
+    # 模型路由里的公开模型名也列出来：客户端在 /v1/models 里就能看到可用的别名
+    for name, target in (gw.get("gateway_model_routes") or {}).items():
+        owner_name = target.get("pool") if isinstance(target, dict) else str(target or "")
+        if owner_name and not keys.allows_pool(key, owner_name):
+            continue
+        out.append({"id": name, "object": "model", "created": int(time.time()),
+                    "owned_by": owner_name or "gateway"})
+    out = [item for item in out
+           if keys.allows_model(key, item["id"], item["owned_by"] if item["owned_by"] in upstreams.available_pools() else "")]
+    # 子 Key 显式列出的模型名（不含通配）即使没有可用账号也列出来，客户端能看到自己能调什么
+    for pattern in keys.model_patterns(key):
+        if "*" in pattern or any(item["id"] == pattern for item in out):
+            continue
+        owner_name = pattern.split("/", 1)[0] if "/" in pattern else ""
+        if owner_name and not keys.allows_pool(key, owner_name):
+            continue
+        out.append({"id": pattern, "object": "model", "created": int(time.time()),
+                    "owned_by": owner_name or "gateway"})
     return out or [{"id": "none", "object": "model", "created": int(time.time()), "owned_by": "gateway"}]
 
 
@@ -153,11 +180,18 @@ async def _dispatch(request, protocol: str) -> Response:
     except Refused as e:
         return _error(protocol, e.message, e.code, e.status)
 
+    route = gw.route_for(req.model)
+    if route.get("model"):
+        req.upstream_model = route["model"]          # 上游用真实模型名；响应与用量仍记公开模型名
+    if not keys.allows_model(key, req.model, req.pool):
+        return _error(protocol, f"这个网关 Key 不允许使用模型：{req.model}", "model_not_allowed", 403)
+    if req.pool and req.pool in upstreams.available_pools() and not keys.allows_pool(key, req.pool):
+        return _error(protocol, f"这个网关 Key 不允许使用池：{req.pool}", "pool_not_allowed", 403)
     owner = _owner_of(key)
     attempts = max(1, int(gw.get("gateway_max_switches") or 0) + 1)
     tried: list[int] = []
     last = {"message": "没有可用的账号", "status": 503}
-    for name in pool_order(req):
+    for name in pool_order(req, key):
         upstream = upstreams.get(name)
         ready, wait = pool.pool_ready(name)
         if not ready:
@@ -189,51 +223,69 @@ async def _dispatch(request, protocol: str) -> Response:
 
 
 async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str, key) -> dict:
-    """对一个账号试一次。返回 {"response": Response|None} 或失败信息 + 处置决定。"""
-    acc = internal.Accumulator()
-    try:
-        row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
-        ctx = upstream.load(row)
-        prepared = upstream.prepare(ctx, req)
-    except upstreams.UpstreamError as e:
-        pool.release(account_id)
-        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
-    except Exception as e:
-        pool.release(account_id)
-        return {"message": f"账号 #{account_id} 的凭据读不出来（{type(e).__name__}）", "status": 400,
-                "code": "no_credential"}
+    """对一个账号试一次。返回 {"response": Response|None} 或失败信息 + 处置决定。
 
+    上游若提供 prepare_async（如百度搭子要先换 app token），先异步准备请求；上游若提供
+    invalidate_token（令牌可刷新），chat 401 时作废令牌并对同一账号重试一次（仍占着并发名额）。
+    """
+    acc = internal.Accumulator()
     timeout = float(gw.get("gateway_timeout_seconds") or 180)
-    client = make_client(timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT))
-    ctx_holder = None
-    try:
-        payload = {"content": prepared.body_bytes} if prepared.body_bytes is not None             else {"json": prepared.body}
-        ctx_holder = client.stream("POST", prepared.url, headers=prepared.headers, **payload)
-        resp = await ctx_holder.__aenter__()
-        if resp.status_code >= 400:
-            payload, text = await _drain(resp)
+    refreshed = False
+    while True:
+        try:
+            row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+            ctx = upstream.load(row)
+            if hasattr(upstream, "prepare_async"):
+                prepared = await upstream.prepare_async(ctx, req)
+            else:
+                prepared = upstream.prepare(ctx, req)
+        except upstreams.UpstreamError as e:
+            pool.release(account_id)
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
+        except Exception as e:
+            pool.release(account_id)
+            return {"message": f"账号 #{account_id} 的凭据读不出来（{type(e).__name__}）", "status": 400,
+                    "code": "no_credential"}
+
+        client = make_client(timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT))
+        ctx_holder = None
+        try:
+            payload = ({"content": prepared.body_bytes} if prepared.body_bytes is not None
+                       else {"json": prepared.body})
+            ctx_holder = client.stream("POST", prepared.url, headers=prepared.headers, **payload)
+            resp = await ctx_holder.__aenter__()
+            if (resp.status_code == 401 and not refreshed and hasattr(upstream, "invalidate_token")):
+                # 令牌可能被服务端提前作废（同账号在别处登录等）：换新令牌后同账号再试一次
+                await _drain(resp)
+                await _close(ctx_holder, client)
+                upstream.invalidate_token(account_id)
+                refreshed = True
+                continue
+            if resp.status_code >= 400:
+                payload, text = await _drain(resp)
+                await _close(ctx_holder, client)
+                pool.release(account_id)
+                raise upstreams.UpstreamError(_reason(payload, text, resp.status_code),
+                                              status=_status_of(payload, resp.status_code),
+                                              code=str((payload or {}).get("code") or resp.status_code),
+                                              retry_after=_retry_after(resp), upstream_status=resp.status_code)
+            parser = upstream.parser()
+            queue: asyncio.Queue = asyncio.Queue()
+            task = asyncio.create_task(_pump(resp, queue))
+            break
+        except upstreams.UpstreamError as e:
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
+        except httpx.HTTPError as e:
             await _close(ctx_holder, client)
             pool.release(account_id)
-            raise upstreams.UpstreamError(_reason(payload, text, resp.status_code),
-                                          status=_status_of(payload, resp.status_code),
-                                          code=str((payload or {}).get("code") or resp.status_code),
-                                          retry_after=_retry_after(resp), upstream_status=resp.status_code)
-        parser = upstream.parser()
-        queue: asyncio.Queue = asyncio.Queue()
-        task = asyncio.create_task(_pump(resp, queue))
-    except upstreams.UpstreamError as e:
-        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
-    except httpx.HTTPError as e:
-        await _close(ctx_holder, client)
-        pool.release(account_id)
-        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
-                           upstreams.UpstreamError(f"连不上上游（{type(e).__name__}）", code="network"))
-    except Exception as e:
-        await _close(ctx_holder, client)
-        pool.release(account_id)
-        return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
-                           upstreams.UpstreamError(f"网关内部错误（{type(e).__name__}: {e}）", status=500,
-                                                   code="internal"))
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
+                               upstreams.UpstreamError(f"连不上上游（{type(e).__name__}）", code="network"))
+        except Exception as e:
+            await _close(ctx_holder, client)
+            pool.release(account_id)
+            return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
+                               upstreams.UpstreamError(f"网关内部错误（{type(e).__name__}: {e}）", status=500,
+                                                       code="internal"))
 
     if not req.stream:
         error = None
@@ -546,7 +598,10 @@ async def refresh_account(account_id: int) -> bool:
         return False
     from .. import security
     from ..services import checkin_service as cs
+    from ..switcher import sync as switcher_sync
     adapter = WorkBuddyAdapter(credential=security.decrypt(row["credential_ref"]))
+    # 客户端正在登录的账号由客户端续期，网关不抢轮换令牌（§3.9）
+    adapter.allow_refresh = not switcher_sync.account_is_client_managed(row)
     result = await asyncio.get_event_loop().run_in_executor(None, adapter.refresh)
     if result.detail.get("credential_update"):
         cs.save_credential(row, result.detail["credential_update"])

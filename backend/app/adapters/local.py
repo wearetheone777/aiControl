@@ -6,7 +6,9 @@
              客户端 5.6.2 起 token 是 AES-256-GCM 信封，要先拿到客户端内嵌的密钥（见 channels/keys.py）
   Qoder      88lin/workbuddy-auto-signin      auth.v1.dat（v10 + AES-256-GCM，密钥由 DPAPI 保护）
   百度搭子    Minatoxiaohu/agent-auto-signin    auth.json + .cookie-key（AES-256-GCM）
+  豆包工作    Chromium 内核桌面端              Cookies 库里的 v10 Cookie；密钥在 Local State（DPAPI 保护）
   有道 LobsterAI  L0NE-6/LobsterAI-AutoCheckin  lobsterai.sqlite 的 kv 表（明文 JSON）
+  MiniMax Code  borncode-app/dsh-minimax-auth  ~/.minimax/auth/prod/<region>/mcode-public/auth.json（OAuth 授权）
 只在桌面端有意义：安卓端没有这些目录，scan 会如实返回"未安装"。
 """
 from __future__ import annotations
@@ -18,10 +20,13 @@ import json
 import os
 import platform as _platform
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -43,7 +48,7 @@ class LocalImportError(Exception):
         self.key_id = key_id
 
 
-PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "youdao")
+PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "doubao", "youdao", "minimax")
 DUMATE_COOKIE_HOST = "console.bce.baidu.com"
 DUMATE_CSRF_COOKIE = "bce-user-info"
 
@@ -87,6 +92,9 @@ _SALT_D = bytes([246, 204, 26, 232, 232, 70, 129, 109, 223, 146, 169, 242, 23, 2
 _SALTS = {_TRAE_HEADER: bytes(a ^ b for a, b in zip(_SALT_A, _SALT_B)),
           _TRAE_HEADER_PRIVATE: bytes(a ^ b for a, b in zip(_SALT_C, _SALT_D))}
 _TRAE_APP_DIRS = ("Trae CN", "TRAE SOLO CN", "TRAE SOLO", "Trae")
+# 登录信息里带的 host 决定走哪个服务端；只认这几个，防止被改过的本地文件把请求引到别处
+_TRAE_HOSTS = ("api.trae.cn", "api.trae.com.cn", "api.trae.ai")
+_TRAE_HOST_SUFFIX = ".trae.ai"
 _DEVICE_ID = re.compile(r"^\d{12,20}$")
 
 
@@ -140,11 +148,32 @@ def read_trae(path: Path) -> dict:
         if _DEVICE_ID.match(candidate):
             device_id = candidate
             break
-    cred = {"token": token, "device_id": device_id, "edition": "cn",
+    host = _trae_host(data)
+    hostname = host.removeprefix("https://") if host else ""
+    edition = "intl" if hostname and hostname not in ("api.trae.cn", "api.trae.com.cn") else "cn"
+    cred = {"token": token, "device_id": device_id, "edition": edition,
             "refresh_token": pick(data, "refreshToken", "refresh_token")}
+    account = data.get("account") if isinstance(data.get("account"), dict) else {}
+    username = pick(account, "username", "userName", "email") or pick(data, "username", "userName", "email")
+    if username:
+        cred["username"] = username
+    if host:
+        cred["host"] = host
     if not device_id:
         cred["_note"] = "没在 storage.json 里找到设备号，签到可能被限流（9074）"
     return cred
+
+
+def _trae_host(data: dict) -> str:
+    """从登录信息里的 host 推出接口地址。国际版客户端写的是 *.trae.ai（如 growsg-normal.trae.ai），
+    国内版是 api.trae.cn / api.trae.com.cn。空或认不出时返回空串（按国内版默认处理）。"""
+    raw = str(data.get("host") or "").strip().lower().rstrip("/")
+    if not raw:
+        return ""
+    host = raw.split("://", 1)[-1].split("/", 1)[0]
+    if host in _TRAE_HOSTS or host.endswith(_TRAE_HOST_SUFFIX):
+        return "https://" + host
+    return ""
 
 
 # ---------------------------------------------------------------- WorkBuddy
@@ -259,7 +288,7 @@ class _DataBlob(ctypes.Structure):
 def _dpapi_unprotect(data: bytes) -> bytes:
     """DPAPI 解密：只有"加密时的那个 Windows 用户、且已登录桌面"才解得开。"""
     if sys.platform != "win32":
-        raise LocalImportError("Qoder 的登录态由 Windows DPAPI 保护，只能在 Windows 上读取")
+        raise LocalImportError("客户端登录态由 Windows DPAPI 保护，只能在 Windows 上读取")
     buffer = ctypes.create_string_buffer(data, len(data))
     source = _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
     target = _DataBlob()
@@ -305,6 +334,12 @@ def read_qoder(root: Path, edition: str) -> dict:
     if not token:
         raise LocalImportError("解密成功，但会话里没有 token")
     cred = {"token": token, "edition": edition, "refresh_token": pick(session, "refreshToken", "refresh_token")}
+    user = session.get("user") if isinstance(session.get("user"), dict) else {}
+    username = pick(user, "name", "username", "email", "phone")
+    if username:
+        cred["username"] = username
+    if pick(user, "email"):
+        cred["email"] = pick(user, "email")
     machine_id_file = root / "auth.machine-id"
     try:
         if machine_id := machine_id_file.read_text(encoding="utf-8").strip():
@@ -376,30 +411,55 @@ def dumate_dir(auth_dir: str | None = None) -> Path:
 
 
 def cookie_header(cookies: list, host: str = DUMATE_COOKIE_HOST, csrf_name: str = DUMATE_CSRF_COOKIE) -> tuple[str, str]:
-    """挑出能发给 host 的 Cookie 拼成请求头，并取出 csrftoken（去掉包着的引号）。"""
-    parts, csrf = [], ""
+    """挑出能发给 host 的 Cookie 拼成请求头，并取出 csrftoken（去掉包着的引号）。
+
+    浏览器导出的 Cookie 里同名 Cookie 可能同时存在于 .baidu.com 和 console.bce.baidu.com
+    （路径也不同）；按浏览器规则只取域/路径最具体的那一条，避免把过期或父域的值拼进去。"""
+    chosen: dict[str, tuple[tuple[int, int], dict]] = {}
     for item in cookies:
         if not isinstance(item, dict) or not item.get("value"):
             continue
         domain = str(item.get("domain") or "").lstrip(".")
         if domain and not (host == domain or host.endswith("." + domain)):
             continue
-        parts.append(f"{item['name']}={item['value']}")
-        if item.get("name") == csrf_name:
-            csrf = str(item["value"]).strip("\"'")
+        name = str(item.get("name") or "")
+        if not name:
+            continue
+        score = (len(domain), len(str(item.get("path") or "/")))
+        previous = chosen.get(name)
+        if previous is None or score >= previous[0]:
+            chosen[name] = (score, item)
+    parts = [f"{item['name']}={item['value']}" for _, item in chosen.values()]
+    csrf_item = chosen.get(csrf_name)
+    csrf = str(csrf_item[1]["value"]).strip("\"'") if csrf_item else ""
     return "; ".join(parts), csrf
 
 
-def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
-    """解密桌面端的 Cookie 罐：auth.json 里是 base64(iv12 + tag16 + 密文)，密钥在同目录的 .cookie-key。"""
+def read_dumate_auth(auth_dir: str | None = None) -> dict:
+    """读取桌面端登录态：解密当前账号的 Cookie 罐，并从账号档案里取当前登录身份。
+
+    auth.json 结构（2026-12-17 本机客户端核对）：
+      {"cookies": "<base64(iv12 + tag16 + AES-GCM 密文)>",   # 当前登录账号的 Cookie（与 activeProfileId 对应）
+       "activeProfileId": "<profileId>",
+       "accountProfiles": [{"profileId","bceAccountId","bceUserId","displayName","encryptedCookies",...}]}
+    密钥在同目录 .cookie-key。uid 取账号档案的 bceAccountId（它同时也是 qianfan_desk_xdg 下的账号目录名），
+    缺失时回落 bceUserId / profileId；display_name 是客户端里显示的昵称，只用于提示，不作为标识。
+    """
     base = dumate_dir(auth_dir)
     auth_file, key_file = base / "auth.json", base / ".cookie-key"
     if not (auth_file.is_file() and key_file.is_file()):
         raise LocalImportError(f"未找到百度搭子登录凭据（查找目录：{base}）。请先登录桌面端，或用 auth_dir 指定数据目录")
     auth = _read_json(auth_file)
-    # 顶层 cookies 是当前账号；没有就取第一个带 encryptedCookies 的档案
-    encrypted = (auth.get("cookies") if isinstance(auth, dict) else None) or next(
-        (p.get("encryptedCookies") for p in (auth.get("accountProfiles") or []) if isinstance(p, dict)), None)
+    if not isinstance(auth, dict):
+        raise LocalImportError("auth.json 格式无法识别，请重新登录百度搭子桌面端")
+    profiles = [p for p in (auth.get("accountProfiles") or []) if isinstance(p, dict)]
+    active_id = str(auth.get("activeProfileId") or "")
+    active = next((p for p in profiles if str(p.get("profileId") or "") == active_id), None)
+    if active is None and len(profiles) == 1:
+        active = profiles[0]
+    # 顶层 cookies 是当前账号；没有就取当前档案的 encryptedCookies，再回落第一个档案
+    encrypted = auth.get("cookies") or (active or {}).get("encryptedCookies") or next(
+        (p.get("encryptedCookies") for p in profiles if p.get("encryptedCookies")), None)
     if not encrypted:
         raise LocalImportError("auth.json 里没有加密的 Cookie，请重新登录百度搭子桌面端")
     try:
@@ -414,7 +474,216 @@ def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
     cookie, csrf = cookie_header(cookies)
     if not cookie:
         raise LocalImportError("没有能用于 console.bce.baidu.com 的 Cookie，请重新登录百度搭子桌面端")
-    return cookie, csrf
+    uid = str((active or {}).get("bceAccountId") or (active or {}).get("bceUserId")
+              or (active or {}).get("profileId") or "").strip()
+    return {"uid": uid, "display_name": str((active or {}).get("displayName") or "").strip(),
+            "active_profile_id": active_id, "profile_count": len(profiles),
+            "cookie": cookie, "csrf": csrf}
+
+
+def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
+    """解密桌面端的 Cookie 罐：auth.json 里是 base64(iv12 + tag16 + 密文)，密钥在同目录的 .cookie-key。"""
+    info = read_dumate_auth(auth_dir)
+    return info["cookie"], info["csrf"]
+
+
+def read_dumate_profiles(auth_dir: str | None = None) -> list[dict]:
+    """列出桌面端客户端里保存的账号档案（auth.json.accountProfiles），不读 Cookie 内容、不解密。
+
+    客户端支持在同一份 auth.json 里保存多个账号（每个档案自带 encryptedCookies 与
+    独立的 qianfan_desk_xdg/<bceAccountId> 数据目录）；activeProfileId 指向当前登录的那个。
+    uid 与 read_dumate_auth 保持同一口径（bceAccountId > bceUserId > profileId）。
+    """
+    base = dumate_dir(auth_dir)
+    auth_file = base / "auth.json"
+    if not auth_file.is_file():
+        raise LocalImportError(f"未找到百度搭子登录凭据（查找目录：{base}）。请先登录桌面端")
+    auth = _read_json(auth_file)
+    if not isinstance(auth, dict):
+        raise LocalImportError("auth.json 格式无法识别，请重新登录百度搭子桌面端")
+    active_id = str(auth.get("activeProfileId") or "")
+    out = []
+    for profile in auth.get("accountProfiles") or []:
+        if not isinstance(profile, dict):
+            continue
+        uid = str(profile.get("bceAccountId") or profile.get("bceUserId") or profile.get("profileId") or "").strip()
+        if not uid:
+            continue
+        out.append({"uid": uid, "profile_id": str(profile.get("profileId") or ""),
+                    "name": str(profile.get("displayName") or "").strip(),
+                    "active": bool(active_id) and str(profile.get("profileId") or "") == active_id,
+                    "has_cookies": bool(profile.get("encryptedCookies"))})
+    return out
+
+
+def activate_dumate_profile(auth_dir: str | None, uid: str) -> dict:
+    """直接在客户端 auth.json 里把某个已保存的账号档案设为当前登录（需先关闭客户端）。
+
+    只改 activeProfileId 与顶层 cookies（= 该档案自己的 encryptedCookies，客户端原样保存的密文），
+    不合成、不解密、不重写任何凭据；其余档案与字段原样保留，原子替换落盘。
+    """
+    base = dumate_dir(auth_dir)
+    auth_file = base / "auth.json"
+    if not auth_file.is_file():
+        raise LocalImportError(f"未找到百度搭子登录凭据（查找目录：{base}）。请先登录桌面端")
+    auth = _read_json(auth_file)
+    if not isinstance(auth, dict):
+        raise LocalImportError("auth.json 格式无法识别，请重新登录百度搭子桌面端")
+    target = None
+    for profile in auth.get("accountProfiles") or []:
+        if not isinstance(profile, dict):
+            continue
+        profile_uid = str(profile.get("bceAccountId") or profile.get("bceUserId")
+                          or profile.get("profileId") or "").strip()
+        if profile_uid == uid:
+            target = profile
+            break
+    if target is None:
+        raise LocalImportError(f"百度搭子客户端的账号档案里没有 {uid}，请先在客户端登录该账号")
+    profile_id = str(target.get("profileId") or "")
+    cookies = target.get("encryptedCookies")
+    if not profile_id:
+        raise LocalImportError("这个账号档案缺少 profileId，无法切换")
+    if not cookies:
+        raise LocalImportError("这个账号档案没有保存 Cookie，请在客户端重新登录一次")
+    updated = dict(auth)
+    updated["activeProfileId"] = profile_id
+    updated["cookies"] = cookies
+    temp = auth_file.with_name("auth.json.aic-tmp")
+    try:
+        temp.write_text(json.dumps(updated, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        temp.replace(auth_file)
+    finally:
+        if temp.exists():
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+    return {"uid": uid, "profile_id": profile_id, "name": str(target.get("displayName") or "").strip()}
+
+
+# ---------------------------------------------------------------- 豆包工作（Chromium 内核桌面端）
+_DOUBAO_WORK_DIRS = ("DoubaoWork", "Doubao")
+_DOUBAO_WORK_HOST = "www.doubao.com"
+_DOUBAO_SESSION_COOKIES = ("sessionid", "sessionid_ss", "sid_tt", "sid_guard", "sid_ucp_v1", "uid_tt")
+_CHROMIUM_EPOCH_OFFSET = 11644473600000000      # Chromium expires_utc 是 1601 年起的微秒数
+
+
+def doubao_work_profiles() -> list[Path]:
+    """本机豆包工作客户端的 Chromium 配置目录（Default / Profile 2 …），每个目录下 Network/Cookies。"""
+    base = _env_dir("LOCALAPPDATA", "AppData", "Local")
+    out: list[Path] = []
+    for name in _DOUBAO_WORK_DIRS:
+        user_data = base / name / "User Data"
+        if not (user_data / "Local State").is_file():
+            continue
+        for profile in sorted(p for p in user_data.iterdir() if p.is_dir() and (p / "Network" / "Cookies").is_file()):
+            out.append(profile)
+    return out
+
+
+def _doubao_work_key(user_data: Path) -> bytes:
+    """Chromium cookie 的 os_crypt 密钥：Local State 里的 encrypted_key 去掉 DPAPI 前缀后交给 DPAPI 解开。"""
+    try:
+        state = _read_json(user_data / "Local State")
+    except LocalImportError as e:
+        raise LocalImportError(f"读不到豆包工作的 Local State：{e}") from None
+    crypt = state.get("os_crypt") if isinstance(state, dict) else None
+    try:
+        blob = base64.b64decode((crypt or {}).get("encrypted_key") or "")
+    except (ValueError, TypeError):
+        blob = b""
+    if blob[:5] != b"DPAPI":
+        raise LocalImportError("豆包工作客户端的 Local State 里没有 os_crypt 密钥，可能尚未登录或版本已变")
+    try:
+        return _dpapi_unprotect(blob[5:])
+    except LocalImportError as e:
+        raise LocalImportError(f"豆包工作登录态解不开：{e}") from None
+
+
+def _decrypt_chromium_v10(blob: bytes, key: bytes, host_key: str) -> str:
+    """Chromium v10 Cookie：nonce(12) + AES-GCM(明文)；新版 Chrome 在明文前加了 32 字节 host 哈希，要去掉。"""
+    plain = AESGCM(key).decrypt(blob[3:15], blob[15:], None)
+    digest = hashlib.sha256(host_key.encode("utf-8")).digest()
+    if len(plain) > len(digest) and plain[:len(digest)] == digest:
+        plain = plain[len(digest):]
+    return plain.decode("utf-8", "replace")
+
+
+def _doubao_work_cookies(profile_dir: Path) -> list[dict]:
+    """从客户端 Cookie 库里读出 .doubao.com 的会话 Cookie。库可能被客户端锁着，复制到临时目录再读。"""
+    # profile_dir = <User Data>/<Profile>，Local State 在 <User Data>/Local State
+    key = _doubao_work_key(profile_dir.parent)
+    src = profile_dir / "Network" / "Cookies"
+    tmp = Path(tempfile.mkdtemp(prefix="aic-doubao-"))
+    try:
+        copy = tmp / "Cookies"
+        shutil.copy2(src, copy)
+        for suffix in ("-wal", "-shm"):            # 客户端正在写时，最新数据在 WAL 里
+            side = src.with_name(src.name + suffix)
+            if side.is_file():
+                shutil.copy2(side, tmp / ("Cookies" + suffix))
+        conn = sqlite3.connect(str(copy))
+        try:
+            rows = conn.execute("SELECT host_key, name, value, encrypted_value, expires_utc FROM cookies").fetchall()
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error) as e:
+        raise LocalImportError(f"读不到豆包工作的 Cookie 库（{type(e).__name__}）") from None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    now = time.time()
+    out = []
+    for host_key, name, value, encrypted, expires_utc in rows:
+        host = str(host_key or "")
+        if not (host == ".doubao.com" or host == "doubao.com" or host.endswith(".doubao.com")):
+            continue
+        if name not in _DOUBAO_SESSION_COOKIES:
+            continue
+        if expires_utc:
+            expires_at = (int(expires_utc) - _CHROMIUM_EPOCH_OFFSET) / 1e6
+            if expires_at and expires_at < now:
+                continue
+        text = value or ""
+        if not text and encrypted:
+            raw = bytes(encrypted)
+            if raw[:3] != b"v10":
+                continue
+            try:
+                text = _decrypt_chromium_v10(raw, key, host)
+            except Exception:
+                continue
+        if text:
+            out.append({"name": str(name), "value": text, "domain": host})
+    return out
+
+
+def read_doubao_work(profile_dir: Path) -> dict:
+    """读豆包工作客户端当前登录的会话 Cookie（只取会话类，不导出整罐）。只读：复制库后读取，不碰客户端文件。"""
+    profile_dir = Path(profile_dir)
+    cookies = _doubao_work_cookies(profile_dir)
+    if not cookies:
+        raise LocalImportError("豆包工作客户端里没有找到登录后的会话 Cookie，请先在客户端里登录")
+    header, _ = cookie_header(cookies, _DOUBAO_WORK_HOST, "")
+    if not header:
+        raise LocalImportError("豆包工作客户端的 Cookie 无法用于 www.doubao.com，请重新登录客户端")
+    cred = {"cookie": header, "edition": "cn", "_label": f"豆包工作（{profile_dir.name}）"}
+    username = doubao_work_username(profile_dir)
+    if username:
+        cred["username"] = username
+    return cred
+
+
+def doubao_work_username(profile_dir: Path) -> str:
+    """豆包工作客户端配置里的用户名（Preferences → saman.last_user.user_name），只读。"""
+    try:
+        pref = _read_json(Path(profile_dir) / "Preferences")
+        saman = pref.get("saman") if isinstance(pref, dict) else None
+        last = saman.get("last_user") if isinstance(saman, dict) else None
+        user = last if isinstance(last, dict) else {}
+        return str(user.get("user_name") or "").strip()
+    except (OSError, ValueError, LocalImportError):
+        return ""
 
 
 # ---------------------------------------------------------------- 有道 LobsterAI
@@ -452,6 +721,97 @@ def read_lobsterai(path: Path) -> dict:
 
 
 # ---------------------------------------------------------------- 对外接口
+def minimax_auth_files() -> list[Path]:
+    """MiniMax Code 的 OAuth 授权文件（国内版 cn / 国际版 en 各一份）。"""
+    root = _env_dir("MINIMAX_HOME", ".minimax") / "auth" / "prod"
+    return sorted(root.glob("*/mcode-public/auth.json"))
+
+
+def read_minimax(path: Path) -> dict:
+    """读 MiniMax Code 的 OAuth 授权：records 里取第一条带 accessToken 的记录。"""
+    data = _read_json(path)
+    records = data.get("records") if isinstance(data, dict) else None
+    if not isinstance(records, dict) or not records:
+        raise LocalImportError("MiniMax Code 登录态文件格式无法识别")
+    record = next((r for r in records.values()
+                   if isinstance(r, dict) and isinstance(r.get("accessToken"), str) and r["accessToken"]), None)
+    if record is None:
+        raise LocalImportError("MiniMax Code 还没有登录（凭据里没有 accessToken）")
+    region = path.parents[1].name if len(path.parents) > 1 else "cn"
+    edition = "cn" if region == "cn" else "intl"
+    cred = {"accessToken": record["accessToken"], "refreshToken": pick(record, "refreshToken"),
+            "expiresAtMs": record.get("expiresAtMs"), "edition": edition, "authFile": str(path)}
+    cred["_label"] = f"MiniMax Code（{'国内版' if edition == 'cn' else '国际版'}）"
+    return cred
+
+
+def save_minimax_auth(path: Path, old_refresh: str, access: str, refresh: str, expires_at_ms: int) -> bool:
+    """把续期后的令牌写回 MiniMax Code 的授权文件（auth.json + auth-state.json）。
+
+    MiniMax 的 refreshToken 是轮换的：aiControl 续期后不写回，客户端下次续期就会用旧令牌被拒。
+    只在文件里的 refreshToken 仍是续期前那一枚时才写；写失败返回 False，不影响账号库里的新凭据。
+    """
+    import tempfile
+    try:
+        data = _read_json(path)
+        if not isinstance(data, dict) or not isinstance(data.get("records"), dict):
+            return False
+        target = None
+        for key, rec in data["records"].items():
+            if isinstance(rec, dict) and (rec.get("refreshToken") == old_refresh or rec.get("accessToken")):
+                target = key
+                break
+        if target is None:
+            return False
+        rec = dict(data["records"][target])
+        if old_refresh and rec.get("refreshToken") and rec.get("refreshToken") != old_refresh:
+            return False    # 客户端已经自己续过一次，别覆盖
+        state_path = path.with_name("auth-state.json")
+        try:
+            state_gen = int(_read_json(state_path).get("generation") or 0)
+        except Exception:
+            state_gen = 0
+        generation = max(int(rec.get("generation") or 0), state_gen) + 1
+        rec.update({"schemaVersion": 1, "accessToken": access, "refreshToken": refresh, "tokenType": "Bearer",
+                    "clientId": "mcode-public", "audience": "agent-backend",
+                    "expiresAtMs": expires_at_ms, "generation": generation})
+        data["records"][target] = rec
+        _atomic_json(path, data)
+        if state_path.exists():
+            try:
+                state = _read_json(state_path)
+                if isinstance(state, dict):
+                    state["generation"] = generation
+                    state["expiresAtMs"] = expires_at_ms
+                    _atomic_json(state_path, state)
+            except Exception:
+                pass
+        refresh_file = path.parent / "refresh" / "auth.json"
+        try:
+            refresh_file.unlink()
+        except OSError:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def _atomic_json(path: Path, data) -> None:
+    import tempfile
+    fd, temp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(temp, path)
+    except Exception:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
 def _candidates(platform: str) -> list[tuple]:
     """(版本, 显示名, 来源标识, 读取函数)。来源标识用于导入时按同一个文件再读一遍。"""
     if platform == "trae":
@@ -471,6 +831,15 @@ def _candidates(platform: str) -> list[tuple]:
     if platform == "youdao":
         return [("cn", "有道 LobsterAI", str(p), (lambda p=p: read_lobsterai(p)))
                 for p in _lobsterai_db_files() if p.is_file()]
+    if platform == "doubao":
+        # 豆包工作的 Chromium 配置：每个配置目录是一份独立的登录态（Default / Profile 2 …）
+        return [("cn", f"豆包工作（{p.name}）", str(p), (lambda p=p: read_doubao_work(p)))
+                for p in doubao_work_profiles()]
+    if platform == "minimax":
+        return [(("cn" if p.parents[1].name == "cn" else "intl"),
+                 f"MiniMax Code（{'国内版' if p.parents[1].name == 'cn' else '国际版'}）", str(p),
+                 (lambda p=p: read_minimax(p)))
+                for p in minimax_auth_files()]
     raise LocalImportError(f"{platform} 不支持从本机客户端导入")
 
 
@@ -495,6 +864,20 @@ def scan(platform: str) -> list[dict]:
             item["note"] = cred.get("_note", "")
         items.append(item)
     return items
+
+
+def scan_all() -> list[dict]:
+    """P1：一次扫描本机所有支持导入的客户端。每个平台独立兜底，一个平台出错不影响其他平台。"""
+    out = []
+    for platform in PLATFORMS:
+        try:
+            items = scan(platform)
+            error = ""
+        except Exception as e:      # _candidates 本身出错（如客户端目录不可读）
+            items, error = [], f"扫描失败（{type(e).__name__}: {e}）"
+        out.append({"platform": platform, "items": items, "error": error,
+                    "ready": sum(1 for item in items if item.get("ready"))})
+    return out
 
 
 def credential_for(platform: str, source: str) -> tuple[str, str, str]:

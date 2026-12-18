@@ -6,6 +6,9 @@ from ..adapters.base import OK_RESULTS
 from ..serialize import checkin as checkin_json, ledger as ledger_json
 from ..services import checkin_service as cs
 from ..services import credit_service as credit_service
+from starlette.responses import Response
+
+from ..services import export_service
 from ..web import endpoint, query_int
 
 
@@ -23,7 +26,10 @@ def run_checkins(request, body: dict):
     ids = [r["id"] for r in db.all(
         "SELECT id FROM accounts WHERE status = 'active' AND (? IS NULL OR id = ?) ORDER BY id",
         (account_id, account_id))]
-    results = [cs.run_checkin(i) for i in ids]
+    results = []
+    for index, account_id in enumerate(ids):
+        cs.jitter(index, len(ids))
+        results.append(cs.run_checkin(account_id))
     ok = sum(1 for r in results if r["result"] in OK_RESULTS)
     return {"ok": ok > 0, "message": f"签到完成：成功{ok}/{len(results)}", "data": results}
 
@@ -34,6 +40,29 @@ def list_ledger(request, body: dict):
     rows = db.all("SELECT * FROM point_ledgers WHERE (? IS NULL OR account_id = ?) "
                   "ORDER BY id DESC LIMIT 500", (account_id, account_id))
     return [ledger_json(r) for r in rows]
+
+
+def _csv_response(text: str, filename: str) -> Response:
+    return Response(text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@endpoint("/api/credits/ledger.csv")
+def ledger_csv(request, body: dict):
+    """积分流水 CSV：?account_id=&days=（最近 N 天）。不含任何凭据。"""
+    account_id = query_int(request, "account_id")
+    days = query_int(request, "days")
+    text = export_service.ledger_csv(account_id, days)
+    return _csv_response(text, export_service.filename("ledger"))
+
+
+@endpoint("/api/checkins.csv")
+def checkins_csv(request, body: dict):
+    """签到记录 CSV：?account_id=&days=。"""
+    account_id = query_int(request, "account_id")
+    days = query_int(request, "days")
+    text = export_service.checkins_csv(account_id, days)
+    return _csv_response(text, export_service.filename("checkins"))
 
 
 @endpoint("/api/credits/expiries")

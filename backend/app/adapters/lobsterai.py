@@ -198,8 +198,11 @@ class LobsterAiAdapter(HttpAdapter):
 
     # ---- 续期 ---------------------------------------------------------------
     def _refresh(self) -> bool:
-        """用 refreshToken 换新的 accessToken 和 refreshToken；新凭据通过 credential_update 带回 runner。"""
-        if not self.refresh_token or self._refresh_rejected:
+        """用 refreshToken 换新的 accessToken 和 refreshToken；新凭据通过 credential_update 带回 runner。
+
+        客户端正在登录这个账号时不做续期，避免与客户端抢轮换令牌。
+        """
+        if not self.allow_refresh or not self.refresh_token or self._refresh_rejected:
             return False
         now_ms = str(int(time.time() * 1000))
         headers = {"Content-Type": "application/json", "Accept": "application/json",

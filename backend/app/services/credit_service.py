@@ -90,7 +90,8 @@ def trend(account_id: int | None = None, days: int = 30) -> dict:
     if account_id:
         accounts = [account_id]
     else:
-        accounts = [r["id"] for r in db.all("SELECT id FROM accounts ORDER BY id")]
+        # 回收站（软删除）账号不计入合计趋势
+        accounts = [r["id"] for r in db.all("SELECT id FROM accounts WHERE status != 'deleted' ORDER BY id")]
     # 窗口之前也读一段：窗口内前几天可能还没有快照，要能沿用更早的余额
     floor = (date.fromisoformat(window[0]) - timedelta(days=120)).isoformat()
     rows = db.all("SELECT account_id, day, balance FROM balance_snapshots WHERE day >= ? "
@@ -162,7 +163,8 @@ def apply_expiry_rules(account_id: int | None = None) -> dict:
     account_id 只算一个账号（签到、刷新余额后顺带跑）；不传是全量扫（过期检查、日报前）。
     """
     today = config.today()
-    sql = "SELECT id, platform, alias FROM accounts" + (" WHERE id = ?" if account_id else "") + " ORDER BY id"
+    sql = "SELECT id, platform, alias FROM accounts WHERE status != 'deleted'" + \
+          (" AND id = ?" if account_id else "") + " ORDER BY id"
     estimated, removed = [], []
     for a in db.all(sql, (account_id,) if account_id else ()):
         rule = rule_for(a["platform"])

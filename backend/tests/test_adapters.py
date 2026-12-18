@@ -212,13 +212,23 @@ def test_workbuddy_falls_back_to_second_status_endpoint():
     assert res.result == "ok" and res.detail["today_checked_in"] is False
 
 
-def test_workbuddy_international_edition_has_no_checkin_but_has_balance():
-    fake = Fake({WB_RESOURCE: [(200, WB_TOTAL)]})
+def test_workbuddy_international_edition_checkin_and_balance():
+    """国际版同一组接口也有每日签到活动（2026-12-17 真实账号实测），活动开关以状态接口 active 为准。"""
+    fake = Fake({WB_STATUS: [(200, WB_OPEN), (200, WB_DONE)], WB_CLAIM: [(200, {"code": 0})],
+                 WB_RESOURCE: [(200, WB_TOTAL)]})
     adapter = wb_adapter(fake, domain="workbuddy.ai")
-    assert adapter.checkin().result == "inactive"
-    assert fake.requests == []
-    assert adapter.balance().points_after == 1234
+    res = adapter.checkin()
+    assert (res.result, res.points_after) == ("ok", 1234)
     assert fake.requests[0][1] == "www.workbuddy.ai"
+    assert WB_CLAIM[1] in fake.paths()
+
+
+def test_workbuddy_international_edition_accepts_numeric_string_credits():
+    """国际版的 TotalCredits 是数字字符串（"364.1200001"），余额与奖励仍按数值解析。"""
+    fake = Fake({WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": "364.1200001"}})]})
+    adapter = wb_adapter(fake, domain="workbuddy.ai")
+    res = adapter.balance()
+    assert (res.result, res.points_after) == ("ok", 364)
 
 
 def test_workbuddy_accepts_nested_credential_shape():
@@ -307,7 +317,11 @@ def test_qoder_claim_not_confirmed_is_failure():
     assert res.result == "failed" and res.gained_points == 0
 
 
-def test_qoder_international_edition_uses_its_own_host():
+def test_qoder_international_edition_uses_its_own_host(monkeypatch):
+    from datetime import datetime
+    from app.adapters import qoder as qd
+    # 结果依赖"今天 10:05 开窗后 / 23 点收尾前"：固定到开窗前的上午，避免测试在 23 点后跑时从 cooldown 变 inactive
+    monkeypatch.setattr(qd, "_now_cn", lambda: datetime(2026, 12, 17, 9, 0, tzinfo=qd.TZ_CN))
     fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]})
     res = qoder_adapter(fake, edition="intl").checkin()
     assert res.result == "cooldown" and fake.requests[0][1] == "openapi.qoder.sh"
@@ -326,7 +340,14 @@ DM_CRED = {"cookie": "BDUSS=abc; bce-user-info=\"csrf1\"", "csrf": "csrf1"}
 DM_OPEN = {"code": 0, "success": True, "result": {"hasIssued": False, "totalPoints": 1500, "signInDays": ["d1"]}}
 
 
+DM_QUOTA_OK = {"code": 0, "success": True, "result": {"totalPoints": 0, "usedPoints": 0,
+                                                      "incremental": [], "subscription": []}}
+
+
 def dumate_adapter(fake, **cred):
+    # 签到成功 / 已签后会补一次真实余额；没显式预设的用例给一个零余额的默认回放
+    if DM_QUOTA not in fake.routes:
+        fake.routes[DM_QUOTA] = [(200, DM_QUOTA_OK)]
     return get_adapter("badazi", credential=json.dumps({**DM_CRED, **cred}), transport=fake)
 
 
@@ -334,7 +355,7 @@ def test_dumate_claim_reports_server_amount():
     fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})]})
     res = dumate_adapter(fake).checkin()
     assert (res.result, res.gained_points) == ("ok", 500)
-    assert fake.paths() == [DM_INFO[1], DM_CLAIM[1]]
+    assert fake.paths() == [DM_INFO[1], DM_CLAIM[1], DM_QUOTA[1]]
     assert fake.headers(1)["cookie"] == DM_CRED["cookie"] and fake.headers(1)["csrftoken"] == "csrf1"
 
 
@@ -380,10 +401,234 @@ def test_dumate_reads_encrypted_cookie_jar_from_local_client(tmp_path):
     (tmp_path / "auth.json").write_text(json.dumps({"cookies": b64(iv + sealed[-16:] + sealed[:-16])}), encoding="utf-8")
     cookie, csrf = local.read_dumate_cookies(str(tmp_path))
     assert cookie == "BDUSS=abc; bce-user-info=\"csrf1\"" and csrf == "csrf1"
-    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})]})
+    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})],
+                 DM_QUOTA: [(200, DM_QUOTA_OK)]})
     res = get_adapter("badazi", credential=json.dumps({"local": True, "auth_dir": str(tmp_path)}), transport=fake).checkin()
     assert res.result == "ok"
 
+
+
+DM_QUOTA = ("GET", "/api/dumate/points/quota_overview")
+DM_QUOTA_OPEN = {"code": 0, "success": True, "result": {
+    "totalPoints": 15690.00, "usedPoints": 11160.63, "isSubscribed": False,
+    "incremental": [
+        {"totalPoints": 500.00, "usedPoints": 0, "expireDate": 1797597000, "packageType": "grant_point",
+         "product": "dumate", "status": "active"},
+        {"totalPoints": 300.00, "usedPoints": 300.00, "expireDate": 1797597000, "packageType": "event_bonus",
+         "product": "dumate", "status": "used"},
+    ],
+    "subscription": []}}
+
+
+def test_dumate_cookie_header_prefers_most_specific_domain():
+    cookies = [
+        {"name": "BDUSS", "value": "parent", "domain": ".baidu.com", "path": "/"},
+        {"name": "bce-user-info", "value": "\"stale\"", "domain": ".baidu.com", "path": "/"},
+        {"name": "BDUSS", "value": "console", "domain": "console.bce.baidu.com", "path": "/"},
+        {"name": "bce-user-info", "value": "\"csrf-console\"", "domain": "console.bce.baidu.com", "path": "/"},
+        {"name": "other", "value": "x", "domain": "example.com", "path": "/"},
+    ]
+    cookie, csrf = local.cookie_header(cookies)
+    assert cookie == 'BDUSS=console; bce-user-info="csrf-console"'
+    assert csrf == "csrf-console"
+
+
+def test_dumate_balance_reads_real_quota_overview():
+    fake = Fake({DM_QUOTA: [(200, DM_QUOTA_OPEN)]})
+    res = dumate_adapter(fake).balance()
+    assert res.result == "ok" and res.points_after == 4529 and res.points_before == 4529
+    assert res.detail["points"] == 4529 and res.detail["points_exact"] == 4529.37
+    assert res.detail["total_points"] == 15690.0 and res.detail["used_points"] == 11160.63
+    assert res.detail["package_count"] == 1                    # used 的包不算
+    package = res.detail["packages"][0]
+    assert package["left"] == 500.0 and package["expire_at"] and package["product"] == "dumate"
+    assert fake.paths() == [DM_QUOTA[1]]
+
+
+def test_dumate_balance_without_used_points_is_not_zero():
+    fake = Fake({DM_QUOTA: [(200, {"code": 0, "success": True, "result": {"totalPoints": 800}})]})
+    res = dumate_adapter(fake).balance()
+    assert res.result == "no_entry" and "没有返回总量或已用量" in res.message
+
+
+def test_dumate_balance_session_invalid():
+    fake = Fake({DM_QUOTA: [(401, {})]})
+    res = dumate_adapter(fake).balance()
+    assert res.result == "no_session" and res.session_valid is False
+
+
+def test_dumate_checkin_refreshes_real_balance():
+    quota = {"code": 0, "success": True, "result": {"totalPoints": 1000.0, "usedPoints": 123.45,
+                                                    "incremental": [], "subscription": []}}
+    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})],
+                 DM_QUOTA: [(200, quota)]})
+    res = dumate_adapter(fake).checkin()
+    assert (res.result, res.gained_points, res.points_after) == ("ok", 500, 876)
+    assert res.detail["points"] == 876 and res.detail["points_exact"] == 876.55
+    assert fake.paths() == [DM_INFO[1], DM_CLAIM[1], DM_QUOTA[1]]
+
+
+def test_dumate_already_refreshes_real_balance():
+    quota = {"code": 0, "success": True, "result": {"totalPoints": 2000.0, "usedPoints": 500.0,
+                                                    "incremental": [], "subscription": []}}
+    fake = Fake({DM_INFO: [(200, {"code": 0, "success": True, "result": {"hasIssued": True}})],
+                 DM_QUOTA: [(200, quota)]})
+    res = dumate_adapter(fake).checkin()
+    assert res.result == "already" and res.points_after == 1500
+    assert fake.paths() == [DM_INFO[1], DM_QUOTA[1]]
+
+
+DM_USAGE = ("GET", "/api/dumate/points/records/usage")
+DM_CHARGE = ("GET", "/api/dumate/points/records/charge")
+DM_USAGE_OPEN = {"code": 0, "success": True, "result": {
+    "totalCount": 12, "consumedPoints": 123.45,
+    "list": [
+        {"createdAt": 1797517500, "pointsChange": "-0.08", "reason": "", "operationName": "",
+         "conversationName": "", "skillAPICode": "", "skillAPICallCnt": 0,
+         "ext": {"product": "dumate", "serviceName": ""}},
+        {"createdAt": 1797517499, "pointsChange": "-8.57", "reason": "对话", "operationName": "",
+         "conversationName": "帮我写个函数", "skillAPICode": "search", "skillAPICallCnt": 2,
+         "ext": {"product": "dumate", "serviceName": "dumate-chat"}},
+    ]}}
+DM_CHARGE_OPEN = {"code": 0, "success": True, "result": {
+    "totalCount": 3,
+    "list": [
+        {"createdAt": 1797517400, "expiredAt": 1800145510, "packageType": "event_bonus",
+         "source": "growth_plan_2026_bonus", "changeType": "reward", "pointsChange": "10.00",
+         "packageId": "pkg-1"},
+        {"createdAt": 1797517300, "expiredAt": 1800100000, "packageType": "grant_point",
+         "source": "login_bonus", "changeType": "free_grant", "pointsChange": "500.00",
+         "packageId": "pkg-2"},
+    ]}}
+
+
+def test_dumate_points_detail_returns_balance_packages_and_records():
+    fake = Fake({DM_QUOTA: [(200, DM_QUOTA_OPEN)], DM_USAGE: [(200, DM_USAGE_OPEN)],
+                 DM_CHARGE: [(200, DM_CHARGE_OPEN)]})
+    detail = dumate_adapter(fake).points_detail(days=7, limit=10)
+    assert detail["ok"] is True and detail["supported"] is True and detail["days"] == 7
+    assert detail["balance"] == {"points": 4529, "points_exact": 4529.37, "total": 15690.0,
+                                 "used": 11160.63, "is_subscribed": False}
+    assert len(detail["packages"]) == 2 and detail["active_package_count"] == 1
+    assert detail["expiries"] and detail["expiries"][0]["points"] == 500
+    assert detail["usage"]["ok"] and detail["usage"]["total_count"] == 12
+    assert detail["usage"]["consumed_points"] == 123.45 and len(detail["usage"]["items"]) == 2
+    first_usage = detail["usage"]["items"][1]
+    assert first_usage["change"] == -8.57 and first_usage["reason"] == "对话"
+    assert first_usage["skill_code"] == "search" and first_usage["skill_calls"] == 2
+    assert detail["charge"]["ok"] and detail["charge"]["total_count"] == 3
+    first_charge = detail["charge"]["items"][0]
+    assert first_charge["change"] == 10.0 and first_charge["source"] == "growth_plan_2026_bonus"
+    assert first_charge["expires_at"] and first_charge["package_type"] == "event_bonus"
+    # 记录接口带秒级 startAt / endAt / page / limit
+    usage_req = next(row for row in fake.requests if row[2] == DM_USAGE[1])
+    query = dict(part.split("=") for part in usage_req[5].split("&"))
+    assert int(query["endAt"]) - int(query["startAt"]) == 7 * 86400
+    assert query["page"] == "1" and query["limit"] == "10"
+
+
+def test_dumate_points_detail_keeps_balance_when_one_record_source_fails():
+    fake = Fake({DM_QUOTA: [(200, DM_QUOTA_OPEN)], DM_USAGE: [(500, {"success": False})],
+                 DM_CHARGE: [(200, DM_CHARGE_OPEN)]})
+    detail = dumate_adapter(fake).points_detail()
+    assert detail["ok"] is True and detail["balance"]["points"] == 4529
+    assert detail["usage"]["ok"] is False and detail["usage"]["items"] == []
+    assert detail["charge"]["ok"] is True
+
+
+def test_dumate_points_detail_fails_cleanly_without_credentials():
+    adapter = get_adapter("badazi", credential=json.dumps({"edition": "cn"}))
+    detail = adapter.points_detail()
+    assert detail["ok"] is False and detail["supported"] is True and "凭据不可用" in detail["error"]
+
+
+def test_trae_points_detail_uses_real_balance_and_marks_records_unsupported():
+    fake = Fake({TRAE_ENTITLE: [(200, ENTITLE)]})
+    detail = trae_adapter(fake).points_detail(days=7)
+    assert detail["ok"] is True and detail["supported"] is True and detail["days"] == 7
+    assert detail["balance"] == {"points": 1000, "points_exact": 1000, "total": 1200, "used": 200,
+                                 "is_subscribed": False}
+    assert detail["packages_supported"] is False and detail["records_supported"] is False
+    assert detail["usage"]["ok"] is False and "逐笔消耗" in detail["usage"]["error"]
+    assert detail["charge"]["ok"] is False and "逐笔发放" in detail["charge"]["error"]
+    assert fake.paths() == [TRAE_ENTITLE[1]]
+
+
+def test_points_detail_marks_platforms_without_balance_as_no_balance():
+    adapter = get_adapter("minimax", credential=json.dumps(
+        {"accessToken": "a", "refreshToken": "r", "edition": "cn"}))
+    detail = adapter.points_detail()
+    assert detail["ok"] is False and detail["code"] == "no_balance" and detail["supported"] is True
+    assert "暂未提供余额接口" in detail["error"] and detail["balance"] is None
+
+
+DM_LOTTERY_STATUS = ("GET", "/api/dumate/activity/growth-plan/draw/status")
+DM_LOTTERY_DRAW = ("POST", "/api/dumate/activity/growth-plan/draw")
+
+DM_DRAW_STATUS_BODY = {"code": 0, "success": True, "result": {
+    "remaining_draws": 1,
+    "prizes": [
+        {"prize_id": 1, "prize_name": "MacBook Air", "prize_type": "PHYSICAL", "prize_value": 9999,
+         "icon": "https://example.com/a.png"},
+        {"prize_id": 4, "prize_name": "1000积分", "prize_type": "POINTS", "prize_value": 1000},
+    ],
+    "my_prizes": [
+        {"draw_record_id": "dr-1", "prize_name": "10积分", "prize_type": "POINTS", "prize_value": 10,
+         "status": "SUCCESS", "draw_time": "2026-12-17T00:25:10.775162Z"},
+    ],
+    "winning_records": [
+        {"user_display_name": "雪平PPT设计", "prize_name": "MacBook Air", "prize_type": "PHYSICAL",
+         "draw_time": "2026-07-15T14:03:05.755417Z"},
+    ],
+}}
+
+
+def test_dumate_lottery_status_normalizes_prizes_and_records():
+    fake = Fake({DM_LOTTERY_STATUS: [(200, DM_DRAW_STATUS_BODY)]})
+    status = dumate_adapter(fake).lottery_status()
+    assert status["ok"] is True and status["supported"] is True and status["remaining_draws"] == 1
+    assert status["prizes"][0] == {"id": 1, "name": "MacBook Air", "type": "PHYSICAL", "value": 9999,
+                                   "status": "", "draw_time": "", "record_id": "", "icon": "https://example.com/a.png"}
+    assert status["my_prizes"][0]["name"] == "10积分" and status["my_prizes"][0]["record_id"] == "dr-1"
+    assert status["my_prizes"][0]["type"] == "POINTS" and status["my_prizes"][0]["status"] == "SUCCESS"
+    assert status["winning_records"][0]["user"] == "雪平PPT设计"
+    assert fake.paths() == [DM_LOTTERY_STATUS[1]]
+
+
+def test_dumate_lottery_draw_posts_request_id_and_reads_real_balance():
+    draw_reply = {"code": 0, "success": True, "result": {
+        "prize_name": "10积分", "prize_type": "POINTS", "prize_value": 10, "draw_record_id": "dr-9",
+        "status": "SUCCESS", "remaining_draws": 0}}
+    quota = {"code": 0, "success": True, "result": {"totalPoints": 2000.0, "usedPoints": 1500.0,
+                                                    "incremental": [], "subscription": []}}
+    fake = Fake({DM_LOTTERY_STATUS: [(200, DM_DRAW_STATUS_BODY)], DM_LOTTERY_DRAW: [(200, draw_reply)],
+                 DM_QUOTA: [(200, quota)]})
+    res = dumate_adapter(fake).lottery({"name": "百度搭子积分抽奖"})
+    assert res.result == "ok" and res.gained_points == 10 and res.points_after == 500 and res.writes == 1
+    assert res.detail["prize"] == "10积分" and res.detail["platform_managed"] is True
+    assert res.detail["remaining_draws"] == 0 and res.detail["draw_record_id"] == "dr-9"
+    assert "剩余 0 次" in res.message
+    posted = [row for row in fake.requests if row[0] == "POST"]
+    assert len(posted) == 1 and posted[0][2] == DM_LOTTERY_DRAW[1]
+    body = json.loads(posted[0][4])
+    assert body.get("request_id") and len(body["request_id"]) == 36
+
+
+def test_dumate_lottery_without_chances_does_not_draw():
+    status = {"code": 0, "success": True, "result": {"remaining_draws": 0, "prizes": [],
+                                                     "my_prizes": [], "winning_records": []}}
+    fake = Fake({DM_LOTTERY_STATUS: [(200, status)]})
+    res = dumate_adapter(fake).lottery()
+    assert res.result == "already" and res.code == "no_draws" and "没有抽奖次数" in res.message
+    assert [row[2] for row in fake.requests] == [DM_LOTTERY_STATUS[1]]      # 没发抽奖写请求
+
+
+def test_dumate_lottery_dry_run_only_reads_status():
+    fake = Fake({DM_LOTTERY_STATUS: [(200, DM_DRAW_STATUS_BODY)]})
+    adapter = get_adapter("badazi", credential=json.dumps(DM_CRED), dry_run=True, transport=fake)
+    res = adapter.lottery()
+    assert res.result == "dry_run" and "剩余 1 次" in res.message
+    assert [row[2] for row in fake.requests] == [DM_LOTTERY_STATUS[1]]
 
 # ---------------------------------------------------------------- 本机导入
 def encrypt_icube(plain: str, header: bytes) -> str:
@@ -397,12 +642,41 @@ def encrypt_icube(plain: str, header: bytes) -> str:
 
 
 def test_import_trae_decrypts_storage_and_finds_device_id(tmp_path):
-    session = {"accessToken": "trae-token", "refreshToken": "trae-refresh"}
+    session = {"accessToken": "trae-token", "refreshToken": "trae-refresh", "host": "https://api.trae.cn"}
     (tmp_path / "storage.json").write_text(json.dumps({
         local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER),
         "iCubeAuthInfo://icube-dc:1234567890123456": "1"}), encoding="utf-8")
     cred = local.read_trae(tmp_path / "storage.json")
     assert (cred["token"], cred["refresh_token"], cred["device_id"]) == ("trae-token", "trae-refresh", "1234567890123456")
+    assert cred["edition"] == "cn" and cred["host"] == "https://api.trae.cn"
+
+
+def test_import_trae_reads_account_username(tmp_path):
+    session = {"accessToken": "trae-token", "host": "https://api.trae.cn",
+               "account": {"username": "最好的权威157", "email": ""}}
+    (tmp_path / "storage.json").write_text(json.dumps({
+        local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER),
+        "iCubeAuthInfo://icube-dc:1234567890123456": "1"}), encoding="utf-8")
+    assert local.read_trae(tmp_path / "storage.json")["username"] == "最好的权威157"
+
+
+def test_import_trae_international_is_recognized_by_host(tmp_path):
+    """Trae 国际版的登录信息里 host 是 *.trae.ai；按国内版处理会拿错接口和签到活动判断。"""
+    session = {"accessToken": "intl-token", "refreshToken": "intl-refresh", "host": "https://growsg-normal.trae.ai"}
+    (tmp_path / "storage.json").write_text(json.dumps({
+        local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER),
+        "iCubeAuthInfo://icube-dc:1234567890123456": "1"}), encoding="utf-8")
+    cred = local.read_trae(tmp_path / "storage.json")
+    assert cred["edition"] == "intl" and cred["host"] == "https://growsg-normal.trae.ai"
+
+
+def test_import_trae_ignores_unknown_host(tmp_path):
+    """登录信息里的 host 被改成不认识的值时，不把请求引到任意地址。"""
+    session = {"accessToken": "t", "host": "https://evil.example.com"}
+    (tmp_path / "storage.json").write_text(json.dumps({
+        local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER)}), encoding="utf-8")
+    cred = local.read_trae(tmp_path / "storage.json")
+    assert cred["edition"] == "cn" and "host" not in cred
 
 
 def test_import_workbuddy_reads_plain_credentials(tmp_path):
@@ -454,10 +728,75 @@ def dpapi_protect(data: bytes) -> bytes:
 @pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
 def test_import_qoder_decrypts_auth_store(tmp_path):
     key, nonce = os.urandom(32), os.urandom(12)
-    sealed = AESGCM(key).encrypt(nonce, json.dumps({"token": "q-token", "refreshToken": "qr"}).encode(), None)
+    sealed = AESGCM(key).encrypt(nonce, json.dumps({"token": "q-token", "refreshToken": "qr",
+                                                     "user": {"name": "aliyun8745841618", "email": ""}}).encode(), None)
     (tmp_path / "auth.v1.dat").write_bytes(b"v10" + nonce + sealed)
     (tmp_path / "Local State").write_text(json.dumps({"os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(key))}}),
                                              encoding="utf-8")
     (tmp_path / "auth.machine-id").write_text("mid-1", encoding="utf-8")
     cred = local.read_qoder(tmp_path, "intl")
     assert (cred["token"], cred["refresh_token"], cred["edition"], cred["machine_id"]) == ("q-token", "qr", "intl", "mid-1")
+    assert cred["username"] == "aliyun8745841618"
+
+
+def _chromium_v10(key: bytes, value: str, host_key: str) -> bytes:
+    """造一条 Chromium v10 Cookie：前置 32 字节 host 哈希 + AES-GCM(nonce || 密文)。"""
+    plain = hashlib.sha256(host_key.encode("utf-8")).digest() + value.encode("utf-8")
+    nonce = os.urandom(12)
+    return b"v10" + nonce + AESGCM(key).encrypt(nonce, plain, None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
+def test_import_doubao_work_reads_chromium_cookies(tmp_path):
+    """豆包工作客户端（Chromium 内核）：从 Cookies 库解出 .doubao.com 的会话 Cookie，丢掉过期的与其它站点的。"""
+    import sqlite3
+    key = os.urandom(32)
+    user_data = tmp_path / "User Data"
+    profile = user_data / "Default"
+    (profile / "Network").mkdir(parents=True)
+    (user_data / "Local State").write_text(
+        json.dumps({"os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(key))}}), encoding="utf-8")
+    conn = sqlite3.connect(str(profile / "Network" / "Cookies"))
+    conn.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER)")
+    future = int((time.time() + 30 * 86400) * 1e6) + 11644473600000000
+    past = int((time.time() - 86400) * 1e6) + 11644473600000000
+    rows = [
+        (".doubao.com", "sessionid", "", _chromium_v10(key, "s-1", ".doubao.com"), future),
+        (".doubao.com", "sid_guard", "", _chromium_v10(key, "g-1", ".doubao.com"), 0),
+        (".doubao.com", "old_one", "", _chromium_v10(key, "old", ".doubao.com"), past),
+        (".doubao.com", "ttwid", "", _chromium_v10(key, "not-session", ".doubao.com"), future),
+        (".example.com", "sessionid", "", _chromium_v10(key, "other", ".example.com"), future),
+    ]
+    conn.executemany("INSERT INTO cookies VALUES (?,?,?,?,?)", rows)
+    conn.commit()
+    conn.close()
+
+    (profile / "Preferences").write_text(json.dumps({"saman": {"last_user": {"user_name": "user_VsDVNZo7nE"}}}),
+                                         encoding="utf-8")
+    cred = local.read_doubao_work(profile)
+    assert cred["edition"] == "cn" and cred["_label"] == "豆包工作（Default）"
+    assert cred["username"] == "user_VsDVNZo7nE"
+    names = [part.split("=")[0].strip() for part in cred["cookie"].split(";")]
+    assert names == ["sessionid", "sid_guard"]
+    assert "s-1" in cred["cookie"] and "g-1" in cred["cookie"] and "old" not in cred["cookie"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
+def test_import_doubao_work_reports_empty_profile(tmp_path):
+    """没有会话 Cookie 时给出可理解的提示，不抛底层异常。"""
+    user_data = tmp_path / "User Data"
+    profile = user_data / "Default"
+    (profile / "Network").mkdir(parents=True)
+    (user_data / "Local State").write_text(
+        json.dumps({"os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(os.urandom(32)))}}), encoding="utf-8")
+    conn = __import__("sqlite3").connect(str(profile / "Network" / "Cookies"))
+    conn.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER)")
+    conn.commit()
+    conn.close()
+    with pytest.raises(local.LocalImportError, match="没有找到登录后的会话 Cookie"):
+        local.read_doubao_work(profile)
+
+
+def test_doubao_metadata_allows_local_import():
+    from app.adapters import registry
+    assert "doubao" in local.PLATFORMS and registry.get_platform("doubao")["local_import"] is True

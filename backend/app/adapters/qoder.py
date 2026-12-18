@@ -109,7 +109,7 @@ class QoderAdapter(HttpAdapter):
         return headers
 
     def _refresh(self) -> bool:
-        if not self.refresh_token:
+        if not self.allow_refresh or not self.refresh_token:
             return False
         reply = self.send("POST", self.base + REFRESH_PATH, dict(BASE_HEADERS),
                           {"refresh_token": self.refresh_token})

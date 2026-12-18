@@ -287,8 +287,9 @@ class DoubaoAdapter(HttpAdapter):
                                                          message="复核时额度流水已出现今天的签到记录"))
         except _ApiFailure:
             pass
-        return AdapterResult(result="failed", code=str(SIGNIN_CLOSED), writes=1,
-                             message="平台临时拒绝签到（710010702）：接口与登录态正常，可能是灰度、风控或时段限制，稍后会自动重试")
+        return AdapterResult(result="failed", code=str(SIGNIN_CLOSED), writes=1, needs_browser=True,
+                             message="平台临时拒绝签到（710010702）：接口与登录态正常，可能是灰度、风控或时段限制；"
+                                     "可改走「浏览器点击」通道在官方活动页点原生按钮，或稍后再试")
 
     def _from_ok(self, reply: Reply) -> AdapterResult:
         data = _data(reply)

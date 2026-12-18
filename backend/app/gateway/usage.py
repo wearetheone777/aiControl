@@ -6,9 +6,20 @@ credits 是上游报的消耗（有的池报小数），token 数从各家的 us
 """
 from __future__ import annotations
 
+import math
+
 from .. import config, db
 
 RETENTION_DAYS = 90
+
+
+def percentile(values, p: float) -> int:
+    """最近秩百分位：p=50 是中位数、95 是 P95。空列表返回 0。"""
+    vals = sorted(int(v) for v in values if isinstance(v, (int, float)) and v > 0)
+    if not vals:
+        return 0
+    k = max(0, min(len(vals) - 1, int(math.ceil(p / 100.0 * len(vals))) - 1))
+    return vals[k]
 
 
 def record(pool: str, model: str, account_id, key_id, protocol: str, stream: bool, status: str,
@@ -46,10 +57,16 @@ def totals(days: int = 7) -> dict:
                  "SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS failed "
                  "FROM gateway_usage WHERE ts >= ?", (since,))
     row = dict(row) if row else {}
+    spans = db.all("SELECT ms, ttft_ms FROM gateway_usage WHERE ts >= ? AND status = 'ok' AND ms > 0", (since,))
+    lat = [r["ms"] for r in spans]
+    ttft = [r["ttft_ms"] for r in spans]
     return {"calls": int(row.get("calls") or 0), "input_tokens": int(row["input_tokens"] or 0),
             "output_tokens": int(row["output_tokens"] or 0), "cached_tokens": int(row["cached_tokens"] or 0),
             "credits": round(float(row["credits"] or 0), 2), "avg_ms": int(row["avg_ms"] or 0),
-            "avg_ttft_ms": int(row["avg_ttft"] or 0), "ok": int(row["ok"] or 0), "failed": int(row["failed"] or 0)}
+            "avg_ttft_ms": int(row["avg_ttft"] or 0), "p50_ms": percentile(lat, 50),
+            "p95_ms": percentile(lat, 95), "p50_ttft_ms": percentile(ttft, 50),
+            "p95_ttft_ms": percentile(ttft, 95),
+            "ok": int(row["ok"] or 0), "failed": int(row["failed"] or 0)}
 
 
 def by(days: int = 7, dimension: str = "pool") -> list[dict]:
@@ -61,9 +78,49 @@ def by(days: int = 7, dimension: str = "pool") -> list[dict]:
                   "COALESCE(SUM(credits),0) AS credits, COALESCE(AVG(NULLIF(ms,0)),0) AS avg_ms, "
                   "SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS failed "
                   "FROM gateway_usage WHERE ts >= ? GROUP BY name ORDER BY calls DESC LIMIT 50", (_since(days),))
+    spans = _spans_by(column, days)
     return [{"name": r["name"], "calls": int(r["calls"]), "input_tokens": int(r["input_tokens"] or 0),
              "output_tokens": int(r["output_tokens"] or 0), "credits": round(float(r["credits"] or 0), 2),
-             "avg_ms": int(r["avg_ms"] or 0), "failed": int(r["failed"] or 0)} for r in rows]
+             "avg_ms": int(r["avg_ms"] or 0), "p50_ms": percentile(spans.get(r["name"], []), 50),
+             "p95_ms": percentile(spans.get(r["name"], []), 95),
+             "failed": int(r["failed"] or 0)} for r in rows]
+
+
+def _spans_by(column: str, days: int) -> dict:
+    """每个分组成功的耗时列表（ms>0），给 by() 算 P50 / P95。column 来自 by() 的白名单。"""
+    out: dict = {}
+    for r in db.all(f"SELECT {column} AS name, ms FROM gateway_usage WHERE ts >= ? AND status = 'ok' AND ms > 0",
+                    (_since(days),)):
+        out.setdefault(r["name"], []).append(r["ms"])
+    return out
+
+
+def account_quality(days: int = 7, pool: str = "", owner_id: int | None = None) -> dict:
+    """每个账号近 N 天的质量画像：{account_id: {calls, ok, failed, ok_rate, avg_ms, p50_ms}}。
+
+    给选号策略用（加权随机按余额 × 成功率加权，P2C 按成功率 / 延迟比较）。
+    多用户下按 owner_id 过滤，不给其他用户的账号出画像。
+    """
+    sql = ("SELECT account_id, COUNT(*) AS calls, SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok, "
+           "SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS failed, "
+           "COALESCE(AVG(CASE WHEN status = 'ok' AND ms > 0 THEN ms END), 0) AS avg_ms "
+           "FROM gateway_usage WHERE ts >= ? AND account_id IS NOT NULL")
+    params: list = [_since(days)]
+    if pool:
+        sql += " AND pool = ?"
+        params.append(pool)
+    if owner_id is not None:
+        sql += " AND owner_id = ?"
+        params.append(int(owner_id))
+    sql += " GROUP BY account_id"
+    out: dict[int, dict] = {}
+    for r in db.all(sql, tuple(params)):
+        calls = int(r["calls"] or 0)
+        ok = int(r["ok"] or 0)
+        out[int(r["account_id"])] = {"calls": calls, "ok": ok, "failed": int(r["failed"] or 0),
+                                     "ok_rate": (ok / calls) if calls else 0.0,
+                                     "avg_ms": int(r["avg_ms"] or 0)}
+    return out
 
 
 def daily(days: int = 14) -> list[dict]:

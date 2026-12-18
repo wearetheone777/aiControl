@@ -318,6 +318,124 @@ def test_bind_account_and_slots(env):
     assert slots and slots[0]["account"]["alias"] == "测试号"
 
 
+def test_account_is_client_managed_follows_live_login(env, monkeypatch):
+    """绑定快照还不够：客户端此刻必须登录着这个 uid，才把续期交给客户端。"""
+    account_id = db.insert("accounts", {"platform": "trae", "alias": "测试号", "status": "active",
+                                        "credential_ref": "", "created_at": db.now()})
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    sync.bind_account(account_id, KEY, "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+
+    monkeypatch.setattr(identity, "probe", lambda spec: FakeProbe("uidA"))
+    assert sync.account_is_client_managed(account) is True
+
+    monkeypatch.setattr(identity, "probe", lambda spec: FakeProbe("uidB"))
+    assert sync.account_is_client_managed(account) is False
+
+
+def test_account_is_client_managed_fails_open(env, monkeypatch):
+    """没有绑定 / 探测抛异常时按 aiControl 续期，不要把签到打断。"""
+    account_id = db.insert("accounts", {"platform": "trae", "alias": "测试号", "status": "active",
+                                        "credential_ref": "", "created_at": db.now()})
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    assert sync.account_is_client_managed(account) is False
+
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    sync.bind_account(account_id, KEY, "uidA")
+
+    def boom(spec):
+        raise OSError("客户端目录读不了")
+
+    monkeypatch.setattr(identity, "probe", boom)
+    assert sync.account_is_client_managed(account) is False
+
+
+def test_write_back_updates_bound_trae_snapshot(env):
+    """续期后的新 token 经 write_back 写回快照，客户端下次还原就是新令牌。"""
+    from app.adapters import local
+    env_storage = {"iCubeAuthInfo://icube.cloudide": _tc({"accessToken": "old", "refreshToken": "oldref"})}
+    env.joinpath("User", "globalStorage", "storage.json").write_text(json.dumps(env_storage), encoding="utf-8")
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    account_id = db.insert("accounts", {"platform": "trae", "alias": "测试号", "status": "active",
+                                        "credential_ref": "", "created_at": db.now()})
+    sync.bind_account(account_id, KEY, "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+
+    notes = sync.write_back(account, {"token": "newtok", "refresh_token": "newref"})
+    assert notes and notes[0]["ok"] is True
+    files = {item["path"]: item["data"] for item in profiles.read(KEY, "uidA")}
+    storage = json.loads(files["User\\globalStorage\\storage.json"].decode("utf-8"))
+    data = json.loads(local._decrypt_icube(storage["iCubeAuthInfo://icube.cloudide"]))
+    assert data["accessToken"] == "newtok" and data["refreshToken"] == "newref"
+
+
+def test_write_back_skips_unsupported_client(env):
+    profiles.save("workbuddy_cn", "uidA", env)
+    account_id = db.insert("accounts", {"platform": "workbuddy", "alias": "测试号", "status": "active",
+                                        "credential_ref": "", "created_at": db.now()})
+    sync.bind_account(account_id, "workbuddy_cn", "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    assert sync.write_back(account, {"accessToken": "newtok"}) == []
+
+
+def test_channel_service_disables_refresh_for_client_managed(env, monkeypatch):
+    """构造适配器时把续期归属传下去：客户端在登录就关掉 aiControl 的自动续期。"""
+    from app import security
+    from app.adapters.mock import MockAdapter
+    from app.services import channel_service
+
+    account_id = db.insert("accounts", {
+        "platform": "trae", "alias": "测试号", "status": "active",
+        "credential_ref": security.encrypt(json.dumps({"token": "t", "refresh_token": "r"})),
+        "created_at": db.now()})
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    sync.bind_account(account_id, KEY, "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+
+    monkeypatch.setattr(channel_service, "get_adapter",
+                        lambda platform, credential=None, dry_run=False: MockAdapter(platform_key=platform))
+    monkeypatch.setattr(identity, "probe", lambda spec: FakeProbe("uidA"))
+    assert channel_service.build(account).allow_refresh is False
+
+    monkeypatch.setattr(identity, "probe", lambda spec: FakeProbe("uidB"))
+    assert channel_service.build(account).allow_refresh is True
+
+
+def test_trae_refresh_respects_client_management():
+    """allow_refresh=False 时既不发续期请求，手动续期也给出明确提示。"""
+    from app.adapters.trae import TraeAdapter
+
+    adapter = TraeAdapter(credential=json.dumps({"token": "t", "refresh_token": "r"}))
+    adapter.allow_refresh = False
+    assert adapter._refresh() is False
+    result = adapter.refresh()
+    assert result.result == "no_entry" and result.code == "refresh_managed_by_client"
+
+
+def test_save_credential_writes_back_bound_snapshot(env):
+    """签到 / 续期落库新凭据时，绑定快照的 Trae 账号同步拿到新 token。"""
+    from app import security
+    from app.adapters import local
+    from app.services import checkin_service as cs
+
+    old = {"token": "old", "refresh_token": "oldref"}
+    env_storage = {"iCubeAuthInfo://icube.cloudide": _tc(old)}
+    env.joinpath("User", "globalStorage", "storage.json").write_text(json.dumps(env_storage), encoding="utf-8")
+    profiles.save(KEY, "uidA", env, meta={"probed_uid": "uidA"})
+    account_id = db.insert("accounts", {
+        "platform": "trae", "alias": "测试号", "status": "active",
+        "credential_ref": security.encrypt(json.dumps(old)), "created_at": db.now()})
+    sync.bind_account(account_id, KEY, "uidA")
+    account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+
+    notes = cs.save_credential(account, {"token": "newtok", "refresh_token": "newref"})
+    assert notes and notes[0]["ok"] is True
+    files = {item["path"]: item["data"] for item in profiles.read(KEY, "uidA")}
+    storage = json.loads(files["User\\globalStorage\\storage.json"].decode("utf-8"))
+    data = json.loads(local._decrypt_icube(storage["iCubeAuthInfo://icube.cloudide"]))
+    assert data["token"] == "newtok" and data["refresh_token"] == "newref"
+
+
 # ---------------------------------------------------------------- 定位配置
 
 def test_all_client_specs_load():
@@ -358,6 +476,183 @@ def test_qoder_intl_probe_handles_glob_dirs(tmp_path, monkeypatch):
     assert "Path.stat" not in result.message             # 不再出现实现错误
 
 
+
+# ---------------------------------------------------------------- 百度搭子（DuMate）客户端
+
+def _dumate_blob(key: bytes, value: str) -> str:
+    import base64
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    iv = os.urandom(12)
+    cookies = [{"name": "BDUSS", "value": value, "domain": ".baidu.com"},
+               {"name": "bce-user-info", "value": '"csrf1"', "domain": "console.bce.baidu.com"}]
+    sealed = AESGCM(key).encrypt(iv, json.dumps(cookies).encode(), None)
+    return base64.b64encode(iv + sealed[-16:] + sealed[:-16]).decode()
+
+
+def _write_dumate_auth(root: Path, active: str = "a", keep_key: bytes | None = None) -> bytes:
+    root.mkdir(parents=True, exist_ok=True)
+    key = keep_key or os.urandom(32)
+    (root / ".cookie-key").write_bytes(key)
+    blobs, profiles_list = {}, []
+    for pid, account_id, name in (("p-a", "accA", "账号甲"), ("p-b", "accB", "账号乙")):
+        blob = _dumate_blob(key, f"{account_id}-cookie")
+        blobs[pid] = blob
+        profiles_list.append({"profileId": pid, "bceAccountId": account_id, "bceUserId": account_id,
+                              "displayName": name, "encryptedCookies": blob})
+    active_pid = "p-a" if active == "a" else "p-b"
+    auth = {"activeProfileId": active_pid, "cookies": blobs[active_pid], "accountProfiles": profiles_list}
+    (root / "auth.json").write_text(json.dumps(auth, ensure_ascii=False), encoding="utf-8")
+    return key
+
+
+def test_badazi_client_spec_is_loaded_with_subset_snapshot():
+    spec = locator.get("badazi_cn")
+    assert spec and spec["platforms"] == ["badazi"] and spec["edition"] == "cn"
+    assert locator.key_for_account("badazi", "cn") == "badazi_cn"
+    assert spec["snapshot_files"] == ["auth.json", ".cookie-key"]
+    assert spec["probe"]["method"] == "dumate_auth" and spec["verify"]["method"] == "dumate_auth"
+
+
+def test_dumate_probe_reads_active_profile_from_auth_json(tmp_path):
+    from app.adapters import local
+    spec = {"data_dir": str(tmp_path), "probe": {"method": "dumate_auth", "timeout": 1}}
+    _write_dumate_auth(tmp_path, "a")
+    info = local.read_dumate_auth(str(tmp_path))
+    assert info["uid"] == "accA" and info["display_name"] == "账号甲" and info["profile_count"] == 2
+    assert "BDUSS=accA-cookie" in info["cookie"] and info["csrf"] == "csrf1"
+    result = identity.probe(spec)
+    assert result.logged_in and result.uid == "accA" and "账号甲" in result.message
+
+    _write_dumate_auth(tmp_path, "b", keep_key=(tmp_path / ".cookie-key").read_bytes())
+    result = identity.probe(spec)
+    assert result.logged_in and result.uid == "accB" and "账号乙" in result.message
+
+    (tmp_path / "auth.json").write_text("{broken", encoding="utf-8")
+    result = identity.probe(spec)
+    assert result.logged_in is False and ("auth.json" in result.message or "JSON" in result.message)
+    missing = identity.probe({"data_dir": str(tmp_path / "nope"), "probe": {"method": "dumate_auth"}})
+    assert missing.logged_in is False
+
+
+def test_dumate_snapshot_files_subset_and_missing_files(tmp_path):
+    live = tmp_path / "live"
+    _write_dumate_auth(live, "a")
+    (live / "Cache").mkdir()
+    (live / "Cache" / "big.bin").write_bytes(b"x" * 2048)
+    only = ["auth.json", ".cookie-key"]
+    result = profiles.save("badazi_cn", "accA", live, meta={"probed_uid": "accA"}, snapshot_files=only)
+    assert result["files"] == 2
+    paths = {item["path"] for item in profiles.read("badazi_cn", "accA")}
+    assert paths == {"auth.json", ".cookie-key"}
+    target = tmp_path / "restore"
+    profiles.restore("badazi_cn", "accA", target)
+    assert (target / "auth.json").is_file() and (target / ".cookie-key").read_bytes() == (live / ".cookie-key").read_bytes()
+    assert not (target / "Cache").exists()
+
+    assert profiles.backup_last("badazi_cn", live, probed_uid="accA", snapshot_files=only) is True
+    assert {item["path"] for item in profiles.read("badazi_cn", "last")} == {"auth.json", ".cookie-key"}
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(ProfileError) as info:
+        profiles.save("badazi_cn", "accB", empty, snapshot_files=only)
+    assert info.value.code == "no_live_files"
+    assert profiles.backup_last("badazi_cn", empty, snapshot_files=only) is False
+
+    refreshed = sync.refresh_snapshot("badazi_cn", "accA", live_dir=live, probed_uid="accA")
+    assert refreshed["ok"] and refreshed["files"] == 2
+
+
+def test_dumate_account_switch_flow_roundtrip(tmp_path):
+    """两个账号各自建档后，按六步流程来回切换；只还原 auth.json + .cookie-key，缓存与原账号数据不动。"""
+    live = tmp_path / "qianfan-desktop-app"
+    _write_dumate_auth(live, "a")
+    cache = live / "Cache" / "big.bin"
+    cache.parent.mkdir(parents=True)
+    cache.write_bytes(b"cache")
+    xdg = live / "qianfan_desk_xdg" / "accA" / "data"
+    xdg.mkdir(parents=True)
+    (xdg / "opencode.db").write_bytes(b"db")
+    spec = dict(locator.get("badazi_cn"))
+    spec.update({"data_dir": str(live), "process": []})
+    only = spec["snapshot_files"]
+
+    profiles.save("badazi_cn", "accA", live, meta={"probed_uid": "accA"}, snapshot_files=only)
+    _write_dumate_auth(live, "b", keep_key=(live / ".cookie-key").read_bytes())
+    profiles.save("badazi_cn", "accB", live, meta={"probed_uid": "accB"}, snapshot_files=only)
+    profiles.set_current("badazi_cn", "accB")
+
+    first = flow.switch("badazi_cn", "accA", spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert first["ok"] is True and "已切换至账号 accA" in first["message"], first
+    auth = json.loads((live / "auth.json").read_text(encoding="utf-8"))
+    assert auth["activeProfileId"] == "p-a"
+    assert identity.probe(spec).uid == "accA" and profiles.get_current("badazi_cn") == "accA"
+    assert cache.read_bytes() == b"cache" and (xdg / "opencode.db").is_file()
+    assert {item["path"] for item in profiles.read("badazi_cn", "last")} == {"auth.json", ".cookie-key"}
+
+    second = flow.switch("badazi_cn", "accB", spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert second["ok"] is True and "已切换至账号 accB" in second["message"], second
+    auth = json.loads((live / "auth.json").read_text(encoding="utf-8"))
+    assert auth["activeProfileId"] == "p-b"
+    assert identity.probe(spec).uid == "accB" and profiles.get_current("badazi_cn") == "accB"
+
+
+def test_dumate_direct_profile_switch_without_snapshots(tmp_path):
+    """客户端 auth.json 里已保存多个账号档案时：不需要先建档也能直接来回切，回滚走 last 快照。"""
+    live = tmp_path / "qianfan-desktop-app"
+    _write_dumate_auth(live, "b")
+    spec = dict(locator.get("badazi_cn"))
+    spec.update({"data_dir": str(live), "process": []})
+    profiles_list = identity.profiles_of(spec)
+    assert {p["uid"] for p in profiles_list} == {"accA", "accB"}
+    assert next(p for p in profiles_list if p["active"])["uid"] == "accB"
+    assert identity.has_profile(spec, "accA") and not identity.has_profile(spec, "accZ")
+    assert identity.profiles_of({"probe": {"method": "trae_storage"}, "data_dir": str(live)}) == []
+
+    first = flow.switch("badazi_cn", "accA", spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert first["ok"] is True and "已切换至账号 accA" in first["message"], first
+    restore_steps = [s for s in first["steps"] if s["stage"] == "restore" and s["status"] == "ok"]
+    assert restore_steps and "客户端内已保存的账号档案" in restore_steps[-1]["message"]
+    auth = json.loads((live / "auth.json").read_text(encoding="utf-8"))
+    assert auth["activeProfileId"] == "p-a" and auth["cookies"] == auth["accountProfiles"][0]["encryptedCookies"]
+    assert identity.probe(spec).uid == "accA" and profiles.get_current("badazi_cn") == "accA"
+    # 切换前现场已存为 last（只有两个文件）
+    assert {item["path"] for item in profiles.read("badazi_cn", "last")} == {"auth.json", ".cookie-key"}
+
+    second = flow.switch("badazi_cn", "accB", spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert second["ok"] is True and "已切换至账号 accB" in second["message"], second
+    assert identity.probe(spec).uid == "accB" and profiles.get_current("badazi_cn") == "accB"
+
+    rolled = flow.rollback("badazi_cn", spec, start_fn=start_ok)
+    assert rolled["ok"] is True
+    assert identity.probe(spec).uid == "accA" and profiles.get_current("badazi_cn") == "accA"
+
+
+def test_dumate_unknown_profile_without_snapshot_is_refused(tmp_path):
+    live = tmp_path / "qianfan-desktop-app"
+    _write_dumate_auth(live, "a")
+    spec = dict(locator.get("badazi_cn"))
+    spec.update({"data_dir": str(live), "process": []})
+    result = flow.switch("badazi_cn", "ghost", spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert result["ok"] is False and "没有快照" in result["message"]
+    assert identity.probe(spec).uid == "accA"                 # 什么都没动
+
+
+def test_dumate_activate_profile_rejects_missing_or_broken_profile(tmp_path):
+    from app.adapters import local
+    live = tmp_path / "qianfan-desktop-app"
+    _write_dumate_auth(live, "a")
+    with pytest.raises(local.LocalImportError) as err:
+        local.activate_dumate_profile(str(live), "ghost")
+    assert "没有 ghost" in str(err.value)
+    auth = json.loads((live / "auth.json").read_text(encoding="utf-8"))
+    auth["accountProfiles"][1]["encryptedCookies"] = ""
+    (live / "auth.json").write_text(json.dumps(auth), encoding="utf-8")
+    with pytest.raises(local.LocalImportError) as err:
+        local.activate_dumate_profile(str(live), "accB")
+    assert "重新登录" in str(err.value)
+    assert json.loads((live / "auth.json").read_text(encoding="utf-8"))["activeProfileId"] == "p-a"
+
 # ---------------------------------------------------------------- 接口
 
 @pytest.fixture()
@@ -372,7 +667,7 @@ def api(monkeypatch):
 def test_switcher_clients_endpoint(api):
     payload = api.get("/api/switcher/clients").json()
     assert payload["supported"] is True
-    assert {c["key"] for c in payload["clients"]} >= {"trae_cn", "workbuddy_cn", "doubao_cn"}
+    assert {c["key"] for c in payload["clients"]} >= {"trae_cn", "workbuddy_cn", "doubao_cn", "badazi_cn"}
     for item in payload["clients"]:
         assert "current" in item and "slots" in item
 
@@ -399,3 +694,19 @@ def test_switcher_bind_checks_snapshot(api):
     response = api.post("/api/switcher/bind",
                         json={"client": KEY, "uid": "ghost", "account_id": account["id"]})
     assert response.status_code == 404 and "建档" in response.json()["detail"]
+
+def test_badazi_identity_username_reads_browser_login_display_name():
+    from app.services import account_identity
+    cred = json.dumps({"cookie": "BDUSS=bd; bce-login-display-name=%E6%B5%8B%E8%AF%95%E5%8F%B7; bce-user-info=x",
+                       "csrf": "x"})
+    assert account_identity.username_of("badazi", cred) == "测试号"
+
+
+def test_badazi_identity_username_reads_active_profile_display_name(tmp_path):
+    from app.services import account_identity
+    _write_dumate_auth(tmp_path, "a")
+    cred = json.dumps({"local": True, "auth_dir": str(tmp_path)})
+    assert account_identity.username_of("badazi", cred) == "账号甲"
+    _write_dumate_auth(tmp_path, "b", keep_key=(tmp_path / ".cookie-key").read_bytes())
+    assert account_identity.username_of("badazi", cred) == "账号乙"
+

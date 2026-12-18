@@ -22,6 +22,7 @@ from .. import db, security
 from ..adapters.base import AdapterResult, BaseAdapter
 from ..adapters import browser as browser_adapters
 from ..adapters import client as client_adapters
+from ..adapters import doubao_browser as doubao_browser_adapter
 from ..adapters.factory import REAL_ADAPTERS, custom_template
 from ..adapters.factory import get_adapter
 from ..adapters.registry import custom_keys
@@ -30,6 +31,7 @@ from ..adapters.workbuddy import WorkBuddyRpcAdapter
 from ..channels import ChannelError, clients, evidence, keys, takeover
 from ..channels import browser as browser_channel
 from ..channels import gui as gui_channel
+from ..switcher import sync as switcher_sync
 from . import host
 
 AUTO = ""
@@ -149,16 +151,25 @@ def has_http(platform: str) -> bool:
     return platform in REAL_ADAPTERS or platform in custom_keys()
 
 
+def _has_browser_click(platform: str) -> bool:
+    """这个平台有没有内置的浏览器点击适配器（豆包：官方活动页点原生签到按钮）。"""
+    return platform == doubao_browser_adapter.DoubaoClickAdapter.platform_key
+
+
 def options(platform: str) -> list[dict]:
     """这个平台的账号在这台宿主上能选哪些通道。面板的"签到通道"下拉据此渲染。"""
     out = [{"key": AUTO, "label": "自动", "hint": AUTO_HINT, "available": True, "reason": ""}]
     out.append({"key": "http", "label": CHANNEL_NAMES["http"], "hint": "用账号库里保存的凭据直接调平台接口",
                 "available": has_http(platform),
                 "reason": "" if has_http(platform) else "这个平台还没有 HTTP 适配器，只能经本机客户端"})
-    if custom_template(platform) is not None:
+    if custom_template(platform) is not None or _has_browser_click(platform):
         installed = browser_channel.installed()
+        hint = ("用系统 Edge / Chrome 打开站点、带着浏览器登录态调接口；站点只认浏览器会话时用"
+                if custom_template(platform) is not None else
+                "在官方活动页里用无头 Edge / Chrome 点原生「立即签到」按钮（页面自己带签名），"
+                "HTTP 被风控拒绝（710010702）时用")
         out.append({"key": "browser", "label": CHANNEL_NAMES["browser"],
-                    "hint": "用系统 Edge / Chrome 打开站点、带着浏览器登录态调接口；站点只认浏览器会话时用",
+                    "hint": hint,
                     "available": host.capable("browser_fallback") and installed,
                     "reason": "" if host.capable("browser_fallback") and installed
                               else ("这台设备不支持浏览器通道" if not host.capable("browser_fallback")
@@ -211,12 +222,26 @@ def build(a, dry_run: bool = False):
     credential = security.decrypt(a["credential_ref"])
     has_credential = bool(credential and credential.strip())
     label = f"{platform}-a{a['id']}"
+    allow_refresh: bool | None = None
+
+    def refresh_allowed() -> bool:
+        """这个账号能不能由 aiControl 续期。客户端正在登录的账号交给客户端，避免轮换令牌互相作废。"""
+        nonlocal allow_refresh
+        if allow_refresh is None:
+            allow_refresh = not has_credential or not switcher_sync.account_is_client_managed(a)
+        return allow_refresh
 
     def http():
         # 模块级的 get_adapter：服务层测试在这里换成带回放器的工厂
-        return get_adapter(platform, credential=credential, dry_run=dry_run)
+        adapter = get_adapter(platform, credential=credential, dry_run=dry_run)
+        adapter.allow_refresh = refresh_allowed()
+        return adapter
 
     def browser_adapter():
+        if _has_browser_click(platform):
+            return doubao_browser_adapter.DoubaoClickAdapter(
+                credential=credential, dry_run=dry_run, account_id=a["id"],
+                evidence=lambda png, action: evidence.save(png, f"{label}-{action}"))
         template = custom_template(platform)
         if template is None:
             return BlockedAdapter(platform, "channel_unsupported",
@@ -255,7 +280,8 @@ def build(a, dry_run: bool = False):
     for spec in _specs(platform, "cdp"):
         backups.append(lambda spec=spec: cdp_adapter(spec))
     browser_backups: list = []
-    if custom_template(platform) is not None and host.capable("browser_fallback") and browser_channel.installed():
+    if (custom_template(platform) is not None or _has_browser_click(platform)) \
+            and host.capable("browser_fallback") and browser_channel.installed():
         browser_backups.append(browser_adapter)
     if not has_http(platform):
         # C 级平台：没有 HTTP 适配器，只能靠客户端；客户端也没有时照旧返回"尚未实装"
@@ -268,6 +294,21 @@ def build(a, dry_run: bool = False):
         return http()
     allow = not has_credential or host.flag("channel_fallback")
     return ChainedAdapter(http(), backups, allow=allow, browser_backups=browser_backups)
+
+
+def http_adapter(a, dry_run: bool = False, transport=None):
+    """不管账号选的是哪条签到通道，都造一个 HTTP 适配器（积分详情等只读查询用）。
+
+    账号哪怕签到走客户端接管 / 浏览器通道，只要账号库里有凭据，就能直接 HTTP 读平台余额；
+    客户端当前登录的账号仍然遵守「续期只能有一方」：不主动续期。
+    transport 供测试注入假上游（网关冷却测活用），真实调用一律留空。
+    """
+    platform = a["platform"]
+    credential = security.decrypt(a["credential_ref"])
+    has_credential = bool(credential and credential.strip())
+    adapter = get_adapter(platform, credential=credential, dry_run=dry_run, transport=transport)
+    adapter.allow_refresh = not has_credential or not switcher_sync.account_is_client_managed(a)
+    return adapter
 
 
 def describe(a) -> dict:

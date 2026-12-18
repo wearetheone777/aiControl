@@ -1,8 +1,11 @@
 # 本地数据与密钥（.secret.key / SQLite 都在这里，绝不入库）
 backend/data/
 backend/data-legacy*/
+backend/data-backup*/
+backend/data-restore*/
 backend/tests/.testdata/
 backend/tests/.testdata-multi/
+backend/tests/.testdata-doctor/
 
 # 虚拟环境
 backend/.venv/

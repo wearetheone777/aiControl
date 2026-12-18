@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .. import db
 from ..adapters import local
+from ..adapters.credentials import pick
 from . import identity, locator, profiles
 
 WRITE_BACK = ("trae", "qoder")     # 能安全重新加密的客户端族
@@ -52,6 +53,60 @@ def in_client(key: str, uid: str) -> bool:
     return renewal_owner(key, uid, spec) == "client"
 
 
+def account_is_client_managed(account) -> bool:
+    """账号当前是否由客户端续期：已绑定快照，且客户端此刻登录的就是这个快照的 uid。
+
+    没有绑定、探测失败或客户端登录的是别的账号 → False（按 aiControl 续期，与 fail-open 一致）。
+    签到 / 测试连接据此跳过自动续期，避免两边同时轮换 refreshToken 互相作废。
+    """
+    try:
+        account_id = int(account["id"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    rows = db.all("SELECT client_key, uid FROM account_profiles WHERE account_id = ?", (account_id,))
+    for row in rows:
+        spec = locator.get(row["client_key"])
+        if not spec:
+            continue
+        try:
+            if renewal_owner(row["client_key"], row["uid"], spec) == "client":
+                return True
+        except Exception:          # 客户端文件读不出来时不要连带把签到打断：按 aiControl 续期处理
+            continue
+    return False
+
+
+def write_back(account, credential: dict) -> list[dict]:
+    """把 aiControl 续期得到的新 token 写回该账号绑定的快照。
+
+    只处理能离线重新加密的 Trae / Qoder（WRITE_BACK）；WorkBuddy / CodeBuddy 的登录真源
+    在客户端加密库里，按 §3.9 不写。没有绑定、凭据里没有 token、客户端不支持回写时返回空列表。
+    单个快照写失败只记在返回的 note 里，不影响其余绑定。
+    """
+    try:
+        account_id = int(account["id"])
+    except (KeyError, TypeError, ValueError):
+        return []
+    auth = credential.get("auth") if isinstance(credential.get("auth"), dict) else credential
+    token = pick(auth, "accessToken", "access_token", "token")
+    refresh_token = pick(auth, "refreshToken", "refresh_token")
+    if not token:
+        return []
+    notes = []
+    rows = db.all("SELECT client_key, uid FROM account_profiles WHERE account_id = ?", (account_id,))
+    for row in rows:
+        key, uid = row["client_key"], row["uid"]
+        spec = locator.get(key) or {}
+        if _family(spec) not in WRITE_BACK:
+            continue
+        try:
+            result = write_tokens(key, uid, token, refresh_token)
+        except Exception as e:     # 快照文件坏了 / 被锁：记录原因，继续处理其他绑定
+            result = {"ok": False, "message": f"快照回写失败：{type(e).__name__}: {e}"}
+        notes.append({"client": key, "uid": uid, **result})
+    return notes
+
+
 # ---------------------------------------------------------------- 快照补写
 
 def refresh_snapshot(key: str, uid: str, live_dir: Path | None = None,
@@ -63,9 +118,10 @@ def refresh_snapshot(key: str, uid: str, live_dir: Path | None = None,
     """
     if probed_uid and probed_uid != uid:
         return {"ok": False, "message": f"当前登录为 {probed_uid}，与目标账号 {uid} 不一致，拒绝回写"}
-    folder = Path(live_dir) if live_dir else Path(locator.live_dir(locator.get(key) or {}))
+    spec = locator.get(key) or {}
+    folder = Path(live_dir) if live_dir else Path(locator.live_dir(spec))
     meta = {"probed_uid": probed_uid or uid}
-    result = profiles.save(key, uid, folder, meta=meta)
+    result = profiles.save(key, uid, folder, meta=meta, snapshot_files=spec.get("snapshot_files"))
     return {"ok": True, "files": result["files"], "message": f"账号 {uid} 的快照已更新"}
 
 

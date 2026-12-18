@@ -190,7 +190,14 @@ class HttpAdapter(BaseAdapter):
         return self._guard(lambda: self._claim(max_writes if max_writes is not None else 10 ** 9))
 
     def refresh(self) -> AdapterResult:
-        """手动续期入口；适配器没有续期能力时如实说明。"""
+        """手动续期入口；适配器没有续期能力时如实说明。
+
+        客户端正在登录的账号不在这里续期：两边同时轮换 refreshToken 会互相作废（§3.9）。
+        """
+        if not self.allow_refresh:
+            return AdapterResult(result="no_entry", code="refresh_managed_by_client",
+                                 message="该账号当前由客户端管理，请在对应客户端里完成续期或重新登录；"
+                                         "aiControl 不与客户端抢轮换令牌")
         return self._guard(self._refresh_manual)
 
     # 子类实现

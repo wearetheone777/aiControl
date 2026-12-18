@@ -25,8 +25,10 @@ UNSUPPORTED = "unsupported"
 SETTLED_RESULTS = (*TERMINAL_RESULTS, UNSUPPORTED)
 # 配置问题：再试多少次结果都一样，补跑阶梯不再重试。
 # 末尾几个是客户端通道的：没装客户端、宿主不支持、通道被关、客户端里登录的不是这个账号
+# 当天不自动重试的失败码：凭据/配置问题，以及豆包 710010702（裸接口被风控拒绝；
+# 反复重试可能让会话被平台降权，见 docs/REAL-WORLD-VERIFICATION.md）
 NO_RETRY_CODES = ("no_credential", "unimplemented", "intl", "client_missing", "unsupported_host", "channel_disabled",
-                  "channel_unsupported", "client_account_mismatch")
+                  "channel_unsupported", "client_account_mismatch", "710010702")
 
 
 def retryable(result: str, code: str = "") -> bool:
@@ -63,8 +65,18 @@ GROWTH_MODES = ("off", "inspect", "auto")
 GROWTH_ITEMS: dict[str, dict] = {
     "tasks": {"name": "任务领奖", "default": "auto", "irreversible": False, "max_writes": None,
               "hint": "领取已完成任务的奖励，并接下还没接的任务；不伪造任务进度"},
+    "mp_tasks": {"name": "小程序任务", "default": "auto", "irreversible": False, "max_writes": None,
+                 "hint": "同一组任务接口换小程序渠道头再查一遍：部分任务只在这个渠道下发；账号没开这个通道时自动跳过"},
+    "activities": {"name": "活动任务", "default": "auto", "irreversible": False, "max_writes": None,
+                   "hint": "活动页里已完成且没入账的任务奖励；只领已完成项，不伪造浏览或对话进度"},
+    "gifts": {"name": "礼包与补偿", "default": "auto", "irreversible": False, "max_writes": None,
+              "hint": "新手礼包、一次性补偿积分：先查状态，有可领的才发领取请求"},
     "travel": {"name": "Buddy 旅行", "default": "auto", "irreversible": False, "max_writes": 2,
                "hint": "领回已到达的旅行礼物，Buddy 空闲时派去第一个地点"},
+    "buddy_adopt": {"name": "领养 Buddy", "default": "inspect", "irreversible": False, "max_writes": 2,
+                    "hint": "还没有 Buddy 时同意协议并领养第一只（不伪造活跃上报；门槛未达标时今日跳过）"},
+    "buddy_box": {"name": "Buddy 盲盒", "default": "inspect", "irreversible": True, "max_writes": 1,
+                  "hint": "用能量开 Buddy 盲盒：能量够才开，每轮最多开一次（消耗能量，不可逆）"},
     "makeup_card": {"name": "补登卡", "default": "inspect", "irreversible": True, "max_writes": 1,
                     "hint": "用补登卡补上本月断签的日子，每次运行最多用一张"},
     "streak_exchange": {"name": "连登兑换", "default": "inspect", "irreversible": True, "max_writes": 3,
@@ -88,6 +100,9 @@ class BaseAdapter(ABC):
     def __init__(self, credential: str | None = None, dry_run: bool = False):
         self.credential = credential or ""
         self.dry_run = dry_run
+        # 续期归属（§3.9「续期只能有一方」）：客户端正在登录的账号由客户端续期，
+        # 这里置 False 后适配器不再主动换 token。由 channel_service.build 按账号绑定关系设置。
+        self.allow_refresh = True
 
     @abstractmethod
     def probe(self) -> AdapterResult:
@@ -102,6 +117,55 @@ class BaseAdapter(ABC):
 
     def balance(self) -> AdapterResult:
         return AdapterResult(result="failed", message="该平台余额方法未实装")
+
+    def points_detail(self, days: int = 30, limit: int = 30) -> dict:
+        """平台真实积分详情默认实现：有余额接口的平台通过 balance() 拿实时余额。
+
+        积分包与逐笔消耗/发放流水只有实现专门接口的平台（如百度搭子）才有；其余平台如实标注
+        未提供，不拿本地流水冒充平台流水。任何平台调用这个统一入口都能拿到结构化结果：
+        {ok, supported, balance, packages, expiries, usage, charge, fetched_at, error}。
+        """
+        def clamp(value, low, high, default):
+            try:
+                return max(low, min(int(value if value else default), high))
+            except (TypeError, ValueError):
+                return default
+        days, limit = clamp(days, 1, 365, 30), clamp(limit, 1, 100, 30)
+        from .. import config
+        name = self.platform_name or self.platform_key
+        fetched = config.now().isoformat(timespec="seconds")
+
+        def missing(kind):
+            return {"ok": False, "error": f"{name} 暂未通过公开接口提供逐笔{kind}流水",
+                    "items": [], "total_count": 0, "consumed_points": None}
+
+        common = {"supported": True, "days": days, "limit": limit, "fetched_at": fetched,
+                  "packages": [], "packages_supported": False, "active_package_count": 0, "expiries": [],
+                  "records_supported": False, "usage": missing("消耗"), "charge": {**missing("发放"), "consumed_points": None}}
+        common["charge"].pop("consumed_points", None)
+        if "balance" not in (self.capabilities or ()):
+            return {**common, "ok": False, "code": "no_balance", "balance": None,
+                    "error": f"{name} 暂未提供余额接口，积分中心只显示本地记账"}
+        result = self.balance()
+        if result.result != "ok":
+            return {**common, "ok": False, "code": result.code or result.result, "balance": None,
+                    "error": result.message or f"{name} 余额查询失败（{result.result}）"}
+        detail = result.detail or {}
+        points = int(result.points_after or detail.get("points") or 0)
+        exact = detail.get("points_exact", points)
+        total = detail.get("total_points", detail.get("total"))
+        used = detail.get("used_points", detail.get("used"))
+        packages = detail.get("packages") if isinstance(detail.get("packages"), list) else []
+        active = [p for p in packages if isinstance(p, dict) and (p.get("left") or 0) > 0]
+        expiries = detail.get("expiries") if isinstance(detail.get("expiries"), list) else []
+        if not expiries and detail.get("expire_at") and points > 0:
+            expiries = [{"expire_at": str(detail["expire_at"]), "points": int(points)}]
+        return {**common, "ok": True,
+                "balance": {"points": points, "points_exact": exact, "total": total, "used": used,
+                            "is_subscribed": bool(detail.get("is_subscribed"))},
+                "packages": packages, "packages_supported": bool(packages),
+                "active_package_count": len(active), "expiries": expiries,
+                "message": result.message}
 
     def reconcile(self) -> AdapterResult:
         return AdapterResult(result="no_entry", message="该平台巡检方法未实装")

@@ -141,8 +141,11 @@ class TraeAdapter(HttpAdapter):
                        reply.dict.get("enable"), code, reply.status)
 
     def _refresh(self) -> bool:
-        """鉴权失败时用 refreshToken 续期一次；新凭据通过 credential_update 带回 runner。"""
-        if not self.refresh_token or self._refresh_rejected:
+        """鉴权失败时用 refreshToken 续期一次；新凭据通过 credential_update 带回 runner。
+
+        客户端正在登录这个账号时不做续期：Trae 的 refreshToken 是轮换链，两边同时续期会互相作废。
+        """
+        if not self.allow_refresh or not self.refresh_token or self._refresh_rejected:
             return False
         try:
             self._requests += 1
@@ -240,8 +243,14 @@ class TraeAdapter(HttpAdapter):
         if points is None:
             return AdapterResult(result="failed", code=str(reply.status),
                                  message=f"余额查询失败（HTTP {reply.status}）")
+        detail = {"points": points}
+        summary = reply.dig("usage_summary")
+        if isinstance(summary, dict):
+            total, used = _int(summary.get("total_amount")), _int(summary.get("consumed_amount"))
+            if total > 0:
+                detail.update(total_points=total, used_points=used)
         return AdapterResult(result="ok", points_before=points, points_after=points,
-                             message="余额查询成功", detail={"points": points})
+                             message="余额查询成功", detail=detail)
 
     def _refresh_manual(self) -> AdapterResult:
         if not self.refresh_token:

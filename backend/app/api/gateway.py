@@ -34,8 +34,16 @@ def gateway_keys(request, body: dict):
     if request.method == "GET":
         return gw_keys.list_keys()
     try:
-        key_id, secret = gw_keys.generate(str(body.get("label") or ""), str(body.get("kind") or "sub"),
-                                          int(body.get("daily_limit") or 0), body.get("allow_accounts") or [])
+        daily = body.get("daily_limit") or 0
+        total = body.get("total_limit") or 0
+        for field, value in (("daily_limit", daily), ("total_limit", total)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
+                raise ValueError(f"{field} 要是不小于 0 的整数（0 表示不限）")
+        key_id, secret = gw_keys.generate(
+            str(body.get("label") or ""), str(body.get("kind") or "sub"),
+            int(daily), body.get("allow_accounts") or [],
+            models=body.get("models"), pool_scope=body.get("pool_scope", body.get("pools")),
+            expires_at=body.get("expires_at"), total_limit=int(total))
     except (ValueError, TypeError) as e:
         raise ApiError(422, str(e)) from None
     return {"ok": True, "id": key_id, "key": secret, "message": "已生成 Key：只显示这一次，库里存的是哈希",

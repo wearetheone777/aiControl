@@ -3,10 +3,23 @@ from __future__ import annotations
 
 import json
 
-from .. import db
+from .. import db, seed
+from ..adapters.factory import REAL_ADAPTERS
 from ..serialize import lottery as lottery_json, lottery_record as lottery_record_json
+from ..services import channel_service
 from ..services.checkin_service import get_account, run_lottery
-from ..web import ApiError, endpoint, path_int
+from ..web import ApiError, endpoint, path_int, query_int
+
+
+def _supports_real_lottery(platform: str) -> bool:
+    cls = REAL_ADAPTERS.get(platform)
+    return bool(cls is not None and callable(getattr(cls, "lottery_status", None)))
+
+
+def _out(row) -> dict:
+    data = lottery_json(row)
+    data["real"] = _supports_real_lottery(row["platform"])
+    return data
 
 
 def _get_lottery(lottery_id: int):
@@ -19,7 +32,8 @@ def _get_lottery(lottery_id: int):
 @endpoint("/api/lottery", methods=("GET", "POST"))
 def lotteries(request, body: dict):
     if request.method == "GET":
-        return [lottery_json(r) for r in db.all("SELECT * FROM lotteries ORDER BY id")]
+        seed.ensure_platform_lotteries()      # 有百度搭子等真实账号时自动补上平台抽奖活动
+        return [_out(r) for r in db.all("SELECT * FROM lotteries ORDER BY id")]
     name = body.get("name")
     if not isinstance(name, str) or not name.strip():
         raise ApiError(422, "name 不能为空")
@@ -31,7 +45,7 @@ def lotteries(request, body: dict):
         "name": name, "cost_points": int(body.get("cost_points") or 0),
         "enabled": int(bool(body.get("enabled", True))),
         "prizes": json.dumps(prizes, ensure_ascii=False), "created_at": db.now()})
-    return lottery_json(_get_lottery(lottery_id))
+    return _out(_get_lottery(lottery_id))
 
 
 @endpoint("/api/lottery/{lottery_id}", methods=("DELETE",))
@@ -44,6 +58,29 @@ def delete_lottery(request, body: dict):
     return {"ok": True}
 
 
+@endpoint("/api/lottery/{lottery_id}/status")
+def lottery_status(request, body: dict):
+    """平台真实抽奖状态（只读）：剩余次数 / 奖品池 / 我的中奖记录；本地奖池活动返回 supported=false。"""
+    lottery = _get_lottery(path_int(request, "lottery_id"))
+    account_id = query_int(request, "account_id")
+    if account_id is None:
+        raise ApiError(422, "account_id 必须提供")
+    a = get_account(account_id)
+    if not a:
+        raise ApiError(404, "账号不存在")
+    if a["platform"] != lottery["platform"]:
+        raise ApiError(422, "账号平台与这个抽奖活动的平台不一致")
+    adapter = channel_service.http_adapter(a)
+    method = getattr(adapter, "lottery_status", None)
+    if not callable(method):
+        return {"ok": False, "supported": False,
+                "message": "这个抽奖活动使用本地奖池配置，不是平台实时抽奖"}
+    try:
+        return method()
+    except Exception as e:
+        raise ApiError(502, f"读取平台抽奖状态失败：{type(e).__name__}: {e}") from None
+
+
 @endpoint("/api/lottery/{lottery_id}/draw", methods=("POST",))
 def draw(request, body: dict):
     lottery_id = path_int(request, "lottery_id")
@@ -52,8 +89,11 @@ def draw(request, body: dict):
         account_id = int(request.query_params.get("account_id"))
     except (TypeError, ValueError):
         raise ApiError(422, "account_id 必须是整数")
-    if not get_account(account_id):
+    a = get_account(account_id)
+    if not a:
         raise ApiError(404, "活动或账号不存在")
+    if a["platform"] != lottery["platform"]:
+        raise ApiError(422, "账号平台与这个抽奖活动的平台不一致")
     r = run_lottery(account_id, lottery)
     return {"ok": r.get("ok", False), "message": r.get("message", ""), "data": r}
 

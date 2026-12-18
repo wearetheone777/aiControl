@@ -1,5 +1,25 @@
 // 账号详情、添加账号、凭据维护
 const EDITION_NAME = { cn: '国内版', intl: '国际版' };
+
+// F61 回收站：软删除的账号在这里恢复（回到删除前的状态）或彻底删除（连带签到 / 积分记录）
+async function openTrash() {
+  let items;
+  try { items = await API.trashList(); } catch (err) { return toast(err.message, 'err'); }
+  const rows = items.map(t => `<tr>
+      <td><div class="cell-person">${avatar(t.alias, t.platform)}<div><b>${esc(t.alias)}</b><small>${esc(t.platform_name || t.platform)} · 删除前 ${esc(t.prev_status === 'active' ? '启用' : t.prev_status === 'disabled' ? '已停用' : t.prev_status)}</small></div></div></td>
+      <td class="muted">${esc((t.deleted_at || '').slice(0, 16).replace('T', ' '))}</td>
+      <td>${t.expired ? '<span class="tag failed">已到期</span>' : `<span class="tag ok">剩 ${t.days_left} 天</span>`}</td>
+      <td style="text-align:right;white-space:nowrap">
+        <button class="btn sm" data-act="trash-restore" data-id="${t.id}">${Icon('check', 13)}恢复</button>
+        <button class="btn sm ghost danger" data-act="trash-purge" data-id="${t.id}" data-alias="${esc(t.alias)}">${Icon('x', 13)}彻底删除</button></td>
+    </tr>`).join('');
+  openModal('账号回收站', `<div class="card-b" style="padding:0">
+    <div class="table-wrap"><table><thead><tr><th>账号</th><th>删除时间</th><th>可恢复</th><th></th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="4" class="muted" style="text-align:center;padding:18px">回收站是空的</td></tr>'}</tbody></table></div></div>
+    <p class="hint">删除的账号保留 30 天，到期后自动彻底删除。恢复会回到删除前的状态；彻底删除会连带签到记录与积分流水，不可恢复。</p>
+    ${items.length ? `<div class="form-foot"><button class="btn ghost danger" data-act="trash-purge-all">${Icon('x', 13)}清空回收站</button>
+      <button class="btn" data-act="close-modal">关闭</button></div>` : ''}`, true);
+}
 const TIER_SHORT = { B: '待实装', C: '需浏览器 / GUI', D: '待验证', none: '无签到机制' };
 // 签到通道：账号可以指定走哪条；'' 是自动（HTTP 优先，必要时按开关回退到本机客户端）
 const CHANNEL_NAME = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击' };
@@ -23,9 +43,69 @@ function syncChannelHint() {
   hint.textContent = hit.available === false ? (hit.reason || '这台设备不支持') : (hit.hint || '');
 }
 
+// P14：账号列表的本地筛选（搜索 + 状态）。筛选状态放在页面级变量里，切换页面回来还在
+let _acctQuery = '';
+let _acctFilter = 'all';
+let _acctGroup = '';          // 按分组筛选：'' 全部；'__none__' 未分组；其余是分组名
+let _acctTag = '';            // 按标签筛选：'' 全部；其余是标签名
+let _acctSel = new Set();     // 多选：当前勾选的账号 id
+
+function accountMatches(a, q, filter, group, tag) {
+  if (filter && filter !== 'all') {
+    if (filter === 'expired' || filter === 'restricted') { if (a.status !== filter) return false; }
+    else if (filter === 'disabled') { if (a.status === 'active' || a.status === 'expired' || a.status === 'restricted') return false; }
+    else if (filter === 'failed') { if (!(a.fail_list || []).length) return false; }
+    else if (filter === 'ok') { if (!(a.success_list || []).length) return false; }
+    else if (filter === 'pending') { if (a.status !== 'active' || a.today_result) return false; }
+  }
+  if (group) {
+    if (group === '__none__') { if ((a.group_name || '').trim()) return false; }
+    else if ((a.group_name || '') !== group) return false;
+  }
+  if (tag && !((a.tags || []).includes(tag))) return false;
+  const text = (q || '').trim().toLowerCase();
+  if (!text) return true;
+  return [a.alias, a.platform, a.platform_name, a.status, a.group_name, ...(a.tags || [])]
+    .some(v => String(v || '').toLowerCase().includes(text));
+}
+
+function groupOptions(accts, groups) {
+  const names = new Set((groups || []).map(x => x.name));
+  accts.forEach(a => { if ((a.group_name || '').trim()) names.add(a.group_name); });
+  return [...names].sort();
+}
+
+function tagOptions(accts, tags) {
+  const names = new Set((tags || []).map(x => x.name));
+  accts.forEach(a => (a.tags || []).forEach(t => names.add(t)));
+  return [...names].sort();
+}
+
+function batchBar(shown, total) {
+  const n = _acctSel.size;
+  if (!shown.length) return '';
+  const btn = (act, label, cls = '') => `<button class="btn sm ${cls}" type="button" data-act="${act}">${label}</button>`;
+  return `<div class="batch-bar${n ? ' active' : ''}">
+    <label class="check inline"><input type="checkbox" id="acct-select-all"${shown.length && shown.every(a => _acctSel.has(a.id)) ? ' checked' : ''}><span>全选当前 ${shown.length} 个</span></label>
+    <span class="hint" data-role="batch-count">${n ? `已选 ${n} 个` : '勾选账号后可批量操作'}</span>
+    <span class="batch-actions">
+      ${btn('batch-checkin', `${Icon('play', 13)}批量签到`)}${btn('batch-probe', `${Icon('check', 13)}批量测试`)}
+      ${btn('batch-enable', '启用')}${btn('batch-disable', '停用')}
+      ${btn('batch-group', '设分组')}${btn('batch-tags', '设标签')}${btn('batch-delete', `${Icon('x', 13)}删除`, 'ghost danger')}
+      ${n ? btn('batch-clear', '取消选择', 'ghost') : ''}
+    </span>
+  </div>`;
+}
+
 async function pageAccounts() {
-  const [accts] = await Promise.all([API.accounts(), getPlatforms()]);
-  const rows = accts.map(a => {
+  const [accts, groups, trashCount] = await Promise.all([
+    API.accounts(), API.accountGroups().catch(() => ({ groups: [], tags: [] })),
+    API.trashList().then(t => t.length).catch(() => 0)]);
+  // 清理已经不存在的勾选（账号被删 / 换页后）
+  const alive = new Set(accts.map(a => a.id));
+  [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
+  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter, _acctGroup, _acctTag));
+  const rows = shown.map(a => {
     let status;
     if (a.status === 'expired') status = tag('no_session');
     else if (a.status === 'restricted') status = tag('restricted');
@@ -38,9 +118,13 @@ async function pageAccounts() {
     const tier = a.real || !TIER_SHORT[a.tier] ? '' : ` · ${TIER_SHORT[a.tier]}`;
     // 指定过通道的账号在名字下面标出来：经客户端签的用的是客户端里当前登录的账号，和凭据无关
     const via = a.channel ? `<small>经${esc(CHANNEL_NAME[a.channel] || a.channel)}</small>` : '';
+    const grp = a.group_name ? `<span class="chip" title="分组">${esc(a.group_name)}</span> ` : '';
+    const tg = (a.tags || []).map(t => `<span class="chip" title="标签">${esc(t)}</span> `).join('');
+    const meta = (grp || tg) ? `<small class="acct-meta">${grp}${tg}</small>` : '';
     const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
     return `<tr>
-      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${esc(a.platform_name || a.platform)}${esc(tier)}</small>${via}</div></div></td>
+      <td><input class="acct-check" type="checkbox" data-acct-check="${a.id}"${_acctSel.has(a.id) ? ' checked' : ''} aria-label="选择 ${esc(a.alias)}"></td>
+      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b>${esc(a.alias)}</b><small>${a.username ? '<span class="acct-uname">@' + esc(a.username) + '</span> · ' : ''}${esc(a.platform_name || a.platform)}${esc(tier)}</small>${via}${meta}</div></div></td>
       <td>${status}</td>
       <td>${a.today_gained > 0 ? `<span class="pos">+${a.today_gained}</span>` : '<span class="muted">—</span>'}</td>
       <td class="num muted">${a.points_before ?? '—'}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${a.points_after ?? '—'}</b></td>
@@ -49,12 +133,32 @@ async function pageAccounts() {
       <td style="text-align:right;white-space:nowrap">${btn('run-one', 'play', '签到')}${a.real ? btn('probe', 'check', '测试') : ''}${btn('edit-credential', 'file', '凭据')}${btn('detail', 'file', '明细')}</td>
     </tr>`;
   }).join('');
+  const filters = [['all', '全部'], ['pending', '今日未签到'], ['failed', '有失败'], ['expired', '登录失效'], ['restricted', '受限'], ['disabled', '已停用']];
+  const groupsList = groupOptions(accts, groups.groups);
+  const tagsList = tagOptions(accts, groups.tags);
+  const groupSel = `<select id="acct-group-filter" data-change="acct-group" aria-label="按分组筛选"><option value="">全部分组</option>${
+    groupsList.map(n => `<option value="${esc(n)}"${_acctGroup === n ? ' selected' : ''}>${esc(n)}</option>`).join('')
+  }<option value="__none__"${_acctGroup === '__none__' ? ' selected' : ''}>未分组</option></select>`;
+  const tagSel = tagsList.length ? `<select id="acct-tag-filter" data-change="acct-tag" aria-label="按标签筛选"><option value="">全部标签</option>${
+    tagsList.map(n => `<option value="${esc(n)}"${_acctTag === n ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>` : '';
+  const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag;
+  const filterBar = `<div class="account-filter">
+      <input id="acct-search" type="search" placeholder="搜索账号 / 平台 / 标签…" value="${esc(_acctQuery)}" data-change="acct-search" aria-label="搜索账号">
+      ${groupsList.length ? groupSel : ''}${tagSel}
+      ${filters.map(([k, label]) => `<button class="chip chip-btn${_acctFilter === k ? ' active' : ''}" type="button" data-act="filter-accounts" data-arg="${k}">${label}</button>`).join('')}
+      ${filtering ? `<button class="btn sm ghost" data-act="clear-account-filter">清除</button>` : ''}
+    </div>`;
   return `<div class="card">
-    <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个</span>
-      <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button></div>
-    <div class="card-b" style="padding-top:8px"><div class="table-wrap"><table>
-      <thead><tr><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
-      <tbody>${rows || emptyRow(7, '还没有账号，点右上角「添加账号」')}</tbody>
+    <div class="card-h"><span class="card-title">全部账号</span><span class="card-hint">共 ${accts.length} 个${shown.length !== accts.length ? ` · 显示 ${shown.length} 个` : ''}</span>
+      <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm ghost" data-act="export-accounts-csv">${Icon('send', 13)}导出 CSV</button>
+        <button class="btn sm ghost" data-act="open-trash" title="删除的账号在这里恢复或彻底删除">${Icon('file', 13)}回收站${trashCount ? ` (${trashCount})` : ''}</button>
+        ${canUseHost() ? `<button class="btn sm" data-act="scan-all">${Icon('sparkles', 13)}发现本机账号</button>` : ''}
+        <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button>
+      </span></div>
+    <div class="card-b" style="padding-top:8px">${accts.length ? filterBar + batchBar(shown, accts.length) : ''}<div class="table-wrap"><table>
+      <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
+      <tbody>${rows || emptyRow(8, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
     </table></div></div>
   </div>`;
 }
@@ -68,7 +172,7 @@ function streakText(a) {
 }
 
 async function openAccountDetail(id) {
-  const [accts, recs, actions, catalog] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true)]);
+  const [accts, recs, actions, catalog, realPoints] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.accountPoints(id, 30).catch(() => null)]);
   const a = accts.find(x => x.id === id);
   if (!a) return toast('账号不存在', 'err');
   const rows = recs.map(r => {
@@ -101,11 +205,11 @@ async function openAccountDetail(id) {
       <button class="btn sm" data-act="browser-login" data-id="${a.id}">${Icon('link', 13)}浏览器登录</button>
       <button class="btn sm ghost" data-act="browser-close" data-id="${a.id}">关闭窗口</button></div>`
     : (browserOpt ? `<p class="hint">${esc(browserOpt.reason || '浏览器通道不可用')}</p>` : '');
-  openModal(`${a.alias} · 签到明细`, `
+  openModal(`${a.alias}${a.username ? '（@' + a.username + '）' : ''} · 签到明细`, `
     <div class="summary">
       ${avatar(a.alias, a.platform)}
       <div class="summary-grid">
-        <div><span>当前积分</span><b>${a.points_after ?? 0}</b></div>
+        <div><span>当前积分${realPoints && realPoints.ok ? '（平台实时）' : ''}</span><b>${realPoints && realPoints.ok ? esc(rpFmt(realPoints.balance.points_exact ?? realPoints.balance.points)) : (a.points_after ?? 0)}</b></div>
         <div><span>${a.streak_source === 'local' ? '本期累计' : '连续签到'}</span><b>${a.streak_days} 天</b></div>
         <div><span>累计签到</span><b>${a.total_days} 天</b></div>
         <div><span>成功 / 失败</span><b>${(a.success_list || []).length} / ${(a.fail_list || []).length}</b></div>
@@ -115,6 +219,7 @@ async function openAccountDetail(id) {
     ${browserBox}
     ${last ? `<p class="hint">最近一次没签成（${esc(last.date)}，${esc(TAG_TEXT[last.result] || last.result)}）：${esc((last.reason || []).join('；'))}</p>` : ''}
     ${validity}
+    ${realPoints && realPoints.supported ? `<div class="section-h"><span>平台真实积分</span><span class="card-hint">${realPoints.ok ? '实时读取 · ' + esc(realPoints.fetched_at || '') : ''}</span></div>${realPointsBody(a, realPoints, { compact: true })}` : ''}
     <div class="section-h"><span>余额趋势</span>
       <span class="trend-days">
         ${[7, 14, 30].map(d => `<button class="chip chip-btn${d === 14 ? ' active' : ''}" type="button"
@@ -359,6 +464,10 @@ async function openAddAccount() {
     <label class="field">平台<select id="add-platform" data-change="add-platform">${platformOptions()}</select></label>
     <div id="add-platform-body"></div>
     <label class="field">账号名称<input id="add-alias" placeholder="例如：主号、工作号" maxlength="40"></label>
+    <div class="form-grid">
+      <label class="field">分组（可选）<input id="add-group" placeholder="例如：工作号" maxlength="40"></label>
+      <label class="field">标签（可选，逗号分隔）<input id="add-tags" placeholder="例如：主力, 付费" maxlength="120"></label>
+    </div>
     <div class="form-grid" id="add-cred"></div>
     <div class="form-foot stick"><span class="hint">凭据在本机加密保存，不会回显。</span>
       <span style="display:flex;gap:8px"><button class="btn" data-act="save-account">保存</button>
@@ -417,6 +526,53 @@ async function importLocal(btn) {
   try {
     await withLoading(btn, () => API.importLocal(body));
     toast(target ? '已用本机登录态更新凭据' : '已导入账号');
+    closeModal();
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// P1 一键发现本机账号：扫描所有支持导入的客户端，勾选后批量导入（后端自动跳过已导入过的凭据）
+let _discover = [];
+async function openDiscover(btn) {
+  let r;
+  try { r = await withLoading(btn, () => API.scanAllLocal()); }
+  catch (err) { return toast(err.message, 'err'); }
+  _discover = [];
+  const blocks = r.platforms.map(entry => {
+    if (entry.error) {
+      return `<div class="channel"><div class="row-main"><b>${esc(entry.name)}</b><small>${esc(entry.error)}</small></div>${tag('failed', '扫描失败')}</div>`;
+    }
+    if (!entry.items.length) return '';
+    const rows = entry.items.map(i => {
+      const detail = i.error || i.note || (i.edition ? `版本：${EDITION_NAME[i.edition] || esc(i.edition)}` : '');
+      const needKey = !i.ready && i.needs_key
+        ? `<button class="btn sm primary" data-act="goto-capabilities">${Icon('zap', 13)}获取密钥</button>` : '';
+      if (i.ready) {
+        const idx = _discover.push({ platform: entry.platform, source: i.source, label: i.label }) - 1;
+        return `<label class="check channel"><input type="checkbox" data-discover-check="${idx}" checked>
+          <span><b>${esc(i.label)}</b><small>${esc(detail)}</small></span>${tag('ok', '可导入')}</label>`;
+      }
+      return `<div class="channel"><div class="row-main"><b>${esc(i.label)}</b><small>${esc(detail)}</small></div>
+        ${tag('failed', '不可导入')}${needKey}</div>`;
+    }).join('');
+    return `<div class="section-h"><span>${esc(entry.name)}</span><span class="card-hint">${entry.ready} 个可导入</span></div>${rows}`;
+  }).filter(Boolean).join('');
+  const html = `<p class="hint">只读取这台电脑上已登录客户端的登录态，不改动客户端文件；已导入过的凭据会自动跳过。</p>
+    ${blocks || emptyBlock('这台电脑上没有发现可导入的登录态，请先安装并登录对应客户端。', 'user')}
+    <div class="form-foot stick"><span class="hint">共发现 ${r.ready} 个可导入登录态</span>
+      <span style="display:flex;gap:8px"><button class="btn" data-act="close-modal">取消</button>
+      ${_discover.length ? `<button class="btn primary" data-act="discover-import">${Icon('check', 14)}导入选中的</button>` : ''}</span></div>`;
+  openModal('发现本机账号', html, true);
+}
+
+async function discoverImport(btn) {
+  const items = [...document.querySelectorAll('#modal-root [data-discover-check]:checked')]
+    .map(cb => _discover[+cb.dataset.discoverCheck]).filter(Boolean)
+    .map(x => ({ platform: x.platform, source: x.source }));
+  if (!items.length) return toast('先勾选要导入的登录态', 'err');
+  try {
+    const r = await withLoading(btn, () => API.importBatch({ items }));
+    toast(r.message, r.failed ? 'err' : 'ok');
     closeModal();
     await render(current);
   } catch (err) { toast(err.message, 'err'); }
@@ -540,6 +696,10 @@ async function saveAccount(btn) {
   const body = { platform: platform.key, alias, credential_ref: credential || '' };
   const channel = document.getElementById('acct-channel')?.value;
   if (channel) body.channel = channel;
+  const group = (document.getElementById('add-group')?.value || '').trim();
+  if (group) body.group_name = group;
+  const tags = (document.getElementById('add-tags')?.value || '').trim();
+  if (tags) body.tags = tags;
   try {
     const a = await withLoading(btn, () => API.addAccount(body));
     closeModal();

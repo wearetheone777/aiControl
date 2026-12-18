@@ -1,24 +1,34 @@
 """账号管理 API：增删改查之外，还有真实平台要用的测试连接、手动续期、从本机客户端导入登录态。"""
 from __future__ import annotations
 
+import json
+
+from starlette.responses import Response
+
 from .. import db, security
 from ..adapters import local, registry
 from ..adapters.local import LocalImportError
 from ..services import channel_service
 from ..services import credential_service as creds
-from ..services.checkin_service import account_overview
-from ..web import ApiError, endpoint, optional_str, path_int, require_admin, require_str
+from ..services import export_service
+from ..services import maintenance
+from ..services.checkin_service import account_overview, jitter
+from ..services.checkin_service import run_checkin as cs_run_checkin
+from ..web import ApiError, endpoint, optional_str, path_int, query_int, require_admin, require_str
 
 ACCOUNT_STATUSES = ("active", "disabled")
 # 删账号时要一起清掉的表：这些表的 account_id 都是 NOT NULL 外键，漏掉任何一张，删除就会撞外键约束
-ACCOUNT_ROW_TABLES = ("checkin_records", "action_records", "point_ledgers", "point_expiries", "balance_snapshots",
-                      "account_profiles")
+# （单一来源在 maintenance 模块，回收站彻底删除与演示账号清理共用同一张清单）
+ACCOUNT_ROW_TABLES = maintenance.ACCOUNT_ROW_TABLES
+# 主列表要排除回收站账号（软删除的停在 deleted 状态）
+_NOT_TRASHED = "status != 'deleted'"
 
 
 @endpoint("/api/accounts", methods=("GET", "POST"))
 def accounts(request, body: dict):
     if request.method == "GET":
-        return [account_overview(r["id"]) for r in db.all("SELECT id FROM accounts ORDER BY id")]
+        rows = db.all(f"SELECT id FROM accounts WHERE {_NOT_TRASHED} ORDER BY id")
+        return [account_overview(r["id"]) for r in rows]
 
     platform = require_str(body, "platform")
     entry = registry.get_platform(platform)
@@ -33,18 +43,50 @@ def accounts(request, body: dict):
     if status not in ACCOUNT_STATUSES:
         raise ApiError(422, "status 只能是 active 或 disabled")
     credential = optional_str(body, "credential_ref") or ""
+    extra = {}
+    if "group_name" in body:
+        extra["group_name"] = _clean_group(body.get("group_name"))
+    if "tags" in body:
+        extra["tags"] = json.dumps(_clean_tags(body.get("tags")), ensure_ascii=False)
     new_id = db.insert("accounts", {
         "platform": platform, "alias": alias, "status": status,
         "credential_ref": security.encrypt(credential) if credential else "",
-        "created_at": db.now()})
+        "created_at": db.now(), **extra})
     if "channel" in body:
         _save_channel(new_id, body["channel"])
     return account_overview(new_id)
 
 
+def _clean_group(value) -> str:
+    """分组名：去首尾空白，最长 40 字；空串表示未分组。"""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ApiError(422, "group_name 必须是字符串")
+    return value.strip()[:40]
+
+
+def _clean_tags(value) -> list[str]:
+    """标签：字符串数组或逗号分隔的字符串；去重保序，每个最长 24 字，最多 12 个。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        items = [x.strip() for x in value.replace("，", ",").split(",")]
+    elif isinstance(value, list):
+        items = [str(x).strip() for x in value if isinstance(x, (str, int, float))]
+    else:
+        raise ApiError(422, "tags 必须是字符串数组")
+    out: list[str] = []
+    for item in items:
+        item = item[:24]
+        if item and item not in out:
+            out.append(item)
+    return out[:12]
+
+
 def _save_channel(account_id: int, channel) -> None:
     """账号的签到通道：空串是自动；其余必须是这个平台在这台宿主上能选的。"""
-    row = db.one("SELECT platform FROM accounts WHERE id = ?", (account_id,))
+    row = db.one(f"SELECT platform FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,))
     if row is None:
         raise ApiError(404, "账号不存在")
     channel = channel or ""
@@ -71,7 +113,7 @@ def import_local(request, body: dict):
     target = optional_str(body, "account_id")
     target_id = int(target) if target else None
     if target_id is not None:
-        row = db.one("SELECT platform FROM accounts WHERE id = ?", (target_id,))
+        row = db.one(f"SELECT platform FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (target_id,))
         if not row:
             raise ApiError(404, "账号不存在")
         if row["platform"] != platform:
@@ -101,22 +143,167 @@ def scan_local(request, body: dict):
     return local.scan(platform)
 
 
+@endpoint("/api/import/scan-all")
+def scan_all_local(request, body: dict):
+    """P1：一次扫描本机所有支持导入的客户端，返回每个平台的可导入项与就绪数量。"""
+    require_admin(request)
+    platforms = local.scan_all()
+    for entry in platforms:
+        meta = registry.get_platform(entry["platform"]) or {}
+        entry["name"] = meta.get("name") or registry.platform_name(entry["platform"])
+    return {"platforms": platforms, "ready": sum(entry["ready"] for entry in platforms)}
+
+
+def _find_credential_duplicate(platform: str, credential_json: str):
+    """同一平台下凭据内容完全相同的已有账号 id（用来避免重复导入）；没有返回 None。"""
+    try:
+        target = json.loads(credential_json)
+    except ValueError:
+        return None
+    for row in db.all(f"SELECT id, credential_ref FROM accounts WHERE platform = ? AND {_NOT_TRASHED} "
+                  "ORDER BY id", (platform,)):
+        if not row["credential_ref"]:
+            continue
+        try:
+            existing = json.loads(security.decrypt(row["credential_ref"]) or "{}")
+        except Exception:
+            continue
+        if existing == target:
+            return row["id"]
+    return None
+
+
+@endpoint("/api/accounts/import-batch", methods=("POST",))
+def import_batch(request, body: dict):
+    """P1：批量导入本机发现的多项登录态；{"items": [{"platform","source","alias"?}]}。
+
+    已经导入过的凭据自动跳过，单个失败只记在那一项里，不影响其他项。
+    """
+    require_admin(request)
+    items = body.get("items")
+    if not isinstance(items, list) or not (1 <= len(items) <= 50):
+        raise ApiError(422, "items 必须是 1–50 项的数组")
+    results: list[dict] = []
+    created = skipped = failed = 0
+    for item in items:
+        if not isinstance(item, dict):
+            failed += 1
+            results.append({"ok": False, "message": "条目格式不正确"})
+            continue
+        platform = str(item.get("platform") or "")
+        source = str(item.get("source") or "")
+        try:
+            if not (registry.get_platform(platform) or {}).get("local_import"):
+                raise ValueError("这个平台不支持从本机客户端导入")
+            if not source:
+                raise ValueError("缺少来源")
+            credential_json, _edition, default_label = local.credential_for(platform, source)
+            duplicate_id = _find_credential_duplicate(platform, credential_json)
+            if duplicate_id is not None:
+                row = db.one("SELECT id, alias FROM accounts WHERE id = ?", (duplicate_id,))
+                skipped += 1
+                results.append({"platform": platform, "source": source, "ok": True, "skipped": True,
+                                "account_id": duplicate_id, "alias": row["alias"] if row else "",
+                                "message": "本机登录态已导入过，跳过"})
+                continue
+            alias = (str(item.get("alias") or "").strip() or default_label)[:40]
+            new_id = db.insert("accounts", {
+                "platform": platform, "alias": alias, "status": "active",
+                "credential_ref": security.encrypt(credential_json), "created_at": db.now()})
+            created += 1
+            results.append({"platform": platform, "source": source, "ok": True, "skipped": False,
+                            "account_id": new_id, "alias": alias, "message": "已导入"})
+        except (LocalImportError, ValueError) as e:
+            failed += 1
+            results.append({"platform": platform, "source": source, "ok": False, "message": str(e) or "导入失败"})
+        except Exception as e:
+            failed += 1
+            results.append({"platform": platform, "source": source, "ok": False,
+                            "message": f"导入失败（{type(e).__name__}: {e}）"})
+    return {"ok": failed == 0, "message": f"导入完成：新增 {created}，跳过 {skipped}，失败 {failed}",
+            "created": created, "skipped": skipped, "failed": failed, "data": results}
+
+
+@endpoint("/api/accounts.csv")
+def accounts_csv(request, body: dict):
+    """P1：账号清单 CSV（不含凭据）。"""
+    text = export_service.accounts_csv()
+    return Response(text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{export_service.filename("accounts")}"'})
+
+
+@endpoint("/api/accounts/groups")
+def account_groups(request, body: dict):
+    """账号页筛选用的分组与标签清单：[{name, count}] × 2（回收站里的账号不计）。"""
+    rows = db.all(f"SELECT group_name, tags FROM accounts WHERE {_NOT_TRASHED}")
+    groups: dict[str, int] = {}
+    tags: dict[str, int] = {}
+    for row in rows:
+        name = (row["group_name"] or "").strip()
+        if name:
+            groups[name] = groups.get(name, 0) + 1
+        for tag in db.loads(row["tags"], []) or []:
+            if isinstance(tag, str) and tag:
+                tags[tag] = tags.get(tag, 0) + 1
+    return {"groups": [{"name": k, "count": v} for k, v in sorted(groups.items())],
+            "tags": [{"name": k, "count": v} for k, v in sorted(tags.items())]}
+
+
+@endpoint("/api/accounts/trash")
+def trash_list(request, body: dict):
+    """回收站列表：打开时顺手清掉超过保留期的（软删除 30 天后可恢复，到期彻底删除）。"""
+    maintenance.purge_expired_trash()
+    return maintenance.trash_list()
+
+
+@endpoint("/api/accounts/trash/{account_id}/restore", methods=("POST",))
+def trash_restore(request, body: dict):
+    account_id = path_int(request, "account_id")
+    try:
+        r = maintenance.restore(account_id)
+    except LookupError:
+        raise ApiError(404, "账号不存在") from None
+    if not r["ok"]:
+        raise ApiError(422, r["message"])
+    return r
+
+
+@endpoint("/api/accounts/trash/{account_id}/purge", methods=("POST",))
+def trash_purge(request, body: dict):
+    """彻底删除回收站里的一个账号（连带签到 / 积分 / 快照记录，不可恢复）。"""
+    account_id = path_int(request, "account_id")
+    row = db.one("SELECT alias, status FROM accounts WHERE id = ?", (account_id,))
+    if row is None:
+        raise ApiError(404, "账号不存在")
+    if row["status"] != maintenance.DELETED_STATUS:
+        raise ApiError(422, "只能彻底删除回收站里的账号")
+    removed = maintenance.purge_accounts([account_id])
+    return {"ok": True, "alias": row["alias"], "message": "已彻底删除",
+            "removed": removed.get("removed", {})}
+
+
+@endpoint("/api/accounts/trash/purge-all", methods=("POST",))
+def trash_purge_all(request, body: dict):
+    """清空回收站。"""
+    ids = [entry["id"] for entry in maintenance.trash_list()]
+    removed = maintenance.purge_accounts(ids)
+    return {"ok": True, "message": f"已彻底删除 {len(removed['accounts'])} 个账号",
+            "purged": len(removed["accounts"]), "removed": removed.get("removed", {})}
+
+
 @endpoint("/api/accounts/{account_id}", methods=("GET", "PUT", "DELETE"))
 def account_detail(request, body: dict):
     account_id = path_int(request, "account_id")
-    if not db.one("SELECT id FROM accounts WHERE id = ?", (account_id,)):
+    # 回收站里的账号对常规增删改查不可见（要经 /api/trash 恢复或彻底删除）
+    if not db.one(f"SELECT id FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,)):
         raise ApiError(404, "账号不存在")
 
     if request.method == "GET":
         return account_overview(account_id)
 
     if request.method == "DELETE":
-        with db.tx() as c:
-            for table in ACCOUNT_ROW_TABLES:
-                c.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
-            c.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id = ?", (account_id,))
-            c.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
-        return {"ok": True, "message": "已删除"}
+        r = maintenance.soft_delete(account_id)
+        return {"ok": True, "message": r["message"]}
 
     changes = {}
     for key in ("alias", "status"):
@@ -134,6 +321,10 @@ def account_detail(request, body: dict):
         row = db.one("SELECT status FROM accounts WHERE id = ?", (account_id,))
         if credential and row["status"] == "expired" and "status" not in changes:
             changes["status"] = "active"
+    if "group_name" in body:
+        changes["group_name"] = _clean_group(body.get("group_name"))
+    if "tags" in body:
+        changes["tags"] = json.dumps(_clean_tags(body.get("tags")), ensure_ascii=False)
     if changes:
         db.update("accounts", account_id, changes)
     if "channel" in body:
@@ -158,10 +349,106 @@ def refresh(request, body: dict):
         raise ApiError(404, "账号不存在")
 
 
+@endpoint("/api/accounts/{account_id}/points")
+def account_points(request, body: dict):
+    """平台真实积分详情（只读）：余额 / 积分包 / 近 N 天消耗与发放流水。
+
+    目前百度搭子（quota_overview + records/usage + records/charge）支持；其他平台返回
+    supported=false（面板保留本地记账流水，不冒充平台真实流水）。
+    """
+    account_id = path_int(request, "account_id")
+    row = db.one(f"SELECT * FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,))
+    if not row:
+        raise ApiError(404, "账号不存在")
+    days = max(1, min(query_int(request, "days") or 30, 365))
+    limit = max(1, min(query_int(request, "limit") or 30, 100))
+    adapter = channel_service.http_adapter(row)
+    if getattr(adapter, "channel", "") == "mock" or adapter.__class__.__name__ == "MockAdapter":
+        return {"ok": False, "supported": False,
+                "message": "演示账号没有真实平台积分明细，积分中心显示的是本地记账流水"}
+    method = getattr(adapter, "points_detail", None)
+    if not callable(method):
+        return {"ok": False, "supported": False,
+                "message": f"{registry.platform_name(row['platform'])} 暂无平台真实积分明细接口，"
+                           f"积分中心显示的是本地记账流水"}
+    try:
+        return method(days=days, limit=limit)
+    except Exception as e:
+        raise ApiError(502, f"读取平台积分明细失败：{type(e).__name__}: {e}") from None
+
+
 @endpoint("/api/accounts/{account_id}/credential")
 def credential(request, body: dict):
     """只返回凭据的状态（是否已设置、版本、距过期天数），永不返回凭据本身。"""
-    row = db.one("SELECT * FROM accounts WHERE id = ?", (path_int(request, "account_id"),))
+    row = db.one(f"SELECT * FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (path_int(request, "account_id"),))
     if not row:
         raise ApiError(404, "账号不存在")
     return creds.credential_status(row)
+
+
+@endpoint("/api/accounts/batch", methods=("POST",))
+def accounts_batch(request, body: dict):
+    """批量操作：{"ids": [1,2], "action": "checkin|probe|enable|disable|delete|group|tags", ...}。
+
+    逐个账号执行、互不影响；单个失败只记在该项结果里。返回每一项的结果列表。
+    """
+    raw_ids = body.get("ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise ApiError(422, "ids 必须是非空数组")
+    ids: list[int] = []
+    for value in raw_ids:
+        try:
+            ids.append(int(value))
+        except (TypeError, ValueError):
+            raise ApiError(422, "ids 里只能有整数") from None
+    action = str(body.get("action") or "").strip().lower()
+    if action not in ("checkin", "probe", "enable", "disable", "delete", "group", "tags"):
+        raise ApiError(422, "action 只能是 checkin / probe / enable / disable / delete / group / tags")
+    group = _clean_group(body.get("group_name")) if action == "group" else ""
+    tags = _clean_tags(body.get("tags")) if action == "tags" else []
+    results = []
+    checkin_total = (sum(1 for account_id in ids if db.one(f"SELECT 1 FROM accounts WHERE id = ? AND {_NOT_TRASHED}",
+                                                      (account_id,)))
+                     if action == "checkin" else 0)
+    checkin_done = 0
+    for account_id in ids:
+        row = db.one(f"SELECT id, alias, status FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,))
+        if not row:
+            results.append({"id": account_id, "ok": False, "message": "账号不存在"})
+            continue
+        try:
+            if action == "checkin":
+                jitter(checkin_done, checkin_total)
+                checkin_done += 1
+                r = cs_run_checkin(account_id)
+                ok = r.get("result") in ("ok", "already")
+                results.append({"id": account_id, "alias": row["alias"], "ok": ok, "result": r.get("result"),
+                                "gained_points": r.get("gained_points", 0),
+                                "message": r.get("message", "")})
+            elif action == "probe":
+                r = creds.probe_account(account_id)
+                results.append({"id": account_id, "alias": row["alias"], "ok": bool(r.get("ok")),
+                                "result": r.get("result"), "message": r.get("message", "")})
+            elif action in ("enable", "disable"):
+                status = "active" if action == "enable" else "disabled"
+                db.update("accounts", account_id, {"status": status})
+                results.append({"id": account_id, "alias": row["alias"], "ok": True, "status": status,
+                                "message": "已启用" if status == "active" else "已停用"})
+            elif action == "delete":
+                r = maintenance.soft_delete(account_id)
+                results.append({"id": account_id, "alias": row["alias"], "ok": True, "message": r["message"]})
+            elif action == "group":
+                db.update("accounts", account_id, {"group_name": group})
+                results.append({"id": account_id, "alias": row["alias"], "ok": True, "group_name": group,
+                                "message": f"分组改为「{group}」" if group else "已移出分组"})
+            elif action == "tags":
+                db.update("accounts", account_id, {"tags": json.dumps(tags, ensure_ascii=False)})
+                results.append({"id": account_id, "alias": row["alias"], "ok": True, "tags": tags,
+                                "message": "标签已更新"})
+        except Exception as e:          # 单个账号出错不影响其余账号
+            results.append({"id": account_id, "alias": row["alias"], "ok": False,
+                            "message": f"{type(e).__name__}: {e}"})
+    done = sum(1 for r in results if r["ok"])
+    return {"ok": done == len(results), "message": f"完成 {done}/{len(results)}", "data": results}
+
+

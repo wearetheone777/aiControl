@@ -209,12 +209,16 @@ def test_second_same_day_run_marks_what_it_did_not_rerun(client):
     assert [line.split("[SKIP] ", 1)[1] for line in second["log"].splitlines() if "[SKIP]" in line] == [
         "演示号/doubao 签到: 今日已签到（幂等跳过）",
         "演示号/doubao 成长中心·任务领奖: 任务领奖成功",
+        "演示号/doubao 成长中心·小程序任务: 小程序任务成功",
+        "演示号/doubao 成长中心·活动任务: 活动任务成功",
+        "演示号/doubao 成长中心·礼包与补偿: 礼包与补偿成功",
         "演示号/doubao 成长中心·Buddy 旅行: Buddy 旅行成功",
     ]
     assert "[DRY] 演示号/doubao 成长中心·补登卡" in second["log"] and "[OK]" not in second["log"]
-    assert "另有 3 项当天已有结论，未重复执行" in second["log"]
-    assert [u["skipped"] for u in second["results"]] == [True, True, True, False, False, False]
-    assert len(db.all("SELECT * FROM point_ledgers")) == 3       # 两遍跑下来只记了第一遍的三笔
+    assert "[DRY] 演示号/doubao 成长中心·领养 Buddy" in second["log"]
+    assert "另有 6 项当天已有结论，未重复执行" in second["log"]
+    assert [u["skipped"] for u in second["results"]] == [True, True, True, True, True, True, False, False, False, False, False]
+    assert len(db.all("SELECT * FROM point_ledgers")) == 6       # 两遍跑下来只记了第一遍的六笔
 
 
 def test_pending_retry_is_restored_after_restart(monkeypatch, jobs):
@@ -264,14 +268,18 @@ def test_growth_is_idempotent_per_day(client):
     account_id = add("doubao", DEMO)
     task_id = task_row([{"platform": "doubao", "action": "growth"}])
     first = ts.run_task(task_id)
-    assert [u["target"] for u in first["results"]] == ["tasks", "travel", "makeup_card", "streak_exchange", "blind_box"]
-    assert (first["status"], first["ok"], first["failed"]) == ("success", 5, 0)
-    assert sorted(ledger()) == [(15, "growth", 15), (20, "growth", 35)]
-    assert db.scalar("SELECT COUNT(*) FROM action_records") == 2        # 只查不做的三个子项不落记录
+    assert [u["target"] for u in first["results"]] == [
+        "tasks", "mp_tasks", "activities", "gifts", "travel", "buddy_adopt", "buddy_box",
+        "makeup_card", "streak_exchange", "blind_box"]
+    assert (first["status"], first["ok"], first["failed"]) == ("success", 10, 0)
+    # buddy_adopt 默认只查不做；它排在 travel 之后，不影响前面各项的落账顺序
+    assert sorted(ledger()) == [(10, "growth", 25), (15, "growth", 15), (20, "growth", 45),
+                                (20, "growth", 95), (30, "growth", 75)]
+    assert db.scalar("SELECT COUNT(*) FROM action_records") == 5        # 只查不做/没到账的子项不落记录
 
     second = ts.run_task(task_id)
-    assert second["skipped"] == 2 and all(u["skipped"] for u in second["results"][:2])
-    assert len(ledger()) == 2 and db.scalar("SELECT COUNT(*) FROM action_records") == 2
+    assert second["skipped"] == 5 and all(u["skipped"] for u in second["results"][:5])
+    assert len(ledger()) == 5 and db.scalar("SELECT COUNT(*) FROM action_records") == 5
 
 
 def test_growth_write_cap_is_counted_per_account_per_day(client, clock):
@@ -280,13 +288,16 @@ def test_growth_write_cap_is_counted_per_account_per_day(client, clock):
     task_id = task_row([{"platform": "doubao", "action": "growth"}])
     by = {u["target"]: u for u in ts.run_task(task_id)["results"]}
     assert (by["tasks"]["result"], by["tasks"]["writes"]) == ("ok", 2)
-    assert (by["travel"]["result"], by["travel"]["code"], by["travel"]["retry_after"]) == ("cooldown", "write_cap", 16 * 3600)
+    # 额度只剩 1：小程序任务要 2 个写请求 → 写请求上限；活动任务只要 1 个 → 照常执行；之后的要写请求的项都被拦下
+    assert (by["mp_tasks"]["result"], by["mp_tasks"]["code"], by["mp_tasks"]["retry_after"]) == ("cooldown", "write_cap", 16 * 3600)
+    assert (by["activities"]["result"], by["activities"]["writes"]) == ("ok", 1)
+    assert by["gifts"]["result"] == "cooldown" and by["travel"]["result"] == "cooldown"
     assert by["blind_box"]["result"] == "already"                       # 只查不做的子项照常查询，不占额度
-    assert [row[:2] for row in ledger()] == [(15, "growth")]
-    assert db.scalar("SELECT SUM(writes) FROM action_records") == 2
+    assert [row[:2] for row in ledger()] == [(15, "growth"), (20, "growth")]
+    assert db.scalar("SELECT SUM(writes) FROM action_records") == 3
 
-    by = {u["target"]: u for u in ts.run_task(task_id)["results"]}      # 额度只剩 1，旅行要 2 个写请求
-    assert (by["travel"]["result"], by["tasks"]["skipped"]) == ("cooldown", True)
+    by = {u["target"]: u for u in ts.run_task(task_id)["results"]}      # 已了结的跳过，没了的仍被上限拦着
+    assert (by["gifts"]["result"], by["tasks"]["skipped"]) == ("cooldown", True)
     assert ts.run_task(task_id)["retry_at"] is None                     # 额度第二天才重置，今天不再补跑
 
 
@@ -392,7 +403,9 @@ def test_inspect_only_item_cannot_be_executed(client, monkeypatch):
 def test_growth_policy_is_the_ceiling_for_tasks(client):
     saved = client.put("/api/actions/growth", json={"items": {"travel": "inspect", "tasks": "off"}, "daily_write_cap": 30}).json()
     assert {i["key"]: i["mode"] for i in saved["items"]} == {
-        "tasks": "off", "travel": "inspect", "makeup_card": "inspect", "streak_exchange": "inspect", "blind_box": "inspect"}
+        "tasks": "off", "mp_tasks": "auto", "activities": "auto", "gifts": "auto",
+        "travel": "inspect", "buddy_adopt": "inspect", "buddy_box": "inspect", "makeup_card": "inspect",
+        "streak_exchange": "inspect", "blind_box": "inspect"}
     assert saved["daily_write_cap"] == 30 and client.get("/api/actions").json()["growth"]["daily_write_cap"] == 30
     # 任务只能比全局设置更保守：可以把自动的降成只查，不能把只查的升成自动
     ok = client.post("/api/tasks", json={"name": "t", "cron": "0 8 * * *", "adapter_actions": [
@@ -425,15 +438,18 @@ def test_action_catalog(client):
     assert list(actions) == ["checkin", "reconcile", "balance_sync", "claim", "growth", "lottery", "expire_check"]
     assert actions["growth"]["platforms"] == ["workbuddy"]
     assert actions["claim"]["platforms"] == ["doubao", "workbuddy"]
-    assert actions["checkin"]["platforms"] == ["badazi", "doubao", "qoder", "trae", "workbuddy", "youdao", "zhipu"]
+    assert actions["checkin"]["platforms"] == ["badazi", "codearts", "doubao", "minimax", "qoder", "trae", "workbuddy", "youdao", "zhipu"]
     # 补签走的就是签到；抽奖看有没有启用的活动、过期检查是全局的：这两个不看适配器
     assert actions["reconcile"]["platforms"] == actions["checkin"]["platforms"]
     assert actions["lottery"]["platforms"] is None and actions["expire_check"]["platforms"] is None
     assert actions["expire_check"]["scope"] == "global" and actions["checkin"]["scope"] == "account"
     items = {i["key"]: i for i in cat["growth"]["items"]}
     assert {k: i["mode"] for k, i in items.items()} == {
-        "tasks": "auto", "travel": "auto", "makeup_card": "inspect", "streak_exchange": "inspect", "blind_box": "inspect"}
+        "tasks": "auto", "mp_tasks": "auto", "activities": "auto", "gifts": "auto",
+        "travel": "auto", "buddy_adopt": "inspect", "buddy_box": "inspect", "makeup_card": "inspect",
+        "streak_exchange": "inspect", "blind_box": "inspect"}
     assert items["blind_box"]["irreversible"] is True and items["tasks"]["irreversible"] is False
+    assert items["buddy_box"]["irreversible"] is True and items["mp_tasks"]["irreversible"] is False
     assert all(i["mode"] == i["default"] for i in items.values())
 
 

@@ -21,15 +21,15 @@ from . import config
 from .db import init_db
 from .seed import retire_demos, seed
 from .services import auth as auth_service
-from .services import custom_service
+from .services import custom_service, official_lottery
 from .services.task_service import scheduler
 from .gateway import server as gateway_server
-from .web import TokenMiddleware
+from .web import HostOriginMiddleware, SecurityHeadersMiddleware, TokenMiddleware
 from .web import routes as api_routes
 
 # 路由在导入各 API 模块时注册，必须先导入再取
 from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, checkins, dashboard,
-                  gateway, host as host_api, login, lottery, notify, platforms, tasks,
+                  doctor as doctor_api, gateway, host as host_api, login, lottery, notify, platforms, tasks,
                   switcher as switcher_api)  # noqa: F401
 
 
@@ -47,6 +47,8 @@ async def lifespan(app):
     init_db()
     auth_service.prune_sessions()
     custom_service.refresh()      # 自定义平台要先进注册表，seed / 调度都可能用到
+    from .services import maintenance
+    maintenance.purge_expired_trash()   # F61：回收站里超过保留期的账号彻底删除
     if config.SEED_ON_START:
         seed()
     retire_demos()                # 老库里早期种子的演示账号：平台有了真实适配器后补上显式的演示标记
@@ -61,14 +63,22 @@ async def health(request):
     return JSONResponse({"ok": True, "service": "aiControl"})
 
 
+async def healthz(request):
+    """P1：聚合健康快照（池可用账号数、冷却数、调度器）；不包含账号别名与凭据。"""
+    from .services import health as health_service
+    return JSONResponse(health_service.snapshot())
+
+
 def build_app() -> Starlette:
-    paths = [*api_routes(), *gateway_server.routes(), Route("/api/health", health, methods=["GET"])]
+    paths = [*api_routes(), *gateway_server.routes(), *official_lottery.routes(),
+             Route("/api/health", health, methods=["GET"]), Route("/healthz", healthz, methods=["GET"])]
     static = static_dir()
     if static is not None:
         paths.append(Mount("/", app=StaticFiles(directory=str(static), html=True), name="spa"))
-    # multi 模式必须挂中间件（它会注入当前用户/owner）；single 模式维持原样：只在设了令牌时挂
-    middleware = ([Middleware(TokenMiddleware, token=config.API_TOKEN)]
-                  if config.AUTH_MODE == "multi" or config.API_TOKEN else [])
+    # 安全响应头与 Host/Origin 校验始终挂；TokenMiddleware 只在 multi 或设了令牌时挂
+    middleware = [Middleware(SecurityHeadersMiddleware), Middleware(HostOriginMiddleware)]
+    if config.AUTH_MODE == "multi" or config.API_TOKEN:
+        middleware.append(Middleware(TokenMiddleware, token=config.API_TOKEN))
     return Starlette(routes=paths, lifespan=lifespan, middleware=middleware)
 
 

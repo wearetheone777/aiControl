@@ -5,6 +5,7 @@ const EVENT_NAME = {
   gateway_blocked: '网关被风控拦截', gateway_empty: '网关收到空响应',
 };
 // 通知记录的筛选：'' 全部，'alerts' 只看告警，其余是事件名
+const AUTO_RETRY_MAX = 2;    // F24：与后端 notifier.ASYNC_RETRY_MAX 一致
 let _noteFilter = '';
 
 // 渠道有哪些设置项（标签、占位、是不是密钥、有没有填过）由后端给，这里只负责渲染
@@ -41,6 +42,7 @@ function eventsCard(cfg) {
         <label class="field">剩余几天内算紧急<input name="expire_critical_days" type="number" min="0" max="3650" value="${cfg.expire_critical_days}"></label>
         <label class="field">登录凭证提前几天提醒<input name="cred_warn_days" type="number" min="1" max="90" value="${cfg.cred_warn_days}"></label>
         <label class="field">日报发送时间<input name="daily_report_time" type="time" value="${esc(cfg.daily_report_time)}"></label>
+        <label class="field">批量签到错峰上限（秒）<input name="checkin_jitter_seconds" type="number" min="0" max="60" value="${cfg.checkin_jitter_seconds ?? 0}"><small class="hint">多账号批量 / 调度签到时，账号之间随机等 1–N 秒；0 = 关闭</small></label>
       </div>
       <p class="hint">被限流、网络不通这类还会自动补跑的不算问题，等当天补跑结束仍没成才报。登录凭证只提醒不能自动续期的（凭据里没有续期令牌的）；到点时没开机，日报会在下次启动时补发。</p>
     </div>
@@ -58,7 +60,9 @@ function notesTable(notes, channels) {
       <td><span class="chip">${Icon(icon, 13)}${esc(name)}</span></td>
       <td>${tag({ critical: 'red', warn: 'warn' }[n.level] || 'accent', EVENT_NAME[n.event] || n.event || '通知')}</td>
       <td><div class="cell-inline"><b>${esc(n.title || '—')}</b>${n.error ? `<small title="${esc(n.error)}">${esc(n.error)}</small>` : ''}</div></td>
-      <td>${tag(n.status)}</td>
+      <td>${tag(n.status)}${n.status === 'failed' && n.channel !== 'none'
+        ? (n.retry_at ? ` <span class="hint" title="瞬时错误会每 5 分钟自动重发一次，最多 ${AUTO_RETRY_MAX} 次">自动重试 ${n.retry_count || 0}/${AUTO_RETRY_MAX} · ${fmtDT(n.retry_at).slice(11)}</span>` : '')
+        + ` <button class="btn sm ghost" data-act="resend-notify" data-id="${n.id}">重发</button>` : ''}</td>
       <td class="num muted">${n.sent_at ? fmtDT(n.sent_at) : '—'}</td>
     </tr>`;
   }).join('');
@@ -222,11 +226,34 @@ async function runPlatformTest(btn) {
 
 // 备份：口令加密的账号 / 设置 / 自定义平台快照，可在另一台机器还原
 let _backupFile = null;
+let _autoBackups = null;
+
+function autoBackupBox() {
+  const info = _autoBackups || { files: [], keep: 7, time: '' };
+  const rows = (info.files || []).map(f => `<tr>
+      <td><b>${esc(f.filename)}</b></td>
+      <td class="num muted">${f.size ? (f.size / 1024).toFixed(1) + ' KB' : '—'}</td>
+      <td style="text-align:right"><button class="btn sm ghost" data-act="restore-auto-backup" data-arg="${esc(f.filename)}">${Icon('refresh', 12)}还原</button></td>
+    </tr>`).join('');
+  return `<div class="section-h"><span>定时自动备份</span></div>
+    <p class="hint">每天在这个时间用本机密钥把账号、设置与自定义平台备份到数据目录的 backups/ 里，保留最近若干份；不填时间就是关闭。自动备份只用于本机还原，换机器请用上面的口令备份。</p>
+    <div class="form-grid">
+      <label class="field">每天备份时间<input id="auto-backup-time" type="time" value="${esc(info.time || '')}"></label>
+      <label class="field">保留最近几份<input id="auto-backup-keep" type="number" min="1" max="60" step="1" value="${info.keep || 7}"></label>
+    </div>
+    <div class="form-foot" style="margin-top:8px"><span class="hint">${info.files && info.files.length ? `已有 ${info.files.length} 份自动备份` : '还没有自动备份'}</span>
+      <span style="display:flex;gap:8px"><button class="btn sm" data-act="save-auto-backup">${Icon('check', 13)}保存设置</button>
+        <button class="btn sm" data-act="run-auto-backup">${Icon('send', 13)}立即备份</button></span></div>
+    ${rows ? `<div class="table-wrap" style="margin-top:10px"><table>
+      <thead><tr><th>自动备份文件</th><th>大小</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}`;
+}
 
 function backupCard() {
   return `<div class="card">
     <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台</span></div>
     <div class="card-b">
+      ${autoBackupBox()}
+      <div class="section-h"><span>口令备份（跨机器搬运）</span></div>
       <label class="field" style="max-width:340px">备份口令<input id="bk-pass" type="password" autocomplete="new-password" placeholder="导出和导入要用同一个口令"></label>
       <div class="form-foot" style="margin-top:12px"><span class="hint">口令只用来派生密钥（PBKDF2-SHA256 + 随机盐），文件里不存口令；忘了口令这份备份就再也打不开。</span>
         <button class="btn" data-act="export-backup">${Icon('send', 14)}导出备份文件</button></div>
@@ -344,6 +371,7 @@ async function pageSettings() {
     API.customPlatforms().catch(() => []),
     // 旧后端没有这个接口：没有桌面能力卡片也不影响这一页的其他部分
     API.capabilities().catch(() => null)]);
+  _autoBackups = await API.autoBackups().then(r => r.data).catch(() => null);
   const real = _platforms.filter(p => p.real);
   const pending = _platforms.filter(p => p.verified && !p.real);
   const rest = _platforms.filter(p => !p.verified);

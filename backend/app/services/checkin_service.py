@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import random
 import time
 from datetime import date, timedelta
 
@@ -15,11 +16,26 @@ from .. import config, db, security
 from ..adapters import registry
 from ..adapters.base import OK_RESULTS, TERMINAL_RESULTS
 from ..adapters.credentials import merge_update
-from ..adapters.factory import REAL_ADAPTERS
+from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 from ..serialize import account as account_json
-from . import channel_service
+from . import account_identity, channel_service
 from . import settings as settings
 from .locks import account_lock
+
+# 测试里替换成记录函数，避免真的 sleep
+_sleep = time.sleep
+
+
+def jitter(index: int, total: int) -> None:
+    """P1 错峰：多账号批量 / 调度执行时，账号之间随机等 1–N 秒（N=设置 checkin_jitter_seconds，0 关闭）。
+
+    最后一个账号之后不等；只影响账号与账号之间，不改变单账号的执行逻辑。
+    """
+    if index >= total - 1:
+        return
+    limit = int(settings.get("checkin_jitter_seconds") or 0)
+    if limit > 0:
+        _sleep(random.randint(1, limit))
 
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
@@ -27,8 +43,12 @@ _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after
 PROBLEM_RESULTS = ("failed", "no_session", "no_entry", "device_rejected", "restricted", "channel_blocked", "cooldown")
 
 
-def get_account(account_id: int):
-    return db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+def get_account(account_id: int, include_trashed: bool = False):
+    """按 id 取账号。回收站（软删除）里的账号默认视为不存在——所有执行链路
+    （签到 / 续期 / 网关 / 抽奖 / 任务）都不会碰它，只有回收站接口能列与恢复。"""
+    if include_trashed:
+        return db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    return db.one("SELECT * FROM accounts WHERE id = ? AND status != 'deleted'", (account_id,))
 
 
 def last_known_points(account_id: int) -> tuple[bool, int]:
@@ -50,8 +70,12 @@ def _calc_streak(account_id: int) -> int:
     return streak
 
 
-def save_credential(a, patch: dict) -> None:
-    """适配器续期后产生的新凭据合回账号库并重新加密；refreshToken 多为一次性轮换，不回写下次就失效。"""
+def save_credential(a, patch: dict) -> list[dict]:
+    """适配器续期后产生的新凭据合回账号库并重新加密；refreshToken 多为一次性轮换，不回写下次就失效。
+
+    账号绑定了客户端快照时，顺手把新 token 写回快照（只 Trae / Qoder 能离线重新加密）。
+    返回回写结果列表，供任务明细 / 面板展示；快照写失败不影响账号库里的新凭据。
+    """
     try:
         current = json.loads(security.decrypt(a["credential_ref"]) or "{}")
     except ValueError:
@@ -60,6 +84,11 @@ def save_credential(a, patch: dict) -> None:
     db.update("accounts", a["id"], {
         "credential_ref": security.encrypt(json.dumps(merged, ensure_ascii=False)),
         "last_checkin_at": db.now()})
+    try:
+        from ..switcher import sync as switcher_sync
+        return switcher_sync.write_back(a, merged)
+    except Exception as e:          # 快照回写是尽力而为：账号库里的新凭据已经落库
+        return [{"ok": False, "message": f"快照回写失败：{type(e).__name__}: {e}"}]
 
 
 def mark_status(a, status: str, reason: str = "") -> None:
@@ -134,7 +163,9 @@ def _run_checkin(account_id: int) -> dict:
 
     def keep_credential(res) -> None:
         if res.detail.get("credential_update"):
-            save_credential(a, res.detail["credential_update"])
+            notes = save_credential(a, res.detail["credential_update"])
+            if notes:
+                res.detail["snapshot"] = notes
 
     def no_session(res) -> dict:
         keep_credential(res)
@@ -214,7 +245,46 @@ def _run_checkin(account_id: int) -> dict:
 
 
 def register_expiry(c, account_id: int, detail: dict) -> None:
-    """把平台上报的"即将过期积分"登记进 point_expiries（同一账号 / 过期日 / 积分只登记一次）。"""
+    """把平台上报的"即将过期积分"登记进 point_expiries。
+
+    两种形状：
+      · 单条 expire_at / expire_points（多数平台只报最近一笔）；
+      · expiries=[{expire_at, points}]（如百度搭子的积分包按过期日合并）：按过期日整体同步，
+        已有日期原地更新分数并保留 notified_flags，不再出现的过期日删掉。
+    """
+    items = detail.get("expiries")
+    if isinstance(items, list):
+        existing = {row["expire_at"]: row for row in c.execute(
+            "SELECT id, expire_at, points FROM point_expiries WHERE account_id = ? AND ref_id LIKE 'pkg:%'",
+            (account_id,)).fetchall()}
+        seen = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            exp_at = str(item.get("expire_at") or "")
+            try:
+                points = int(item.get("points") or 0)
+                date.fromisoformat(exp_at)
+            except (TypeError, ValueError):
+                continue
+            if points <= 0:
+                continue
+            seen.add(exp_at)
+            ref = f"pkg:{exp_at}"
+            if exp_at in existing:
+                row = existing[exp_at]
+                if int(row["points"]) != points:
+                    try:
+                        c.execute("UPDATE point_expiries SET points = ? WHERE id = ?", (points, row["id"]))
+                    except Exception:
+                        pass        # 撞上 (account_id, expire_at, points) 唯一约束时保持旧值
+            else:
+                c.execute("INSERT OR IGNORE INTO point_expiries "
+                          "(account_id, points, expire_at, notified_flags, status, source, ref_id) "
+                          "VALUES (?,?,?,'{}','pending','reported',?)", (account_id, points, exp_at, ref))
+        for exp_at, row in existing.items():
+            if exp_at not in seen:
+                c.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
     exp_at, exp_pts = detail.get("expire_at"), int(detail.get("expire_points", 0) or 0)
     if not (exp_at and exp_pts > 0):
         return
@@ -323,20 +393,31 @@ def check_expiries(do_notify: bool = True) -> dict:
 
 
 def run_lottery(account_id: int, lottery) -> dict:
-    """抽奖：扣积分 → adapter.lottery() → 记流水与中奖记录。返回值带 result（适配器的原始结果），任务要靠它分类。"""
+    """抽奖：adapter.lottery() → 扣积分（仅本地奖池）→ 记流水与中奖记录。
+
+    平台真实抽奖（适配器提供 lottery_status，如百度搭子）消耗的是平台次数，不扣本地积分；
+    结果为 ok 才落流水和中奖记录，already / inactive / failed 等不记账。
+    """
     a = get_account(account_id)
     adapter = channel_service.build(a, dry_run=config.DRY_RUN)
     before = last_known_points(account_id)[1]
-    cost = int(lottery["cost_points"] or 0)
+    managed = callable(getattr(adapter, "lottery_status", None))
+    cost = 0 if managed else int(lottery["cost_points"] or 0)
     if not config.DRY_RUN and before < cost:
         return {"ok": False, "result": "failed", "message": "积分不足", "points_before": before}
-    res = adapter.lottery({"prizes": db.loads(lottery["prizes"], []), "name": lottery["name"]})
-    if res.result == "no_entry":
-        # 平台没有抽奖接口：不扣积分，也不记中奖
-        return {"ok": False, "result": "no_entry", "message": res.message, "points_before": before}
+    try:
+        res = adapter.lottery({"prizes": db.loads(lottery["prizes"], []), "name": lottery["name"]})
+    except Exception as e:
+        return {"ok": False, "result": "failed", "message": f"{type(e).__name__}: {e}", "points_before": before}
+    if res.result != "ok":
+        return {"ok": False, "result": res.result, "code": res.code, "message": res.message,
+                "points_before": before, "detail": res.detail}
     prize = res.detail.get("prize", res.message)
-    gain = res.gained_points
-    after = before - cost + gain
+    gain = int(res.gained_points or 0)
+    if managed and res.points_after:
+        after = res.points_after
+    else:
+        after = before - cost + gain
     if not config.DRY_RUN:
         with db.tx() as c:
             now = db.now()
@@ -347,7 +428,7 @@ def run_lottery(account_id: int, lottery) -> dict:
                       "VALUES (?,?,?,?,?,?)",
                       (lottery["id"], account_id, now, cost, gain, prize))
     return {"ok": True, "result": res.result, "prize": prize, "cost_points": cost, "won_points": gain,
-            "points_before": before, "points_after": after, "message": res.message}
+            "points_before": before, "points_after": after, "message": res.message, "detail": res.detail}
 
 
 def account_overview(account_id: int) -> dict | None:
@@ -376,14 +457,26 @@ def account_overview(account_id: int) -> dict | None:
     from . import credit_service as credits
     snapshot = credits.latest_balance(account_id)
     meta = registry.get_platform(a["platform"]) or {}
+    cred_text = ""
+    if a["credential_ref"]:
+        try:
+            cred_text = security.decrypt(a["credential_ref"])
+        except Exception:
+            cred_text = ""
+    known = a["platform"] in REAL_ADAPTERS or a["platform"] in registry.custom_keys()
+    demo = is_mock_credential(cred_text, strict=known)
+    username = "" if demo else account_identity.username_of(a["platform"], cred_text)
     return {
         **account_json(a),
         # 签到通道：指定了哪条、这台宿主上还能选哪些
         "channel_info": channel_service.describe(a),
         "platform_name": registry.platform_name(a["platform"]),
+        # 平台用户名（不是备注别名）：工作台里用来区分多个账号；取不到为空串，不拿别名冒充
+        "username": username,
         "verified": bool(meta.get("verified", False)),
         "tier": meta.get("tier", "D"),
         "real": a["platform"] in REAL_ADAPTERS or a["platform"] in registry.custom_keys(),
+        "demo": demo,
         "custom": a["platform"] in registry.custom_keys(),
         "has_credential": bool(a["credential_ref"]),
         "today_result": today_rec["result"] if today_rec else None,

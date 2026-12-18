@@ -37,8 +37,8 @@ PLATFORMS: dict[str, dict] = {
         ],
     },
     "workbuddy": {
-        "name": "WorkBuddy", "verified": True, "tier": "A", "channel": "http", "editions": _INTL_NO_CHECKIN,
-        "note": "国内版每日签到；国际版没有签到活动，只能查余额", "local_import": True,
+        "name": "WorkBuddy", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
+        "note": "国内版、国际版都有每日签到和成长中心（国际版接口同路径，部分子项不适用）", "local_import": True,
         "validity": {"kind": "month_end", "note": "月底清零（活动另有截止时间时以活动为准）"},
         "login": {"kind": "device", "editions": True,
                   "hint": "打开 WorkBuddy 登录页，登录后自动读取登录态；国内版、国际版要分别登录。"},
@@ -77,7 +77,7 @@ PLATFORMS: dict[str, dict] = {
     },
     "doubao": {
         "name": "豆包", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
-        "note": "国内版每日签到，另可领取活动任务奖励", "local_import": False,
+        "note": "国内版每日签到，另可领取活动任务奖励；可从本机豆包工作客户端导入登录态", "local_import": True,
         "login": {"kind": "cookie", "hint": "弹出一个独立的浏览器窗口，登录豆包网页版后自动读取登录态。"},
         "fields": [
             {"key": "cookie", "label": "Cookie（www.doubao.com，至少要有 sessionid）", "secret": True, "required": True,
@@ -102,11 +102,28 @@ PLATFORMS: dict[str, dict] = {
         ],
     },
     # ---- B：有参考实现，待实装 ----
-    "minimax":  {"name": "MiniMax",        "verified": True, "tier": "B", "channel": "http",
-                 "note": "MiniMax Code，设备授权登录",
-                 "validity": {"kind": "rolling", "days": 30, "note": "每笔积分 30 天内有效"}},
+    "minimax": {
+        "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
+        "note": "MiniMax Code 每日签到（借用本机 MiniMax Code 客户端的 OAuth 登录态，签名 HTTP 接口）",
+        "local_import": True,
+        "validity": {"kind": "rolling", "days": 30, "note": "每笔积分 30 天内有效"},
+        "fields": [
+            {"key": "accessToken", "label": "accessToken", "secret": True, "required": True},
+            {"key": "refreshToken", "label": "refreshToken（可选，用于自动续期）", "secret": True},
+            {"key": "edition", "label": "版本（cn 国内版 / intl 国际版，默认 cn）"},
+        ],
+    },
     # ---- C：要走 CDP / GUI 通道，或只读 ----
-    "codearts": {"name": "CodeArts",       "verified": True, "tier": "C", "channel": "gui",   "note": "GUI 签到"},
+    "codearts": {
+        "name": "CodeArts", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "华为云码道（国内站）每日签到与积分统计：AK/SK 签名 HTTP 接口；也可走客户端通道",
+        "fields": [
+            {"key": "ak", "label": "Access Key（AK）", "secret": True, "required": True},
+            {"key": "sk", "label": "Secret Key（SK）", "secret": True, "required": True},
+            {"key": "security_token", "label": "security_token（OAuth 临时凭据可选）", "secret": True},
+            {"key": "uid", "label": "账号标识 uid（可选，客户端指纹用）"},
+        ],
+    },
     "ima":      {"name": "ima",            "verified": True, "tier": "C", "channel": "gui",   "note": "GUI / 巡检"},
     "teleagent": {"name": "TeleAgent",     "verified": True, "tier": "C", "channel": "http",  "note": "HTTP 接口签到，待验证"},
     "astudio":  {"name": "AS Studio",      "verified": True, "tier": "C", "channel": "gui",   "note": "登录即发放，只读余额"},
