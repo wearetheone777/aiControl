@@ -84,7 +84,7 @@
 | F05 | 平台 × 版本双域模型：同一平台国内/国际双池与独立账号库 | 🟡 网关三档跨域策略已做（2026-12-19）；账号表仍不单列 `edition`（版本从凭据的 `edition` / 国际域名读），面板没有按版本筛选账号 | yreidev、NextAgentX | P1 | M | 账号本来就是一行一个登录态，国际版账号在自己的凭据里带 `edition=intl` 或国际站域名，等于已经有了独立账号库；这一轮补的是**网关侧怎么用**：`pool.edition_of`（`edition=intl` 或 `workbuddy.ai` 域名 → 国际版，读不出来按国内版）、`candidates` 按 `gateway_cross_domain` 过滤——`merge` 混池（老行为、默认）/ `cn_first` 国内有可用账号就只用国内、全冷却或失效才回落国际 / `off` 国际账号根本不进池；候选与账号池健康都带 `edition`，面板给国际账号标「国际版」。设置项走 `/api/gateway`，面板「调度设置」里有下拉。验收：`tests/test_gateway.py` 6 项 + 浏览器冒烟 8 项（REAL-WORLD 第 66 条） |
 | F06 | Qoder 国际版每日限一账号的风控处理与档期月历 | 🟡 已提示限领 | TraeWorkAssistant、88lin | P2 | S | 面板展示每月档期/刷新时间；国际版多账号时自动按顺序轮换 |
 | F07 | Token Harbor / 小米 MiMo / River AI / ModelScope / LongCat / Meoo 等"会话即额度"站点的通用 Cookie 捕获框架 | ❌ | CreditDaddy | P2 | M | 配置驱动的网页会话捕获 + 到期提醒；只做只读额度监控 |
-| F08 | 自定义平台模板扩展：从 HAR / 浏览器录制生成模板 | 🟡 手写模板 | qd-today/qd、BingLi37 | P2 | M | 导入 HAR → 自动归纳 probe/checkin/balance 模板（需人工确认），减少手写门槛 |
+| F08 | 自定义平台模板扩展：从 HAR / 浏览器录制生成模板 | 🟡 HAR 导入已做（2026-12-19）；「浏览器录制」没做（HAR 本来就能从开发者工具导出，不再单列） | qd-today/qd、BingLi37 | P2 | M | 做法：`services/har_import.py` + `POST /api/platforms/har-import`（只猜不存，保存仍走原接口、由人过目后提交）；设置页「新建自定义平台」里选 HAR 文件 → 按地址关键词挑出签到（地址带 sign_in / checkin / claim 的写入请求，没有才退回只读的 GET 并提示核对）、查余额 / 查登录态（返回 JSON 里带数字余额字段的 GET）三个请求；凭据换成占位符（`Authorization: Bearer {token}`、`Cookie: {cookie}`、`X-Api-Key` 一类、查询串 / 请求体里名字像凭据的参数），凭据字段自动列出；认不出名字但一眼像密钥的请求头不带进草稿、在 notes 里说明；从响应里认出余额字段与「到账多少」的取值路径，按 success / code / message 给成功条件；请求体里当天的日期 / 时间戳换成 `{date}` / `{unix}`；只看出现最多的主机、只读前 3000 条、丢掉统计参数。验收：`tests/test_har_import.py` 14 项（合成 HAR，含「草稿里没有 HAR 里的凭据值」「草稿原样通过保存校验」）；真实浏览器 6 项（REAL-WORLD 第 76 条）。未验证：真实站点的 HAR 里猜得准不准（只有合成样本） |
 
 ### 3.2 签到与自动化能力
 

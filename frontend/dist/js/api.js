@@ -155,6 +155,8 @@ const API = {
   updatePlatform: (key, body) => API.put('/api/platforms/' + encodeURIComponent(key), body),
   deletePlatform: key => API.del('/api/platforms/' + encodeURIComponent(key)),
   testPlatform: (key, body) => API.post('/api/platforms/' + encodeURIComponent(key) + '/test', body),
+  // F08：从 HAR 文件猜一份自定义平台的草稿（只猜不存）
+  importHar: har => API.post('/api/platforms/har-import', { har }),
   backupPlan: include => API.post('/api/backup/plan', { include_credentials: !!include }),
   exportBackup: (passphrase, include_credentials = true) => API.post('/api/backup/export', { passphrase, include_credentials }),
   previewBackup: (file, passphrase) => API.post('/api/backup/preview', { file, passphrase }),

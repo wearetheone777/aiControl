@@ -1,11 +1,11 @@
-"""自定义平台 API：请求模板的增删改查，以及拿一份凭据试跑模板。
+"""自定义平台 API：请求模板的增删改查，拿一份凭据试跑模板，以及从 HAR 文件猜一份模板草稿（F08）。
 
 试跑只读：checkin 一律按 dry_run 走（只查不做），免得在面板里"测一下"就把号签了。
 """
 from __future__ import annotations
 
 from ..adapters.factory import get_adapter
-from ..services import custom_service
+from ..services import custom_service, har_import
 from ..web import ApiError, endpoint, path_key, require_str
 
 
@@ -19,6 +19,22 @@ def platforms(request, body: dict):
     except ValueError as e:
         raise ApiError(422, str(e)) from None
     return {"ok": True, "message": f"自定义平台「{saved['name']}」已保存", "data": custom_service.public(saved["key"])}
+
+
+@endpoint("/api/platforms/har-import", methods=("POST",))
+def platform_har_import(request, body: dict):
+    """F08：从 HAR 文件猜一份自定义平台的草稿。只猜不存——保存仍走 POST /api/platforms，由人过目后提交。
+
+    body.har 是 HAR 文件的内容（JSON 对象）。HAR 里的凭据不会出现在返回的草稿里：认出来的换成凭据字段的占位符。
+    排在 /api/platforms/{key} 前面，免得 "har-import" 被当成平台标识。
+    """
+    har = body.get("har")
+    if not isinstance(har, dict):
+        raise ApiError(422, "请求体里要有 har：HAR 文件的内容（JSON 对象）")
+    try:
+        return har_import.draft(har)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
 
 
 @endpoint("/api/platforms/{key}", methods=("GET", "PUT", "DELETE"))

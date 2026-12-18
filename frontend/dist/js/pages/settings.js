@@ -162,6 +162,10 @@ async function openPlatformEditor(key) {
       <label class="field">显示名称<input id="pf-name" value="${esc(p.name)}" maxlength="40" placeholder="自建网关"></label>
     </div>
     <label class="field">说明<input id="pf-note" value="${esc(p.note || '')}" maxlength="200" placeholder="面板上给自己看的备注"></label>
+    ${key ? '' : `<div class="section-h"><span>从 HAR 文件猜一份</span>
+      <label class="btn sm ghost" style="cursor:pointer">${Icon('file', 13)}选择 HAR 文件<input id="pf-har" type="file" accept=".har,application/json" hidden></label></div>
+    <p class="hint">在浏览器开发者工具的「网络」面板里操作一遍签到，右键「另存为 HAR」，再选进来：按地址认出签到 / 查余额的接口，把凭据换成占位符，填好下面的表单——过目改完再保存。文件只在本地解析，不会保存。</p>
+    <div id="pf-har-notes"></div>`}
     <div class="section-h"><span>凭据字段</span>
       <button class="btn sm ghost" type="button" data-act="pf-add-field">${Icon('zap', 13)}加一个字段</button></div>
     <div id="pf-fields">${p.fields.map(platformFieldRow).join('') || platformFieldRow()}</div>
@@ -183,6 +187,33 @@ function collectPlatformForm() {
   return { key: document.querySelector('#pf-key').value.trim(), name: document.querySelector('#pf-name').value.trim(),
     note: document.querySelector('#pf-note').value.trim(), fields, template };
 }
+
+// F08：选了 HAR 文件 → 后端猜一份草稿 → 填进这个表单（不保存，过目后自己点保存）。
+// 文件内容只在这里读一次、发给本机后端；后端返回的草稿里只有占位符，没有 HAR 里的凭据值
+async function importHarFile(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const notes = document.getElementById('pf-har-notes');
+  try {
+    if (file.size > 64 * 1024 * 1024) throw new Error('HAR 文件太大了（超过 64 MB）：在开发者工具里只保留接口请求再导出');
+    let har;
+    try { har = JSON.parse(await file.text()); }
+    catch (err) { throw new Error('HAR 文件不是合法的 JSON：' + err.message); }
+    const d = await API.importHar(har);
+    if (!document.getElementById('pf-template')) return;            // 等后端的时候弹窗被关了
+    if (!document.querySelector('#pf-key').value) document.querySelector('#pf-key').value = d.key || '';
+    if (!document.querySelector('#pf-name').value) document.querySelector('#pf-name').value = d.name || '';
+    document.getElementById('pf-fields').innerHTML = (d.fields || []).map(platformFieldRow).join('') || platformFieldRow();
+    document.querySelector('#pf-template').value = JSON.stringify(d.template, null, 2);
+    if (notes) notes.innerHTML = (d.notes || []).map(n => `<p class="hint">${Icon('alert', 13)} ${esc(n)}</p>`).join('');
+    toast(`已按 HAR 填好表单：认出 ${(d.fields || []).length} 个凭据字段，请核对后保存`);
+  } catch (err) {
+    if (notes) notes.innerHTML = `<p class="hint">${Icon('alert', 13)} ${esc(err.message)}</p>`;
+    toast(err.message, 'err');
+  } finally { input.value = ''; }
+}
+// 弹窗是整块 innerHTML 画出来的，文件框用事件委托接（不写内联 onclick，CSP 不允许）
+document.addEventListener('change', e => { if (e.target && e.target.id === 'pf-har') importHarFile(e.target); });
 
 async function savePlatform(btn) {
   let body;

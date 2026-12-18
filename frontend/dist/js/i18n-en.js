@@ -462,9 +462,30 @@ window.AIC_I18N_EN = {
     "失败": "Failed",
     "执行日志": "Run log",
     "任务执行": "Task run",
-    "任务正在运行，等上一次跑完再试": "The task is still running — wait for it to finish"
+    "任务正在运行，等上一次跑完再试": "The task is still running — wait for it to finish",
+    "从 HAR 文件猜一份": "Draft one from a HAR file",
+    "选择 HAR 文件": "Choose HAR file",
+    "在浏览器开发者工具的「网络」面板里操作一遍签到，右键「另存为 HAR」，再选进来：按地址认出签到 / 查余额的接口，把凭据换成占位符，填好下面的表单——过目改完再保存。文件只在本地解析，不会保存。": "Check in once in your browser with DevTools' Network panel open, right-click → \"Save all as HAR\", then pick that file here: the sign-in and balance endpoints are picked out by their URLs and credentials become placeholders, filling in the form below — review, adjust, then save. The file is parsed locally and is never stored."
   },
   "pattern": [
+    [
+      "^已按 HAR 填好表单：认出 (\\d+) 个凭据字段，请核对后保存$",
+      "Form filled in from the HAR: $1 credential field(s) found — check it, then save"
+    ],
+    [
+      "^HAR 文件太大了（超过 64 MB）：(.+)$",
+      "HAR file is too large (over 64 MB): $1",
+      [
+        1
+      ]
+    ],
+    [
+      "^HAR 文件不是合法的 JSON：(.+)$",
+      "The HAR file is not valid JSON: $1",
+      [
+        1
+      ]
+    ],
     [
       "^(.+?)：完成 (\\d+)/(\\d+)$",
       "$1: $2 of $3 done",
