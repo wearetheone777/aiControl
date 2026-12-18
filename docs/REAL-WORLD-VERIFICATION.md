@@ -194,6 +194,22 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 官方转盘按卡片可用宽度等比放大（最高 1.4 倍：903×756，官方弹窗内容通过 iframe 内 CSS zoom 放大保持清晰），窄屏回退等比缩小；官方中奖结果弹窗同样按 zoom 放大居中显示（470→658 宽），不再只是一小块悬浮在页面中间。
     - 验证：浅色/深色主题 headless 实拍检查；回放 20 积分抽奖验证结果弹窗在放大布局下正常显示；浏览器冒烟 30 项通过。
 
+36. **账号回收站（F61，软删除 / 30 天恢复 / 到期清理）**（2026-12-18）：自主开发轮，按 FEATURE-BACKLOG P1 排期实现。
+    - `accounts` 新增 `deleted_at` / `deleted_prev_status` 列（`_MIGRATIONS` 自动迁移）；`DELETE /api/accounts/{id}` 与批量 `delete` 改为软删除（status='deleted'），面板列表 / 详情 / 批量 / 任务绑定 / 网关选号 / 调度 / 积分中心 / 待办 / `/healthz` / 统计一律把回收站账号当不存在（`cs.get_account` 默认过滤，恢复只走回收站接口）。
+    - 新接口：`GET /api/accounts/trash`（打开时顺带清理超期）、`POST /api/accounts/trash/{id}/restore`（回到删除前状态，不悄悄复活 expired/disabled）、`POST /api/accounts/trash/{id}/purge`、`POST /api/accounts/trash/purge-all`；`purge_accounts` 逐表清关联记录（与演示账号清理共用 `ACCOUNT_ROW_TABLES` 单一来源），服务启动跑一次 `purge_expired_trash()`。
+    - 面板：账号页头部「回收站 (n)」按钮 → 弹窗（删除时间 / 剩余可恢复天数 / 恢复 / 彻底删除 / 清空，二次确认）；批量删除文案改「移入回收站」。
+    - 验证：`tests/test_trash.py` 10 项（软删隐身 / 恢复回填状态 / 到期清理 / purge 清干净外键表 / 任务与批量隔离 / 趋势与工作台不计入）；真实浏览器（headless Edge）实测回收站弹窗打开、列表显示「回收站演示 · 剩 30 天」、点恢复后账号回到列表且按钮计数归零；全量 790 项通过。
+
+37. **网关冷却账号自动测活（F46，提前恢复）**（2026-12-18）：
+    - `pool.sweep_probe()`：对冷却中的账号按 `gateway_probe_minutes`（新网关设置，默认 30 分钟，0=关闭）间隔做只读 HTTP probe；通过 → 解除冷却 / 清熔断计数 / 记 `gateway_recovered` 通知（归网关事件组，当天去重）；`no_session` → 标账号失效；`restricted` → 标受限；余额耗尽到早上的不测；账号被物理删除 / 进回收站 → 顺带清掉网关状态。探测异常只记节流时间，不影响调度线程。
+    - 调度器常驻 `gw_probe` 作业每 5 分钟扫一轮（网关没开时直接返回；不计入安卓 next_run 唤醒，测试 conftest 默认不挂）。`/api/gateway` 的 cooling 项新增 `probed` / `next_probe`，面板冷却列表显示「下次测活 X 分钟后」，调度设置加「冷却测活间隔（分钟）」。
+    - 验证：`tests/test_gateway_probe.py` 10 项（候选与节流 / 恢复与状态清理 / 熔断计数清除 / 无渠道时通知落库为 skipped / 已删除账号清理 / 调度入口短路与真实一轮 / 异常容错）；全量 808 项通过；真实浏览器实测网关页测活输入框默认 30。
+
+38. **通知瞬时失败 5 分钟异步重试（F24）**（2026-12-18）：
+    - `notifications` 新增 `retry_at` / `retry_count`（迁移补列）。`deliver` 瞬时失败（非 4xx / 配置类）自动排 5 分钟后的重发，封顶 2 次后不再排；成功后该行直接转 `sent` 并清排队；手动重发语义不变（成功同样清排队）。`retry_due()` 按 owner 作用域执行，多用户各用各的渠道配置；调度器 `notify_retry` 作业每 5 分钟跑一轮（不计入安卓唤醒）。
+    - 面板通知记录：带排队的失败行显示「自动重试 n/2 · HH:MM」，手动「重发」按钮保留。
+    - 验证：`tests/test_notify_retry.py` 8 项（排队时间 / 永久错误不排 / 重发成功转 sent / 排满封顶停排 / 未到点与非 failed 跳过 / 手动重发清排队 / skipped 不受影响）；live 服务真实浏览器实测：指向死端口的 Webhook 失败后，通知记录渲染出「自动重试 0/2 · 21:25」与重发按钮。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

@@ -220,9 +220,10 @@ def retry_due(now: datetime | None = None, transport=None) -> dict:
     返回 {"checked", "sent", "failed", "done"}——done 是次数用尽 / 记录消失，不再排重试。
     """
     stamp = (now or config.now()).isoformat(timespec="microseconds")
-    rows = db.all("SELECT id, owner_id, retry_count FROM notifications "
-                  "WHERE status = 'failed' AND retry_at IS NOT NULL AND retry_at <= ? ORDER BY id LIMIT 20",
-                  (stamp,))
+    with db.owner_scope(None):   # 跨 owner 扫表，逐条再切回各自作用域发送
+        rows = db.all("SELECT id, owner_id, retry_count FROM notifications "
+                      "WHERE status = 'failed' AND retry_at IS NOT NULL AND retry_at <= ? ORDER BY id LIMIT 20",
+                      (stamp,))
     out = {"checked": len(rows), "sent": 0, "failed": 0, "done": 0}
     for row in rows:
         used = int(row["retry_count"] or 0)

@@ -58,10 +58,12 @@
 | API 网关 | `/gateway/v1` 四路由（chat/completions、messages、responses、models）；池：WorkBuddy / Trae / Qoder / CodeArts / 百度搭子；5 种选号策略；冷却熔断、会话粘连、主/子 Key（日限额、账号白名单）、用量 P50/P95 |
 | 账号管理 | 本机客户端导入（Trae/WorkBuddy/Qoder/百度搭子/豆包/MiniMax/LobsterAI）、浏览器/OAuth/设备码登录（部分平台）、账号列表搜索与状态筛选、凭据编辑 |
 | 登录态切换 | 快照建档 / 切换 / 回滚 / 绑定账号（Trae、Qoder、WorkBuddy、豆包、百度搭子等）；百度搭子支持直接切换客户端内已保存的账号档案；续期归属判定；续期写回 Trae/Qoder 快照与 MiniMax 授权文件 |
+| 账号回收站 | 删除=软删除（30 天可恢复，回到删除前状态），到期自动彻底删除；回收站页恢复/彻底删除/清空（F61） |
+| 网关恢复加速 | 冷却账号按间隔只读测活，登录态恢复提前放回池子并通知（F46）；通知瞬时失败 5 分钟自动重发、封顶 2 次（F24） |
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份、定时自动备份与一键还原、加密备份导入预览、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 686 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
+| 测试 | 808 项 pytest、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p14 / verify_channels） |
 
 ---
 
@@ -108,7 +110,7 @@
 | F21 | 更多通知渠道：QQ 官方机器人、Bark 分组、企业微信应用消息、钉钉加签、Discord/Slack | 🟡 9 个渠道已覆盖主流 | Sitoi、ggzhzc | P2 | S | 按需添加；每个渠道补本地回放测试 |
 | F22 | 通知内容增强：签到资产与收益趋势、连登天数、下次执行时间 | 🟡 日报已有 | king78big、NextAgentX | P2 | S | 日报加"近 7 天积分进出 / 到期提醒汇总 / 即将过期" |
 | F23 | 异常红牌告警 + 失败原因日志（账号级、一次告警后静默） | ✅ | DewellNaa、ggzhzc | — | — | 已有 `no_session`/`restricted`/`checkin_failed` 去重 |
-| F24 | 通知渠道真实发送失败时的重试与降级 | ✅ 瞬时错误重试一次 + 面板手动重发（3ad78e6；未做隔 5 分钟的异步重试） | Sitoi | P2 | S | 发送失败后隔 5 分钟重试一次，再失败才记 failed |
+| F24 | 通知渠道真实发送失败时的重试与降级 | ✅ 瞬时错误同步重试一次（3ad78e6）+ 面板手动重发；异步重试已做：瞬时失败自动排 5 分钟后的重发（最多 2 次，4xx 配置类不排），成功直接转 sent 并清排队，面板显示「自动重试 n/2」 | Sitoi | P2 | S | 验收：tests/test_notify_retry.py 8 项 |
 
 ### 3.4 积分与用量洞察
 
@@ -131,7 +133,7 @@
 | F43 | 主备入口与 HTTPDNS 切换、按入口熔断 | ❌ | yreidev | P2 | M | WorkBuddy / Trae 等多入口域名，上游失败自动切备用入口 |
 | F44 | 上游出站请求头对齐官方客户端（UA、X-IDE-*、设备头、会话 id 形状） | 🟡 已有部分对齐 | yreidev、workbuddy2api-panel | P1 | M | 建"官方客户端对照"表；UA/头字段可配置 |
 | F45 | 会话缓存与粘性增强：客户端无会话 id 时派生稳定会话 id（UUID v7），存盘重启不变，换号先回到历史账号 | 🟡 粘性会话已随 `gateway_state` 落盘重启不丢；未做 UUID v7 派生 | yreidev | P1 | S | 把粘性会话落盘（SQLite 或文件），重启不丢 |
-| F46 | 模型级错误处置：限流 / 余额不足 / 登录失效分别处置、自动换号重试；冷却账号定时测活提前恢复 | 🟡 冷却/熔断已有，缺自动测活 | yreidev、workbuddy2api-panel | P1 | S | 冷却中的账号每 30 分钟探一次，恢复后提前出冷却 |
+| F46 | 模型级错误处置：限流 / 余额不足 / 登录失效分别处置、自动换号重试；冷却账号定时测活提前恢复 | ✅ 冷却/熔断已有；自动测活：冷却中账号按 `gateway_probe_minutes`（默认 30 分钟）只读 probe，恢复即提前出冷却并记 `gateway_recovered` 通知（网关事件组、当天去重）；no_session 标失效、restricted 标受限；余额耗尽到早上的不测；调度器每 5 分钟扫一轮，面板显示下次测活 ETA | yreidev、workbuddy2api-panel | P1 | S | 验收：tests/test_gateway_probe.py 10 项（候选节流 / 恢复 / 熔断计数清除 / 状态清理 / 异常容错 / 调度短路由） |
 | F47 | 流式 / 非流式统一：出站强制 stream、SSE 白名单重建、非流式本地聚合 | ✅ | linguo、yreidev | — | — | 已实现 |
 | F48 | 推理模型兼容：`reasoning_content` 回填、thinking 块、effort 档位、工具调用还原 | 🟡 推理链贯通已有，缺工具调用标记还原 | linguo、TraeWorkAssistant | P1 | M | 参考实现能识别 DeepSeek 系全角竖线工具调用标记并还原 `tool_calls` |
 | F49 | 联网搜索 / 生图 / web_search 工具代执行 | 🟡 路由表已含 search 模型 | TraeWorkAssistant、yreidev | P2 | M | 把上游搜索接口包成 Anthropic Messages 兼容形态，Codex 走 MCP |
@@ -148,7 +150,7 @@
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
 | F60 | 账号分组 / 标签 / 多选批量操作 | ✅ 分组 / 标签 / 多选批量（f8454af） | TraeWorkAssistant、NextAgentX | P0 | M | `accounts` 加 `group`/`tags`；分组批量签到、启停、删除、导出 |
-| F61 | 账号回收站（软删除，30 天可恢复） | ❌ | NextAgentX | P1 | S | 删除改为打 `deleted_at`，面板回收站页；彻底删除才清理关联 |
+| F61 | 账号回收站（软删除，30 天可恢复） | ✅ 删除改软删除（status='deleted' + deleted_at/deleted_prev_status），列表/详情/批量/任务/网关/积分/待办/统计全部隐身；回收站页可恢复（回到删除前状态）/彻底删除/清空，超 30 天启动与打开列表时自动清理 | NextAgentX | P1 | S | 2026-12-18 完成，tests/test_trash.py 10 项 |
 | F62 | 自动发现本机客户端账号并一键入池（多客户端扫描） | ✅ `GET /api/import/scan-all` + `POST /api/accounts/import-batch`（自动跳过重复）+ 面板「发现本机账号」 | TraeWorkAssistant、CreditDaddy | P1 | S | `POST /api/import/scan-all` + 面板"发现 N 个本机登录态"卡片，勾选批量导入 |
 | F63 | 登录态切换：快照管理 / 回滚 / 客户端关停处理 / 切换进度 | ✅ 百度搭子客户端已接入（F108） | TraeWorkAssistant、NextAgentX | — | — | 已有（未对真实客户端做写路径验证） |
 | F64 | 设备标识隔离与重置（Trae 6 层设备号、豆包快照切换） | 🟡 已有设备号提取 | TraeWorkAssistant | P2 | L | 涉及"生成/重置设备标识"——与 §3.4 红线冲突，先做"每账号独立设备号派生"的只读方案，重置需人工确认 |
