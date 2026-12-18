@@ -45,7 +45,8 @@ def test_stream_reports_accounts_one_by_one(client):
         {"id": a, "alias": "小A", "platform": "doubao"}, {"id": b, "alias": "小B", "platform": "doubao"}]}
     assert events[1] == {"type": "running", "index": 0, "id": a}
     assert events[2] == {"type": "result", "index": 0, "total": 2, "id": a, "ok": True, "result": "ok",
-                         "gained_points": 10, "message": events[2]["message"]}
+                         "gained_points": 10, "message": events[2]["message"],
+                         "state": "ok", "state_text": "已签", "retry_at": None}
     assert (events[3]["id"], events[4]["id"], events[4]["ok"]) == (b, b, True)
     assert events[-1] == {"type": "done", "total": 2, "ok": 2}
     assert sorted(x["account_id"] for x in client.get("/api/checkins").json()) == [a, b]    # 记录照常落库

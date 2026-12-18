@@ -31,7 +31,8 @@ function crTodayLabel(a) {
   const map = { ok: '今日已签到', already: '今日已签到', inactive: '无活动', failed: '签到失败',
     no_session: '登录失效', restricted: '受限', cooldown: '冷却中', channel_blocked: '通道拦截',
     no_entry: '未实装', dry_run: '演练' };
-  return a.today_result ? (map[a.today_result] || a.today_result) : '今日未签到';
+  // F13 七态：优先用后端给的统一状态文字（限流会带分钟数），老数据回落到按结果码翻译
+  return a.today_result ? (a.today_state_text || map[a.today_result] || a.today_result) : '今日未签到';
 }
 
 // 平台真实积分详情（统一结构）：余额 + 积分包（若平台支持）+ 消耗 / 发放流水（若平台支持）

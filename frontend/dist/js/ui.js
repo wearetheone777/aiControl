@@ -7,6 +7,7 @@ const TAG_CLASS = {
   inactive: 'gray', no_entry: 'gray', unsupported: 'gray',
   failed: 'failed', no_session: 'failed', red: 'failed', restricted: 'failed', channel_blocked: 'failed',
   orange: 'orange', warn: 'orange', partial: 'orange', notified: 'orange', cooldown: 'orange', device_rejected: 'orange',
+  todo: 'gray', limited: 'orange', unconfirmed: 'orange',
   accent: 'accent', running: 'accent', dry_run: 'accent',
 };
 const TAG_TEXT = {
@@ -15,9 +16,35 @@ const TAG_TEXT = {
   success: '成功', running: '运行中',
   inactive: '无签到活动', cooldown: '稍后重试', device_rejected: '设备号已用', no_entry: '未实装', dry_run: '演练',
   restricted: '账号受限', channel_blocked: '渠道拦截', unsupported: '不支持',
+  // F13 七态（后端 services/result_state.py 同名 key）
+  todo: '今日未签', none: '无可领', limited: '限流', unconfirmed: '待确认',
 };
 const tag = (status, text) =>
   `<span class="tag ${TAG_CLASS[status] || 'gray'}">${esc(text ?? TAG_TEXT[status] ?? status)}</span>`;
+
+// F13 七态结果机的徽标：状态文字以后端 today_state_text 为准（限流带"N 分钟"）。
+// 限流 / 待确认挂 data-until，每 30 秒就地更新剩余分钟，到点后停跳
+function stateTag(a) {
+  const key = a.today_state || 'todo';
+  const text = a.today_state_text || TAG_TEXT[key] || key;
+  const until = a.today_retry_at
+    ? ` data-until="${esc(a.today_retry_at)}" data-kind="${key}" title="到点再试：${esc(fmtDT(a.today_retry_at))}"`
+    : '';
+  return `<span class="tag ${TAG_CLASS[key] || 'gray'}"${until}>${esc(text)}</span>`;
+}
+function countdownText(kind, left) {
+  const minutes = Math.max(1, Math.ceil(left / 60));
+  if (kind === 'limited') return left > 0 ? `限流 ${minutes} 分钟` : '限流（可再试）';
+  return left > 0 ? `待确认（${minutes} 分钟后复核）` : '待确认';
+}
+function tickCountdowns() {
+  document.querySelectorAll('.tag[data-until]').forEach(el => {
+    const left = (new Date(el.dataset.until).getTime() - Date.now()) / 1000;
+    el.textContent = countdownText(el.dataset.kind, left);
+    if (left <= 0) el.removeAttribute('data-until');   // 到点后不再每 30 秒敲一次 DOM
+  });
+}
+setInterval(tickCountdowns, 30000);
 
 const pad = n => String(n).padStart(2, '0');
 const fmtDT = s => {

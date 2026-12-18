@@ -18,7 +18,7 @@ from ..adapters.base import OK_RESULTS, TERMINAL_RESULTS
 from ..adapters.credentials import merge_update
 from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 from ..serialize import account as account_json
-from . import account_identity, channel_service
+from . import account_identity, channel_service, result_state
 from . import settings as settings
 from .locks import account_lock
 
@@ -438,9 +438,15 @@ def account_overview(account_id: int) -> dict | None:
         return None
     todays = config.today()
     recs = db.all(
-        "SELECT checkin_date, result, gained_points, points_before, points_after, streak_days, code, detail_json "
+        "SELECT checkin_date, result, gained_points, points_before, points_after, streak_days, code, detail_json, "
+        "finished_at "
         "FROM checkin_records WHERE account_id = ? ORDER BY checkin_date DESC", (account_id,))
     today_rec = next((r for r in recs if r["checkin_date"] == todays.isoformat()), None)
+    # F13 七态：今天这条记录（没有就是"今日未签"）换成面板要的状态 + 限流倒计时
+    today_detail = db.loads(today_rec["detail_json"], {}) if today_rec else {}
+    today_state = result_state.describe(
+        today_rec["result"] if today_rec else None, today_rec["code"] if today_rec else "",
+        int(today_detail.get("retry_after") or 0), today_rec["finished_at"] if today_rec else None)
     has_ledger, points_now = last_known_points(account_id)
     if not has_ledger:
         points_now = today_rec["points_after"] if today_rec else 0
@@ -481,6 +487,11 @@ def account_overview(account_id: int) -> dict | None:
         "has_credential": bool(a["credential_ref"]),
         "today_result": today_rec["result"] if today_rec else None,
         "today_gained": today_rec["gained_points"] if today_rec else 0,
+        # F13：七态结果机（ok / todo / none / limited / unconfirmed / failed / no_session）
+        "today_state": today_state["state"],
+        "today_state_text": today_state["text"],
+        "today_retry_at": today_state["retry_at"],
+        "today_retry_after": today_state["retry_after"],
         # 今天这次失败是不是"浏览器兜底可能救得回来"（面板据此显示「需要浏览器登录」）
         "needs_browser": bool(today_rec and today_rec["result"] == "failed" and (
             today_rec["code"] in ("challenge", "html_response")
