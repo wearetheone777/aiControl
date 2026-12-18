@@ -116,7 +116,7 @@ function gatewayPools(state) {
   const probe = c => c.next_probe == null ? ''
     : ` · ${c.probed ? '下次测活' : '将测活'} ${Math.round(c.next_probe / 60)} 分钟后`;
   const cooling = state.cooling.length ? state.cooling.map(c => `<div class="channel">
-      <div class="row-main"><b>${esc(c.alias)}</b><small>${esc(c.reason)} · ${c.retry_after} 秒后恢复${esc(probe(c))}</small></div>
+      <div class="row-main"><b data-i18n-skip>${esc(c.alias)}</b><small>${esc(c.reason)} · ${c.retry_after} 秒后恢复${esc(probe(c))}</small></div>
     </div>`).join('')
     : '<p class="hint">没有正在冷却的账号。</p>';
   return `<div class="card">
@@ -160,7 +160,7 @@ function gatewayPoolHealth(state) {
     const action = ops.length ? `<span style="display:inline-flex;gap:6px;flex-wrap:wrap">${ops.join('')}</span>`
       : '<span class="muted">—</span>';
     return `<tr>
-      <td><b>${esc(a.alias)}</b> <span class="muted">#${a.id}</span>${a.edition === 'intl'
+      <td><b data-i18n-skip>${esc(a.alias)}</b> <span class="muted">#${a.id}</span>${a.edition === 'intl'
         ? ' ' + tag('gray', '国际版') : ''}</td>
       <td>${esc(POOL_LABEL[a.platform] || a.platform)}</td>
       <td>${tag(HEALTH_TONE[a.status] || 'gray', HEALTH_LABEL[a.status] || a.status)}</td>
@@ -192,7 +192,7 @@ function gatewayPoolHealth(state) {
 
 function gatewayKeys(keys) {
   const row = k => `<div class="channel">
-    <div class="row-main"><b>${esc(k.label)}${k.master ? tag('accent', '主 Key') : ''}${k.enabled ? '' : tag('gray', '已禁用')}${k.expired ? tag('failed', '已过期') : ''}</b>
+    <div class="row-main"><b><span data-i18n-skip>${esc(k.label)}</span>${k.master ? tag('accent', '主 Key') : ''}${k.enabled ? '' : tag('gray', '已禁用')}${k.expired ? tag('failed', '已过期') : ''}</b>
       <small><code>${esc(k.hint)}</code> · ${k.daily_limit ? '每天 ' + k.daily_limit + ' 次' : '不限请求数'}
         · ${k.allow_accounts.length ? '限定 ' + k.allow_accounts.length + ' 个账号' : '全部账号'}
         · ${k.total_limit ? '总计 ' + k.total_limit + ' 次' : '不限总量'}
@@ -218,7 +218,7 @@ function gatewayUsage(state) {
   const latency = (r, key) => (r[key] ? r[key] + ' ms' : '—');
   const table = (title, rows, nameKey) => `<div><div class="section-h"><span>${title}</span></div>
     <div class="table-wrap"><table><thead><tr><th></th><th>次数</th><th>入词</th><th>出词</th><th>P50</th><th>P95</th><th>失败</th></tr></thead><tbody>
-      ${rows.length ? rows.map(r => `<tr><td><b>${esc(nameKey === 'account' ? (r.name ? '账号 #' + r.name : '未记账号') : r.name)}</b></td>
+      ${rows.length ? rows.map(r => `<tr><td><b${nameKey === 'account' ? '' : ' data-i18n-skip'}>${esc(nameKey === 'account' ? (r.name ? '账号 #' + r.name : '未记账号') : r.name)}</b></td>
         <td class="num muted">${r.calls}</td><td class="num muted">${r.input_tokens || 0}</td>
         <td class="num muted">${r.output_tokens}</td>
         <td class="num muted">${latency(r, 'p50_ms')}</td><td class="num muted">${latency(r, 'p95_ms')}</td>
@@ -264,9 +264,9 @@ function gatewayRequests(state) {
   const rows = r.items.map(x => {
     const ok = x.status === 'ok';
     const proto = `${PROTOCOL_LABEL[x.protocol] || x.protocol}${x.stream ? ' · 流式' : ' · 非流式'}`;
-    const who = x.account_id ? `<b>${esc(x.account || ('#' + x.account_id))}</b> <span class="muted">#${x.account_id}</span>`
+    const who = x.account_id ? `<b data-i18n-skip>${esc(x.account || ('#' + x.account_id))}</b> <span class="muted">#${x.account_id}</span>`
       : '<span class="muted">—</span>';
-    const keyCell = x.key_id ? esc(x.key || ('#' + x.key_id)) : '<span class="muted">本机</span>';
+    const keyCell = x.key_id ? `<span data-i18n-skip>${esc(x.key || ('#' + x.key_id))}</span>` : '<span class="muted">本机</span>';
     return `<tr>
       <td class="muted" title="${esc(x.ts)}">${esc((x.ts || '').slice(11, 19))}</td>
       <td><b>${esc(POOL_LABEL[x.pool] || x.pool)}</b><small class="muted" style="display:block">${esc(x.model)}</small></td>

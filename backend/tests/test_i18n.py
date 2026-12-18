@@ -23,6 +23,8 @@ RUNTIME_JOINED = {
     "已保存的凭据不会回显：在下面重新填写，或者用浏览器登录覆盖。": "pages/accounts.js 更新凭据弹窗，宿主读不了本机客户端（安卓）时，F100",
     "版本：国内版": "pages/accounts.js 发现本机账号：'版本：' + EDITION_NAME",
     "版本：国际版": "pages/accounts.js 发现本机账号：'版本：' + EDITION_NAME",
+    # 源码里写的是 HTML 实体（&lt;Key&gt;），渲染后的文字才是这个样子
+    "与面板令牌分开；调用方带 Authorization: Bearer <Key>": "pages/gateway.js 网关 Key 卡片提示，&lt;Key&gt; 渲染后",
 }
 
 # 后端生成、直接显示在核心页面上的文字（待办标题、服务启动 / 停止、任务正在运行的 409）：按后端源码检查
@@ -32,6 +34,15 @@ BACKEND_ORIGIN = {
     "还没配置通知渠道": "services/credit_service.py",
     "告警和日报现在只留在面板里，发不出去": "services/credit_service.py",
     "任务正在运行，等上一次跑完再试": "api/tasks.py",
+    # 网关「调度设置」里选号策略 / 合池方式的下拉选项（F79 补：这些是界面上固定出现的选项，不是长句）
+    "最早过期优先": "gateway/config.py",
+    "余额最多优先": "gateway/config.py",
+    "轮询": "gateway/config.py",
+    "加权随机（余额 × 成功率）": "gateway/config.py",
+    "P2C（成功率 / 延迟二选一）": "gateway/config.py",
+    "国内国际混在一个池": "gateway/config.py",
+    "先用国内，国内都不可用才用国际": "gateway/config.py",
+    "不混池，只走国内": "gateway/config.py",
 }
 BACKEND_APP = Path(__file__).resolve().parents[1] / "app"
 

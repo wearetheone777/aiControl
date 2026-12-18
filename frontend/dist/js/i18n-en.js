@@ -579,7 +579,157 @@ window.AIC_I18N_EN = {
     "修改账号名称": "Rename account",
     "账号名称（用于区分多个账号，最长 40 字）": "Account name (tells accounts apart, up to 40 characters)",
     "账号名称不能为空": "Account name can't be empty",
-    "账号名称已修改": "Account name changed"
+    "账号名称已修改": "Account name changed",
+    "把账号池的额度以 OpenAI / Anthropic / Codex 兼容协议给本机其他工具用": "Expose the account pool's quota to other tools on this computer through OpenAI / Anthropic / Codex compatible protocols",
+    "已开启": "On",
+    "开启网关": "Enable gateway",
+    "关闭时 /gateway 一律回 404，账号不会被外部工具消耗": "While off, /gateway always returns 404 and accounts can't be used up by external tools",
+    "工具里填这个，模型名可写": "Enter this in the tool; write the model as",
+    "池/模型": "pool/model",
+    "指定走哪个池": "to pick a pool",
+    "监听": "Listening on",
+    "仅本机": "This computer only",
+    "非环回": "Non-loopback",
+    "只有这台电脑能连": "Only this computer can connect",
+    "还没建 Key，开启后任何人都能连——先建 Key": "No key yet — once on, anyone can connect. Create a key first",
+    "已建 Key，请确认每个 Key 的配额": "Keys exist — check each key's quota",
+    "已接入池": "Registered pools",
+    "无": "None",
+    "出站请求头每行写成「Name: value」": "Write each outbound header on its own line as “Name: value”",
+    "已加上禁止训练头（X-Private-Data）": "No-training header added (X-Private-Data)",
+    "调度设置": "Routing settings",
+    "选号策略、保留阈值、换号上限与会话粘连": "Account selection strategy, reserve threshold, switch limit and session stickiness",
+    "选号策略": "Selection strategy",
+    "国内 / 国际合池": "Mainland / international pooling",
+    "同一平台国内版与国际版账号怎么进池：合并 / 国内优先 / 只走国内": "How mainland and international accounts of one platform share a pool: merged / mainland first / mainland only",
+    "余额保留阈值": "Balance reserve threshold",
+    "低于这个余额的账号不参与网关": "Accounts below this balance are left out of the gateway",
+    "单账号并发": "Per-account concurrency",
+    "同一个账号同时跑几个请求": "How many requests one account runs at the same time",
+    "每请求最多换号": "Max account switches per request",
+    "首字发出后不再换号": "No switching once the first token has been sent",
+    "会话粘连（分钟）": "Session stickiness (minutes)",
+    "同一会话在这段时间内固定用同一个账号": "The same session sticks to the same account for this long",
+    "SSE 空闲（秒）": "SSE idle (seconds)",
+    "上游安静多久发一次 keep-alive 注释帧": "How long the upstream stays quiet before a keep-alive comment frame is sent",
+    "上游超时（秒）": "Upstream timeout (seconds)",
+    "整个请求的等待上限": "Upper limit on waiting for the whole request",
+    "冷却测活间隔（分钟）": "Cooldown probe interval (minutes)",
+    "每这么久对冷却中的账号只读探测一次，恢复了提前放回池子；0 = 关闭": "Every this long, accounts in cooldown get one read-only probe and return to the pool early once they've recovered; 0 = off",
+    "池顺序": "Pool order",
+    "跨池顺序（逗号分隔，靠前的先用）": "Cross-pool order (comma-separated, earlier first)",
+    "来源 IP 白名单": "Source IP allowlist",
+    "留空表示允许所有来源；填 IP 或 CIDR（逗号分隔，如 192.168.1.0/24），只放行列表里的来源": "Leave empty to allow every origin; enter IPs or CIDRs (comma-separated, e.g. 192.168.1.0/24) to let only listed origins through",
+    "网关来源 IP 白名单": "Gateway source IP allowlist",
+    "留空不限，例如 127.0.0.1, 192.168.1.0/24": "Empty = no restriction, e.g. 127.0.0.1, 192.168.1.0/24",
+    "自定义出站请求头": "Custom outbound headers",
+    "随每个上游请求额外带上的 HTTP 头；上游适配器已经设置的同名头不会被覆盖": "Extra HTTP headers sent with every upstream request; headers of the same name already set by the upstream adapter are not overridden",
+    "出站请求头（一行一个「Name: value」，也可以写 JSON 对象；典型用法是 X-Private-Data 这类\"不要拿我的对话去训练\"的隐私头）": "Outbound headers (one “Name: value” per line; a JSON object works too; a typical use is privacy headers such as X-Private-Data, “don't train on my conversations”)",
+    "加上禁止训练头": "Add no-training header",
+    "把公开模型名指到某个池并（可选）改写上游模型名；优先于跨池顺序，也列在 /v1/models": "Point a public model name at a pool and (optionally) rewrite the upstream model name; takes precedence over the cross-pool order and is listed in /v1/models",
+    "公开模型名": "Public model name",
+    "池，如 workbuddy": "Pool, e.g. workbuddy",
+    "上游模型名（可空）": "Upstream model name (optional)",
+    "改完点保存；下一批请求就按新设置选号。": "Click Save when done; the next batch of requests picks accounts by the new settings.",
+    "加一条路由": "Add a route",
+    "保存网关设置": "Save gateway settings",
+    "可用": "Available",
+    "冷却": "Cooldown",
+    "没有正在冷却的账号。": "No accounts are cooling down.",
+    "账号池": "Account pools",
+    "池": "Pool",
+    "可用 / 总数": "Available / total",
+    "还没有接入的池": "No pools registered yet",
+    "正在冷却": "Cooling down",
+    "忙碌": "Busy",
+    "余额不足": "Low balance",
+    "缺凭据": "No credentials",
+    "手动清除冷却与熔断计数": "Clear the cooldown and circuit-breaker count by hand",
+    "解除冷却": "Lift cooldown",
+    "只读探测一次登录态，通过就放回账号池": "Probe the login state once (read-only); put back in the pool if it passes",
+    "测活": "Probe",
+    "账号池健康": "Pool health",
+    "网关池里的全部账号": "All accounts in gateway pools",
+    "现在能被选中": "Can be picked right now",
+    "并发": "Concurrency",
+    "7 日成功率": "7-day success rate",
+    "最近失败": "Last failure",
+    "操作": "Actions",
+    "网关池里还没有账号": "No accounts in gateway pools yet",
+    "主 Key": "Master key",
+    "已禁用": "Disabled",
+    "已过期": "Expired",
+    "不限请求数": "No daily limit",
+    "不限总量": "No total limit",
+    "从未": "never",
+    "禁用": "Disable",
+    "与面板令牌分开；调用方带 Authorization: Bearer <Key>": "Separate from the panel token; callers send Authorization: Bearer <Key>",
+    "生成 Key": "Generate key",
+    "还没有 Key：只监听本机时可以不建，工具直接连就行": "No key yet: when listening on this computer only you don't need one — tools can connect directly",
+    "次数": "Calls",
+    "入词": "Input tokens",
+    "出词": "Output tokens",
+    "未记账号": "Account not recorded",
+    "还没有请求": "No requests yet",
+    "用量": "Usage",
+    "请求": "Requests",
+    "按池": "By pool",
+    "按模型": "By model",
+    "按账号": "By account",
+    "按 Key": "By key",
+    "每日": "Daily",
+    "请求数": "Requests",
+    "出词 tokens": "Output tokens",
+    "流式": "streaming",
+    "非流式": "non-streaming",
+    "本机": "Local",
+    "请求日志": "Request log",
+    "最新在前": "Newest first",
+    "按当前筛选导出（最多 1000 条，不含凭据）": "Export the current filter (up to 1000 rows, no credentials)",
+    "今天": "Today",
+    "按池筛选": "Filter by pool",
+    "全部池": "All pools",
+    "搜模型 / 错误码 / 错误信息": "Search model / error code / error message",
+    "池 / 模型": "Pool / model",
+    "协议": "Protocol",
+    "耗时": "Time",
+    "入 / 出 tokens": "In / out tokens",
+    "速率": "Rate",
+    "没有符合条件的请求": "No requests match the filter",
+    "速率按首字之后的解码时间算（没有 TTFT 记录时按总耗时算）。": "The rate is computed over decoding time after the first token (over the total time when no TTFT was recorded).",
+    "上一页": "Previous",
+    "下一页": "Next",
+    "次请求": "requests",
+    "生成网关 Key": "Generate gateway key",
+    "名称": "Name",
+    "例如：本机 Claude Code": "e.g. Local Claude Code",
+    "子 Key（可限配额与账号）": "Sub key (quota and accounts can be limited)",
+    "主 Key（不限）": "Master key (unlimited)",
+    "每天请求数": "Daily request limit",
+    "0 表示不限": "0 means unlimited",
+    "总请求上限": "Total request limit",
+    "到期时间（可选）": "Expiry (optional)",
+    "留空表示永不过期": "Leave empty for no expiry",
+    "限定账号（留空表示全部）": "Accounts allowed (leave empty for all)",
+    "账号 ID，逗号分隔": "Account IDs, comma-separated",
+    "限定模型（留空表示全部，逗号分隔，支持 * 通配）": "Models allowed (leave empty for all; comma-separated; * wildcard supported)",
+    "限定池（不选表示全部池）": "Pools (leave unchecked for all pools)",
+    "生成后只显示这一次。": "It is shown only this once, after generation.",
+    "生成": "Generate",
+    "未命名": "Untitled",
+    "Key 已生成": "Key generated",
+    "把它填到工具的 API Key 里，Base URL 用网关地址。关掉这个窗口就再也看不到完整 Key 了。": "Enter it as the tool's API key, with the gateway address as the Base URL. Once this window is closed the full key can't be shown again.",
+    "我已保存": "I've saved it",
+    "网关设置已保存": "Gateway settings saved",
+    "最早过期优先": "Earliest expiry first",
+    "余额最多优先": "Highest balance first",
+    "轮询": "Round robin",
+    "加权随机（余额 × 成功率）": "Weighted random (balance × success rate)",
+    "P2C（成功率 / 延迟二选一）": "P2C (pick of two by success rate / latency)",
+    "国内国际混在一个池": "Mainland and international in one pool",
+    "先用国内，国内都不可用才用国际": "Mainland first; international only when no mainland account is available",
+    "不混池，只走国内": "Separate pools, mainland only",
+    "例如 wb-pro, workbuddy/*": "e.g. wb-pro, workbuddy/*"
   },
   "pattern": [
     [
@@ -1259,6 +1409,167 @@ window.AIC_I18N_EN = {
       "Check-in channel for “$1” set to “$2”",
       [
         2
+      ]
+    ],
+    [
+      "^网关用的是账号库里保存的凭据，与签到共用同一套续期逻辑；网关请求本身就算账号活跃，不另发保活请求。(\\s+)上游会按请求指纹拦截非官方客户端（11128）：aiControl 收到即停、给该池冷却 10 分钟并告警，不改写请求绕过判定。(\\s+)按平台自己的说明，反复触发可能导致账号被封。$",
+      "The gateway uses the credentials saved in the account library and shares the same renewal logic as check-ins; a gateway request itself counts as account activity, so no extra keep-alive requests are sent.$1Upstreams block unofficial clients by request fingerprint (11128): when aiControl sees this it stops at once, cools that pool for 10 minutes and alerts — it does not rewrite requests to get around the check.$2By the platforms' own wording, repeated hits can get the account banned."
+    ],
+    [
+      "^Key 只在生成那一次显示，库里存的是哈希。主 Key 不限账号；子 Key 可以设每日请求数与账号白名单。(\\s+)监听地址改成非环回后必须至少有一个启用的 Key。$",
+      "A key is shown only once, when generated; the database stores its hash. A master key isn't limited to accounts; a sub key can have a daily request limit and an account allowlist.$1Once the listening address is non-loopback there must be at least one enabled key."
+    ],
+    [
+      "^(\\d+) 次$",
+      "$1 calls"
+    ],
+    [
+      "^出词 ([\\d,]+) tokens$",
+      "$1 output tokens"
+    ],
+    [
+      "^(\\d+) 秒后恢复$",
+      "recovers in $1 seconds"
+    ],
+    [
+      "^下次测活 (\\d+) 分钟后$",
+      "next probe in $1 min"
+    ],
+    [
+      "^将测活 (\\d+) 分钟后$",
+      "first probe in $1 min"
+    ],
+    [
+      "^下次测活 (.+)后$",
+      "next probe in $1",
+      [
+        1
+      ]
+    ],
+    [
+      "^(\\d+) 小时 (\\d+) 分后恢复$",
+      "recovers in $1 h $2 min"
+    ],
+    [
+      "^(\\d+) 分 (\\d+) 秒后恢复$",
+      "recovers in $1 min $2 s"
+    ],
+    [
+      "^在跑的请求 (\\d+) 个$",
+      "$1 request(s) in flight"
+    ],
+    [
+      "^保留阈值 ([\\d.]+)$",
+      "reserve threshold $1"
+    ],
+    [
+      "^近 (\\d+) 天质量$",
+      "$1-day quality"
+    ],
+    [
+      "^单账号并发 ([\\d.]+)$",
+      "$1 concurrent per account"
+    ],
+    [
+      "^在途 (\\d+)$",
+      "$1 in flight"
+    ],
+    [
+      "^(\\d+) 个忙碌$",
+      "$1 busy"
+    ],
+    [
+      "^(\\d+) 个余额不足$",
+      "$1 low on balance"
+    ],
+    [
+      "^失效 (\\d+)$",
+      "$1 expired"
+    ],
+    [
+      "^受限 (\\d+)$",
+      "$1 restricted"
+    ],
+    [
+      "^停用 (\\d+)$",
+      "$1 disabled"
+    ],
+    [
+      "^缺凭据 (\\d+)$",
+      "$1 without credentials"
+    ],
+    [
+      "^每天 (\\d+) 次$",
+      "$1 calls per day"
+    ],
+    [
+      "^总计 (\\d+) 次$",
+      "$1 calls in total"
+    ],
+    [
+      "^限定 (\\d+) 个账号$",
+      "limited to $1 account(s)"
+    ],
+    [
+      "^模型 (.+)$",
+      "models: $1"
+    ],
+    [
+      "^池 (.+)$",
+      "pools: $1"
+    ],
+    [
+      "^到期 (.+)$",
+      "expires $1"
+    ],
+    [
+      "^最后使用 (.+)$",
+      "last used $1",
+      [
+        1
+      ]
+    ],
+    [
+      "^缓存命中 ([\\d,]+)$",
+      "$1 cache hits"
+    ],
+    [
+      "^首字 ([\\d,]+) / ([\\d,]+) ms$",
+      "first token $1 / $2 ms"
+    ],
+    [
+      "^记录保留 (\\d+) 天$",
+      "records kept for $1 days"
+    ],
+    [
+      "^(\\d+) 小时 (\\d+) 分$",
+      "$1 h $2 min"
+    ],
+    [
+      "^(\\d+) 分 (\\d+) 秒$",
+      "$1 min $2 s"
+    ],
+    [
+      "^(\\d+) 分$",
+      "$1 min"
+    ],
+    [
+      "^(\\d+) 秒$",
+      "$1 s"
+    ],
+    [
+      "^第 (\\d+)–(\\d+) 条，共 (\\d+) 条$",
+      "rows $1–$2 of $3"
+    ],
+    [
+      "^每页 (\\d+) 条$",
+      "$1 per page"
+    ],
+    [
+      "^· (.+)$",
+      "· $1",
+      [
+        1
       ]
     ]
   ]
