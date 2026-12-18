@@ -97,3 +97,37 @@ def test_report_ignores_yesterday_streak_for_longest_streak_line():
     _checkin(a, yesterday, streak=30)
     text = _plain()
     assert "最长连登" not in text
+
+
+def test_report_message_is_owner_scoped_in_multi_mode(monkeypatch):
+    monkeypatch.setattr(config, "AUTH_MODE", "multi")
+    today = config.today().isoformat()
+
+    def acct(alias, owner):
+        return db.insert("accounts", {"platform": "workbuddy", "alias": alias, "status": "active",
+                                      "credential_ref": security.encrypt('{"mock": true}'),
+                                      "created_at": db.now(), "owner_id": owner})
+
+    mine, theirs = acct("我的号", 1), acct("别人的号", 2)
+    for aid, owner, pts, streak in ((mine, 1, 5, 7), (theirs, 2, 9, 30)):
+        _ledger(aid, today + "T08:00:00", pts)
+        db.execute("UPDATE point_ledgers SET owner_id = ? WHERE account_id = ?", (owner, aid))
+        _checkin(aid, today, streak=streak)
+        db.execute("UPDATE checkin_records SET owner_id = ? WHERE account_id = ?", (owner, aid))
+    now = config.now()
+    db.insert("tasks", {"name": "我的任务", "cron": "0 8 * * *", "enabled": 1, "adapter_actions": "[]",
+                        "created_at": db.now(), "owner_id": 1,
+                        "next_run": (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S")})
+    db.insert("tasks", {"name": "别人的任务", "cron": "0 8 * * *", "enabled": 1, "adapter_actions": "[]",
+                        "created_at": db.now(), "owner_id": 2,
+                        "next_run": (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")})
+    with db.owner_scope(1):
+        text = notifier.plain(notifier.report_message())
+        assert "近 7 天积分：获得 +5、消耗 0，净 +5" in text
+        assert "最长连登：我的号 连续 7 天" in text and "别人的号" not in text
+        assert "下次任务：我的任务" in text and "别人的任务" not in text
+    with db.owner_scope(2):
+        text = notifier.plain(notifier.report_message())
+        assert "近 7 天积分：获得 +9、消耗 0，净 +9" in text
+        assert "最长连登：别人的号 连续 30 天" in text and "我的号" not in text
+        assert "下次任务：别人的任务" in text and "我的任务" not in text

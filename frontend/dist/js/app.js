@@ -629,6 +629,15 @@ const ACT = {
       } catch (err) { toast(err.message, 'err'); }
     });
   },
+  // F77 外观偏好：点一下存 localStorage 并立即应用（CSS 变量实时生效，不重绘整页，避免设置页等待接口）
+  'set-appearance': el => {
+    const key = el.dataset.key, value = el.dataset.value;
+    if (!(key in APPEARANCE_DEFAULTS)) return;
+    applyAppearance({ [key]: value });
+    document.querySelectorAll(`[data-act="set-appearance"][data-key="${key}"]`).forEach(btn =>
+      btn.classList.toggle('active', btn.dataset.value === value));
+    toast('外观已更新');
+  },
   // F88 诊断包：带会话 / 令牌头取 zip，按后端给的文件名下载
   'export-diagnostics': el => withLoading(el, async () => {
     try {
@@ -1002,6 +1011,28 @@ try {
   }
 } catch (e) {}
 applyTheme(currentTheme());
+// ---- F77 外观偏好：主题色 / 界面密度 / 字体大小（localStorage；首屏前由 index.html 内联脚本先设一次）
+const APPEARANCE_DEFAULTS = { accent: 'indigo', density: 'comfortable', font: 'normal' };
+function currentAppearance() {
+  const out = {};
+  Object.keys(APPEARANCE_DEFAULTS).forEach(key => {
+    let value = APPEARANCE_DEFAULTS[key];
+    try { value = localStorage.getItem('aic_' + key) || value; } catch (e) {}
+    out[key] = value;
+  });
+  return out;
+}
+function applyAppearance(next) {
+  const cur = { ...currentAppearance(), ...(next || {}) };
+  Object.keys(APPEARANCE_DEFAULTS).forEach(key => {
+    if (cur[key] === APPEARANCE_DEFAULTS[key]) document.documentElement.removeAttribute('data-' + key);
+    else document.documentElement.setAttribute('data-' + key, cur[key]);
+    if (next && key in next) {
+      try { localStorage.setItem('aic_' + key, cur[key]); } catch (e) {}
+    }
+  });
+}
+applyAppearance();
 // F71 全局搜索入口：顶部按钮与 Ctrl+K / ⌘K
 document.getElementById('btn-search').addEventListener('click', () => openGlobalSearch());
 document.addEventListener('keydown', e => {

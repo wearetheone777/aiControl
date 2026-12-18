@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -95,8 +96,23 @@ def running(spec: dict) -> bool:
 
 
 def listening(spec: dict) -> bool:
+    """调试端口是不是在监听。
+
+    先做一次很短的 TCP 探测再走 CDP：调试端口没开时，Windows 上回环 HTTP 连接要等约 2 秒才失败，
+    而 /api/capabilities 每次渲染设置页都会调一遍，白等 4 秒。
+    """
     from . import cdp
-    return cdp.version(int(spec.get("port") or 0)) is not None if spec.get("port") else False
+    port = int(spec.get("port") or 0)
+    if not port:
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.25)
+        try:
+            if sock.connect_ex(("127.0.0.1", port)) != 0:
+                return False
+        except OSError:
+            return False
+    return cdp.version(port) is not None
 
 
 def public(spec: dict) -> dict:

@@ -1,0 +1,36 @@
+# F84 aiControl systemd 单元模板：不是直接拷贝用的，由 tools/install_systemd.sh 替换 @占位符@ 后
+# 写到 /etc/systemd/system/ai-control.service。
+[Unit]
+Description=aiControl - AI check-in management platform
+Documentation=https://github.com/wearetheone777/aiControl
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@RUN_USER@
+Group=@RUN_USER@
+WorkingDirectory=@DIR@/backend
+Environment=AICTRL_DATA_DIR=@DATA_DIR@
+Environment=AICTRL_STATIC_DIR=@DIR@/frontend/dist
+Environment=AICTRL_LISTEN_HOST=@HOST@
+Environment=AICTRL_LISTEN_PORT=@PORT@
+Environment=AICTRL_TZ=Asia/Shanghai
+Environment=AICTRL_AUTH=multi
+# 可选：口令类环境变量（AICTRL_SETUP_TOKEN、AICTRL_TOKEN 等）放这里（chmod 600），不要写进单元文件
+EnvironmentFile=-/etc/ai-control.env
+ExecStart=@DIR@/backend/.venv/bin/python -m uvicorn app.main:app --host @HOST@ --port @PORT@
+Restart=on-failure
+RestartSec=5
+# 优雅停机：给在途网关请求排空的时间
+KillSignal=SIGINT
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=@DATA_DIR@
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
