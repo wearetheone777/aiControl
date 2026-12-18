@@ -97,16 +97,22 @@ def _gateway_key_rows(include_credentials: bool) -> list[dict]:
     return rows
 
 
-def _gateway_settings_rows() -> dict:
+def _gateway_settings_rows(include_credentials: bool = True) -> dict:
     """网关设置（含模型路由表）。没有一项是加密落库的，原样导出，不需要像凭据那样解了再加密。
 
     多用户下网关设置是全局的、只有管理员能改（见 api/gateway）。非管理员的作用域里 owner 一定有值：
     这时不导出也不还原，免得拿别人的备份改到全局网关。Key 本身是按 owner 存的行，由 db 层照账号那样过滤。
+
+    include_credentials=False 时去掉自定义出站请求头：值是用户手填的自由文本，可能夹着密钥，
+    和通知密钥项一样整个不带。
     """
     if db.current_owner() is not None:
         return {}
     from ..gateway import config as gw
-    return gw.backup_rows()
+    rows = gw.backup_rows()
+    if not include_credentials:
+        rows.pop("gateway_extra_headers", None)
+    return rows
 
 
 def _routes_count(settings_rows: dict) -> int:
@@ -119,7 +125,7 @@ def plan(include_credentials: bool = True) -> dict:
     accounts = db.all("SELECT credential_ref FROM accounts ORDER BY id")
     with_cred = sum(1 for a in accounts if a["credential_ref"])
     settings_rows = _settings_rows(include_credentials)
-    gateway_keys, gateway_settings = _gateway_key_rows(include_credentials), _gateway_settings_rows()
+    gateway_keys, gateway_settings = _gateway_key_rows(include_credentials), _gateway_settings_rows(include_credentials)
     return {"include_credentials": bool(include_credentials), "accounts": len(accounts),
             "accounts_with_credentials": with_cred if include_credentials else 0,
             "accounts_without_credentials": len(accounts) - with_cred,
@@ -144,7 +150,7 @@ def export(passphrase: str, include_credentials: bool = True) -> dict:
     """
     salt = os.urandom(16)
     accounts = _account_rows(include_credentials)
-    gateway_keys, gateway_settings = _gateway_key_rows(include_credentials), _gateway_settings_rows()
+    gateway_keys, gateway_settings = _gateway_key_rows(include_credentials), _gateway_settings_rows(include_credentials)
     payload = {"accounts": accounts, "settings": _settings_rows(include_credentials),
                "custom_platforms": _custom_rows(), "includes_credentials": bool(include_credentials),
                # F55：老备份没有这两项，导入时按空处理
@@ -232,15 +238,17 @@ def preview(envelope: dict, passphrase: str) -> dict:
 
 
 def _clear() -> None:
-    """replace 模式：清空与凭据相关的表（抽奖记录保留，只把账号引用置空）。"""
-    with db.tx() as c:
+    """replace 模式：清空与凭据相关的表（抽奖记录保留，只把账号引用置空）。
+
+    全部走 db.execute（带 owner 重写），不对连接直接 execute：多用户下只清当前用户自己的行，
+    普通用户的覆盖导入不会把别人的账号、流水和设置一起清掉；single 模式和管理员不受影响。
+    """
+    with db.tx():
         for table in ("checkin_records", "action_records", "point_ledgers", "point_expiries",
-                      "balance_snapshots", "accounts", "settings", "custom_platforms"):
-            c.execute(f"DELETE FROM {table}")
-        c.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id IS NOT NULL")
-        # F55：网关 Key 一起清（用量记录保留，key_id 置空，与 keys.delete 一致）。这两句走 db.execute 而不是
-        # 上面的裸 SQL：多用户下按当前 owner 过滤，不会把别人的 Key 也清掉
-        db.execute("DELETE FROM gateway_keys")
+                      "balance_snapshots", "accounts", "settings", "custom_platforms", "gateway_keys"):
+            db.execute(f"DELETE FROM {table}")
+        db.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id IS NOT NULL")
+        # 用量记录保留，key_id 置空（与 keys.delete 一致）
         db.execute("UPDATE gateway_usage SET key_id = NULL WHERE key_id IS NOT NULL")
 
 

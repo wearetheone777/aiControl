@@ -310,3 +310,49 @@ def test_multi_user_gateway_keys_are_scoped_per_owner(monkeypatch):
         assert gw.route_for("gpt-x")["pool"] == "qoder"
     with db.owner_scope(22):
         assert [k["label"] for k in gw_keys.list_keys()] == ["bob"]     # bob 的 Key 全程没被动
+
+
+def test_no_credentials_export_leaves_out_custom_outbound_headers():
+    """自定义出站头的值是用户手填的自由文本，可能夹着密钥：不含凭据的包里整项不带，其余网关设置照常。"""
+    _seed()
+    headers = {"X-Private-Data": "true", "X-Api-Secret": "sk-abc"}
+    gw.update({"gateway_extra_headers": headers})
+    assert _payload(backup_service.export(PW))["gateway_settings"]["gateway_extra_headers"] == headers
+    plain = _payload(backup_service.export(PW, include_credentials=False))
+    assert "gateway_extra_headers" not in plain["gateway_settings"]
+    assert plain["gateway_settings"]["gateway_model_routes"] == ROUTES
+    assert backup_service.plan(False)["gateway_settings"] == backup_service.plan(True)["gateway_settings"] - 1
+
+
+def test_replace_import_only_clears_the_importing_owners_rows(monkeypatch):
+    """多用户：普通用户的覆盖导入只清他自己的数据；别人的账号、流水和设置、全局网关设置都原样保留。
+
+    以前 _clear() 对连接直接 DELETE，不带 owner 条件，一个普通用户的覆盖导入会把整张表清空。
+    """
+    monkeypatch.setattr(config, "AUTH_MODE", "multi")
+
+    def feed(owner, alias, change, warn):
+        with db.owner_scope(owner):
+            acc = db.insert("accounts", {"platform": "workbuddy", "alias": alias, "status": "active",
+                                         "credential_ref": "", "created_at": db.now()})
+            db.insert("point_ledgers", {"account_id": acc, "ts": db.now(), "change": change, "balance_after": change,
+                                        "reason": "signin"})
+            db.insert("settings", {"key": "expire_warn_days", "value": str(warn), "updated_at": db.now()})
+
+    feed(11, "alice的号", 5, 11)
+    feed(22, "bob的号", 7, 22)
+    with db.owner_scope(22):
+        envelope = backup_service.export(PW)           # bob 自己的备份：一个账号、他自己的设置
+    gw.update({"gateway_enabled": True})                # 全局网关设置
+
+    with db.owner_scope(22):
+        out = backup_service.import_backup(envelope, PW, "replace")
+    assert out["ok"] and out["accounts"] == 1
+
+    with db.owner_scope(None):
+        assert sorted(a["alias"] for a in db.all("SELECT alias FROM accounts")) == ["alice的号", "bob的号"]
+        # 备份里没有流水：bob 的流水被清掉了，alice 的还在
+        assert [int(r["change"]) for r in db.all("SELECT change FROM point_ledgers")] == [5]
+        assert sorted((int(r["owner_id"]), int(json.loads(r["value"]))) for r in db.all(
+            "SELECT owner_id, value FROM settings WHERE key = 'expire_warn_days'")) == [(11, 11), (22, 22)]
+        assert gw.get("gateway_enabled") is True

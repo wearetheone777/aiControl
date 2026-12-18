@@ -384,6 +384,9 @@ const ACT = {
               : '只导元数据（平台 / 别名 / 状态），不含凭据'}</small></span>
             <span>设置<b>${d.settings}</b><small>${d.include_credentials ? '含通知密钥（在加密文件里）' : '不含通知密码 / Webhook 等密钥项'}</small></span>
             <span>自定义平台<b>${d.custom_platforms}</b><small>请求模板与字段定义</small></span>
+            <span>网关 Key<b>${d.gateway_keys}</b><small>${d.include_credentials ? '含标签 / 配额 / 模型与账号白名单' : '一律按「禁用」带过去，还原后要逐个重新启用'}</small></span>
+            <span>模型路由<b>${d.gateway_routes}</b><small>公开模型 → 池 / 上游模型</small></span>
+            <span>网关设置<b>${d.gateway_settings}</b><small>${d.pool_members ? `含 Key 的账号白名单 ${d.pool_members} 条` : '跨池顺序、冷却、保留阈值等'}</small></span>
             <span>凭据<b>${d.include_credentials ? '包含' : '不包含'}</b><small>${d.include_credentials ? '文件泄露等于凭据泄露，请保管好' : '可以放心分享配置文件'}</small></span>
           </div>
           <div class="form-foot stick"><span class="hint">文件用口令加密成 JSON，可以跨机搬运。</span>
