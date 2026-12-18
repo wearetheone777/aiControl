@@ -689,3 +689,31 @@ html[data-font="large"]{zoom:1.08}
 .acct-card-foot{display:flex;gap:6px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:9px}
 .acct-card-foot .btn{margin:0}
 @media (max-width:600px){.acct-cards{grid-template-columns:1fr}}
+/* F30 分平台概览 / 每日积分进出 / 到期日历 */
+.cr-two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.pf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.pf-card{display:flex;flex-direction:column;gap:10px;padding:14px 16px;text-align:left;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);font:inherit;cursor:pointer;transition:border-color .14s,background .14s}
+.pf-card:hover{background:var(--surface-2)}
+.pf-card.active{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.pf-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.pf-head small,.pf-balance small{font-size:12px;color:var(--text-3)}
+.pf-balance{display:flex;align-items:baseline;gap:6px}
+.pf-balance b{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+.pf-flow{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--text-2)}
+.dbars{display:flex;align-items:stretch;gap:3px;height:160px}
+.dbar{flex:1;min-width:0;display:grid;grid-template-rows:1fr 1fr 16px}
+.dbar i{align-self:end;background:var(--accent);border-radius:3px 3px 0 0}
+.dbar em{align-self:start;background:var(--danger);border-radius:0 0 3px 3px}
+.dbar span{font-size:10px;line-height:16px;color:var(--text-3);white-space:nowrap}
+.pf-legend{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:10px;font-size:12px;color:var(--text-2)}
+.pf-legend .sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.pf-legend .sw.in{background:var(--accent)}.pf-legend .sw.out{background:var(--danger)}
+.ecal{display:grid;grid-template-columns:repeat(20,1fr);gap:4px}
+.ecal-day{display:grid;place-items:center;height:30px;border-radius:6px;font-size:11px;color:var(--text-3);background:var(--surface-2);font-variant-numeric:tabular-nums}
+.ecal-day.month{box-shadow:inset 2px 0 0 var(--line-2)}
+.ecal-day.today{outline:1.5px solid var(--accent);outline-offset:-1.5px;color:var(--text);font-weight:700}
+.ecal-day.red{color:#fff;background:var(--danger)}
+.ecal-day.orange{color:#fff;background:var(--warn)}
+.ecal-day.d1{opacity:.5}.ecal-day.d2{opacity:.75}
+@media (max-width:600px){.cr-two{grid-template-columns:1fr}.ecal{grid-template-columns:repeat(12,1fr)}}
+.ecal-day.later{background:var(--accent-soft);color:var(--text-2)}

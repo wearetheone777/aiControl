@@ -138,6 +138,59 @@ def _last_known(known: dict[str, int], day: str) -> int | None:
 
 
 # ---------------------------------------------------------------- 积分时效规则
+def by_platform(days: int = 30) -> dict:
+    """分平台汇总（F30）：每个平台的账号数、已知余额合计、近 N 天的积分进出、N 天内将过期的积分。
+
+    口径与趋势一致：不带回收站里的账号；演示账号（mock 凭据）没有真实积分，也不算。
+    余额取每个账号最近一天的快照，没有快照的账号单独计数，不按 0 冒充成「余额是零」。
+    """
+    from . import checkin_service as cs      # 过期清单在那边（见 _expiry_items 的说明）
+    from . import maintenance
+    days = max(1, min(int(days) if days is not None else days, 365))
+    since = (config.today() - timedelta(days=days - 1)).isoformat()
+    accounts = [r for r in db.all("SELECT id, platform, status, credential_ref FROM accounts "
+                                  "WHERE status != 'deleted' ORDER BY id")
+                if not maintenance.is_demo_account(r)]
+    by_id = {int(a["id"]): a for a in accounts}
+    rows: dict[str, dict] = {}
+    for a in accounts:
+        row = rows.setdefault(a["platform"], {
+            "key": a["platform"], "name": registry.platform_name(a["platform"]), "accounts": 0, "active": 0,
+            "balance": 0, "unknown": 0, "gained": 0, "spent": 0, "expiring": 0, "expiring_7d": 0, "next_expire": None})
+        row["accounts"] += 1
+        row["active"] += 1 if a["status"] == "active" else 0
+    latest = {int(r["account_id"]): int(r["balance"]) for r in db.all(
+        "SELECT s.account_id, s.balance FROM balance_snapshots s JOIN "
+        "(SELECT account_id, MAX(day) AS day FROM balance_snapshots GROUP BY account_id) m "
+        "ON m.account_id = s.account_id AND m.day = s.day")}
+    for acc_id, a in by_id.items():
+        if acc_id in latest:
+            rows[a["platform"]]["balance"] += latest[acc_id]
+        else:
+            rows[a["platform"]]["unknown"] += 1
+    for r in db.all(
+            "SELECT account_id, COALESCE(SUM(CASE WHEN change > 0 THEN change ELSE 0 END), 0) AS gained, "
+            "COALESCE(SUM(CASE WHEN change < 0 THEN -change ELSE 0 END), 0) AS spent "
+            "FROM point_ledgers WHERE substr(ts, 1, 10) >= ? GROUP BY account_id", (since,)):
+        a = by_id.get(int(r["account_id"]))
+        if a is not None:
+            rows[a["platform"]]["gained"] += int(r["gained"] or 0)
+            rows[a["platform"]]["spent"] += int(r["spent"] or 0)
+    for e in cs.expiry_list():
+        a = by_id.get(int(e["account_id"]))
+        if a is None or e["days_left"] > days:
+            continue
+        row = rows[a["platform"]]        # 已经过期但还没标记的（days_left < 0）也算进 N 天内
+        row["expiring"] += int(e["points"])
+        row["expiring_7d"] += int(e["points"]) if e["days_left"] <= 7 else 0
+        if row["next_expire"] is None or e["expire_at"] < row["next_expire"]:
+            row["next_expire"] = e["expire_at"]
+    listing = sorted(rows.values(), key=lambda r: (-r["balance"], r["name"]))
+    total = {key: sum(row[key] for row in listing)
+             for key in ("accounts", "active", "balance", "unknown", "gained", "spent", "expiring", "expiring_7d")}
+    return {"days": days, "platforms": listing, "total": total}
+
+
 def rule_for(platform: str) -> dict | None:
     meta = registry.get_platform(platform) or {}
     rule = meta.get("validity")

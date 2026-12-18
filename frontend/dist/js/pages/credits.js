@@ -204,8 +204,65 @@ function creditsSelectedCard(x) {
   </div>`;
 }
 
+// ---------------------------------------------------------------- F30 分平台概览 / 每日进出 / 到期日历
+const pfNum = n => Number(n || 0).toLocaleString('zh-CN');
+
+function creditsPlatformCards(pf) {
+  if (!pf.platforms.length) return emptyBlock('还没有真实账号的积分数据：添加账号或跑一次「刷新余额」后会出现在这里', 'coins');
+  return `<div class="pf-grid">${pf.platforms.map(p => `
+    <button type="button" class="pf-card${_creditsChannel === p.key ? ' active' : ''}" data-act="credits-channel-tab" data-arg="${esc(p.key)}"
+      title="只看这个平台的账号">
+      <span class="pf-head"><b>${esc(p.name)}</b><small>${p.accounts} 个账号${p.active < p.accounts ? ` · ${p.active} 个启用` : ''}</small></span>
+      <span class="pf-balance"><b>${pfNum(p.balance)}</b><small>积分${p.unknown ? ` · ${p.unknown} 个账号余额未知` : ''}</small></span>
+      <span class="pf-flow"><span>近 ${pf.days} 天 <b class="pos">+${pfNum(p.gained)}</b>${p.spent ? ` <b class="neg">−${pfNum(p.spent)}</b>` : ''}</span>
+        ${p.expiring ? tag(p.expiring_7d ? 'red' : 'orange', `${pfNum(p.expiring)} 将过期`) : `<span class="muted">${pf.days} 天内无过期</span>`}</span>
+    </button>`).join('')}</div>`;
+}
+
+// 每天两根柱：上半是获得的，下半是消耗的，各自按自己的最大值缩放（两边量级差得多时才都看得见）
+function creditsDailyBars(tr) {
+  const pts = tr.points || [];
+  if (!pts.some(p => p.gained || p.spent)) return emptyBlock('还没有积分流水', 'coins');
+  const maxIn = Math.max(1, ...pts.map(p => p.gained)), maxOut = Math.max(1, ...pts.map(p => p.spent));
+  const sumIn = pts.reduce((s, p) => s + p.gained, 0), sumOut = pts.reduce((s, p) => s + p.spent, 0);
+  return `<div class="dbars">${pts.map((p, i) => `
+    <div class="dbar" title="${p.date}：获得 ${pfNum(p.gained)} · 消耗 ${pfNum(p.spent)}">
+      <i style="height:${Math.round(p.gained / maxIn * 100)}%"></i><em style="height:${Math.round(p.spent / maxOut * 100)}%"></em>
+      <span>${(pts.length - 1 - i) % 5 === 0 ? p.date.slice(5).replace('-', '/') : ''}</span></div>`).join('')}</div>
+    <div class="pf-legend"><span><i class="sw in"></i>获得 ${pfNum(sumIn)}</span><span><i class="sw out"></i>消耗 ${pfNum(sumOut)}</span>
+      <span class="muted">按本地记账流水，不是平台逐笔流水</span></div>`;
+}
+
+function creditsExpiryCalendar(exp) {
+  const byDay = new Map();
+  for (const x of exp) {
+    const offset = Math.max(0, x.days_left);          // 已过期待标记的并入今天
+    if (offset > 59) continue;
+    const hit = byDay.get(offset) || { points: 0, who: [] };
+    hit.points += x.points;
+    hit.who.push(`${x.alias}（${pfNum(x.points)}）`);
+    byDay.set(offset, hit);
+  }
+  if (!byDay.size) return emptyBlock('未来 60 天没有会过期的积分', 'clock');
+  const max = Math.max(...[...byDay.values()].map(v => v.points));
+  const now = new Date();
+  const cells = Array.from({ length: 60 }, (_, offset) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset), hit = byDay.get(offset);
+    const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const tone = hit ? (offset <= 7 ? 'red' : offset <= 30 ? 'orange' : 'later') : '', depth = hit ? Math.max(1, Math.ceil(hit.points / max * 3)) : 0;
+    return `<span class="ecal-day${tone ? ` ${tone} d${depth}` : ''}${offset === 0 ? ' today' : ''}${d.getDate() === 1 ? ' month' : ''}"
+      title="${iso}：${hit ? `${pfNum(hit.points)} 积分过期 · ${esc(hit.who.slice(0, 3).join('、'))}${hit.who.length > 3 ? ' 等' : ''}` : '没有过期'}">${d.getDate()}</span>`;
+  }).join('');
+  return `<div class="ecal">${cells}</div>
+    <div class="pf-legend"><span>从今天起 60 天，格子里是几号</span>
+      <span><i class="sw" style="background:var(--danger)"></i>7 天内</span><span><i class="sw" style="background:var(--warn)"></i>8–30 天</span>
+      <span><i class="sw" style="background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)"></i>31–60 天</span>
+      <span class="muted">悬停看当天有哪些账号的积分过期</span></div>`;
+}
+
 async function pageCredits() {
-  const [ledgerAll, expAll, acctsAll] = await Promise.all([API.ledger(), API.expiries(), API.accounts()]);
+  const [ledgerAll, expAll, acctsAll, pf, daily] = await Promise.all([API.ledger(), API.expiries(), API.accounts(),
+    API.creditPlatforms(30), API.creditTrend(null, 30)]);
   // 只要真实账号：演示账号（mock 凭据）及它们的本地记录不进入积分中心
   const accts = (acctsAll || []).filter(a => !a.demo);
   const demoIds = new Set((acctsAll || []).filter(a => a.demo).map(a => a.id));
@@ -294,6 +351,19 @@ async function pageCredits() {
       ${statCard('30 天内将过期', 'coins', 'warn', sum(30), `${exp.length} 笔`, false)}
       ${statCard('7 天内将过期', 'clock', 'warn', sum(7), `${exp.filter(x => x.days_left <= 7).length} 笔`, sum(7) > 0)}
       ${statCard('已发送提醒', 'bell', 'accent', notified, '同一笔积分只提醒一次', false)}
+    </div>
+    <div class="card">
+      <div class="card-h"><span class="card-title">分平台概览</span>
+        <span class="card-hint">点卡片只看该平台的账号 · ${pf.total.accounts} 个真实账号，已知余额合计 ${pfNum(pf.total.balance)}${pf.total.unknown ? `（${pf.total.unknown} 个账号余额未知）` : ''}</span></div>
+      <div class="card-b">${creditsPlatformCards(pf)}</div>
+    </div>
+    <div class="cr-two">
+      <div class="card"><div class="card-h"><span class="card-title">近 ${daily.days} 天每日积分进出</span>
+        <span class="card-hint">本地记账流水的获得与消耗</span></div>
+        <div class="card-b">${creditsDailyBars(daily)}</div></div>
+      <div class="card"><div class="card-h"><span class="card-title">到期日历 · 未来 60 天</span>
+        <span class="card-hint">颜色越深将过期的积分越多 · 红 ≤ 7 天，橙 ≤ 30 天</span></div>
+        <div class="card-b">${creditsExpiryCalendar(exp)}</div></div>
     </div>
     <div class="card">
       <div class="card-h"><span class="card-title">平台通道</span>

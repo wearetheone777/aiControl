@@ -85,6 +85,7 @@ const API = {
   // 余额趋势：accountId 传空是全部账号合计，days 是 7 / 14 / 30
   creditTrend: (accountId, days) => API.get('/api/credits/trend?' + new URLSearchParams(
     { ...(accountId ? { account_id: accountId } : {}), days: days || 30 })),
+  creditPlatforms: days => API.get('/api/credits/by-platform' + (days ? '?days=' + days : '')),
   todos: () => API.get('/api/dashboard/todos'),
   expireCheck: notify => API.post('/api/credits/expire-check?notify=' + (notify ? 'true' : 'false')),
   tasks: () => API.get('/api/tasks'),

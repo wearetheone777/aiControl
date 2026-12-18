@@ -83,6 +83,12 @@ def credits_trend(request, body: dict):
     return credit_service.trend(account_id, days)
 
 
+@endpoint("/api/credits/by-platform")
+def credits_by_platform(request, body: dict):
+    """分平台汇总（F30）：账号数、余额合计、近 N 天积分进出、N 天内将过期积分。?days=，默认 30。"""
+    return credit_service.by_platform(query_int(request, "days") or 30)
+
+
 @endpoint("/api/credits/expire-check", methods=("POST",))
 def expire_check(request, body: dict):
     notify = request.query_params.get("notify", "true") != "false"
