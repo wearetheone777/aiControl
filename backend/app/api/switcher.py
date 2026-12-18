@@ -8,13 +8,26 @@
   POST /api/switcher/bind                把建档的 uid 绑定到账号库的账号 {"client", "uid", "account_id"}
 
 会关客户端、改客户端登录态文件的操作都要 confirm: true；只读接口（clients）不需要。
+
+F76 补：会动客户端登录态的三件事（建档 / 切换 / 回滚）做完各记一行运行日志；面板上的分步进度照旧由 flow 给。
 """
 from __future__ import annotations
 
 from .. import db
-from ..services import host
+from ..services import host, runlog
 from ..switcher import flow, identity, locator, profiles, sync
 from ..web import ApiError, endpoint, require_str
+
+_ACTIONS = {"snapshot": "建档", "switch": "切换", "rollback": "回滚"}
+
+
+def _logged(action: str, key: str, result: dict, uid: str = "") -> dict:
+    """结果记一行运行日志：成功且中间没有告警记「信息」，失败或哪一步有告警记「警告」（和任务摘要一个口径）。"""
+    problems = [step for step in result.get("steps", []) if step.get("status") in ("warn", "error")]
+    target = f" → 账号 {uid}" if uid else ""
+    line = f"客户端账号{_ACTIONS[action]}：{key}{target}；{result.get('message', '')}"
+    (runlog.info if result.get("ok") and not problems else runlog.warn)("switcher", line)
+    return result
 
 
 @endpoint("/api/switcher/clients", admin=True)
@@ -50,7 +63,7 @@ def snapshot(request, body: dict):
     spec = locator.get(key)
     if spec is None:
         raise ApiError(404, f"没有这个客户端的定位配置：{key}")
-    result = flow.save_current(key, uid, spec)
+    result = _logged("snapshot", key, flow.save_current(key, uid, spec), uid)
     if result["ok"] and body.get("account_id"):
         try:
             sync.bind_account(int(body["account_id"]), key, uid)
@@ -71,7 +84,9 @@ def switch(request, body: dict):
     spec = locator.get(key)
     if spec is None:
         raise ApiError(404, f"没有这个客户端的定位配置：{key}")
-    return flow.switch(key, uid, spec, confirm=body.get("confirm") is True)
+    result = flow.switch(key, uid, spec, confirm=body.get("confirm") is True)
+    # 没点确认的直接被拒，客户端没被碰过：不算一件事，不记
+    return result if body.get("confirm") is not True else _logged("switch", key, result, uid)
 
 
 @endpoint("/api/switcher/rollback", methods=("POST",), admin=True)
@@ -83,7 +98,7 @@ def rollback(request, body: dict):
     spec = locator.get(key)
     if spec is None:
         raise ApiError(404, f"没有这个客户端的定位配置：{key}")
-    return flow.rollback(key, spec)
+    return _logged("rollback", key, flow.rollback(key, spec))
 
 
 @endpoint("/api/switcher/bind", methods=("POST",), admin=True)

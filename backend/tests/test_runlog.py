@@ -355,6 +355,37 @@ def test_folder_cannot_be_opened_on_android(client, logs, monkeypatch):
     assert r.status_code == 422 and "logs" in r.json()["detail"]
 
 
+def test_switcher_results_are_logged(logs, client, monkeypatch):
+    """F76 补：客户端账号的建档 / 切换 / 回滚各记一行。成功且中间没有告警是信息，失败或哪一步有告警是警告；
+    没点确认的切换（客户端没被碰）不记。流程本身换成假的，不打真实客户端。"""
+    from app.services import host
+    from app.switcher import flow, locator
+    monkeypatch.setattr(host, "capable", lambda name: True)
+    monkeypatch.setattr(locator, "get", lambda key: {"key": key})
+    fake = {
+        "save_current": lambda *a: {"ok": True, "steps": [{"stage": "backup", "status": "ok", "message": "已保存"}],
+                                    "message": "已为账号 uidB 建档"},
+        "switch": lambda key, uid, spec, confirm=False: {
+            "ok": confirm, "uid": uid, "rolled_back": False, "steps": [{"stage": "verify", "status": "ok", "message": "x"}],
+            "message": "已切换至账号 uidB" if confirm else "未确认"},
+        "rollback": lambda *a: {"ok": False, "steps": [{"stage": "restore", "status": "error", "message": "last 快照不可用"}],
+                                "message": "last 快照不可用"},
+    }
+    for name, fn in fake.items():
+        monkeypatch.setattr(flow, name, fn)
+
+    client.post("/api/switcher/switch", json={"client": "trae", "uid": "uidB"})                  # 没点确认
+    client.post("/api/switcher/switch", json={"client": "trae", "uid": "uidB", "confirm": True})
+    client.post("/api/switcher/snapshot", json={"client": "trae", "uid": "uidB", "confirm": True})
+    client.post("/api/switcher/rollback", json={"client": "trae"})
+    lines = client.get("/api/runlog", params={"q": "客户端账号"}).json()["lines"]
+    assert [(x["level"], x["source"], x["message"]) for x in lines] == [
+        ("INFO", "switcher", "客户端账号切换：trae → 账号 uidB；已切换至账号 uidB"),
+        ("INFO", "switcher", "客户端账号建档：trae → 账号 uidB；已为账号 uidB 建档"),
+        ("WARNING", "switcher", "客户端账号回滚：trae；last 快照不可用"),
+    ]
+
+
 def test_api_500_is_logged_without_body(logs):
     secret = "sk-live-SECRET1234567890abcdef"
     boom = "/api/__runlog_boom"
