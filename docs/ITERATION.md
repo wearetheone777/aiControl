@@ -19,9 +19,9 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交 `4981504`（F12 批量签到实时进度）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **986 项**（README 与提交 `4981504` 记录为 986 passed）
-- 本机复跑（2026-12-19 00:46–00:49，ZCode 的 Git Bash 里）：**986 passed，退出码 0**。这个环境里 PATH 上的 `bash` 是 Git Bash，所以 `test_deploy_template` 那一项也能过；从别的 shell 跑时它仍可能因为 PATH 上是 WSL bash 而失败（见第 7 节），属环境问题、不是代码缺陷。每轮复跑以 pytest 自己的汇总行为准
+- 分支：`dev`，最新提交 `d5eba21`（F12 补完：顶栏「立即签到」也走进度弹窗）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **986 项**（README 与提交 `d5eba21` 记录为 986 passed）
+- 本机复跑（2026-12-19 00:46–00:59，ZCode 的 Git Bash 里两次）：**986 passed，退出码 0**。这个环境里 PATH 上的 `bash` 是 Git Bash，所以 `test_deploy_template` 那一项也能过；从别的 shell 跑时它仍可能因为 PATH 上是 WSL bash 而失败（见第 7 节），属环境问题、不是代码缺陷。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -57,9 +57,9 @@
 
 ### 第二轮（2026-12-19 00:09 – 00:53）
 
-- 完成：F76 / F95 运行日志修好并入（脱敏桥接改挂根记录器 + 直接挂 uvicorn 日志器，`test_runlog.py` 32 项）；F30 积分看板分平台（`test_credits_platform.py` 4 项）；F78 首页卡片排序（纯前端）；F55 备份带网关数据（`test_backup_gateway.py` 10 项，复核补 2 项、修多用户覆盖导入跨用户清空缺陷）；运行日志补任务摘要与网关异常；F12 批量签到实时进度（`POST /api/checkins/run-stream` SSE + 进度弹窗，`test_checkin_stream.py` 11 项 + 多用户归属 1 项；顺手修了 `tools/verify_p0.py` 里一直失败的一条过时断言）；全量 986 项通过。
-- 证据：提交 `4981504` / `7fff82c` / `18f8a2b` / `899e98c` / `7ddb119` / `e18ad97` / `fa7293a` / `88268ae`；`REAL-WORLD-VERIFICATION.md` 第 60–61 条；多用户 `verify_docker.py` 10 项 + `verify_panel.py` 13 项通过；`verify_p0.py` 12 项通过。
-- 未验证 / 遗留：备份导入预览界面没有实际走一遍（只核对了导出预览文字与备份卡片说明）；运行日志补充与 F30 的面板表现只在本机浏览器冒烟，未上真机；F12 的「签到中」一行只在演示账号上跑过、没用真实平台账号跑过流式，总览页「立即签到」仍是一次请求，任务执行队列的实时进度没做。
+- 完成：F76 / F95 运行日志修好并入（脱敏桥接改挂根记录器 + 直接挂 uvicorn 日志器，`test_runlog.py` 32 项）；F30 积分看板分平台（`test_credits_platform.py` 4 项）；F78 首页卡片排序（纯前端）；F55 备份带网关数据（`test_backup_gateway.py` 10 项，复核补 2 项、修多用户覆盖导入跨用户清空缺陷）；运行日志补任务摘要与网关异常；F12 批量签到实时进度（`POST /api/checkins/run-stream` SSE + 进度弹窗，`test_checkin_stream.py` 11 项 + 多用户归属 1 项；顶栏「立即签到」与待办「去签到」也走同一个弹窗；顺手修了 `tools/verify_p0.py` 里一直失败的一条过时断言）；全量 986 项通过。
+- 证据：提交 `d5eba21` / `4981504` / `7fff82c` / `18f8a2b` / `899e98c` / `7ddb119` / `e18ad97` / `fa7293a` / `88268ae`；`REAL-WORLD-VERIFICATION.md` 第 60–61 条；多用户 `verify_docker.py` 10 项 + `verify_panel.py` 13 项通过；`verify_p0.py` 12 项通过。
+- 未验证 / 遗留：备份导入预览界面没有实际走一遍（只核对了导出预览文字与备份卡片说明）；运行日志补充与 F30 的面板表现只在本机浏览器冒烟，未上真机；F12 的「签到中」一行只在演示账号上跑过、没用真实平台账号跑过流式，待办里的「去签到」没在页面上点到，任务执行队列的实时进度没做。
 
 ### 第一轮（2026-12-18）
 
