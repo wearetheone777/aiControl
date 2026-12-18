@@ -251,6 +251,9 @@ def _run(task, kind: str, step: int) -> dict:
     status = "success" if failed == 0 else ("partial" if ok else "failed")
     tail = f"（另有 {skipped} 项当天已有结论，未重复执行）" if skipped else ""
     _log(run_id, f"完成: 成功{ok} 失败{failed} 共{total}{tail}")
+    # 运行日志里留一行摘要：后台跑的任务在「运行日志」页看得到它什么时候跑过、结果如何（明细仍在执行日志里）
+    summary = f"任务「{task['name']}」{'第 ' + str(step) + ' 次补跑' if retry_run else '定时 / 手动运行'}：成功{ok} 失败{failed} 共{total}{tail}"
+    (runlog.warn if failed else runlog.info)("task", summary)
 
     pending = [unit["retry_after"] for unit in units if _classify(unit) == "pending"]
     retry_at = plan_retry(options, pending, config.now(), step)

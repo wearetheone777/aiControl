@@ -22,6 +22,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from ..adapters.workbuddy import WorkBuddyAdapter
+from ..services import runlog
 from .. import config, db
 from . import internal, keys, pool, usage
 from . import config as gw
@@ -264,6 +265,7 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
             pool.release(account_id)
             return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)
         except Exception as e:
+            runlog.exception("gateway", f"{pool_name} 账号 #{account_id} 的凭据读不出来")   # 异常栈进运行日志（落盘前脱敏）
             pool.release(account_id)
             return {"message": f"账号 #{account_id} 的凭据读不出来（{type(e).__name__}）", "status": 400,
                     "code": "no_credential"}
@@ -304,6 +306,7 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
         except Exception as e:
             await _close(ctx_holder, client)
             pool.release(account_id)
+            runlog.exception("gateway", f"{pool_name} 账号 #{account_id} 网关内部错误")   # 异常栈进运行日志（落盘前脱敏）
             return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
                                upstreams.UpstreamError(f"网关内部错误（{type(e).__name__}: {e}）", status=500,
                                                        code="internal"))
