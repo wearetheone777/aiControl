@@ -67,6 +67,7 @@ function openBatchPrompt(title, label, placeholder, onSubmit) {
 }
 
 // ---- F71 全局搜索（Ctrl+K）：账号 / 任务 / 通知记录 / 网关请求日志 / 任务执行日志
+let _backupExport = null;       // F81 导出预览确认后的参数（口令 + 是否包含凭据）
 let _searchSeq = 0;
 let _searchTimer = null;
 let _searchIndex = -1;
@@ -357,10 +358,38 @@ const ACT = {
     catch (err) { toast(err.message, 'err'); }
   }),
   // 备份
-  'export-backup': el => withLoading(el, async () => {
+  // F81 导出备份：先看导出预览（带不带凭据、各导出多少），确认后才加密落盘
+  'export-backup': el => {
+    const passphrase = document.getElementById('bk-pass').value;
+    const include = document.getElementById('bk-include-cred').checked;
+    if (!passphrase) return toast('先填备份口令', 'err');
+    withLoading(el, async () => {
+      try {
+        const r = await API.backupPlan(include);
+        const d = r.data;
+        _backupExport = { passphrase, include: d.include_credentials };
+        openModal('导出预览', `
+          <p class="hint">核对要导出的内容。口令只用来加密这份文件，不会写进文件里；关掉窗口不会导出。</p>
+          <div class="backup-nums">
+            <span>账号<b>${d.accounts}</b><small>${d.include_credentials
+              ? `其中 ${d.accounts_with_credentials} 个带凭据，${d.accounts_without_credentials} 个本来就没填`
+              : '只导元数据（平台 / 别名 / 状态），不含凭据'}</small></span>
+            <span>设置<b>${d.settings}</b><small>${d.include_credentials ? '含通知密钥（在加密文件里）' : '不含通知密码 / Webhook 等密钥项'}</small></span>
+            <span>自定义平台<b>${d.custom_platforms}</b><small>请求模板与字段定义</small></span>
+            <span>凭据<b>${d.include_credentials ? '包含' : '不包含'}</b><small>${d.include_credentials ? '文件泄露等于凭据泄露，请保管好' : '可以放心分享配置文件'}</small></span>
+          </div>
+          <div class="form-foot stick"><span class="hint">文件用口令加密成 JSON，可以跨机搬运。</span>
+            <span style="display:flex;gap:8px"><button class="btn" type="button" data-act="close-modal">取消</button>
+              <button class="btn primary" type="button" data-act="backup-export-confirm">${Icon('send', 14)}确认导出</button></span></div>`);
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  },
+  'backup-export-confirm': el => withLoading(el, async () => {
+    if (!_backupExport) return toast('导出参数已失效，请重新点导出', 'err');
     try {
-      const r = await API.exportBackup(document.getElementById('bk-pass').value);
+      const r = await API.exportBackup(_backupExport.passphrase, _backupExport.include);
       downloadJson(r.data.filename, r.data.file);
+      closeModal();
       toast(r.message);
     } catch (err) { toast(err.message, 'err'); }
   }),
@@ -582,6 +611,24 @@ const ACT = {
   'gw-req-days': el => { _reqFilter = { ..._reqFilter, days: +el.dataset.arg || 0 }; _reqOffset = 0; render(current); },
   'gw-req-page': el => { _reqOffset = Math.max(0, _reqOffset + (+el.dataset.arg || 0) * REQ_PAGE); render(current); },
   'gw-req-refresh': () => render(current),
+  // F53 账号池健康里的单账号操作：只读测活 / 手动解除冷却
+  'gw-probe': el => withLoading(el, async () => {
+    try {
+      const r = await API.gatewayPoolProbe(+el.dataset.id);
+      toast(r.message, r.ok ? 'ok' : 'err');
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'gw-revive': el => {
+    if (!confirm(`解除「${el.dataset.alias}」的冷却，立即放回账号池？如果平台仍在限流或账号确实有问题，下一次请求会再触发冷却与告警。`)) return;
+    withLoading(el, async () => {
+      try {
+        const r = await API.gatewayPoolRevive(+el.dataset.id);
+        toast(r.message);
+        await render(current);
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  },
   // F88 诊断包：带会话 / 令牌头取 zip，按后端给的文件名下载
   'export-diagnostics': el => withLoading(el, async () => {
     try {

@@ -9,15 +9,43 @@ def _error(e: Exception) -> ApiError:
     return ApiError(422 if isinstance(e, backup_service.BackupError) else 500, str(e))
 
 
+def _include_credentials(body: dict) -> bool:
+    """F81：导出是否包含凭据，默认 True；传了非布尔值回 422。"""
+    raw = body.get("include_credentials")
+    if raw is None:
+        return True
+    if not isinstance(raw, bool):
+        raise ApiError(422, "include_credentials 必须是布尔值")
+    return raw
+
+
+@endpoint("/api/backup/plan", methods=("GET", "POST"))
+def backup_plan(request, body: dict):
+    """F81 导出预览：这次会导出多少账号 / 设置 / 自定义平台、是否带凭据。只读，不加密不落盘。"""
+    if request.method == "POST":
+        include = _include_credentials(body)
+    else:
+        raw = request.query_params.get("include_credentials")
+        include = True if raw is None else str(raw).strip().lower() not in ("0", "false", "no", "off")
+    return {"ok": True, "data": backup_service.plan(include)}
+
+
 @endpoint("/api/backup/export", methods=("POST",))
 def export_backup(request, body: dict):
-    """{"passphrase": "..."} → 备份信封（面板存成 .json 文件下载）。"""
+    """{"passphrase": "...", "include_credentials": true} → 备份信封（面板存成 .json 文件下载）。"""
     passphrase = str(body.get("passphrase") or "")
+    include = _include_credentials(body)
     try:
-        envelope = backup_service.export(passphrase)
+        envelope = backup_service.export(passphrase, include)
     except backup_service.BackupError as e:
         raise _error(e) from None
     unreadable = envelope["summary"]["unreadable"]
+    if not include:
+        return {"ok": True, "message": f"已导出（不含凭据）：账号 {envelope['summary']['accounts']} 个仅元数据、"
+                                       f"设置 {envelope['summary']['settings']} 项、"
+                                       f"自定义平台 {envelope['summary']['custom_platforms']} 个；"
+                                       "还原后这些账号要重新填写凭据",
+                "data": {"file": envelope, "filename": backup_service.filename()}}
     return {"ok": True, "message": f"已导出：账号 {envelope['summary']['accounts']} 个、"
                                    f"设置 {envelope['summary']['settings']} 项、"
                                    f"自定义平台 {envelope['summary']['custom_platforms']} 个"
@@ -33,7 +61,8 @@ def preview_backup(request, body: dict):
         info = backup_service.preview(body.get("file") or {}, str(body.get("passphrase") or ""))
     except backup_service.BackupError as e:
         raise _error(e) from None
-    return {"ok": True, "message": f"备份里有账号 {info['accounts']} 个", "data": info}
+    message = f"备份里有账号 {info['accounts']} 个" + ("" if info.get("includes_credentials") else "（不含凭据）")
+    return {"ok": True, "message": message, "data": info}
 
 
 @endpoint("/api/backup/import", methods=("POST",))

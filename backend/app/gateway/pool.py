@@ -629,6 +629,58 @@ def health() -> dict:
             "concurrency": limit, "days": HEALTH_DAYS}
 
 
+# ---------------------------------------------------------------- F53 账号级测活与一键复活
+def _account_row_for_action(account_id: int):
+    row = db.one("SELECT * FROM accounts WHERE id = ? AND status != 'deleted'", (int(account_id),))
+    if row is None:
+        raise LookupError(account_id)
+    return row
+
+
+def revive_account(account_id: int) -> dict:
+    """手动解除一个账号的冷却 / 熔断计数（F53 一键复活）。不在冷却中时幂等返回。"""
+    row = _account_row_for_action(account_id)
+    with _lock:
+        state = _load()
+        entry = state["accounts"].pop(str(int(account_id)), None)
+        if entry is not None:
+            for pool_entry in state["pools"].values():
+                pool_entry.pop("trips", None)
+            _save()
+    message = (f"已解除「{row['alias']}」的冷却，放回账号池" if entry is not None
+               else f"「{row['alias']}」当前没有冷却")
+    return {"ok": True, "changed": entry is not None, "message": message}
+
+
+def probe_account(account_id: int, transport=None) -> dict:
+    """对指定账号做一次只读测活（F53）：通过即解除冷却并通知；登录态失效 / 受限如实回报并标记。"""
+    row = _account_row_for_action(account_id)
+    try:
+        result = _probe_one(row, transport)
+    except Exception as e:
+        return {"ok": False, "result": "error", "changed": False,
+                "message": f"测活失败：{type(e).__name__}: {e}"}
+    if result == "ok":
+        was_cooling = str(int(account_id)) in _load()["accounts"]
+        recover_account(int(account_id))
+        if was_cooling:
+            _notify_recovered(row)
+        return {"ok": True, "result": "ok", "changed": was_cooling,
+                "message": f"测活通过：「{row['alias']}」登录态正常" + ("，已解除冷却" if was_cooling else "")}
+    mark_probe(int(account_id))
+    from ..services import checkin_service as cs
+    if result == "no_session":
+        cs.mark_status(row, "expired", "网关测活：登录态已失效")
+        return {"ok": True, "result": "no_session", "changed": True,
+                "message": f"测活失败：「{row['alias']}」登录态已失效，账号已标记为失效"}
+    if result == "restricted":
+        cs.mark_restricted(int(account_id))
+        return {"ok": True, "result": "restricted", "changed": True,
+                "message": f"测活失败：「{row['alias']}」被平台限制，账号已标记为受限"}
+    return {"ok": True, "result": "other", "changed": False,
+            "message": f"测活完成：「{row['alias']}」未恢复（{result or '未知'}）"}
+
+
 def status() -> dict:
     """面板要看的状态：每个池的可用账号数、正在冷却的账号、被冷却的池。"""
     with _lock:

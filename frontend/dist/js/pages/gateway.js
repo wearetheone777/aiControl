@@ -120,6 +120,14 @@ function gatewayPoolHealth(state) {
     const fail = a.last_failure
       ? `<span class="neg">${esc(a.last_failure.code || '失败')}</span> <small class="muted">${esc(a.last_failure.error || '')} · ${fmtDT(a.last_failure.ts)}</small>`
       : '<span class="muted">—</span>';
+    const ops = [];
+    if (a.cooling) ops.push(`<button class="btn sm ghost" type="button" data-act="gw-revive"
+      data-id="${a.id}" data-alias="${esc(a.alias)}" title="手动清除冷却与熔断计数">解除冷却</button>`);
+    if (!['expired', 'restricted', 'disabled', 'no_credential'].includes(a.status)) ops.push(
+      `<button class="btn sm ghost" type="button" data-act="gw-probe" data-id="${a.id}"
+        data-alias="${esc(a.alias)}" title="只读探测一次登录态，通过就放回账号池">${Icon('refresh', 12)}测活</button>`);
+    const action = ops.length ? `<span style="display:inline-flex;gap:6px;flex-wrap:wrap">${ops.join('')}</span>`
+      : '<span class="muted">—</span>';
     return `<tr>
       <td><b>${esc(a.alias)}</b> <span class="muted">#${a.id}</span></td>
       <td>${esc(POOL_LABEL[a.platform] || a.platform)}</td>
@@ -129,6 +137,7 @@ function gatewayPoolHealth(state) {
       <td class="wrap">${cool}</td>
       <td class="num">${rate}</td>
       <td class="wrap">${fail}</td>
+      <td class="wrap">${action}</td>
     </tr>`;
   }).join('');
   return `<div class="card">
@@ -143,8 +152,8 @@ function gatewayPoolHealth(state) {
           <small>失效 ${s.expired} · 受限 ${s.restricted} · 停用 ${s.disabled} · 缺凭据 ${s.no_credential}</small></span>
       </div>
       <div class="table-wrap" style="margin-top:14px"><table><thead><tr>
-        <th>账号</th><th>池</th><th>状态</th><th>余额</th><th>并发</th><th>冷却</th><th>7 日成功率</th><th>最近失败</th>
-      </tr></thead><tbody>${rows || emptyRow(8, '网关池里还没有账号')}</tbody></table></div>
+        <th>账号</th><th>池</th><th>状态</th><th>余额</th><th>并发</th><th>冷却</th><th>7 日成功率</th><th>最近失败</th><th>操作</th>
+      </tr></thead><tbody>${rows || emptyRow(9, '网关池里还没有账号')}</tbody></table></div>
     </div>
   </div>`;
 }

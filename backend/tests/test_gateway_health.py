@@ -159,3 +159,83 @@ def test_health_is_owner_scoped_in_multi_mode(monkeypatch):
         assert [item["id"] for item in pool.health()["accounts"]] == [b]
     with db.owner_scope(None):
         assert {item["id"] for item in pool.health()["accounts"]} == {a, b}
+
+
+# ---------------------------------------------------------------- F53 账号级测活与一键复活
+def mock_account(alias="模拟号", no_session=False):
+    cred = {"mock": True, "points": 500}
+    if no_session:
+        cred["no_session"] = True
+    return db.insert("accounts", {"platform": "workbuddy", "alias": alias, "status": "active",
+                                  "credential_ref": security.encrypt(json.dumps(cred)),
+                                  "created_at": db.now()})
+
+
+def test_revive_account_clears_cooldown_and_is_idempotent():
+    a = account("复活号")
+    pool.on_upstream_error("workbuddy", a, 429)
+    assert pool.account_ready(a)[0] is False
+    out = pool.revive_account(a)
+    assert out["ok"] is True and out["changed"] is True and "解除" in out["message"]
+    assert pool.account_ready(a)[0] is True and pool.account_state(a) == {}
+    again = pool.revive_account(a)
+    assert again["changed"] is False and "没有冷却" in again["message"]
+    with pytest.raises(LookupError):
+        pool.revive_account(99999)
+
+
+def test_probe_account_recovers_or_marks_expired():
+    ok_acct = mock_account("测活通过")
+    pool.on_upstream_error("workbuddy", ok_acct, 429)
+    out = pool.probe_account(ok_acct)
+    assert out["ok"] is True and out["result"] == "ok" and out["changed"] is True
+    assert "解除冷却" in out["message"] and pool.account_ready(ok_acct)[0] is True
+    rows = db.all("SELECT * FROM notifications WHERE event = 'gateway_recovered'")
+    assert len(rows) == 1 and "测活通过" in rows[0]["title"]
+
+    # 没在冷却的账号测活通过：不记恢复通知
+    ready_acct = mock_account("正常号")
+    out2 = pool.probe_account(ready_acct)
+    assert out2["ok"] is True and out2["result"] == "ok" and out2["changed"] is False
+    assert len(db.all("SELECT * FROM notifications WHERE event = 'gateway_recovered'")) == 1
+
+    dead = mock_account("失效号", no_session=True)
+    pool.on_upstream_error("workbuddy", dead, 429)
+    out3 = pool.probe_account(dead)
+    assert out3["result"] == "no_session" and out3["changed"] is True
+    assert db.one("SELECT status FROM accounts WHERE id = ?", (dead,))["status"] == "expired"
+    assert pool.account_ready(dead)[0] is False      # 冷却保留，等人工或续期链路
+    with pytest.raises(LookupError):
+        pool.probe_account(99999)
+
+
+def test_revive_and_probe_endpoints(client):
+    a = account("接口复活")
+    pool.on_upstream_error("workbuddy", a, 429)
+    r = client.post(f"/api/gateway/pool-health/{a}/revive")
+    assert r.status_code == 200 and r.json()["changed"] is True
+    assert pool.account_ready(a)[0] is True
+
+    m = mock_account("接口测活")
+    r = client.post(f"/api/gateway/pool-health/{m}/probe")
+    assert r.status_code == 200 and r.json()["result"] == "ok"
+    assert client.post("/api/gateway/pool-health/99999/revive").status_code == 404
+    assert client.post("/api/gateway/pool-health/99999/probe").status_code == 404
+    d = account("回收站测活")
+    db.update("accounts", d, {"status": "deleted", "deleted_at": db.now()})
+    assert client.post(f"/api/gateway/pool-health/{d}/revive").status_code == 404
+
+
+def test_revive_and_probe_respect_owner_scope_in_multi_mode(monkeypatch):
+    monkeypatch.setattr(config, "AUTH_MODE", "multi")
+    mine = account("我的号", owner_id=1)
+    theirs = account("别人的号", owner_id=2)
+    pool.on_upstream_error("workbuddy", theirs, 429)
+    with db.owner_scope(1):
+        with pytest.raises(LookupError):
+            pool.revive_account(theirs)
+        with pytest.raises(LookupError):
+            pool.probe_account(theirs)
+        assert pool.revive_account(mine)["ok"] is True
+    with db.owner_scope(2):
+        assert pool.revive_account(theirs)["changed"] is True
