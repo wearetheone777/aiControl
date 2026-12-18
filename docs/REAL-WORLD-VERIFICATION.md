@@ -283,6 +283,9 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 53. **本小时新端点对真实数据副本的只读联调**（2026-12-18 22:22 / 22:37）：
     - 把 `backend/data` 复制到临时目录（不动真实库）起临时服务，逐一请求：`/healthz`、`/api/accounts`（11 个真实账号）、`/api/dashboard`、`/api/dashboard/todos`（2 项待办）、`/api/gateway`、`/api/gateway/requests?limit=5`（共 7 条真实用量）、`/api/gateway/requests?status=failed`（4 条）、`/api/gateway/pool-health`（8 个池内账号）、`/api/search?q=workbuddy`（11 条结果）、`/api/notify`、`/api/tasks`、`/api/backup/plan`、`/api/doctor`、`/api/diagnostics/export`（zip 3736 字节，PK 头）全部 200；`/api/maintenance/storage` 实测数据目录 396,385,132 字节，其中浏览器配置 395,626,825 字节 / 3536 个文件（`profiles_badazi_cn` 等），数据库 340 KB、截图 417 KB；`/api/gateway/requests.csv?status=failed` 内容 5 行（表头 + 4 条失败）且带 UTF-8 BOM；`POST /api/maintenance/cleanup` 在副本上正常返回「清理完成：…」，清理后 CSV 仍可导出（8 行）。全部只读或作用于副本。同一副本再起 headless Edge 实测界面 6 项：网关页请求日志显示真实用量「hy4 · 共 7 条」、账号池健康表渲染 7 日成功率 / 可用 / 平台等列、设置页存储占用卡片显示五项且浏览器配置体积以 MB 呈现、无未捕获 JS 错误。
 
+54. **多用户模式面板回归冒烟（tools/verify_panel.py）**（2026-12-18 22:38）：
+    - 临时数据目录以 `AICTRL_AUTH=multi` 启动服务，`POST /api/auth/init` 初始化管理员 `p12user`，用项目自带的 `tools/verify_panel.py` 在真实 Chrome（159.0.8154.107，headless）里跑：调试端口就绪、登录页、登录、八个页面（总览 / 账号详情 / 积分中心 / 任务可视化 / 抽奖面板 / API 网关 / 通知与平台 / 用户与审计）、管理员页读到测试用户、截图，共 13 项全部通过（exit 0）——确认本小时对面板 / 样式 / 全局 CSS 的改动没有破坏多用户模式的既有页面。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
