@@ -19,9 +19,9 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74 桌面通知、F73 补 账号状态浮窗已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1079 项**
-- 本机复跑（2026-12-19 06:13 前后，ZCode 的 Git Bash）：**1079 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74 桌面通知、F73 补 账号状态浮窗、F76 补 运行日志复制与打开目录已入）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1081 项**
+- 本机复跑（2026-12-19 06:27 前后，ZCode 的 Git Bash）：**1081 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -36,6 +36,11 @@
 - [x] **F74 桌面通知** — P2 / S — 已完成（2026-12-19，提交 `a1b3c8a`）：后端 `services/device.py` 在桌面壳下写一行 `AIC_NOTIFY` 协议，Tauri 壳收到后用 `tauri-plugin-notification` 弹系统通知。`tests/test_device_notify.py` 7 项、全量 1068 项；`cargo build` 通过、`cargo test` 1 项；用 `desktop_main.py` 子进程核对协议（REAL-WORLD 第 67 条）。未验证：通知没在真实桌面上弹出来看过。
 - [x] **F79 网站 i18n（简中 / English）** — P2 / M — 核心页面已英文化（2026-12-19，状态 🟡）：`frontend/dist/js/i18n.js` 在 DOM 层按字典 `i18n-en.js` 翻译，设置页「外观 → 语言」可切、默认跟随浏览器。`tests/test_i18n.py` 6 项 + 真实浏览器实测（REAL-WORLD 第 69 条）。**剩余工作**：积分中心 / API 网关 / 通知设置 / 客户端账号 / 用户与审计的文案补进字典（界面文案共 935 条，字典已收 436 条整句 + 90 条样式）。
 - [x] **F73 补：账号状态浮窗** — P2 / M — 已完成（2026-12-19）：托盘菜单顶部一行「今日已签 x / y」（有失败带「，失败 n」）、「各平台状态 ▸」子菜单每个平台一行、悬停提示同一句。后端 `desktop_main.py` 每 30 秒算一份摘要、变了才打 `AIC_STATUS`；壳只改菜单项文字、往子菜单里增减行，不重建菜单。`tests/test_device_notify.py` 12 项（5 项是账号状态）+ `cargo test` 2 项 + 一次性标识调试壳实测（REAL-WORLD 第 70 条）。F73 在 BACKLOG 里改成 ✅。
+- [x] **F76 补：运行日志页「复制」「打开目录」** — P2 / S — 已完成（2026-12-19）：「复制」把当前列表复制成纯文本（局域网 http 下退回 `execCommand`）；「打开目录」由后端在文件管理器里打开 `数据目录/logs`（`POST /api/runlog/open-folder`，仅管理员、多用户下进审计，安卓不开）。`tests/test_runlog.py` 34 项 + 真实浏览器冒烟 5 项（REAL-WORLD 第 71 条）。
+- [ ] **F79 补：其余页面英文化** — P2 / M — 积分中心 / API 网关 / 通知设置 / 客户端账号 / 用户与审计的文案补进 `i18n-en.js`（界面文案共 935 条，字典已收 436 条整句 + 90 条样式）；每补一页在真实浏览器里切到 English 看一遍残留中文。等 F100 / F12 并入后再开（它们也改字典，避免冲突）。
+- [ ] **F11 补：连登管家 / 旅行轮询 / 保活巡游三类任务模板** — P1 / S–M — 先核对现有动作（`growth` 各子项、`lottery`、凭据续期）能不能拼出这三类，拼不出的如实写「未做」；补 `tests/test_task_templates.py` 与模板列表。
+- [ ] **F08：HAR → 自定义平台模板** — P2 / M — 导入 HAR 文件，挑出 probe / checkin / balance 的请求（按 URL 关键词与响应形状猜），生成自定义平台模板草稿，面板里人工确认后才保存；纯本地解析（HAR 是 JSON），补回放用例。
+- [x] **F87 描述更正** — 文档项 — 已更正（2026-12-19）：BACKLOG 的 F87 行原来写着「日志文件轮转仍不适用」，F76 落地后已有 `logs/run.log` 2 MB × 3 份轮转，改成 ✅ 并写清。
 - [x] **F73 桌面托盘** — P1 / M — 已完成到 🟡（2026-12-19）：Tauri 2 `tray-icon`，菜单「打开面板 / 立即签到 / 退出」，关窗收进托盘；只在 Windows / macOS 目标启用。`cargo build` / `cargo test` 通过；一次性标识的调试壳在 Windows 上实际跑过关窗收起、左键显示、菜单三项（REAL-WORLD 第 68 条）。「账号状态浮窗」没做；macOS / Linux 未验证。
 - [ ] **F100 Android 登录 WebView** — P1 / M — 可实现；真机验收单列「未验证」。
 - [ ] **F12 后续：任务执行队列的实时进度** — P2 / M — 定时任务在面板里手动「立即执行」时，逐个动作 / 账号推送进度（可复用 `/api/checkins/run-stream` 的做法与进度弹窗）；先看 `task_service.run_task` 能不能边跑边回调，补单测。
@@ -51,6 +56,7 @@
 - **F42** 按号代理（L 级，跨数据模型与网关路由，先给设计再动手）。
 - **F54 的 IPv4 / IPv6 地址族多池** — 同一上游按地址族分组、按家族挑号与计冷却；需要真实网络条件核对，先给设计再动手（F05 / F54 的跨域合池那半已在第三轮做完）。
 - 任何发版相关：F101 / F102 / F103、版本号、GitHub Release、CI / 发布流程。
+- **F106 桌面壳开机自启** — 要加官方插件 `tauri-plugin-autostart`（新的 Rust 依赖），按红线「不加第三方依赖先问用户」先问再动；Android 开机自启已有。
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
@@ -63,8 +69,9 @@
   - F79 界面语言（`frontend/dist/js/i18n.js`、`i18n-en.js`、`index.html` 首屏脚本与加载顺序、`pages/settings.js` 的语言选择、`app.js` 的 `set-lang`、账号 / 任务页给用户数据加 `data-i18n-skip`）：核心页面英文化。
   - 复核「手机宽度下账号页横向溢出」：`51f7534` 已修，390px 下不再横向滚动。
   - F73 补 账号状态浮窗（`backend/app/services/device.py` 的 `status`、`backend/desktop_main.py` 的 `tray_summary` / `_push_tray_status`、`desktop-tauri/src-tauri` 的 `backend.rs` / `main.rs`）。
+  - F76 补 运行日志页「复制」「打开目录」（`services/runlog.py` 的 `can_open_folder` / `open_folder`、`api/runlog.py` 的 `POST /api/runlog/open-folder`、`pages/runlog.js`）；顺带更正 BACKLOG 的 F87 行（日志轮转已随 F76 落地）。
 - 进行中：F100 Android 登录 WebView、F12 后续 任务执行实时进度——半成品已变基到 dev（各有一个 `wip:` 快照提交，上面还有子代理续做的未提交改动），留在工作树 `C:\code\zcode\aic-wt\f100` / `f12q`，分支 `aicr4-f100` / `aicr4-f12q`，接着收尾。子代理两次因账号额度用尽中断：派子代理时要求边做边在它自己的分支上留提交。
-- 验证证据：`python -m pytest tests -q` → 1079 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 12 项、`tests/test_i18n.py` 6 项；`cargo build` / `cargo test`（debug）通过，`cargo test` 2 项；REAL-WORLD 第 67–70 条（系统通知、托盘、托盘账号状态在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过）；`tools/verify_p0.py` 12 项。
+- 验证证据：`python -m pytest tests -q` → 1081 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 12 项、`tests/test_runlog.py` 34 项、`tests/test_i18n.py` 6 项；`cargo build` / `cargo test`（debug）通过，`cargo test` 2 项；REAL-WORLD 第 67–71 条（系统通知、托盘、托盘账号状态在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过；运行日志页复制 / 打开目录在 headless 浏览器里跑过）；`tools/verify_p0.py` 12 项。
 - 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；托盘悬停提示没有真的悬上去看；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F79 只覆盖核心页面，英文系统 / 安卓 / Tauri 壳里没看过，用户数据与界面文字撞车会被翻掉（只有显眼的几处标了不翻译）。
 
 ### 第三轮（2026-12-19 起）
