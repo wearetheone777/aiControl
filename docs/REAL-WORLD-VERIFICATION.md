@@ -257,6 +257,10 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 修复：`channels/clients.py` 的 `listening()` 先做一次 0.25 秒超时的 TCP `connect_ex` 探测，连不上直接返回 False，连上了再走 CDP `/json/version`。
     - 验证：`tests/test_clients_probe.py` 2 项（关闭端口 < 1 秒返回 False；本地假 CDP HTTP 服务端口返回 True、无端口为 False）；`host.snapshot()` 本机实测 4.35 秒 → 0.77 秒（两个没开的调试端口各最多 0.25 秒探测 + 进程枚举）；全量 848 项通过。
 
+48. **总览页卡片显隐偏好（F78）**（2026-12-18）：
+    - `app.js`：`DASH_CARDS` 六项与 `hiddenDashCards()` / `dashCardVisible()`（localStorage `aic_dash_cards` 存被隐藏的 key 数组），`toggle-dash-card` 点击切换、改选中态并 toast；`settings.js` 外观卡片加「首页卡片」一组 chip；`dashboard.js` 按 `dashCardVisible` 条件渲染指标卡 / 趋势两图 / 待办与即将过期 / 任务条，两图都被隐藏时不画整行、全部隐藏时显示「首页卡片都已隐藏」及恢复入口。
+    - 验证：无后端改动，全量 848 项通过；真实浏览器（headless Edge，临时数据目录）14 项：默认六块齐全、六个开关默认显示、隐藏「待办」「即将过期」后 localStorage 为 `["todo","expiring"]` 且选中态取消、回总览页两张卡不再出现且两张图表 SVG 正常、刷新后偏好保留、六块全隐藏出现兜底提示、重新点亮后六块全回来、无未捕获 JS 错误；全站 7 页冒烟 9 项复跑通过。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

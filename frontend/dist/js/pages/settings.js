@@ -294,6 +294,9 @@ function appearanceCard() {
       <div class="pills">${APPEARANCE_DENSITIES.map(([key, name]) => chip('density', key, name)).join('')}</div>
       <div class="section-h" style="margin-top:16px"><span>字体大小</span><span class="card-hint">整页等比缩放（小 94% / 标准 / 大 108%）</span></div>
       <div class="pills">${APPEARANCE_FONTS.map(([key, name]) => chip('font', key, name)).join('')}</div>
+      <div class="section-h" style="margin-top:16px"><span>首页卡片</span><span class="card-hint">点一下显示 / 隐藏总览页的对应卡片（只存在这台设备）</span></div>
+      <div class="pills">${DASH_CARDS.map(([key, label]) => `<button class="chip chip-btn${dashCardVisible(key) ? ' active' : ''}"
+        type="button" data-act="toggle-dash-card" data-arg="${key}">${esc(label)}</button>`).join('')}</div>
     </div>
   </div>`;
 }
