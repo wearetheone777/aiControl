@@ -19,6 +19,7 @@ import html as html_lib
 import json
 import re
 import smtplib
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timedelta
@@ -39,7 +40,14 @@ _LEDGER_LABEL = {"signin": "签到", "growth": "成长中心", "claim": "任务�
 
 
 class SendError(Exception):
-    """渠道回了"没发出去"。消息就是渠道给的错误说明。"""
+    """渠道回了"没发出去"。消息就是渠道给的错误说明。
+
+    permanent  渠道自己能判定时传 True（配置类错误，重试也没用）/ False（瞬时，值得重试）；不传按 _permanent_error 看文本。
+    """
+
+    def __init__(self, message: str, *, permanent: bool | None = None):
+        super().__init__(message)
+        self.permanent = permanent
 
 
 # ------------------------------------------------------------------ 消息与各格式的正文
@@ -135,15 +143,16 @@ def expire_message(targets: list[dict], level: str) -> dict:
 
 
 # ------------------------------------------------------------------ 发送与落库
-def _post(url: str, *, json_body=None, data=None, headers=None, proxy=None, transport=None):
-    """发一个 POST，返回 (状态码, 响应原文, 响应里的 JSON 对象；不是 JSON 就是空字典)。网络异常原样抛出。"""
+def _post(url: str, *, json_body=None, data=None, headers=None, proxy=None, transport=None, method="POST"):
+    """发一个请求（默认 POST；企业微信取 access_token 是 GET），返回 (状态码, 响应原文, 响应里的 JSON 对象；
+    不是 JSON 或响应体为空——比如 Discord 的 204——就是空字典)。网络异常原样抛出。"""
     import httpx
 
     if transport is not None and not isinstance(transport, httpx.BaseTransport):
         transport = httpx.MockTransport(transport)
     with httpx.Client(timeout=10, transport=transport or TRANSPORT,
                       proxy=None if (transport or TRANSPORT) else proxy) as cli:
-        reply = cli.post(url, json=json_body, data=data, headers=headers)
+        reply = cli.request(method, url, json=json_body, data=data, headers=headers)
     try:
         body = reply.json()
     except ValueError:
@@ -210,6 +219,11 @@ def _permanent_error(error: str) -> bool:
         return True
     m = re.search(r"\b(4\d\d)\b", text)
     return bool(m and m.group(1) not in ("408", "429"))
+
+
+def _http_failure(status: int, detail: str) -> SendError:
+    """HTTP 状态码不对：4xx（除 408 / 429）是地址、鉴权这些配置错了，重试也没用；5xx 和限流算瞬时。"""
+    return SendError(f"HTTP {status}：{detail[:200]}", permanent=400 <= status < 500 and status not in (408, 429))
 
 
 def retry_due(now: datetime | None = None, transport=None) -> dict:
@@ -307,6 +321,7 @@ class Channel:
             _record(self.key, msg, "skipped", note, dedup_key, row_id)
             return {"ok": False, "status": "skipped", "message": note}
         note = error = None
+        permanent = False
         for attempt in range(RETRY_ATTEMPTS + 1):
             try:
                 note = self.send(msg, transport)
@@ -314,14 +329,17 @@ class Channel:
                 break
             except Exception as e:
                 error = str(e) if isinstance(e, SendError) else f"{type(e).__name__}: {e}"
+                # 渠道自己判定了就听它的（企业微信回的 errcode 光看文本分不出配置错还是系统繁忙）
+                permanent = (e.permanent if isinstance(e, SendError) and e.permanent is not None
+                             else _permanent_error(error))
                 # 失败重试一次（瞬时网络错误 / 5xx 常见）；4xx 类业务错误重试也没用
-                if attempt < RETRY_ATTEMPTS and not _permanent_error(error):
+                if attempt < RETRY_ATTEMPTS and not permanent:
                     time.sleep(RETRY_DELAY)
                     continue
                 break
         if error is not None:
             # 瞬时失败排一次 5 分钟后的自动重发（配置类错误排了也白发；重发次数用尽后不再排）
-            retry_at = None if _permanent_error(error) else _async_retry_at(row_id)
+            retry_at = None if permanent else _async_retry_at(row_id)
             _record(self.key, msg, "failed", error, dedup_key, row_id, retry_at=retry_at)
             return {"ok": False, "status": "failed", "message": error, "retry_scheduled": bool(retry_at)}
         _record(self.key, msg, "sent", "", dedup_key, row_id)
@@ -448,14 +466,16 @@ class ServerChanChannel(Channel):
 class BarkChannel(Channel):
     key, name, icon = "bark", "Bark", "phone"
     hint = "iPhone 上的 Bark App：填 App 里复制的推送地址，或只填 device_key（用官方服务器）"
-    fields = (("bark_url", "推送地址或 device_key", "https://api.day.app/你的device_key"),)
+    fields = (("bark_url", "推送地址或 device_key", "https://api.day.app/你的device_key"),
+              ("bark_group", "分组（可选）", "留空用 aiControl"))
     required = ("bark_url",)
 
     def send(self, msg: dict, transport=None) -> str:
         value = settings.get("bark_url").rstrip("/")
         url = value if "://" in value else f"https://api.day.app/{value}"
         status, text, reply = _post(
-            url, json_body={"title": msg["title"], "body": "\n".join(msg["lines"]), "group": "aiControl",
+            url, json_body={"title": msg["title"], "body": "\n".join(msg["lines"]),
+                            "group": settings.get("bark_group") or "aiControl",
                             "level": "timeSensitive" if msg["level"] == "critical" else "active"},
             transport=transport)
         if status != 200 or reply.get("code") != 200:
@@ -505,8 +525,153 @@ class WebhookChannel(Channel):
         return "Webhook 已调用"
 
 
+# F21：下面四个渠道按同样套路各发各的；HTTP 层面失败一律写成 "HTTP 状态码：说明"，_permanent_error 靠它认出 4xx 配置错
+_DISCORD_COLORS = {"critical": 0xDD0000, "warn": 0xC96A00, "info": 0x3498DB}
+
+
+def _discord_error(reply: dict, text: str) -> str:
+    """Discord 的错误体 {"message", "code", "errors"}：errors 是一棵嵌套树，叶子在各级的 _errors 里，拍平成一句话；不是 JSON 给原文开头。"""
+    if not reply:
+        return text[:200]
+    out = str(reply.get("message") or text[:200])
+    if reply.get("code") is not None:
+        out += f"（code {reply['code']}）"
+
+    def leaves(node, path=""):
+        if isinstance(node, list):
+            return [s for item in node for s in leaves(item, path)]
+        if not isinstance(node, dict):
+            return []
+        own = [f"{path + '：' if path else ''}{e['message']}" for e in node.get("_errors") or []
+               if isinstance(e, dict) and e.get("message")]
+        return own + [s for key, value in node.items() if key != "_errors"
+                      for s in leaves(value, f"{path}.{key}" if path else key)]
+
+    detail = leaves(reply.get("errors"))
+    return "；".join([out, *detail])
+
+
+class DiscordChannel(Channel):
+    key, name, icon = "discord", "Discord", "message"
+    hint = "频道设置里「整合 → Webhook」创建的机器人：发一条左侧带级别颜色的卡片消息"
+    fields = (("discord_webhook", "Webhook 地址", "https://discord.com/api/webhooks/…/…"),)
+    required = ("discord_webhook",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        # Discord 限长：content 2000、卡片 description 4096、title 256；日报这类长内容截断，而不是被它回 400
+        body = {"content": plain(msg)[:2000],
+                "embeds": [{"title": msg["title"][:256], "description": _md(msg)[:4096],
+                            "color": _DISCORD_COLORS.get(msg["level"], _DISCORD_COLORS["info"])}]}
+        status, text, reply = _post(settings.get("discord_webhook"), json_body=body, transport=transport)
+        if status not in (200, 204):        # 成功回 200（带消息 JSON）或 204（空响应体）
+            raise _http_failure(status, _discord_error(reply, text))
+        return "Discord 消息已发送"
+
+
+class SlackChannel(Channel):
+    key, name, icon = "slack", "Slack", "inbox"
+    hint = "Slack 里建的 Incoming Webhook，往指定频道发一条文本消息"
+    fields = (("slack_webhook", "Webhook 地址", "https://hooks.slack.com/services/…/…/…"),)
+    required = ("slack_webhook",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        status, text, _ = _post(settings.get("slack_webhook"), json_body={"text": plain(msg)}, transport=transport)
+        # 成功回 200 + 纯文本 ok；失败是 4xx + 一句错误码（no_hook_found / invalid_token / hook_disabled …）
+        if status != 200:
+            raise _http_failure(status, text)
+        if text.strip() != "ok":
+            raise SendError(f"Slack 返回了：{text[:160]}")
+        return "Slack 消息已发送"
+
+
+# 企业微信应用的 access_token：有效 2 小时，按 CorpID 缓存在进程里，过期前一分钟作废
+_WECOM_API = "https://qyapi.weixin.qq.com/cgi-bin"
+_WECOM_TOKENS: dict = {}      # corp_id → [access_token, 过期时刻, secret 的指纹]
+_WECOM_LOCK = threading.Lock()
+# 发消息回这几个 errcode 说明 access_token 过期 / 作废：丢掉缓存重新取一次再发
+_WECOM_TOKEN_BAD = (40014, 42001, 41001, 40001)
+_WECOM_BUSY = (-1, 45009)     # 系统繁忙 / 调用频率超限：稍后重试可能就好；其余 errcode 都是配置问题
+
+
+def _wecom_error(what: str, status: int, reply: dict, text: str) -> SendError:
+    """企业微信接口的错误。errcode 光看文本分不出配置错还是系统繁忙，由这里判；没有 errcode（网关 5xx / 不是 JSON）按 HTTP 状态算。"""
+    code = reply.get("errcode")
+    permanent = (code not in _WECOM_BUSY if code is not None
+                 else 400 <= status < 500 and status not in (408, 429))
+    where = f"errcode {code}" if code is not None else f"HTTP {status}"
+    return SendError(f"企业微信应用{what}（{where}）：{reply.get('errmsg') or text[:200]}", permanent=permanent)
+
+
+def _wecom_token(transport=None) -> str:
+    """取 access_token，按 CorpID 缓存到过期前一分钟。
+
+    取 token 的请求放在锁里发：几个任务同时发消息也只取一次（企业微信那边取太勤，旧 token 会提前作废）。
+    secret 改过（指纹变了）就重新取。错误说明里不能带 secret。
+    """
+    corp, secret = settings.get("wecom_corp_id"), settings.get("wecom_secret")
+    mark = hashlib.sha256(secret.encode()).hexdigest()[:16]
+    with _WECOM_LOCK:
+        cached = _WECOM_TOKENS.get(corp)
+        if cached and cached[2] == mark and cached[1] > time.time():
+            return cached[0]
+        query = urllib.parse.urlencode({"corpid": corp, "corpsecret": secret})
+        try:
+            status, text, reply = _post(f"{_WECOM_API}/gettoken?{query}", method="GET", transport=transport)
+        except Exception as e:      # 网络异常：这个请求的地址里带着 secret，异常原文不能原样进错误说明
+            raise SendError(f"{type(e).__name__}: {e}".replace(secret, "***"), permanent=False) from None
+        _WECOM_TOKENS.pop(corp, None)
+        if status != 200 or reply.get("errcode", 0) != 0 or not reply.get("access_token"):    # 成功时不带 errcode
+            raise _wecom_error("取 access_token 失败", status, reply, text)
+        _WECOM_TOKENS[corp] = [reply["access_token"], time.time() + max(int(reply.get("expires_in") or 0) - 60, 0), mark]
+        return reply["access_token"]
+
+
+class WecomAppChannel(Channel):
+    key, name, icon = "wecom_app", "企业微信应用", "users"
+    hint = "企业微信自建应用（不是群机器人）：用 CorpID + AgentId + Secret 取 access_token 后给成员发消息"
+    fields = (("wecom_corp_id", "企业 ID（CorpID）", "在「我的企业」页，形如 ww…"),
+              ("wecom_agent_id", "应用 AgentId", "纯数字，在应用详情页"),
+              ("wecom_secret", "应用 Secret", "应用详情页的 Secret"),
+              ("wecom_to_user", "接收人（可选）", "成员 UserID，多个用 | 分隔；留空发给 @all"))
+    required = ("wecom_corp_id", "wecom_agent_id", "wecom_secret")
+
+    def send(self, msg: dict, transport=None) -> str:
+        body = {"touser": settings.get("wecom_to_user") or "@all", "msgtype": "text",
+                "agentid": int(settings.get("wecom_agent_id")), "text": {"content": plain(msg)}}
+        for retry in range(2):
+            status, text, reply = _post(f"{_WECOM_API}/message/send?access_token={_wecom_token(transport)}",
+                                        json_body=body, transport=transport)
+            if status == 200 and reply.get("errcode") == 0:
+                return "企业微信应用消息已发送"
+            if reply.get("errcode") in _WECOM_TOKEN_BAD and not retry:
+                _WECOM_TOKENS.pop(settings.get("wecom_corp_id"), None)      # token 过期 / 作废：重新取一次再发
+                continue
+            raise _wecom_error("消息发送失败", status, reply, text)
+        raise AssertionError("unreachable")
+
+
+class NtfyChannel(Channel):
+    key, name, icon = "ntfy", "ntfy", "bell"
+    hint = "手机装 ntfy App 订阅同一个话题就能收到：官方服务器填 https://ntfy.sh/话题名，自建填自己的地址"
+    fields = (("ntfy_url", "推送地址", "https://ntfy.sh/你的话题名"),
+              ("ntfy_token", "访问令牌（可选）", "话题设置了保留、或自建服务器要鉴权时填"))
+    required = ("ntfy_url",)
+
+    def send(self, msg: dict, transport=None) -> str:
+        headers = {"Authorization": f"Bearer {settings.get('ntfy_token')}"} if settings.get("ntfy_token") else {}
+        status, text, reply = _post(
+            settings.get("ntfy_url"),
+            json_body={"title": msg["title"], "message": "\n".join(msg["lines"]),
+                       "tags": ["white_check_mark" if msg["level"] == "info" else "warning"]},
+            headers=headers, transport=transport)
+        if not 200 <= status < 300:
+            raise _http_failure(status, reply.get("error") or text)
+        return "ntfy 消息已发送"
+
+
 CHANNELS = (EmailChannel(), FeishuChannel(), WecomChannel(), DingTalkChannel(), PushPlusChannel(),
-            ServerChanChannel(), BarkChannel(), TelegramChannel(), WebhookChannel())
+            ServerChanChannel(), BarkChannel(), TelegramChannel(), WebhookChannel(),
+            DiscordChannel(), SlackChannel(), WecomAppChannel(), NtfyChannel())
 
 
 def channel(key: str) -> Channel | None:

@@ -618,7 +618,7 @@ def test_notify_config_and_test_api(client, wire):
     fake = wire({("POST", "/aic"): [(200, {"ok": True})]})
     cfg = client.get("/api/notify/config").json()
     assert [c["key"] for c in cfg["channels"]] == ["email", "feishu", "wecom", "dingtalk", "pushplus", "serverchan",
-                                                   "bark", "telegram", "webhook"]
+                                                   "bark", "telegram", "webhook", "discord", "slack", "wecom_app", "ntfy"]
     assert cfg["events"]["daily_report"] is True and cfg["daily_report_time"] == "21:30"
     assert [g["key"] for g in cfg["event_groups"]] == ["expire", "checkin_failed", "no_session", "restricted",
                                                        "cred_expiring", "gateway", "daily_report"]

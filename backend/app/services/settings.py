@@ -11,10 +11,14 @@ import re
 from .. import config, db, security
 
 TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_api_host", "telegram_proxy",
-             "daily_report_time", "auto_backup_time")
+             "daily_report_time", "auto_backup_time",
+             # F21：企业微信应用、Bark 分组
+             "wecom_corp_id", "wecom_agent_id", "wecom_to_user", "bark_group")
 SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhook", "dingtalk_access_token",
                "dingtalk_secret", "pushplus_token", "serverchan_sendkey", "bark_url", "telegram_token",
-               "webhook_url", "webhook_token")
+               "webhook_url", "webhook_token",
+               # F21：Discord / Slack / ntfy 的地址本身就是凭据，和企业微信应用 Secret 一样加密落库、不回显
+               "discord_webhook", "slack_webhook", "wecom_secret", "ntfy_url", "ntfy_token")
 # 整数键 → 允许的取值范围
 RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critical_days": (0, 3650),
           "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60),
@@ -71,6 +75,16 @@ _PATTERNS = {
     "webhook_url": (r"^https?://\S+$", "Webhook 地址要以 http:// 或 https:// 开头"),
     "daily_report_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "日报时间要是「HH:MM」形式"),
     "auto_backup_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "自动备份时间要是「HH:MM」形式（留空关闭）"),
+    # F21 更多渠道
+    "discord_webhook": (r"^https://[0-9A-Za-z.-]+(:[0-9]{1,5})?/api/webhooks/\S+$",
+                        "Discord Webhook 必须是 https://…/api/webhooks/… 形式的地址"),
+    "slack_webhook": (r"^https://hooks\.slack\.com/\S+$", "Slack Webhook 必须是 https://hooks.slack.com/ 开头的地址"),
+    "wecom_corp_id": (r"^[0-9A-Za-z_-]+$", "企业 ID（CorpID）只含字母、数字、- 和 _"),
+    "wecom_agent_id": (r"^[0-9]+$", "企业微信应用的 AgentId 是纯数字"),
+    "wecom_secret": (r"^\S+$", "企业微信应用的 Secret 不能带空格"),
+    "wecom_to_user": (r"^[0-9A-Za-z_.@|+-]+$", "接收人填成员 UserID，多个用 | 分隔；留空发给所有人"),
+    "ntfy_url": (r"^https?://[0-9A-Za-z.-]+(:[0-9]{1,5})?/\S+$", "ntfy 地址要带话题名，形如 https://ntfy.sh/话题名"),
+    "ntfy_token": (r"^\S+$", "ntfy token 不能带空格"),
 }
 
 
