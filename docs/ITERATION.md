@@ -35,7 +35,7 @@
 - [x] **F05 + F54 跨域合池（策略部分）** — P1 / M — 已完成（2026-12-19）：`gateway_cross_domain` 三档（`merge` 默认 / `cn_first` / `off`），`pool.edition_of` 从凭据判国内 / 国际，候选与账号池健康带 `edition`，面板「调度设置」下拉。`tests/test_gateway.py` 6 项 + 浏览器冒烟 8 项（REAL-WORLD 第 66 条）。**F54 的 IPv4 / IPv6 地址族多池未做**（需真实网络条件），已记进 BACKLOG 🟡 与第 7 节
 - [x] **F74 桌面通知** — P2 / S — 已完成（2026-12-19，提交 `a1b3c8a`）：后端 `services/device.py` 在桌面壳下写一行 `AIC_NOTIFY` 协议，Tauri 壳收到后用 `tauri-plugin-notification` 弹系统通知。`tests/test_device_notify.py` 7 项、全量 1068 项；`cargo build` 通过、`cargo test` 1 项；用 `desktop_main.py` 子进程核对协议（REAL-WORLD 第 67 条）。未验证：通知没在真实桌面上弹出来看过。
 - [ ] **F79 网站 i18n（简中 / English）** — P2 / M — 前端文案抽 key，先英文化核心页面。
-- [ ] **F73 桌面托盘** — P1 / M — Tauri 2 tray builder（打开面板 / 立即签到 / 退出）；本机无 Rust 工具链时同上标注。
+- [x] **F73 桌面托盘** — P1 / M — 已完成到 🟡（2026-12-19）：Tauri 2 `tray-icon`，菜单「打开面板 / 立即签到 / 退出」，关窗收进托盘；只在 Windows / macOS 目标启用。`cargo build` / `cargo test` 通过；一次性标识的调试壳在 Windows 上实际跑过关窗收起、左键显示、菜单三项（REAL-WORLD 第 68 条）。「账号状态浮窗」没做；macOS / Linux 未验证。
 - [ ] **F100 Android 登录 WebView** — P1 / M — 可实现；真机验收单列「未验证」。
 - [ ] **F12 后续：任务执行队列的实时进度** — P2 / M — 定时任务在面板里手动「立即执行」时，逐个动作 / 账号推送进度（可复用 `/api/checkins/run-stream` 的做法与进度弹窗）；先看 `task_service.run_task` 能不能边跑边回调，补单测。
 - [x] **手机宽度下账号页横向溢出** — P2 / S — 已修（`51f7534` 并入：窄屏操作按钮组换行、表格只在自身滚动）。2026-12-19 04:16 复核：390px 视口下账号页 `scrollWidth` = 视口宽（380），没有元素伸出右边，截图核对；只看了浅色主题。
@@ -58,10 +58,11 @@
 
 - 完成：
   - F74 桌面通知（`app/services/device.py`、`desktop_main.py` 协议说明、`desktop-tauri/src-tauri` 的 Cargo.toml / backend.rs / main.rs）。
+  - F73 桌面托盘（`desktop-tauri/src-tauri` 的 Cargo.toml / main.rs）：托盘菜单、关窗收进托盘、托盘「立即签到」让面板点顶栏按钮、「退出」回收后端。
   - 复核「手机宽度下账号页横向溢出」：`51f7534` 已修，390px 下不再横向滚动。
-- 进行中（子代理，各自在独立工作树里）：F100 Android 登录 WebView、F12 后续 任务执行实时进度；主控接着做 F73 桌面托盘、F79 i18n。
-- 验证证据：`python -m pytest tests -q` → 1068 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 7 项；`cargo build` / `cargo test`（debug）通过；REAL-WORLD 第 67 条。
-- 未验证 / 遗留：F74 的系统通知没有在真实桌面上弹出来看过（壳会用真实桌面数据目录，不能拿它来跑）；macOS / Linux、点通知回到窗口没做。
+- 进行中：F100 Android 登录 WebView、F12 后续 任务执行实时进度（子代理做到一半时账号额度用尽退出，半成品留在工作树 `C:\code\zcode\aic-wt\f100` / `f12q`，分支 `aicr4-f100` / `aicr4-f12q`，主控接手收尾）；之后 F79 i18n。
+- 验证证据：`python -m pytest tests -q` → 1068 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 7 项；`cargo build` / `cargo test`（debug）通过；REAL-WORLD 第 67–68 条（系统通知与托盘都在一次性标识的调试壳上实际跑过）。
+- 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F73 的「账号状态浮窗」没做。
 
 ### 第三轮（2026-12-19 起）
 
@@ -112,7 +113,8 @@
 - **`verify_panel.py` 要在 `verify_docker.py` 之后跑**：它最后一步要看到 `verify_docker` 建出的 `p12user`；只跑前者会报「管理员页读到测试用户」失败，不是回归。
 - **种子数据不放演示账号**：`seed.py` 的 `SAMPLES` 为空，冒烟 / 手测要的演示账号得自己加（凭据 `{"mock": true, "points": …}`，走不出网的 Mock 适配器）；不要拿真实形状的账号做批量签到。
 - **线程池里的 owner 作用域**：接口包装里的 `db.owner_scope` 只在 `run_in_threadpool(fn)` 期间有效；离开它继续干活的代码（SSE 生成器、后台线程）要凭 `request_owner(request)` 每段重新绑定，`with` 不能跨 `yield` 持有（下一段可能换线程）。
-- **桌面壳（Tauri）不能在本机直接运行验证**：`app_data_dir()` 是 `%APPDATA%\com.aicontrol.desktop\data`（真实数据目录），所以壳里的功能只做到 `cargo build` / `cargo test`，运行表现要标「未验证」。本机 Rust 工具链与 rsproxy 镜像是通的（`~/.cargo/config.toml`）；依赖的 API 以 `~/.cargo/registry/src/*/tauri-2.13.0` 等源码为准，别凭印象写（通知插件 2.8.1 的 `init()` 不带参数，网上常见的是旧版写法）。
+- **桌面壳（Tauri）在本机的验证办法**：默认标识的数据目录是 `%APPDATA%\com.aicontrol.desktop\data`（真实数据），不能直接跑；用 `TAURI_CONFIG='{"identifier":"com.aicontrol.desktop.scratchr4"}' cargo build` 构建一次性标识的调试壳，数据落到单独的临时目录，测完删目录、再 `cargo build` 回正常标识（壳还开着时 exe 被占用，编译会报「拒绝访问」）。本机 Rust 工具链与 rsproxy 镜像是通的（`~/.cargo/config.toml`）；依赖的 API 以 `~/.cargo/registry/src/*/tauri-2.13.0` 等源码为准，别凭印象写（通知插件 2.8.1 的 `init()` 不带参数，网上常见的是旧版写法）。自动化托盘：模拟鼠标在 Win11 的托盘溢出区里不生效；右键菜单可以直接给托盘窗口（类名 `tray_icon_app`）发 `6002` 消息、`lParam=WM_RBUTTONUP`。UI Automation 对整个桌面做 Descendants 查找会卡住几十秒到几分钟，只在具体窗口 / 菜单里找。
+- **本机 git 可能报 `unable to parse command-line config`**：环境里 `GIT_CONFIG_COUNT=10` 但缺 `GIT_CONFIG_VALUE_0`（2026-12-19 05:05 起，来自宿主环境），每条 git 命令前加 `GIT_CONFIG_COUNT=0` 即可；不要去改系统环境变量。
 
 ## 8. 每轮收工清单
 
