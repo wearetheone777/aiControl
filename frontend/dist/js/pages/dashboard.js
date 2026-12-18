@@ -35,9 +35,9 @@ async function pageDashboard() {
       ${change ? `两周内${change > 0 ? '多了 ' + change : '少了 ' + Math.abs(change)} 分。` : ''}</p>`
     : `${emptyBlock('还没有余额快照', 'coins')}<p class="hint" style="text-align:center">给账号加一个「刷新余额」动作，或在任务里勾上它，就会开始记录每天的真实余额。</p>`;
 
-  // F78 首页卡片显隐：被隐藏的卡片直接不出现在 HTML 里（偏好存 localStorage）
+  // F78 首页卡片显隐：被隐藏的卡片直接不出现在 HTML 里（偏好存 localStorage）；排序在下面按 dashCardOrder() 放进同一个网格
   const show = dashCardVisible;
-  const statsHtml = show('stats') ? `<div class="stats">
+  const statsHtml = show('stats') ? `<div class="stats wide">
         ${statCard('账号总数', 'user', '', d.accounts.total, `启用中 ${d.accounts.active}`)}
         ${statCard('今日签到成功', 'tasks', 'ok', t.success, `已签到 ${t.already} · 失败 ${t.failed}`)}
         ${statCard('今日获得积分', 'coins', 'accent', '+' + t.gained_points, `流水累计 ${t.ledger_points}`)}
@@ -52,8 +52,6 @@ async function pageDashboard() {
           <div class="card-h"><span class="card-title">近 14 日余额</span><span class="card-hint">全部账号合计</span></div>
           <div class="card-b">${balanceCard}</div>
         </div>`;
-  const chartsRow = (show('trend') || show('balance'))
-    ? `<div class="grid-2">${show('trend') ? trendCard : ''}${show('balance') ? balanceCardHtml : ''}</div>` : '';
   const todoCard = `<div class="card">
           <div class="card-h"><span class="card-title">待办</span><span class="card-hint">${todos.count ? todos.count + ' 项要处理' : '出问题时才出现'}</span>
             <button class="btn sm ghost" data-act="go" data-arg="settings" style="margin-left:auto">通知设置</button></div>
@@ -63,19 +61,20 @@ async function pageDashboard() {
           <div class="card-h"><span class="card-title">即将过期</span><span class="card-hint">按剩余天数排序</span></div>
           <div class="card-b" style="padding-top:4px">${expRows}${more}</div>
         </div>`;
-  const listsRow = (show('todo') || show('expiring'))
-    ? `<div class="grid-2">${show('todo') ? todoCard : ''}${show('expiring') ? expiringCard : ''}</div>` : '';
-  const stripHtml = show('tasks') ? `<div class="card strip">
+  const stripHtml = show('tasks') ? `<div class="card strip wide">
         <span class="strip-item">任务总数<b>${d.tasks.total}</b></span>
         <span class="strip-item">启用中<b>${d.tasks.enabled}</b></span>
         <span class="strip-item">上次执行<b>${d.tasks.last_run ? fmtDT(d.tasks.last_run) : '尚未运行'}</b></span>
         <button class="btn sm" data-act="go" data-arg="tasks" style="margin-left:auto">查看任务</button>
       </div>` : '';
-  const allHidden = !statsHtml && !chartsRow && !listsRow && !stripHtml
-    ? `<div class="card"><div class="card-b">${emptyBlock('首页卡片都已隐藏', 'inbox')}
-        <p class="hint" style="text-align:center">到「通知与平台 → 外观 → 首页卡片」里可以把它们重新打开。</p></div></div>` : '';
+  // F78 排序：六块按设置的先后放进同一个两列网格，指标卡和任务条占满整行；全部隐藏时给兜底提示
+  const blocks = { stats: statsHtml, trend: show('trend') ? trendCard : '', balance: show('balance') ? balanceCardHtml : '',
+    todo: show('todo') ? todoCard : '', expiring: show('expiring') ? expiringCard : '', tasks: stripHtml };
+  const shown = dashCardOrder().map(key => blocks[key]).filter(Boolean);
+  const allHidden = shown.length ? '' : `<div class="card"><div class="card-b">${emptyBlock('首页卡片都已隐藏', 'inbox')}
+        <p class="hint" style="text-align:center">到「通知与平台 → 外观 → 首页卡片」里可以把它们重新打开。</p></div></div>`;
   return {
-    html: `${statsHtml}${chartsRow}${listsRow}${stripHtml}${allHidden}`,
+    html: shown.length ? `<div class="dash-grid">${shown.join('')}</div>` : allHidden,
     after: () => {
       renderChart(document.getElementById('trend-chart'),
         d.trend.map(x => ({ label: x.date.slice(5), value: x.success })));

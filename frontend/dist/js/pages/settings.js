@@ -294,11 +294,33 @@ function appearanceCard() {
       <div class="pills">${APPEARANCE_DENSITIES.map(([key, name]) => chip('density', key, name)).join('')}</div>
       <div class="section-h" style="margin-top:16px"><span>字体大小</span><span class="card-hint">整页等比缩放（小 94% / 标准 / 大 108%）</span></div>
       <div class="pills">${APPEARANCE_FONTS.map(([key, name]) => chip('font', key, name)).join('')}</div>
-      <div class="section-h" style="margin-top:16px"><span>首页卡片</span><span class="card-hint">点一下显示 / 隐藏总览页的对应卡片（只存在这台设备）</span></div>
-      <div class="pills">${DASH_CARDS.map(([key, label]) => `<button class="chip chip-btn${dashCardVisible(key) ? ' active' : ''}"
-        type="button" data-act="toggle-dash-card" data-arg="${key}">${esc(label)}</button>`).join('')}</div>
+      <div class="section-h" style="margin-top:16px"><span>首页卡片</span><span class="card-hint">点一下显示 / 隐藏总览页的对应卡片，箭头调整先后（只存在这台设备）</span></div>
+      <div class="pills" id="dash-pills">${dashCardsListHtml().pills}</div>
+      <div class="hint" style="margin-top:10px">显示顺序（从上到下）</div>
+      <div class="dash-order" id="dash-order">${dashCardsListHtml().order}</div>
     </div>
   </div>`;
+}
+
+// F78 首页卡片的开关与排序：开关跟着显示顺序排；排序列表两端的方向键不可点
+function dashCardsListHtml() {
+  const name = key => (DASH_CARDS.find(([k]) => k === key) || [, key])[1];
+  const order = dashCardOrder();
+  const arrow = (key, dir, label, off) => `<button type="button" class="btn sm ghost" data-act="dash-card-move" data-arg="${key}"
+    data-dir="${dir}" aria-label="${label}${name(key)}" title="${label}${name(key)}"${off ? ' disabled' : ''}>${dir === 'up' ? '↑' : '↓'}</button>`;
+  return {
+    pills: order.map(key => `<button class="chip chip-btn${dashCardVisible(key) ? ' active' : ''}" type="button"
+      data-act="toggle-dash-card" data-arg="${key}">${esc(name(key))}</button>`).join(''),
+    order: order.map((key, i) => `<span class="dash-order-item${dashCardVisible(key) ? '' : ' off'}">${i + 1}. ${esc(name(key))}
+      ${arrow(key, 'up', '上移', i === 0)}${arrow(key, 'down', '下移', i === order.length - 1)}</span>`).join(''),
+  };
+}
+
+function syncDashCards() {
+  const parts = dashCardsListHtml();
+  const pills = document.getElementById('dash-pills'), order = document.getElementById('dash-order');
+  if (pills) pills.innerHTML = parts.pills;
+  if (order) order.innerHTML = parts.order;
 }
 
 // F88 诊断包：doctor 自检报告 + 脱敏配置快照 + 数据统计 + 健康快照打成一个 zip

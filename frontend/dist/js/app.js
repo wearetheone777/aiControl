@@ -670,6 +670,17 @@ const ACT = {
     el.classList.toggle('active', !hidden.has(key));
     toast((hidden.has(key) ? '已隐藏：' : '已显示：') + found[1]);
   },
+  // F78 首页卡片排序：在显示顺序里上移 / 下移一位，只重画开关和排序列表（下次回总览页生效）
+  'dash-card-move': el => {
+    const key = el.dataset.arg, dir = el.dataset.dir === 'up' ? -1 : 1;
+    const order = dashCardOrder(), i = order.indexOf(key), j = i + dir;
+    const found = DASH_CARDS.find(([k]) => k === key);
+    if (!found || i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j], order[i]];
+    try { localStorage.setItem('aic_dash_order', JSON.stringify(order)); } catch (e) {}
+    syncDashCards();
+    toast((dir < 0 ? '已上移：' : '已下移：') + found[1]);
+  },
   // F87 存储清理：确认后删过期数据（回收站超期账号 / 7 天前截图 / 90 天前网关用量 / 超出的自动备份）
   'cleanup-storage': el => {
     if (!confirm('清理过期数据？会彻底删除回收站超期账号、7 天前截图、90 天前网关用量和超出的自动备份，不能恢复。')) return;
@@ -1086,6 +1097,16 @@ function hiddenDashCards() {
   } catch (e) { return []; }
 }
 function dashCardVisible(key) { return !hiddenDashCards().includes(key); }
+// F78 首页卡片排序（localStorage：aic_dash_order = 卡片 key 的显示顺序）。没记录过或不认识的 key 按默认顺序补在后面
+function dashCardOrder() {
+  const keys = DASH_CARDS.map(([k]) => k);
+  let saved = [];
+  try {
+    const raw = JSON.parse(localStorage.getItem('aic_dash_order') || '[]');
+    saved = Array.isArray(raw) ? raw.filter(x => keys.includes(x)) : [];
+  } catch (e) { saved = []; }
+  return [...new Set(saved), ...keys.filter(k => !saved.includes(k))];
+}
 // F71 全局搜索入口：顶部按钮与 Ctrl+K / ⌘K
 document.getElementById('btn-search').addEventListener('click', () => openGlobalSearch());
 document.addEventListener('keydown', e => {
