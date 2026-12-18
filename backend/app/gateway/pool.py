@@ -11,11 +11,15 @@
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import random
+import secrets
 import threading
 import time
-from datetime import timedelta
+import uuid
+from datetime import datetime, timedelta
 
 from .. import config, db, security
 from ..adapters.credentials import timestamp
@@ -78,6 +82,49 @@ def _reset() -> None:
 
 def _now() -> float:
     return time.time()
+
+
+# ---------------------------------------------------------------- F45 派生会话 id
+_fallback_secret: bytes | None = None
+
+
+def _server_secret() -> bytes:
+    """HMAC 用的服务端密钥：就是本机的凭据加密密钥（data/.secret.key），换机器 / 重置数据目录后随之更换。
+
+    读不到（极少数环境）时退回进程级随机密钥：派生出的 id 重启后会变，只是粘连表失效一次，无伤大雅。
+    """
+    global _fallback_secret
+    try:
+        security._fernet()                                  # 首次运行时密钥文件是懒生成的，先确保它在
+        return config.SECRET_KEY_PATH.read_bytes().strip()
+    except OSError:
+        if _fallback_secret is None:
+            _fallback_secret = secrets.token_bytes(32)
+        return _fallback_secret
+
+
+def derive_session_id(key_id: int, hint: str) -> str:
+    """客户端没带会话标识时，由（Key id, 线索, 本地日期）派生一个稳定的 UUID v7 当会话 id（F45）。
+
+    布局是标准 v7：48 位 unix 毫秒 | 版本 7 | 12 位"随机" | 变体 10 | 62 位"随机"。"随机"位其实取自
+    HMAC-SHA256(服务端密钥, "Key id:日期:线索") 的截断，所以同一个 Key + 同一个终端用户当天每次都得到
+    完全相同的 id，粘连表才命中；换一个 Key 或换一个用户，id 就不同。
+
+    为什么要带 Key id 和密钥：线索（user_id / 请求头 / 系统提示词）都是调用方写的，不签名的话，
+    拿着别的 Key 的人故意用同样的线索就能把别人的会话钉到自己选的账号上。
+
+    为什么要带本地日期：同一个人一直用下去，id 每天换一次，不会永久钉死在同一个账号上——
+    哪个账号都会被用完 / 冷却，按天轮一下更均匀。时间戳位因此取当天零点的毫秒数（而不是此刻），
+    否则同一分钟的两次请求 id 就不一样了，粘连无从谈起；按天零点也仍然是个合法、可排序的 v7。
+    """
+    today = config.now()
+    stamp = today.replace(hour=0, minute=0, second=0, microsecond=0)
+    digest = hmac.new(_server_secret(), f"{int(key_id or 0)}:{today:%Y-%m-%d}:{hint}".encode("utf-8"),
+                      hashlib.sha256).digest()
+    value = (((int(stamp.timestamp() * 1000) & ((1 << 48) - 1)) << 80) | (0x7 << 76)
+             | ((int.from_bytes(digest[:2], "big") & 0x0FFF) << 64) | (0b10 << 62)
+             | (int.from_bytes(digest[2:10], "big") & ((1 << 62) - 1)))
+    return str(uuid.UUID(int=value))
 
 
 # ---------------------------------------------------------------- 冷却与熔断
@@ -340,8 +387,14 @@ def pick(pool: str, key_row: dict | None = None, model: str = "", session_key: s
         if not ready:
             return None
         sticky = _load()["sticky"].get(session_key) if session_key else None
+        busy_sticky = False
         if sticky and _usable(sticky, pool, key_row):
-            return {"id": int(sticky["account_id"]), "alias": "", "platform": pool, "sticky": True}
+            account_id = int(sticky["account_id"])
+            if _inflight.get(account_id, 0) < int(gw.get("gateway_account_concurrency") or 1):
+                return {"id": account_id, "alias": "", "platform": pool, "sticky": True}
+            # 粘住的账号正忙：这次降级换一个，但不动原来的粘连记录（账号空出来后还回到它）。
+            # 不这样的话上层会反复选中同一个占不到名额的账号，卡死在那里
+            busy_sticky = True
         options = candidates(pool, key_row, model)
         if not options:
             return None
@@ -354,13 +407,15 @@ def pick(pool: str, key_row: dict | None = None, model: str = "", session_key: s
             chosen = _pick_p2c(free)
         else:
             chosen = free[0] if free else min(options, key=lambda item: (item["inflight"], item["id"]))
-        if session_key:
+        if session_key and not busy_sticky:
             _load()["sticky"][session_key] = {"account_id": chosen["id"], "pool": pool, "until": _now()
                                               + int(gw.get("gateway_sticky_minutes") or 0) * 60}
             _trim_sticky()
             _save()
         if strategy == "round":
-            _load().setdefault("round", {})[pool] = int(_load()["round"].get(pool, 0)) + 1
+            # 赋值右边先求值：得先 setdefault 再取，否则轮询计数第一次用（state 里还没有 round）就 KeyError
+            rounds = _load().setdefault("round", {})
+            rounds[pool] = int(rounds.get(pool, 0)) + 1
             _save()
         return chosen
 

@@ -30,6 +30,30 @@ function gatewayHead(state) {
   </div>`;
 }
 
+// F51 自定义出站请求头：面板上一行一个「Name: value」，保存时转成 JSON 对象；直接写 JSON 对象也认
+const headerLines = headers => Object.entries(headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+function parseHeaderLines(text) {
+  text = (text || '').trim();
+  if (!text) return {};
+  if (text[0] === '{') return JSON.parse(text);              // 写的是 JSON：格式不对就直接报错，不去猜
+  const out = {};
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const at = line.indexOf(':');
+    if (at < 1) throw new Error('出站请求头每行写成「Name: value」');
+    out[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  return out;
+}
+
+async function addPrivacyHeaders(btn) {
+  try {
+    await withLoading(btn, () => API.post('/api/gateway/privacy-headers'));
+    toast('已加上禁止训练头（X-Private-Data）');
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
 function gatewaySettings(state) {
   const s = state.settings;
   const num = (key, label, hint) => `<label class="field">${esc(label)}
@@ -59,6 +83,11 @@ function gatewaySettings(state) {
         <span class="card-hint">留空表示允许所有来源；填 IP 或 CIDR（逗号分隔，如 192.168.1.0/24），只放行列表里的来源</span></div>
       <label class="field">网关来源 IP 白名单
         <input data-gw="gateway_ip_allowlist" value="${esc((s.gateway_ip_allowlist || []).join(', '))}" placeholder="留空不限，例如 127.0.0.1, 192.168.1.0/24"></label>
+      <div class="section-h" style="margin-top:18px"><span>自定义出站请求头</span>
+        <span class="card-hint">随每个上游请求额外带上的 HTTP 头；上游适配器已经设置的同名头不会被覆盖</span></div>
+      <label class="field">出站请求头（一行一个「Name: value」，也可以写 JSON 对象；典型用法是 X-Private-Data 这类"不要拿我的对话去训练"的隐私头）
+        <textarea data-gw="gateway_extra_headers" rows="3" placeholder="X-Private-Data: true">${esc(headerLines(s.gateway_extra_headers))}</textarea></label>
+      <button class="btn" type="button" data-gw-privacy>${Icon('check', 14)}加上禁止训练头</button>
       <div class="section-h" style="margin-top:18px"><span>模型路由</span>
         <span class="card-hint">把公开模型名指到某个池并（可选）改写上游模型名；优先于跨池顺序，也列在 /v1/models</span></div>
       <div id="gw-routes">${routes.length ? routes.map(([model, target]) => {
@@ -301,6 +330,8 @@ async function pageGateway() {
       } else if (root) {
         root.innerHTML = '';
       }
+      // F51 预设按钮不走 app.js 的动作表：页面自己绑
+      document.querySelector('#content [data-gw-privacy]')?.addEventListener('click', ev => addPrivacyHeaders(ev.currentTarget));
     } };
 }
 
@@ -355,6 +386,8 @@ async function saveGateway(btn) {
     const key = input.dataset.gw;
     if (key === 'gateway_pool_order' || key === 'gateway_ip_allowlist') {
       body[key] = input.value.split(/[,，\s]+/).filter(Boolean);
+    } else if (key === 'gateway_extra_headers') {
+      try { body[key] = parseHeaderLines(input.value); } catch (err) { return toast(err.message, 'err'); }
     } else if (key === 'gateway_strategy') {
       body[key] = input.value;
     } else {

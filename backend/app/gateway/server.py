@@ -172,7 +172,7 @@ async def _dispatch(request, protocol: str) -> Response:
     try:
         key = authorize(request)
         body = await _json(request)
-        req = internal.normalize(body, protocol)
+        req = internal.normalize(body, protocol, request.headers)
     except internal.BadRequest as e:
         return _error(protocol, str(e), "invalid_request", 400)
     except keys.KeyAuthError as e:
@@ -185,6 +185,9 @@ async def _dispatch(request, protocol: str) -> Response:
         req.upstream_model = route["model"]          # 上游用真实模型名；响应与用量仍记公开模型名
     if not keys.allows_model(key, req.model, req.pool):
         return _error(protocol, f"这个网关 Key 不允许使用模型：{req.model}", "model_not_allowed", 403)
+    if req.session_hint:
+        # F45：客户端没带会话标识——按 Key + 线索派生稳定 id，同一个终端用户的请求才会粘在同一个账号上
+        req.session_key = pool.derive_session_id((key or {}).get("id"), req.session_hint)
     if req.pool and req.pool in upstreams.available_pools() and not keys.allows_pool(key, req.pool):
         return _error(protocol, f"这个网关 Key 不允许使用池：{req.pool}", "pool_not_allowed", 403)
     owner = _owner_of(key)
@@ -222,6 +225,23 @@ async def _dispatch(request, protocol: str) -> Response:
     return _error(protocol, f"网关没有可用账号：{last['message']}", "no_available_account", 503)
 
 
+# 这些头由 HTTP 客户端 / 上游签名管着，不允许从面板里塞（改了会破坏签名或请求本身）
+RESERVED_OUTBOUND_HEADERS = {"host", "content-length", "transfer-encoding", "connection"}
+
+
+def _with_extra_headers(headers: dict) -> dict:
+    """F51：补上面板配置的自定义出站头（如 X-Private-Data）。
+
+    上游适配器已经设置的同名头一律不覆盖（大小写不敏感）：Authorization、签名过的头、协议必需的头
+    都以适配器为准。适配器设置的头放在后面，即使同名也是适配器的值生效。
+    """
+    extra = gw.extra_headers()
+    if not extra:
+        return headers
+    taken = {str(name).lower() for name in headers} | RESERVED_OUTBOUND_HEADERS
+    return {name: value for name, value in extra.items() if name.lower() not in taken} | dict(headers)
+
+
 async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str, key) -> dict:
     """对一个账号试一次。返回 {"response": Response|None} 或失败信息 + 处置决定。
 
@@ -239,6 +259,7 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
                 prepared = await upstream.prepare_async(ctx, req)
             else:
                 prepared = upstream.prepare(ctx, req)
+            prepared.headers = _with_extra_headers(prepared.headers)
         except upstreams.UpstreamError as e:
             pool.release(account_id)
             return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, e)

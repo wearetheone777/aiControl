@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 
 from .. import config, db
 
@@ -18,7 +19,7 @@ KNOWN_POOLS = ("workbuddy", "trae", "qoder", "codearts", "badazi")
 KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
         "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
         "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds",
-        "gateway_ip_allowlist", "gateway_probe_minutes")
+        "gateway_ip_allowlist", "gateway_probe_minutes", "gateway_extra_headers")
 DEFAULTS = {
     "gateway_enabled": False,
     "gateway_strategy": "expire",
@@ -33,7 +34,36 @@ DEFAULTS = {
     "gateway_ip_allowlist": [],          # 允许访问网关的来源 IP / CIDR，空表示不限
     # F46 冷却自动测活：每 N 分钟对冷却中的账号做一次只读探测，登录态恢复了就提前放回池子；0 = 关闭
     "gateway_probe_minutes": 30,
+    # F51 对话隐私头：随每个上游请求带上的自定义头（头名 → 值），如 X-Private-Data；上游已设置的同名头不覆盖
+    "gateway_extra_headers": {},
 }
+
+# RFC 7230 的 token：头名只允许这些字符
+_HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
+
+def clean_extra_headers(value) -> dict:
+    """校验并归一化自定义出站头：必须是 {头名: 值} 的对象（也接受 JSON 字符串），头名是 RFC 7230 token，
+    值必须是字符串且不能有换行（防止把一条头拆成两条、伪造请求头）。"""
+    if isinstance(value, str):
+        value = json.loads(value.strip() or "{}")               # 不是合法 JSON 时抛 ValueError → 422
+    if not isinstance(value, dict):
+        raise ValueError("gateway_extra_headers 要是一个 JSON 对象（头名 → 值）")
+    headers = {}
+    for raw_name, item in value.items():
+        name = str(raw_name).strip()
+        if not _HEADER_NAME.match(name):
+            raise ValueError(f"请求头名不合法：{name}")
+        if name.lower() in {item.lower() for item in headers}:
+            raise ValueError(f"请求头 {name} 重复了（头名不分大小写）")
+        if not isinstance(item, str):
+            raise ValueError(f"请求头 {name} 的值要是字符串")
+        if "\r" in item or "\n" in item:
+            raise ValueError(f"请求头 {name} 的值里不能有换行")
+        headers[name] = item.strip()
+    return headers
+
+
 RANGES = {"gateway_keep_balance": (0, 10 ** 9), "gateway_account_concurrency": (1, 32),
           "gateway_max_switches": (0, 10), "gateway_sticky_minutes": (0, 240),
           "gateway_keepalive_seconds": (1, 120), "gateway_timeout_seconds": (10, 1800),
@@ -101,6 +131,8 @@ def update(body: dict) -> dict:
                         raise ValueError(f"模型路由「{name}」的池不认识：{pool}")
                     routes[name] = pool
             changes[key] = routes
+        elif key == "gateway_extra_headers":
+            changes[key] = clean_extra_headers(value)
         elif key == "gateway_ip_allowlist":
             if not isinstance(value, list):
                 raise ValueError("gateway_ip_allowlist 要是 IP / CIDR 字符串数组")
@@ -165,6 +197,12 @@ def ip_allowed(client_ip: str) -> bool:
         if addr.version == network.version and addr in network:
             return True
     return False
+
+
+def extra_headers() -> dict:
+    """F51：要随上游请求带上的自定义头。库里存的是校验过的对象，读出来形状不对就当空（不让一条坏设置打断转发）。"""
+    value = get("gateway_extra_headers")
+    return dict(value) if isinstance(value, dict) else {}
 
 
 def public() -> dict:

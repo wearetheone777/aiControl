@@ -31,6 +31,24 @@ def gateway(request, body: dict):
     return status()
 
 
+# F51 预设：部分上游认这个"别拿我的对话去训练"的头；值没有公开标准，取最直白的 true
+PRIVACY_HEADERS = {"X-Private-Data": "true"}
+
+
+@endpoint("/api/gateway/privacy-headers", methods=("POST",))
+def gateway_privacy_headers(request, body: dict):
+    """一键加上禁止训练头：把预设并进 gateway_extra_headers（已有的其它头保留，同名以预设为准）。"""
+    if config.AUTH_MODE == "multi":
+        user = getattr(request.state, "user", None)
+        if not user or user["role"] != "admin":
+            raise ApiError(403, "只有管理员可以修改网关设置")
+    try:
+        gw.update({"gateway_extra_headers": gw.extra_headers() | PRIVACY_HEADERS})
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    return status()
+
+
 @endpoint("/api/gateway/keys", methods=("GET", "POST"))
 def gateway_keys(request, body: dict):
     if request.method == "GET":

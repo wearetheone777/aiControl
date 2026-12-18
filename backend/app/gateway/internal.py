@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import dataclass, field
@@ -60,7 +61,8 @@ class ChatRequest:
     temperature: float | None = None
     max_tokens: int | None = None
     stream: bool = False
-    session_key: str = ""
+    session_key: str = ""                         # 显式会话标识；没有时退回首条用户消息的哈希
+    session_hint: str = ""                        # F45：没带显式标识时能认出终端用户的线索，见 session_hint_of
     protocol: str = "openai"
     raw: dict = field(default_factory=dict)
     upstream_model: str = ""                        # 模型路由改写后的上游真实模型名（空则用 model）
@@ -294,8 +296,11 @@ def split_model(model: str) -> tuple[str, str]:
     return text, ""
 
 
-def normalize(body: dict, protocol: str) -> ChatRequest:
-    """入口请求 → 内部格式。协议不认识或没有用户内容时抛 BadRequest。"""
+def normalize(body: dict, protocol: str, headers=None) -> ChatRequest:
+    """入口请求 → 内部格式。协议不认识或没有用户内容时抛 BadRequest。
+
+    headers 是入站请求头：F45 用它在客户端没带显式会话标识时找会话线索（X-Session-Id 等）。
+    """
     if protocol not in PROTOCOLS:
         raise BadRequest(f"不支持的协议：{protocol}")
     if not isinstance(body, dict):
@@ -314,18 +319,53 @@ def normalize(body: dict, protocol: str) -> ChatRequest:
         model=model, pool=pool, messages=messages, tools=_tools_of(body, protocol),
         temperature=float(temperature) if isinstance(temperature, (int, float)) and not isinstance(temperature, bool) else None,
         max_tokens=int(max_tokens) if isinstance(max_tokens, (int, float)) and not isinstance(max_tokens, bool) and max_tokens > 0 else None,
-        stream=bool(body.get("stream")), session_key=session_key_of(body, messages), protocol=protocol, raw=body)
+        stream=bool(body.get("stream")), session_key=session_key_of(body, messages),
+        session_hint=("" if explicit_session_of(body) else session_hint_of(body, messages, headers)),
+        protocol=protocol, raw=body)
 
 
-def session_key_of(body: dict, messages: list) -> str:
-    """会话粘连的键：调用方给的会话 id 优先，否则取首条用户消息的哈希。"""
+def explicit_session_of(body: dict) -> str:
+    """调用方显式带来的会话 / 终端用户标识；没有返回空串。"""
     for key in ("user", "session_id", "conversation_id", "prompt_cache_key"):
         value = body.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()[:120]
+    return ""
+
+
+def session_key_of(body: dict, messages: list) -> str:
+    """会话粘连的键：调用方给的会话 id 优先，否则取首条用户消息的哈希。"""
+    explicit = explicit_session_of(body)
+    if explicit:
+        return explicit
     first = next((m for m in messages if m.role == "user"), None)
-    import hashlib
     return hashlib.sha1(((first.content if first else "")[:512]).encode("utf-8")).hexdigest()[:16]
+
+
+# F45：没带显式会话标识时，按这个顺序找能稳定认出终端用户的线索——越靠前越明确；
+# 系统提示词放最后，它是"这个客户端"级别的线索，不是某一次会话的
+HINT_HEADERS = ("x-session-id", "x-conversation-id")
+
+
+def session_hint_of(body: dict, messages: list, headers=None) -> str:
+    """没有显式会话标识时，从请求里挑一条能稳定认出终端用户的线索；一条都没有返回空串。
+
+    线索只用来派生会话 id（见 pool.derive_session_id），不直接当粘连键：它是调用方可控的，
+    必须和 Key id、服务端密钥一起过 HMAC 才能跨 Key 隔离。
+    """
+    metadata = body.get("metadata")
+    user_id = metadata.get("user_id") if isinstance(metadata, dict) else None
+    if isinstance(user_id, str) and user_id.strip():
+        return "uid:" + user_id.strip()[:120]
+    seen = {str(name).lower(): value for name, value in (headers or {}).items()}
+    for name in HINT_HEADERS:
+        value = seen.get(name)
+        if isinstance(value, str) and value.strip():
+            return "hdr:" + value.strip()[:120]
+    system = "\n".join(m.content for m in messages if m.role == "system")
+    if system.strip():
+        return "sys:" + hashlib.sha256(system.encode("utf-8")).hexdigest()
+    return ""
 
 
 # ---------------------------------------------------------------- 出口：OpenAI
