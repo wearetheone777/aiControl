@@ -30,7 +30,7 @@ from .web import routes as api_routes
 # 路由在导入各 API 模块时注册，必须先导入再取
 from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, checkins, dashboard,
                   doctor as doctor_api, gateway, host as host_api, login, lottery, notify, platforms, search, tasks,
-                  proxies, switcher as switcher_api, runlog as runlog_api)  # noqa: F401
+                  proxies, sync, switcher as switcher_api, runlog as runlog_api)  # noqa: F401
 
 
 def static_dir() -> Path | None:

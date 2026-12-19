@@ -678,6 +678,14 @@ class Scheduler:
                 backup_service.auto_backup()
         except Exception:
             runlog.exception("scheduler", "定时自动备份出错；不打断调度线程，下一次 / 手动导出仍可用")
+        # F104：本地备份写完后接着做云端同步（没开启就是一次空操作）；两件事分开兜底，同步失败不影响本地备份
+        try:
+            from . import sync_service
+            with db.owner_scope(None):
+                if sync_service.enabled():
+                    sync_service.upload()
+        except Exception:
+            runlog.exception("scheduler", "定时云端同步出错；不影响本地备份，下一次作业 / 面板「立即同步」仍可用")
 
     def next_run(self) -> datetime | None:
         """常驻作业里最早的一个运行时间（安卓壳据此排后台唤醒）；没有作业返回 None。

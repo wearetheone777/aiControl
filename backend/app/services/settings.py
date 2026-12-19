@@ -13,13 +13,23 @@ from .. import config, db, security
 TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_api_host", "telegram_proxy",
              "daily_report_time", "auto_backup_time",
              # F21：企业微信应用、QQ 官方机器人、Bark 分组
-             "wecom_corp_id", "wecom_agent_id", "wecom_to_user", "qq_app_id", "qq_target_type", "bark_group")
+             "wecom_corp_id", "wecom_agent_id", "wecom_to_user", "qq_app_id", "qq_target_type", "bark_group",
+             # F104 云端同步（WebDAV）：地址、账号，以及服务自己记的上次同步时间与结果（后两项不开放给面板改）
+             "sync_url", "sync_username", "sync_last_at", "sync_last_result")
 SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhook", "dingtalk_access_token",
                "dingtalk_secret", "pushplus_token", "serverchan_sendkey", "bark_url", "telegram_token",
                "webhook_url", "webhook_token", "webhook_secret",
                # F21：Discord / Slack / ntfy 的地址本身就是凭据，和企业微信应用 Secret 一样加密落库、不回显
                "discord_webhook", "slack_webhook", "wecom_secret", "ntfy_url", "ntfy_token",
-               "qq_client_secret", "qq_target_id")
+               "qq_client_secret", "qq_target_id",
+               # F104：WebDAV 密码与同步口令（上传的备份用这个口令加密）
+               "sync_password", "sync_passphrase")
+# 布尔键：只认真正的布尔值（字符串 "false" 不算——bool("false") 是 True，那种写法会把开关弄反）
+BOOL_KEYS = ("sync_enabled", "sync_include_credentials")
+# F104 的同步设置是这台设备的部署配置，不是用户数据：不进任何备份（backup_service.SETTING_KEYS 里排除），
+# 也不走通用的设置接口（面板上每个用户都能改自己那份），只由管理员接口 /api/sync/config 保存。
+SYNC_KEYS = frozenset({"sync_url", "sync_username", "sync_last_at", "sync_last_result", "sync_password",
+                       "sync_passphrase", "sync_keep", *BOOL_KEYS})
 # 整数键 → 允许的取值范围
 RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critical_days": (0, 3650),
           "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60),
@@ -28,7 +38,9 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           # F16 凭据巡视：每隔几小时看一遍（0 = 关闭）、续期令牌满多少天就主动续一次
           "credential_patrol_hours": (0, 168), "credential_renew_age_days": (1, 365),
           # F98：同一个 Webhook 地址两次发送的最小间隔；0 = 不限
-          "webhook_min_interval": (0, 3600)}
+          "webhook_min_interval": (0, 3600),
+          # F104：云端保留最近几份同步备份
+          "sync_keep": (1, 60)}
 
 DEFAULT_REPORT_TIME = "21:30"
 # 告警开关。一组可以管几个事件：积分过期分紧急、预警两级，但只关一起关
@@ -65,6 +77,10 @@ _DEFAULTS = {
     "credential_patrol_hours": lambda: 6,
     "credential_renew_age_days": lambda: 15,
     "webhook_min_interval": lambda: 0,
+    "sync_url": lambda: "", "sync_username": lambda: "", "sync_password": lambda: "", "sync_passphrase": lambda: "",
+    "sync_keep": lambda: 10, "sync_last_at": lambda: "", "sync_last_result": lambda: "",
+    "sync_enabled": lambda: False,
+    "sync_include_credentials": lambda: True,
     "notify_events": lambda: None,
 }
 
@@ -98,6 +114,7 @@ _PATTERNS = {
     "qq_client_secret": (r"^\S+$", "QQ 机器人 AppSecret 不能带空格"),
     "qq_target_type": (r"^(group|user|channel)$", "QQ 机器人目标类型只能是 group / user / channel"),
     "qq_target_id": (r"^[0-9A-Za-z_=-]+$", "QQ 机器人目标 ID 只含字母、数字、_、- 和 ="),
+    "sync_url": (r"^https?://\S+$", "WebDAV 地址要以 http:// 或 https:// 开头"),
 }
 
 
@@ -202,11 +219,17 @@ def public() -> dict:
     }
 
 
-def update(patch: dict) -> dict:
-    """保存面板提交的配置。只处理出现的键：密钥类传 None 表示不修改，传空串表示清除。"""
+def update(patch: dict, include_sync: bool = False) -> dict:
+    """保存面板提交的配置。只处理出现的键：密钥类传 None 表示不修改，传空串表示清除。
+
+    include_sync=True 才处理 F104 的同步设置（只有管理员接口 /api/sync/config 这么调）；
+    其它途径发来的同步键一律忽略，普通用户改不到这台设备的同步配置。
+    """
     data, plain = {}, {}
     for key in TEXT_KEYS + SECRET_KEYS:
         if key not in patch or patch[key] is None:
+            continue
+        if key in SYNC_KEYS and not include_sync:
             continue
         value = patch[key]
         if not isinstance(value, str):
@@ -215,7 +238,7 @@ def update(patch: dict) -> dict:
         plain[key] = value  # 格式校验要用明文，落库才是密文
         data[key] = security.encrypt(value) if (key in SECRET_KEYS and value) else value
     for key, (low, high) in RANGES.items():
-        if key not in patch:
+        if key not in patch or (key in SYNC_KEYS and not include_sync):
             continue
         value = patch[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
@@ -224,6 +247,13 @@ def update(patch: dict) -> dict:
         if not low <= value <= high:
             raise ValueError(f"{key} 超出取值范围")
         data[key] = value
+    if include_sync:
+        for key in BOOL_KEYS:
+            if key not in patch:
+                continue
+            if not isinstance(patch[key], bool):
+                raise ValueError(f"{key} 必须是布尔值")
+            data[key] = patch[key]
     if "notify_events" in patch:
         value = patch["notify_events"]
         if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
