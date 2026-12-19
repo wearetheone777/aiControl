@@ -9,6 +9,11 @@
 
 上游错误统一成 UpstreamError：带 HTTP 状态、业务码、Retry-After、是否"余额耗尽"，
 pool.on_upstream_error 据此决定冷却 / 换号 / 禁用。
+
+推理档位（F48 补）：入口归一出的 ChatRequest.effort（"" / none / low / medium / high）目前只有 Qoder 往
+请求体里带（qoder.build_body，字符串形式）；百度搭子只透传调用方原样带的 OpenAI 参数，不做归一。
+WorkBuddy / Trae / CodeArts 没有证据表明上游接受推理档位参数——**不要默认往这三个上游的请求体里加
+reasoning_effort 之类的字段**，上游可能整条拒绝；要加得先有真实联调证据并补回放用例。
 """
 from __future__ import annotations
 

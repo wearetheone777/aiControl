@@ -135,8 +135,13 @@ def build_body(req, ctx, last_user: str) -> dict:
     record = hashlib.sha256(f"qoder-record|{req.model_for_upstream}|{last_user}".encode("utf-8")).hexdigest()[:16]
     session = hashlib.sha256(f"qoder-session|{ctx.uid}|{req.model_for_upstream}".encode("utf-8")).hexdigest()[:16] + "-" + uuid.uuid4().hex[:8]
     parameters: dict = {"max_tokens": min(int(req.max_tokens or MAX_OUTPUT_TOKENS), MAX_OUTPUT_TOKENS)}
-    if req.raw.get("reasoning_effort"):
-        parameters["reasoning_effort"] = str(req.raw["reasoning_effort"])
+    # 推理档位（F48 补）：三种入口归一后的 req.effort 优先（Anthropic 的 thinking 预算、Responses 的
+    # reasoning.effort 也从这里带上）；它为空——调用方没指定，或带了认不出的值——时退回请求里原样的
+    # reasoning_effort。openai 入口因此只有一处变化：minimal / xhigh / 大小写变体现在发的是归一后的
+    # low / high；其余（low / medium / high / none 原值、认不出的值原样透传、不带就不发）与改动前一致
+    effort = req.effort or req.raw.get("reasoning_effort")
+    if effort:
+        parameters["reasoning_effort"] = str(effort)
     return {"request_id": request_id, "request_set_id": record, "chat_record_id": record,
             "session_id": session, "stream": True, "chat_task": "FREE_INPUT", "is_reply": True,
             "is_retry": False, "source": 1, "version": "3", "session_type": "qodercli",

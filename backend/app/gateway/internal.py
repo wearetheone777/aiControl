@@ -66,6 +66,7 @@ class ChatRequest:
     protocol: str = "openai"
     raw: dict = field(default_factory=dict)
     upstream_model: str = ""                        # 模型路由改写后的上游真实模型名（空则用 model）
+    effort: str = ""                                # F48 补：归一后的推理档位（"" / none / low / medium / high），见 effort_of
 
     @property
     def model_for_upstream(self) -> str:
@@ -296,10 +297,78 @@ def split_model(model: str) -> tuple[str, str]:
     return text, ""
 
 
+# ---------------------------------------------------------------- 推理档位（F48 补）
+# 三种入口表达"想让它想多深"的方式各不相同，这里归一成同一组取值放进 ChatRequest.effort：
+#   ""      调用方没指定，或指定了认不出的值——认不出不回 400，今天能跑通的请求不能因此被拒
+#   none    明确关闭推理
+#   low / medium / high
+EFFORT_LEVELS = ("none", "low", "medium", "high")
+
+# 各入口的档位字面量 → 归一档位（大小写不敏感）。minimal / xhigh / max 在归一集合里没有对应的档：
+# minimal 比 low 还低，xhigh / max 比 high 还高，都就近并入相邻的那一档。
+#   · OpenAI：chat 的 reasoning_effort、Responses 的 reasoning.effort —— minimal / low / medium / high / xhigh
+#   · Anthropic：output_config.effort —— low / medium / high，较新的模型另有 xhigh / max
+#     （取值范围按 AWS Bedrock 与 LiteLLM 的 Anthropic 文档核对，2026-12-20；官方文档在本地区不可达）
+_EFFORT_ALIASES = {"none": "none", "minimal": "low", "low": "low", "medium": "medium",
+                   "high": "high", "xhigh": "high", "max": "high"}
+
+# Anthropic 的老式扩展思考（thinking.type = enabled）只给一个 token 预算、没有档位名，按预算分档。
+# 界线是经验值、可以调（tests/test_gateway_effort.py 里有边界用例）：预算下限是 1024，常见客户端的预设
+# 大致落在 4k（轻）/ 10k（较重）/ 32k（最重）几档，再往上只有高预算模型才用得到——
+# 所以 < 8k 记 low、< 32k 记 medium、其余记 high。
+THINKING_MEDIUM_FROM = 8192
+THINKING_HIGH_FROM = 32768
+
+
+def effort_level(value) -> str:
+    """档位字面量 → 归一档位；不是字符串或认不出时返回空串。"""
+    if not isinstance(value, str):
+        return ""
+    return _EFFORT_ALIASES.get(value.strip().lower(), "")
+
+
+def _effort_openai(body: dict) -> str:
+    return effort_level(body.get("reasoning_effort"))
+
+
+def _effort_codex(body: dict) -> str:
+    reasoning = body.get("reasoning")
+    return effort_level(reasoning.get("effort")) if isinstance(reasoning, dict) else ""
+
+
+def _effort_anthropic(body: dict) -> str:
+    """output_config.effort 是明确的档位名，优先；它给不出档位时才按 thinking 的 token 预算分档。"""
+    output_config = body.get("output_config")
+    explicit = effort_level(output_config.get("effort")) if isinstance(output_config, dict) else ""
+    if explicit:
+        return explicit
+    thinking = body.get("thinking")
+    if not isinstance(thinking, dict) or str(thinking.get("type") or "").strip().lower() != "enabled":
+        return ""          # disabled 是明确关闭；adaptive 等类型没有预算，档位只在 output_config.effort 里
+    budget = thinking.get("budget_tokens")
+    if not isinstance(budget, int) or isinstance(budget, bool) or budget <= 0:
+        return ""
+    if budget < THINKING_MEDIUM_FROM:
+        return "low"
+    if budget < THINKING_HIGH_FROM:
+        return "medium"
+    return "high"
+
+
+_EFFORT_READERS = {"openai": _effort_openai, "anthropic": _effort_anthropic, "codex": _effort_codex}
+
+
+def effort_of(body: dict, protocol: str) -> str:
+    """按入口协议从请求里读出推理档位并归一；读不出返回空串，不抛错。"""
+    reader = _EFFORT_READERS.get(protocol)
+    return reader(body) if reader else ""
+
+
 def normalize(body: dict, protocol: str, headers=None) -> ChatRequest:
     """入口请求 → 内部格式。协议不认识或没有用户内容时抛 BadRequest。
 
     headers 是入站请求头：F45 用它在客户端没带显式会话标识时找会话线索（X-Session-Id 等）。
+    推理档位（effort）由 effort_of 归一；认不出的值当作没指定，不让请求失败。
     """
     if protocol not in PROTOCOLS:
         raise BadRequest(f"不支持的协议：{protocol}")
@@ -321,7 +390,7 @@ def normalize(body: dict, protocol: str, headers=None) -> ChatRequest:
         max_tokens=int(max_tokens) if isinstance(max_tokens, (int, float)) and not isinstance(max_tokens, bool) and max_tokens > 0 else None,
         stream=bool(body.get("stream")), session_key=session_key_of(body, messages),
         session_hint=("" if explicit_session_of(body) else session_hint_of(body, messages, headers)),
-        protocol=protocol, raw=body)
+        protocol=protocol, raw=body, effort=effort_of(body, protocol))
 
 
 def explicit_session_of(body: dict) -> str:
