@@ -141,8 +141,10 @@ function gatewayPoolHealth(state) {
   const s = h.summary;
   const rows = h.accounts.map(a => {
     const c = a.cooling;
-    const cool = c ? `${esc(c.reason || '冷却')} · ${fmtWait(c.retry_after)}后恢复${c.next_probe != null
-      ? ` · 下次测活 ${fmtWait(c.next_probe)}后` : ''}` : '<span class="muted">—</span>';
+    const models = (a.model_cooling || []).map(m => `<small class="muted">模型限流：<span data-i18n-skip>${esc(m.model)}</span> · ${fmtWait(m.retry_after)}后恢复</small>`).join('<br>');
+    const accountCool = c ? `${esc(c.reason || '冷却')} · ${fmtWait(c.retry_after)}后恢复${c.next_probe != null
+      ? ` · 下次测活 ${fmtWait(c.next_probe)}后` : ''}` : '';
+    const cool = [accountCool, models].filter(Boolean).join('<br>') || '<span class="muted">—</span>';
     const bal = a.balance == null ? '<span class="muted">—</span>'
       : `<span class="${a.low_balance ? 'neg' : ''}">${a.balance}</span>${a.low_balance
         ? `<small class="muted"> &lt; ${a.keep_balance}</small>` : ''}`;
@@ -152,7 +154,7 @@ function gatewayPoolHealth(state) {
       ? `<span class="neg">${esc(a.last_failure.code || '失败')}</span> <small class="muted">${esc(a.last_failure.error || '')} · ${fmtDT(a.last_failure.ts)}</small>`
       : '<span class="muted">—</span>';
     const ops = [];
-    if (a.cooling) ops.push(`<button class="btn sm ghost" type="button" data-act="gw-revive"
+    if (a.cooling || (a.model_cooling || []).length) ops.push(`<button class="btn sm ghost" type="button" data-act="gw-revive"
       data-id="${a.id}" data-alias="${esc(a.alias)}" title="手动清除冷却与熔断计数">解除冷却</button>`);
     if (!['expired', 'restricted', 'disabled', 'no_credential'].includes(a.status)) ops.push(
       `<button class="btn sm ghost" type="button" data-act="gw-probe" data-id="${a.id}"

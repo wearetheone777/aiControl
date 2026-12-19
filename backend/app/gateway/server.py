@@ -336,7 +336,7 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
         if not acc.saw_frame:
             return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
                                upstreams.UpstreamError("上游返回了空内容", status=599, code="empty"))
-        pool.note_success(account_id, pool_name)
+        pool.note_success(account_id, pool_name, req.model)
         usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, False, "ok",
                      usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key))
         return {"response": _complete(protocol, req, acc)}
@@ -350,7 +350,7 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
 async def _fail(upstream, pool_name, account_id, req, protocol, key, acc, error) -> dict:
     decision = pool.on_upstream_error(pool_name, account_id, getattr(error, "upstream_status", error.status) or 502,
                                       getattr(error, "code", ""), float(getattr(error, "retry_after", 0) or 0),
-                                      str(error), bool(getattr(error, "balance_exhausted", False)))
+                                      str(error), bool(getattr(error, "balance_exhausted", False)), model=req.model)
     usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, req.stream, "failed",
                  getattr(error, "code", ""), str(error), ms=acc.elapsed_ms, owner_id=_owner_of(key))
     return {"message": str(error), "status": error.status, "code": getattr(error, "code", ""),

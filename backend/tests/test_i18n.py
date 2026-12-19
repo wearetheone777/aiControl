@@ -56,6 +56,7 @@ BACKEND_ORIGIN = {
     "Server 酱": "services/notifier.py",
     "自定义 Webhook": "services/notifier.py",
     "企业微信应用": "services/notifier.py",
+    "QQ 官方机器人": "services/notifier.py",
     "发件账号": "services/notifier.py",
     "收件人（可选）": "services/notifier.py",
     "SMTP 服务器": "services/notifier.py",
@@ -89,6 +90,12 @@ BACKEND_ORIGIN = {
     "纯数字，在应用详情页": "services/notifier.py",
     "应用详情页的 Secret": "services/notifier.py",
     "成员 UserID，多个用 | 分隔；留空发给 @all": "services/notifier.py",
+    "QQ 开放平台机器人页面的 AppID": "services/notifier.py",
+    "QQ 开放平台机器人页面的 AppSecret": "services/notifier.py",
+    "目标类型": "services/notifier.py",
+    "目标 ID": "services/notifier.py",
+    "group（群）/ user（单聊）/ channel（频道），留空为 group": "services/notifier.py",
+    "群或用户的 OpenID；频道填频道 ID": "services/notifier.py",
     "https://ntfy.sh/你的话题名": "services/notifier.py",
     "话题设置了保留、或自建服务器要鉴权时填": "services/notifier.py",
     # 告警事件组的显示名（来源：settings.py 的 EVENT_GROUPS）
@@ -139,6 +146,7 @@ BACKEND_ORIGIN = {
     "Slack 里建的 Incoming Webhook，往指定频道发一条文本消息": "services/notifier.py",
     "企业微信自建应用（不是群机器人）：用 CorpID + AgentId + Secret 取 access_token 后给成员发消息": "services/notifier.py",
     "手机装 ntfy App 订阅同一个话题就能收到：官方服务器填 https://ntfy.sh/话题名，自建填自己的地址": "services/notifier.py",
+    "QQ 开放平台机器人：用 AppID / AppSecret 获取令牌，向群、单聊或频道的目标 ID 主动推送": "services/notifier.py",
     # 桌面能力卡片里能力 / 开关的说明（services/host.py 的 CAPABILITIES / FLAGS）
     "用账号库里加密保存的凭据直接调平台接口": "services/host.py",
     "只读这台电脑上已登录客户端的登录文件，免手填凭据": "services/host.py",

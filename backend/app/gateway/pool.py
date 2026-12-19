@@ -145,6 +145,17 @@ def account_ready(account_id: int) -> tuple[bool, float]:
     return True, 0.0
 
 
+def model_ready(account_id: int, model: str) -> tuple[bool, float]:
+    """这个账号的这个模型现在能不能用。只查 429 的模型级冷却，不影响账号的其他模型。"""
+    if not model:
+        return True, 0.0
+    entry = (account_state(account_id).get("models") or {}).get(model) or {}
+    until = float(entry.get("until") or 0)
+    if until > _now():
+        return False, until - _now()
+    return True, 0.0
+
+
 def pool_ready(pool: str) -> tuple[bool, float]:
     until = float(pool_state(pool).get("until") or 0)
     if until > _now():
@@ -175,6 +186,16 @@ def _next_failure(pool: str, account_id: int, kind: str, seconds: float) -> floa
     return seconds
 
 
+def _next_model_failure(account_id: int, model: str, kind: str, seconds: float) -> float:
+    """只冷却一个账号的一个模型；同账号的其他模型仍可服务。"""
+    state = _load()
+    entry = state["accounts"].setdefault(str(account_id), {})
+    models = entry.setdefault("models", {})
+    models[model] = {"until": _now() + seconds, "reason": kind}
+    _save()
+    return seconds
+
+
 def block_pool(pool: str, seconds: float, reason: str) -> None:
     state = _load()
     entry = state["pools"].setdefault(pool, {})
@@ -183,17 +204,30 @@ def block_pool(pool: str, seconds: float, reason: str) -> None:
     _save()
 
 
-def note_success(account_id: int, pool: str) -> None:
+def note_success(account_id: int, pool: str, model: str = "") -> None:
     """一次成功就把失败计数与熔断状态清掉：恢复是自动的，不需要人工解锁。"""
     state = _load()
-    if str(account_id) in state["accounts"]:
-        state["accounts"].pop(str(account_id), None)
+    entry = state["accounts"].get(str(account_id))
+    if entry is not None:
+        if model:
+            models = entry.get("models") or {}
+            models.pop(model, None)
+            if models:
+                entry["models"] = models
+            else:
+                entry.pop("models", None)
+            for key in ("until", "reason", "errors", "trips", "last_probe"):
+                entry.pop(key, None)
+            if not entry:
+                state["accounts"].pop(str(account_id), None)
+        else:
+            state["accounts"].pop(str(account_id), None)
         state["pools"].get(pool, {}).pop("trips", None)
         _save()
 
 
 def on_upstream_error(pool: str, account_id: int, status: int, code: str = "", retry_after: float = 0.0,
-                      message: str = "", balance_exhausted: bool = False) -> dict:
+                      message: str = "", balance_exhausted: bool = False, model: str = "") -> dict:
     """按 §3.10 的表处置一次上游错误，返回给调用层的决定。
 
     返回 {"switch": 要不要换号, "disable": 标记账号受限, "expire": 标记登录失效,
@@ -211,8 +245,14 @@ def on_upstream_error(pool: str, account_id: int, status: int, code: str = "", r
         if status == 429:
             # Retry-After 钳在 [60 秒, 7 天]：上游给 0 或给一个离谱的值都不该照单全收
             seconds = float(retry_after or DEFAULT_COOLDOWN)
-            applied = _next_failure(pool, account_id, "429", min(max(seconds, 60.0), 7 * 86400))
-            return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
+            seconds = min(max(seconds, 60.0), 7 * 86400)
+            if model:
+                applied = _next_model_failure(account_id, model, "429", seconds)
+                return {"switch": True, "disable": False, "alert": "", "cooldown": applied,
+                        "scope": "model", "model": model, "retryable": True}
+            applied = _next_failure(pool, account_id, "429", seconds)
+            return {"switch": True, "disable": False, "alert": "", "cooldown": applied,
+                    "scope": "account", "retryable": True}
         if status == 403 or code == "11140":
             # 账号级限制：冷却到最长（等同禁用一天），并让上层把账号标成受限
             _next_failure(pool, account_id, "restricted", 24 * 3600)
@@ -287,6 +327,9 @@ def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[
         if not _allowed_by_key(key_row, a["id"]):
             continue
         ready, _wait = account_ready(a["id"])
+        if not ready:
+            continue
+        ready, _wait = model_ready(a["id"], model)
         if not ready:
             continue
         if not cs.REAL_ADAPTERS.get(pool) or not _has_token(a):
@@ -406,7 +449,7 @@ def pick(pool: str, key_row: dict | None = None, model: str = "", session_key: s
             return None
         sticky = _load()["sticky"].get(session_key) if session_key else None
         busy_sticky = False
-        if sticky and _usable(sticky, pool, key_row):
+        if sticky and _usable(sticky, pool, key_row, model):
             account_id = int(sticky["account_id"])
             if _inflight.get(account_id, 0) < int(gw.get("gateway_account_concurrency") or 1):
                 return {"id": account_id, "alias": "", "platform": pool, "sticky": True}
@@ -438,7 +481,7 @@ def pick(pool: str, key_row: dict | None = None, model: str = "", session_key: s
         return chosen
 
 
-def _usable(sticky, pool: str, key_row) -> bool:
+def _usable(sticky, pool: str, key_row, model: str = "") -> bool:
     if sticky.get("pool") != pool or float(sticky.get("until") or 0) < _now():
         return False
     account_id = int(sticky.get("account_id") or 0)
@@ -449,6 +492,9 @@ def _usable(sticky, pool: str, key_row) -> bool:
     if owner is not None and int(row["owner_id"]) != owner:
         return False
     ready, _wait = account_ready(account_id)
+    if not ready:
+        return False
+    ready, _wait = model_ready(account_id, model)
     return bool(ready and _allowed_by_key(key_row, account_id))
 
 
@@ -515,10 +561,15 @@ def mark_probe(account_id: int) -> None:
 
 
 def recover_account(account_id: int) -> None:
-    """测活通过：提前解除这个账号的冷却与熔断计数。"""
+    """测活通过：解除账号级冷却与熔断计数；模型级 429 没有实测，保留原倒计时。"""
     with _lock:
         state = _load()
-        if state["accounts"].pop(str(account_id), None) is not None:
+        entry = state["accounts"].get(str(account_id))
+        if entry is not None:
+            for key in ("until", "reason", "errors", "trips", "last_probe"):
+                entry.pop(key, None)
+            if not entry:
+                state["accounts"].pop(str(account_id), None)
             for pool_entry in state["pools"].values():
                 pool_entry.pop("trips", None)
             _save()
@@ -660,6 +711,12 @@ def health() -> dict:
         last = float(entry.get("last_probe") or 0)
         next_probe = (max(0.0, last + probe_interval() - now)
                       if cooling and probe_enabled() and entry.get("reason") != BALANCE_EXHAUSTED else None)
+        model_cooling = [
+            {"model": name, "reason": value.get("reason", ""), "retry_after": max(0, int(float(value.get("until") or 0) - now))}
+            for name, value in (entry.get("models") or {}).items()
+            if float(value.get("until") or 0) > now
+        ]
+        model_cooling.sort(key=lambda item: item["model"])
         busy = int(_inflight.get(aid, 0))
         q = quality.get(aid) or {}
         calls = int(q.get("calls") or 0)
@@ -691,6 +748,7 @@ def health() -> dict:
             "cooling": ({"reason": entry.get("reason", ""), "retry_after": wait,
                          **({"next_probe": int(next_probe)} if next_probe is not None else {})}
                         if cooling else None),
+            "model_cooling": model_cooling,
             "calls": calls, "ok": int(q.get("ok") or 0), "failed": int(q.get("failed") or 0),
             "ok_rate": round(float(q.get("ok_rate") or 0.0), 4) if calls else None,
             "avg_ms": int(q.get("avg_ms") or 0),
@@ -700,6 +758,7 @@ def health() -> dict:
     summary = {"total": len(accounts), "inflight": sum(item["inflight"] for item in accounts)}
     for key in ("ready", "cooling", "busy", "low_balance", "no_credential", "expired", "restricted", "disabled"):
         summary[key] = sum(1 for item in accounts if item["status"] == key)
+    summary["model_cooling"] = sum(len(item["model_cooling"]) for item in accounts)
     return {"accounts": accounts, "summary": summary, "keep_balance": keep,
             "concurrency": limit, "days": HEALTH_DAYS}
 
@@ -736,7 +795,7 @@ def probe_account(account_id: int, transport=None) -> dict:
         return {"ok": False, "result": "error", "changed": False,
                 "message": f"测活失败：{type(e).__name__}: {e}"}
     if result == "ok":
-        was_cooling = str(int(account_id)) in _load()["accounts"]
+        was_cooling = not account_ready(int(account_id))[0]
         recover_account(int(account_id))
         if was_cooling:
             _notify_recovered(row)

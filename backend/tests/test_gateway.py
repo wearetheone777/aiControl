@@ -761,7 +761,8 @@ def test_429_switches_to_the_next_account(gateway_on):
                             FakeStream(sse(["来自乙"]))]
     out = gateway_on.post("/gateway/v1/chat/completions", json=body())
     assert out.json()["choices"][0]["message"]["content"] == "来自乙"
-    assert pool.account_ready(first)[0] is False and pool.account_ready(second)[0] is True
+    assert pool.account_ready(first)[0] is True and pool.model_ready(first, "wb")[0] is False
+    assert pool.account_ready(second)[0] is True and pool.model_ready(second, "wb")[0] is True
     statuses = [row["status"] for row in db.all("SELECT status FROM gateway_usage ORDER BY id")]
     assert statuses == ["failed", "ok"]
 
@@ -968,7 +969,8 @@ def test_real_httpx_streaming_through_the_gateway(live_client, monkeypatch):
     assert [r["status"] for r in rows] == ["failed", "ok"]
     assert rows[0]["account_id"] != rows[1]["account_id"]
     assert rows[1]["output_tokens"] == 4
-    assert pool.account_ready(account_id)[0] is False and pool.account_ready(other)[0] is True
+    assert pool.account_ready(account_id)[0] is True and pool.model_ready(account_id, "wb")[0] is False
+    assert pool.account_ready(other)[0] is True and pool.model_ready(other, "wb")[0] is True
 
 
 def test_real_httpx_non_stream_aggregates(live_client, monkeypatch):
