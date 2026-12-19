@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import subprocess
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -345,12 +347,85 @@ def _permissions(checks: list[dict]) -> None:
                             f"密钥文件 {path.name} 权限 {mode:o}，仅属主可读写", ""))
 
 
+def _chain_path(line: str) -> str:
+    return line.strip().strip('"')
+
+
+def _macos_privacy(checks: list[dict], *, platform_name: str | None = None, which=None, run=None,
+                   home=None, listdir=None) -> None:
+    """F68：macOS 钥匙串配置与受保护目录读取权限。
+
+    只用不会弹系统授权框的读取命令；Contents 等受保护目录直接尝试列目录，被 TCC 拒绝时
+    报 warn 并告诉用户去「完全磁盘访问权限 / 文件与文件夹」授权。非 macOS 不添加检查项。
+    """
+    platform_name = sys.platform if platform_name is None else platform_name
+    if platform_name != "darwin":
+        return
+    which = shutil.which if which is None else which
+    run = subprocess.run if run is None else run
+    home = Path.home() if home is None else Path(home)
+    listdir = os.listdir if listdir is None else listdir
+
+    security = which("security")
+    if not security:
+        checks.append(_item("macos_keychain", "warn", "macOS 钥匙串",
+                            "找不到系统 security 命令，无法读取用户钥匙串配置",
+                            "确认命令在 /usr/bin/security；被裁剪的系统环境可能无法读取钥匙串"))
+    else:
+        try:
+            listed = run([security, "list-keychains", "-d", "user"], capture_output=True, text=True, timeout=5)
+            default = run([security, "default-keychain", "-d", "user"], capture_output=True, text=True, timeout=5)
+            chains = [_chain_path(line) for line in (listed.stdout or "").splitlines() if _chain_path(line)]
+            default_chain = _chain_path(default.stdout or "")
+            if listed.returncode != 0 or not chains:
+                checks.append(_item("macos_keychain", "warn", "macOS 钥匙串",
+                                    f"用户钥匙串列表读取失败（退出码 {listed.returncode}）",
+                                    (listed.stderr or "").strip()[:200] or "在「钥匙串访问」里确认登录钥匙串仍然存在"))
+            elif default.returncode != 0 or not default_chain:
+                checks.append(_item("macos_keychain", "warn", "macOS 钥匙串",
+                                    f"读到 {len(chains)} 个用户钥匙串，但没有可用的默认钥匙串",
+                                    (default.stderr or "").strip()[:200] or "在「钥匙串访问」里设置默认钥匙串"))
+            else:
+                checks.append(_item("macos_keychain", "ok", "macOS 钥匙串",
+                                    f"用户钥匙串配置可读取：{len(chains)} 个，默认 {Path(default_chain).name}",
+                                    "doctor 不主动弹解锁框；登录钥匙串锁定时由系统在访问凭据时提示"))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            checks.append(_item("macos_keychain", "warn", "macOS 钥匙串",
+                                f"读取钥匙串配置失败：{type(e).__name__}",
+                                "在终端执行 security list-keychains -d user 核对；若是超时，检查系统安全服务是否响应"))
+
+    denied, readable = [], 0
+    for name in ("Desktop", "Documents", "Downloads"):
+        path = home / name
+        try:
+            listdir(str(path))
+            readable += 1
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            denied.append(name)
+        except OSError as e:
+            if getattr(e, "errno", None) in (1, 13):       # EPERM / EACCES
+                denied.append(name)
+    if denied:
+        checks.append(_item("disk_access", "warn", "磁盘访问权限",
+                            f"无法读取受保护目录：{', '.join(denied)}",
+                            "到「系统设置 → 隐私与安全性 → 完全磁盘访问权限」（或「文件与文件夹」）允许运行 aiControl 的桌面壳 / 终端，然后重启程序"))
+    elif readable:
+        checks.append(_item("disk_access", "ok", "磁盘访问权限",
+                            f"{readable} 个受保护目录可读取（桌面 / 文稿 / 下载中存在的）", ""))
+    else:
+        checks.append(_item("disk_access", "ok", "磁盘访问权限",
+                            "没有检到桌面 / 文稿 / 下载目录，跳过磁盘访问探测", ""))
+
+
 def run(include_host: bool = True) -> dict:
     """跑一遍检查。include_host=False 用于测试或不需要探测本机客户端的环境。"""
     checks: list[dict] = []
     _data_dir(checks)
     key_ok = _secret_key(checks)
     _permissions(checks)
+    _macos_privacy(checks)
     _database(checks)
     _credentials(checks, key_ok)
     if include_host:
