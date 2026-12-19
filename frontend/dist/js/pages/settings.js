@@ -124,9 +124,9 @@ const SAMPLE_TEMPLATE = {
 
 function platformCard(list) {
   const row = p => `<div class="channel">
-    <div class="row-main"><b>${esc(p.name)}<span class="chip mono" style="margin-left:6px">${esc(p.key)}</span>
+    <div class="row-main"><b><span data-i18n-skip>${esc(p.name)}</span><span class="chip mono" style="margin-left:6px">${esc(p.key)}</span>
       ${p.accounts ? tag('accent', p.accounts + ' 个账号') : tag('gray', '没有账号')}</b>
-      <small>${esc(p.note || '')} · ${(p.steps || []).map(s => STEP_NAME[s] || s).join('、') || '没有可用步骤'}</small></div>
+      <small>${p.note ? `<span data-i18n-skip>${esc(p.note)}</span> · ` : ''}${(p.steps || []).map(s => STEP_NAME[s] || s).join('、') || '没有可用步骤'}</small></div>
     <span style="display:flex;gap:6px">
       <button class="btn sm ghost" data-act="test-platform" data-arg="${esc(p.key)}">${Icon('link', 13)}测试</button>
       <button class="btn sm ghost" data-act="edit-platform" data-arg="${esc(p.key)}">${Icon('file', 13)}编辑</button>
@@ -232,7 +232,7 @@ async function savePlatform(btn) {
 async function openPlatformTest(key) {
   let p;
   try { p = await API.customPlatform(key); } catch (err) { return toast(err.message, 'err'); }
-  const inputs = (p.fields || []).map(f => `<label class="field">${esc(f.label || f.key)}
+  const inputs = (p.fields || []).map(f => `<label class="field"><span data-i18n-skip>${esc(f.label || f.key)}</span>
     <input data-cred="${esc(f.key)}" type="${f.secret ? 'password' : 'text'}" autocomplete="off"></label>`).join('');
   openModal(`测试模板 · ${p.name}`, `
     <p class="hint">填一份凭据，按模板试跑一遍。签到只查不做——不会真的领取。</p>

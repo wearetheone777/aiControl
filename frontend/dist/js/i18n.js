@@ -40,6 +40,13 @@
       const out = parts.map(part => translate(part, depth + 1));
       if (out.some((part, i) => part !== parts[i])) return out.join(' · ');
     }
+    // 顿号接成的一串列表（步骤名、选项名…）：只有每一段都不含中文（都翻出来了，或者本来就是英文 / 数字）才认，
+    // 免得把后端给的长句（「登录失效、被渠道拦截、没填凭据这三种情况…」）里恰好认得的一段翻掉、剩下半句中文
+    const items = core.split('、');
+    if (items.length > 1 && depth < 3) {
+      const out = items.map(item => translate(item, depth + 1));
+      if (out.some((item, i) => item !== items[i]) && out.every(item => !HAS_CJK.test(item))) return out.join(', ');
+    }
     return core;
   }
 
