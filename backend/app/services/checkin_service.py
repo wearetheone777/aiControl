@@ -477,8 +477,11 @@ def account_overview(account_id: int) -> dict | None:
     known = a["platform"] in REAL_ADAPTERS or a["platform"] in registry.custom_keys()
     demo = is_mock_credential(cred_text, strict=known)
     username = "" if demo else account_identity.username_of(a["platform"], cred_text)
+    from ..gateway.pool import edition_of as _edition_of
     return {
         **account_json(a),
+        # F05 补：账号属于平台的国内版还是国际版（凭据里 edition=intl 或国际站域名；读不出来按国内版）
+        "edition": _edition_of(a),
         # 签到通道：指定了哪条、这台宿主上还能选哪些
         "channel_info": channel_service.describe(a),
         "platform_name": registry.platform_name(a["platform"]),

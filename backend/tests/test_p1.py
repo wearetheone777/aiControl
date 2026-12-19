@@ -480,6 +480,21 @@ def test_account_overview_exposes_platform_username(client, monkeypatch):
     aid3 = add_account(client, platform="doubao", alias="豆包", cred=json.dumps({"cookie": "uid_tt=abc; sessionid=x"}))
     assert client.get(f"/api/accounts/{aid3}").json()["username"] == "豆包小明"
 
+
+def test_account_overview_reports_edition(client):
+    """F05 补：账号的版本（国内 / 国际）从凭据读：edition=intl 或国际站域名算国际版，读不出来按国内版。"""
+    add_account(client, platform="workbuddy", alias="国内号", cred=json.dumps({"accessToken": "at-1", "edition": "cn"}))
+    add_account(client, platform="workbuddy", alias="国际号", cred=json.dumps({"accessToken": "at-2", "edition": "intl"}))
+    add_account(client, platform="workbuddy", alias="国际域名",
+                cred=json.dumps({"auth": {"token": "t", "domain": "codebuddy.workbuddy.ai"}}))
+    add_account(client, platform="doubao", alias="演示", cred=MOCK_CRED())
+    got = {a["alias"]: a["edition"] for a in client.get("/api/accounts").json()}
+    assert got == {"国内号": "cn", "国际号": "intl", "国际域名": "intl", "演示": "cn"}
+    # 列表与详情同一口径
+    assert all("edition" in a for a in client.get("/api/accounts").json())
+    intl_id = next(a["id"] for a in client.get("/api/accounts").json() if a["alias"] == "国际号")
+    assert client.get(f"/api/accounts/{intl_id}").json()["edition"] == "intl"
+
 def test_official_lottery_proxy_page_and_api(client, monkeypatch):
     from app.services import official_lottery as off
     monkeypatch.setattr(off, "_start_prefetch", lambda account: None)

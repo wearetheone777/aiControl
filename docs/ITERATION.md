@@ -19,9 +19,9 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续、F08 已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1157 项**
-- 本机复跑（2026-12-19 07:50 前后，ZCode 的 Git Bash）：**1157 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续、F08、F79 补、F05 补 已入）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1158 项**
+- 本机复跑（2026-12-19 08:55 前后，ZCode 的 Git Bash）：**1158 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -34,10 +34,11 @@
 - [x] **F48 推理模型工具调用还原** — P1 / M — 已完成（2026-12-19）：`app/gateway/tooltext.py`（规则写在模块头，只在请求声明 `tools` 时启用，流式用 `StreamFilter` 扣片再拼），非流式 / 流式 / Anthropic 出口都还原。`tests/test_tooltext.py` 13 项 + `tests/test_gateway.py` 5 项（REAL-WORLD 第 65 条）。
 - [x] **F05 + F54 跨域合池（策略部分）** — P1 / M — 已完成（2026-12-19）：`gateway_cross_domain` 三档（`merge` 默认 / `cn_first` / `off`），`pool.edition_of` 从凭据判国内 / 国际，候选与账号池健康带 `edition`，面板「调度设置」下拉。`tests/test_gateway.py` 6 项 + 浏览器冒烟 8 项（REAL-WORLD 第 66 条）。**F54 的 IPv4 / IPv6 地址族多池未做**（需真实网络条件），已记进 BACKLOG 🟡 与第 7 节
 - [x] **F74 桌面通知** — P2 / S — 已完成（2026-12-19，提交 `a1b3c8a`）：后端 `services/device.py` 在桌面壳下写一行 `AIC_NOTIFY` 协议，Tauri 壳收到后用 `tauri-plugin-notification` 弹系统通知。`tests/test_device_notify.py` 7 项、全量 1068 项；`cargo build` 通过、`cargo test` 1 项；用 `desktop_main.py` 子进程核对协议（REAL-WORLD 第 67 条）。未验证：通知没在真实桌面上弹出来看过。
-- [x] **F79 网站 i18n（简中 / English）** — P2 / M — 核心页面已英文化（2026-12-19，状态 🟡）：`frontend/dist/js/i18n.js` 在 DOM 层按字典 `i18n-en.js` 翻译，设置页「外观 → 语言」可切、默认跟随浏览器。`tests/test_i18n.py` 6 项 + 真实浏览器实测（REAL-WORLD 第 69 条）。**剩余工作**：积分中心 / API 网关 / 通知设置 / 客户端账号 / 用户与审计的文案补进字典（界面文案共 935 条，字典已收 436 条整句 + 90 条样式）。
+- [x] **F79 网站 i18n（简中 / English）** — P2 / M — 已完成（2026-12-19）：核心页面与其余页面（积分中心 / API 网关 / 通知与平台 / 客户端账号 / 用户与审计 / 抽奖面板）都已英文化（见下面「F79 补」）。`tests/test_i18n.py` 6 项 + 真实浏览器实测（REAL-WORLD 第 69、78 条）。
 - [x] **F73 补：账号状态浮窗** — P2 / M — 已完成（2026-12-19）：托盘菜单顶部一行「今日已签 x / y」（有失败带「，失败 n」）、「各平台状态 ▸」子菜单每个平台一行、悬停提示同一句。后端 `desktop_main.py` 每 30 秒算一份摘要、变了才打 `AIC_STATUS`；壳只改菜单项文字、往子菜单里增减行，不重建菜单。`tests/test_device_notify.py` 12 项（5 项是账号状态）+ `cargo test` 2 项 + 一次性标识调试壳实测（REAL-WORLD 第 70 条）。F73 在 BACKLOG 里改成 ✅。
 - [x] **F76 补：运行日志页「复制」「打开目录」** — P2 / S — 已完成（2026-12-19）：「复制」把当前列表复制成纯文本（局域网 http 下退回 `execCommand`）；「打开目录」由后端在文件管理器里打开 `数据目录/logs`（`POST /api/runlog/open-folder`，仅管理员、多用户下进审计，安卓不开）。`tests/test_runlog.py` 34 项 + 真实浏览器冒烟 5 项（REAL-WORLD 第 71 条）。
-- [x] **F79 补：其余页面英文化** — P2 / M — 已完成（2026-12-19）：积分中心、API 网关、通知与平台（设置页全部卡片）、客户端账号、用户与审计、抽奖面板都已英文化；渠道名 / 字段标签 / 能力说明 / 成长中心说明 / 存储用途说明 / 告警事件说明等后端固定文字一并登记。顿号列表翻译加了「每段都不含中文才认」的约束，防止后端长句里恰好一段被认出来只翻半句。`tests/test_i18n.py` 6 项 + 逐页 headless 浏览器核对（REAL-WORLD 第 78 条）。
+- [x] **F05 补：账号页按版本筛选** — P1 / S — 已完成（2026-12-19）：`account_overview` 带 `edition`（和 `pool.edition_of` 同一口径）；账号页筛选条多「全部版本 / 国内版 / 国际版」下拉，和其它筛选一起生效、清除时复位。`tests/test_p1.py` 1 项 + 浏览器冒烟 4 项（REAL-WORLD 第 79 条）。账号表不单列 `edition` 列。
+- [x] **F79 补：其余页面英文化** — P2 / M — 已完成（2026-12-19）：积分中心 / API 网关 / 通知与平台 / 客户端账号 / 用户与审计 / 抽奖面板的文案补进 `i18n-en.js`，后端固定文字（渠道名 / 字段标签 / 能力说明 / 成长中心说明 / 存储用途说明 / 告警事件说明）登记进 `BACKEND_ORIGIN` / `RUNTIME_JOINED`；顿号列表只在每段都不含中文时才按列表翻（防止长句只翻半句）。`tests/test_i18n.py` 6 项 + 逐页 headless 浏览器核对（REAL-WORLD 第 78 条）。
 - [x] **F11 补：保活巡游任务模板** — P1 / S — 已完成（2026-12-19）：`task_templates.py` 加 `keepalive`（每 6 小时只读回读一次余额，同一天重复跑不重复记账）。`tests/test_task_templates.py` 12 项。保活效果没有在真实账号上核对；连登管家 / 旅行轮询两类模板挪到 4.2。
 - [x] **F76 补二：客户端账号切换的过程日志** — P2 / S — 已完成（2026-12-19）：`api/switcher.py` 的 `_logged`——建档 / 切换 / 回滚各记一行，成功且中间没有告警是信息、否则警告，没点确认的切换不记。`tests/test_runlog.py` 35 项。
 - [x] **F08：HAR → 自定义平台模板** — P2 / M — 已完成到 🟡（2026-12-19）：`services/har_import.py` + `POST /api/platforms/har-import`（只猜不存）；设置页「新建自定义平台」里选 HAR 文件 → 挑出签到 / 查余额 / 查登录态的请求、凭据换成占位符、从响应里认出余额字段，填好表单由人过目后保存。`tests/test_har_import.py` 14 项 + 真实浏览器冒烟 6 项（REAL-WORLD 第 76 条）。真实站点的 HAR 里猜得准不准未验证；「浏览器录制」没做。
@@ -78,9 +79,10 @@
   - F12 后续 任务执行队列的实时进度（`api/tasks.py` 的 `run-stream`、`task_service.run_task` 的进度回调与 `TaskAborted`、`result_state` 的 `done_text`、前端共用的 `pages/progress.js`、`pages/tasks.js`、`pages/accounts.js`）——子代理实现，主控审查后并入。
   - F08 从 HAR 归纳自定义平台模板（`services/har_import.py`、`api/platforms.py` 的 `POST /api/platforms/har-import`、`pages/settings.js` 的「从 HAR 文件猜一份」）。
   - F79 补 其余页面英文化（`frontend/dist/js/i18n-en.js`、`i18n.js` 的顿号列表规则、`pages/credits.js` / `gateway.js` / `settings.js` / `switcher.js` / `admin.js` / `lottery.js` 的 `data-i18n-skip`、`backend/tests/test_i18n.py`）——子代理做积分中心与网关，主控做设置页 / 客户端账号 / 用户与审计 / 抽奖面板。
+  - F05 补 账号页按版本筛选（`services/checkin_service.py` 的 `account_overview` 返回 `edition`、`pages/accounts.js` 的版本下拉、`app.js` 的 `acct-edition` 处理、`i18n-en.js` 两条新文案）。
 - 进行中：无（候选队列见第 4 节）。子代理三次因账号额度用尽中断：派子代理时要求边做边在它自己的分支上留提交。
-- 验证证据：`python -m pytest tests -q` → 1157 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 12 项、`tests/test_runlog.py` 35 项、`tests/test_i18n.py` 6 项、`tests/test_task_templates.py` 12 项、`tests/test_login_host.py` 36 项、`tests/test_task_stream.py` 24 项、`tests/test_har_import.py` 14 项；`cargo build` / `cargo test`（debug）通过，`cargo test` 2 项；`tools/build_apk.py` 构建通过（F100）；REAL-WORLD 第 67–78 条（系统通知、托盘、托盘账号状态在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过，第 78 条把其余页面的残留中文扫过一遍；运行日志页复制 / 打开目录、任务实时进度、HAR 导入在 headless 浏览器里跑过；安卓应用内登录页在伪装成安卓壳的后端 + headless 浏览器里跑过）；合并后的冒烟回归 `tools/verify_p0.py` 12 项 / `verify_p1.py` 30 项 / `verify_p14.py` 12 项 / `verify_docker.py` 10 项 / `verify_panel.py` 13 项全过（REAL-WORLD 第 77 条；`verify_p14.py` 顺手修了「依赖种子账号」这个过时假设）。
-- 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；托盘悬停提示没有真的悬上去看；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F100 真机上没有完成过一次登录入池、APK 没装到设备上跑过；F79 只覆盖核心页面，英文系统 / 安卓 / Tauri 壳里没看过，用户数据与界面文字撞车会被翻掉（只有显眼的几处标了不翻译）。
+- 验证证据：`python -m pytest tests -q` → 1158 passed（Git Bash，退出码 0）；`tests/test_device_notify.py` 12 项、`tests/test_runlog.py` 35 项、`tests/test_i18n.py` 6 项、`tests/test_task_templates.py` 12 项、`tests/test_login_host.py` 36 项、`tests/test_task_stream.py` 24 项、`tests/test_har_import.py` 14 项、`tests/test_p1.py` 的账号版本筛选 1 项；`cargo build` / `cargo test`（debug）通过，`cargo test` 2 项；`tools/build_apk.py` 构建通过（F100）；REAL-WORLD 第 67–79 条（系统通知、托盘、托盘账号状态在一次性标识的调试壳上实际跑过；英文界面在真实浏览器里逐页看过，第 78 条把其余页面的残留中文扫过一遍；运行日志页复制 / 打开目录、任务实时进度、HAR 导入、账号版本筛选在 headless 浏览器里跑过；安卓应用内登录页在伪装成安卓壳的后端 + headless 浏览器里跑过）；合并后的冒烟回归 `tools/verify_p0.py` 12 项 / `verify_p1.py` 30 项 / `verify_p14.py` 12 项 / `verify_docker.py` 10 项 / `verify_panel.py` 13 项全过（REAL-WORLD 第 77 条；`verify_p14.py` 顺手修了「依赖种子账号」这个过时假设）。
+- 未验证 / 遗留：真实鼠标右键打开托盘菜单（自动化里用回调消息代替）；托盘悬停提示没有真的悬上去看；安装后的桌面应用没看过（未安装的 exe 上通知标题显示的是启动它的程序名）；macOS / Linux；F100 真机上没有完成过一次登录入池、APK 没装到设备上跑过；F79 已覆盖全部页面，但后端动态消息 / 品牌名 / 审计详情仍是中文，英文系统 / 安卓 / Tauri 壳里没看过，用户数据与界面文字撞车会被翻掉（显眼处已标不翻译）；账号表不单列 `edition` 列。
 
 ### 第三轮（2026-12-19 起）
 

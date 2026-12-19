@@ -48,12 +48,13 @@ let _acctQuery = '';
 let _acctFilter = 'all';
 let _acctGroup = '';          // 按分组筛选：'' 全部；'__none__' 未分组；其余是分组名
 let _acctTag = '';            // 按标签筛选：'' 全部；其余是标签名
+let _acctEdition = '';        // F05 补：按版本（国内 / 国际）筛选：'' 全部；'cn' / 'intl'
 let _acctSel = new Set();     // 多选：当前勾选的账号 id
 // F67 账号列表视图：table 表格 / cards 卡片；偏好记在 localStorage
 let _acctView = 'table';
 try { _acctView = localStorage.getItem('aic_acct_view') === 'cards' ? 'cards' : 'table'; } catch (e) {}
 
-function accountMatches(a, q, filter, group, tag) {
+function accountMatches(a, q, filter, group, tag, edition) {
   if (filter && filter !== 'all') {
     if (filter === 'expired' || filter === 'restricted') { if (a.status !== filter) return false; }
     else if (filter === 'disabled') { if (a.status === 'active' || a.status === 'expired' || a.status === 'restricted') return false; }
@@ -66,6 +67,7 @@ function accountMatches(a, q, filter, group, tag) {
     else if ((a.group_name || '') !== group) return false;
   }
   if (tag && !((a.tags || []).includes(tag))) return false;
+  if (edition && (a.edition || 'cn') !== edition) return false;
   const text = (q || '').trim().toLowerCase();
   if (!text) return true;
   return [a.alias, a.platform, a.platform_name, a.status, a.group_name, ...(a.tags || [])]
@@ -153,7 +155,7 @@ async function pageAccounts() {
   // 清理已经不存在的勾选（账号被删 / 换页后）
   const alive = new Set(accts.map(a => a.id));
   [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
-  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter, _acctGroup, _acctTag));
+  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter, _acctGroup, _acctTag, _acctEdition));
   // 表格行与卡片视图共用同一份「账号显示要素」，免得两处口径不一致
   const acctBits = a => {
     let status;
@@ -223,10 +225,13 @@ async function pageAccounts() {
   }<option value="__none__"${_acctGroup === '__none__' ? ' selected' : ''}>未分组</option></select>`;
   const tagSel = tagsList.length ? `<select id="acct-tag-filter" data-change="acct-tag" aria-label="按标签筛选"><option value="">全部标签</option>${
     tagsList.map(n => `<option value="${esc(n)}"${_acctTag === n ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>` : '';
-  const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag;
+  // F05 补：按版本筛选（账号的版本从凭据里的 edition / 国际站域名读出来）
+  const editionSel = `<select id="acct-edition-filter" data-change="acct-edition" aria-label="按版本筛选"><option value="">全部版本</option>
+    <option value="cn"${_acctEdition === 'cn' ? ' selected' : ''}>国内版</option><option value="intl"${_acctEdition === 'intl' ? ' selected' : ''}>国际版</option></select>`;
+  const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag || _acctEdition;
   const filterBar = `<div class="account-filter">
       <input id="acct-search" type="search" placeholder="搜索账号 / 平台 / 标签…" value="${esc(_acctQuery)}" data-change="acct-search" aria-label="搜索账号">
-      ${groupsList.length ? groupSel : ''}${tagSel}
+      ${groupsList.length ? groupSel : ''}${tagSel}${editionSel}
       ${filters.map(([k, label]) => `<button class="chip chip-btn${_acctFilter === k ? ' active' : ''}" type="button" data-act="filter-accounts" data-arg="${k}">${label}</button>`).join('')}
       ${filtering ? `<button class="btn sm ghost" data-act="clear-account-filter">清除</button>` : ''}
     </div>`;

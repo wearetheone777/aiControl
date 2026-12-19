@@ -410,6 +410,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 修的一处行为：顿号 `、` 拼接的整句原来会逐段翻译，后端长句里恰好有一段是字典里的词（如「登录失效」）时只翻半句、剩下半句中文（如「Session expired, 被渠道拦截（11-128）…」）——现在只有每一段都不含中文才按列表翻（英文用逗号接），否则整句保持原样。
     - 未验证 / 仍保留中文：后端动态消息与注释（不要求在字典里翻）、平台 / 客户端品牌名、日志与审计详情；浅色主题、手机宽度、安卓 / Tauri 壳里没有逐页看。
 
+79. **账号页按版本筛选（F05 补）**（2026-12-19 08:50 起）：
+    - 单测：`tests/test_p1.py` 新增 1 项——`account_overview` 的 `edition`：`edition=intl` 的凭据、`auth.domain=*.workbuddy.ai` 是国际版，`edition=cn` 与演示号是国内版；列表与详情同一口径。`tests/test_i18n.py` 6 项（「全部版本」「按版本筛选」两个新文案进字典）。全量 1158 项通过（`python -m pytest tests -q`，Git Bash，pytest 退出码 0）。
+    - 真实浏览器（headless Edge/Chrome，临时数据目录，2 个账号：国内 mock 号 + 国际版 WorkBuddy 凭据）：账号页多一个「全部版本 / 国内版 / 国际版」下拉；选国内版只剩国内号、选国际版只剩国际版号；点「清除」筛选复位（下拉回到全部版本）；切到 English 后 aria-label 与选项是 Filter by edition / All editions / CN edition / International edition；截图核对过筛选条排布（深色、1440 宽）。
+    - 仍保留：账号表没有独立的 `edition` 列（版本每次从凭据读，不落库）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
