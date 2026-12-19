@@ -40,10 +40,12 @@ def lotteries(request, body: dict):
     prizes = body.get("prizes") or []
     if not isinstance(prizes, list) or not all(isinstance(p, dict) for p in prizes):
         raise ApiError(422, "prizes 必须是对象数组")
+    if "enabled" in body and not isinstance(body["enabled"], bool):
+        raise ApiError(422, "enabled 必须是布尔值（true / false）")   # bool("false") 是 True，不能静默当成开
     lottery_id = db.insert("lotteries", {
         "platform": str(body.get("platform") or ""),
         "name": name, "cost_points": int(body.get("cost_points") or 0),
-        "enabled": int(bool(body.get("enabled", True))),
+        "enabled": int(body.get("enabled", True)),
         "prizes": json.dumps(prizes, ensure_ascii=False), "created_at": db.now()})
     return _out(_get_lottery(lottery_id))
 

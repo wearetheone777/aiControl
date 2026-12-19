@@ -302,8 +302,14 @@ def test_lottery_flow(client):
     mismatch = client.post(f"/api/lottery/{l['id']}/draw", params={"account_id": other["id"]})
     assert mismatch.status_code == 422 and "平台不一致" in mismatch.json()["detail"]
     assert len(client.get(f"/api/lottery/{l['id']}/records").json()) == 1
+    # enabled 只认布尔：字符串 "false" 不能静默当成开（同 gateway_enabled 的口径）
+    assert client.post("/api/lottery", json={"platform": "doubao", "name": "坏 enabled",
+                                             "enabled": "false"}).status_code == 422
+    off = client.post("/api/lottery", json={"platform": "doubao", "name": "停用的抽奖", "enabled": False}).json()
+    assert off["enabled"] is False
     assert client.delete(f"/api/lottery/{l['id']}").json()["ok"] is True
-    assert client.get("/api/lottery").json() == []
+    left = client.get("/api/lottery").json()
+    assert all(x["id"] != l["id"] for x in left) and any(x["name"] == "停用的抽奖" for x in left)
 
 
 def test_notify_endpoints(client):

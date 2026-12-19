@@ -86,6 +86,7 @@
 - 完成：
   - **F40 补 `/v1/models` 能力字段**（`fbd7b79`）：模型路由表（`gateway_model_routes`）的条目新增可选 `caps` 能力声明——面板「加一条路由」行多了第 4 个输入框，写「ctx=128k out=8k reasoning」这种（数字支持 128k 千位；也接受 `context_length / max_output_tokens / reasoning` 的归一化 dict，备份导入同路）。`gw.update` 校验并归一化存进路由条目；`GET /gateway/v1/models` 在对应条目上原样带出这些键。设计边界：纯新增字段，不改 `id / object / created / owned_by` 既有形状，没声明能力的条目不多出键；不参与选号、不改写请求、不计费（D5 口径：新增字段可以做，改名 / 改语义不做）。倍率（积分成本）字段没做——计价要真实账号核对才有意义。老写法（字符串池名、只填 pool/model 的对象）行为逐字不变，`route_for` 不受能力键影响。
   - `tests/test_gateway_model_caps.py` 7 项：能力串解析 / 坏输入拒绝 / 路由往返（含老形状）/ `/v1/models` 带出与不泄漏键 / 接口层 422 / 既有形状不变。
+  - 闭环第九轮的遗留：`POST /api/lottery` 的 `enabled` 同样改成只认布尔（`0b59afa` 的同类），字符串 `"false"` 不再被当成开；`test_api.py` 的抽奖流程用例补断言。全量 1422 passed（断言加在既有用例里，总数不变）。
   - 文档：BACKLOG（F40 改 ✅ 补验收、基线测试数）、README（测试数）、本文件。
 - 验证证据：新文件 7 项通过；`test_gateway.py` / `test_i18n.py` / `test_backup_gateway.py` 86 项通过；最终提交全量 **1422 passed（退出码 0，4 分 02 秒）**；一次性浏览器核对（headless Edge/Chrome、临时数据目录）：网关页路由行有能力输入框、保存后回显归一化能力、`/api/gateway` 接口带出能力键、`/gateway/v1/models` 的对应条目带出 context_length / max_output_tokens / reasoning。
 - 过程记录：`clean_route_caps` 第一版把 dict 的「非能力键」（旧条目里的 pool/model）也拿去解析、备份回归 13 项失败，改成 dict 只认三个能力键后恢复；新测试文件忘了设 `AICTRL_DATA_DIR` 触发 reset_data 的真实库保护，补上（这是保护机制正常工作）。
