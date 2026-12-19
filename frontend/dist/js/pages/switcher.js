@@ -37,7 +37,7 @@ function swProfileRows(client) {
   const profiles = client.profiles || [];
   if (!profiles.length) return '';
   const rows = profiles.map(p => `<div class="channel">
-    <div class="row-main"><b>${esc(p.name || p.uid)}${p.active ? ' ' + tag('accent', '当前登录') : ''}</b>
+    <div class="row-main"><b><span data-i18n-skip>${esc(p.name || p.uid)}</span>${p.active ? ' ' + tag('accent', '当前登录') : ''}</b>
       <small>${esc(p.uid)} · ${p.has_cookies ? '已保存登录态' : '没有保存 Cookie'}</small></div>
     ${p.active ? '' : (p.has_cookies
       ? `<button class="btn sm primary" data-act="sw-switch" data-key="${esc(client.key)}" data-uid="${esc(p.uid)}"
@@ -49,7 +49,9 @@ function swProfileRows(client) {
 }
 
 function swSlotRow(client, slot) {
-  const bound = slot.account ? `<b>${esc(slot.account.alias || ('账号 #' + slot.account.account_id))}</b>` : '<span class="muted">未绑定账号</span>';
+  const bound = slot.account
+    ? (slot.account.alias ? `<b data-i18n-skip>${esc(slot.account.alias)}</b>` : `<b>账号 #${slot.account.account_id}</b>`)
+    : '<span class="muted">未绑定账号</span>';
   const isCurrent = client.marker && client.marker === slot.uid;
   return `<div class="channel">
     <div class="row-main"><b>${esc(slot.uid)}${isCurrent ? tag('accent', '当前标记') : ''}</b>

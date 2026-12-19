@@ -1039,7 +1039,64 @@ window.AIC_I18N_EN = {
     "平台限制了账号，任务不再调度它": "The platform restricted the account; tasks stop scheduling it",
     "不能自动续期的登录凭证快到期时提醒": "Reminds when a credential that can't be auto-renewed is about to expire",
     "上游按请求指纹拦截（11128）或回了 200 空内容时提醒；前者会让该池冷却 10 分钟": "Reminds when the upstream blocks a request by fingerprint (11128) or returns an empty 200; the former cools the pool down for 10 minutes",
-    "每天一份当天汇总；全部正常时也只有这一条": "One daily summary a day; it's the only message even when everything is normal"
+    "每天一份当天汇总；全部正常时也只有这一条": "One daily summary a day; it's the only message even when everything is normal",
+    "预检": "Pre-check",
+    "关闭客户端": "Stop client",
+    "备份当前": "Back up current",
+    "还原快照": "Restore snapshot",
+    "重启客户端": "Restart client",
+    "校验身份": "Verify identity",
+    "回滚": "Roll back",
+    "与标记不一致": "Doesn't match the marker",
+    "未登录": "Not logged in",
+    "未识别": "not detected",
+    "未找到可执行文件": "Executable not found",
+    "未运行": "Not running",
+    "当前登录": "Signed in",
+    "只读": "Read-only",
+    "已建档": "Snapshots",
+    "快照按账号两代备份 + last": "Two snapshot generations per account + last",
+    "登录态目录": "Session folder",
+    "只在本机生效": "Only works on this computer",
+    "这台机器没装这个客户端": "This client isn't installed on this machine",
+    "还没有建档的账号：先在客户端登录账号，再点「为当前账号建档」": "No snapshots yet: sign in to an account in the client, then click “Snapshot current account”",
+    "回滚到上一个账号": "Roll back to previous account",
+    "为当前账号建档": "Snapshot current account",
+    "客户端已保存的账号档案": "Account profiles saved in the client",
+    "在客户端里登录过的账号会自动出现在这里，可直接切换": "Accounts signed in to in the client show up here automatically and can be switched to directly",
+    "已保存登录态": "session saved",
+    "没有保存 Cookie": "no saved cookies",
+    "切换到此账号": "Switch to this account",
+    "缺少 Cookie，请重新登录": "Missing cookies — sign in again",
+    "未绑定账号": "No account bound",
+    "当前标记": "Current marker",
+    "未知": "unknown",
+    "绑定账号": "Bind account",
+    "这台设备不支持登录态切换：只有 Windows 桌面端能操作客户端登录态": "Switching sessions isn't supported on this device: only the Windows desktop app can switch client sessions",
+    "怎么用": "How it works",
+    "整文件快照还原，不解密、不改写客户端登录态": "Whole-file snapshot restore — no decryption, no rewriting of the client session",
+    "没有检出可切换的客户端（Trae / WorkBuddy / CodeBuddy / Qoder / 豆包 / 百度搭子）": "No switchable clients found (Trae / WorkBuddy / CodeBuddy / Qoder / Doubao / Baidu DuMate)",
+    "关闭这个客户端": "stop this client",
+    "这条快照归哪个账号（uid）": "Which account (uid) is this snapshot for",
+    "客户端里的账号标识": "The account id in the client",
+    "uid 是客户端登录态里的账号标识，不是 aiControl 的账号 ID；下面可以选一个 aiControl 账号绑定，方便以后看卡片": "uid is the account identifier in the client session, not aiControl's account ID; below you can bind an aiControl account to make the card easier to read",
+    "绑定到 aiControl 账号（可选）": "Bind to an aiControl account (optional)",
+    "不绑定": "Don't bind",
+    "客户端里没保存的内容会丢失。": "Unsaved work in the client will be lost.",
+    "确认建档": "Snapshot now",
+    "知道了": "Got it",
+    "先填 uid": "Enter a uid first",
+    "建档完成": "Snapshot saved",
+    "建档失败": "Snapshot failed",
+    "正在切换…": "Switching…",
+    "切换完成": "Switch complete",
+    "切换失败": "Switch failed",
+    "aiControl 账号": "aiControl account",
+    "绑定": "Bind",
+    "先选一个账号": "Pick an account first",
+    "已回滚": "Rolled back",
+    "回滚失败": "Rollback failed",
+    "回滚到上一个账号？会还原切换前的 last 快照并重启客户端。": "Roll back to the previous account? The last snapshot from before the switch is restored and the client is restarted."
   },
   "pattern": [
     [
@@ -2051,6 +2108,54 @@ window.AIC_I18N_EN = {
     [
       "^点击位置：屏幕 \\((.+?)\\)。窗口没显示出来时截到的是黑屏。$",
       "Click position: screen ($1). The screenshot is black when the window isn't shown."
+    ],
+    [
+      "^第一次用：在客户端里登录账号 A → 回到这里点「为当前账号建档」；再换 B 登录 → 再建档。\\s+之后每个已建档账号都能一键切换：流程是「关闭客户端 → 备份当前 → 清残留 → 还原目标快照 → 重启 → 校验身份」，\\s+失败自动回滚。切换会关闭并重启客户端，里面的未保存内容可能丢失。\\s+快照可能有绑定本机与 Windows 用户的内容（DPAPI / safeStorage），换机器后无法还原。$",
+      "First time: sign in to account A in the client → come back and click “Snapshot current account”; then sign in to B → snapshot again. After that any snapshotted account can be switched in one click: the flow is “stop the client → back up current → clean residue → restore target snapshot → restart → verify identity”, rolling back automatically on failure. Switching stops and restarts the client, so unsaved work in it may be lost. Snapshots may be tied to this machine and Windows user (DPAPI / safeStorage) and can't be restored on another machine."
+    ],
+    [
+      "^这台机器没装：(.+?)。\\s+装了之后会自动出现在这里；路径不对可以在数据目录的 switcher-clients/ 下放一份同名覆盖配置。$",
+      "Not installed on this machine: $1. Once installed it shows up here automatically; if a path is wrong, put an override config with the same name under switcher-clients/ in the data directory."
+    ],
+    [
+      "^建档会先$",
+      "Taking a snapshot first "
+    ],
+    [
+      "^再读它的登录态文件（防止文件锁下拷贝出坏快照），读完自动重启。\\s+当前探测到客户端登录的是：$",
+      "its session files (so file locks can't produce broken copies), then restarts it automatically. The client is currently signed in to: "
+    ],
+    [
+      "^（(.+?)）。$",
+      "($1).",
+      [
+        1
+      ]
+    ],
+    [
+      "^把快照$",
+      "Snapshot"
+    ],
+    [
+      "^绑到账号库里的某条账号，卡片上就会显示它的别名。$",
+      "binds it to an account in the library so the card shows its alias."
+    ],
+    [
+      "^为 (.+?) 建档$",
+      "Snapshot $1",
+      []
+    ],
+    [
+      "^切换到账号 (.+?)？\\n\\n会关闭并重启「(.+?)」，客户端里未保存的内容可能丢失。\\n失败会自动回滚到切换前的登录态。$",
+      "Switch to account $1?\n\nThe client “$2” will be closed and restarted; unsaved work in it may be lost.\nOn failure the previous session is restored automatically."
+    ],
+    [
+      "^关闭 → 备份 → 还原 → 重启 → 校验，通常 10–40 秒。请不要同时操作客户端。$",
+      "Stop → back up → restore → restart → verify, usually 10–40 seconds. Please don't use the client while this runs."
+    ],
+    [
+      "^探测 (.+)$",
+      "Check: $1"
     ]
   ]
 };
