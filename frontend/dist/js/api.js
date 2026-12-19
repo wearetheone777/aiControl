@@ -167,6 +167,13 @@ const API = {
   exportBackup: (passphrase, include_credentials = true) => API.post('/api/backup/export', { passphrase, include_credentials }),
   previewBackup: (file, passphrase) => API.post('/api/backup/preview', { file, passphrase }),
   importBackup: (file, passphrase, mode) => API.post('/api/backup/import', { file, passphrase, mode }),
+  // F104 云端同步（WebDAV）：配置、测试连接、立即同步、列出云端备份、从云端还原（多用户下仅管理员）
+  syncConfig: () => API.get('/api/sync/config'),
+  saveSyncConfig: body => API.put('/api/sync/config', body),
+  testSync: body => API.post('/api/sync/test', body || {}),
+  runSync: () => API.post('/api/sync/upload'),
+  syncList: () => API.get('/api/sync/list'),
+  restoreSync: (filename, mode) => API.post('/api/sync/restore', { filename, mode }),
   // 桌面能力：宿主能力矩阵与通道开关、WorkBuddy 密钥、客户端代发自检、留证截图、界面点击校准
   capabilities: () => API.get('/api/capabilities'),
   saveCapabilities: body => API.put('/api/capabilities', body),

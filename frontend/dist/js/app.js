@@ -375,6 +375,37 @@ const ACT = {
       toast(r.message || '已还原'); await getPlatforms(true); await render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),
+  // F104 云端同步（WebDAV）：表单在设置页「云端同步（WebDAV）」卡片里；测试连接用的是还没保存的表单值
+  'save-sync': el => withLoading(el, async () => {
+    const keep = parseInt(document.getElementById('sync-keep')?.value, 10);
+    if (!Number.isInteger(keep) || keep < 1 || keep > 60) return toast('云端保留份数要在 1–60 之间', 'err');
+    try {
+      const r = await API.saveSyncConfig({ ...syncForm(), sync_keep: keep,
+        sync_enabled: document.getElementById('sync-enabled')?.checked || false,
+        sync_include_credentials: document.getElementById('sync-include-credentials')?.checked || false });
+      toast(r.message + (r.data.problem ? `：${r.data.problem}` : '')); await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'test-sync': el => withLoading(el, async () => {
+    try { const r = await API.testSync(syncForm()); toast(r.message); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
+  'run-sync': el => withLoading(el, async () => {
+    try { const r = await API.runSync(); toast(r.message); await loadSyncFiles(); await render(current); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
+  'sync-list': el => withLoading(el, async () => {
+    try { await loadSyncFiles(); await render(current); }
+    catch (err) { toast(err.message, 'err'); }
+  }),
+  'restore-sync': el => withLoading(el, async () => {
+    if (!confirm('用选中的云端备份还原？确定 = 只补本机没有的账号和设置；勾了「还原时覆盖本机」则是整库覆盖，当前的账号、设置、自定义平台与网关 Key 会被替换。')) return;
+    const mode = document.getElementById('sync-replace')?.checked ? 'replace' : 'merge';
+    try {
+      const r = await API.restoreSync(el.dataset.arg, mode);
+      toast(r.message || '已还原'); await getPlatforms(true); await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   // P0 通知：重发一条 failed 的通知
   'resend-notify': el => withLoading(el, async () => {
     try { const r = await API.resendNotify(+el.dataset.id); toast(r.message, r.ok ? 'ok' : 'err'); await render(current); }

@@ -168,6 +168,40 @@ def main() -> int:
         else:
             bad("backups/ 目录有自动备份")
 
+        # 4) 设置页：云端同步（WebDAV）区块。不联网——保存走本地接口；「测试连接」指向这台临时后端自己
+        #    （它不会应 PROPFIND），核对失败结论能原样回到提示条上
+        if page.wait_for("!!document.querySelector('[data-act=save-sync]')", 10):
+            ok("设置页有云端同步区块")
+        else:
+            bad("设置页有云端同步区块")
+        page.eval("""(() => { document.getElementById('sync-enabled').checked = true;
+            document.querySelector('[data-act=save-sync]')?.click(); return true; })()""")
+        shown = "document.getElementById('toast')?.classList.contains('show') && (document.getElementById('toast')?.innerText || '')"
+        if page.wait_for(shown + ".includes('开启同步前要先补上')", 8):
+            ok("配置不全不能开启云端同步", str(page.eval("document.getElementById('toast')?.innerText"))[:40])
+        else:
+            bad("没有同步口令不能开启云端同步", str(page.eval("document.getElementById('toast')?.innerText")))
+        page.eval(f"""(() => {{ const set = (id, v) => {{ const e = document.getElementById(id); e.value = v;
+            e.dispatchEvent(new Event('input', {{bubbles: true}})); }};
+            set('sync-url', {js(base + "/not-dav/")}); set('sync-passphrase', 'smoke-passphrase');
+            document.getElementById('sync-enabled').checked = true;
+            document.querySelector('[data-act=save-sync]')?.click(); return true; }})()""")
+        # 等页面按保存后的配置重绘：同步口令已设置时输入框的占位会变成「留空保持不变」
+        if page.wait_for("document.getElementById('sync-passphrase')?.placeholder === '留空保持不变'", 10):
+            ok("云端同步配置已保存", "地址 + 同步口令；密码不回显")
+        else:
+            bad("云端同步配置已保存")
+        cfg = json.loads(urllib.request.urlopen(base + "/api/sync/config", timeout=5).read().decode("utf-8"))["data"]
+        if cfg.get("enabled") and cfg.get("passphrase_set") and not cfg.get("password_set") and "sync_passphrase" not in cfg:
+            ok("同步配置接口不回显密钥", "enabled / passphrase_set / password_set")
+        else:
+            bad("同步配置接口不回显密钥", json.dumps(cfg, ensure_ascii=False)[:160])
+        page.eval("document.querySelector('[data-act=test-sync]')?.click()")
+        if page.wait_for(shown + ".includes('失败')", 10):
+            ok("测试连接的失败结论回到提示条", str(page.eval("document.getElementById('toast')?.innerText"))[:60])
+        else:
+            bad("测试连接的失败结论回到提示条", str(page.eval("document.getElementById('toast')?.innerText")))
+
         png = page.screenshot(scale=0.6)
         shot = Path(tempfile.gettempdir()) / "aicontrol-p14-smoke.png"
         shot.write_bytes(png)

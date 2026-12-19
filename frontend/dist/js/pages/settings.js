@@ -398,11 +398,74 @@ function autoBackupBox() {
       <thead><tr><th>自动备份文件</th><th>大小</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}`;
 }
 
+// F104 云端同步：把口令加密的备份传到自己的 WebDAV，另一台设备填同样的地址和同步口令就能列出并还原。
+// 配置随页面加载；云端文件列表要连 WebDAV，只在点「刷新列表」或同步之后才取。
+let _syncConfig = null;
+let _syncFiles = null;
+
+function syncSecret(id, label, isSet) {
+  // 密钥不回显：留空表示不修改，填了就覆盖
+  return `<div class="field">
+    <div class="field-label"><span>${esc(label)}</span>${isSet ? tag('ok', '已设置') : ''}</div>
+    <div class="secret-wrap"><input id="${id}" type="password" autocomplete="new-password" placeholder="${isSet ? '留空保持不变' : ''}"></div>
+  </div>`;
+}
+
+function syncBox() {
+  const c = _syncConfig || {};
+  const rows = (_syncFiles || []).map(f => `<tr>
+      <td><b>${esc(f.filename)}</b></td>
+      <td class="num muted">${f.size ? (f.size / 1024).toFixed(1) + ' KB' : '—'}</td>
+      <td style="text-align:right"><button class="btn sm ghost" data-act="restore-sync" data-arg="${esc(f.filename)}">${Icon('refresh', 12)}还原</button></td>
+    </tr>`).join('');
+  const last = c.last_at
+    ? `上次同步：${esc(String(c.last_at).replace('T', ' ').slice(0, 16))} · ${esc(c.last_result || '')}`
+    : '还没有同步过';
+  return `<div class="section-h"><span>云端同步（WebDAV）</span></div>
+    <p class="hint">每天自动备份之后，再把一份口令加密的备份上传到你自己的 WebDAV 目录（网盘、NAS 都支持这个协议）。换一台设备填同样的地址和同步口令，就能在下面列出云端的备份并还原。只动自己上传的 aicontrol-sync- 开头的文件，目录里的其它东西不读不删。</p>
+    <div class="form-grid">
+      <label class="field">WebDAV 目录地址<input id="sync-url" value="${esc(c.url || '')}" placeholder="https://dav.example.com/dav/aicontrol/" autocomplete="off"></label>
+      <label class="field">WebDAV 账号（没有就留空）<input id="sync-username" value="${esc(c.username || '')}" autocomplete="off"></label>
+      ${syncSecret('sync-password', 'WebDAV 密码', c.password_set)}
+      ${syncSecret('sync-passphrase', '同步口令（加密云端备份，换设备还原时要用）', c.passphrase_set)}
+      <label class="field">云端保留最近几份<input id="sync-keep" type="number" min="1" max="60" step="1" value="${c.keep || 10}"></label>
+    </div>
+    <div class="form-foot" style="margin-top:8px"><span class="hint">${last}</span>
+      <span style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        <label class="check"><input type="checkbox" id="sync-enabled"${c.enabled ? ' checked' : ''}><span>开启定时同步</span></label>
+        <label class="check"><input type="checkbox" id="sync-include-credentials"${c.include_credentials !== false ? ' checked' : ''}><span>备份包含凭据</span></label>
+        <button class="btn sm" data-act="save-sync">保存</button>
+        <button class="btn sm" data-act="test-sync">测试连接</button>
+        <button class="btn sm" data-act="run-sync">立即同步</button>
+        <button class="btn sm ghost" data-act="sync-list">刷新列表</button></span></div>
+    ${c.enabled && c.problem ? `<p class="hint">${Icon('alert', 14)} ${esc(c.problem)}</p>` : ''}
+    ${c.enabled && !c.auto_backup_time ? `<p class="hint">定时同步跟着上面的自动备份时间走：先在那里填好每天备份时间。</p>` : ''}
+    ${_syncFiles ? (_syncFiles.length ? `<div class="table-wrap" style="margin-top:10px"><table>
+      <thead><tr><th>云端备份</th><th>大小</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="sync-replace"><span>还原时覆盖本机</span></label>`
+      : `<p class="hint" style="margin-top:8px">云端目录里还没有同步备份。</p>`) : ''}`;
+}
+
+// 「云端同步」卡片里的表单值：地址、账号，以及填了的密码 / 同步口令（留空 = 沿用已保存的，不传）
+function syncForm() {
+  const val = id => (document.getElementById(id)?.value || '').trim();
+  const body = { sync_url: val('sync-url'), sync_username: val('sync-username') };
+  for (const [id, key] of [['sync-password', 'sync_password'], ['sync-passphrase', 'sync_passphrase']]) {
+    if (val(id)) body[key] = val(id);
+  }
+  return body;
+}
+
+async function loadSyncFiles() {
+  _syncFiles = (await API.syncList()).data.files;
+}
+
 function backupCard() {
   return `<div class="card">
     <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台 + 网关 Key / 模型路由</span></div>
     <div class="card-b">
       ${autoBackupBox()}
+      ${syncBox()}
       <div class="section-h"><span>口令备份（跨机器搬运）</span></div>
       <label class="field" style="max-width:340px">备份口令<input id="bk-pass" type="password" autocomplete="new-password" placeholder="导出和导入要用同一个口令"></label>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="bk-include-cred" checked>
@@ -620,6 +683,7 @@ async function pageSettings() {
     API.storage().catch(() => null),
     API.proxies().catch(() => [])]);
   _autoBackups = await API.autoBackups().then(r => r.data).catch(() => null);
+  _syncConfig = await API.syncConfig().then(r => r.data).catch(() => null);
   const real = _platforms.filter(p => p.real);
   const pending = _platforms.filter(p => p.verified && !p.real);
   const rest = _platforms.filter(p => !p.verified);

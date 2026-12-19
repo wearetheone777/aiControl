@@ -1186,7 +1186,26 @@ window.AIC_I18N_EN = {
     "账号被平台判为受限时，同平台、同一代理出口的其它账号在网关选号里避让这么久；0 = 关闭。改小或关闭只影响之后新触发的冷却，已经挂着的到点自动恢复，也可以在「API 网关」页手动解除": "When the platform restricts an account, other accounts of the same platform on the same proxy exit stay out of gateway selection for this long; 0 = off. Lowering or turning it off only affects cooldowns raised from then on — ones already in place expire on their own, or can be lifted by hand on the API gateway page",
     "保存关联冷却时长": "Save related cooldown",
     "关联冷却时长已保存": "Related cooldown duration saved",
-    "关联冷却时长要填 0 到 10080 之间的整数（分钟）": "Related cooldown must be a whole number of minutes from 0 to 10080"
+    "关联冷却时长要填 0 到 10080 之间的整数（分钟）": "Related cooldown must be a whole number of minutes from 0 to 10080",
+    "云端同步（WebDAV）": "Cloud sync (WebDAV)",
+    "每天自动备份之后，再把一份口令加密的备份上传到你自己的 WebDAV 目录（网盘、NAS 都支持这个协议）。换一台设备填同样的地址和同步口令，就能在下面列出云端的备份并还原。只动自己上传的 aicontrol-sync- 开头的文件，目录里的其它东西不读不删。": "After the daily local backup, a passphrase-encrypted copy is uploaded to your own WebDAV folder (most cloud drives and NAS boxes speak this protocol). On another device, enter the same address and sync passphrase to list the cloud backups below and restore one. Only files we uploaded ourselves (aicontrol-sync-*) are touched; nothing else in the folder is read or deleted.",
+    "WebDAV 目录地址": "WebDAV folder URL",
+    "WebDAV 账号（没有就留空）": "WebDAV username (leave empty if none)",
+    "WebDAV 密码": "WebDAV password",
+    "同步口令（加密云端备份，换设备还原时要用）": "Sync passphrase (encrypts cloud backups; needed to restore on another device)",
+    "云端保留最近几份": "Copies to keep in the cloud",
+    "开启定时同步": "Enable scheduled sync",
+    "备份包含凭据": "Include credentials in the backup",
+    "测试连接": "Test connection",
+    "立即同步": "Sync now",
+    "刷新列表": "Refresh list",
+    "还原时覆盖本机": "Overwrite this device when restoring",
+    "定时同步跟着上面的自动备份时间走：先在那里填好每天备份时间。": "Scheduled sync follows the automatic backup time above: set the daily backup time there first.",
+    "云端目录里还没有同步备份。": "The cloud folder has no synced backups yet.",
+    "还没有同步过": "Not synced yet",
+    "云端备份": "Cloud backups",
+    "云端保留份数要在 1–60 之间": "Copies to keep must be a whole number from 1 to 60",
+    "用选中的云端备份还原？确定 = 只补本机没有的账号和设置；勾了「还原时覆盖本机」则是整库覆盖，当前的账号、设置、自定义平台与网关 Key 会被替换。": "Restore from the selected cloud backup? OK = only add accounts and settings this device is missing; with “Overwrite this device when restoring” ticked the whole library is replaced, including accounts, settings, custom platforms and gateway keys."
   },
   "pattern": [
     [
@@ -2306,6 +2325,11 @@ window.AIC_I18N_EN = {
     [
       "^(\\d+) 个余额不足$",
       "$1 low on balance"
+
+    ],
+    [
+      "^上次同步：(.+?) · (.*)$",
+      "Last sync: $1 · $2"
     ]
   ]
 };
