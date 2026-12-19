@@ -177,6 +177,17 @@ def test_rotation_at_size_cap(logs, monkeypatch):
         f"轮转测试第 298 行，{line}", f"轮转测试第 299 行，{line}"]
 
 
+def test_rotation_counts_bytes_not_characters(logs, monkeypatch):
+    """轮转按编码后的字节数算：一行里全是中文时字符数只有字节数的三分之一，不能因此让文件超出上限。"""
+    monkeypatch.setattr(runlog._HANDLER, "maxBytes", 2000)
+    line = "中文日志的一行" * 10            # 70 个汉字 = 70 个字符，UTF-8 下 210 字节
+    for i in range(40):
+        runlog.info("task", f"{line} 第 {i} 条")
+    files = runlog.files()
+    assert len(files) > 1                                          # 确实发生过轮转
+    assert all(f["bytes"] <= 2000 + 8 for f in files), files       # 每个文件都不超过上限（Windows 换行多 1 字节）
+
+
 def test_file_tail_when_buffer_is_empty(logs, monkeypatch):
     """缓冲是空的（另一个进程在读 / 处理器没装）：回读文件末尾，轮转备份里的也接上，最新的在后。"""
     monkeypatch.setattr(runlog._HANDLER, "maxBytes", 2500)

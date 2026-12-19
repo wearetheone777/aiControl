@@ -168,7 +168,10 @@ class _Handler(logging.handlers.RotatingFileHandler):
                 self.stream = self._open()
             if self.maxBytes > 0:
                 self.stream.seek(0, 2)  # 文本 append 模式下 tell() 要先 seek 到末尾才准
-                if self.stream.tell() + len(line) + 1 >= self.maxBytes:
+                # tell() 是字节偏移，这一行的大小也得按编码后的字节数算：按字符数算的话，
+                # 中文多的日志能把上限撑到三倍（UTF-8 下一个汉字三个字节）
+                size = len((line + self.terminator).encode(self.encoding or "utf-8", "replace"))
+                if self.stream.tell() + size >= self.maxBytes:
                     try:
                         self.doRollover()
                     except OSError:

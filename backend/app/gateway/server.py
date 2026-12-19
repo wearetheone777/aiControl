@@ -122,7 +122,10 @@ async def count_tokens(request):
         authorize(request)
     except (keys.KeyAuthError, Refused) as e:
         return _error("anthropic", e.message, getattr(e, "code", "invalid_api_key"), e.status)
-    body = await _json(request)
+    try:
+        body = await _json(request)
+    except Refused as e:                 # 请求体不是合法 JSON：和另外三条路由一样回 400，不是 500
+        return _error("anthropic", e.message, e.code, e.status)
     text = json.dumps(body.get("messages") or [], ensure_ascii=False)
     return JSONResponse({"input_tokens": max(1, len(text) // 3)})
 

@@ -924,6 +924,13 @@ def test_count_tokens_endpoint_answers_anthropic_probe(gateway_on):
     assert out.status_code == 200 and out.json()["input_tokens"] > 0
 
 
+def test_count_tokens_answers_400_for_invalid_json(gateway_on):
+    """请求体不是合法 JSON：和另外三条路由一样回 400，不是 500。"""
+    out = gateway_on.post("/gateway/v1/messages/count_tokens", content=b"{not json",
+                          headers={"content-type": "application/json"})
+    assert out.status_code == 400 and out.json()["error"]["type"] == "invalid_request"
+
+
 # ---------------------------------------------------------------- 管理接口
 def test_gateway_management_api(client):
     status = client.get("/api/gateway").json()
