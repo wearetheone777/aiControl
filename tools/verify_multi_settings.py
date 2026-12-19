@@ -15,6 +15,8 @@
 
 全程用临时数据目录，不碰真实 backend/data；不联网。
     python tools/verify_multi_settings.py
+另有逐页核对（16 项里的后 5 项）：管理员与普通用户各把每页加载一遍，断言没有 4xx / 5xx、普通用户页面上没有仅管理员的入口、直接路由到仅管理员的页面会回到总览。
+
 退出码 0 全过，1 有失败，2 环境不满足。
 """
 from __future__ import annotations

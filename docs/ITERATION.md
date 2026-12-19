@@ -19,15 +19,17 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第七轮：F104 云端同步、F42 补关联冷却、多用户下整台设备的设置归属修复，详见第 5 节第七轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1396 项**
-- 本机复跑（2026-12-20 第七轮，Git Bash）：**1396 passed，退出码 0**（3 分 23 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第七轮（`REAL-WORLD-VERIFICATION.md` 第 55–81 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第八轮：普通用户积分分平台汇总 500 修复、面板仅管理员接口对齐、F42 代理接线端到端核对，详见第 5 节第八轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1413 项**
+- 本机复跑（2026-12-20 第八轮，Git Bash）：**1413 passed，退出码 0**（3 分 02 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第八轮（`REAL-WORLD-VERIFICATION.md` 第 55–83 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **普通用户积分中心 500 + 面板仅管理员接口对齐** — P1 / S — 已修（2026-12-20，第八轮）：`credit_service.by_platform` 的「每账号最近一天余额」原来是 `balance_snapshots` 自连接，多用户模式的 owner 作用域改写不允许同一张受管辖的表出现两次，普通用户请求 `/api/credits/by-platform` 直接 500；改成一次取全、内存里留每个账号最后一条。面板加 `canUseAdminApi()`：普通用户不再请求能力探测 / 存储占用 / 定时自动备份 / 云端同步（原先每页吃 403）；诊断包卡片、网关设置卡片与「开启网关」开关只给管理员看；直接路由到「客户端账号」页回总览。`tests/test_multi_panel_scope.py` 4 项；`tools/verify_multi_settings.py` 扩到 16 项（逐页加载没有 4xx / 5xx、页面上没有仅管理员的入口、直接路由回总览）。
+- [x] **F42 代理接线端到端核对** — P1 / S — 已完成（2026-12-20，第八轮）：`tests/test_proxy_e2e.py` 13 项，用本地真实代理进程（标准库 socketserver）证明绑了代理的账号，适配器 / 真实适配器动作 / 网关上游 / 官方抽奖的请求真的从代理走；没绑 / 停用 / 过期直连；代理不通是既有网络错误形态；核实 httpx 0.29 下 `transport=` 与 `proxy=` 同时给时代理优先（只影响测试，生产里 JsonClient 的 transport 恒为 None）。
 - [x] **多用户下整台设备的设置归属** — P1 / S — 已修（2026-12-20，第七轮）：自动备份时间 / 保留份数、凭据巡视间隔、续期天数、关联冷却时长这几个由调度器 / 网关线程读的键（`settings.GLOBAL_KEYS`）固定读写全局那一份（owner 0）；多用户下普通用户改不到（表单里带了也只当没带，自己的通知设置照常保存），面板上这几处入口、定时自动备份与云端同步两张卡片只给管理员看。`tests/test_settings_global.py` 7 项 + 面板冒烟 `tools/verify_multi_settings.py` 11 项（REAL-WORLD 第 81 条）。
 - [x] **F104 云端同步（WebDAV）** — P2 / L — 已完成到 🟡（2026-12-20，第七轮）：`services/sync_service.py` + `api/sync.py`（配置 / 测试连接 / 立即同步 / 列表 / 还原，仅管理员、进审计），每天自动备份后同步一份口令加密的备份，只读写自己上传的 `aicontrol-sync-*.json`，云端保留最近 N 份。设置页「云端同步（WebDAV）」卡片。`tests/test_sync.py` 37 项 + `tools/verify_p14.py` 17/17。S3 没做，真实 WebDAV 服务未验证。
 - [x] **F95 补 其它出口脱敏** — P1 / S — 已完成（2026-12-20，第六轮）：任务执行日志、动作记录、签到记录、通知（落库的正文与失败原因、实际发到渠道的内容）、网关请求日志在落库 / 外发前过同一套 `runlog.redact`（整包结构用 `redact_deep`）。`tests/test_redact_exits.py` 9 项。
@@ -75,6 +77,21 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第八轮（2026-12-20 02:25 起，用户授权自主开发第三小时）
+
+- 背景：用户说「继续下一小时」，仍按 AGENTS.md 红线执行（不 push、不改 CI / 发布、不加依赖、不改既有对外字段），一次最多派两个子代理（D11）。这一小时只派了一个子代理。
+- 完成：
+  - 多用户模式下普通用户的面板与接口排查（本轮自查，主控做）：用普通用户登录态逐页过面板，发现 **`GET /api/credits/by-platform` 对普通用户直接 500**——`credit_service.by_platform` 里「每账号最近一天余额」是 `balance_snapshots` 自连接，多用户模式的 owner 作用域改写不允许同一张受管辖的表在一次查询里出现两次（`db_scope._table_alias` 抛 ValueError）。静态排查了所有「同一张受管辖表出现两次」的查询（4 处）：另外两处在建用户流程（`auth.py` 复制默认设置 / 自定义平台，作用域里显式写 owner_id，不受影响），一处在免登录的 `/healthz`（有兜底）。改成一次取全、内存里留每个账号最后一条；`tests/test_multi_panel_scope.py` 4 项（含记下这条改写规则）。同一轮把面板上仅管理员的接口对齐（D14）：普通用户不再请求能力探测 / 存储占用 / 定时自动备份 / 云端同步（原先每加载一页吃 403），诊断包卡片、网关设置卡片与「开启网关」开关只给管理员看，直接路由到「客户端账号」页回总览。`tools/verify_multi_settings.py` 扩到 16 项（逐页加载没有 4xx / 5xx、普通用户页面上没有仅管理员的入口、直接路由回总览）。提交 `1f2fb74`。另外做了一次接口层排查：普通用户带着自己的数据请求全部 67 个 GET 接口，0 个 5xx（19 个 403 都是仅管理员接口）；把页面上只读 / 只开弹窗的入口逐个点了一遍（普通用户 27 个、管理员 40 余个），没有 4xx / 5xx（排查脚本是一次性的，没进仓库）。
+  - F42 代理接线端到端核对（子代理做，中途报「模型繁忙」中断，主控接手）：`tests/test_proxy_e2e.py` 13 项，用本地真实代理进程（标准库 socketserver，明文 HTTP 按绝对 URI 转发，CONNECT 只记目标回 502）与本地源站证明「绑了代理的账号，请求真的从代理走」：适配器请求 / 真实适配器动作（Trae 的 probe）/ 网关上游 / 官方抽奖都从代理走；没绑、停用、过期直连；代理不通与黑洞地址是既有网络错误形态且不挂死；`set_proxy` 双向切换；绑定代理优先于环境代理。核对了上一轮子代理报告的现象：httpx 0.29.0 下 `transport=` 与 `proxy=` 同时给时**代理优先**，注入的回放传输被绕过（只有不给 proxy 或 mounts 指回默认传输时才用它）；生产里 JsonClient 的 transport 恒为 None（只有 `pool.sweep_probe` / `probe_account` 的测试参数会传，且 `channel_service.http_adapter` 收到 transport 时刻意不套账号代理），不受影响。主控修了子代理遗留的一处测试笔误（`Reply` 没有 `.json()`，应为 `.body`）后并入 `6d0a1df`。
+  - 文档：README（测试数）、BACKLOG（基线测试数）、REAL-WORLD（第 82、83 条 + 还没验证）、本文件。
+- 验证证据：修复后相关回归 58 项通过；面板冒烟 `tools/verify_multi_settings.py` 16/16（多用户）、`verify_p14.py` 17/17、`verify_p0.py` 12/12、`verify_p1.py` 30/30（单用户，最终代码上）；最终提交上全量 **1413 passed，退出码 0**（3 分 02 秒）。`tests/test_proxy_e2e.py` + `tests/test_proxies.py` 22 项通过。
+- 过程记录：这一小时的子代理也因「模型繁忙」中断（这已是连续多次）：它在 worktree 里留下了几乎完成的 `test_proxy_e2e.py`（649 行、13 项里 12 项通过、未提交），主控审查、修一处笔误、提交后 cherry-pick。`git cherry-pick` 不要在 worktree 目录里跑——会作用在 worktree 的 HEAD 上；从主仓库跑才对。
+- 未验证 / 遗留：
+  - F42 端到端仍是本地回放（本地代理 + 本地源站），没有真实代理端点 / 真实平台出口 IP 核对；真实 TLS 隧道的 CONNECT 没实现（只核对到「CONNECT 请求确实到了绑定的代理」）。
+  - 多用户面板：只核对了 Chromium 内核（headless Edge/Chrome）；安卓 / Tauri 壳、手机宽度没看；只读 / 弹窗入口的逐个点击是一次性脚本，没进仓库。
+  - `gateway/config.update` 对 `gateway_enabled` 用 `bool(value)`（字符串 `"false"` 被当成开）——第六轮记过，仍未修；改它算对外接口行为变化，等用户定。
+- 下一轮：不依赖真实条件的条目基本做完；候选是 `gateway_enabled` 严格布尔、F40 补 `/v1/models` 能力字段（要先定字段名与语义，属于对外格式，D5）、S3 同步（要不要做得用户定）。
 
 ### 第七轮（2026-12-20 01:25 起，用户授权自主开发第二小时）
 
@@ -182,6 +199,7 @@
 - **D11（2026-12-20，用户要求）** 自主开发时一次最多派两个子代理；并行进行，每个在独立的 detached worktree 里干活，主控审查后 cherry-pick。工作区里别的工具的产物（如 `.workbuddy/`、它写进 `docs/` 的报告）不提交、不处理、不花时间核实，只做自己的开发。
 - **D12（2026-12-20）** 云端同步只用 WebDAV 的基本动词（MKCOL / PUT / GET / DELETE / PROPFIND），不引第三方库；只读写自己上传的 `aicontrol-sync-*.json`，目录里别的文件不读不删；保留份数的含义是「总共留这么多份」；同步设置本身不进备份内容；接口全部仅管理员。
 - **D13（2026-12-20）** 由后台线程（调度器 / 网关）读取的设置属于「整台设备的设置」（`settings.GLOBAL_KEYS`：自动备份时间与保留份数、凭据巡视间隔、续期天数、关联冷却时长），固定读写全局那一份（owner 0）；多用户下只有管理员能改，普通用户表单里带了也只当没带。面板上这类设置的入口对普通用户不显示；接口本来就仅管理员的功能（定时自动备份、云端同步）整张卡片不显示。
+- **D14（2026-12-20）** 多用户模式下，仅管理员接口对应的面板能力（能力探测、存储占用、定时自动备份、云端同步、诊断包、网关设置、客户端账号切换）由 `canUseAdminApi()`（single 模式人人可用，多用户下只有管理员）决定请求不请求、入口显示不显示：普通用户不去请求仅管理员的接口（免得每页吃 403），直接路由到仅管理员的页面回总览；后端权限判断不变。
 
 ## 7. 已知坑（踩过的，别再踩）
 
@@ -207,6 +225,9 @@
 - **英文字典是严格 JSON**（`frontend/dist/js/i18n-en.js` 里 `window.AIC_I18N_EN = ` 后面那一段）：不能写注释、不能有多余逗号；正则里的反斜杠在文件里要是两个（`\\d`）。用 bash heredoc 写补丁脚本时反斜杠会被吃掉一半——补丁脚本用写文件的工具落盘，不要用 heredoc；插入后立刻 `json.loads` 自检。按「行首特征」找行去改会误中字典里原有的条目（第七轮覆盖过一条`^每天 (\d\d:\d\d)$`，靠 `git checkout` 还原该文件）；只按唯一锚点插入。
 - **`settings` 表受 owner 作用域管辖**：作用域激活时 `INSERT INTO settings` 的 `owner_id` 会被改写成当前写入者，想写全局那一份要显式 `with db.owner_scope(None, write_owner=0):`（同步设置、`GLOBAL_KEYS` 都是这个写法），读也一样。多用户模式的面板登录态在 `sessionStorage.aic_session`（`aic_token` 是单用户模式的访问令牌），写冒烟脚本别混。
 - **定时任务会话里不能再建定时任务**：由定时任务拉起的会话里 CronCreate 会被拒（Cannot create a scheduled task inside a session that already belongs to a scheduled task）；连做下一个小时时只能自己看时间交汇报。
+- **owner 作用域下同一张受管辖的表不能在一次查询里出现两次**：`db_scope._table_alias` 会直接抛 ValueError（接口 500）。多用户模式下普通用户的每个请求都会经过改写，写 SQL 别自连接受管辖的表（`db.OWNED_TABLES`，如 balance_snapshots / accounts / settings），改成一次取全在内存里汇总。只读的 `/healthz` 等没有作用域的地方不受影响；但别在普通用户请求会走到的地方写这种查询（第八轮：`/api/credits/by-platform` 曾因此对普通用户 500）。排查脚本 `audit_dup_tables.py` 的思路是用 ast 取传给 `db.all / db.one / db.execute` 的 SQL 字面量，数受管辖表名出现次数。
+- **普通用户的页面不该去请求仅管理员的接口**：否则每页加载都吃 403（面板不报错但白请求）。新增仅管理员接口时，面板的加载与入口用 `canUseAdminApi()` 包起来，并把它加进 `tools/verify_multi_settings.py` 的 `ADMIN_ONLY_ACTS` 名单——脚本会逐页过普通用户与管理员两种登录态，断言加载时没有 4xx / 5xx、普通用户页面上没有仅管理员的入口。
+- **`git cherry-pick` 不要在一个 worktree 目录里对它的提交跑**：会作用在那个 worktree 的 HEAD 上（它的 HEAD 可能正指着那个提交）。从主仓库目录跑 `git cherry-pick <哈希>`。
 
 ## 8. 每轮收工清单
 
