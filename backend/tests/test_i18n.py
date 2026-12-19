@@ -72,6 +72,8 @@ BACKEND_ORIGIN = {
     "Bearer Token（可选）": "services/notifier.py",
     "签名密钥（可选）": "services/notifier.py",
     "填了就带 X-AIControl-Timestamp 与 X-AIControl-Signature": "services/notifier.py",
+    "最小发送间隔（秒，可选）": "services/notifier.py",
+    "0 = 不限；同一地址两次发送之间至少等这么久": "services/notifier.py",
     "应用 Secret": "services/notifier.py",
     "推送地址": "services/notifier.py",
     "访问令牌（可选）": "services/notifier.py",

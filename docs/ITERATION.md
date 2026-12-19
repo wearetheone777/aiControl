@@ -20,7 +20,7 @@
 
 - 日期：2026-12-19
 - 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续、F08、F79 补、F05 补 已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1184 项**
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1187 项**
 - 本机复跑（2026-12-19 08:55 前后，ZCode 的 Git Bash）：**1158 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
@@ -32,7 +32,7 @@
 - [x] **F68 macOS 钥匙串与磁盘权限诊断** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：doctor 读取用户钥匙串 / 默认钥匙串配置，尝试列举桌面 / 文稿 / 下载目录，命令缺失、失败、超时或 TCC 拒绝都给出修复提示；`tests/test_doctor.py` 新增 4 项。未验证：未在真实 macOS 上运行。
 - [x] **F97 一次性浏览器登录档案** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：登录流程结束后删独立 profile，覆盖成功 / 取消 / 超时 / 窗口提前关闭；宿主应用内登录无本地档案时跳过；`tests/test_login.py` 新增 2 项。
 - [ ] **F53 主动模型配额探测** — 已观测 429 的「账号 × 模型」冷却、展示 / 复活 / 测活边界已做；剩下主动发请求测各模型真实配额，需要真实账号额度，暂不进自动回归。
-- [ ] **F98 配额卡与入站回调** — 自定义 Webhook 可选 HMAC 出站签名已做；配额卡结构、限流策略和入站回调校验仍未做。
+- [ ] **F98 配额卡与入站回调** — 自定义 Webhook 可选 HMAC 出站签名与同地址最小发送间隔已做；配额卡结构、入站回调验签 / 时间窗和接收端限流策略仍未做。
 - [x] **F13 七态结果机** — P1 / S — 已完成（2026-12-19）：`app/services/result_state.py` 收七态，账号总览 / 账号列表 / 积分中心 / 批量签到进度弹窗统一徽标，限流带「N 分钟」与到点时间、页面里每 30 秒就地刷新。`tests/test_result_states.py` 27 项 + 浏览器冒烟 8 项（REAL-WORLD 第 62 条）。
 - [x] **F14 当日守卫 + 窗口轮询** — P1 / S — 已完成（2026-12-19）：`AdapterResult.checkin_after` 承载平台给的绝对开窗时刻，随动作单元 / 记录明细落库；`plan_retry(..., opens_at)` 在阶梯、冷却、开窗三者里取最晚，窗口越过当天截止就不再补。`tests/test_checkin_window.py` 11 项 + 浏览器冒烟 11 项（REAL-WORLD 第 63 条）。
 - [x] **F16 age-based 续期** — P1 / S — 已完成（2026-12-19）：`accounts.credential_issued_at` + `credential_service.patrol`，满 15 天主动续、每 6 小时巡视（均可调，0 = 关闭），客户端托管的账号跳过。`tests/test_credential_patrol.py` 12 项 + 设置页冒烟 7 项（REAL-WORLD 第 64 条）。
@@ -77,8 +77,8 @@
   - F53 模型级限流：普通 429 改为只冷却「账号 × 模型」，余额耗尽仍按账号；成功只清本次模型，会话粘连不绕过；健康面板显示逐模型倒计时，重启仍保留，手动复活清账号与模型冷却，账号测活只清账号级；`tests/test_gateway_model_limits.py` 8 项。
   - F68 macOS 专项自检：doctor 读取用户钥匙串 / 默认钥匙串配置，尝试列举桌面 / 文稿 / 下载目录，命令失败或被 TCC 拒绝时给修复提示；`tests/test_doctor.py` 新增 4 项。
   - F97 一次性浏览器登录档案：成功、取消、超时或窗口关闭后删除浏览器 profile；安卓宿主流程无后端档案时不触碰目录；`tests/test_login.py` 新增 2 项。
-  - F98 自定义 Webhook 签名：可选 HMAC-SHA256、原始 JSON 字节签名、时间戳与签名头、Secret 加密脱敏；`tests/test_webhook_signature.py` 3 项。
-- 验证证据：相关回归 122 / 123 / 19 / 101 / 120 / 131 项通过；最终全量 1183 passed / 1 failed，唯一失败是文档已记录的 PowerShell 调用 WSL bash 路径问题（汇总退出码 1；不是本轮代码回归）；临时数据目录 + headless 浏览器冒烟 `tools/verify_p0.py` 12/12、`tools/verify_p1.py` 30/30、`tools/verify_p14.py` 12/12，隔离 multi 实例上 `tools/verify_docker.py` 10/10、`tools/verify_panel.py` 13/13 通过（临时目录已清理）；临时目录 `app.cli doctor` 14 项检查、0 失败。
+  - F98 自定义 Webhook 签名与节流：可选 HMAC-SHA256、原始 JSON 字节签名、时间戳与签名头、Secret 加密脱敏；同地址最小间隔命中后按剩余秒数排异步重发，失败请求归还窗口且并发不重复发；`tests/test_webhook_signature.py` 6 项。
+- 验证证据：相关回归 122 / 123 / 19 / 101 / 120 / 125 项通过；最终全量 1186 passed / 1 failed，唯一失败是文档已记录的 PowerShell 调用 WSL bash 路径问题（汇总退出码 1；不是本轮代码回归）；临时数据目录 + headless 浏览器冒烟 `tools/verify_p0.py` 12/12、`tools/verify_p1.py` 30/30、`tools/verify_p14.py` 12/12，隔离 multi 实例上 `tools/verify_docker.py` 10/10、`tools/verify_panel.py` 13/13 通过（临时目录已清理）；临时目录 `app.cli doctor` 14 项检查、0 失败。
 - 未验证 / 遗留：未用真实 QQ 开放平台机器人向群 / 单聊 / 频道发送；主动消息权限和平台最新错误码需真实凭据联调。F53 的主动模型配额探测仍需要真实账号额度。
 
 ### 第四轮（2026-12-19 04:05 起）

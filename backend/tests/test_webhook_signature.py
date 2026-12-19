@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+from datetime import datetime
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
@@ -11,7 +12,7 @@ import httpx
 import pytest
 from helpers import Fake
 
-from app import db
+from app import config, db
 from app.db import init_db, reset_data
 from app.services import notifier
 from app.services import settings as st
@@ -25,8 +26,10 @@ def clean(monkeypatch):
     init_db()
     reset_data()
     monkeypatch.setattr(notifier, "RETRY_DELAY", 0)
+    notifier._WEBHOOK_LAST.clear()
     yield
     reset_data()
+    notifier._WEBHOOK_LAST.clear()
 
 
 @pytest.fixture()
@@ -64,6 +67,7 @@ def test_unsigned_webhook_keeps_old_contract(wire):
     assert notifier.channel("webhook").deliver(MSG, event="test")["status"] == "sent"
     assert "x-aicontrol-signature" not in fake.headers() and "x-aicontrol-timestamp" not in fake.headers()
     assert json.loads(fake.requests[0][4])["event"] == "test"
+    assert URL in notifier._WEBHOOK_LAST             # 即使当前不限流，也给之后的限流配置留下发送时刻
 
 
 def test_webhook_secret_is_encrypted_masked_and_validated():
@@ -78,3 +82,40 @@ def test_webhook_secret_is_encrypted_masked_and_validated():
     st.update({"webhook_secret": ""})
     assert next(item for item in notifier.channel("webhook").public()["fields"]
                 if item["key"] == "webhook_secret")["set"] is False
+
+
+def test_webhook_min_interval_schedules_exact_retry_without_dropping(wire):
+    fake = wire([(200, ""), (200, "")])
+    st.update({"webhook_url": URL, "webhook_min_interval": 60})
+    assert notifier.channel("webhook").deliver(MSG, event="first")["status"] == "sent"
+    out = notifier.channel("webhook").deliver(MSG, event="second")
+    assert out["status"] == "failed" and out["retry_scheduled"] is True
+    assert "发送间隔限制" in out["message"]
+    assert len(fake.requests) == 1
+    row = db.one("SELECT * FROM notifications ORDER BY id DESC LIMIT 1")
+    delay = (datetime.fromisoformat(row["retry_at"]) - config.now()).total_seconds()
+    assert 58 <= delay <= 60
+
+    notifier._WEBHOOK_LAST[URL] -= 61
+    assert notifier.channel("webhook").deliver(MSG, event="third")["status"] == "sent"
+    assert len(fake.requests) == 2
+
+
+def test_failed_webhook_send_does_not_consume_rate_limit_window(wire):
+    fake = wire([(500, "busy"), (500, "busy"), (200, "")])
+    st.update({"webhook_url": URL, "webhook_min_interval": 60})
+    first = notifier.channel("webhook").deliver(MSG, event="first")
+    assert first["status"] == "failed" and first["retry_scheduled"] is True
+    assert URL not in notifier._WEBHOOK_LAST
+    second = notifier.channel("webhook").deliver(MSG, event="second")
+    assert second["status"] == "sent" and len(fake.requests) == 3
+
+
+def test_webhook_interval_is_validated_and_public_as_number():
+    for bad in (-1, 3601, "60", True):
+        with pytest.raises(ValueError):
+            st.update({"webhook_min_interval": bad})
+    st.update({"webhook_min_interval": 15})
+    field = next(item for item in notifier.channel("webhook").public()["fields"]
+                 if item["key"] == "webhook_min_interval")
+    assert field["type"] == "number" and field["value"] == 15 and field["secret"] is False

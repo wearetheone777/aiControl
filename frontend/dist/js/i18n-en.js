@@ -950,6 +950,8 @@ window.AIC_I18N_EN = {
     "Bearer Token（可选）": "Bearer token (optional)",
     "签名密钥（可选）": "Signing secret (optional)",
     "填了就带 X-AIControl-Timestamp 与 X-AIControl-Signature": "When set, sends X-AIControl-Timestamp and X-AIControl-Signature",
+    "最小发送间隔（秒，可选）": "Minimum send interval (seconds, optional)",
+    "0 = 不限；同一地址两次发送之间至少等这么久": "0 = no limit; minimum time between two sends to the same URL",
     "应用 Secret": "App secret",
     "推送地址": "Push URL",
     "访问令牌（可选）": "Access token (optional)",

@@ -45,9 +45,10 @@ class SendError(Exception):
     permanent  渠道自己能判定时传 True（配置类错误，重试也没用）/ False（瞬时，值得重试）；不传按 _permanent_error 看文本。
     """
 
-    def __init__(self, message: str, *, permanent: bool | None = None):
+    def __init__(self, message: str, *, permanent: bool | None = None, retry_after: float = 0.0):
         super().__init__(message)
         self.permanent = permanent
+        self.retry_after = max(0.0, float(retry_after or 0))
 
 
 # ------------------------------------------------------------------ 消息与各格式的正文
@@ -203,13 +204,13 @@ ASYNC_RETRY_SECONDS = 300
 ASYNC_RETRY_MAX = 2
 
 
-def _async_retry_at(row_id: int | None) -> str | None:
+def _async_retry_at(row_id: int | None, delay: float = ASYNC_RETRY_SECONDS) -> str | None:
     """下一次自动重发的时间；次数已用尽返回 None（不再排）。"""
     if row_id:
         current = db.one("SELECT retry_count FROM notifications WHERE id = ?", (row_id,))
         if current is not None and int(current["retry_count"] or 0) >= ASYNC_RETRY_MAX:
             return None
-    return (config.now() + timedelta(seconds=ASYNC_RETRY_SECONDS)).isoformat(timespec="microseconds")
+    return (config.now() + timedelta(seconds=delay)).isoformat(timespec="microseconds")
 
 
 def _permanent_error(error: str) -> bool:
@@ -322,6 +323,7 @@ class Channel:
             return {"ok": False, "status": "skipped", "message": note}
         note = error = None
         permanent = False
+        retry_after = 0.0
         for attempt in range(RETRY_ATTEMPTS + 1):
             try:
                 note = self.send(msg, transport)
@@ -329,17 +331,19 @@ class Channel:
                 break
             except Exception as e:
                 error = str(e) if isinstance(e, SendError) else f"{type(e).__name__}: {e}"
+                retry_after = e.retry_after if isinstance(e, SendError) else 0.0
                 # 渠道自己判定了就听它的（企业微信回的 errcode 光看文本分不出配置错还是系统繁忙）
                 permanent = (e.permanent if isinstance(e, SendError) and e.permanent is not None
                              else _permanent_error(error))
                 # 失败重试一次（瞬时网络错误 / 5xx 常见）；4xx 类业务错误重试也没用
-                if attempt < RETRY_ATTEMPTS and not permanent:
-                    time.sleep(RETRY_DELAY)
+                # 渠道明确要求等更久（如 Webhook 间隔限制）时不原地睡，直接排到精确时间异步重发
+                if attempt < RETRY_ATTEMPTS and not permanent and retry_after <= RETRY_DELAY:
+                    time.sleep(max(RETRY_DELAY, retry_after))
                     continue
                 break
         if error is not None:
             # 瞬时失败排一次 5 分钟后的自动重发（配置类错误排了也白发；重发次数用尽后不再排）
-            retry_at = None if permanent else _async_retry_at(row_id)
+            retry_at = None if permanent else _async_retry_at(row_id, retry_after or ASYNC_RETRY_SECONDS)
             _record(self.key, msg, "failed", error, dedup_key, row_id, retry_at=retry_at)
             return {"ok": False, "status": "failed", "message": error, "retry_scheduled": bool(retry_at)}
         _record(self.key, msg, "sent", "", dedup_key, row_id)
@@ -510,10 +514,33 @@ class WebhookChannel(Channel):
     hint = "POST 一段 JSON 到你的地址（n8n、Home Assistant、自己的服务都行）"
     fields = (("webhook_url", "地址", "https://example.com/hook"),
               ("webhook_token", "Bearer Token（可选）", "填了就随请求头发 Authorization: Bearer …"),
-              ("webhook_secret", "签名密钥（可选）", "填了就带 X-AIControl-Timestamp 与 X-AIControl-Signature"))
+              ("webhook_secret", "签名密钥（可选）", "填了就带 X-AIControl-Timestamp 与 X-AIControl-Signature"),
+              ("webhook_min_interval", "最小发送间隔（秒，可选）", "0 = 不限；同一地址两次发送之间至少等这么久"))
     required = ("webhook_url",)
 
     def send(self, msg: dict, transport=None) -> str:
+        interval = int(settings.get("webhook_min_interval") or 0)
+        url = settings.get("webhook_url")
+        with _WEBHOOK_SEND_LOCK:
+            now = time.monotonic()
+            last = _WEBHOOK_LAST.get(url)
+            if interval > 0 and last is not None and now - last < interval:
+                wait = interval - (now - last)
+                raise SendError(f"Webhook 发送间隔限制：约 {max(1, int(wait + 0.999))} 秒后再发",
+                                permanent=False, retry_after=wait)
+            _WEBHOOK_LAST[url] = now            # 先占窗口，阻止并发任务同时发两条
+            try:
+                note = self._send(msg, transport)
+            except Exception:
+                if last is None:
+                    _WEBHOOK_LAST.pop(url, None)
+                else:
+                    _WEBHOOK_LAST[url] = last
+                raise
+            _WEBHOOK_LAST[url] = time.monotonic()
+            return note
+
+    def _send(self, msg: dict, transport=None) -> str:
         headers = {"Authorization": f"Bearer {settings.get('webhook_token')}"} if settings.get("webhook_token") else {}
         payload = {"source": "aiControl", "event": msg.get("event", ""), "level": msg["level"],
                    "title": msg["title"], "text": plain(msg), "lines": list(msg["lines"]),
@@ -533,6 +560,10 @@ class WebhookChannel(Channel):
         if not 200 <= status < 300:
             raise SendError(f"HTTP {status}：{text[:160]}")
         return "Webhook 已调用"
+
+
+_WEBHOOK_LAST: dict[str, float] = {}
+_WEBHOOK_SEND_LOCK = threading.Lock()
 
 
 # F21：下面四个渠道按同样套路各发各的；HTTP 层面失败一律写成 "HTTP 状态码：说明"，_permanent_error 靠它认出 4xx 配置错

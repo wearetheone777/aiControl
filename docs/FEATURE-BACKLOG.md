@@ -204,7 +204,7 @@
 | F95 | 凭据脱敏日志白名单（写盘前脱敏 token/JWT/Bearer） | ✅ 运行日志在写盘和进缓冲之前统一脱敏（`runlog.redact`）：JWT、Bearer / Basic、敏感键的值（查询串 / JSON / k=v）、Cookie / Authorization 头、PEM 私钥、32 位以上的十六进制与 base64 长串一律换成 ***；cron、URL 路径、短 ID 这些普通文本不动。只作用于运行日志这一个出口，任务执行日志与通知记录没有过这套脱敏 | NextAgentX、tslshuli | P1 | S | 2026-12-19 完成，tests/test_runlog.py 里 18 组脱敏用例 + 写盘后回读文件确认不含原令牌 |
 | F96 | 写请求日上限与不可逆动作只查不做 | ✅ | 88lin、qingzhu | — | — | 成长中心已有 |
 | F97 | 隐私授权窗口（隔离一次性浏览器会话） | ✅ 每个账号独立 profile；浏览器登录窗口在成功、取消、超时、窗口提前关闭时都会删除该 profile（Windows 只读文件先改权限再删，结束进程最多等两轮；路径为根目录 / 点目录时不删），安卓宿主应用内登录没有后端档案、显式跳过。验收：`tests/test_login.py` 2 项 + 浏览器登录 / 宿主登录 / B 档适配器回归 120 项。未验证：没有用真实 Chrome / Edge 观察进程退出后的实际删除，只通过假启动与临时档案回放 | CreditDaddy | P2 | S | 2026-12-19 完成 |
-| F98 | 回调签名 / 外部联动（Webhook 回调、配额卡推送） | 🟡 自定义 Webhook 的出站签名已做：可选 `webhook_secret`（加密落库、不回显），对实际发送的 UTF-8 原始 JSON 字节计算 HMAC-SHA256，密钥串为 `时间戳 + "." + 原始字节`，请求头带 `X-AIControl-Timestamp` / `X-AIControl-Signature: sha256=...`；未填密钥时保持旧请求不变。验收：`tests/test_webhook_signature.py` 3 项 + 通知 / i18n 回归 131 项。未验证：没有真实外部接收端验签；配额卡结构、接收端限流 / 时间窗策略与入站回调仍未做 | CreditDaddy | P2 | L | 2026-12-19 完成出站签名 |
+| F98 | 回调签名 / 外部联动（Webhook 回调、配额卡推送） | 🟡 自定义 Webhook 的出站签名与发送节流已做：可选 `webhook_secret`（加密落库、不回显），对实际发送的 UTF-8 原始 JSON 字节计算 HMAC-SHA256，密钥串为 `时间戳 + "." + 原始字节`，请求头带 `X-AIControl-Timestamp` / `X-AIControl-Signature: sha256=...`；可选 `webhook_min_interval`（0–3600 秒），同地址窗口内不并发、不丢通知，按剩余秒数排精确异步重发，失败的发送会归还窗口；未配置时保持旧请求不变。验收：`tests/test_webhook_signature.py` 6 项 + 通知 / i18n 回归 125 项。未验证：没有真实外部接收端验签 / 限流联调；配额卡结构、入站回调验签 / 时间窗与接收端限流策略仍未做 | CreditDaddy | P2 | L | 2026-12-19 完成出站签名与节流 |
 
 ### 3.10 端形态与打包
 
