@@ -682,11 +682,12 @@ async function pageSettings() {
     API.notifyConfig(), API.notifications(_noteFilter), getActions(true), getPlatforms(),
     API.customPlatforms().catch(() => []),
     // 旧后端没有这个接口：没有桌面能力卡片也不影响这一页的其他部分
-    API.capabilities().catch(() => null),
-    API.storage().catch(() => null),
+    // 能力探测、存储占用、定时自动备份、云端同步的接口多用户下仅管理员：普通用户不去请求（对应的卡片本来就不显示）
+    canUseAdminApi() ? API.capabilities().catch(() => null) : null,
+    canUseAdminApi() ? API.storage().catch(() => null) : null,
     API.proxies().catch(() => [])]);
-  _autoBackups = await API.autoBackups().then(r => r.data).catch(() => null);
-  _syncConfig = await API.syncConfig().then(r => r.data).catch(() => null);
+  _autoBackups = canUseAdminApi() ? await API.autoBackups().then(r => r.data).catch(() => null) : null;
+  _syncConfig = canUseAdminApi() ? await API.syncConfig().then(r => r.data).catch(() => null) : null;
   const real = _platforms.filter(p => p.real);
   const pending = _platforms.filter(p => p.verified && !p.real);
   const rest = _platforms.filter(p => !p.verified);
@@ -705,7 +706,7 @@ async function pageSettings() {
     ${platformCard(custom)}
     ${proxyCard(proxies, cfg.proxy_group_cooldown_minutes)}
     ${backupCard()}
-    ${diagCard()}
+    ${canUseAdminApi() ? diagCard() : ''}   // 诊断包的接口多用户下仅管理员
     ${storageInfo ? storageCard(storageInfo) : ''}
     ${growthForm(catalog.growth)}
     <div class="card">

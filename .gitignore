@@ -52,3 +52,4 @@ desktop.ini
 .idea/
 .vscode/
 *.iml
+backend/tests/.testdata-panel/

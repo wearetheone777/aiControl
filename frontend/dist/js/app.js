@@ -19,6 +19,7 @@ async function render(page) {
   if (!isAppReady()) return;
   if (page === 'admin' && !isAdmin()) page = 'dashboard';
   if (page === 'runlog' && AUTH.mode === 'multi' && !isAdmin()) page = 'dashboard';   // 运行日志多用户下只有管理员能看
+  if (page === 'switcher' && AUTH.mode === 'multi' && !isAdmin()) page = 'dashboard';  // 客户端账号切换的接口多用户下全部仅管理员
   current = page;
   const seq = ++renderSeq;
   document.querySelectorAll('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === page));
@@ -1187,6 +1188,9 @@ let appReady = false;
 function isAppReady() { return appReady; }
 function isAdmin() { return AUTH.mode === 'multi' && !!(AUTH.user && AUTH.user.role === 'admin'); }
 function canUseHost() { return AUTH.mode !== 'multi' || isAdmin(); }
+// 仅管理员接口对应的能力（能力探测、存储占用、定时自动备份、云端同步、诊断包、网关设置）：
+// single 模式人人可用，多用户下只有管理员。面板据此决定请求不请求、入口显示不显示
+function canUseAdminApi() { return AUTH.mode !== 'multi' || isAdmin(); }
 
 function showAuthGate(cfg) {
   appReady = false;

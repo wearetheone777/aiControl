@@ -159,10 +159,12 @@ def by_platform(days: int = 30) -> dict:
             "balance": 0, "unknown": 0, "gained": 0, "spent": 0, "expiring": 0, "expiring_7d": 0, "next_expire": None})
         row["accounts"] += 1
         row["active"] += 1 if a["status"] == "active" else 0
-    latest = {int(r["account_id"]): int(r["balance"]) for r in db.all(
-        "SELECT s.account_id, s.balance FROM balance_snapshots s JOIN "
-        "(SELECT account_id, MAX(day) AS day FROM balance_snapshots GROUP BY account_id) m "
-        "ON m.account_id = s.account_id AND m.day = s.day")}
+    # 每个账号取最近一天的快照：一次取全，按 (account_id, day) 排序后留每个账号的最后一条。
+    # 不能写成 balance_snapshots 自连接——多用户模式下普通用户的请求会被 owner 作用域改写，
+    # 而改写不允许同一张受管辖的表出现两次（曾让 /api/credits/by-platform 对普通用户直接 500）。
+    latest = {}
+    for r in db.all("SELECT account_id, day, balance FROM balance_snapshots ORDER BY account_id, day"):
+        latest[int(r["account_id"])] = int(r["balance"])
     for acc_id, a in by_id.items():
         if acc_id in latest:
             rows[a["platform"]]["balance"] += latest[acc_id]

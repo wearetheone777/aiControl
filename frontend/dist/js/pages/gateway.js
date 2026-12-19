@@ -14,8 +14,9 @@ function gatewayHead(state) {
       <span class="card-hint">把账号池的额度以 OpenAI / Anthropic / Codex 兼容协议给本机其他工具用</span>
       <span class="card-h-actions">${tag(tone, state.enabled ? '已开启' : '已关闭')}</span></div>
     <div class="card-b">
-      <label class="check"><input type="checkbox" id="gw-enabled"${state.enabled ? ' checked' : ''}>
-        <span><b>开启网关</b><small>关闭时 /gateway 一律回 404，账号不会被外部工具消耗</small></span></label>
+      ${canUseAdminApi() ? `<label class="check"><input type="checkbox" id="gw-enabled"${state.enabled ? ' checked' : ''}>
+        <span><b>开启网关</b><small>关闭时 /gateway 一律回 404，账号不会被外部工具消耗</small></span></label>`
+        : '<p class="hint">网关开关与选号策略是整台设备的设置，多用户下由管理员修改。</p>'}
       <div class="backup-nums" style="margin-top:14px">
         <span>Base URL<b class="sm">${esc(state.base_url)}</b><small>工具里填这个，模型名可写 <code>池/模型</code> 指定走哪个池</small></span>
         <span>监听<b>${state.loopback ? tag('ok', '仅本机') : tag('orange', '非环回')}</b>
@@ -323,7 +324,7 @@ async function pageGateway() {
     API.gatewayPoolHealth(),
   ]);
   const merged = { ...state, ...usage, requests, health };
-  return { html: gatewayHead(state) + gatewaySettings(state) + gatewayPools(state) + gatewayPoolHealth(merged)
+  return { html: gatewayHead(state) + (canUseAdminApi() ? gatewaySettings(state) : '') + gatewayPools(state) + gatewayPoolHealth(merged)
     + gatewayKeys(state.keys) + gatewayUsage(merged) + gatewayRequests(merged), after: () => {
       const root = document.querySelector('#content [data-chart="gw"]');
       if (root && merged.daily.length) {

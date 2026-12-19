@@ -177,6 +177,8 @@ let _caps = null, _capsReq;
 // 安卓上没有本机客户端导入，「浏览器登录」走应用内登录页（F100）而不是系统浏览器。
 // 拿不到（旧后端、接口出错）就当都支持：宁可照旧显示，也不凭空藏掉入口
 function getCapabilities(refresh = false) {
+  // 这个接口多用户下仅管理员：普通用户不去请求（免得每页都吃一次 403），按拿不到处理
+  if (typeof canUseHost === 'function' && !canUseHost()) return Promise.resolve(null);
   if (refresh || !_capsReq) {
     _capsReq = API.capabilities().then(caps => (_caps = caps)).catch(() => { _capsReq = null; return null; });
   }

@@ -6,7 +6,12 @@
   1. 管理员看得到凭据巡视 / 续期天数 / 关联冷却时长三处输入框，以及定时自动备份、云端同步两张卡片；
   2. 普通用户这几处都不显示，自己的通知设置还在；
   3. 接口层：管理员能改整台设备的设置；普通用户带了这些键也能保存自己的设置，但整台设备的值不变；
-     云端同步、定时自动备份的接口对普通用户是 403。
+     云端同步、定时自动备份的接口对普通用户是 403；
+  4. 逐页过一遍（总览 / 账号 / 积分中心 / 任务 / 抽奖 / 网关 / 设置，管理员另加运行日志、用户与审计）：
+     页面加载时的每个请求都不该是 4xx / 5xx——仅管理员的接口不该去请求，请求了就是 403
+     （/api/credits/by-platform 曾对普通用户 500）；
+  5. 普通用户的页面上没有仅管理员的入口（网关设置、诊断包、存储清理、定时自动备份、云端同步、客户端切换）；
+  6. 普通用户直接路由到仅管理员的页面（客户端账号 / 运行日志 / 用户与审计）会回到总览，不发那几页的请求。
 
 全程用临时数据目录，不碰真实 backend/data；不联网。
     python tools/verify_multi_settings.py
@@ -74,6 +79,24 @@ STATE = """(() => ({ mode: typeof AUTH === 'undefined' ? null : AUTH.mode,
   saveAuto: !!document.querySelector('[data-act=save-auto-backup]'),
   runAuto: !!document.querySelector('[data-act=run-auto-backup]') }))()"""
 
+# 逐页过一遍时挂在 fetch 上的记录器：记下每个请求的路径和状态码（只看 4xx / 5xx）
+HOOK = """(() => {
+  if (window.__aic_hooked) return true;
+  window.__aic_hooked = true; window.__aic_reqs = [];
+  const of = window.fetch.bind(window);
+  window.fetch = async function (input, init) {
+    const req = new Request(input, init);
+    const rec = { method: req.method, url: new URL(req.url).pathname };
+    window.__aic_reqs.push(rec);
+    try { const r = await of(input, init); rec.status = r.status; return r; }
+    catch (e) { rec.status = 0; throw e; }
+  };
+  return true; })()"""
+PAGES = ["dashboard", "accounts", "credits", "tasks", "lottery", "gateway", "settings"]
+# 这些入口背后的接口多用户下仅管理员：普通用户的页面上不该出现
+ADMIN_ONLY_ACTS = {"save-gateway", "gw-add-route", "export-diagnostics", "cleanup-storage",
+                   "save-auto-backup", "run-auto-backup", "save-sync", "sw-switch", "sw-snapshot"}
+
 
 def main() -> int:
     exe = find_browser()
@@ -110,6 +133,16 @@ def main() -> int:
         assert code == 200, out
         user_token = call(base, "POST", "/api/auth/login",
                           {"username": "alice", "password": USER_PASSWORD})[1]["token"]
+        # 各页要有数据才画得全：两边各建两个演示账号和一条任务（mock 凭据，不出网）
+        cred = json.dumps({"mock": True, "points": 100, "signin_points": 10})
+        for token, alias in ((admin_token, "管理员演示号"), (user_token, "alice 的演示号")):
+            for platform in ("minimax", "doubao"):
+                code, _ = call(base, "POST", "/api/accounts", {"platform": platform, "alias": alias,
+                                                               "credential_ref": cred}, token=token)
+                assert code == 200, f"建演示账号失败 {code}"
+            code, _ = call(base, "POST", "/api/tasks", {"name": "每日签到", "cron": "30 9 * * *",
+                                                        "platforms": ["minimax"], "actions": ["checkin"]}, token=token)
+            assert code == 200, f"建演示任务失败 {code}"
         browser = subprocess.Popen(
             [exe, "--headless=new", f"--remote-debugging-port={bport}", f"--user-data-dir={profile}",
              "--no-first-run", "--no-default-browser-check", "--disable-gpu", base],
@@ -166,6 +199,47 @@ def main() -> int:
             code, _ = call(base, "GET" if path == "/api/backup/auto" else "POST", path,
                            {} if path == "/api/sync/upload" else None, token=user_token)
             check(f"{path} 对普通用户是 403", code == 403, str(code))
+
+        # 逐页过一遍：加载每个页面都不该有 4xx / 5xx（仅管理员的接口不该去请求，请求了就是 403；
+        # /api/credits/by-platform 曾对普通用户 500）。管理员一侧照样过一遍作对照。
+        def sweep(token, pages):
+            open_settings(token)                       # 复用换登录态的那段（会重新加载页面）
+            page.eval(HOOK)
+            acts, bad = set(), []
+            for name in pages:
+                page.eval(f"window.__aic_reqs = []; render({json.dumps(name)}); true")
+                time.sleep(1.6)
+                info = page.eval("({ reqs: window.__aic_reqs, acts: [...document.querySelectorAll('#content [data-act]')]"
+                                 ".filter(e => e.offsetParent !== null).map(e => e.dataset.act) })")
+                acts.update(info["acts"])
+                bad += [(name, r["method"], r["url"], r.get("status")) for r in info["reqs"]
+                        if (r.get("status") or 0) >= 400]
+            return acts, bad
+
+        def redirects(token):
+            open_settings(token)
+            page.eval(HOOK)
+            out = []
+            for name in ("switcher", "runlog", "admin"):
+                page.eval(f"window.__aic_reqs = []; render({json.dumps(name)}); true")
+                time.sleep(1.2)
+                out.append((name, page.eval("document.querySelector('.nav-item.active')?.dataset.page || ''"),
+                            [r["url"] for r in page.eval("window.__aic_reqs")
+                             if r["url"].startswith(("/api/switcher/", "/api/runlog", "/api/admin/"))]))
+            return out
+
+        admin_acts, admin_bad = sweep(admin_token, PAGES + ["switcher", "runlog", "admin"])
+        check("管理员逐页加载没有 4xx / 5xx", not admin_bad, str(admin_bad)[:200])
+        # sw-* 两个入口要本机装了对应客户端才画得出来，「管理员必须有」里不强制它们
+        must_see = ADMIN_ONLY_ACTS - {"sw-switch", "sw-snapshot"}
+        check("管理员页面上仅管理员的入口都在", must_see <= admin_acts, str(sorted(must_see - admin_acts)))
+        user_acts, user_bad = sweep(user_token, PAGES)
+        check("普通用户逐页加载没有 4xx / 5xx", not user_bad, str(user_bad)[:200])
+        check("普通用户页面上没有仅管理员的入口", not (ADMIN_ONLY_ACTS & user_acts),
+              str(sorted(ADMIN_ONLY_ACTS & user_acts)))
+        landed = redirects(user_token)
+        check("普通用户直接路由到仅管理员的页面会回到总览", all(p == "dashboard" and not urls for _, p, urls in landed),
+              str(landed)[:200])
     finally:
         if browser:
             browser.kill()
