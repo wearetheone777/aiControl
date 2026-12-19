@@ -94,7 +94,7 @@
 ```bash
 python tools/setup_desktop.py --install    # 一次性：Rust 工具链 + 检查 MSVC / WebView2
 python tools/build_desktop.py              # 开发构建（后端用仓库 venv，改代码即生效）
-python tools/build_desktop.py --bundle     # 出安装包 → dist/aiControl_*-setup.exe / .dmg / .deb
+python tools/build_desktop.py --bundle     # 出安装包 → dist/aiControl_*-setup.exe / .dmg / .deb / .AppImage
 python tools/verify_desktop.py --exe <安装后的 exe>   # 装完自检
 ```
 
@@ -116,7 +116,7 @@ adb install -r dist/aiControl-2.1.0-release.apk
 
 首次运行自动建 `backend/.venv` 并装依赖，打开 **http://127.0.0.1:8123**。参数：`--port`（被占自动顺延）、`--data-dir`、`--tz`、`--no-browser`。
 
-首次启动自动建库并写入示例数据（2 账号 / 2 任务 / 1 抽奖，都是演示账号），面板即刻可玩。
+首次启动自动建库，并写入 2 个默认任务和 1 个演示抽奖（`ima 每日抽奖`）；示例账号不再自动写入（`seed.py` 的 `SAMPLES` 为空），要试玩请在面板里手动添加 mock 凭据的账号。
 
 ### 服务端 / NAS 部署（多用户）
 
@@ -160,6 +160,7 @@ sudo bash tools/install_systemd.sh --dir /srv/aicontrol --data-dir /srv/aicontro
 | Slack | Incoming Webhook 地址 | 发纯文本消息 |
 | ntfy | 推送地址（ntfy.sh/主题 或自建）、Token（可选） | 手机上的 ntfy App 收消息 |
 | 自定义 Webhook | 地址、Bearer Token（可选） | POST 一段 JSON（`source` / `event` / `level` / `title` / `text` / `lines` / `time`），回 2xx 即算成功 |
+| QQ 官方机器人 | AppID、AppSecret、目标类型（group / user / channel）、目标 ID | QQ 开放平台机器人页面；AppID + AppSecret 换访问令牌并缓存，失效时清缓存重试一次；目标支持群 / 单聊 / 频道 |
 
 每个渠道有「发送测试」。发送结果和失败原因都记在「通知记录」里，没配置的渠道记为"已跳过"；瞬时失败（超时 / 5xx）会自动重试一次，仍失败记为"失败"，并自动排一次 5 分钟后的重发（最多 2 次，4xx 配置类错误不排，成功直接转"已发送"）；面板上也可以随时点「重发」把那条记录按原渠道再发一次。
 
@@ -181,9 +182,9 @@ AICTRL_ALLOWED_HOSTS=panel.example.com,panel.example.com:8443   # 可选：限�
 
 ## 平台适配器
 
-32 个国内主流 AI 平台已注册，面板按级别分组显示，**接入真实接口的有 7 个**，其余走 MockAdapter 演示全链路：
+32 个国内主流 AI 平台已注册，面板按级别分组显示，**接入真实接口的有 9 个**，其余走 MockAdapter 演示全链路：
 
-- **已接入（9）**：Trae CN、WorkBuddy（国内版、国际版）、Qoder（国内版 / 国际版）、百度搭子、豆包、有道 LobsterAI、智谱清言、MiniMax（Code 每日签到，签名 HTTP 接口，可从本机 MiniMax Code 客户端导入登录态）、CodeArts（华为云码道：AK/SK 签名的活动签到 + 积分统计，也可走客户端通道）——签到接口按公开实现写成。真实账号联调进度见 [docs/REAL-WORLD-VERIFICATION.md](docs/REAL-WORLD-VERIFICATION.md)：Trae CN、百度搭子、WorkBuddy 国际版是真实签到成功；Qoder 真实只读通过、真实领取到 10:00 窗口未开（`cooldown/not_open`）；豆包真实只读通过、签到被平台风控拒绝（`710010702`）。智谱清言的 token 约 24 小时过期，不自动续期；有道 LobsterAI 只报签到结果，不记余额；CodeArts 与 MiniMax 的真实账号联调待补（接口按公开实现与签名向量核对）
+- **已接入（9）**：Trae CN、WorkBuddy（国内版、国际版）、Qoder（国内版 / 国际版）、百度搭子、豆包、有道 LobsterAI、智谱清言、MiniMax（Code 每日签到，签名 HTTP 接口，可从本机 MiniMax Code 客户端导入登录态）、CodeArts（华为云码道：AK/SK 签名的活动签到 + 积分统计，也可走客户端通道）——签到接口按公开实现写成。真实账号联调进度见 [docs/REAL-WORLD-VERIFICATION.md](docs/REAL-WORLD-VERIFICATION.md)：Trae CN、百度搭子、WorkBuddy 国际版是真实签到成功；Qoder 真实只读通过、真实领取到 10:00 窗口未开（`cooldown/not_open`）；豆包真实只读通过、签到被平台风控拒绝（`710010702`）。智谱清言的 token 约 24 小时过期，不自动续期；有道 LobsterAI 只报签到结果，不记余额；MiniMax Code 真实探测通过（今日已签返回 already），领取成功路径待未签到日补验；CodeArts 的真实账号联调待补（接口按公开实现与签名向量核对）
 - **需浏览器 / GUI（4）**：ima、TeleAgent、AS Studio、AutoClaw
 - **待验证（15）**：扣子、讯飞星火、秘塔 AI、天工、百川、360 智脑、知乎直答、夸克、海螺 AI、可灵、即梦、Midjourney、ChatGPT、Claude、Gemini——没发现可靠实现
 - **无签到机制（4）**：文心一言、Kimi、通义千问、腾讯元宝（签到只在手机 App）
@@ -336,11 +337,15 @@ python ../tools/verify_panel.py --url http://127.0.0.1:8123 --username admin --p
                               # 真浏览器（headless Chrome/Edge）登录面板并逐页冒烟
 python ../tools/verify_docker.py --base-url http://127.0.0.1:8123
                               # 多用户服务端冒烟：初始化 / 登录 / 用户隔离 / 注册 / 改密 / 审计
+python ../tools/verify_p0.py
+python ../tools/verify_p1.py
+python ../tools/verify_p14.py
+                              # 本地冒烟回归：verify_p0 12 项 / verify_p1 30 项 / verify_p14 12 项
 ```
 
-已实测（Windows 11）：桌面端到端（壳→后端→窗口→令牌 401→强杀后 1s 回收→单实例转发）、NSIS 静默安装、APK 构建与内容校验、面板七页桌面 1280px / 手机 390px 渲染、通知配置保存校验清除、端口冲突顺延、启动补跑；P2 / P3 / P4 之后的改动（任务编排、成长中心设置、9 个通知渠道、日报预览与发送、告警触发与当日去重、余额快照与趋势图、待办清单、积分时效估算）只用本地回放和演示账号在浏览器模式下冒烟过。P5 / P6 的改动里，自定义平台和加密备份对着本机起的 https 假平台实测过（成功 / 已签 / 失败判定、回环地址和 http 模板被拒、备份导进另一个空库后账号能签到、面板里的预览与导入）；添加账号表单、本机客户端导入的扫描入口、老库演示账号的升级在浏览器模式下冒烟过。豆包、有道 LobsterAI、智谱清言三个适配器和豆包的浏览器登录只用本地回放和假的登录窗口测过。P7 的通道层对着真实程序验过四条：wbipc 代发对本机运行中的 WorkBuddy 5.12.3 握手成功并读到签到状态与资源额度（今日已签、连签 75 天、7500 分）；CDP 接管同一个客户端读到同样的数并落了留证截图；页面级 CDP 在本机 Chrome 158 上跑通执行 JS、按文字定位点击、界面变化回读、截图、读 Cookie；界面点击用自建窗口跑通窗口枚举、坐标换算、投递点击、PrintWindow 截图。桌面后端的 PyInstaller 产物重新构建并跑起来验证过（定位配置随包、能力矩阵与通道接口正常）。P8 的网关用真 httpx 配假上游跑通了流式与非流式转发、429 换号、11128 整池冷却、空内容按失败、首字后断流的明确报错；并用真实账号跑通了 WorkBuddy 池：`hy4` 非流式一次（正文 + 思考链 + usage）、流式一次（121 帧到 `[DONE]`），上游没有按请求指纹拦截；P7 的内存扫描也在真客户端上取到了密钥（76 秒命中、keyId 校验通过、DPAPI 缓存），两份本机登录态导入后 HTTP 只读探测均通过；CodeArts 的签名与独立手算的向量逐字节一致；面板「API 网关」页在真浏览器里 16 项冒烟通过（开关保存、Key 只显示一次且库里只有哈希、带 Key 的 models 正常、错 Key 401、用量表与每日图）。P9 的登录态切换在本机只读验证过：WorkBuddy 运行中、登录态是加密信封，探测仍读出明文 uid；Trae 国内/国际、Qoder 国内/国际 IDE 都检出并给出登录态目录；面板「客户端账号」页在真浏览器里渲染通过并截图入库；百度搭子 DuMate 已接入客户端账号页：读 auth.json + .cookie-key 探测当前账号档案（bceAccountId），客户端内已保存的多账号档案可直接切换（只改 activeProfileId 与顶层 cookies），快照只收 auth.json 与 .cookie-key 两个文件。**建档/切换/回滚的写路径没有对真实客户端跑过**（会关闭并重启用户正在用的客户端），只在假客户端目录与假钩子上测过。P10 的浏览器兜底在本机 Edge 上实测通过：启动会话、页面内 fetch 带 Cookie、会话复用、关闭四项全过，假站点（只认浏览器会话的接口）验证登录态随 profile 走。P12 的稳定性收尾：`doctor` 在演示库与真实数据目录上跑通；`probe --all` 对 6 个账号做了只读探测（WorkBuddy 一个 ok、一个 no_session 并已标记过期），顺带发现并修复了"改名后的旧演示账号被真实适配器当成真号"；续期归属接进签到 / 续期 / 网关链路并补了快照回写；Docker 多用户 10 项 API 冒烟和 8 页真实浏览器冒烟全过、重启后数据保留；APK 2.1.0 已重新构建并通过内容校验。记录见 [docs/REAL-WORLD-VERIFICATION.md](docs/REAL-WORLD-VERIFICATION.md)、[docs/DOCKER-VERIFICATION.md](docs/DOCKER-VERIFICATION.md)、[docs/ANDROID-VERIFICATION.md](docs/ANDROID-VERIFICATION.md)。
+已实测（Windows 11）：桌面端到端（壳→后端→窗口→令牌 401→强杀后 1s 回收→单实例转发）、NSIS 静默安装、APK 构建与内容校验、面板七页桌面 1280px / 手机 390px 渲染、通知配置保存校验清除、端口冲突顺延、启动补跑；P2 / P3 / P4 之后的改动（任务编排、成长中心设置、9 个通知渠道、日报预览与发送、告警触发与当日去重、余额快照与趋势图、待办清单、积分时效估算）只用本地回放和演示账号在浏览器模式下冒烟过。P5 / P6 的改动里，自定义平台和加密备份对着本机起的 https 假平台实测过（成功 / 已签 / 失败判定、回环地址和 http 模板被拒、备份导进另一个空库后账号能签到、面板里的预览与导入）；添加账号表单、本机客户端导入的扫描入口、老库演示账号的升级在浏览器模式下冒烟过。豆包、有道 LobsterAI、智谱清言三个适配器和豆包的浏览器登录只用本地回放和假的登录窗口测过。P7 的通道层对着真实程序验过四条：wbipc 代发对本机运行中的 WorkBuddy 5.12.3 握手成功并读到签到状态与资源额度（今日已签、连签 75 天、7500 分）；CDP 接管同一个客户端读到同样的数并落了留证截图；页面级 CDP 在本机 Chrome 158 上跑通执行 JS、按文字定位点击、界面变化回读、截图、读 Cookie；界面点击用自建窗口跑通窗口枚举、坐标换算、投递点击、PrintWindow 截图。桌面后端的 PyInstaller 产物重新构建并跑起来验证过（定位配置随包、能力矩阵与通道接口正常）。P8 的网关用真 httpx 配假上游跑通了流式与非流式转发、429 换号、11128 整池冷却、空内容按失败、首字后断流的明确报错；并用真实账号跑通了 WorkBuddy 池：`hy4` 非流式一次（正文 + 思考链 + usage）、流式一次（121 帧到 `[DONE]`），上游没有按请求指纹拦截；P7 的内存扫描也在真客户端上取到了密钥（76 秒命中、keyId 校验通过、DPAPI 缓存），两份本机登录态导入后 HTTP 只读探测均通过；CodeArts 的签名与独立手算的向量逐字节一致；面板「API 网关」页在真浏览器里 16 项冒烟通过（开关保存、Key 只显示一次且库里只有哈希、带 Key 的 models 正常、错 Key 401、用量表与每日图）。P9 的登录态切换在本机只读验证过：WorkBuddy 运行中、登录态是加密信封，探测仍读出明文 uid；Trae 国内/国际、Qoder 国内/国际 IDE 都检出并给出登录态目录；面板「客户端账号」页在真浏览器里渲染通过并截图入库；百度搭子 DuMate 已接入客户端账号页：读 auth.json + .cookie-key 探测当前账号档案（bceAccountId），客户端内已保存的多账号档案可直接切换（只改 activeProfileId 与顶层 cookies），快照只收 auth.json 与 .cookie-key 两个文件。**建档/切换/回滚的写路径没有对真实客户端跑过**（会关闭并重启用户正在用的客户端），只在假客户端目录与假钩子上测过。P10 的浏览器兜底在本机 Edge 上实测通过：启动会话、页面内 fetch 带 Cookie、会话复用、关闭四项全过，假站点（只认浏览器会话的接口）验证登录态随 profile 走。P12 的稳定性收尾：`doctor` 在演示库与真实数据目录上跑通；`probe --all` 对 6 个账号做了只读探测（WorkBuddy 一个 ok、一个 no_session 并已标记过期），顺带发现并修复了"改名后的旧演示账号被真实适配器当成真号"；续期归属接进签到 / 续期 / 网关链路并补了快照回写；Docker 多用户 10 项 API 冒烟和 13 项真实浏览器冒烟全过、重启后数据保留；APK 2.1.0 已重新构建并通过内容校验。记录见 [docs/REAL-WORLD-VERIFICATION.md](docs/REAL-WORLD-VERIFICATION.md)、[docs/DOCKER-VERIFICATION.md](docs/DOCKER-VERIFICATION.md)、[docs/ANDROID-VERIFICATION.md](docs/ANDROID-VERIFICATION.md)。
 
-**已知边界**：APK 已按 2.1.0 重新构建并校验内容（含 P11 面板页与新后端模块），但真机运行仍未验证（当前没有连接设备/模拟器）；Docker 镜像与多用户流程已在 WSL2 实机验证（10 项 API 冒烟、8 页真实浏览器冒烟、重启后数据保留）；桌面安装包只重新构建并验证了后端；macOS/Linux 产物由 CI 生成、本机未跑；各端数据独立不互通（无同步）；release APK 使用调试证书签名；macOS 包未做公证。另外几条：真实账号联调情况见 [docs/REAL-WORLD-VERIFICATION.md](docs/REAL-WORLD-VERIFICATION.md)（Trae CN、百度搭子、WorkBuddy 国际版签到成功，Qoder 窗口未开，豆包被平台 710010702 风控拒绝；MiniMax Code 适配器已接入，真实探测通过、今日已签返回 already，领取成功路径待未签到日补验）；WorkBuddy 成长中心的真实写路径还没有可领项可供联调；智谱清言的 token 约 24 小时过期，不自动续期；自定义平台的地址校验挡不住 DNS 重绑定；通道层里 WorkBuddy 的领取写路径（`checkin()`）没有实测（当天已签，只跑过只读的状态查询），内存扫描与 `--inspect` 取密钥、CodeArts 的界面阶梯、界面点击在真实客户端上的坐标都还没实机验证；读进程内存和模拟输入可能被杀软启发式拦截，需要时把 aiControl 加白名单。网关的 Trae / Qoder / CodeArts 三个池没有对真实服务发过对话请求（WorkBuddy 池与百度搭子池已联调），Qoder 的签名有两处按用法还原的推断已在代码注释标注；CodeArts 的 max_tokens 夹取需要模型目录，目录探测没做；选号只做了三种策略，参考实现里的加权随机 / P2C / 公平轮转要等有真实消耗数据再补。登录态切换的写路径除了百度搭子档案切换在假客户端目录上跑通完整六步与回滚外，未对真实客户端验证（避免打断正在用的客户端）；CodeBuddy 的登录态读不出，切换后以客户端界面为准；浏览器兜底只有本地假站点实测，AgentRouter 没有可用账号，豆包工作网页已由浏览器点击通道覆盖；MiniMax Code 已改用签名 HTTP 适配器（可从本机 MiniMax Code 导入登录态），真实探测/续期/幂等通过，领取成功路径待未签到日验证；豆包的 Cookie 解密与切换后校验没做；续期归属已接进签到 / 续期 / 网关链路（客户端正在登录的账号由客户端续期，aiControl 续期后会把新 token 回写 Trae / Qoder 快照）。
+**已知边界**：APK 已按 2.1.0 重新构建并校验内容（含 P11 面板页与新后端模块），但真机运行仍未验证（当前没有连接设备/模拟器）；Docker 镜像与多用户流程已在 WSL2 实机验证（10 项 API 冒烟、13 项真实浏览器冒烟、重启后数据保留）；桌面安装包只重新构建并验证了后端；macOS/Linux 产物由 CI 生成、本机未跑；各端数据独立不互通（无同步）；release APK 使用调试证书签名；macOS 包未做公证。另外几条：真实账号联调情况见 [docs/REAL-WORLD-VERIFICATION.md](docs/REAL-WORLD-VERIFICATION.md)（Trae CN、百度搭子、WorkBuddy 国际版签到成功，Qoder 窗口未开，豆包被平台 710010702 风控拒绝；MiniMax Code 适配器已接入，真实探测通过、今日已签返回 already，领取成功路径待未签到日补验）；WorkBuddy 成长中心的真实写路径还没有可领项可供联调；智谱清言的 token 约 24 小时过期，不自动续期；自定义平台的地址校验挡不住 DNS 重绑定；通道层里 WorkBuddy 的领取写路径（`checkin()`）没有实测（当天已签，只跑过只读的状态查询），内存扫描与 `--inspect` 取密钥、CodeArts 的界面阶梯、界面点击在真实客户端上的坐标都还没实机验证；读进程内存和模拟输入可能被杀软启发式拦截，需要时把 aiControl 加白名单。网关的 Trae / Qoder / CodeArts 三个池没有对真实服务发过对话请求（WorkBuddy 池与百度搭子池已联调），Qoder 的签名有两处按用法还原的推断已在代码注释标注；CodeArts 的 max_tokens 夹取需要模型目录，目录探测没做；选号已实现五种策略（最早过期 / 余额最多 / 轮询 / 加权随机 / P2C），后三种依赖真实账号的消耗画像与冷却恢复，效果仍待更多真实联调验证。登录态切换的写路径除了百度搭子档案切换在假客户端目录上跑通完整六步与回滚外，未对真实客户端验证（避免打断正在用的客户端）；CodeBuddy 的登录态读不出，切换后以客户端界面为准；浏览器兜底只有本地假站点实测，AgentRouter 没有可用账号，豆包工作网页已由浏览器点击通道覆盖；MiniMax Code 已改用签名 HTTP 适配器（可从本机 MiniMax Code 导入登录态），真实探测/续期/幂等通过，领取成功路径待未签到日验证；豆包的 Cookie 解密与切换后校验没做；续期归属已接进签到 / 续期 / 网关链路（客户端正在登录的账号由客户端续期，aiControl 续期后会把新 token 回写 Trae / Qoder 快照）。
 
 ## License
 

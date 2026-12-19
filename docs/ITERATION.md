@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-19
-- 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续、F08、F79 补、F05 补 已入）
+- 分支：`dev`，最新提交见 `git log -1`（第五轮进行中：F21、F42、F68、F97、F98 等已入，详见第 5 节第五轮）
 - 全量测试：`cd backend; python -m pytest tests -q` → 共 **1201 项**
-- 本机复跑（2026-12-19 08:55 前后，ZCode 的 Git Bash）：**1158 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
+- 本机复跑（2026-12-19 第五轮，PowerShell）：**1200 passed / 1 failed**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第五轮（`REAL-WORLD-VERIFICATION.md` 第 55–79 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
