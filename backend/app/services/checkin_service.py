@@ -95,6 +95,11 @@ def save_credential(a, patch: dict) -> list[dict]:
 
 def mark_status(a, status: str, reason: str = "") -> None:
     """账号状态变成失效 / 受限：记下来并发告警。已经是这个状态的不重复报。"""
+    if status == "restricted":
+        # F42 补：受限是出口层面的信号——同平台、同出口的兄弟账号跟着避让一段。放在「已经是受限」的
+        # 早退之前：上一段关联冷却到期后再次被判受限，要能重新起一段（没到期时不会续时，见 proxy_service）
+        from . import proxy_service
+        proxy_service.on_restricted(a["id"], reason)
     if a["status"] == status:
         return
     db.update("accounts", a["id"], {"status": status})
@@ -103,7 +108,10 @@ def mark_status(a, status: str, reason: str = "") -> None:
 
 
 def mark_restricted(account_id: int) -> None:
-    """平台明确说账号受限（如 WorkBuddy 的 11140）：标记后任务不再调度它，测试连接通过时自动恢复。"""
+    """平台明确说账号受限（如 WorkBuddy 的 11140）：标记后任务不再调度它，测试连接通过时自动恢复。
+
+    签到、任务动作、网关测活都走这里；同出口兄弟账号的关联冷却由 mark_status 统一触发。
+    """
     a = get_account(account_id)
     if a:
         mark_status(a, "restricted")

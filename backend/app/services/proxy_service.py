@@ -12,11 +12,14 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .. import config, db, security
-from . import runlog
+from . import runlog, settings
 
 SCHEMES = ("http", "https", "socks5", "socks5h")
 PROBE_URL = "https://api.ipify.org?format=json"
 PROBE_TIMEOUT = 10.0
+# F42 补 关联冷却：账号被平台判为受限时，同平台、同出口的兄弟账号在网关选号里避让多久（分钟）；0 = 关闭
+GROUP_COOLDOWN_KEY = "proxy_group_cooldown_minutes"
+DEFAULT_GROUP_COOLDOWN_MINUTES = 30
 
 
 def clean_url(value) -> str:
@@ -221,6 +224,86 @@ def for_account(a) -> str | None:
         return security.decrypt(row["url_ref"]) or None
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------- F42 补 关联冷却（按出口分组）
+def cooldown_minutes() -> int:
+    """关联冷却时长（分钟），0 = 关闭。库里存了不合法的值（手工改过库）时回落到默认。"""
+    try:
+        value = int(settings.get(GROUP_COOLDOWN_KEY) or 0)
+    except (TypeError, ValueError):
+        return DEFAULT_GROUP_COOLDOWN_MINUTES
+    low, high = settings.RANGES[GROUP_COOLDOWN_KEY]
+    return min(max(value, low), high)
+
+
+def _owner_scope_of(row) -> int | None:
+    """账号行该用的 owner 作用域：multi 模式按行里的 owner_id 绑定，single 模式不过滤。"""
+    return int(row["owner_id"] or 0) if config.AUTH_MODE == "multi" else None
+
+
+def on_restricted(account_id: int, message: str = "") -> dict:
+    """账号被平台判为「受限」：和它同平台、同出口的兄弟账号进入一段关联冷却。
+
+    这是保守避让，不是绕过风控：同一个出口 IP 上刚有一个号被盯上，兄弟号接着从网关发请求多半是下一个。
+    只有「受限」这一个结论才走到这里——401 / 登录失效、429 / 模型级限流、余额不足、模型不存在都不是出口的信号。
+    分组与计时的规则见 _cool_siblings；状态与选号在 gateway/pool.py。
+
+    可以在任何线程、任何 owner 作用域下调用（网关转发在事件循环里、签到在调度线程里，都没有作用域）：
+    这里按触发账号行自带的 owner_id 重新绑定作用域再查兄弟账号与代理，不会把别的用户的账号卷进来。
+
+    返回 {"by", "platform", "proxy_id", "minutes", "armed": [这次新挂上的账号 id], "covered": [此刻因它避让的账号 id]}；
+    没有归组时 armed / covered 为空，并带 skipped 说明原因。关联冷却只是多一层保护，这里出错不往外抛。
+    """
+    from ..gateway import pool
+
+    account_id = int(account_id)
+    out = {"by": account_id, "platform": "", "proxy_id": None, "minutes": 0, "armed": [], "covered": []}
+    try:
+        row = db.one("SELECT * FROM accounts WHERE id = ? AND status != 'deleted'", (account_id,))
+        if row is None:
+            return {**out, "skipped": "missing"}
+        out["platform"] = row["platform"]
+        # 调用方可能没有作用域（网关转发、调度线程），也可能是管理员（不过滤）：不重新绑定的话，
+        # multi 模式下下面的兄弟查询会看到所有用户的账号
+        with db.owner_scope(_owner_scope_of(row)):
+            return _cool_siblings(pool, row, message, out)
+    except Exception:
+        runlog.exception("proxy", f"账号 #{account_id} 被判受限后的关联冷却没有挂上")
+        return {**out, "skipped": "error"}
+
+
+def _cool_siblings(pool, row, message: str, out: dict) -> dict:
+    """分组口径：同平台、同一个绑定代理、状态启用（回收站不算）、不是触发账号自己，且代理当前实际生效。
+
+    未绑定代理的直连账号不归组：本机直连就是用户自己的网络，一个号受限就把全部直连号停掉等于整体不可用。
+    代理停用 / 过期的账号此刻也是直连（for_account 回 None），同样不归组——它和别的账号不一定是同一个出口。
+    """
+    proxy_id = row["proxy_id"]
+    if not proxy_id or for_account(row) is None:
+        return {**out, "skipped": "direct"}
+    minutes = cooldown_minutes()
+    if minutes <= 0:
+        return {**out, "proxy_id": int(proxy_id), "skipped": "disabled"}
+    # status = 'active' 已经排除了回收站（deleted）和停用 / 失效 / 受限的账号；触发账号自己也不在名单里
+    siblings = [int(r["id"]) for r in db.all(
+        "SELECT id, proxy_id FROM accounts WHERE platform = ? AND proxy_id = ? AND status = 'active' AND id != ? "
+        "ORDER BY id", (row["platform"], int(proxy_id), int(row["id"])))
+        if for_account(r) is not None]
+    out.update(proxy_id=int(proxy_id), minutes=minutes)
+    if not siblings:
+        return {**out, "skipped": "no_siblings"}
+    result = pool.cool_group(siblings, by=int(row["id"]), proxy_id=int(proxy_id),
+                             platform=row["platform"], seconds=minutes * 60)
+    out.update(armed=result["armed"], covered=result["covered"])
+    if result["armed"]:
+        # 只记结论字段：账号 id、平台、个数、时长；平台返回的原话先脱敏再截断，不写别名和代理地址
+        line = (f"账号 #{row['id']}（{row['platform']}）被平台判为受限：同出口 {len(result['armed'])} 个账号"
+                f"进入关联冷却 {minutes} 分钟")
+        if message:
+            line += f"；平台返回：{runlog.redact(str(message))[:160]}"
+        runlog.info("proxy", line)
+    return out
 
 
 def probe(proxy_id: int, client_factory=None) -> dict:

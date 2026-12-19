@@ -686,7 +686,11 @@ def _stream_failure(protocol: str, message: str, req, acc, created: int, respons
 
 # ---------------------------------------------------------------- 副作用
 def _mark(account_id: int, status: str, reason: str) -> None:
-    """网关侧发现的账号问题落到账号状态上：与签到链路同一套口径，面板与待办都能看到。"""
+    """网关侧发现的账号问题落到账号状态上：与签到链路同一套口径，面板与待办都能看到。
+
+    标成受限时同出口兄弟账号的关联冷却（F42 补）由 cs.mark_status 触发；on_upstream_error 那里已经触发过一次，
+    同一个触发账号不会把倒计时续上去。
+    """
     from ..services import checkin_service as cs
     row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
     if row:

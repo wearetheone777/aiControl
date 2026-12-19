@@ -8,6 +8,11 @@
 11128（渠道指纹拦截）停止本次请求、整个池冷却 10 分钟、告警——换号换模型都没用，也不去改写请求绕过它。
 
 冷却与熔断状态存在 settings 表里（`gateway_state`），进程重启后还在：刚重启就重新撞一遍风控没有意义。
+
+F42 补「关联冷却」：一个账号被平台判为受限时，同平台、同出口（同一个代理）的兄弟账号也避让一段。
+分组口径与时长在 services/proxy_service.on_restricted，这里只管状态与选号。它是另一类不可选，和账号自己的
+冷却分开记（`gateway_state["group"]`）：不是账号自己的问题，所以不进自动测活；测活通过只清自己，
+手动解除冷却是整组一起解除。
 """
 from __future__ import annotations
 
@@ -60,6 +65,7 @@ def _load() -> dict:
     _state.setdefault("accounts", {})
     _state.setdefault("pools", {})
     _state.setdefault("sticky", {})
+    _state.setdefault("group", {})          # F42 补：按出口分组的关联冷却，账号 id → {until, reason, by, proxy_id, platform}
     return _state
 
 
@@ -137,12 +143,11 @@ def pool_state(pool: str) -> dict:
 
 
 def account_ready(account_id: int) -> tuple[bool, float]:
-    """(现在能不能用, 还要等多久秒)。"""
-    state = account_state(account_id)
-    until = float(state.get("until") or 0)
+    """(现在能不能用, 还要等多久秒)。账号自己的冷却优先；自己没在冷却时，再看同出口的关联冷却。"""
+    until = float(account_state(account_id).get("until") or 0)
     if until > _now():
         return False, until - _now()
-    return True, 0.0
+    return group_ready(account_id)
 
 
 def model_ready(account_id: int, model: str) -> tuple[bool, float]:
@@ -161,6 +166,101 @@ def pool_ready(pool: str) -> tuple[bool, float]:
     if until > _now():
         return False, until - _now()
     return True, 0.0
+
+
+# ---------------------------------------------------------------- F42 补 关联冷却（按出口分组）
+# 兄弟账号被判受限时带上的那段避让。和账号自己的冷却分开记：它不是这个账号自己的问题，
+# 所以不进自动测活（主动去撞一个刚出过事的出口没有意义），测活、手动解除对它的处理也各不相同。
+GROUP_REASON = "关联冷却：同出口账号 #{by} 受限"
+
+
+def group_state(account_id: int) -> dict:
+    """账号的关联冷却条目（until / reason / by / proxy_id / platform）；没有或已到期都返回 {}。"""
+    entry = _load()["group"].get(str(account_id)) or {}
+    if float(entry.get("until") or 0) <= _now():
+        return {}
+    return dict(entry)
+
+
+def group_ready(account_id: int) -> tuple[bool, float]:
+    """(关联冷却中吗, 还要等多久秒)。"""
+    until = float((_load()["group"].get(str(account_id)) or {}).get("until") or 0)
+    if until > _now():
+        return False, until - _now()
+    return True, 0.0
+
+
+def cool_group(member_ids, *, by: int, proxy_id, platform: str, seconds: float) -> dict:
+    """给一组同出口账号挂上关联冷却。返回 {"covered": [...], "armed": [...]}，都是账号 id：
+    covered 是这次之后因触发账号 by 而在避让的，armed 是其中这次新挂上的。
+
+    同一个触发账号拉起的冷却没到期前，再判一次受限不延长倒计时：网关里一次受限会先后经过
+    on_upstream_error 和 _mark 两处，两处都触发也不能把时间续上去。到期之后再收到它的受限判定算新的证据，
+    重新起一段。别的账号触发的冷却已经在挂着时，以最新的为准（倒计时重新算，原因换成新的触发账号）。
+    """
+    with _lock:
+        state = _load()
+        group = state.setdefault("group", {})
+        now = _now()
+        pruned = _prune_groups(state, now)
+        covered, armed = [], []
+        for member_id in member_ids:
+            current = group.get(str(int(member_id))) or {}
+            covered.append(int(member_id))
+            if float(current.get("until") or 0) > now and int(current.get("by") or 0) == int(by):
+                continue
+            group[str(int(member_id))] = {"until": now + seconds, "reason": GROUP_REASON.format(by=int(by)),
+                                          "by": int(by), "proxy_id": int(proxy_id), "platform": platform}
+            armed.append(int(member_id))
+        if armed or pruned:
+            _save()
+        return {"covered": covered, "armed": armed}
+
+
+def _prune_groups(state: dict, now: float | None = None) -> int:
+    """清掉已到期的关联冷却条目（本来就不再生效，只是别一直占着状态）。返回清掉几条。调用方要持有 _lock。"""
+    now = _now() if now is None else now
+    group = state.setdefault("group", {})
+    expired = [key for key, entry in group.items() if float(entry.get("until") or 0) <= now]
+    for key in expired:
+        group.pop(key, None)
+    return len(expired)
+
+
+def _group_key(entry: dict) -> tuple:
+    return (str(entry.get("platform") or ""), int(entry.get("proxy_id") or 0))
+
+
+def _release_group(state: dict, account_id: int) -> list[int]:
+    """整组解除：这个账号带着的关联冷却，连同同一出口分组（同平台、同代理）里其它账号的一起清；
+    它自己是触发账号时（名下挂着兄弟们的关联冷却）也一起清。返回被清掉的账号 id。调用方要持有 _lock。
+
+    一条一条地删，不做整表清空：分组是按账号 owner 建立的，同一平台的两个用户各有各的代理 id，不会交叉，
+    所以按（平台, 代理）找到的那一组一定和这个账号是同一个 owner。
+    """
+    group = state.setdefault("group", {})
+    keys = set()
+    own = group.get(str(account_id)) or {}
+    if own:
+        keys.add(_group_key(own))
+    for entry in group.values():
+        if int(entry.get("by") or 0) == account_id:
+            keys.add(_group_key(entry))
+    released = []
+    for key in [key for key, entry in group.items() if _group_key(entry) in keys]:
+        try:
+            released.append(int(key))
+        except (TypeError, ValueError):
+            pass
+        group.pop(key, None)
+    return sorted(released)
+
+
+def _related_cooldown(account_id: int, message: str = "") -> None:
+    """账号被平台判为受限：同平台、同出口的兄弟账号进入关联冷却（F42 补）。分组与设置都在 proxy_service 那边；
+    它自己不出错地返回，所以不影响这一次的处置决定。"""
+    from ..services import proxy_service
+    proxy_service.on_restricted(account_id, message)
 
 
 def _next_failure(pool: str, account_id: int, kind: str, seconds: float) -> float:
@@ -259,6 +359,8 @@ def on_upstream_error(pool: str, account_id: int, status: int, code: str = "", r
         if status == 403 or code == "11140":
             # 账号级限制：冷却到最长（等同禁用一天），并让上层把账号标成受限
             _next_failure(pool, account_id, "restricted", 24 * 3600)
+            # 受限只处理这一个账号是不够的：同一个出口上的兄弟账号接着发请求，多半是下一个被盯上的
+            _related_cooldown(account_id, message)
             return {"switch": True, "disable": True, "alert": "restricted", "cooldown": 24 * 3600,
                     "retryable": False}
         if code == "empty" or status == 599:
@@ -562,9 +664,13 @@ def mark_probe(account_id: int) -> None:
 
 
 def recover_account(account_id: int) -> None:
-    """测活通过：解除账号级冷却与熔断计数；模型级 429 没有实测，保留原倒计时。"""
+    """测活通过：解除账号级冷却与熔断计数；模型级 429 没有实测，保留原倒计时。
+
+    关联冷却只清它自己这一条：那是按出口避让，这个账号测活了不代表出口就没事了，兄弟账号的照旧。
+    """
     with _lock:
         state = _load()
+        changed = False
         entry = state["accounts"].get(str(account_id))
         if entry is not None:
             for key in ("until", "reason", "errors", "trips", "last_probe"):
@@ -573,6 +679,12 @@ def recover_account(account_id: int) -> None:
                 state["accounts"].pop(str(account_id), None)
             for pool_entry in state["pools"].values():
                 pool_entry.pop("trips", None)
+            changed = True
+        own = state["group"].get(str(account_id))
+        if own is not None:
+            state["group"].pop(str(account_id), None)
+            changed = True
+        if changed:
             _save()
 
 
@@ -669,8 +781,13 @@ def health() -> dict:
 
     只读聚合，给面板「账号池健康」卡片用；不返回任何凭据内容。多用户下 db 层按当前 owner
     作用域过滤（普通用户只看自己的账号），冷却状态来自全局 gateway_state，按账号 id 对应。
+
+    F42 补：账号因为在同出口的兄弟账号被判受限而避让时，状态同样是 cooling，cooling.reason 是后端给好的
+    原因（「关联冷却：同出口账号 #N 受限」），cooling.group_by 是触发账号 id；另有 group_cooldown 字段
+    （by / proxy_id / retry_after）。账号自己的冷却和关联冷却同时挂着时，cooling 显示自己的，关联冷却只在
+    group_cooldown 里给；汇总的 group_cooling 是带着关联冷却的账号数（含两者同时挂着的）。
     """
-    from ..services import checkin_service as cs
+    from ..services import checkin_service as cs, proxy_service
     from . import usage
 
     pool_order = list(gw.get("gateway_pool_order") or [])
@@ -698,7 +815,9 @@ def health() -> dict:
                 last_fail[int(f["account_id"])] = {"ts": db.iso(f["ts"]), "code": f["code"] or "",
                                                    "error": (f["error"] or "")[:160], "model": f["model"] or ""}
     order = {name: index for index, name in enumerate(pool_order)}
-    state_accounts = _load()["accounts"]
+    state = _load()
+    state_accounts = state["accounts"]
+    state_groups = state["group"]
     accounts = []
     for r in rows:
         aid = int(r["id"])
@@ -718,6 +837,11 @@ def health() -> dict:
             if float(value.get("until") or 0) > now
         ]
         model_cooling.sort(key=lambda item: item["model"])
+        # 关联冷却：同出口的兄弟账号被判受限带上的。账号自己的冷却优先显示，关联冷却另给一个字段
+        group = state_groups.get(str(aid)) or {}
+        group_cooling = float(group.get("until") or 0) > now
+        group_wait = max(0, int(float(group.get("until") or 0) - now))
+        group_by, group_proxy = int(group.get("by") or 0), int(group.get("proxy_id") or 0)
         busy = int(_inflight.get(aid, 0))
         q = quality.get(aid) or {}
         calls = int(q.get("calls") or 0)
@@ -730,7 +854,7 @@ def health() -> dict:
             state_key = "disabled"
         elif not has_token:
             state_key = "no_credential"
-        elif cooling:
+        elif cooling or group_cooling:
             state_key = "cooling"
         elif low_balance:
             state_key = "low_balance"
@@ -738,6 +862,14 @@ def health() -> dict:
             state_key = "busy"
         else:
             state_key = "ready"
+        if cooling:
+            cool = {"reason": entry.get("reason", ""), "retry_after": wait,
+                    **({"next_probe": int(next_probe)} if next_probe is not None else {})}
+        elif group_cooling:
+            # 关联冷却不安排自动测活，所以没有 next_probe；触发账号与代理见 group_cooldown
+            cool = {"reason": group.get("reason", ""), "retry_after": group_wait, "group_by": group_by}
+        else:
+            cool = None
         accounts.append({
             "id": aid, "alias": r["alias"] or f"#{aid}", "platform": r["platform"],
             # F05：国内版 / 国际版（面板上给个标记，合池策略是 cn_first / off 时一眼看出选了谁）
@@ -746,9 +878,9 @@ def health() -> dict:
             "balance": round(float(balance), 2) if has_ledger else None,
             "low_balance": low_balance, "keep_balance": keep,
             "inflight": busy, "concurrency": limit,
-            "cooling": ({"reason": entry.get("reason", ""), "retry_after": wait,
-                         **({"next_probe": int(next_probe)} if next_probe is not None else {})}
-                        if cooling else None),
+            "cooling": cool,
+            "group_cooldown": ({"by": group_by, "proxy_id": group_proxy, "retry_after": group_wait}
+                               if group_cooling else None),
             "model_cooling": model_cooling,
             "calls": calls, "ok": int(q.get("ok") or 0), "failed": int(q.get("failed") or 0),
             "ok_rate": round(float(q.get("ok_rate") or 0.0), 4) if calls else None,
@@ -760,8 +892,10 @@ def health() -> dict:
     for key in ("ready", "cooling", "busy", "low_balance", "no_credential", "expired", "restricted", "disabled"):
         summary[key] = sum(1 for item in accounts if item["status"] == key)
     summary["model_cooling"] = sum(len(item["model_cooling"]) for item in accounts)
+    summary["group_cooling"] = sum(1 for item in accounts if item["group_cooldown"])
     return {"accounts": accounts, "summary": summary, "keep_balance": keep,
-            "concurrency": limit, "days": HEALTH_DAYS}
+            "concurrency": limit, "days": HEALTH_DAYS,
+            "group_cooldown_minutes": proxy_service.cooldown_minutes()}
 
 
 # ---------------------------------------------------------------- F53 账号级测活与一键复活
@@ -773,18 +907,36 @@ def _account_row_for_action(account_id: int):
 
 
 def revive_account(account_id: int) -> dict:
-    """手动解除一个账号的冷却 / 熔断计数（F53 一键复活）。不在冷却中时幂等返回。"""
+    """手动解除一个账号的冷却 / 熔断计数（F53 一键复活）。不在冷却中时幂等返回。
+
+    关联冷却（F42 补）是整组一起解除：它带着关联冷却时，同平台、同出口的兄弟账号一起放回；
+    它自己是触发账号时，名下给兄弟们挂的关联冷却也一起解除——人已经判断这个出口可以用了。
+    返回值里的 released 是这次一并解除关联冷却的账号 id。
+    """
     row = _account_row_for_action(account_id)
+    account_id = int(account_id)
     with _lock:
         state = _load()
-        entry = state["accounts"].pop(str(int(account_id)), None)
-        if entry is not None:
+        entry = state["accounts"].pop(str(account_id), None)
+        _prune_groups(state)
+        released = _release_group(state, account_id)
+        if entry is not None or released:
             for pool_entry in state["pools"].values():
                 pool_entry.pop("trips", None)
             _save()
-    message = (f"已解除「{row['alias']}」的冷却，放回账号池" if entry is not None
-               else f"「{row['alias']}」当前没有冷却")
-    return {"ok": True, "changed": entry is not None, "message": message}
+    name = row["alias"]
+    same_exit = f"同出口 {len(released)} 个账号"
+    if released and account_id in released:
+        message = (f"已解除「{name}」的冷却：{same_exit}的关联冷却一并解除，放回账号池" if entry is not None
+                   else f"已解除「{name}」的关联冷却：{same_exit}一起放回账号池")
+    elif released:
+        message = (f"已解除「{name}」的冷却，{same_exit}的关联冷却一并解除" if entry is not None
+                   else f"已解除「{name}」带出的关联冷却：{same_exit}一起放回账号池")
+    else:
+        message = (f"已解除「{name}」的冷却，放回账号池" if entry is not None
+                   else f"「{name}」当前没有冷却")
+    return {"ok": True, "changed": entry is not None or bool(released), "message": message,
+            "released": released}
 
 
 def probe_account(account_id: int, transport=None) -> dict:
@@ -817,7 +969,9 @@ def probe_account(account_id: int, transport=None) -> dict:
 
 
 def status() -> dict:
-    """面板要看的状态：每个池的可用账号数、正在冷却的账号、被冷却的池。"""
+    """面板要看的状态：每个池的可用账号数、正在冷却的账号（含关联冷却）、被冷却的池。"""
+    from ..services import proxy_service
+
     with _lock:
         state = _load()
         pools = {}
@@ -841,6 +995,26 @@ def status() -> dict:
                 cooling.append({"account_id": int(text), "alias": row["alias"] or f"#{text}",
                                 "reason": entry.get("reason", ""), "retry_after": int(until - now),
                                 "probed": bool(last), **({"next_probe": int(next_probe)} if next_probe is not None else {})})
+        # F42 补：关联冷却中的账号同样选不中，也列在「正在冷却」里，带 group_by（触发账号 id）；
+        # 它们不安排测活，所以没有 next_probe。和账号自己的冷却重复的账号只列自己那一条，原因在健康面板里另给
+        listed = {item["account_id"] for item in cooling}
+        for text, entry in (state.get("group") or {}).items():
+            until = float(entry.get("until") or 0)
+            if until <= now:
+                continue
+            try:
+                account_id = int(text)
+            except (TypeError, ValueError):
+                continue
+            if account_id in listed:
+                continue
+            row = db.one("SELECT alias FROM accounts WHERE id = ? AND status != 'deleted'", (account_id,))
+            if not row:
+                continue            # 多用户下别把其他 owner 的账号 id / 冷却原因显示出来
+            cooling.append({"account_id": account_id, "alias": row["alias"] or f"#{text}",
+                            "reason": entry.get("reason", ""), "retry_after": int(until - now),
+                            "probed": False, "group_by": int(entry.get("by") or 0)})
         return {"pools": pools, "cooling": cooling, "inflight": dict(_inflight),
                 "strategy": gw.get("gateway_strategy"), "keep_balance": gw.get("gateway_keep_balance"),
-                "probe_minutes": int(gw.get("gateway_probe_minutes") or 0)}
+                "probe_minutes": int(gw.get("gateway_probe_minutes") or 0),
+                "group_cooldown_minutes": proxy_service.cooldown_minutes()}

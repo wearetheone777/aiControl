@@ -40,7 +40,9 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           # F98：同一个 Webhook 地址两次发送的最小间隔；0 = 不限
           "webhook_min_interval": (0, 3600),
           # F104：云端保留最近几份同步备份
-          "sync_keep": (1, 60)}
+          "sync_keep": (1, 60),
+          # F42 补：账号被平台判为受限时，同平台、同出口（同一代理）的其它账号在网关选号里避让多久；0 = 关闭
+          "proxy_group_cooldown_minutes": (0, 7 * 1440)}
 
 DEFAULT_REPORT_TIME = "21:30"
 # 告警开关。一组可以管几个事件：积分过期分紧急、预警两级，但只关一起关
@@ -81,6 +83,7 @@ _DEFAULTS = {
     "sync_keep": lambda: 10, "sync_last_at": lambda: "", "sync_last_result": lambda: "",
     "sync_enabled": lambda: False,
     "sync_include_credentials": lambda: True,
+    "proxy_group_cooldown_minutes": lambda: 30,
     "notify_events": lambda: None,
 }
 
@@ -215,6 +218,7 @@ def public() -> dict:
         "checkin_jitter_seconds": int(get("checkin_jitter_seconds") or 0),
         "credential_patrol_hours": int(get("credential_patrol_hours") or 0),
         "credential_renew_age_days": int(get("credential_renew_age_days") or 15),
+        "proxy_group_cooldown_minutes": int(get("proxy_group_cooldown_minutes") or 0),
         "events": {group["key"]: group["key"] in enabled for group in EVENT_GROUPS},
     }
 
