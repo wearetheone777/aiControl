@@ -1096,7 +1096,43 @@ window.AIC_I18N_EN = {
     "先选一个账号": "Pick an account first",
     "已回滚": "Rolled back",
     "回滚失败": "Rollback failed",
-    "回滚到上一个账号？会还原切换前的 last 快照并重启客户端。": "Roll back to the previous account? The last snapshot from before the switch is restored and the client is restarted."
+    "回滚到上一个账号？会还原切换前的 last 快照并重启客户端。": "Roll back to the previous account? The last snapshot from before the switch is restored and the client is restarted.",
+    "还没有余额快照": "No balance snapshot yet",
+    "管理员": "Admin",
+    "普通用户": "User",
+    "改角色": "Change role",
+    "重置密码": "Reset password",
+    "用户管理": "User management",
+    "用户": "User",
+    "角色": "Role",
+    "创建时间": "Created",
+    "最近登录": "Last login",
+    "还没有用户": "No users yet",
+    "新建用户": "New user",
+    "登录用户名": "Login username",
+    "初始密码": "Initial password",
+    "创建用户": "Create user",
+    "转移": "Transfer",
+    "孤儿数据": "Orphan data",
+    "用户已删除但业务数据还在，仅管理员可见": "The user is deleted but their data is still here; admins only",
+    "账号 / 任务": "Accounts / Tasks",
+    "签到 / 流水": "Check-ins / Ledger",
+    "总量": "Total",
+    "可以转给现有用户，或直接清空；清空不可恢复。": "Transfer it to an existing user, or clear it — clearing is irreversible.",
+    "审计日志": "Audit log",
+    "按用户名筛选": "Filter by username",
+    "如 login / user.create": "e.g. login / user.create",
+    "筛选": "Filter",
+    "重置": "Reset",
+    "详情": "Details",
+    "来源 IP": "Source IP",
+    "没有匹配的审计日志": "No matching audit entries",
+    "全局设置": "Global settings",
+    "开放注册": "Allow registration",
+    "会话有效期（天）": "Session lifetime (days)",
+    "会话天数改动后，之后新登录的会话按新设置过期；已有会话的有效期不变。": "Changing the session lifetime applies to sessions created afterwards; existing sessions keep their expiry.",
+    "注册开关由服务端控制，客户端只保存这个标志。": "The registration switch is enforced by the server; the client only stores this flag.",
+    "只有管理员可以查看用户与审计": "Only admins can view users and the audit log"
   },
   "pattern": [
     [
@@ -2156,6 +2192,34 @@ window.AIC_I18N_EN = {
     [
       "^探测 (.+)$",
       "Check: $1"
+    ],
+    [
+      "^共 (\\d+) 个账号$",
+      "$1 account(s)"
+    ],
+    [
+      "^共 (\\d+) 条$",
+      "$1 in total"
+    ],
+    [
+      "^孤儿数据加载失败：(.+)$",
+      "Failed to load orphan data: $1"
+    ],
+    [
+      "^加载失败：(.+)$",
+      "Failed to load: $1"
+    ],
+    [
+      "^账号 (\\d+) · 任务 (\\d+)$",
+      "Accounts $1 · Tasks $2"
+    ],
+    [
+      "^签到 (\\d+) · 流水 (\\d+)$",
+      "Check-ins $1 · Ledger $2"
+    ],
+    [
+      "^第 (\\d+)/(\\d+) 页$",
+      "Page $1/$2"
     ]
   ]
 };
