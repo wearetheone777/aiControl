@@ -24,22 +24,33 @@ def rows() -> list[dict]:
     return db.all("SELECT * FROM custom_platforms ORDER BY name COLLATE NOCASE")
 
 
+def _entry(row) -> dict:
+    template = db.loads(row["template"], {})
+    steps = template.get("steps") or {}
+    return {
+        "name": row["name"], "verified": True, "tier": "X", "channel": "http",
+        "note": row["note"] or "面板里配置的自定义平台", "fields": db.loads(row["fields"], []),
+        "custom": True, "local_import": False,
+        # 模板里也可以声明积分时效规则，过期估算就能覆盖自建平台
+        "validity": template.get("validity") if isinstance(template.get("validity"), dict) else None,
+        # 有哪个步骤就支持哪个动作；没配 checkin 的只读平台不会出现在签到动作的可选范围里
+        "capabilities": [key for key in ALLOWED_STEPS if key in steps],
+    }
+
+
 def entries() -> dict:
     """给注册表用的元数据。custom=True 让面板能区分内置平台与自定义平台。"""
-    out = {}
-    for row in rows():
-        template = db.loads(row["template"], {})
-        steps = template.get("steps") or {}
-        out[row["key"]] = {
-            "name": row["name"], "verified": True, "tier": "X", "channel": "http",
-            "note": row["note"] or "面板里配置的自定义平台", "fields": db.loads(row["fields"], []),
-            "custom": True, "local_import": False,
-            # 模板里也可以声明积分时效规则，过期估算就能覆盖自建平台
-            "validity": template.get("validity") if isinstance(template.get("validity"), dict) else None,
-            # 有哪个步骤就支持哪个动作；没配 checkin 的只读平台不会出现在签到动作的可选范围里
-            "capabilities": [key for key in ALLOWED_STEPS if key in steps],
-        }
-    return out
+    return {row["key"]: _entry(row) for row in rows()}
+
+
+def visible_entries() -> dict:
+    """当前请求能看到的自定义平台元数据（平台目录、动作目录用）。
+
+    注册表里的目录是进程级的（含所有 owner 的平台，调度器 / 适配器要用）；接口不能直接把它整个给出去——
+    和 /api/platforms 的 summary() 同一口径：单用户模式看全部，多用户下只看自己名下的（管理员也是）。
+    别人的名字、说明、字段都不该露出去。
+    """
+    return {row["key"]: _entry(row) for row in _visible_rows()}
 
 
 def refresh() -> dict:
@@ -172,4 +183,4 @@ def summary() -> list[dict]:
 
 
 __all__ = ["TemplateError", "delete", "entries", "get", "is_custom", "public", "refresh",
-           "rows", "save", "summary", "template_for", "validate_template"]
+           "rows", "save", "summary", "template_for", "validate_template", "visible_entries"]

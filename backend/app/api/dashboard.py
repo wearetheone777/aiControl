@@ -72,7 +72,12 @@ def platforms(request, body: dict):
 
     自定义平台（面板里配的请求模板）跟在内置平台后面，tier=X、real=True。
     """
+    # 内置平台 + 当前用户看得到的自定义平台（进程级目录含所有 owner 的自定义平台，不能整个给普通用户看）
+    from ..services import custom_service
+    custom = custom_service.visible_entries()
+    catalog_entries = {key: meta for key, meta in all_platforms().items() if not meta.get("custom")}
+    catalog_entries.update(custom)
     return [{"key": key, **meta, "tier_label": TIER_LABELS.get(meta.get("tier"), ""),
              "real": key in REAL_ADAPTERS or bool(meta.get("custom")), "local_import": bool(meta.get("local_import")),
              "channels": channel_service.options(key)}
-            for key, meta in all_platforms().items()]
+            for key, meta in catalog_entries.items()]

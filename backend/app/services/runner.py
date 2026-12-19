@@ -291,11 +291,15 @@ UNGATED_ACTIONS = ("lottery", *GLOBAL_ACTIONS)
 
 
 def _supported_actions() -> dict[str, tuple]:
-    """每个平台支持哪些动作：内置适配器看类属性，自定义平台看模板里配了哪些步骤。"""
+    """每个平台支持哪些动作：内置适配器看类属性，自定义平台看模板里配了哪些步骤。
+
+    自定义平台只算当前请求看得到的（普通用户只算自己的）：进程级目录里有所有 owner 的平台，
+    动作目录不能把别人的平台名列给普通用户。
+    """
+    from . import custom_service
     out = {platform: tuple(cls.capabilities) for platform, cls in REAL_ADAPTERS.items()}
-    for platform, meta in registry.all_platforms().items():
-        if meta.get("custom"):
-            out[platform] = tuple(meta.get("capabilities") or ())
+    for platform, meta in custom_service.visible_entries().items():
+        out[platform] = tuple(meta.get("capabilities") or ())
     return out
 
 

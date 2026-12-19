@@ -1,9 +1,11 @@
-"""多用户模式下普通用户的面板与接口（第八轮排查修掉的缺陷）。
+"""多用户模式下普通用户的面板与接口（第八、九轮排查）。
 
 - /api/credits/by-platform 对普通用户曾直接 500：服务里的「每账号最近一天余额」是 balance_snapshots 自连接，
   而多用户模式的 owner 作用域改写不允许同一张受管辖的表出现两次。
 - 面板上仅管理员的接口（能力探测、存储占用、定时自动备份、云端同步、诊断包、网关设置、客户端账号切换）：
   普通用户不去请求、入口不显示。
+- 跨用户隔离：alice 的令牌读不到、改不了、删不掉 bob 的账号 / 任务 / 网关 Key / 代理 / 自定义平台，
+  导出与汇总里也没有 bob。
 全部用临时数据目录。
 """
 import os
@@ -120,3 +122,82 @@ def test_panel_does_not_call_admin_only_apis_for_normal_users():
     assert "(canUseAdminApi() ? gatewaySettings(state) : '')" in gateway
     head = gateway[gateway.index("function gatewayHead("):gateway.index("function parseHeaderLines(")]
     assert head.index("${canUseAdminApi() ?") < head.index('id="gw-enabled"') < head.index("由管理员修改")   # 开关在条件里
+
+
+def test_one_user_cannot_read_or_change_another_users_records(admin):
+    """跨用户隔离（第九轮自查固化）：alice 的令牌对 bob 的各类对象全部 404 或看不到，事后 bob 的还在。"""
+    ha, _ = _user(admin, "alice")
+    hb, _ = _user(admin, "bob")
+    cred = '{"mock": true, "points": 100, "signin_points": 10}'
+    bob_acct = admin.post("/api/accounts", headers=hb,
+                          json={"platform": "minimax", "alias": "bob-account", "credential_ref": cred}).json()["id"]
+    assert admin.post("/api/checkins/run", headers=hb, json={"account_id": bob_acct}).status_code == 200
+    bob_task = admin.post("/api/tasks", headers=hb, json={"name": "bob-task", "cron": "0 9 * * *",
+                                                          "platforms": ["minimax"], "actions": ["checkin"]}).json()["id"]
+    bob_key = admin.post("/api/gateway/keys", headers=hb, json={"label": "bob-key", "kind": "sub"}).json()["id"]
+    bob_proxy = admin.post("/api/proxies", headers=hb, json={"label": "bob-proxy", "url": "http://127.0.0.1:9"}).json()["id"]
+    template = {"base_url": "https://10.0.0.8", "headers": {"Authorization": "Bearer {token}"},
+                "steps": {"probe": {"method": "GET", "path": "/api/user", "points": "data.quota"}}}
+    r = admin.post("/api/platforms", headers=hb, json={
+        "key": "bobplat", "name": "bob 平台", "fields": [{"key": "token", "label": "令牌", "required": True}],
+        "template": template})
+    assert r.status_code == 200, r.text
+    # 读不到：详情类 403/404，列表与导出里没有 bob
+    for path in (f"/api/accounts/{bob_acct}", f"/api/accounts/{bob_acct}/records", f"/api/accounts/{bob_acct}/ledger",
+                 f"/api/tasks/{bob_task}", f"/api/tasks/{bob_task}/runs"):
+        assert admin.get(path, headers=ha).status_code in (403, 404), path
+    for path in ("/api/accounts", "/api/tasks", "/api/proxies", "/api/gateway/keys", "/api/platforms",
+                 "/api/dashboard", "/api/dashboard/platforms", "/api/dashboard/todos", "/api/actions",
+                 "/api/credits/by-platform", "/api/credits/trend", "/api/credits/expiries", "/api/credits/ledger",
+                 "/api/credits/ledger.csv", "/api/checkins.csv", "/api/accounts.csv", "/api/tasks/runs.csv"):
+        r = admin.get(path, headers=ha)
+        assert r.status_code == 200 and "bob" not in r.text, path
+    # 改不了、删不掉
+    for method, path, body in (
+            ("put", f"/api/accounts/{bob_acct}", {"alias": "hacked"}), ("delete", f"/api/accounts/{bob_acct}", None),
+            ("post", f"/api/accounts/{bob_acct}/probe", {}),
+            ("put", f"/api/tasks/{bob_task}", {"name": "hacked"}), ("delete", f"/api/tasks/{bob_task}", None),
+            ("post", f"/api/tasks/{bob_task}/run", {}),
+            ("put", f"/api/gateway/keys/{bob_key}", {"label": "hacked"}),
+            ("delete", f"/api/gateway/keys/{bob_key}", None),
+            ("put", f"/api/proxies/{bob_proxy}", {"label": "hacked"}), ("delete", f"/api/proxies/{bob_proxy}", None),
+            ("delete", "/api/platforms/bobplat", None)):
+        r = admin.request(method, path, headers=ha, json=body)
+        assert r.status_code in (403, 404), (method, path, r.status_code)
+    # 事后 bob 的都还在、没被改名
+    assert admin.get(f"/api/accounts/{bob_acct}", headers=hb).json()["alias"] == "bob-account"
+    assert any(t["name"] == "bob-task" for t in admin.get("/api/tasks", headers=hb).json())
+    assert any(k["label"] == "bob-key" for k in admin.get("/api/gateway/keys", headers=hb).json())
+    assert any(p["label"] == "bob-proxy" for p in admin.get("/api/proxies", headers=hb).json())
+    assert any(p["key"] == "bobplat" for p in admin.get("/api/platforms", headers=hb).json())
+
+
+def test_custom_platform_metadata_is_not_leaked_to_other_users(admin):
+    """平台目录与动作目录里的自定义平台按当前用户过滤：普通用户看不到别人的（名字、说明、字段、能力）。"""
+    ha, _ = _user(admin, "alice")
+    hb, _ = _user(admin, "bob")
+    template = {"base_url": "https://10.0.0.8", "headers": {"Authorization": "Bearer {token}"},
+                "steps": {"probe": {"method": "GET", "path": "/api/user", "points": "data.quota"},
+                          "checkin": {"method": "POST", "path": "/api/sign_in", "body": {"day": "{today}"},
+                                      "success": [{"path": "code", "eq": 0}]}}}
+    r = admin.post("/api/platforms", headers=hb, json={
+        "key": "bobplat", "name": "bob 的平台", "note": "bob 的说明",
+        "fields": [{"key": "token", "label": "bob 令牌", "required": True}], "template": template})
+    assert r.status_code == 200, r.text
+
+    def keys(token, path):
+        return [p["key"] for p in admin.get(path, headers=token).json()]
+
+    # 普通用户：alice 的平台目录 / 动作目录里没有 bobplat，bob 自己有
+    assert "bobplat" not in keys(ha, "/api/dashboard/platforms")
+    assert "bobplat" not in admin.get("/api/actions", headers=ha).text
+    assert "bobplat" in keys(hb, "/api/dashboard/platforms")
+    checkin = next(a for a in admin.get("/api/actions", headers=hb).json()["actions"] if a["key"] == "checkin")
+    assert "bobplat" in checkin["platforms"]
+    # 与 /api/platforms 同一口径：多用户下管理员也只看自己名下的自定义平台（bob 的不行）；内置平台谁都看得到
+    assert "bobplat" not in keys(admin.headers, "/api/dashboard/platforms")
+    assert "bobplat" not in admin.get("/api/actions", headers=admin.headers).text
+    assert "doubao" in keys(ha, "/api/dashboard/platforms") and "minimax" in keys(ha, "/api/dashboard/platforms")
+    # 整个响应里没有 bob 的自定义平台信息
+    for path in ("/api/dashboard/platforms", "/api/actions"):
+        assert "bob 的平台" not in admin.get(path, headers=ha).text and "bob 令牌" not in admin.get(path, headers=ha).text
