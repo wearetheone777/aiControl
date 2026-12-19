@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 1413 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels） |
+| 测试 | 1415 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels） |
 
 ---
 

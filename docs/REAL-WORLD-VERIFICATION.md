@@ -441,6 +441,16 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 核实 httpx 0.29.0：`httpx.Client(transport=…, proxy=…)` 同时给时**代理优先**，注入的回放传输被完全绕过（只有不给 proxy，或 mounts 显式指回默认传输时才用它）；生产里 `JsonClient` 的 transport 恒为 None（只有 `pool.sweep_probe` / `probe_account` 的测试参数会传，且 `channel_service.http_adapter` 收到 transport 时刻意不套账号代理），所以只影响测试、不影响生产。现有回放用例没有「绑了代理又断言回放内容」的写法。
     - 未验证：真实代理端点与真实平台出口 IP；真实 TLS 隧道（CONNECT 只核对到请求到达绑定的代理）。
 
+    - 未验证：真实代理端点与真实平台出口 IP；真实 TLS 隧道（CONNECT 只核对到请求到达绑定的代理）。
+
+84. **`gateway_enabled` 严格布尔**（2026-12-20 03:35，本地回放，不联网）：
+    - 第六轮记过的隐患：`gw.update` 对 `gateway_enabled` 用 `bool(value)`，脚本传字符串 `"false"` / `"0"` 会被当成开（网关一开、非环回监听时就是对外暴露账号池）。现在只认 JSON 布尔值，其余 422；面板发的本来就是真布尔。`tests/test_gateway.py` 的网关设置校验用例补了断言。全量 1415 项通过（`python -m pytest tests -q`，Git Bash，pytest 退出码 0）。
+
+85. **多用户下自定义平台元数据泄露（第九轮越权自查）**（2026-12-20 03:40–03:47，临时数据目录，多用户模式）：
+    - 发现：alice 的令牌请求 `/api/dashboard/platforms` 与 `/api/actions` 时，返回里带出了 bob 的自定义平台（key、名字、说明、凭据字段、能力）。根因是 `registry.all_platforms()` 是进程级目录（含所有 owner 的自定义平台，调度器 / 适配器要用），两个接口直接把它返回了。
+    - 修复后：`custom_service.visible_entries()` 按当前请求过滤（与 `/api/platforms` 的 `summary()` 同一口径）；`tests/test_multi_panel_scope.py` 新增 2 项——跨用户隔离自查固化（alice 对 bob 的账号 / 任务 / 网关 Key / 代理 / 自定义平台全部 404 或看不到，导出与汇总里也没有 bob，事后 bob 的都还在）+ 自定义平台元数据不泄露（alice 的平台目录 / 动作目录里没有 bobplat，bob 自己有，管理员也没有别人的）。
+    - 另外的排查（一次性脚本，没进仓库）：普通用户把页面上「会改数据」的入口点了一遍，没有 4xx / 5xx，管理员的数据没被改动；静态排查改写器限制，只有免登录的 `/healthz` 一处子查询且有兜底。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -498,6 +508,8 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-20 多用户下整台设备的设置归属：管理员保存后调度器重启能读到，是靠新建一个调度器重新排期模拟的，没有在真实服务上重启过；安卓 / Docker 多用户部署下没试。
 - 2026-12-20 按号代理端到端核对仍是本机回放：本地代理进程 + 本地源站，没有连真实 HTTP / SOCKS5 代理或真实平台核对出口 IP；HTTPS 目标的 CONNECT 只核对到「请求确实到了绑定的代理」，没实现隧道。
 - 2026-12-20 多用户模式的面板核对只在 Chromium 内核（headless Edge/Chrome）上做过，安卓 / Tauri 壳与手机宽度没看；只读 / 弹窗入口的逐个点击是一次性脚本，没进仓库。
+- 2026-12-20 多用户写操作排查与越权自查是一次性脚本（临时数据目录），没有进仓库；跨用户隔离已固化为 `tests/test_multi_panel_scope.py`。
+- 2026-12-20 `gateway_enabled` 严格布尔只做了本地回放：没有在真实部署上用脚本传字符串验证 422（接口层用例已覆盖）。
 
 ## 记录模板
 

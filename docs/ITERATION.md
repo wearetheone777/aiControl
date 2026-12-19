@@ -19,15 +19,17 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第八轮：普通用户积分分平台汇总 500 修复、面板仅管理员接口对齐、F42 代理接线端到端核对，详见第 5 节第八轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1413 项**
-- 本机复跑（2026-12-20 第八轮，Git Bash）：**1413 passed，退出码 0**（3 分 02 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第八轮（`REAL-WORLD-VERIFICATION.md` 第 55–83 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第九轮：`gateway_enabled` 严格布尔、多用户自定义平台元数据泄露修复，详见第 5 节第九轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1415 项**
+- 本机复跑（2026-12-20 第九轮，Git Bash）：**1415 passed，退出码 0**（3 分 43 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第九轮（`REAL-WORLD-VERIFICATION.md` 第 55–85 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **`gateway_enabled` 严格布尔** — P1 / S — 已修（2026-12-20，第九轮）：`PUT /api/gateway` / `gw.update` 收到字符串 `"false"` / `"0"`、数字、空串时，以前 `bool(value)` 会静默转成 True / False（脚本传字符串 `"false"` 本意是关，结果把网关打开了，非环回监听时就是对外暴露账号池）；现在只接受 JSON 布尔值，其余 422。面板发的本来就是真布尔。`tests/test_gateway.py` 的网关设置校验用例补了断言（不改测试数）。提交 `0b59afa`。
+- [x] **多用户下自定义平台元数据泄露** — P1 / S — 已修（2026-12-20，第九轮）：`registry.all_platforms()` 是进程级目录（含所有 owner 的自定义平台），`/api/dashboard/platforms` 与 `/api/actions` 直接把它给普通用户——alice 能看到 bob 的自定义平台名、说明、凭据字段、能力。改为 `custom_service.visible_entries()`，与 `/api/platforms` 的 `summary()` 同一口径（单用户模式看全部，多用户下只看自己名下的，管理员也是）。`tests/test_multi_panel_scope.py` 新增 2 项（跨用户隔离自查固化 + 自定义平台元数据不泄露）。提交 `dc8f3ed`。
 - [x] **普通用户积分中心 500 + 面板仅管理员接口对齐** — P1 / S — 已修（2026-12-20，第八轮）：`credit_service.by_platform` 的「每账号最近一天余额」原来是 `balance_snapshots` 自连接，多用户模式的 owner 作用域改写不允许同一张受管辖的表出现两次，普通用户请求 `/api/credits/by-platform` 直接 500；改成一次取全、内存里留每个账号最后一条。面板加 `canUseAdminApi()`：普通用户不再请求能力探测 / 存储占用 / 定时自动备份 / 云端同步（原先每页吃 403）；诊断包卡片、网关设置卡片与「开启网关」开关只给管理员看；直接路由到「客户端账号」页回总览。`tests/test_multi_panel_scope.py` 4 项；`tools/verify_multi_settings.py` 扩到 16 项（逐页加载没有 4xx / 5xx、页面上没有仅管理员的入口、直接路由回总览）。
 - [x] **F42 代理接线端到端核对** — P1 / S — 已完成（2026-12-20，第八轮）：`tests/test_proxy_e2e.py` 13 项，用本地真实代理进程（标准库 socketserver）证明绑了代理的账号，适配器 / 真实适配器动作 / 网关上游 / 官方抽奖的请求真的从代理走；没绑 / 停用 / 过期直连；代理不通是既有网络错误形态；核实 httpx 0.29 下 `transport=` 与 `proxy=` 同时给时代理优先（只影响测试，生产里 JsonClient 的 transport 恒为 None）。
 - [x] **多用户下整台设备的设置归属** — P1 / S — 已修（2026-12-20，第七轮）：自动备份时间 / 保留份数、凭据巡视间隔、续期天数、关联冷却时长这几个由调度器 / 网关线程读的键（`settings.GLOBAL_KEYS`）固定读写全局那一份（owner 0）；多用户下普通用户改不到（表单里带了也只当没带，自己的通知设置照常保存），面板上这几处入口、定时自动备份与云端同步两张卡片只给管理员看。`tests/test_settings_global.py` 7 项 + 面板冒烟 `tools/verify_multi_settings.py` 11 项（REAL-WORLD 第 81 条）。
@@ -77,6 +79,22 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第九轮（2026-12-20 03:32 起，用户授权自主开发第四小时）
+
+- 背景：用户说「继续」，仍按 AGENTS.md 红线执行（不 push、不改 CI / 发布、不加依赖），一次最多派两个子代理（D11）。这一小时没派子代理。
+- 完成：
+  - 多用户写操作排查（主控，一次性脚本没进仓库）：用普通用户登录态把「会改数据」的入口点了一遍（probe / 单账号签到 / 任务停用与运行 / 网关 Key 启停与删除 / 渠道测试 / 成长中心设置 / 语言切换），没有 4xx / 5xx；事后核对：管理员的数据（Key、任务、账号）没有被普通用户的操作改动。同一轮静态排查了 owner 作用域改写器的限制：整个 app 里会触发「子查询 / 逗号连接 / 引号表名」拒绝的只有免登录的 `/healthz` 一处（无作用域且有兜底）。
+  - `gateway_enabled` 严格布尔（`0b59afa`）：第六轮记过的隐患，`bool("false")` 是 True——脚本传字符串本意是关，结果把网关打开了。改成只认 JSON 布尔值，其余 422。
+  - 多用户越权自查（主控，一次性脚本没进仓库）：alice 的令牌去碰 bob 的账号 / 任务 / 网关 Key / 代理 / 自定义平台 / 导出 / 汇总，**发现一处真实泄露**——`/api/dashboard/platforms` 与 `/api/actions` 返回了 bob 的自定义平台（名字、说明、凭据字段、能力）。根因是 `registry.all_platforms()` 是进程级目录；改为 `custom_service.visible_entries()` 按当前用户过滤（与 `/api/platforms` 同一口径）。跨用户隔离自查固化成 `tests/test_multi_panel_scope.py` 的两项用例。提交 `dc8f3ed`。
+  - 文档：README（测试数）、BACKLOG（基线测试数）、REAL-WORLD（第 84、85 条 + 还没验证）、本文件。
+- 验证证据：`tests/test_multi_panel_scope.py` 6 项通过；`test_gateway.py` / `test_gateway_probe.py` / `test_backup_gateway.py` / `test_multiuser.py` / `test_diagnostics.py` / `test_p1.py` 148 项通过；`test_custom.py` / `test_multi_panel_scope.py` / `test_b_tier.py` / `test_multiuser.py` 113 项通过；最终提交上全量 **1415 passed，退出码 0**（3 分 43 秒）。
+- 过程记录：写操作排查脚本里两次自己写错（重复声明的 `_t`、点击结果为空时的解包），修脚本后重跑；自定义平台泄露的测试第一版把「bobplat」当成 bob 的字符串匹配到了自己的测试数据上（`/api/dashboard/platforms` 里的 bob 平台），修正断言口径后通过；「管理员能不能看到别人的自定义平台」在 `/api/platforms` 与 `/api/dashboard/platforms` 两处规则原本不一致，统一成 `/api/platforms` 的既有口径（多用户下管理员也只看自己名下的）。
+- 未验证 / 遗留：
+  - 写操作排查与越权自查都是一次性脚本（临时数据目录、多用户模式），没有进仓库；跨用户隔离已固化为 `tests/test_multi_panel_scope.py`。
+  - 面板的普通用户视角仍只在 Chromium 内核上核对过；没有在真实多用户部署（Docker / 安卓）上跑过。
+  - 管理员在多用户下「只看自己名下的自定义平台」是既有规则，这一轮统一了平台目录 / 动作目录的口径；如果希望管理员能管理所有用户的自定义平台，需要用户拍板（会扩大管理员的信息面）。
+- 下一轮：不依赖真实条件的条目基本做完；候选是 F40 补 `/v1/models` 能力字段（要先定字段名与语义，属于对外格式，D5）、S3 同步（要不要做得用户定）、管理员是否应管理所有用户的自定义平台。
 
 ### 第八轮（2026-12-20 02:25 起，用户授权自主开发第三小时）
 
@@ -200,6 +218,7 @@
 - **D12（2026-12-20）** 云端同步只用 WebDAV 的基本动词（MKCOL / PUT / GET / DELETE / PROPFIND），不引第三方库；只读写自己上传的 `aicontrol-sync-*.json`，目录里别的文件不读不删；保留份数的含义是「总共留这么多份」；同步设置本身不进备份内容；接口全部仅管理员。
 - **D13（2026-12-20）** 由后台线程（调度器 / 网关）读取的设置属于「整台设备的设置」（`settings.GLOBAL_KEYS`：自动备份时间与保留份数、凭据巡视间隔、续期天数、关联冷却时长），固定读写全局那一份（owner 0）；多用户下只有管理员能改，普通用户表单里带了也只当没带。面板上这类设置的入口对普通用户不显示；接口本来就仅管理员的功能（定时自动备份、云端同步）整张卡片不显示。
 - **D14（2026-12-20）** 多用户模式下，仅管理员接口对应的面板能力（能力探测、存储占用、定时自动备份、云端同步、诊断包、网关设置、客户端账号切换）由 `canUseAdminApi()`（single 模式人人可用，多用户下只有管理员）决定请求不请求、入口显示不显示：普通用户不去请求仅管理员的接口（免得每页吃 403），直接路由到仅管理员的页面回总览；后端权限判断不变。
+- **D15（2026-12-20）** 进程级注册表（如 `registry.all_platforms()`，含所有 owner 的自定义平台）不直接返回给普通用户：接口要用时按当前请求过滤（`custom_service.visible_entries()`，与 `/api/platforms` 的 `summary()` 同一口径——单用户模式看全部，多用户下只看自己名下的，管理员也是）。
 
 ## 7. 已知坑（踩过的，别再踩）
 
@@ -228,6 +247,8 @@
 - **owner 作用域下同一张受管辖的表不能在一次查询里出现两次**：`db_scope._table_alias` 会直接抛 ValueError（接口 500）。多用户模式下普通用户的每个请求都会经过改写，写 SQL 别自连接受管辖的表（`db.OWNED_TABLES`，如 balance_snapshots / accounts / settings），改成一次取全在内存里汇总。只读的 `/healthz` 等没有作用域的地方不受影响；但别在普通用户请求会走到的地方写这种查询（第八轮：`/api/credits/by-platform` 曾因此对普通用户 500）。排查脚本 `audit_dup_tables.py` 的思路是用 ast 取传给 `db.all / db.one / db.execute` 的 SQL 字面量，数受管辖表名出现次数。
 - **普通用户的页面不该去请求仅管理员的接口**：否则每页加载都吃 403（面板不报错但白请求）。新增仅管理员接口时，面板的加载与入口用 `canUseAdminApi()` 包起来，并把它加进 `tools/verify_multi_settings.py` 的 `ADMIN_ONLY_ACTS` 名单——脚本会逐页过普通用户与管理员两种登录态，断言加载时没有 4xx / 5xx、普通用户页面上没有仅管理员的入口。
 - **`git cherry-pick` 不要在一个 worktree 目录里对它的提交跑**：会作用在那个 worktree 的 HEAD 上（它的 HEAD 可能正指着那个提交）。从主仓库目录跑 `git cherry-pick <哈希>`。
+- **进程级目录 / 注册表别直接返回给普通用户**：`registry.all_platforms()`、`registry.custom_keys()` 这类是给调度器 / 适配器用的，包含所有 owner 的数据。接口里要返回给普通用户时按当前请求过滤（`custom_service.visible_entries()`）；第九轮就是`/api/dashboard/platforms` 与 `/api/actions` 直接返回了它，把别的用户的自定义平台名、说明、字段露了出去。新增这类接口后，在 `tests/test_multi_panel_scope.py` 的跨用户隔离用例里补一条断言。
+- **布尔设置只认 JSON 布尔值**：`bool("false")` 是 True。网关开关这类安全相关的设置不能 `bool(value)` 静默转换——`gateway_enabled` 已在 `gateway/config.update` 里只认布尔（其余 422）；`settings.BOOL_KEYS`（同步开关）同样严格。新增布尔设置照这个写法。
 
 ## 8. 每轮收工清单
 
