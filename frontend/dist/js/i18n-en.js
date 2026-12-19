@@ -948,6 +948,8 @@ window.AIC_I18N_EN = {
     "推送地址或 device_key": "Push URL or device_key",
     "地址": "URL",
     "Bearer Token（可选）": "Bearer token (optional)",
+    "签名密钥（可选）": "Signing secret (optional)",
+    "填了就带 X-AIControl-Timestamp 与 X-AIControl-Signature": "When set, sends X-AIControl-Timestamp and X-AIControl-Signature",
     "应用 Secret": "App secret",
     "推送地址": "Push URL",
     "访问令牌（可选）": "Access token (optional)",

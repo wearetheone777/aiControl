@@ -143,7 +143,7 @@ def expire_message(targets: list[dict], level: str) -> dict:
 
 
 # ------------------------------------------------------------------ 发送与落库
-def _post(url: str, *, json_body=None, data=None, headers=None, proxy=None, transport=None, method="POST"):
+def _post(url: str, *, json_body=None, data=None, content=None, headers=None, proxy=None, transport=None, method="POST"):
     """发一个请求（默认 POST；企业微信取 access_token 是 GET），返回 (状态码, 响应原文, 响应里的 JSON 对象；
     不是 JSON 或响应体为空——比如 Discord 的 204——就是空字典)。网络异常原样抛出。"""
     import httpx
@@ -152,7 +152,7 @@ def _post(url: str, *, json_body=None, data=None, headers=None, proxy=None, tran
         transport = httpx.MockTransport(transport)
     with httpx.Client(timeout=10, transport=transport or TRANSPORT,
                       proxy=None if (transport or TRANSPORT) else proxy) as cli:
-        reply = cli.request(method, url, json=json_body, data=data, headers=headers)
+        reply = cli.request(method, url, json=json_body, data=data, content=content, headers=headers)
     try:
         body = reply.json()
     except ValueError:
@@ -509,17 +509,27 @@ class WebhookChannel(Channel):
     key, name, icon = "webhook", "自定义 Webhook", "link"
     hint = "POST 一段 JSON 到你的地址（n8n、Home Assistant、自己的服务都行）"
     fields = (("webhook_url", "地址", "https://example.com/hook"),
-              ("webhook_token", "Bearer Token（可选）", "填了就随请求头发 Authorization: Bearer …"))
+              ("webhook_token", "Bearer Token（可选）", "填了就随请求头发 Authorization: Bearer …"),
+              ("webhook_secret", "签名密钥（可选）", "填了就带 X-AIControl-Timestamp 与 X-AIControl-Signature"))
     required = ("webhook_url",)
 
     def send(self, msg: dict, transport=None) -> str:
         headers = {"Authorization": f"Bearer {settings.get('webhook_token')}"} if settings.get("webhook_token") else {}
-        status, text, _ = _post(
-            settings.get("webhook_url"),
-            json_body={"source": "aiControl", "event": msg.get("event", ""), "level": msg["level"],
-                       "title": msg["title"], "text": plain(msg), "lines": list(msg["lines"]),
-                       "time": config.now().isoformat(timespec="seconds")},
-            headers=headers, transport=transport)
+        payload = {"source": "aiControl", "event": msg.get("event", ""), "level": msg["level"],
+                   "title": msg["title"], "text": plain(msg), "lines": list(msg["lines"]),
+                   "time": config.now().isoformat(timespec="seconds")}
+        secret = settings.get("webhook_secret")
+        if secret:
+            # 接收方必须按收到的原始字节验签；规范化只用于在发送端生成完全一致的字节
+            raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            stamp = str(int(time.time()))
+            signature = hmac.new(secret.encode("utf-8"), stamp.encode("ascii") + b"." + raw,
+                                 hashlib.sha256).hexdigest()
+            headers = {**headers, "Content-Type": "application/json", "X-AIControl-Timestamp": stamp,
+                       "X-AIControl-Signature": f"sha256={signature}"}
+            status, text, _ = _post(settings.get("webhook_url"), content=raw, headers=headers, transport=transport)
+        else:
+            status, text, _ = _post(settings.get("webhook_url"), json_body=payload, headers=headers, transport=transport)
         if not 200 <= status < 300:
             raise SendError(f"HTTP {status}：{text[:160]}")
         return "Webhook 已调用"

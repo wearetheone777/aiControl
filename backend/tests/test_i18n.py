@@ -70,6 +70,8 @@ BACKEND_ORIGIN = {
     "Webhook 地址或 key": "services/notifier.py",
     "推送地址或 device_key": "services/notifier.py",
     "Bearer Token（可选）": "services/notifier.py",
+    "签名密钥（可选）": "services/notifier.py",
+    "填了就带 X-AIControl-Timestamp 与 X-AIControl-Signature": "services/notifier.py",
     "应用 Secret": "services/notifier.py",
     "推送地址": "services/notifier.py",
     "访问令牌（可选）": "services/notifier.py",
