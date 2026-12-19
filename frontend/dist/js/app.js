@@ -253,6 +253,8 @@ const ACT = {
   'test-proxy': el => testProxy(el),
   'toggle-proxy': el => toggleProxy(el),
   'delete-proxy': el => deleteProxy(el),
+  // F42 补 关联冷却时长（按出口分组避让多久），在「出站代理池」卡片里单独保存
+  'save-proxy-cooldown': el => saveProxyCooldown(el),
   // P14 数据导出：积分流水 / 签到记录 CSV（不含凭据）
   'export-ledger-csv': el => withLoading(el, async () => {
     try {

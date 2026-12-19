@@ -181,7 +181,7 @@ function gatewayPoolHealth(state) {
       <div class="backup-nums">
         <span>账号<b>${s.total}</b><small>网关池里的全部账号</small></span>
         <span>可用<b>${s.ready}</b><small>现在能被选中</small></span>
-        <span>冷却中<b>${s.cooling}</b><small>${s.busy} 个忙碌 · ${s.low_balance} 个余额不足</small></span>
+        <span>冷却中<b>${s.cooling}</b><small>${s.busy} 个忙碌 · ${s.low_balance} 个余额不足${s.group_cooling ? ' · 关联冷却 ' + s.group_cooling + ' 个' : ''}</small></span>
         <span>不可用<b>${s.expired + s.restricted + s.disabled + s.no_credential}</b>
           <small>失效 ${s.expired} · 受限 ${s.restricted} · 停用 ${s.disabled} · 缺凭据 ${s.no_credential}</small></span>
       </div>

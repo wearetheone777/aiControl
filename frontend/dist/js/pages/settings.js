@@ -51,7 +51,9 @@ function eventsCard(cfg) {
   </div>`;
 }
 
-function proxyCard(list) {
+// F42 补：cooldownMinutes 是关联冷却时长（设置项 proxy_group_cooldown_minutes，分钟）。它不在 notify-form 里，
+// 所以单独给一个保存按钮，不跟着「保存通知设置」走
+function proxyCard(list, cooldownMinutes) {
   const rows = (list || []).map(p => {
     const expiry = p.days_left == null ? ''
       : p.days_left < 0 ? tag('failed', '已过期')
@@ -76,7 +78,11 @@ function proxyCard(list) {
         <button class="btn sm" data-act="import-proxies">${Icon('file', 14)}批量导入</button>
         <button class="btn sm primary" data-act="new-proxy">${Icon('zap', 14)}新建代理</button></span></div>
     <div class="card-b">${rows || emptyBlock('还没有代理。新建后在账号详情里绑定到具体账号。', 'link')}
-      <p class="hint">代理只接管 HTTP 接口、网关上游与官方抽奖代理；依赖本机客户端窗口或浏览器配置的通道仍使用该客户端的网络。停用或到期后，绑定账号自动回退直连。</p></div>
+      <p class="hint">代理只接管 HTTP 接口、网关上游与官方抽奖代理；依赖本机客户端窗口或浏览器配置的通道仍使用该客户端的网络。停用或到期后，绑定账号自动回退直连。</p>
+      <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:14px">
+        <label class="field" style="margin:0;max-width:420px">关联冷却（分钟）<input id="proxy-group-cooldown" type="number" min="0" max="10080" step="1" value="${esc(cooldownMinutes ?? 30)}"><small class="hint">账号被平台判为受限时，同平台、同一代理出口的其它账号在网关选号里避让这么久；0 = 关闭。改小或关闭只影响之后新触发的冷却，已经挂着的到点自动恢复，也可以在「API 网关」页手动解除</small></label>
+        <button class="btn sm" type="button" data-act="save-proxy-cooldown">保存关联冷却时长</button>
+      </div></div>
   </div>`;
 }
 
@@ -143,6 +149,22 @@ async function deleteProxy(btn) {
     const r = await withLoading(btn, () => API.deleteProxy(+btn.dataset.id));
     toast(r.message);
     await render('settings');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// F42 补 关联冷却时长：单独保存。它和通知设置存在一起（PUT /api/notify/config），但不放进 notify-form，
+// 免得点「保存通知设置」时把这个还没填完的框一起提交上去。保存后不整页重绘，输入框回填后端实际存的值。
+async function saveProxyCooldown(btn) {
+  const input = document.getElementById('proxy-group-cooldown');
+  const raw = (input?.value || '').trim();
+  const value = Number(raw);
+  if (raw === '' || !Number.isInteger(value) || value < 0 || value > 10080) {
+    return toast('关联冷却时长要填 0 到 10080 之间的整数（分钟）', 'err');
+  }
+  try {
+    const saved = await withLoading(btn, () => API.saveNotifyConfig({ proxy_group_cooldown_minutes: value }));
+    input.value = saved.proxy_group_cooldown_minutes ?? value;
+    toast('关联冷却时长已保存');
   } catch (err) { toast(err.message, 'err'); }
 }
 
@@ -614,7 +636,7 @@ async function pageSettings() {
     ${appearanceCard()}
     ${desktopCard(caps)}
     ${platformCard(custom)}
-    ${proxyCard(proxies)}
+    ${proxyCard(proxies, cfg.proxy_group_cooldown_minutes)}
     ${backupCard()}
     ${diagCard()}
     ${storageInfo ? storageCard(storageInfo) : ''}

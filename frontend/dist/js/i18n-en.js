@@ -1181,7 +1181,12 @@ window.AIC_I18N_EN = {
     "尚未检测": "Not tested yet",
     "出站代理已保存": "Outbound proxy saved",
     "账号已恢复直连": "Account restored to direct connection",
-    "可留空直连；代理在「设置 → 出站代理池」管理": "Leave empty for direct; manage proxies in Settings → Outbound proxy pool"
+    "可留空直连；代理在「设置 → 出站代理池」管理": "Leave empty for direct; manage proxies in Settings → Outbound proxy pool",
+    "关联冷却（分钟）": "Related cooldown (minutes)",
+    "账号被平台判为受限时，同平台、同一代理出口的其它账号在网关选号里避让这么久；0 = 关闭。改小或关闭只影响之后新触发的冷却，已经挂着的到点自动恢复，也可以在「API 网关」页手动解除": "When the platform restricts an account, other accounts of the same platform on the same proxy exit stay out of gateway selection for this long; 0 = off. Lowering or turning it off only affects cooldowns raised from then on — ones already in place expire on their own, or can be lifted by hand on the API gateway page",
+    "保存关联冷却时长": "Save related cooldown",
+    "关联冷却时长已保存": "Related cooldown duration saved",
+    "关联冷却时长要填 0 到 10080 之间的整数（分钟）": "Related cooldown must be a whole number of minutes from 0 to 10080"
   },
   "pattern": [
     [
@@ -2269,6 +2274,38 @@ window.AIC_I18N_EN = {
     [
       "^第 (\\d+)/(\\d+) 页$",
       "Page $1/$2"
+    ],
+    [
+      "^关联冷却：同出口账号 #(\\d+) 受限$",
+      "Related cooldown: account #$1 on the same exit is restricted"
+    ],
+    [
+      "^已解除「(.+)」的冷却：同出口 (\\d+) 个账号的关联冷却一并解除，放回账号池$",
+      "Lifted the cooldown for “$1”; the related cooldown of $2 account(s) on the same exit is lifted too — back in the pool"
+    ],
+    [
+      "^已解除「(.+)」的关联冷却：同出口 (\\d+) 个账号一起放回账号池$",
+      "Lifted the related cooldown for “$1”; $2 account(s) on the same exit are back in the pool"
+    ],
+    [
+      "^已解除「(.+)」的冷却，同出口 (\\d+) 个账号的关联冷却一并解除$",
+      "Lifted the cooldown for “$1”; the related cooldown of $2 account(s) on the same exit is lifted too"
+    ],
+    [
+      "^已解除「(.+)」带出的关联冷却：同出口 (\\d+) 个账号一起放回账号池$",
+      "Lifted the related cooldown raised by “$1”; $2 account(s) on the same exit are back in the pool"
+    ],
+    [
+      "^关联冷却 (\\d+) 个$",
+      "related cooldown: $1"
+    ],
+    [
+      "^(\\d+) 个忙碌$",
+      "$1 busy"
+    ],
+    [
+      "^(\\d+) 个余额不足$",
+      "$1 low on balance"
     ]
   ]
 };
