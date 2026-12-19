@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 1415 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels） |
+| 测试 | 1422 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels） |
 
 ---
 
@@ -127,7 +127,7 @@
 
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
-| F40 | 模型路由与别名：`namespace/model` 前缀、模型级映射、默认模型改写 | ✅ 路由表 + 上游模型名改写（f8454af）；`/v1/models` 未带倍率 / 上下文等能力字段 | yreidev、NextAgentX、TraeWorkAssistant | P0 | M | 面板配置"公开模型 → 上游池/模型"映射；`/v1/models` 返回能力字段（倍率、上下文、限流） |
+| F40 | 模型路由与别名：`namespace/model` 前缀、模型级映射、默认模型改写 | ✅ 路由表 + 上游模型名改写（f8454af）；✅ 补：`/v1/models` 带能力字段（2026-12-20，第十轮）：模型路由条目新增可选 `caps`（「ctx=128k out=8k reasoning」，接受 `context_length / max_output_tokens / reasoning` 归一化 dict，数字支持 128k 千位写法）；`GET /gateway/v1/models` 在对应条目上原样带出这些键——只作展示，不参与选号 / 不改写请求 / 不计费，没声明的条目不多出键。老写法（值是字符串的池名、只填 pool/model 的对象）行为不变；备份导入沿用同一套 `gw.update` 校验。面板「加一条路由」行新增第 4 个「能力（可空）」输入框。验收：`tests/test_gateway_model_caps.py` 7 项 + 网关 / 备份 / i18n 回归。倍率（积分成本）字段没做——各家计价规则要真实账号核对才有意义，先只带上下文与推理标识。 | yreidev、NextAgentX、TraeWorkAssistant | P0 | M | 面板配置"公开模型 → 上游池/模型"映射；`/v1/models` 返回能力字段（倍率、上下文、限流） |
 | F41 | 子 Key 增强：到期时间、月度/总量上限、模型白名单、分组/账号池范围 | ✅ `models` / `pool_scope` / `expires_at` / `total_limit` 已在鉴权与 `/v1/models` 求交 | yreidev、TraeWorkAssistant | P1 | M | `gateway_keys` 加 `models`、`expires_at`、`pool_scope`、`total_limit`；网关鉴权时求交 |
 | F42 | 按号代理：每个账号独立 HTTP/SOCKS5 代理槽、批量导入、连通测试、出口 IP 查看、到期提醒 | 🟡 已合并旧 Codex 分支的代理主体并适配当前架构：加密代理池 CRUD / 批量导入 / 启停 / 出口检测 / 到期待办；账号绑定与 HTTP 适配器、网关上游、官方抽奖代理接线；完整备份携带代理与绑定、不含凭据包不导出；多用户按 owner 隔离。验收：`tests/test_proxies.py` 9 项 + 网关 / 抽奖 / 备份 / i18n 回归。关联冷却按出口分组已做（2026-12-20）：账号被平台判为受限时，同平台、同一代理出口的其它启用账号在网关选号里避让一段时间——设置项 `proxy_group_cooldown_minutes`（默认 30 分钟，0 = 关闭，设置页代理卡片可改）；直连账号不归组；整组一起解除，测活成功只清自己，同一触发者在冷却期内再判受限不续时。验收：`tests/test_proxy_group_cooldown.py` 17 项；面板入口只核对到管理员能看到时长输入框（REAL-WORLD 第 81 条）。接线已用本地真实代理进程做端到端核对（`tests/test_proxy_e2e.py` 13 项：适配器 / 网关上游 / 官方抽奖的请求确实从代理走，未绑 / 停用 / 过期直连，代理不通是既有网络错误形态）。未验证：真实代理出口与真实受限事件。未连真实代理端点验证 SOCKS5 出口 | yreidev、workbuddy2api-hub | P1 | L | 2026-12-19 从旧分支选择性移植 |
 | F43 | 主备入口与 HTTPDNS 切换、按入口熔断 | ❌ | yreidev | P2 | M | WorkBuddy / Trae 等多入口域名，上游失败自动切备用入口 |

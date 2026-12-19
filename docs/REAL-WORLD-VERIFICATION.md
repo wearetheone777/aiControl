@@ -451,6 +451,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 修复后：`custom_service.visible_entries()` 按当前请求过滤（与 `/api/platforms` 的 `summary()` 同一口径）；`tests/test_multi_panel_scope.py` 新增 2 项——跨用户隔离自查固化（alice 对 bob 的账号 / 任务 / 网关 Key / 代理 / 自定义平台全部 404 或看不到，导出与汇总里也没有 bob，事后 bob 的都还在）+ 自定义平台元数据不泄露（alice 的平台目录 / 动作目录里没有 bobplat，bob 自己有，管理员也没有别人的）。
     - 另外的排查（一次性脚本，没进仓库）：普通用户把页面上「会改数据」的入口点了一遍，没有 4xx / 5xx，管理员的数据没被改动；静态排查改写器限制，只有免登录的 `/healthz` 一处子查询且有兜底。
 
+    - 另外的排查（一次性脚本，没进仓库）：普通用户把页面上「会改数据」的入口点了一遍，没有 4xx / 5xx，管理员的数据没被改动；静态排查改写器限制，只有免登录的 `/healthz` 一处子查询且有兜底。
+
+86. **`/v1/models` 能力字段（F40 补，第十轮）**（2026-12-20 04:00–04:15，临时数据目录，headless Edge/Chrome，全程本地）：
+    - 单测：`tests/test_gateway_model_caps.py` 7 项（能力串「ctx=128k out=8k reasoning」解析与坏输入、归一化 dict 只认三个能力键、路由表往返与老形状不变、`/v1/models` 对应条目带出能力键且未声明的条目不多出键、接口层 422）。
+    - 真实浏览器（一次性脚本）：网关页「加一条路由」行有第 4 个「能力（可空）」输入框；填 `f40-alias / workbuddy / ctx=128k out=8k reasoning` 保存成功；刷新后回显归一化后的能力串；`GET /api/gateway` 的 `gateway_model_routes` 带出 `context_length=128000 / max_output_tokens=8000 / reasoning=true / pool=workbuddy`；建子 Key 后 `GET /gateway/v1/models` 的 `f40-alias` 条目带出这三个能力字段（`object / created / owned_by` 原样）。
+    - 未验证：真实客户端（Codex / Claude Code / 各类 SDK）会不会消费这些字段；倍率字段没做（要真实计价数据）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -510,6 +517,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-20 多用户模式的面板核对只在 Chromium 内核（headless Edge/Chrome）上做过，安卓 / Tauri 壳与手机宽度没看；只读 / 弹窗入口的逐个点击是一次性脚本，没进仓库。
 - 2026-12-20 多用户写操作排查与越权自查是一次性脚本（临时数据目录），没有进仓库；跨用户隔离已固化为 `tests/test_multi_panel_scope.py`。
 - 2026-12-20 `gateway_enabled` 严格布尔只做了本地回放：没有在真实部署上用脚本传字符串验证 422（接口层用例已覆盖）。
+- 2026-12-20 `/v1/models` 能力字段（F40 补）只有本地回放与本机浏览器核对：没有在真实客户端（Codex / Claude Code / 各类 SDK）上看它们是否消费这些新增字段。
 
 ## 记录模板
 
