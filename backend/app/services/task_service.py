@@ -455,6 +455,10 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
             _log(run_id, f"还有 {len(pending)} 项没完成，已过补跑截止时间 {options['deadline']:%H:%M}，今天不再补跑")
         else:
             _log(run_id, f"还有 {len(pending)} 项没完成，补跑次数已用完")
+    # F95 补：这次运行的全部结果要整包落进 results_json（任务接口与执行日志 CSV 都读它）。单条记录自己的
+    # detail_json 在 runner._save 里已经脱敏，这里是内存里那份完整 unit——detail 里的平台明细和单个账号
+    # 出错时兜底那条 message（异常原文）都还没过，落库前统一脱敏。
+    units = runlog.redact_deep(units)
     with db.tx() as c:
         c.execute("UPDATE task_runs SET status = ?, finished_at = ?, results_json = ?, retry_at = ? WHERE id = ?",
                   (status, db.now(), json.dumps(units, ensure_ascii=False), _iso(retry_at), run_id))

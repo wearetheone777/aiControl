@@ -175,6 +175,39 @@ def test_pending_row_written_before_send_is_redacted_too(monkeypatch):
     assert payload == f"签到没成功：一号\n签到：HTTP 401 https://api.trae.cn/v1/ug/checkin_credits/status?access_token=***"
 
 
+# ------------------------------------------------------------------ 任务收尾：results_json 整包
+def _stub_unit(account_id, action, message, detail):
+    return [{"account_id": account_id, "alias": "演示号", "platform": "mock", "action": action, "target": "",
+             "target_name": "签到", "result": "failed", "code": "stub", "gained_points": 0, "writes": 0,
+             "attempts": 1, "retry_after": 0, "checkin_after": "", "message": message, "skipped": False,
+             "detail": detail}]
+
+
+def test_task_results_json_is_redacted(monkeypatch):
+    """任务收尾把这次运行的全部结果整包落进 results_json（任务接口与执行日志 CSV 都读它）：
+    内存里那份 unit 的 detail（平台明细）和单个账号出错时兜底那条 message（异常原文）落库前都要脱敏。"""
+    account_id = add("mock", {"points": 100})
+    # 1) 正常返回的 unit：message 已脱敏，detail 里的 notes 还是平台原话
+    monkeypatch.setattr(runner, "run_action", lambda account_id, action, opts=None, *, only_pending=False, force=False:
+                        _stub_unit(account_id, action, f"失败：{LEAK}", {"notes": [f"上游回了 {SECRET_URL}"], "actionable": False}))
+    task_id = task_row([{"action": "checkin", "platform": "mock"}])
+    ts.run_task(task_id)
+    stored = json.loads(db.one("SELECT results_json FROM task_runs WHERE task_id = ?", (task_id,))["results_json"])
+    assert "***" in assert_clean(stored[0]["message"]) and "失败：" in stored[0]["message"]
+    assert stored[0]["detail"]["notes"] == ["上游回了 https://api.trae.cn/v1/ug/checkin_credits/status?access_token=***"]
+    assert stored[0]["detail"]["actionable"] is False and stored[0]["account_id"] == account_id
+
+    # 2) 单个账号整个动作抛异常：兜底那条 message 是异常原文
+    def boom(account_id, action, opts=None, *, only_pending=False, force=False):
+        raise RuntimeError(f"适配器炸了：{LEAK}")
+    monkeypatch.setattr(runner, "run_action", boom)
+    task_id = task_row([{"action": "checkin", "platform": "mock"}])
+    ts.run_task(task_id)
+    stored = json.loads(db.one("SELECT results_json FROM task_runs WHERE task_id = ?", (task_id,))["results_json"])
+    assert stored[0]["code"] == "exception" and "适配器炸了" in assert_clean(stored[0]["message"])
+    assert "***" in stored[0]["message"]
+
+
 # ------------------------------------------------------------------ 网关请求日志
 def test_gateway_usage_error_is_redacted():
     usage.record("trae", "trae-model", 1, None, "openai", False, "failed", code="401",
