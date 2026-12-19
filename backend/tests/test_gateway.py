@@ -502,8 +502,13 @@ def test_gateway_settings_validation():
         gw.update({"gateway_keep_balance": -1})
     with pytest.raises(ValueError, match="不能为空"):
         gw.update({"gateway_pool_order": []})
+    for bad in ("false", "0", 0, 1, None, [], {}):              # 只认布尔：字符串 / 数字不能静默当成「开」
+        with pytest.raises(ValueError, match="布尔"):
+            gw.update({"gateway_enabled": bad})
+    assert gw.get("gateway_enabled") is False
     saved = gw.update({"gateway_enabled": True, "gateway_strategy": "balance", "gateway_keep_balance": 300})
     assert saved["gateway_enabled"] is True and saved["gateway_keep_balance"] == 300
+    assert gw.update({"gateway_enabled": False})["gateway_enabled"] is False
     assert gw.update({"gateway_model_routes": {"gpt-5": "workbuddy"}})["gateway_model_routes"] == {"gpt-5": "workbuddy"}
 
 

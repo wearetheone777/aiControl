@@ -105,7 +105,11 @@ def update(body: dict) -> dict:
         if key not in KEYS:
             raise ValueError(f"不认识网关设置：{key}")
         if key == "gateway_enabled":
-            changes[key] = bool(value)
+            # 只认真正的布尔值：字符串 "false" / "0"、数字、空串都报 422，不能静默当成「开」——
+            # 网关一开就是对外（非环回监听时）暴露账号池，bool("false") 是 True 会把关着的网关打开
+            if not isinstance(value, bool):
+                raise ValueError("gateway_enabled 必须是布尔值（true / false）")
+            changes[key] = value
         elif key == "gateway_strategy":
             if value not in STRATEGIES:
                 raise ValueError("gateway_strategy 只能是：" + " / ".join(STRATEGIES))
