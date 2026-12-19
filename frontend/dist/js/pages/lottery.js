@@ -5,7 +5,7 @@ async function pageLottery() {
   if (!realLots.length) return `<div class="card">${emptyBlock('暂无抽奖活动', 'gift')}</div>`;
   const cards = realLots.map(l => {
     const pool = accts.filter(a => a.platform === l.platform && !a.demo);
-    const opts = pool.map((a, idx) => `<option value="${a.id}"${idx === 0 ? ' selected' : ''}>${esc(a.alias)}${a.username ? '（@' + esc(a.username) + '）' : ''}</option>`).join('');
+    const opts = pool.map((a, idx) => `<option data-i18n-skip value="${a.id}"${idx === 0 ? ' selected' : ''}>${esc(a.alias)}${a.username ? '（@' + esc(a.username) + '）' : ''}</option>`).join('');
     const first = pool.length ? pool[0].id : '';
     const frameUrl = `/app/booster?account_id=${encodeURIComponent(first)}`;
     return `<div class="card lottery-real" data-real-lottery="${l.id}">

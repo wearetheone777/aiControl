@@ -1132,7 +1132,13 @@ window.AIC_I18N_EN = {
     "会话有效期（天）": "Session lifetime (days)",
     "会话天数改动后，之后新登录的会话按新设置过期；已有会话的有效期不变。": "Changing the session lifetime applies to sessions created afterwards; existing sessions keep their expiry.",
     "注册开关由服务端控制，客户端只保存这个标志。": "The registration switch is enforced by the server; the client only stores this flag.",
-    "只有管理员可以查看用户与审计": "Only admins can view users and the audit log"
+    "只有管理员可以查看用户与审计": "Only admins can view users and the audit log",
+    "暂无抽奖活动": "No lottery campaigns yet",
+    "选择百度搭子账号": "Select a Baidu DuMate account",
+    "还没有可用的百度搭子账号": "No Baidu DuMate account available yet",
+    "正在加载官方抽奖转盘…": "Loading the official prize wheel…",
+    "请先在账号页添加百度搭子账号": "Add a Baidu DuMate account on the Accounts page first",
+    "官方抽奖转盘加载超时，请刷新页面重试": "The official prize wheel timed out loading — refresh the page and try again"
   },
   "pattern": [
     [
