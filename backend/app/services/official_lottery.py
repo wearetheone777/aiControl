@@ -23,6 +23,7 @@ from starlette.routing import Route
 from .. import db, security
 from ..adapters import http as http_adapter
 from ..adapters.badazi import BROWSER_UA, resolve_cookie
+from . import proxy_service
 
 ACCOUNT_COOKIE = "aic_official_acct"
 PAGE_UPSTREAM = "https://dumate.baidu.com"
@@ -38,8 +39,10 @@ _HOP_HEADERS = {
 }
 
 
-def _client(timeout: float = 30.0) -> httpx.Client:
-    return httpx.Client(timeout=timeout, follow_redirects=False, verify=http_adapter._ssl_context())
+def _client(timeout: float = 30.0, account=None) -> httpx.Client:
+    proxy = proxy_service.for_account(account) if account else None
+    return httpx.Client(timeout=timeout, follow_redirects=False, verify=http_adapter._ssl_context(),
+                        proxy=proxy)
 
 
 def _account_by_id(value) -> dict | None:
@@ -91,8 +94,8 @@ def _clean_query(request) -> str:
     return urlencode(pairs)
 
 
-def _fetch_page(url: str) -> tuple[int, str, str]:
-    with _client(20) as client:
+def _fetch_page(url: str, account=None) -> tuple[int, str, str]:
+    with _client(20, account) as client:
         resp = client.get(url, headers={"User-Agent": BROWSER_UA, "Accept": "text/html,application/xhtml+xml"})
     return resp.status_code, resp.text, resp.headers.get("content-type", "text/html; charset=utf-8")
 
@@ -107,7 +110,7 @@ async def official_page(request):
     query = _clean_query(request)
     url = PAGE_UPSTREAM + request.url.path + (("?" + query) if query else "")
     try:
-        status, html, content_type = await run_in_threadpool(_fetch_page, url)
+        status, html, content_type = await run_in_threadpool(_fetch_page, url, account)
     except Exception as e:
         return HTMLResponse(
             "<!doctype html><meta charset='utf-8'><body style='font-family:sans-serif;padding:24px'>"
@@ -124,8 +127,8 @@ async def official_page(request):
     return response
 
 
-def _forward(method: str, path_query: str, headers: dict, body: bytes) -> httpx.Response:
-    with _client(30) as client:
+def _forward(method: str, path_query: str, headers: dict, body: bytes, account=None) -> httpx.Response:
+    with _client(30, account) as client:
         resp = client.request(method, API_UPSTREAM + path_query, headers=headers, content=body or None)
         # dumate / console 两条域互为容灾；某个接口在一个域 404 / 裸 403 时换另一条域
         if resp.status_code in (403, 404):
@@ -197,7 +200,8 @@ def _fetch_cached(account_id: int, method: str, path_query: str, headers: dict, 
             raise flight["error"]
         return flight["result"]
     try:
-        upstream = _forward(method, path_query, headers, body)
+        account = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+        upstream = _forward(method, path_query, headers, body, account)
         content_type = upstream.headers.get("content-type", "application/json; charset=utf-8")
         result = (upstream.status_code, content_type, upstream.content)
         flight["result"] = result

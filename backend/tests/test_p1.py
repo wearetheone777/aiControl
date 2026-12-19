@@ -501,7 +501,7 @@ def test_official_lottery_proxy_page_and_api(client, monkeypatch):
     aid = add_account(client, platform="badazi", alias="官方页",
                       cred=json.dumps({"cookie": "BDUSS=b; bce-user-info=\"csrf1\"", "csrf": "csrf1"}))
     monkeypatch.setattr(off, "_fetch_page",
-                        lambda url: (200, "<!doctype html><title>百度搭子</title><body>official</body>",
+                        lambda url, account=None: (200, "<!doctype html><title>百度搭子</title><body>official</body>",
                                      "text/html; charset=utf-8"))
     calls = []
 
@@ -511,8 +511,8 @@ def test_official_lottery_proxy_page_and_api(client, monkeypatch):
         text = content.decode()
         headers = {"content-type": "application/json; charset=utf-8"}
 
-    def fake_forward(method, path_query, headers, body):
-        calls.append((method, path_query, headers, body))
+    def fake_forward(method, path_query, headers, body, account=None):
+        calls.append((method, path_query, headers, body, account))
         return FakeResp()
 
     monkeypatch.setattr(off, "_forward", fake_forward)
@@ -526,8 +526,9 @@ def test_official_lottery_proxy_page_and_api(client, monkeypatch):
 
     r = client.get("/api/dumate/activity/growth-plan/draw/status?x=1")
     assert r.status_code == 200 and r.json()["result"]["remaining_draws"] == 1
-    method, path_query, headers, body = calls[-1]
+    method, path_query, headers, body, account = calls[-1]
     assert (method, path_query) == ("GET", "/api/dumate/activity/growth-plan/draw/status?x=1")
+    assert account and account["platform"] == "badazi"
     assert "BDUSS=b" in headers["Cookie"] and headers["csrftoken"] == "csrf1"
     assert headers["Origin"] == off.API_UPSTREAM
 
@@ -550,7 +551,7 @@ def test_official_lottery_proxy_page_falls_back_on_upstream_error(client, monkey
     monkeypatch.setattr(off, "_start_prefetch", lambda account: None)
     add_account(client, platform="badazi", alias="官方页",
                 cred=json.dumps({"cookie": "c=1", "csrf": "x"}))
-    monkeypatch.setattr(off, "_fetch_page", lambda url: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(off, "_fetch_page", lambda url, account=None: (_ for _ in ()).throw(RuntimeError("boom")))
     r = client.get("/app/booster")
     assert r.status_code == 502 and "官方页面暂时打不开" in r.text
 

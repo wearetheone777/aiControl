@@ -97,11 +97,24 @@ class Reply:
 
 
 class JsonClient:
-    def __init__(self, transport=None, timeout: float = DEFAULT_TIMEOUT):
+    def __init__(self, transport=None, timeout: float = DEFAULT_TIMEOUT, proxy: str | None = None):
         # transport 既可以是 httpx 的 Transport，也可以是一个处理函数（测试里直接写回放逻辑）
         if transport is not None and not isinstance(transport, httpx.BaseTransport):
             transport = httpx.MockTransport(transport)
-        self._client = httpx.Client(transport=transport, timeout=timeout, verify=_ssl_context())
+        self._transport = transport
+        self._timeout = timeout
+        self._proxy = proxy
+        self._client = httpx.Client(transport=transport, timeout=timeout, verify=_ssl_context(), proxy=proxy)
+
+    def set_proxy(self, proxy: str | None) -> None:
+        """给当前适配器换出口：关掉旧连接池，用同一套 TLS / 超时设置重建客户端。"""
+        proxy = proxy or None
+        if proxy == self._proxy:
+            return
+        self._client.close()
+        self._proxy = proxy
+        self._client = httpx.Client(transport=self._transport, timeout=self._timeout,
+                                    verify=_ssl_context(), proxy=proxy)
 
     def request(self, method: str, url: str, headers: dict | None = None, json_body=_NO_BODY,
                 form: dict | None = None) -> Reply:

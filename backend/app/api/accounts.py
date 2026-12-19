@@ -12,6 +12,7 @@ from ..services import channel_service
 from ..services import credential_service as creds
 from ..services import export_service
 from ..services import maintenance
+from ..services import proxy_service
 from ..services.checkin_service import account_overview, jitter
 from ..services.checkin_service import run_checkin as cs_run_checkin
 from ..web import ApiError, endpoint, optional_str, path_int, query_int, require_admin, require_str
@@ -22,6 +23,15 @@ ACCOUNT_STATUSES = ("active", "disabled")
 ACCOUNT_ROW_TABLES = maintenance.ACCOUNT_ROW_TABLES
 # 主列表要排除回收站账号（软删除的停在 deleted 状态）
 _NOT_TRASHED = "status != 'deleted'"
+
+
+def _bound_proxy(body: dict):
+    try:
+        return proxy_service.bind_account(0, body.get("proxy_id"))
+    except LookupError:
+        raise ApiError(422, "指定的出站代理不存在") from None
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
 
 
 @endpoint("/api/accounts", methods=("GET", "POST"))
@@ -48,6 +58,8 @@ def accounts(request, body: dict):
         extra["group_name"] = _clean_group(body.get("group_name"))
     if "tags" in body:
         extra["tags"] = json.dumps(_clean_tags(body.get("tags")), ensure_ascii=False)
+    if "proxy_id" in body:
+        extra["proxy_id"] = _bound_proxy(body)
     new_id = db.insert("accounts", {
         "platform": platform, "alias": alias, "status": status,
         **creds.credential_fields(credential), "created_at": db.now(), **extra})
@@ -324,6 +336,8 @@ def account_detail(request, body: dict):
         changes["group_name"] = _clean_group(body.get("group_name"))
     if "tags" in body:
         changes["tags"] = json.dumps(_clean_tags(body.get("tags")), ensure_ascii=False)
+    if "proxy_id" in body:
+        changes["proxy_id"] = _bound_proxy(body)
     if changes:
         db.update("accounts", account_id, changes)
     if "channel" in body:

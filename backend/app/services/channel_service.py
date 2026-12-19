@@ -32,7 +32,7 @@ from ..channels import ChannelError, clients, evidence, keys, takeover
 from ..channels import browser as browser_channel
 from ..channels import gui as gui_channel
 from ..switcher import sync as switcher_sync
-from . import host
+from . import host, proxy_service
 
 AUTO = ""
 CHANNEL_NAMES = {"http": "HTTP 接口", "rpc": "客户端代发", "cdp": "客户端接管", "gui": "界面点击",
@@ -244,6 +244,7 @@ def build(a, dry_run: bool = False):
         # 模块级的 get_adapter：服务层测试在这里换成带回放器的工厂
         adapter = get_adapter(platform, credential=credential, dry_run=dry_run)
         adapter.allow_refresh = refresh_allowed()
+        _apply_account_proxy(adapter, a)
         return adapter
 
     def browser_adapter():
@@ -317,7 +318,17 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     has_credential = bool(credential and credential.strip())
     adapter = get_adapter(platform, credential=credential, dry_run=dry_run, transport=transport)
     adapter.allow_refresh = not has_credential or not switcher_sync.account_is_client_managed(a)
+    if transport is None:
+        _apply_account_proxy(adapter, a)
     return adapter
+
+
+def _apply_account_proxy(adapter, a) -> None:
+    """HTTP 适配器按账号绑定代理；客户端 / 浏览器通道由各自宿主网络配置决定。"""
+    url = proxy_service.for_account(a)
+    client = getattr(adapter, "http", None)
+    if url and client is not None and hasattr(client, "set_proxy"):
+        client.set_proxy(url)
 
 
 def describe(a) -> dict:

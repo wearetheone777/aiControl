@@ -19,6 +19,7 @@ a = Analysis(
         "app.main",
         "app.api.accounts", "app.api.actions", "app.api.backup", "app.api.checkins", "app.api.dashboard",
         "app.api.host", "app.api.login", "app.api.lottery", "app.api.notify", "app.api.platforms", "app.api.tasks",
+        "app.api.proxies",
         "app.adapters.mock", "app.adapters.registry",
         # 真实签到适配器：工厂按平台名查表构造，静态分析看不到，显式列出防漏
         "app.adapters.base", "app.adapters.factory", "app.adapters.http", "app.adapters.credentials",
@@ -29,7 +30,7 @@ a = Analysis(
         # 任务体系：动作入口、成长中心设置、按账号的执行锁；积分中心的快照 / 趋势 / 待办；
         # 自定义平台与加密备份由面板按需调用，同样列出来防漏
         "app.services.runner", "app.services.growth_policy", "app.services.locks", "app.services.credit_service",
-        "app.services.custom_service", "app.services.backup_service",
+        "app.services.custom_service", "app.services.backup_service", "app.services.proxy_service",
         # 通道层（P7）：宿主能力矩阵、通道选择、CDP 接管、界面点击、进程密钥、本机 RPC、截图留证
         "app.services.host", "app.services.channel_service", "app.services.health",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",
@@ -57,7 +58,7 @@ a = Analysis(
         "apscheduler.executors.base", "apscheduler.executors.pool",
         "uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto",
         "uvicorn.protocols.websockets.auto", "uvicorn.lifespan.on",
-        "tzlocal", "tzdata",
+        "tzlocal", "tzdata", "socksio",
     ],
     hookspath=[],
     runtime_hooks=[],

@@ -268,11 +268,12 @@ def on_upstream_error(pool: str, account_id: int, status: int, code: str = "", r
         if status >= 500:
             applied = _next_failure(pool, account_id, "5xx", DEFAULT_COOLDOWN)
             return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
+        # 模型不存在 / 参数问题不是账号故障：即使上游用 HTTP 404 回模型未注册，也不能冷却健康账号或换号重撞
+        if code in MODEL_PROBLEM_CODES or status == 404 and code == "404":
+            return {"switch": False, "disable": False, "alert": "", "cooldown": 0, "retryable": False}
         if status == 404:
             applied = _next_failure(pool, account_id, "not_found", DEFAULT_COOLDOWN)
             return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
-        if code in MODEL_PROBLEM_CODES or status == 404 and code == "404":
-            return {"switch": False, "disable": False, "alert": "", "cooldown": 0, "retryable": False}
         if 400 <= status < 500:
             # 其余客户端类错误：账号冷却十分钟；模型/参数类问题换号也救不回来，不再重试
             applied = _next_failure(pool, account_id, "client", 600)

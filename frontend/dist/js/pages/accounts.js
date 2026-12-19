@@ -32,6 +32,13 @@ function channelSelect(selected, options) {
       `<option value="${esc(o.key)}"${(selected || '') === o.key ? ' selected' : ''}${o.available ? '' : ' disabled'}>${esc(o.label)}${o.available ? '' : '（不可用）'}</option>`).join('')}</select></span>`;
 }
 
+function proxySelect(id, selected, proxies) {
+  return `<select id="${id}">
+    <option value="">直连（不使用代理）</option>
+    ${(proxies || []).map(p => `<option value="${p.id}"${Number(selected) === p.id ? ' selected' : ''}>${esc(p.label)} · ${esc(p.url)}${p.enabled ? '' : '（已停用）'}</option>`).join('')}
+  </select>`;
+}
+
 function syncChannelHint() {
   const select = document.getElementById('acct-channel');
   const hint = document.querySelector('#modal-root [data-role="channel-hint"]');
@@ -260,7 +267,7 @@ function streakText(a) {
 }
 
 async function openAccountDetail(id) {
-  const [accts, recs, actions, catalog, realPoints] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.accountPoints(id, 30).catch(() => null)]);
+  const [accts, recs, actions, catalog, realPoints, proxies] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.accountPoints(id, 30).catch(() => null), API.proxies().catch(() => [])]);
   const a = accts.find(x => x.id === id);
   if (!a) return toast('账号不存在', 'err');
   const rows = recs.map(r => {
@@ -283,6 +290,10 @@ async function openAccountDetail(id) {
     <div class="local-import"><label class="field" style="margin:0;min-width:220px">签到通道${channelSelect(a.channel, info.options)}</label>
       <span class="hint" data-role="channel-hint">${esc((info.options.find(o => o.key === (a.channel || '')) || {}).hint || '')}</span>
       <button class="btn sm" data-act="save-channel" data-id="${a.id}">${Icon('check', 13)}保存通道</button></div>` : '';
+  const proxyBox = `<div class="local-import"><label class="field" style="margin:0;min-width:260px">出站代理
+      ${proxySelect('acct-proxy', a.proxy_id, proxies)}</label>
+      <span class="hint">HTTP 接口、网关上游与官方抽奖代理走此出口；未绑定、停用或到期时自动直连。</span>
+      <button class="btn sm" data-act="save-account-proxy" data-id="${a.id}">${Icon('check', 13)}保存代理</button></div>`;
   // 浏览器兜底（P10）：有请求模板的自定义平台才有这个通道
   const browserOpt = (info.options || []).find(o => o.key === 'browser');
   const browserBox = canUseHost() && browserOpt && browserOpt.available ? `
@@ -304,6 +315,7 @@ async function openAccountDetail(id) {
       </div>
     </div>
     ${channelBox}
+    ${proxyBox}
     ${browserBox}
     ${last ? `<p class="hint">最近一次没签成（${esc(last.date)}，${esc(TAG_TEXT[last.result] || last.result)}）：${esc((last.reason || []).join('；'))}</p>` : ''}
     ${validity}
@@ -551,7 +563,7 @@ function renderAddPlatform() {
 }
 
 async function openAddAccount() {
-  await Promise.all([getPlatforms(), getCapabilities()]);
+  const [, , proxies] = await Promise.all([getPlatforms(), getCapabilities(), API.proxies().catch(() => [])]);
   openModal('添加账号', `
     <label class="field">平台<select id="add-platform" data-change="add-platform">${platformOptions()}</select></label>
     <div id="add-platform-body"></div>
@@ -560,6 +572,7 @@ async function openAddAccount() {
       <label class="field">分组（可选）<input id="add-group" placeholder="例如：工作号" maxlength="40"></label>
       <label class="field">标签（可选，逗号分隔）<input id="add-tags" placeholder="例如：主力, 付费" maxlength="120"></label>
     </div>
+    <label class="field">出站代理${proxySelect('add-proxy', null, proxies)}<small class="hint">可留空直连；代理在「设置 → 出站代理池」管理</small></label>
     <div class="form-grid" id="add-cred"></div>
     <div class="form-foot stick"><span class="hint">凭据在本机加密保存，不会回显。</span>
       <span style="display:flex;gap:8px"><button class="btn" data-act="save-account">保存</button>
@@ -820,11 +833,22 @@ async function saveAccount(btn) {
   if (group) body.group_name = group;
   const tags = (document.getElementById('add-tags')?.value || '').trim();
   if (tags) body.tags = tags;
+  const proxy = document.getElementById('add-proxy')?.value;
+  body.proxy_id = proxy ? Number(proxy) : null;
   try {
     const a = await withLoading(btn, () => API.addAccount(body));
     closeModal();
     if (btn.dataset.test) await probeAccount(a.id);
     await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function saveAccountProxy(btn) {
+  const id = +btn.dataset.id;
+  const value = document.getElementById('acct-proxy')?.value || '';
+  try {
+    await withLoading(btn, () => API.updateAccount(id, { proxy_id: value ? Number(value) : null }));
+    toast(value ? '出站代理已保存' : '账号已恢复直连');
   } catch (err) { toast(err.message, 'err'); }
 }
 

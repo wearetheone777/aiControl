@@ -4,6 +4,7 @@
 starlette>=0.37
 uvicorn>=0.27
 httpx>=0.26
+socksio>=1.0
 APScheduler>=3.10
 tzlocal>=5.0
 tzdata>=2024.1

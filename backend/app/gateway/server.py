@@ -22,7 +22,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from ..adapters.workbuddy import WorkBuddyAdapter
-from ..services import runlog
+from ..services import proxy_service, runlog
 from .. import config, db
 from . import internal, keys, pool, usage
 from . import config as gw
@@ -272,7 +272,11 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
             return {"message": f"账号 #{account_id} 的凭据读不出来（{type(e).__name__}）", "status": 400,
                     "code": "no_credential"}
 
-        client = make_client(timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT))
+        client_options = {"timeout": httpx.Timeout(timeout, connect=CONNECT_TIMEOUT)}
+        proxy_url = proxy_service.for_account(row)
+        if proxy_url:
+            client_options["proxy"] = proxy_url
+        client = make_client(**client_options)
         ctx_holder = None
         try:
             payload = ({"content": prepared.body_bytes} if prepared.body_bytes is not None

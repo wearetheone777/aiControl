@@ -14,6 +14,7 @@ def account(a) -> dict:
         # P0：账号分组（一个分组名）与标签（字符串数组）
         "group_name": (a["group_name"] if "group_name" in keys else "") or "",
         "tags": db.loads(a["tags"], []) if "tags" in keys else [],
+        "proxy_id": a["proxy_id"] if "proxy_id" in keys else None,
     }
 
 

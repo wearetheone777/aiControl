@@ -347,6 +347,20 @@ def todos() -> dict:
                else "：有的不能自动续期，有的续期令牌也要到期"),
             len(risky), "accounts")
 
+    proxy_risky = []
+    for row in db.all("SELECT id, label, expires_at FROM proxies WHERE enabled = 1 AND expires_at IS NOT NULL ORDER BY id"):
+        try:
+            left = (date.fromisoformat(str(row["expires_at"])) - date.fromisoformat(str(today))).days
+        except ValueError:
+            continue
+        if left <= 7:
+            proxy_risky.append({"label": row["label"], "days_left": left})
+    if proxy_risky:
+        add("proxy_expiring", "warn", f"{len(proxy_risky)} 个出站代理 7 天内到期或已过期",
+            "、".join(f"{p['label']}（{'已过期' if p['days_left'] < 0 else str(p['days_left']) + ' 天'}）"
+                     for p in proxy_risky[:3]) + ("等" if len(proxy_risky) > 3 else "")
+            + "：到期后绑定账号会自动回退直连", len(proxy_risky), "settings")
+
     if not any(channel.configured() for channel in notifier.CHANNELS):
         add("no_channel", "info", "还没配置通知渠道", "告警和日报现在只留在面板里，发不出去", 0, "settings")
 

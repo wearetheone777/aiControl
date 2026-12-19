@@ -51,6 +51,101 @@ function eventsCard(cfg) {
   </div>`;
 }
 
+function proxyCard(list) {
+  const rows = (list || []).map(p => {
+    const expiry = p.days_left == null ? ''
+      : p.days_left < 0 ? tag('failed', '已过期')
+      : p.days_left <= 3 ? tag('orange', p.days_left + ' 天后到期')
+      : `<span class="muted">${esc(p.expires_at)}</span>`;
+    const last = p.last_checked_at
+      ? `${p.last_ok ? tag('ok', p.last_ip || '可用') : tag('failed', '检测失败')} <small class="muted">${esc(fmtDT(p.last_checked_at))}${p.last_error ? ' · ' + esc(p.last_error) : ''}</small>`
+      : '<span class="muted">尚未检测</span>';
+    return `<div class="channel">
+      <div class="row-main"><b>${esc(p.label)}${p.enabled ? '' : tag('gray', '停用')} ${expiry}</b>
+        <small>${esc(p.url)} · 出口：${last}</small></div>
+      <span style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm" data-act="test-proxy" data-id="${p.id}">${Icon('link', 13)}检测出口</button>
+        <button class="btn sm ghost" data-act="toggle-proxy" data-id="${p.id}" data-enabled="${p.enabled ? '1' : ''}">${p.enabled ? '停用' : '启用'}</button>
+        <button class="btn sm ghost" data-act="delete-proxy" data-id="${p.id}" data-name="${esc(p.label)}">${Icon('x', 13)}删除</button>
+      </span></div>`;
+  }).join('');
+  return `<div class="card" data-card="proxies">
+    <div class="card-h"><span class="card-title">出站代理池</span>
+      <span class="card-hint">按账号绑定 HTTP(S) / SOCKS5 代理；地址中的用户名密码加密保存且不回显</span>
+      <span class="card-h-actions" style="display:flex;gap:6px">
+        <button class="btn sm" data-act="import-proxies">${Icon('file', 14)}批量导入</button>
+        <button class="btn sm primary" data-act="new-proxy">${Icon('zap', 14)}新建代理</button></span></div>
+    <div class="card-b">${rows || emptyBlock('还没有代理。新建后在账号详情里绑定到具体账号。', 'link')}
+      <p class="hint">代理只接管 HTTP 接口、网关上游与官方抽奖代理；依赖本机客户端窗口或浏览器配置的通道仍使用该客户端的网络。停用或到期后，绑定账号自动回退直连。</p></div>
+  </div>`;
+}
+
+function openProxyImport() {
+  openModal('批量导入代理', `
+    <label class="field">一行一个：名称 | 代理地址 | 到期日（到期日可省略，名称和 URL 也可省略名称）
+      <textarea id="proxy-import-text" class="mono-area" rows="10" spellcheck="false" placeholder="住宅 A | http://user:pass@host:8080 | 2027-01-31&#10;socks5://host:1080"></textarea></label>
+    <p class="hint">地址会逐个校验并以加密形式保存；错误行只回报原因，不回显密码。</p>
+    <div class="form-foot stick"><button class="btn primary" data-act="submit-proxy-import">${Icon('check', 14)}导入</button></div>`);
+}
+
+async function importProxies(btn) {
+  const text = document.getElementById('proxy-import-text')?.value || '';
+  if (!text.trim()) return toast('先粘贴至少一行代理', 'err');
+  try {
+    const r = await withLoading(btn, () => API.importProxies({ text }));
+    toast(r.message, r.failed ? 'err' : 'ok');
+    closeModal();
+    await render('settings');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+function openProxyEditor() {
+  openModal('新建出站代理', `
+    <label class="field">代理名称<input id="proxy-label" maxlength="60" placeholder="例如：住宅出口 A"></label>
+    <label class="field">代理地址<input id="proxy-url" placeholder="http://user:pass@host:8080 或 socks5://host:1080"></label>
+    <label class="field">到期日（可选）<input id="proxy-expiry" type="date"><small class="hint">到期后自动停止使用并回退直连；面板在 3 天内提示</small></label>
+    <div class="form-foot stick"><span class="hint">保存后不会显示完整地址；需要换地址时请新建或重新填写。</span>
+      <button class="btn primary" data-act="save-proxy">${Icon('check', 14)}保存代理</button></div>`);
+}
+
+async function saveProxy(btn) {
+  const label = (document.getElementById('proxy-label')?.value || '').trim();
+  const url = (document.getElementById('proxy-url')?.value || '').trim();
+  const expires_at = document.getElementById('proxy-expiry')?.value || null;
+  if (!label || !url) return toast('代理名称和地址都要填写', 'err');
+  try {
+    await withLoading(btn, () => API.createProxy({ label, url, expires_at }));
+    toast('代理已创建');
+    closeModal();
+    await render('settings');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function testProxy(btn) {
+  try {
+    const r = await withLoading(btn, () => API.testProxy(+btn.dataset.id));
+    toast(r.message, r.ok ? 'ok' : 'err');
+    await render('settings');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function toggleProxy(btn) {
+  try {
+    await withLoading(btn, () => API.updateProxy(+btn.dataset.id, { enabled: !btn.dataset.enabled }));
+    toast(btn.dataset.enabled ? '代理已停用，绑定账号回退直连' : '代理已启用');
+    await render('settings');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function deleteProxy(btn) {
+  if (!confirm(`删除代理「${btn.dataset.name}」？绑定它的账号会恢复直连。`)) return;
+  try {
+    const r = await withLoading(btn, () => API.deleteProxy(+btn.dataset.id));
+    toast(r.message);
+    await render('settings');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
 function notesTable(notes, channels) {
   const names = { none: ['alert', '未配置渠道'] };
   channels.forEach(c => { names[c.key] = [c.icon, c.name]; });
@@ -495,12 +590,13 @@ function storageCard(info) {
 }
 
 async function pageSettings() {
-  const [cfg, notes, catalog, , custom, caps, storageInfo] = await Promise.all([
+  const [cfg, notes, catalog, , custom, caps, storageInfo, proxies] = await Promise.all([
     API.notifyConfig(), API.notifications(_noteFilter), getActions(true), getPlatforms(),
     API.customPlatforms().catch(() => []),
     // 旧后端没有这个接口：没有桌面能力卡片也不影响这一页的其他部分
     API.capabilities().catch(() => null),
-    API.storage().catch(() => null)]);
+    API.storage().catch(() => null),
+    API.proxies().catch(() => [])]);
   _autoBackups = await API.autoBackups().then(r => r.data).catch(() => null);
   const real = _platforms.filter(p => p.real);
   const pending = _platforms.filter(p => p.verified && !p.real);
@@ -518,6 +614,7 @@ async function pageSettings() {
     ${appearanceCard()}
     ${desktopCard(caps)}
     ${platformCard(custom)}
+    ${proxyCard(proxies)}
     ${backupCard()}
     ${diagCard()}
     ${storageInfo ? storageCard(storageInfo) : ''}

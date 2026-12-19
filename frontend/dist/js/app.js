@@ -246,6 +246,13 @@ const ACT = {
     API.deletePlatform(el.dataset.arg).then(() => getPlatforms(true)).then(() => { toast('已删除'); render(current); })
       .catch(err => toast(err.message, 'err'));
   },
+  'new-proxy': () => openProxyEditor(),
+  'import-proxies': () => openProxyImport(),
+  'submit-proxy-import': el => importProxies(el),
+  'save-proxy': el => saveProxy(el),
+  'test-proxy': el => testProxy(el),
+  'toggle-proxy': el => toggleProxy(el),
+  'delete-proxy': el => deleteProxy(el),
   // P14 数据导出：积分流水 / 签到记录 CSV（不含凭据）
   'export-ledger-csv': el => withLoading(el, async () => {
     try {
@@ -451,6 +458,7 @@ const ACT = {
   'open-login-url': el => openLoginUrl(el),
   'paste-callback': el => pasteCallback(el),
   'save-account': el => saveAccount(el),
+  'save-account-proxy': el => saveAccountProxy(el),
   'save-credential': el => saveCredential(el),
   'new-task': () => openTaskEditor(),
   'new-from-template': () => openTaskTemplates(),

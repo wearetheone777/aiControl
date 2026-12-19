@@ -20,7 +20,7 @@
 
 - 日期：2026-12-19
 - 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续、F08、F79 补、F05 补 已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1190 项**
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1201 项**
 - 本机复跑（2026-12-19 08:55 前后，ZCode 的 Git Bash）：**1158 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
@@ -31,6 +31,7 @@
 - [x] **F21 QQ 官方机器人** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：`notifier.py` 新增 `QqBotChannel`，AppID + AppSecret 换令牌并按 AppID / Secret 指纹缓存；群 / 单聊 / 频道三类目标；401 或失效码清缓存重试一次；网络和 4xx/5xx 沿用现有通知重试分类。设置项校验、Secret 与目标 ID 加密脱敏。`tests/test_qq_bot_channel.py` 9 项，相关回归 122 项；全量 1166 passed / 1 项已知 WSL bash 环境失败。未验证：真实 QQ 开放平台凭据与主动消息权限。
 - [x] **F68 macOS 钥匙串与磁盘权限诊断** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：doctor 读取用户钥匙串 / 默认钥匙串配置，尝试列举桌面 / 文稿 / 下载目录，命令缺失、失败、超时或 TCC 拒绝都给出修复提示；`tests/test_doctor.py` 新增 4 项。未验证：未在真实 macOS 上运行。
 - [x] **F97 一次性浏览器登录档案** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：登录流程结束后删独立 profile，覆盖成功 / 取消 / 超时 / 窗口提前关闭；宿主应用内登录无本地档案时跳过；`tests/test_login.py` 新增 2 项。
+- [x] **F42 按号出站代理主体** — P1 / L — 已从 `codex/autonomous-dev-20261218` 选择性移植（2026-12-19）：加密代理池 CRUD / 批量导入 / 启停 / 出口检测 / 到期待办，账号绑定并接入 HTTP、网关与官方抽奖代理；备份与多用户隔离完成。`tests/test_proxies.py` 9 项 + 相关回归；剩「关联风控冷却按出口分组」和真实代理端点验证。
 - [ ] **F53 主动模型配额探测** — 已观测 429 的「账号 × 模型」冷却、展示 / 复活 / 测活边界已做；剩下主动发请求测各模型真实配额，需要真实账号额度，暂不进自动回归。
 - [ ] **F98 配额卡与入站回调** — 自定义 Webhook 可选 HMAC 出站签名与同地址最小发送间隔已做；配额卡结构、入站回调验签 / 时间窗和接收端限流策略仍未做。
 - [x] **F13 七态结果机** — P1 / S — 已完成（2026-12-19）：`app/services/result_state.py` 收七态，账号总览 / 账号列表 / 积分中心 / 批量签到进度弹窗统一徽标，限流带「N 分钟」与到点时间、页面里每 30 秒就地刷新。`tests/test_result_states.py` 27 项 + 浏览器冒烟 8 项（REAL-WORLD 第 62 条）。
@@ -60,7 +61,6 @@
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
 - **F20** 真实通知渠道核对（需真实渠道凭据）。
 - **F10** 成长中心事件链完整版（涉及平台条款与写请求上限，需拍板）。
-- **F42** 按号代理（L 级，跨数据模型与网关路由，先给设计再动手）。
 - **F54 的 IPv4 / IPv6 地址族多池** — 同一上游按地址族分组、按家族挑号与计冷却；需要真实网络条件核对，先给设计再动手（F05 / F54 的跨域合池那半已在第三轮做完）。
 - 任何发版相关：F101 / F102 / F103、版本号、GitHub Release、CI / 发布流程。
 - **F106 桌面壳开机自启** — 要加官方插件 `tauri-plugin-autostart`（新的 Rust 依赖），按红线「不加第三方依赖先问用户」先问再动；Android 开机自启已有。
@@ -79,7 +79,8 @@
   - F97 一次性浏览器登录档案：成功、取消、超时或窗口关闭后删除浏览器 profile；安卓宿主流程无后端档案时不触碰目录；`tests/test_login.py` 新增 2 项。
   - F98 自定义 Webhook 签名与节流：可选 HMAC-SHA256、原始 JSON 字节签名、时间戳与签名头、Secret 加密脱敏；同地址最小间隔命中后按剩余秒数排异步重发，失败请求归还窗口且并发不重复发；`tests/test_webhook_signature.py` 6 项。
   - 代码审查修复：模型冷却使用路由改写后的规范上游模型，流式成功不再清掉其他模型冷却；托盘平台行减少后可重新挂回；HAR 保留非标准 HTTPS 端口并清除 Referer 的查询串 / 片段。新增 3 项 Python 回归，`cargo test` 2 项通过。
-- 验证证据：相关回归 122 / 123 / 19 / 101 / 120 / 125 项通过；审查修复相关 Python 回归 88 项、Rust `cargo test` 2 项通过；最终全量 1189 passed / 1 failed，唯一失败是文档已记录的 PowerShell 调用 WSL bash 路径问题（汇总退出码 1；不是本轮代码回归）；临时数据目录 + headless 浏览器冒烟 `tools/verify_p0.py` 12/12、`tools/verify_p1.py` 30/30、`tools/verify_p14.py` 12/12，隔离 multi 实例上 `tools/verify_docker.py` 10/10、`tools/verify_panel.py` 13/13 通过（临时目录已清理）；临时目录 `app.cli doctor` 14 项检查、0 失败。
+  - F42 按号出站代理：选择性移植旧 Codex 分支的代理服务、API、账号绑定、HTTP / 网关 / 官方抽奖接线、备份、多用户隔离和面板入口；补 `socksio` 纯 Python 依赖并修正模型 404 误冷却。`tests/test_proxies.py` 9 项、相关 123 项回归通过。
+- 验证证据：相关回归 122 / 123 / 19 / 101 / 120 / 125 / 123 项通过；审查修复相关 Python 回归 88 项、Rust `cargo test` 2 项通过；F42 并入后全量 1200 passed / 1 failed，唯一失败是文档已记录的 PowerShell 调用 WSL bash 路径问题（汇总退出码 1；不是本轮代码回归）；临时数据目录 + headless 浏览器冒烟 `tools/verify_p0.py` 12/12、`tools/verify_p1.py` 30/30、`tools/verify_p14.py` 12/12，隔离 multi 实例上 `tools/verify_docker.py` 10/10、`tools/verify_panel.py` 13/13 通过（临时目录已清理）；临时目录 `app.cli doctor` 14 项检查、0 失败。
 - 未验证 / 遗留：未用真实 QQ 开放平台机器人向群 / 单聊 / 频道发送；主动消息权限和平台最新错误码需真实凭据联调。F53 的主动模型配额探测仍需要真实账号额度。
 
 ### 第四轮（2026-12-19 04:05 起）
@@ -137,6 +138,7 @@
 - **D4** 迭代以 `dev` 分支本地 commit 推进：不 push、不改历史、不删分支；每个可验收增量一个 commit。
 - **D5** 需要拍板或真实条件的条目进第 4.2 节，不阻塞第 4.1 节推进。
 - **D6（2026-12-19）** F14 不做"按墙上时钟主动拦截"的守卫（那种写法会让既有 Qoder 用例按运行时段时绿时红，且开窗时间只是猜的），改成由适配器回报绝对开窗时刻 `checkin_after`，补跑按它排；`checkin_after` 一律存不带时区的本地时间，和 `config.now` / 记录里的时间同一口径。
+- **D7（2026-12-19）** 旧 `codex/autonomous-dev-20261218` 分支不整提交合并（会把当前功能回退），只抽取 F42 代理主体、404 模型错误修正等未覆盖改动，按当前架构补测试后删除旧分支。
 
 ## 7. 已知坑（踩过的，别再踩）
 

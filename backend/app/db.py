@@ -27,7 +27,7 @@ _write_owner_var: contextvars.ContextVar[int | None] = contextvars.ContextVar("a
 OWNED_TABLES = frozenset((
     "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "action_records",
     "tasks", "task_runs", "lotteries", "lottery_records", "notifications", "settings", "custom_platforms",
-    "gateway_keys", "gateway_usage", "account_profiles",
+    "gateway_keys", "gateway_usage", "account_profiles", "proxies",
 ))
 
 
@@ -70,7 +70,7 @@ def _scope_active() -> bool:
 TABLES = ("audit_logs", "sessions", "users",
           "account_profiles", "gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries",
           "action_records", "point_expiries", "balance_snapshots", "point_ledgers", "task_runs", "checkin_records",
-          "tasks", "accounts", "custom_platforms", "settings")
+          "tasks", "accounts", "proxies", "custom_platforms", "settings")
 
 SCHEMA = """
 -- P11 认证：用户 / 会话 / 审计。密码用 scrypt + 每用户随机盐；会话只存令牌哈希。
@@ -118,7 +118,22 @@ CREATE TABLE IF NOT EXISTS accounts (
     -- 签到通道：'' 自动 / http / rpc / cdp / gui（见 services/channel_service.py）
     channel TEXT NOT NULL DEFAULT '',
     group_name TEXT NOT NULL DEFAULT '',
-    tags TEXT NOT NULL DEFAULT '[]'
+    tags TEXT NOT NULL DEFAULT '[]',
+    -- F42：账号绑定的出站代理；代理 URL 加密存在 proxies.url_ref
+    proxy_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS proxies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    url_ref TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    expires_at DATE,
+    last_ip TEXT NOT NULL DEFAULT '',
+    last_checked_at DATETIME,
+    last_ok INTEGER,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at DATETIME,
+    owner_id INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS checkin_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -359,6 +374,7 @@ _MIGRATIONS = (
     ("accounts", "channel", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "group_name", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "tags", "TEXT NOT NULL DEFAULT '[]'"),
+    ("accounts", "proxy_id", "INTEGER"),
     # F16：凭据写入 / 续期的时刻（令牌年龄），老库自动补列，值留在原处为空（按 created_at 回落）
     ("accounts", "credential_issued_at", "DATETIME"),
     # F61 回收站：软删除时间（NULL = 未删除）与删除前的状态（恢复时回到它）

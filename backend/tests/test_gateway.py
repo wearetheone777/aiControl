@@ -614,6 +614,22 @@ def test_non_stream_round_trip_returns_an_openai_completion(gateway_on):
     assert row["stream"] == 0 and row["pool"] == "workbuddy"
 
 
+def test_gateway_uses_the_accounts_bound_proxy(gateway_on, monkeypatch):
+    proxy_id = db.insert("proxies", {
+        "label": "出口", "url_ref": security.encrypt("http://user:pw@127.0.0.1:8888"),
+        "enabled": 1, "last_error": "", "created_at": db.now()})
+    account_id = account()
+    db.update("accounts", account_id, {"proxy_id": proxy_id})
+    FakeClient.responses = [FakeStream(sse(["答"]))]
+    seen = []
+    original = gw_server.make_client
+    monkeypatch.setattr(gw_server, "make_client",
+                        lambda **kwargs: (seen.append(kwargs) or original(**kwargs)))
+    out = gateway_on.post("/gateway/v1/chat/completions", json=body(stream=False))
+    assert out.status_code == 200 and out.json()["choices"][0]["message"]["content"] == "答"
+    assert seen and seen[0]["proxy"] == "http://user:pw@127.0.0.1:8888"
+
+
 def test_stream_round_trip_emits_sse_and_records_usage(gateway_on):
     account()
     FakeClient.responses = [FakeStream(sse(["第一段", "第二段"], usage_payload={"completion_tokens": 5}))]
@@ -786,6 +802,18 @@ def test_429_cools_the_route_target_model_not_the_public_alias(gateway_on):
     assert out.status_code == 503
     assert pool.model_ready(first, "wb-real")[0] is False
     assert pool.model_ready(first, "fast")[0] is True
+
+
+def test_404_model_problem_does_not_penalize_the_account():
+    healthy = account()
+    for code, status in (("model_unregistered", 404), ("model_unregistered", 400),
+                         ("404", 404), ("no_credential", 404)):
+        decision = pool.on_upstream_error("workbuddy", healthy, status, code)
+        assert decision["switch"] is False and decision["retryable"] is False
+        assert decision["cooldown"] == 0 and pool.account_ready(healthy)[0] is True
+    decision = pool.on_upstream_error("workbuddy", healthy, 404, "not_found")
+    assert decision["switch"] is True and decision["cooldown"] > 0
+    assert pool.account_ready(healthy)[0] is False
 
 
 def test_11128_stops_and_blocks_the_pool_without_retrying(gateway_on, monkeypatch):

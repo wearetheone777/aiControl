@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+from datetime import date
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -52,13 +53,36 @@ def _account_rows(include_credentials: bool = True) -> list[dict]:
             # 是密文却解不开：本机的 .secret.key 和加密时不是同一把。废密文不进备份，给账号打个标记
             if credential == a["credential_ref"] and security.is_ciphertext(credential):
                 credential, unreadable = "", True
+        proxy_label = ""
+        if a["proxy_id"]:
+            proxy = db.one("SELECT label FROM proxies WHERE id = ?", (a["proxy_id"],))
+            proxy_label = proxy["label"] if proxy else ""
         out.append({"id": a["id"],      # F55：导出机器上的 id，导入时拿来改写网关 Key 的账号白名单
                     "platform": a["platform"], "alias": a["alias"], "status": a["status"],
                     "credential": credential, "unreadable": unreadable,
                     "has_credential": bool(a["credential_ref"]),
                     "created_at": db.iso(a["created_at"]), "last_checkin_at": db.iso(a["last_checkin_at"]),
                     # F16：凭据写入时刻跟着走，还原到新机器后令牌年龄不至于从 0 重算
-                    "credential_issued_at": db.iso(a["credential_issued_at"]) if "credential_issued_at" in a.keys() else None})
+                    "credential_issued_at": db.iso(a["credential_issued_at"]) if "credential_issued_at" in a.keys() else None,
+                    "proxy_label": proxy_label if include_credentials else "",
+                    "proxy_source_id": a["proxy_id"] if include_credentials else None})
+    return out
+
+
+def _proxy_rows(include_credentials: bool) -> list[dict]:
+    """F42 代理池随完整备份迁移；不含凭据的包没有代理 URL，也不导出这些条目。"""
+    if not include_credentials:
+        return []
+    out = []
+    for row in db.all("SELECT * FROM proxies ORDER BY id"):
+        try:
+            url = security.decrypt(row["url_ref"]) or ""
+        except Exception:
+            url = ""
+        if not url:
+            continue
+        out.append({"id": row["id"], "label": row["label"], "url": url, "enabled": bool(row["enabled"]),
+                    "expires_at": row["expires_at"], "created_at": db.iso(row["created_at"])})
     return out
 
 
@@ -129,6 +153,7 @@ def plan(include_credentials: bool = True) -> dict:
     with_cred = sum(1 for a in accounts if a["credential_ref"])
     settings_rows = _settings_rows(include_credentials)
     gateway_keys, gateway_settings = _gateway_key_rows(include_credentials), _gateway_settings_rows(include_credentials)
+    proxies = _proxy_rows(include_credentials)
     return {"include_credentials": bool(include_credentials), "accounts": len(accounts),
             "accounts_with_credentials": with_cred if include_credentials else 0,
             "accounts_without_credentials": len(accounts) - with_cred,
@@ -136,7 +161,8 @@ def plan(include_credentials: bool = True) -> dict:
             # F55：池成员 = 各 Key 账号白名单的条数
             "gateway_keys": len(gateway_keys), "gateway_routes": _routes_count(gateway_settings),
             "gateway_settings": len(gateway_settings),
-            "pool_members": sum(len(k["allow_accounts"]) for k in gateway_keys)}
+            "pool_members": sum(len(k["allow_accounts"]) for k in gateway_keys),
+            "proxies": len(proxies)}
 
 
 def _custom_rows() -> list[dict]:
@@ -153,18 +179,20 @@ def export(passphrase: str, include_credentials: bool = True) -> dict:
     """
     salt = os.urandom(16)
     accounts = _account_rows(include_credentials)
+    proxies = _proxy_rows(include_credentials)
     gateway_keys, gateway_settings = _gateway_key_rows(include_credentials), _gateway_settings_rows(include_credentials)
-    payload = {"accounts": accounts, "settings": _settings_rows(include_credentials),
+    payload = {"accounts": accounts, "proxies": proxies, "settings": _settings_rows(include_credentials),
                "custom_platforms": _custom_rows(), "includes_credentials": bool(include_credentials),
                # F55：老备份没有这两项，导入时按空处理
                "gateway_keys": gateway_keys, "gateway_settings": gateway_settings,
-               "counts": {"accounts": len(accounts)}}
+               "counts": {"accounts": len(accounts), "proxies": len(proxies)}}
     token = Fernet(_derive(passphrase, salt, ITERATIONS)).encrypt(
         json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     return {"format": FORMAT, "version": VERSION, "created_at": db.now(),
             "kdf": {"name": "pbkdf2-sha256", "iterations": ITERATIONS, "salt": base64.b64encode(salt).decode()},
             "cipher": "fernet", "token": token.decode(),
             "summary": {"accounts": len(accounts), "credentials": bool(include_credentials),
+                        "proxies": len(proxies),
                         "settings": len(payload["settings"]),
                         "custom_platforms": len(payload["custom_platforms"]),
                         "gateway_keys": len(gateway_keys), "gateway_routes": _routes_count(gateway_settings),
@@ -231,6 +259,7 @@ def preview(envelope: dict, passphrase: str) -> dict:
         "custom_platforms": len(platforms),
         "custom_platforms_new": sum(1 for row in platforms if row["key"] not in
                                     {r["key"] for r in db.all("SELECT key FROM custom_platforms")}),
+        "proxies": len([row for row in payload.get("proxies") or [] if isinstance(row, dict)]),
         # 备份里的账号引用了本机没有、备份里也没有的平台：还原后这些账号签不了，先说清楚
         "missing_platforms": sorted({a["platform"] for a in accounts} - local_platforms
                                     - {row["key"] for row in platforms}),
@@ -248,7 +277,7 @@ def _clear() -> None:
     """
     with db.tx():
         for table in ("checkin_records", "action_records", "point_ledgers", "point_expiries",
-                      "balance_snapshots", "accounts", "settings", "custom_platforms", "gateway_keys"):
+                      "balance_snapshots", "accounts", "proxies", "settings", "custom_platforms", "gateway_keys"):
             db.execute(f"DELETE FROM {table}")
         db.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id IS NOT NULL")
         # 用量记录保留，key_id 置空（与 keys.delete 一致）
@@ -265,7 +294,8 @@ def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
 
 
 def _import_payload(payload: dict, mode: str) -> dict:
-    summary = {"mode": mode, "accounts": 0, "accounts_skipped": 0, "settings": 0, "settings_skipped": 0,
+    summary = {"mode": mode, "accounts": 0, "accounts_skipped": 0, "proxies": 0, "proxies_skipped": 0,
+               "settings": 0, "settings_skipped": 0,
                "custom_platforms": 0, "custom_platforms_skipped": 0, "unreadable": 0,
                # F55：Key 按哈希去重；池成员 = Key 的账号白名单条数，对不上账号的不猜、计为跳过
                "gateway_keys": 0, "gateway_keys_skipped": 0, "gateway_settings": 0, "gateway_settings_skipped": 0,
@@ -274,7 +304,37 @@ def _import_payload(payload: dict, mode: str) -> dict:
 
     if mode == "replace":
         _clear()
-    from ..services import custom_service
+    from ..services import custom_service, proxy_service
+
+    proxy_ids = {row["label"]: row["id"] for row in db.all("SELECT id, label FROM proxies")}
+    proxy_source_ids: dict[int, int] = {}
+    for item in payload.get("proxies") or []:
+        if not isinstance(item, dict):
+            summary["proxies_skipped"] += 1
+            continue
+        label = str(item.get("label") or "").strip()[:60]
+        try:
+            url = proxy_service.clean_url(item.get("url"))
+        except ValueError:
+            url = ""
+        if not label or not url or (mode == "merge" and label in proxy_ids):
+            summary["proxies_skipped"] += 1
+            continue
+        expires = item.get("expires_at")
+        if expires not in (None, ""):
+            try:
+                expires = date.fromisoformat(str(expires)).isoformat()
+            except ValueError:
+                expires = None
+        proxy_id = db.insert("proxies", {
+            "label": label, "url_ref": security.encrypt(url),
+            "enabled": 1 if item.get("enabled", True) else 0,
+            "expires_at": expires, "last_error": "",
+            "created_at": item.get("created_at") or db.now()})
+        proxy_ids[label] = proxy_id
+        if isinstance(item.get("id"), int) and not isinstance(item.get("id"), bool):
+            proxy_source_ids[item["id"]] = proxy_id
+        summary["proxies"] += 1
 
     # (平台, 别名) → 本机账号 id。备份里的账号 id → 本机 id 另记在 id_map，给网关 Key 的账号白名单改写用
     known = {(r["platform"], r["alias"]): r["id"] for r in db.all("SELECT id, platform, alias FROM accounts")}
@@ -297,6 +357,11 @@ def _import_payload(payload: dict, mode: str) -> dict:
         row = {"platform": platform, "alias": alias, "status": item.get("status") or "active",
                **credential_service.credential_fields(credential),
                "created_at": item.get("created_at") or db.now(), "last_checkin_at": item.get("last_checkin_at")}
+        proxy_label = str(item.get("proxy_label") or "").strip()
+        source_proxy = item.get("proxy_source_id")
+        by_source = (proxy_source_ids.get(source_proxy)
+                     if isinstance(source_proxy, int) and not isinstance(source_proxy, bool) else None)
+        row["proxy_id"] = by_source or (proxy_ids.get(proxy_label) if proxy_label else None)
         if credential and item.get("credential_issued_at"):
             # 备份里带了凭据写入时刻就沿用（老备份没有这个字段，用刚才的"现在"）
             row["credential_issued_at"] = item["credential_issued_at"]
@@ -347,6 +412,7 @@ def _import_payload(payload: dict, mode: str) -> dict:
     summary["message"] = (f"还原完成：账号 +{summary['accounts']}"
                           + (f"（跳过 {summary['accounts_skipped']}）" if summary["accounts_skipped"] else "")
                           + f"，设置 {summary['settings']} 项，自定义平台 {summary['custom_platforms']} 个"
+                          + (f"，出站代理 {summary['proxies']} 个" if summary["proxies"] else "")
                           + (f"，网关 Key {summary['gateway_keys']} 个"
                              + (f"（跳过 {summary['gateway_keys_skipped']}）" if summary["gateway_keys_skipped"] else "")
                              + f"，模型路由 {summary['gateway_routes']} 条，网关设置 {summary['gateway_settings']} 项"
@@ -439,14 +505,16 @@ def _auto_envelope() -> dict:
     """用本机密钥加密的一份完整备份（与口令备份同格式，token 用 Fernet(本机密钥) 加密）。"""
     from .. import config
     accounts = _account_rows()
+    proxies = _proxy_rows(True)
     gateway_keys, gateway_settings = _gateway_key_rows(True), _gateway_settings_rows()
-    payload = {"accounts": accounts, "settings": _settings_rows(), "custom_platforms": _custom_rows(),
+    payload = {"accounts": accounts, "proxies": proxies, "settings": _settings_rows(), "custom_platforms": _custom_rows(),
                "gateway_keys": gateway_keys, "gateway_settings": gateway_settings,
-               "counts": {"accounts": len(accounts)}}
+               "counts": {"accounts": len(accounts), "proxies": len(proxies)}}
     token = security.encrypt(json.dumps(payload, ensure_ascii=False))
     return {"format": FORMAT, "version": VERSION, "created_at": db.now(), "mode": "local_key",
             "kdf": {"name": "local-secret-key"}, "cipher": "fernet", "token": token,
             "summary": {"accounts": len(accounts), "settings": len(payload["settings"]),
+                        "proxies": len(proxies),
                         "custom_platforms": len(payload["custom_platforms"]),
                         "gateway_keys": len(gateway_keys), "gateway_routes": _routes_count(gateway_settings),
                         "gateway_settings": len(gateway_settings),

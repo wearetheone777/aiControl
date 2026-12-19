@@ -3,6 +3,7 @@
 starlette>=0.37
 uvicorn>=0.27          # 不用 [standard]：uvloop/httptools 没有安卓 wheel，这里也用不上
 httpx>=0.26
+socksio>=1.0          # httpx 的 SOCKS5 代理支持；纯 Python，安卓端同源安装
 apscheduler>=3.10
 tzlocal>=5.0
 tzdata>=2024.1         # 安卓系统不一定带时区数据库，显式带上
