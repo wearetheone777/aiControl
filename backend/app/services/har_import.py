@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import parse_qsl, quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 from ..adapters.generic import POINT_FIELDS
 
@@ -52,8 +52,9 @@ def draft(har) -> dict:
     entries = _entries(har)
     if not entries:
         raise ValueError("这份 HAR 里没有可用的接口请求：只看 https 的接口，静态资源和 HTML 页面不算")
-    host = max((e["host"] for e in entries), key=lambda h: sum(1 for e in entries if e["host"] == h))
-    same = [e for e in entries if e["host"] == host]
+    origin = max((e["origin"] for e in entries), key=lambda h: sum(1 for e in entries if e["origin"] == h))
+    host = urlsplit(origin).hostname or ""
+    same = [e for e in entries if e["origin"] == origin]
     notes: list[str] = []
     secrets = _collect_secrets(same)
     checkin = _pick(same, SIGN_WORDS, WRITE_METHODS) or _pick(same, SIGN_WORDS, ("GET",))
@@ -102,7 +103,7 @@ def draft(har) -> dict:
             notes.append(f"「{field}」在这份 HAR 里前后出现过 {len(values)} 个不同的值（可能中途刷新过）：草稿里统一写成 "
                          f"{{{field}}}，添加账号时填现在还有效的那一个")
 
-    template = _scrub({"base_url": f"https://{host}", "headers": headers, "steps": steps}, secrets)
+    template = _scrub({"base_url": origin, "headers": headers, "steps": steps}, secrets)
     return {"key": _key_for(host), "name": host[:40], "note": "从 HAR 导入的草稿，保存前请核对",
             "fields": [_field(s["field"]) for s in secrets if s["first"]],
             "template": template, "notes": notes}
@@ -126,6 +127,9 @@ def _entries(har) -> list[dict]:
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.hostname:
             continue
+        origin = _origin(parts)
+        if not origin:
+            continue
         path = parts.path.lower()
         if path.endswith(STATIC_EXT):
             continue
@@ -137,9 +141,24 @@ def _entries(har) -> list[dict]:
                    if isinstance(h, dict) and h.get("name")]
         post = req.get("postData") if isinstance(req.get("postData"), dict) else {}
         out.append({"method": str(req.get("method") or "GET").upper(), "host": parts.hostname.lower(),
+                    "origin": origin,
                     "path": parts.path, "query": parts.query, "headers": headers, "post": post,
                     "status": resp.get("status"), "json": _json_of(content, mime)})
     return out
+
+
+def _origin(parts) -> str:
+    """https + 主机 + 显式端口；用户信息不要，非标准端口必须保留。"""
+    try:
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
 
 
 def _json_of(content, mime: str):
@@ -217,6 +236,13 @@ def _common_headers(entry, secrets, notes) -> dict:
         low = name.lower()
         if low.startswith("sec-") or low in SKIP_HEADERS:      # Sec-Fetch-* / Sec-CH-UA 这些由浏览器自己带
             continue
+        if low == "referer":
+            safe = _safe_referer(value)
+            if safe:
+                out[name] = safe
+                if safe != value:
+                    notes.append("请求头「Referer」的查询串、片段和账号信息已移除，只保留协议、主机、端口和路径")
+            continue
         field = "token" if low == "authorization" else AUTH_HEADERS.get(low)
         if field:
             scheme, _, rest = value.partition(" ")
@@ -231,6 +257,18 @@ def _common_headers(entry, secrets, notes) -> dict:
         notes.append(f"请求头「{name}」没带进模板：看着像凭据。接口要是需要它，手工写成 \"Name\": \"{{字段名}}\"，"
                      f"并在凭据字段里加上这一项")
     return out
+
+
+def _safe_referer(value: str) -> str:
+    """Referer 常带 ?token= / ?code=：草稿只留不含凭据的 scheme、host、port、path。"""
+    try:
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return ""
+        origin = _origin(parts)
+        return urlunsplit((parts.scheme, origin.split("://", 1)[1], parts.path, "", "")) if origin else ""
+    except ValueError:
+        return ""
 
 
 def _looks_secret(name: str, value: str) -> bool:

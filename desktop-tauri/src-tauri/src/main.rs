@@ -121,6 +121,7 @@ struct TrayStatus {
     head: MenuItem<tauri::Wry>,
     platforms: Submenu<tauri::Wry>,
     rows: Vec<MenuItem<tauri::Wry>>,
+    attached: usize,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -143,7 +144,7 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let sep_top = PredefinedMenuItem::separator(app)?;
     let sep_bottom = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&head, &platforms, &sep_top, &show, &checkin, &sep_bottom, &quit])?;
-    let _ = TRAY_STATUS.set(Mutex::new(TrayStatus { head, platforms, rows: Vec::new() }));
+    let _ = TRAY_STATUS.set(Mutex::new(TrayStatus { head, platforms, rows: Vec::new(), attached: 0 }));
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("aiControl")
         .menu(&menu)
@@ -173,20 +174,12 @@ fn show_tray_status(app: &tauri::AppHandle, info: backend::StatusInfo) {
     let lines = info.platform_lines();
     if let Some(st) = TRAY_STATUS.get().and_then(|s| s.lock().ok()) {
         let mut st = st;
-        // 行不够就建了补在末尾（新建的带着文字，免得闪一下空行）；多出来的从子菜单里摘掉（MenuItem 留着复用）
+        // 行不够就建；多出来的从子菜单里摘掉但留着对象，平台以后恢复时再 append 回去
         while st.rows.len() < lines.len() {
             let index = st.rows.len();
             let text = lines[index].as_str();
             match MenuItem::with_id(app, format!("{TRAY_PLATFORMS}-{index}"), text, false, None::<&str>) {
-                Ok(row) => {
-                    let appended = st.platforms.append(&row);
-                    if appended.is_ok() {
-                        st.rows.push(row);
-                    } else if let Err(e) = appended {
-                        eprintln!("托盘的「各平台状态」加不进行: {e}");
-                        break;
-                    }
-                }
+                Ok(row) => st.rows.push(row),
                 Err(e) => {
                     eprintln!("托盘的平台行没建出来: {e}");
                     break;
@@ -198,10 +191,21 @@ fn show_tray_status(app: &tauri::AppHandle, info: backend::StatusInfo) {
                 eprintln!("托盘的平台行没更新: {e}");
             }
         }
-        for row in st.rows.iter().skip(lines.len()) {
-            if let Err(e) = st.platforms.remove(row) {
-                eprintln!("托盘的平台行没摘掉: {e}");
+        while st.attached < lines.len() {
+            let row = &st.rows[st.attached];
+            if let Err(e) = st.platforms.append(row) {
+                eprintln!("托盘的平台行没加进去: {e}");
+                break;
             }
+            st.attached += 1;
+        }
+        while st.attached > lines.len() {
+            let index = st.attached - 1;
+            if let Err(e) = st.platforms.remove(&st.rows[index]) {
+                eprintln!("托盘的平台行没摘掉: {e}");
+                break;
+            }
+            st.attached = index;
         }
         if let Err(e) = st.head.set_text(info.headline()) {
             eprintln!("托盘的账号状态没更新: {e}");

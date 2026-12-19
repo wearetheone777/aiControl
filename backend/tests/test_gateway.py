@@ -625,6 +625,17 @@ def test_stream_round_trip_emits_sse_and_records_usage(gateway_on):
     assert row["status"] == "ok" and row["stream"] == 1 and row["output_tokens"] == 5
 
 
+def test_stream_success_keeps_cooldown_for_other_models(gateway_on):
+    account_id = account()
+    pool.on_upstream_error("workbuddy", account_id, 429, model="wb-other")
+    FakeClient.responses = [FakeStream(sse(["ok"]))]
+    with gateway_on.stream("POST", "/gateway/v1/chat/completions", json=body(stream=True)) as resp:
+        assert resp.status_code == 200
+        assert "ok" in "".join(resp.iter_text())
+    assert pool.model_ready(account_id, "wb")[0] is True
+    assert pool.model_ready(account_id, "wb-other")[0] is False
+
+
 # ---------------------------------------------------------------- F48 工具调用还原
 TOOLS = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
 TOOL_TEXT = '<tool_call>{"name": "lookup", "arguments": {"q": "天气"}}</tool_call>'
@@ -765,6 +776,16 @@ def test_429_switches_to_the_next_account(gateway_on):
     assert pool.account_ready(second)[0] is True and pool.model_ready(second, "wb")[0] is True
     statuses = [row["status"] for row in db.all("SELECT status FROM gateway_usage ORDER BY id")]
     assert statuses == ["failed", "ok"]
+
+
+def test_429_cools_the_route_target_model_not_the_public_alias(gateway_on):
+    first = account()
+    gw.update({"gateway_model_routes": {"fast": {"pool": "workbuddy", "model": "wb-real"}}})
+    FakeClient.responses = [FakeStream([], status=429, headers={"retry-after": "60"})]
+    out = gateway_on.post("/gateway/v1/chat/completions", json=body(model="fast"))
+    assert out.status_code == 503
+    assert pool.model_ready(first, "wb-real")[0] is False
+    assert pool.model_ready(first, "fast")[0] is True
 
 
 def test_11128_stops_and_blocks_the_pool_without_retrying(gateway_on, monkeypatch):

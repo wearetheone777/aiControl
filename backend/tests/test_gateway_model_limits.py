@@ -133,10 +133,10 @@ def test_server_passes_request_model_into_error_policy(monkeypatch):
 
     monkeypatch.setattr(pool, "on_upstream_error", fake_error)
     aid = account()
-    req = SimpleNamespace(model="model-a", stream=False)
+    req = SimpleNamespace(model="public-alias", model_for_upstream="model-a", stream=False)
     error = upstreams.UpstreamError("too many", status=429, code="429", upstream_status=429, retry_after=90)
     result = asyncio.run(gw_server._fail(None, "workbuddy", aid, req, "openai", None,
                                          internal.Accumulator(), error))
     assert result["switch"] is True
     assert captured == {"pool": "workbuddy", "account_id": aid, "status": 429, "model": "model-a"}
-    assert db.scalar("SELECT COUNT(*) FROM gateway_usage WHERE model = 'model-a'") == 1
+    assert db.scalar("SELECT COUNT(*) FROM gateway_usage WHERE model = 'public-alias'") == 1

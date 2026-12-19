@@ -203,7 +203,8 @@ async def _dispatch(request, protocol: str) -> Response:
             last = {"message": f"{name} 池在冷却中（{int(wait)} 秒后恢复）", "status": 503}
             continue
         while len(tried) < attempts:
-            picked = pool.pick(name, key, req.model, req.session_key)
+            # 模型级冷却按发往上游的规范模型记；公开模型名可能只是指向同一上游模型的别名
+            picked = pool.pick(name, key, req.model_for_upstream, req.session_key)
             if not picked or int(picked["id"]) in tried:
                 break
             account_id = int(picked["id"])
@@ -336,7 +337,7 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
         if not acc.saw_frame:
             return await _fail(upstream, pool_name, account_id, req, protocol, key, acc,
                                upstreams.UpstreamError("上游返回了空内容", status=599, code="empty"))
-        pool.note_success(account_id, pool_name, req.model)
+        pool.note_success(account_id, pool_name, req.model_for_upstream)
         usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, False, "ok",
                      usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key))
         return {"response": _complete(protocol, req, acc)}
@@ -350,7 +351,8 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
 async def _fail(upstream, pool_name, account_id, req, protocol, key, acc, error) -> dict:
     decision = pool.on_upstream_error(pool_name, account_id, getattr(error, "upstream_status", error.status) or 502,
                                       getattr(error, "code", ""), float(getattr(error, "retry_after", 0) or 0),
-                                      str(error), bool(getattr(error, "balance_exhausted", False)), model=req.model)
+                                      str(error), bool(getattr(error, "balance_exhausted", False)),
+                                      model=req.model_for_upstream)
     usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, req.stream, "failed",
                  getattr(error, "code", ""), str(error), ms=acc.elapsed_ms, owner_id=_owner_of(key))
     return {"message": str(error), "status": error.status, "code": getattr(error, "code", ""),
@@ -591,7 +593,7 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
                          "stream", failed or "上游返回了空内容", ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms,
                          owner_id=_owner_of(key))
         else:
-            pool.note_success(account_id, pool_name)
+            pool.note_success(account_id, pool_name, req.model_for_upstream)
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "ok",
                          usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key))
 

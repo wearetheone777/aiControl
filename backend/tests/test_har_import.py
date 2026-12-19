@@ -139,6 +139,19 @@ def test_login_page_and_tracking_params_are_not_mistaken_for_the_api():
     assert "utm_" not in dump(d["template"])
 
 
+def test_nonstandard_port_and_referer_credentials_are_preserved_safely():
+    referer_secret = "referer-code-9f8e7d6c"
+    har = {"log": {"entries": [
+        entry("GET", f"https://{HOST}:8443/api/user/self", resp=USER,
+              headers=[*AUTH, ("Referer", f"https://{HOST}:8443/app?token={referer_secret}#frag")]),
+    ]}}
+    d = har_import.draft(har)
+    assert d["template"]["base_url"] == f"https://{HOST}:8443"
+    assert d["template"]["headers"]["Referer"] == f"https://{HOST}:8443/app"
+    assert referer_secret not in dump(d)
+    assert any("Referer" in note and "已移除" in note for note in d["notes"])
+
+
 def test_form_body_and_body_credentials():
     har = {"log": {"entries": [
         entry("POST", f"https://{HOST}/api/checkin", resp={"code": 0, "msg": "ok"},

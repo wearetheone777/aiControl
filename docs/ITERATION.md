@@ -20,7 +20,7 @@
 
 - 日期：2026-12-19
 - 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续、F08、F79 补、F05 补 已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1187 项**
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1190 项**
 - 本机复跑（2026-12-19 08:55 前后，ZCode 的 Git Bash）：**1158 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
@@ -78,7 +78,8 @@
   - F68 macOS 专项自检：doctor 读取用户钥匙串 / 默认钥匙串配置，尝试列举桌面 / 文稿 / 下载目录，命令失败或被 TCC 拒绝时给修复提示；`tests/test_doctor.py` 新增 4 项。
   - F97 一次性浏览器登录档案：成功、取消、超时或窗口关闭后删除浏览器 profile；安卓宿主流程无后端档案时不触碰目录；`tests/test_login.py` 新增 2 项。
   - F98 自定义 Webhook 签名与节流：可选 HMAC-SHA256、原始 JSON 字节签名、时间戳与签名头、Secret 加密脱敏；同地址最小间隔命中后按剩余秒数排异步重发，失败请求归还窗口且并发不重复发；`tests/test_webhook_signature.py` 6 项。
-- 验证证据：相关回归 122 / 123 / 19 / 101 / 120 / 125 项通过；最终全量 1186 passed / 1 failed，唯一失败是文档已记录的 PowerShell 调用 WSL bash 路径问题（汇总退出码 1；不是本轮代码回归）；临时数据目录 + headless 浏览器冒烟 `tools/verify_p0.py` 12/12、`tools/verify_p1.py` 30/30、`tools/verify_p14.py` 12/12，隔离 multi 实例上 `tools/verify_docker.py` 10/10、`tools/verify_panel.py` 13/13 通过（临时目录已清理）；临时目录 `app.cli doctor` 14 项检查、0 失败。
+  - 代码审查修复：模型冷却使用路由改写后的规范上游模型，流式成功不再清掉其他模型冷却；托盘平台行减少后可重新挂回；HAR 保留非标准 HTTPS 端口并清除 Referer 的查询串 / 片段。新增 3 项 Python 回归，`cargo test` 2 项通过。
+- 验证证据：相关回归 122 / 123 / 19 / 101 / 120 / 125 项通过；审查修复相关 Python 回归 88 项、Rust `cargo test` 2 项通过；最终全量 1189 passed / 1 failed，唯一失败是文档已记录的 PowerShell 调用 WSL bash 路径问题（汇总退出码 1；不是本轮代码回归）；临时数据目录 + headless 浏览器冒烟 `tools/verify_p0.py` 12/12、`tools/verify_p1.py` 30/30、`tools/verify_p14.py` 12/12，隔离 multi 实例上 `tools/verify_docker.py` 10/10、`tools/verify_panel.py` 13/13 通过（临时目录已清理）；临时目录 `app.cli doctor` 14 项检查、0 失败。
 - 未验证 / 遗留：未用真实 QQ 开放平台机器人向群 / 单聊 / 频道发送；主动消息权限和平台最新错误码需真实凭据联调。F53 的主动模型配额探测仍需要真实账号额度。
 
 ### 第四轮（2026-12-19 04:05 起）
