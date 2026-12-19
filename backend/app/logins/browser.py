@@ -193,7 +193,10 @@ class BrowserCookieFlow(LoginFlow):
 
         def writable(func, target, _exc):
             try:
-                os.chmod(target, stat.S_IWRITE)
+                mode = stat.S_IREAD | stat.S_IWRITE
+                if os.path.isdir(target):
+                    mode |= stat.S_IEXEC
+                os.chmod(target, mode)
             except OSError:
                 pass
             func(target)

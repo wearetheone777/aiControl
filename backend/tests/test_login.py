@@ -9,6 +9,7 @@ import os
 import re
 import socket
 import ssl
+import stat
 import threading
 import time
 import urllib.parse
@@ -248,7 +249,9 @@ def test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close(tmp_p
     cancelled = BrowserCookieFlow("https://example.test/login", tmp_path / "cancel", {"sid": "example.test"},
                                   dict, launch=lambda url: None, cookies=lambda: [])
     cancelled.start()
-    (cancelled.profile_dir / "Cookies").write_text("secret", encoding="utf-8")
+    cookie_file = cancelled.profile_dir / "Cookies"
+    cookie_file.write_text("secret", encoding="utf-8")
+    cookie_file.chmod(stat.S_IREAD)
     cancelled.cancel()
     assert not (tmp_path / "cancel").exists()
     cancelled.close()                                  # 幂等
