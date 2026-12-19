@@ -20,7 +20,7 @@
 
 - 日期：2026-12-19
 - 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续、F08、F79 补、F05 补 已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1158 项**
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1167 项**
 - 本机复跑（2026-12-19 08:55 前后，ZCode 的 Git Bash）：**1158 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
@@ -28,6 +28,7 @@
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **F21 QQ 官方机器人** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：`notifier.py` 新增 `QqBotChannel`，AppID + AppSecret 换令牌并按 AppID / Secret 指纹缓存；群 / 单聊 / 频道三类目标；401 或失效码清缓存重试一次；网络和 4xx/5xx 沿用现有通知重试分类。设置项校验、Secret 与目标 ID 加密脱敏。`tests/test_qq_bot_channel.py` 9 项，相关回归 122 项；全量 1166 passed / 1 项已知 WSL bash 环境失败。未验证：真实 QQ 开放平台凭据与主动消息权限。
 - [x] **F13 七态结果机** — P1 / S — 已完成（2026-12-19）：`app/services/result_state.py` 收七态，账号总览 / 账号列表 / 积分中心 / 批量签到进度弹窗统一徽标，限流带「N 分钟」与到点时间、页面里每 30 秒就地刷新。`tests/test_result_states.py` 27 项 + 浏览器冒烟 8 项（REAL-WORLD 第 62 条）。
 - [x] **F14 当日守卫 + 窗口轮询** — P1 / S — 已完成（2026-12-19）：`AdapterResult.checkin_after` 承载平台给的绝对开窗时刻，随动作单元 / 记录明细落库；`plan_retry(..., opens_at)` 在阶梯、冷却、开窗三者里取最晚，窗口越过当天截止就不再补。`tests/test_checkin_window.py` 11 项 + 浏览器冒烟 11 项（REAL-WORLD 第 63 条）。
 - [x] **F16 age-based 续期** — P1 / S — 已完成（2026-12-19）：`accounts.credential_issued_at` + `credential_service.patrol`，满 15 天主动续、每 6 小时巡视（均可调，0 = 关闭），客户端托管的账号跳过。`tests/test_credential_patrol.py` 12 项 + 设置页冒烟 7 项（REAL-WORLD 第 64 条）。
@@ -63,6 +64,14 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第五轮（2026-12-19 17:04 起）
+
+- 进行中：从 `FEATURE-BACKLOG.md` 继续挑不依赖真实凭据 / 真机的 ❌ / 🟡 项推进。
+- 完成：
+  - F21 QQ 官方机器人：新增第 14 个通知渠道，三类目标、访问令牌缓存 / 失效重取、错误分类、设置校验与脱敏；`tests/test_qq_bot_channel.py` 9 项。
+- 验证证据：通知相关 122 项通过；全量 1166 passed / 1 failed，唯一失败是文档已记录的 PowerShell 调用 WSL bash 路径问题（汇总退出码 1；不是本轮代码回归）。
+- 未验证 / 遗留：未用真实 QQ 开放平台机器人向群 / 单聊 / 频道发送；主动消息权限和平台最新错误码需真实凭据联调。
 
 ### 第四轮（2026-12-19 04:05 起）
 

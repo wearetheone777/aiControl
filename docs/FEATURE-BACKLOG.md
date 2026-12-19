@@ -52,7 +52,7 @@
 | 签到通道 | HTTP、客户端代发（wbipc）、CDP 接管、界面点击（GUI 坐标）、浏览器兜底（系统 Edge/Chrome 页面内 fetch + 豆包点击适配器）；`ChainedAdapter` 自动回退 |
 | 验证码/风控 | 不做人机验证自动破解；遇到质询页只识别 + 等待上限 + 通知人工；`11-128` 整池冷却、`11140` 标记受限 |
 | 任务调度 | cron 任务、启停、执行日志、阶梯补跑、重启补跑、WorkManager（Android）；定时备份（本机密钥） |
-| 通知 | 13 个渠道（邮件 / 飞书 / 企微群机器人 / 企业微信应用 / 钉钉 / PushPlus / Server酱 / Bark / Telegram / Discord / Slack / ntfy / Webhook）、事件去重、日报、测试发送 |
+| 通知 | 14 个渠道（邮件 / 飞书 / 企微群机器人 / 企业微信应用 / 钉钉 / PushPlus / Server酱 / Bark / Telegram / Discord / Slack / ntfy / QQ 官方机器人 / Webhook）、事件去重、日报、测试发送 |
 | 积分 | 每日余额快照、7/14/30 天趋势、过期预警、规则估算、积分流水、CSV 导出（流水 / 签到记录） |
 | 成长中心 | WorkBuddy 9 项（任务领奖、小程序任务、活动任务、礼包补偿、旅行、Buddy 盲盒、补登卡、连登兑换、开盲盒）；写请求上限；不可逆项默认只查不做 |
 | API 网关 | `/gateway/v1` 四路由（chat/completions、messages、responses、models）；池：WorkBuddy / Trae / Qoder / CodeArts / 百度搭子；5 种选号策略；冷却熔断、会话粘连、主/子 Key（日限额、账号白名单）、用量 P50/P95；请求日志筛选分页、Token 用量透视（含缓存）、账号池健康面板 |
@@ -107,7 +107,7 @@
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
 | F20 | 真实渠道发送核对（邮件 / 飞书 / 企业微信等） | 🟡 有实现，有真实凭据未核对 | Sitoi/dailycheckin、ggzhzc | P0 | S | 需要用户提供至少一个真实渠道；核对各渠道的请求格式与响应判定，补发送失败告警 |
-| F21 | 更多通知渠道：QQ 官方机器人、Bark 分组、企业微信应用消息、钉钉加签、Discord/Slack | 🟡 已加 Discord / Slack / 企业微信应用消息（access_token 缓存到快过期，失效自动重取重发一次）/ ntfy，Bark 分组可配（`bark_group`），共 13 个渠道；钉钉加签此前已有；QQ 官方机器人未做。新渠道全部只有本地回放验证，没有对真实端点发过请求，各平台错误码按记忆里的接口形状写的回放、未对照最新文档 | Sitoi、ggzhzc | P2 | S | 2026-12-18 完成，tests/test_notify_channels_extra.py 50 项 |
+| F21 | 更多通知渠道：QQ 官方机器人、Bark 分组、企业微信应用消息、钉钉加签、Discord/Slack | ✅ Discord / Slack / 企业微信应用消息 / ntfy / QQ 官方机器人均已接入，共 14 个渠道；QQ 官方机器人用 AppID + AppSecret 换取访问令牌，按 AppID 缓存、Secret 变更后重取，发送遇 401 或失效码时清缓存重试一次；群 / 单聊走 v2 OpenID 接口，频道走频道消息接口，消息截到 2000 字，应用凭据与目标 ID 加密落库且不回显。验收：`tests/test_qq_bot_channel.py` 9 项 + `tests/test_notify_channels_extra.py` 50 项 + 通知相关 122 项回归。未验证：没有真实 QQ 开放平台机器人凭据，未向真实群 / 单聊 / 频道发送；主动消息权限与平台当前错误码需真机联调核对 | Sitoi、ggzhzc | P2 | S | 2026-12-19 完成 |
 | F22 | 通知内容增强：签到资产与收益趋势、连登天数、下次执行时间 | ✅ 日报新增：近 7 天积分进出（获得 / 消耗 / 净，窗口内无流水不出行）、最长连登（今天已签账号里 streak_days 最大且 >1）、下一次任务（启用任务里最早的 next_run；有更早的 retry_at 时写「等待补跑」）；原有的今日积分 / 需要处理 / 即将过期汇总保留 | king78big、NextAgentX | P2 | S | 2026-12-18 完成，tests/test_report_extra.py 5 项（含多用户按 owner 隔离） |
 | F23 | 异常红牌告警 + 失败原因日志（账号级、一次告警后静默） | ✅ | DewellNaa、ggzhzc | — | — | 已有 `no_session`/`restricted`/`checkin_failed` 去重 |
 | F24 | 通知渠道真实发送失败时的重试与降级 | ✅ 瞬时错误同步重试一次（3ad78e6）+ 面板手动重发；异步重试已做：瞬时失败自动排 5 分钟后的重发（最多 2 次，4xx 配置类不排），成功直接转 sent 并清排队，面板显示「自动重试 n/2」 | Sitoi | P2 | S | 验收：tests/test_notify_retry.py 8 项 |

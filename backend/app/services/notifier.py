@@ -669,9 +669,81 @@ class NtfyChannel(Channel):
         return "ntfy 消息已发送"
 
 
+# QQ 官方机器人：AppID + AppSecret 换 access_token；群 / 单聊走 v2 OpenID 接口，频道走频道消息接口。
+# token 有效期内按 AppID 缓存，Secret 改了会重新换；发送返回 token 失效类错误时重取并重发一次。
+_QQ_TOKEN_API = "https://bots.qq.com/app/getAppAccessToken"
+_QQ_API = "https://api.sgroup.qq.com"
+_QQ_TOKENS: dict = {}         # app_id → [access_token, 过期时刻, secret 的指纹]
+_QQ_LOCK = threading.Lock()
+_QQ_TOKEN_BAD = (11244, 11245)  # token 无效 / 已过期；发送失败时重新取一次
+
+
+def _qq_error(what: str, status: int, reply: dict, text: str) -> SendError:
+    code = reply.get("code")
+    detail = reply.get("message") or reply.get("msg") or text[:200]
+    where = f"code {code}" if code is not None else f"HTTP {status}"
+    permanent = 400 <= status < 500 and status not in (408, 429)
+    return SendError(f"QQ 机器人{what}（{where}）：{detail}", permanent=permanent)
+
+
+def _qq_token(transport=None) -> str:
+    app_id, secret = settings.get("qq_app_id"), settings.get("qq_client_secret")
+    mark = hashlib.sha256(secret.encode()).hexdigest()[:16]
+    with _QQ_LOCK:
+        cached = _QQ_TOKENS.get(app_id)
+        if cached and cached[2] == mark and cached[1] > time.time():
+            return cached[0]
+        body = {"appId": app_id, "clientSecret": secret}
+        try:
+            status, text, reply = _post(_QQ_TOKEN_API, json_body=body, transport=transport)
+        except Exception as e:
+            raise SendError(f"{type(e).__name__}: {e}".replace(secret, "***"), permanent=False) from None
+        _QQ_TOKENS.pop(app_id, None)
+        if status != 200 or not reply.get("access_token"):
+            raise _qq_error("取 access_token 失败", status, reply, text)
+        try:
+            expires = max(int(reply.get("expires_in") or 0) - 60, 0)
+        except (TypeError, ValueError):
+            expires = 0
+        _QQ_TOKENS[app_id] = [reply["access_token"], time.time() + expires, mark]
+        return reply["access_token"]
+
+
+class QqBotChannel(Channel):
+    key, name, icon = "qq_bot", "QQ 官方机器人", "message"
+    hint = "QQ 开放平台机器人：用 AppID / AppSecret 获取令牌，向群、单聊或频道的目标 ID 主动推送"
+    fields = (("qq_app_id", "AppID", "QQ 开放平台机器人页面的 AppID"),
+              ("qq_client_secret", "AppSecret", "QQ 开放平台机器人页面的 AppSecret"),
+              ("qq_target_type", "目标类型", "group（群）/ user（单聊）/ channel（频道），留空为 group"),
+              ("qq_target_id", "目标 ID", "群或用户的 OpenID；频道填频道 ID"))
+    required = ("qq_app_id", "qq_client_secret", "qq_target_id")
+
+    def send(self, msg: dict, transport=None) -> str:
+        kind = settings.get("qq_target_type") or "group"
+        target = urllib.parse.quote(settings.get("qq_target_id"), safe="")
+        path = {"group": f"/v2/groups/{target}/messages", "user": f"/v2/users/{target}/messages",
+                "channel": f"/channels/{target}/messages"}.get(kind)
+        if path is None:
+            raise SendError(f"QQ 机器人目标类型不支持：{kind}", permanent=True)
+        body = {"content": plain(msg)[:2000]}
+        if kind != "channel":
+            body["msg_type"] = 0
+        for retry in range(2):
+            token = _qq_token(transport)
+            status, text, reply = _post(f"{_QQ_API}{path}", json_body=body,
+                                        headers={"Authorization": f"QQBot {token}"}, transport=transport)
+            if 200 <= status < 300:
+                return "QQ 机器人消息已发送"
+            if (status == 401 or reply.get("code") in _QQ_TOKEN_BAD) and not retry:
+                _QQ_TOKENS.pop(settings.get("qq_app_id"), None)
+                continue
+            raise _qq_error("消息发送失败", status, reply, text)
+        raise AssertionError("unreachable")
+
+
 CHANNELS = (EmailChannel(), FeishuChannel(), WecomChannel(), DingTalkChannel(), PushPlusChannel(),
             ServerChanChannel(), BarkChannel(), TelegramChannel(), WebhookChannel(),
-            DiscordChannel(), SlackChannel(), WecomAppChannel(), NtfyChannel())
+            DiscordChannel(), SlackChannel(), WecomAppChannel(), NtfyChannel(), QqBotChannel())
 
 
 def channel(key: str) -> Channel | None:

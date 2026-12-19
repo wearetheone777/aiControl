@@ -351,9 +351,11 @@ def test_notify_api_lists_new_channels(client, wire):
     fake = wire({("POST", "/my-topic"): [(200, {"id": "abc"})]})
     cfg = client.get("/api/notify/config").json()
     keys = [c["key"] for c in cfg["channels"]]
-    assert keys == ["email", "feishu", "wecom", "dingtalk", "pushplus", "serverchan", "bark", "telegram", "webhook", *NEW_KEYS]
-    assert [(c["name"], c["icon"], c["configured"]) for c in cfg["channels"][-4:]] == [
-        ("Discord", "message", False), ("Slack", "inbox", False), ("企业微信应用", "users", False), ("ntfy", "bell", False)]
+    assert keys == ["email", "feishu", "wecom", "dingtalk", "pushplus", "serverchan", "bark", "telegram", "webhook",
+                    *NEW_KEYS, "qq_bot"]
+    assert [(c["name"], c["icon"], c["configured"]) for c in cfg["channels"][-5:]] == [
+        ("Discord", "message", False), ("Slack", "inbox", False), ("企业微信应用", "users", False),
+        ("ntfy", "bell", False), ("QQ 官方机器人", "message", False)]
     # 没配置的渠道：测试发送记 skipped
     r = client.post("/api/notify/test", json={"channel": "discord"}).json()
     assert (r["ok"], r["data"]["status"]) == (False, "skipped")
