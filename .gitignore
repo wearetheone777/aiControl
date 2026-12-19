@@ -53,3 +53,4 @@ desktop.ini
 .vscode/
 *.iml
 backend/tests/.testdata-panel/
+backend/tests/.testdata-caps/

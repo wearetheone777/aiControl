@@ -96,9 +96,13 @@ function gatewaySettings(state) {
       <div id="gw-routes">${routes.length ? routes.map(([model, target]) => {
         const pool = typeof target === 'string' ? target : (target.pool || '');
         const up = typeof target === 'string' ? '' : (target.model || '');
+        const caps = typeof target === 'string' ? ''
+          : [target.context_length && `ctx=${target.context_length}`, target.max_output_tokens && `out=${target.max_output_tokens}`,
+             target.reasoning && 'reasoning'].filter(Boolean).join(' ');
         return `<div class="field-row" data-route-row><input data-rm value="${esc(model)}" placeholder="公开模型名" maxlength="60">
           <input data-rp value="${esc(pool)}" placeholder="池，如 workbuddy" maxlength="20">
-          <input data-ru value="${esc(up)}" placeholder="上游模型名（可空）" maxlength="60"></div>`;
+          <input data-ru value="${esc(up)}" placeholder="上游模型名（可空）" maxlength="60">
+          <input data-rc value="${esc(caps)}" placeholder="能力（可空）ctx=128k out=8k reasoning" maxlength="60"></div>`;
       }).join('') : ''}</div>
       <div class="form-foot"><span class="hint">改完点保存；下一批请求就按新设置选号。</span>
         <button class="btn" type="button" data-act="gw-add-route">${Icon('zap', 13)}加一条路由</button>
@@ -405,8 +409,10 @@ async function saveGateway(btn) {
     const model = row.querySelector('[data-rm]').value.trim();
     const pool = row.querySelector('[data-rp]').value.trim().toLowerCase();
     const upstream = (row.querySelector('[data-ru]')?.value || '').trim();
-    if (!model || (!pool && !upstream)) return;
-    routes[model] = upstream ? { ...(pool ? { pool } : {}), model: upstream } : pool;
+    const caps = (row.querySelector('[data-rc]')?.value || '').trim();
+    if (!model || (!pool && !upstream && !caps)) return;
+    routes[model] = { ...(pool ? { pool } : {}), ...(upstream ? { model: upstream } : {}), ...(caps ? { caps } : {}) };
+    if (Object.keys(routes[model]).length === 1 && pool) routes[model] = pool;   // 只填了池，保持字符串写法
   });
   body.gateway_model_routes = routes;
   try {

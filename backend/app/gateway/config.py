@@ -50,6 +50,68 @@ DEFAULTS = {
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 
+# F40 补 能力字段：模型路由条目上可声明「这个公开模型名」的上下文窗口 / 最大输出 / 是否推理模型，
+# /v1/models 据此带出。只作展示，不参与选号、不改写请求、不计费；数字支持 128k 这种千位写法。
+_CAPS_CONTEXT = {"ctx", "context", "context_length"}
+_CAPS_OUTPUT = {"out", "output", "max_output", "max_output_tokens", "max_tokens"}
+_CAPS_REASONING = {"reasoning", "reason", "think", "thinking"}
+_CAPS_LIMITS = {"context_length": 10_000_000, "max_output_tokens": 1_000_000}
+
+
+def clean_route_caps(value) -> dict:
+    """把面板传来的能力串解析成归一化字段：{context_length?, max_output_tokens?, reasoning?}。
+
+    接受字符串（空白分隔，如「ctx=128k reasoning out=8k」）或已经归一化的 dict。无法识别的项抛
+    ValueError（接口回 422）。只放声明过的字段，没声明的键根本不出现。
+    """
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        # 已经归一化的 dict（备份导入、API 直接传）：只认三个能力键，其它键（pool / model）不是能力，跳过
+        tokens = []
+        if value.get("context_length") is not None:
+            tokens.append(f"ctx={value['context_length']}")
+        if value.get("max_output_tokens") is not None:
+            tokens.append(f"out={value['max_output_tokens']}")
+        if value.get("reasoning"):
+            tokens.append("reasoning")
+    elif isinstance(value, str):
+        tokens = value.replace("，", " ").replace(",", " ").split()
+    else:
+        raise ValueError("能力要写成「ctx=128k reasoning out=8k」这样的串")
+    out: dict = {}
+    for token in tokens:
+        if not token:
+            continue
+        name, sep, raw = token.partition("=")
+        name = name.strip().lower()
+        if not sep:
+            if name in _CAPS_REASONING:
+                out["reasoning"] = True
+                continue
+            raise ValueError(f"能力「{token}」不认识，可用：ctx=… / out=… / reasoning")
+        num = raw.strip().lower().replace("_", "").replace(",", "")
+        factor = 1
+        if num.endswith("k"):
+            factor, num = 1000, num[:-1]
+        try:
+            amount = int(num) * factor
+        except ValueError:
+            raise ValueError(f"能力「{token}」的数不是整数") from None
+        if amount <= 0:
+            raise ValueError(f"能力「{token}」要大于 0")
+        if name in _CAPS_CONTEXT:
+            key = "context_length"
+        elif name in _CAPS_OUTPUT:
+            key = "max_output_tokens"
+        else:
+            raise ValueError(f"能力「{token}」不认识，可用：ctx / context、out / max_output、reasoning")
+        if amount > _CAPS_LIMITS[key]:
+            raise ValueError(f"能力「{token}」超出上限 {_CAPS_LIMITS[key]}")
+        out[key] = amount
+    return out
+
+
 def clean_extra_headers(value) -> dict:
     """校验并归一化自定义出站头：必须是 {头名: 值} 的对象（也接受 JSON 字符串），头名是 RFC 7230 token，
     值必须是字符串且不能有换行（防止把一条头拆成两条、伪造请求头）。"""
@@ -130,11 +192,14 @@ def update(body: dict) -> dict:
                 if isinstance(target, dict):
                     pool = str(target.get("pool") or "").strip().lower()
                     upstream = str(target.get("model") or "").strip()
-                    if not pool and not upstream:
+                    # 能力可以走 "caps" 声明串，也可以已经在条目上平铺（备份导入、API 直接传归一化形状）
+                    caps = clean_route_caps(target["caps"] if "caps" in target else target)
+                    caps = {k: v for k, v in caps.items() if k in ("context_length", "max_output_tokens", "reasoning")}
+                    if not pool and not upstream and not caps:
                         continue
                     if pool and pool not in KNOWN_POOLS:
                         raise ValueError(f"模型路由「{name}」的池不认识：{pool}")
-                    routes[name] = ({"pool": pool} if pool else {}) | ({"model": upstream} if upstream else {})
+                    routes[name] = ({"pool": pool} if pool else {}) | ({"model": upstream} if upstream else {}) | caps
                 else:
                     pool = str(target).strip().lower()
                     if not pool:
@@ -251,6 +316,14 @@ def public() -> dict:
     return {"settings": snapshot(), "strategies": STRATEGIES, "cross_domain": CROSS_DOMAIN,
             "defaults": DEFAULTS, "ranges": RANGES,
             "pools": DEFAULT_POOL_ORDER, "loopback": listen_is_loopback()}
+
+
+def route_caps(model: str) -> dict:
+    """公开模型名声明的能力字段（F40 补，供 /v1/models 带出）；没声明就是空 dict。"""
+    target = (get("gateway_model_routes") or {}).get(str(model or "").strip())
+    if not isinstance(target, dict):
+        return {}
+    return {key: target[key] for key in ("context_length", "max_output_tokens", "reasoning") if key in target}
 
 
 def route_for(model: str) -> dict:

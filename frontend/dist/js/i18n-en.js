@@ -1206,7 +1206,8 @@ window.AIC_I18N_EN = {
     "云端备份": "Cloud backups",
     "云端保留份数要在 1–60 之间": "Copies to keep must be a whole number from 1 to 60",
     "用选中的云端备份还原？确定 = 只补本机没有的账号和设置；勾了「还原时覆盖本机」则是整库覆盖，当前的账号、设置、自定义平台与网关 Key 会被替换。": "Restore from the selected cloud backup? OK = only add accounts and settings this device is missing; with “Overwrite this device when restoring” ticked the whole library is replaced, including accounts, settings, custom platforms and gateway keys.",
-"网关开关与选号策略是整台设备的设置，多用户下由管理员修改。": "The gateway switch and routing strategy are device-wide settings; in multi-user mode only an administrator can change them."
+"网关开关与选号策略是整台设备的设置，多用户下由管理员修改。": "The gateway switch and routing strategy are device-wide settings; in multi-user mode only an administrator can change them.",
+    "能力（可空）ctx=128k out=8k reasoning": "Capabilities (optional): ctx=128k out=8k reasoning"
   },
   "pattern": [
     [

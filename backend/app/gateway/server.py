@@ -157,7 +157,7 @@ def _model_list(key=None) -> list[dict]:
         if owner_name and not keys.allows_pool(key, owner_name):
             continue
         out.append({"id": name, "object": "model", "created": int(time.time()),
-                    "owned_by": owner_name or "gateway"})
+                    "owned_by": owner_name or "gateway", **gw.route_caps(name)})
     out = [item for item in out
            if keys.allows_model(key, item["id"], item["owned_by"] if item["owned_by"] in upstreams.available_pools() else "")]
     # 子 Key 显式列出的模型名（不含通配）即使没有可用账号也列出来，客户端能看到自己能调什么

@@ -647,7 +647,8 @@ const ACT = {
     const box = document.getElementById('gw-routes');
     box.insertAdjacentHTML('beforeend', '<div class="field-row" data-route-row><input data-rm placeholder="公开模型名" maxlength="60">'
       + '<input data-rp placeholder="池，如 workbuddy" maxlength="20">'
-      + '<input data-ru placeholder="上游模型名（可空）" maxlength="60"></div>');
+      + '<input data-ru placeholder="上游模型名（可空）" maxlength="60">'
+      + '<input data-rc placeholder="能力（可空）ctx=128k out=8k reasoning" maxlength="60"></div>');
     box.lastElementChild.querySelector('[data-rm]').focus();
   },
   'gw-toggle-key': el => withLoading(el, async () => {
