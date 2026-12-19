@@ -35,6 +35,7 @@ from app.logins import cdp, installation, manager
 from app.logins import qoder as qoder_login
 from app.logins.base import FAILED, OK, PENDING, LoginError, LoginFlow
 from app.logins.browser import BrowserCookieFlow, cookie_matches
+from app.logins.host import HostedCookieFlow
 from app.logins.cdp import Cdp, WebSocket
 from app.logins.qoder import QoderLoginFlow, build_login_url as qoder_login_url, make_pair
 from app.logins.trae import TraeLoginFlow, build_login_url, parse_callback
@@ -240,7 +241,40 @@ def test_cookie_flow_waits_for_login_cookies(tmp_path):
     state["cookies"].append({"name": "bce-user-info", "value": "\"csrf\"", "domain": ".baidu.com"})
     done = flow.poll()
     assert (done["status"], done["credential"]) == (OK, {"n": 2})
-    assert (tmp_path / "profile").is_dir()
+    assert not (tmp_path / "profile").exists()        # F97：登录后删掉一次性浏览器档案
+
+
+def test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close(tmp_path):
+    cancelled = BrowserCookieFlow("https://example.test/login", tmp_path / "cancel", {"sid": "example.test"},
+                                  dict, launch=lambda url: None, cookies=lambda: [])
+    cancelled.start()
+    (cancelled.profile_dir / "Cookies").write_text("secret", encoding="utf-8")
+    cancelled.cancel()
+    assert not (tmp_path / "cancel").exists()
+    cancelled.close()                                  # 幂等
+
+    timed = BrowserCookieFlow("https://example.test/login", tmp_path / "timeout", {"sid": "example.test"},
+                              dict, launch=lambda url: None, cookies=lambda: [])
+    timed.start()
+    timed.deadline = 0
+    assert timed.poll()["status"] == "failed"
+    assert not (tmp_path / "timeout").exists()
+
+    closed = BrowserCookieFlow("https://example.test/login", tmp_path / "closed", {"sid": "example.test"},
+                               dict, launch=lambda url: None, cookies=lambda: [])
+    closed.start()
+    closed.close()
+    assert not (tmp_path / "closed").exists()
+
+
+def test_hosted_cookie_flow_has_no_backend_profile_to_delete(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    keep = tmp_path / "must-survive"
+    keep.mkdir()
+    flow = HostedCookieFlow("https://example.test/login", {"sid": "example.test"}, dict)
+    assert flow.profile_dir is None
+    flow.close()
+    assert keep.is_dir() and tmp_path.is_dir()
 
 
 def test_cookie_domain_must_match():

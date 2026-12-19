@@ -203,7 +203,7 @@
 | F94 | 本地加密保险库（DPAPI 保护的主密码） | 🟡 Fernet + `.secret.key` 已有 | TraeWorkAssistant | P2 | M | 可选：密钥落盘用 OS 凭据保护（当前 `.secret.key` 明文文件） |
 | F95 | 凭据脱敏日志白名单（写盘前脱敏 token/JWT/Bearer） | ✅ 运行日志在写盘和进缓冲之前统一脱敏（`runlog.redact`）：JWT、Bearer / Basic、敏感键的值（查询串 / JSON / k=v）、Cookie / Authorization 头、PEM 私钥、32 位以上的十六进制与 base64 长串一律换成 ***；cron、URL 路径、短 ID 这些普通文本不动。只作用于运行日志这一个出口，任务执行日志与通知记录没有过这套脱敏 | NextAgentX、tslshuli | P1 | S | 2026-12-19 完成，tests/test_runlog.py 里 18 组脱敏用例 + 写盘后回读文件确认不含原令牌 |
 | F96 | 写请求日上限与不可逆动作只查不做 | ✅ | 88lin、qingzhu | — | — | 成长中心已有 |
-| F97 | 隐私授权窗口（隔离一次性浏览器会话） | 🟡 有每账号独立 profile | CreditDaddy | P2 | S | 浏览器登录用一次性 profile，登录后清理 |
+| F97 | 隐私授权窗口（隔离一次性浏览器会话） | ✅ 每个账号独立 profile；浏览器登录窗口在成功、取消、超时、窗口提前关闭时都会删除该 profile（Windows 只读文件先改权限再删，结束进程最多等两轮；路径为根目录 / 点目录时不删），安卓宿主应用内登录没有后端档案、显式跳过。验收：`tests/test_login.py` 2 项 + 浏览器登录 / 宿主登录 / B 档适配器回归 120 项。未验证：没有用真实 Chrome / Edge 观察进程退出后的实际删除，只通过假启动与临时档案回放 | CreditDaddy | P2 | S | 2026-12-19 完成 |
 | F98 | 回调签名 / 外部联动（Webhook 回调、配额卡推送） | ❌ | CreditDaddy | P2 | L | 可选：向外部面板推送配额卡，带签名与限流 |
 
 ### 3.10 端形态与打包

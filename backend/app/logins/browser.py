@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -61,7 +63,8 @@ class BrowserCookieFlow(LoginFlow):
                  launch=None, cookies=None, settle_urls=(), settle_cookie=None, navigate=None):
         super().__init__(wait)
         self.url = url
-        self.profile_dir = Path(profile_dir)
+        # 宿主应用内登录没有后端可见的档案目录；空串不能变成 Path(".")，否则收尾清理会误删当前目录
+        self.profile_dir = Path(profile_dir) if str(profile_dir or "") else None
         self.want = dict(want)
         self._extract = extract
         self._launch = launch        # 测试里换成空函数
@@ -75,6 +78,8 @@ class BrowserCookieFlow(LoginFlow):
         self._missing = list(self.want)
 
     def start(self) -> None:
+        if self.profile_dir is None:
+            raise LoginError("浏览器登录缺少配置目录")
         exe = find_browser()
         if self._launch is None and not exe:
             raise LoginError("没找到 Chrome 或 Edge：浏览器登录只在装了它们的电脑上可用，手机上请手填凭据")
@@ -173,4 +178,31 @@ class BrowserCookieFlow(LoginFlow):
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
         super().close()
+        self._cleanup_profile()
+
+    def _cleanup_profile(self) -> None:
+        """登录流程结束后删掉一次性浏览器档案；失败时最多重试三次，不留下取消 / 超时的 Cookie。"""
+        path = self.profile_dir
+        if path is None or path == Path(".") or len(path.parts) < 3:
+            return
+
+        def writable(func, target, _exc):
+            try:
+                os.chmod(target, stat.S_IWRITE)
+            except OSError:
+                pass
+            func(target)
+
+        for _ in range(3):
+            if not path.exists():
+                return
+            try:
+                shutil.rmtree(path, onerror=writable)
+                return
+            except OSError:
+                time.sleep(0.05)
