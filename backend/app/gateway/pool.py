@@ -242,6 +242,9 @@ def on_upstream_error(pool: str, account_id: int, status: int, code: str = "", r
             applied = _next_failure(pool, account_id, "auth", DEFAULT_COOLDOWN)
             return {"switch": True, "disable": False, "expire": True, "alert": "no_session",
                     "cooldown": applied, "retryable": True}
+        if balance_exhausted:
+            applied = _next_failure(pool, account_id, BALANCE_EXHAUSTED, _until_morning())
+            return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
         if status == 429:
             # Retry-After 钳在 [60 秒, 7 天]：上游给 0 或给一个离谱的值都不该照单全收
             seconds = float(retry_after or DEFAULT_COOLDOWN)
@@ -258,9 +261,6 @@ def on_upstream_error(pool: str, account_id: int, status: int, code: str = "", r
             _next_failure(pool, account_id, "restricted", 24 * 3600)
             return {"switch": True, "disable": True, "alert": "restricted", "cooldown": 24 * 3600,
                     "retryable": False}
-        if balance_exhausted:
-            applied = _next_failure(pool, account_id, BALANCE_EXHAUSTED, _until_morning())
-            return {"switch": True, "disable": False, "alert": "", "cooldown": applied, "retryable": True}
         if code == "empty" or status == 599:
             applied = _next_failure(pool, account_id, "empty", DEFAULT_COOLDOWN)
             return {"switch": True, "disable": False, "alert": "gateway_empty", "cooldown": applied,

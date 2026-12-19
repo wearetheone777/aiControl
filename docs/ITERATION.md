@@ -20,7 +20,7 @@
 
 - 日期：2026-12-19
 - 分支：`dev`，最新提交见 `git log -1`（第四轮进行中：F74、F73 补、F76 补 / 补二、F11 补、F100、F12 后续、F08、F79 补、F05 补 已入）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1178 项**
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1179 项**
 - 本机复跑（2026-12-19 08:55 前后，ZCode 的 Git Bash）：**1158 passed，退出码 0**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮与第二轮（`REAL-WORLD-VERIFICATION.md` 第 55–61 条）
 
@@ -72,9 +72,9 @@
 - 进行中：从 `FEATURE-BACKLOG.md` 继续挑不依赖真实凭据 / 真机的 ❌ / 🟡 项推进。
 - 完成：
   - F21 QQ 官方机器人：新增第 14 个通知渠道，三类目标、访问令牌缓存 / 失效重取、错误分类、设置校验与脱敏；`tests/test_qq_bot_channel.py` 9 项。
-  - F53 模型级限流：429 改为只冷却「账号 × 模型」，成功只清本次模型，会话粘连不绕过；健康面板显示逐模型倒计时，重启仍保留，手动复活清账号与模型冷却，账号测活只清账号级；`tests/test_gateway_model_limits.py` 7 项。
+  - F53 模型级限流：普通 429 改为只冷却「账号 × 模型」，余额耗尽仍按账号；成功只清本次模型，会话粘连不绕过；健康面板显示逐模型倒计时，重启仍保留，手动复活清账号与模型冷却，账号测活只清账号级；`tests/test_gateway_model_limits.py` 8 项。
   - F68 macOS 专项自检：doctor 读取用户钥匙串 / 默认钥匙串配置，尝试列举桌面 / 文稿 / 下载目录，命令失败或被 TCC 拒绝时给修复提示；`tests/test_doctor.py` 新增 4 项。
-- 验证证据：通知相关 122 项、模型限流与网关联动 123 项、doctor / i18n 19 项通过；最终全量 1177 passed / 1 failed，唯一失败是文档已记录的 PowerShell 调用 WSL bash 路径问题（汇总退出码 1；不是本轮代码回归）。
+- 验证证据：相关回归 122 / 123 / 19 / 101 项通过；最终全量 1178 passed / 1 failed，唯一失败是文档已记录的 PowerShell 调用 WSL bash 路径问题（汇总退出码 1；不是本轮代码回归）。
 - 未验证 / 遗留：未用真实 QQ 开放平台机器人向群 / 单聊 / 频道发送；主动消息权限和平台最新错误码需真实凭据联调。F53 的主动模型配额探测仍需要真实账号额度。
 
 ### 第四轮（2026-12-19 04:05 起）

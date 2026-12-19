@@ -700,7 +700,8 @@ def _qq_token(transport=None) -> str:
             raise SendError(f"{type(e).__name__}: {e}".replace(secret, "***"), permanent=False) from None
         _QQ_TOKENS.pop(app_id, None)
         if status != 200 or not reply.get("access_token"):
-            raise _qq_error("取 access_token 失败", status, reply, text)
+            error = _qq_error("取 access_token 失败", status, reply, text)
+            raise SendError(str(error).replace(secret, "***"), permanent=error.permanent)
         try:
             expires = max(int(reply.get("expires_in") or 0) - 60, 0)
         except (TypeError, ValueError):
@@ -737,7 +738,8 @@ class QqBotChannel(Channel):
             if (status == 401 or reply.get("code") in _QQ_TOKEN_BAD) and not retry:
                 _QQ_TOKENS.pop(settings.get("qq_app_id"), None)
                 continue
-            raise _qq_error("消息发送失败", status, reply, text)
+            error = _qq_error("消息发送失败", status, reply, text)
+            raise SendError(str(error).replace(token, "***"), permanent=error.permanent)
         raise AssertionError("unreachable")
 
 

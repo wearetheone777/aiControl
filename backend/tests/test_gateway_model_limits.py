@@ -62,6 +62,15 @@ def test_other_errors_still_cool_the_whole_account():
     assert candidates("model-a") == [] and candidates("model-b") == []
 
 
+def test_balance_exhausted_429_cools_the_whole_account_not_just_one_model():
+    aid = account()
+    decision = pool.on_upstream_error("workbuddy", aid, 429, code="balance", balance_exhausted=True, model="model-a")
+    assert "scope" not in decision
+    assert pool.account_ready(aid)[0] is False
+    assert pool.model_ready(aid, "model-b")[0] is True
+    assert candidates("model-b") == []
+
+
 def test_success_clears_only_the_successful_model_and_expired_model_returns():
     aid = account()
     pool.on_upstream_error("workbuddy", aid, 429, model="model-a")

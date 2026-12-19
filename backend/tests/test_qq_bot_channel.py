@@ -97,11 +97,11 @@ def test_invalid_token_is_refreshed_once(wire, status, reply):
 
 def test_token_failure_never_leaks_secret_and_is_permanent_on_4xx(wire):
     fake = wire({("POST", "/app/getAppAccessToken"): [
-        (400, {"code": 10001, "message": "invalid appId or clientSecret"})]})
+        (400, {"code": 10001, "message": "invalid appId or clientSecret qq-secret-value"})]})
     st.update(CONFIG)
     out = notifier.channel("qq_bot").deliver(MSG, event="test")
     assert out["status"] == "failed"
-    assert out["message"] == "QQ 机器人取 access_token 失败（code 10001）：invalid appId or clientSecret"
+    assert out["message"] == "QQ 机器人取 access_token 失败（code 10001）：invalid appId or clientSecret ***"
     assert "qq-secret-value" not in out["message"] and "qq-secret-value" not in last()["error"]
     assert not out.get("retry_scheduled") and len(fake.requests) == 1
 

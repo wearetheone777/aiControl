@@ -355,8 +355,8 @@ def _macos_privacy(checks: list[dict], *, platform_name: str | None = None, whic
                    home=None, listdir=None) -> None:
     """F68：macOS 钥匙串配置与受保护目录读取权限。
 
-    只用不会弹系统授权框的读取命令；Contents 等受保护目录直接尝试列目录，被 TCC 拒绝时
-    报 warn 并告诉用户去「完全磁盘访问权限 / 文件与文件夹」授权。非 macOS 不添加检查项。
+    security 子命令只读取钥匙串配置，不主动请求解锁；受保护目录直接尝试列目录，由系统
+    按 TCC 决定是否拒绝，被拒时报 warn 并告诉用户去「完全磁盘访问权限 / 文件与文件夹」授权。
     """
     platform_name = sys.platform if platform_name is None else platform_name
     if platform_name != "darwin":
