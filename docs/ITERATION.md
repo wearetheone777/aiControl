@@ -20,15 +20,15 @@
 
 - 日期：2026-12-20
 - 分支：`dev`，最新提交见 `git log -1`（第六轮：F95 补、F48 补已入，详见第 5 节第六轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1334 项**
-- 本机复跑（2026-12-20 第六轮，Git Bash）：**1334 passed，退出码 0**（3 分 13 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1335 项**
+- 本机复跑（2026-12-20 第六轮，Git Bash）：**1335 passed，退出码 0**（3 分 26 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第六轮（`REAL-WORLD-VERIFICATION.md` 第 55–79 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
-- [x] **F95 补 其它出口脱敏** — P1 / S — 已完成（2026-12-20，第六轮）：任务执行日志、动作记录、签到记录、通知（落库的正文与失败原因、实际发到渠道的内容）、网关请求日志在落库 / 外发前过同一套 `runlog.redact`（整包结构用 `redact_deep`）。`tests/test_redact_exits.py` 8 项。
+- [x] **F95 补 其它出口脱敏** — P1 / S — 已完成（2026-12-20，第六轮）：任务执行日志、动作记录、签到记录、通知（落库的正文与失败原因、实际发到渠道的内容）、网关请求日志在落库 / 外发前过同一套 `runlog.redact`（整包结构用 `redact_deep`）。`tests/test_redact_exits.py` 9 项。
 - [x] **F48 补 推理档位归一** — P1 / S — 已完成（2026-12-20，第六轮）：三种入口的推理档位归一成 `ChatRequest.effort`（none / low / medium / high），Qoder 上游带上；WorkBuddy / Trae / CodeArts 不默认加。`tests/test_gateway_effort.py` 123 项。
 - [ ] **F42 补 关联风控冷却按出口分组** — P1 / M — 第六轮派子代理做了半截没并入。下一轮直接按这个设计做：触发点收敛到 `proxy_service.on_restricted(account_id)`（网关 `pool.on_upstream_error` 的 restricted 分支、`server._mark(..., "restricted")`、`pool.probe_account` / `sweep_probe`、签到侧 `cs.mark_restricted`；401 / 429 / 余额不足不触发）；兄弟账号 = 同平台、同 `proxy_id`、启用、未删除、不是触发者自己，且代理当前实际生效（`for_account` 非 None）；**直连账号不归组**（本机直连就是用户自己的网络，一个号受限就全停等于整体不可用）；时长设置 `proxy_group_cooldown_minutes`（默认 30，0 = 关闭）；状态放 `gateway_state["group"]`（账号 id → until / reason / by / proxy_id / platform），`account_ready` / `candidates` / `pick` / `health` 都当不可选，`revive_account` 整组解除，`probe_account` 成功只清自己，同一触发者在冷却没到期前再判受限不续时。半成品补丁（只改了 `pool.py` / `settings.py`，未经测试、触发函数还没写）留在本机 `.zcode/patches/f42-group-cooldown-wip.patch`，仅供参考。
 - [ ] **F40 补 `/v1/models` 能力字段** — S — 模型路由表按公开模型名给出倍率 / 上下文等能力字段并在 `/v1/models` 里带上（纯新增字段，不改既有字段）。
@@ -78,7 +78,7 @@
 
 - 背景：用户把项目开发全权交给 Agent 一小时（不用逐项决策），要求一小时后用定时任务汇报。仍按 AGENTS.md 红线执行：不 push、不改 CI / 发布、不加依赖、不改既有对外字段；需要拍板的条目（第 4.2 节）照旧不碰。
 - 完成：
-  - F95 补 各出口脱敏（`services/runlog.py` 的 `redact_deep`、`task_service._log`、`runner._unit_finish` / `_save`、`checkin_service._record_detail` / `_outcome`、`notifier._insert` / `_record` / `deliver`、`gateway/usage.record`）：平台返回的错误文字进任务执行日志、动作记录、签到记录、通知（落库 + 外发 + 发送失败原因）、网关请求日志之前都过 `runlog.redact`；通知发送失败的判定仍看原始错误文本。`tests/test_redact_exits.py` 8 项。提交 `bdfa311`。
+  - F95 补 各出口脱敏（`services/runlog.py` 的 `redact_deep`、`task_service._log`、`runner._unit_finish` / `_save`、`checkin_service._record_detail` / `_outcome`、`notifier._insert` / `_record` / `deliver`、`gateway/usage.record`）：平台返回的错误文字进任务执行日志、动作记录、签到记录、通知（落库 + 外发 + 发送失败原因）、网关请求日志之前都过 `runlog.redact`；通知发送失败的判定仍看原始错误文本。`tests/test_redact_exits.py` 8 项。提交 `bdfa311`。随后核查其余出口：只有任务收尾的 `results_json`（内存里 unit 的 detail、单账号异常兜底的 message）还漏着，补上并加 1 项用例（`tests/test_redact_exits.py` 共 9 项）；抽奖记录 / 审计日志 / 网关冷却状态 / 登录流程逐个看过，平台凭据到不了。
   - F48 补 推理档位归一（`gateway/internal.py` 的 `effort_of` / `ChatRequest.effort`、`upstreams/qoder.py` 的 `build_body`、`upstreams/base.py` 模块头说明）：子代理在隔离的 detached worktree 里实现，主控审查后 cherry-pick（`0f509d4`）；子代理没来得及提交的测试文件由主控核对后补上（`46782cd`，`tests/test_gateway_effort.py` 28 个用例函数、参数化后 123 项）。
   - 审计报告核实后修复 2 项（工作区里并行工具产出的 `docs/audit-2026-12-20/`，只核实了标「高」又和本轮改动相关的两条，其余没有核实）：运行日志轮转改按编码后的字节数算（原来 `tell()` 是字节、`len(line)` 是字符，中文多的日志能把 2 MB 上限撑到三倍；`tests/test_runlog.py` 新增 1 项）；`POST /gateway/v1/messages/count_tokens` 对非法 JSON 回 400 而不是 500（`tests/test_gateway.py` 新增 1 项）。
   - 文档：README（运行日志脱敏范围、推理档位说明、测试数）、BACKLOG（F95 / F48 补验收、F78 改 ✅、基线测试数、第 6 节界面语言描述）、本文件。
