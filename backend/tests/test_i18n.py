@@ -288,6 +288,10 @@ assert.strictEqual(t('3 成功 / 1 失败'), '3 succeeded / 1 failed');
 assert.strictEqual(t('账号 #12 主号'), 'Account #12 主号');                      // 账号名是用户起的，原样留着
 assert.strictEqual(t('积分 · 1 个账号余额未知'), 'points · 1 account(s) with unknown balance');
 assert.strictEqual(t('2026-12-25：1,234 积分过期 · 主号（500）、工作号（734） 等'), '2026-12-25: 1,234 points expire · 主号（500）、工作号（734） etc.');
+// F79 补：顿号接成的列表每段都翻出来才算，否则保持原样（后端长句里恰好有一段认得时不会只翻半句）
+assert.strictEqual(t('登录态检查、签到、余额'), 'Session check, Check in, Balance');
+assert.strictEqual(t('登录失效、被渠道拦截（11-128）、账号没有填凭据这三种情况，改由本机已登录的客户端去签到。'),
+  '登录失效、被渠道拦截（11-128）、账号没有填凭据这三种情况，改由本机已登录的客户端去签到。');
 """, "utf-8")
     out = subprocess.run([NODE, str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert out.returncode == 0, out.stderr
