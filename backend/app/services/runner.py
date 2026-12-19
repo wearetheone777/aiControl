@@ -22,7 +22,7 @@ from ..adapters import registry
 from ..adapters.base import (GROWTH_ITEMS, OK_RESULTS, SETTLED_RESULTS, TERMINAL_RESULTS, UNSUPPORTED,
                              AdapterResult)
 from ..adapters.factory import REAL_ADAPTERS
-from . import channel_service
+from . import channel_service, runlog
 from . import checkin_service as cs
 from . import growth_policy
 from .locks import account_lock
@@ -75,7 +75,7 @@ def _retry_seconds(res) -> int:
 
 def _unit_finish(unit: dict, res) -> dict:
     unit.update(result=res.result, gained_points=int(res.gained_points or 0), writes=int(res.writes or 0),
-                code=str(res.code or ""), message=res.message, retry_after=_retry_seconds(res),
+                code=str(res.code or ""), message=runlog.redact(res.message), retry_after=_retry_seconds(res),
                 checkin_after=str(res.checkin_after or ""),
                 detail={key: res.detail[key] for key in _DETAIL_KEYS if key in res.detail})
     return unit
@@ -111,7 +111,7 @@ def _save(a, existing, todays: str, action: str, target: str, name: str, res, at
         earlier = [*(old.get("earlier") or []), *(old.get("notes") or [])]
         if earlier:
             detail["earlier"] = earlier[-12:]
-    detail.update(message=res.message, retry_after=_retry_seconds(res), name=name)
+    detail.update(message=runlog.redact(res.message), retry_after=_retry_seconds(res), name=name)
     if res.checkin_after:
         detail["checkin_after"] = res.checkin_after
     gained, writes = int(res.gained_points or 0), int(res.writes or 0)
@@ -137,7 +137,9 @@ def _save(a, existing, todays: str, action: str, target: str, name: str, res, at
                   "gained_points": (existing["gained_points"] if existing else 0) + gained,
                   "writes": (existing["writes"] if existing else 0) + writes,
                   "attempts": attempts, "code": str(res.code or ""),
-                  "detail_json": json.dumps(detail, ensure_ascii=False), "finished_at": db.now()}
+                  # F95 补：notes / failures 这些明细也来自平台返回，整包脱敏后再落库
+                  "detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False),
+                  "finished_at": db.now()}
         if existing:
             sets = ", ".join(f"{key} = ?" for key in values)
             c.execute(f"UPDATE action_records SET {sets} WHERE id = ?", (*values.values(), existing["id"]))

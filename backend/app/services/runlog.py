@@ -6,6 +6,11 @@
 
 为什么脱敏集中在 handler 里做：错误信息、请求地址、异常栈里经常带着令牌（JWT、access_token=…、Authorization 头），
 各个调用点各记各的迟早会漏。写盘前统一过一遍 redact()，磁盘上和内存缓冲里都只有脱敏后的文本。
+
+同一套 redact() 也用在其它几个出口上（F95 补）：平台返回的错误文字（适配器的 message / detail）除了进运行日志，
+还会落进任务执行日志、动作记录、签到记录、通知记录并经通知渠道发到外部、进网关请求日志——这几处都在各自
+落库 / 外发之前过一遍，见 task_service._log、runner._save、checkin_service._record_detail、notifier._insert / deliver、
+gateway/usage.record。
 """
 from __future__ import annotations
 
@@ -86,6 +91,18 @@ def redact(text) -> str:
     text = _KV_PLAIN.sub(lambda m: m.group("pre") + "***", text)
     text = _HEX.sub("***", text)
     return _OPAQUE.sub("***", text)
+
+
+def redact_deep(value):
+    """F95 补：给要整包落库 / 外发的结构用（动作记录的 detail、通知的 card）——字符串逐个 redact()，
+    字典 / 列表 / 元组递归进去，键名和其它类型的值不动。已经脱敏过的再过一遍也不会变。"""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {key: redact_deep(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_deep(item) for item in value]
+    return value
 
 
 def log_dir() -> Path:

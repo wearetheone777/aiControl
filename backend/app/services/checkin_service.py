@@ -18,7 +18,7 @@ from ..adapters.base import OK_RESULTS, TERMINAL_RESULTS
 from ..adapters.credentials import merge_update
 from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 from ..serialize import account as account_json
-from . import account_identity, channel_service, result_state
+from . import account_identity, channel_service, result_state, runlog
 from . import settings as settings
 from .locks import account_lock
 
@@ -124,12 +124,12 @@ def _record_detail(res, platform_name: str) -> dict:
         detail["retry_after"] = res.retry_after
     if res.checkin_after:
         detail["checkin_after"] = res.checkin_after
-    return detail
+    return runlog.redact_deep(detail)      # F95 补：这张表经 /api/checkins 原样返回、也进备份，整包脱敏
 
 
 def _outcome(base: dict, res, gained: int = 0, before: int = 0, after: int = 0, attempts: int = 1) -> dict:
     return {**base, "result": res.result, "gained_points": gained, "points_before": before,
-            "points_after": after, "message": res.message, "code": res.code, "attempts": attempts,
+            "points_after": after, "message": runlog.redact(res.message), "code": res.code, "attempts": attempts,
             "retry_after": res.retry_after, "checkin_after": res.checkin_after}
 
 

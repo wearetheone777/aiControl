@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 
 from .. import config, db
+from ..services import runlog
 
 RETENTION_DAYS = 90
 
@@ -29,7 +30,7 @@ def record(pool: str, model: str, account_id, key_id, protocol: str, stream: boo
     data = {
         "ts": db.now(), "pool": pool, "model": model, "account_id": account_id, "key_id": key_id,
         "protocol": protocol, "stream": 1 if stream else 0, "status": status, "code": str(code or "")[:40],
-        "error": str(error or "")[:300],
+        "error": runlog.redact(str(error or ""))[:300],      # F95 补：上游回的错误文字可能带着请求地址
         "input_tokens": int(usage.get("input") or 0), "output_tokens": int(usage.get("output") or 0),
         "cached_tokens": int(usage.get("cached") or 0), "credits": float(usage.get("credits") or 0),
         "ms": int(ms or 0), "ttft_ms": int(ttft_ms or 0)}

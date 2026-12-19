@@ -28,7 +28,7 @@ from email.mime.text import MIMEText
 
 from .. import config, db
 from ..adapters import registry
-from . import device, settings
+from . import device, runlog, settings
 
 TRANSPORT = None      # 测试里换成 httpx.MockTransport
 # 飞书卡片标题栏、邮件标题的颜色
@@ -176,15 +176,15 @@ def _insert(c, channel: str, msg: dict, status: str, error: str, key: str, retry
     cur = c.execute(
         "INSERT INTO notifications (channel, level, title, payload, status, error, event, dedup_key, sent_at, "
         "retry_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (channel, msg["level"], msg["title"], plain(msg)[:500], status, error[:500], msg.get("event", ""), key,
-         _stamp(status), retry_at))
+        (channel, msg["level"], msg["title"], runlog.redact(plain(msg))[:500], status, runlog.redact(error)[:500],
+         msg.get("event", ""), key, _stamp(status), retry_at))
     return int(cur.lastrowid)
 
 
 def _record(channel: str, msg: dict, status: str, error: str, key: str, row_id: int | None = None,
             retry_at: str | None = None) -> None:
     if row_id:
-        changes = {"status": status, "error": error[:500], "sent_at": _stamp(status)}
+        changes = {"status": status, "error": runlog.redact(error)[:500], "sent_at": _stamp(status)}
         if status == "failed":
             changes["retry_at"] = retry_at
         elif status in ("sent", "skipped"):
@@ -316,7 +316,9 @@ class Channel:
     def deliver(self, msg: dict, *, event: str = "", dedup_key: str = "", row_id: int | None = None,
                 transport=None) -> dict:
         """发一条并落一条记录。没配置记 skipped，不报错（面板里能看到）。"""
-        msg = {**msg, "event": event}
+        # F95 补：标题 / 正文行里有平台返回的错误文字，card / html 是它们拼出来的——发出去之前整条脱敏。
+        # 落库的 payload / error 在 _insert / _record 里各自脱敏；发送失败的判定仍看原始错误文本。
+        msg = runlog.redact_deep({**msg, "event": event})
         if not self.configured():
             note = f"{self.name}未配置"
             _record(self.key, msg, "skipped", note, dedup_key, row_id)
@@ -345,7 +347,8 @@ class Channel:
             # 瞬时失败排一次 5 分钟后的自动重发（配置类错误排了也白发；重发次数用尽后不再排）
             retry_at = None if permanent else _async_retry_at(row_id, retry_after or ASYNC_RETRY_SECONDS)
             _record(self.key, msg, "failed", error, dedup_key, row_id, retry_at=retry_at)
-            return {"ok": False, "status": "failed", "message": error, "retry_scheduled": bool(retry_at)}
+            return {"ok": False, "status": "failed", "message": runlog.redact(error),
+                    "retry_scheduled": bool(retry_at)}
         _record(self.key, msg, "sent", "", dedup_key, row_id)
         return {"ok": True, "status": "sent", "message": note}
 

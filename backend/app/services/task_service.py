@@ -64,8 +64,9 @@ def task_running(task_id: int) -> bool:
 
 
 def _log(run_id: int, line: str) -> None:
+    # F95 补：执行日志里带着适配器回的错误文字（请求地址的查询串里可能就有令牌），落库前和运行日志过同一套脱敏
     db.execute("UPDATE task_runs SET log = log || ? WHERE id = ?",
-                      (f"[{config.now():%H:%M:%S}] {line}\n", run_id))
+                      (f"[{config.now():%H:%M:%S}] {runlog.redact(line)}\n", run_id))
 
 
 def _iso(value: datetime | None) -> str | None:
