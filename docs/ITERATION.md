@@ -18,16 +18,21 @@
 
 ## 3. 当前基线（每轮更新）
 
-- 日期：2026-12-19
-- 分支：`dev`，最新提交见 `git log -1`（第五轮进行中：F21、F42、F68、F97、F98 等已入，详见第 5 节第五轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1201 项**
-- 本机复跑（2026-12-19 第五轮，PowerShell）：**1200 passed / 1 failed**。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第五轮（`REAL-WORLD-VERIFICATION.md` 第 55–79 条，每轮记录见第 5 节）
+- 日期：2026-12-20
+- 分支：`dev`，最新提交见 `git log -1`（第六轮：F95 补、F48 补已入，详见第 5 节第六轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1332 项**
+- 本机复跑（2026-12-20 第六轮，Git Bash）：**1332 passed，退出码 0**（3 分 43 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第六轮（`REAL-WORLD-VERIFICATION.md` 第 55–79 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **F95 补 其它出口脱敏** — P1 / S — 已完成（2026-12-20，第六轮）：任务执行日志、动作记录、签到记录、通知（落库的正文与失败原因、实际发到渠道的内容）、网关请求日志在落库 / 外发前过同一套 `runlog.redact`（整包结构用 `redact_deep`）。`tests/test_redact_exits.py` 8 项。
+- [x] **F48 补 推理档位归一** — P1 / S — 已完成（2026-12-20，第六轮）：三种入口的推理档位归一成 `ChatRequest.effort`（none / low / medium / high），Qoder 上游带上；WorkBuddy / Trae / CodeArts 不默认加。`tests/test_gateway_effort.py` 123 项。
+- [ ] **F42 补 关联风控冷却按出口分组** — P1 / M — 第六轮派子代理做了半截没并入。下一轮直接按这个设计做：触发点收敛到 `proxy_service.on_restricted(account_id)`（网关 `pool.on_upstream_error` 的 restricted 分支、`server._mark(..., "restricted")`、`pool.probe_account` / `sweep_probe`、签到侧 `cs.mark_restricted`；401 / 429 / 余额不足不触发）；兄弟账号 = 同平台、同 `proxy_id`、启用、未删除、不是触发者自己，且代理当前实际生效（`for_account` 非 None）；**直连账号不归组**（本机直连就是用户自己的网络，一个号受限就全停等于整体不可用）；时长设置 `proxy_group_cooldown_minutes`（默认 30，0 = 关闭）；状态放 `gateway_state["group"]`（账号 id → until / reason / by / proxy_id / platform），`account_ready` / `candidates` / `pick` / `health` 都当不可选，`revive_account` 整组解除，`probe_account` 成功只清自己，同一触发者在冷却没到期前再判受限不续时。半成品补丁（只改了 `pool.py` / `settings.py`，未经测试、触发函数还没写）留在本机 `.zcode/patches/f42-group-cooldown-wip.patch`，仅供参考。
+- [ ] **F40 补 `/v1/models` 能力字段** — S — 模型路由表按公开模型名给出倍率 / 上下文等能力字段并在 `/v1/models` 里带上（纯新增字段，不改既有字段）。
+- [ ] **审计报告核实** — 读工作区里 `docs/audit-2026-12-20/`（并行工具产出的审计报告，未提交），逐条对照代码核实，站得住的修掉、不成立的写明理由。
 - [x] **F21 QQ 官方机器人** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：`notifier.py` 新增 `QqBotChannel`，AppID + AppSecret 换令牌并按 AppID / Secret 指纹缓存；群 / 单聊 / 频道三类目标；401 或失效码清缓存重试一次；网络和 4xx/5xx 沿用现有通知重试分类。设置项校验、Secret 与目标 ID 加密脱敏。`tests/test_qq_bot_channel.py` 9 项，相关回归 122 项；全量 1166 passed / 1 项已知 WSL bash 环境失败。未验证：真实 QQ 开放平台凭据与主动消息权限。
 - [x] **F68 macOS 钥匙串与磁盘权限诊断** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：doctor 读取用户钥匙串 / 默认钥匙串配置，尝试列举桌面 / 文稿 / 下载目录，命令缺失、失败、超时或 TCC 拒绝都给出修复提示；`tests/test_doctor.py` 新增 4 项。未验证：未在真实 macOS 上运行。
 - [x] **F97 一次性浏览器登录档案** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：登录流程结束后删独立 profile，覆盖成功 / 取消 / 超时 / 窗口提前关闭；宿主应用内登录无本地档案时跳过；`tests/test_login.py` 新增 2 项。
@@ -54,7 +59,7 @@
 - [x] **F12 后续：任务执行队列的实时进度** — P2 / M — 已完成（2026-12-19，提交 `8af96ac`）：`POST /api/tasks/{id}/run-stream`（SSE：start → running → result → done），执行仍是同一个 `run_task`（多了可选的进度回调）；点「停止」或断开后手上那一项跑完就停、运行记录照常收尾；结果行带七态字段；前端共用的进度外壳 `pages/progress.js`（批量签到也改用它）。`tests/test_task_stream.py` 24 项 + 浏览器冒烟 63 项（REAL-WORLD 第 75 条）。F12 在 BACKLOG 里是 ✅。
 - [x] **手机宽度下账号页横向溢出** — P2 / S — 已修（`51f7534` 并入：窄屏操作按钮组换行、表格只在自身滚动）。2026-12-19 04:16 复核：390px 视口下账号页 `scrollWidth` = 视口宽（380），没有元素伸出右边，截图核对；只看了浅色主题。
 
-（队列空了：从 `FEATURE-BACKLOG.md` 里再挑无需真实条件的 ❌ / 🟡 项，先追加到本节再开工。）
+（以上做完后：从 `FEATURE-BACKLOG.md` 里再挑无需真实条件的 ❌ / 🟡 项，先追加到本节再开工。还不依赖真实条件的候选：F06 档期月历、F19 邀请任务只读展示、F89 迁移格式——都要先确认平台接口形状。）
 
 ### 4.2 第二梯队：开工前必须先问用户
 
@@ -68,6 +73,18 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第六轮（2026-12-20 00:15 起，用户授权自主开发一小时）
+
+- 背景：用户把项目开发全权交给 Agent 一小时（不用逐项决策），要求一小时后用定时任务汇报。仍按 AGENTS.md 红线执行：不 push、不改 CI / 发布、不加依赖、不改既有对外字段；需要拍板的条目（第 4.2 节）照旧不碰。
+- 完成：
+  - F95 补 各出口脱敏（`services/runlog.py` 的 `redact_deep`、`task_service._log`、`runner._unit_finish` / `_save`、`checkin_service._record_detail` / `_outcome`、`notifier._insert` / `_record` / `deliver`、`gateway/usage.record`）：平台返回的错误文字进任务执行日志、动作记录、签到记录、通知（落库 + 外发 + 发送失败原因）、网关请求日志之前都过 `runlog.redact`；通知发送失败的判定仍看原始错误文本。`tests/test_redact_exits.py` 8 项。提交 `bdfa311`。
+  - F48 补 推理档位归一（`gateway/internal.py` 的 `effort_of` / `ChatRequest.effort`、`upstreams/qoder.py` 的 `build_body`、`upstreams/base.py` 模块头说明）：子代理在隔离的 detached worktree 里实现，主控审查后 cherry-pick（`0f509d4`）；子代理没来得及提交的测试文件由主控核对后补上（`46782cd`，`tests/test_gateway_effort.py` 28 个用例函数、参数化后 123 项）。
+  - 文档：README（运行日志脱敏范围、推理档位说明、测试数）、BACKLOG（F95 / F48 补验收、F78 改 ✅、基线测试数、第 6 节界面语言描述）、本文件。
+- 验证证据：开工基线 `python -m pytest tests -q` → 1201 passed（Git Bash，退出码 0，3 分 20 秒）；F95 受影响子集 275 项通过；F48 在 worktree 里网关回归 250 项通过；两项并入后全量 **1332 passed（退出码 0，3 分 43 秒）**。本轮没有改前端，没跑浏览器冒烟。
+- 过程记录：两个子代理各因「模型繁忙」中断两次。F48 的第二次中断前已留下实现提交和测试文件，审查后采纳；F42 的只写了 `pool.py` / `settings.py` 的半截（触发函数没写、没测试），不并入，补丁存档、设计要点写进第 4 节。
+- 未验证 / 遗留：F95 补只有回放验证（真实 Trae 适配器 + 回放器抛带令牌的连接异常），没有在真实断网、真实通知渠道上看过；别名等用户数据长得像密钥时在这些出口也会被抹成 `***`；抽奖记录、登录流程这些出口没有逐一过一遍（切换器日志走运行日志、已脱敏）。F48 补：真实 Qoder 上游对 low / medium / high 的实际表现没有真实账号核对，WorkBuddy / Trae / CodeArts 是否接受推理档位参数未知；openai 入口带 `minimal` / `xhigh` / 大写档位时，发往 Qoder 的值从原样变成归一后的 `low` / `high`。工作区里另有一个不是本轮产生的 `docs/audit-2026-12-20/`（审计报告，并行工具的产物），没有提交、没有处理。
+- 下一轮：F42 补 关联冷却按出口分组（设计见第 4 节）；F40 补 `/v1/models` 能力字段；逐条核实审计报告。
 
 ### 第五轮（2026-12-19 17:04 起）
 
@@ -139,6 +156,9 @@
 - **D5** 需要拍板或真实条件的条目进第 4.2 节，不阻塞第 4.1 节推进。
 - **D6（2026-12-19）** F14 不做"按墙上时钟主动拦截"的守卫（那种写法会让既有 Qoder 用例按运行时段时绿时红，且开窗时间只是猜的），改成由适配器回报绝对开窗时刻 `checkin_after`，补跑按它排；`checkin_after` 一律存不带时区的本地时间，和 `config.now` / 记录里的时间同一口径。
 - **D7（2026-12-19）** 旧 `codex/autonomous-dev-20261218` 分支不整提交合并（会把当前功能回退），只抽取 F42 代理主体、404 模型错误修正等未覆盖改动，按当前架构补测试后删除旧分支。
+- **D8（2026-12-20）** 自主开发时子代理只在 detached worktree 里干活、小步提交，主控审查后 cherry-pick；中断后先看 worktree 里留下了什么再决定接手还是重做，没有测试的半成品不并入核心路径（选号 / 冷却）。
+- **D9（2026-12-20）** 推理档位只往有证据的 Qoder 上游带；WorkBuddy / Trae / CodeArts 没有联调证据前不往请求体里加 `reasoning_effort` 一类字段，认不出的档位值不回 400。
+- **D10（2026-12-20）** 脱敏落在「出口」而不是适配器：任务执行日志、动作 / 签到记录、通知（落库 + 外发）、网关请求日志各自在落库 / 外发前过 `runlog.redact`；通知发送失败的判定仍看原始错误文本。
 
 ## 7. 已知坑（踩过的，别再踩）
 
@@ -158,6 +178,9 @@
 - **本机 git 可能报 `unable to parse command-line config`**：环境里 `GIT_CONFIG_COUNT=10` 但缺 `GIT_CONFIG_VALUE_0`（2026-12-19 05:05 起，来自宿主环境），每条 git 命令前加 `GIT_CONFIG_COUNT=0` 即可；不要去改系统环境变量。
 - **托盘菜单不要整份重建**（F73 补）：Windows 上 tray-icon 是拿着 `HMENU` 调 `TrackPopupMenu` 弹菜单的，不持有菜单的引用；`TrayIcon::set_menu` 换菜单时旧菜单被销毁，正好开着的右键菜单句柄就悬空了。改用常驻的菜单项 `set_text`、子菜单里 `append` / `remove`（`Menu` 只有 `append` / `prepend` / `remove`，没有 `insert_before`，所以要插在中间的行放进单独的子菜单）。这些调用会转到主线程执行，可以在读后端 stdout 的线程上直接调。
 - **界面文案与英文字典（F79）**：面板代码照旧写中文，英文靠 `frontend/dist/js/i18n.js` 在 DOM 层按 `i18n-en.js` 翻。新增 / 修改界面文案后要在字典里补一行（`tests/test_i18n.py` 会报出字典里已经找不到的旧条目）；带插值的句子写成整段匹配的正则样式，别用子串替换；紧跟在数字后面的单位（「积分」「项」）译文要带前导空格。显示用户自己起的名字的地方（账号名、任务名、分组、标签）要加 `data-i18n-skip`。冒烟脚本断言中文文案，开头要先把 `aic_lang` 钉成 `zh` 再刷新。
+- **子代理会因「模型繁忙」中断**（2026-12-20 第六轮，两个子代理各中断两次）：派活时要求在自己的 worktree 里边做边提交；中断后先 `git -C <worktree> log / status` 看留下的东西——有提交和测试的审查后可以采纳，只有半截改动的不并入。续跑一次不成就自己接手，别反复重试。
+- **从仓库根目录跑不了 backend 的 pytest**：根目录没有 `pytest.ini`，要先 `cd backend` 再 `python -m pytest tests -q`（在根目录加 `--rootdir` / `-c` 会报找不到配置）。
+- **`redact` 会动到长得像密钥的普通文字**：32 位以上带数字的 base64 串、`key: xxx` / `token=xxx` 形状的文字在所有脱敏出口（运行日志、执行日志、记录、通知、网关请求日志）都会变成 `***`，用户自己起的别名也不例外；写断言时别拿这种形状当普通文本。
 
 ## 8. 每轮收工清单
 
