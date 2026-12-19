@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 1332 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_channels） |
+| 测试 | 1334 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_channels） |
 
 ---
 
@@ -188,7 +188,7 @@
 | F84 | Docker 多后端/单文件部署、Linux systemd 一键安装 | ✅ `deploy/ai-control.service` 单元模板 + `tools/install_systemd.sh`（建系统用户 / tar 同步代码排除数据与构建产物 / venv 装依赖 / sed 填占位符写 `/etc/systemd/system/ai-control.service` / daemon-reload + enable + restart，支持 `--dir --port --user --data-dir --host --no-start`；`ProtectSystem=full`、`NoNewPrivileges=true`、`PrivateTmp=true`、优雅停机 30s、口令走 `/etc/ai-control.env`） | yreidev、workbuddy2api-hub | P2 | S | 2026-12-18 完成，tests/test_deploy_template.py 2 项 |
 | F85 | 健康检查与探活接口（池健康、队列、调度） | ✅ 公开 `/healthz`（聚合池健康 / 冷却数 / 最近错误码 / 调度器，无敏感字段） | linguo、yreidev | P1 | S | `/healthz` 返回各池可用账号数、冷却数、最近错误；供反向代理/LB 使用 |
 | F86 | 优雅停机与在途请求排空 | ✅ | yreidev | — | — | 已有（uvicorn） |
-| F87 | 数据目录占用 / 日志轮转 / 清理策略 | ✅ 数据占用与清理已做：`maintenance.storage()` 按用途拆分占用（数据库 / 自动备份 / 截图 / 浏览器配置 / 其他）+ 设置页「存储占用与清理」卡片；`maintenance.cleanup()` 一键清理回收站超期账号 / 7 天前截图 / 90 天前网关用量 / 超出的自动备份并回报释放字节数；网关用量此前没有任何调用方清理（prune 未接线），现在启动时清一次（main.py）+ 手动清理；日志文件轮转随 F76 落地（2026-12-19 更正）：运行日志写在 `数据目录/logs/run.log`，2 MB 一轮转、留 3 份，面板「运行日志」页清空时一并删掉；stdout / journald / logcat 照旧 | NextAgentX | P1 | S | 2026-12-18 完成，tests/test_storage_maintenance.py 3 项 |
+| F87 | 数据目录占用 / 日志轮转 / 清理策略 | ✅ 数据占用与清理已做：`maintenance.storage()` 按用途拆分占用（数据库 / 自动备份 / 截图 / 浏览器配置 / 其他）+ 设置页「存储占用与清理」卡片；`maintenance.cleanup()` 一键清理回收站超期账号 / 7 天前截图 / 90 天前网关用量 / 超出的自动备份并回报释放字节数；网关用量此前没有任何调用方清理（prune 未接线），现在启动时清一次（main.py）+ 手动清理；日志文件轮转随 F76 落地（2026-12-19 更正）：运行日志写在 `数据目录/logs/run.log`，2 MB 一轮转、留 3 份（2026-12-20 更正：轮转按编码后的字节数算，此前按字符数算、中文多时文件能超出上限三倍；`tests/test_runlog.py` 有用例），面板「运行日志」页清空时一并删掉；stdout / journald / logcat 照旧 | NextAgentX | P1 | S | 2026-12-18 完成，tests/test_storage_maintenance.py 3 项 |
 | F88 | 诊断包导出（脱敏日志 + doctor 报告 + 配置快照） | ✅ `GET /api/diagnostics/export`（多用户仅管理员）返回 `aicontrol-diagnostics-YYYYMMDD-HHMMSS.zip`：README + doctor.json（自检报告）+ config.json（脱敏配置快照：通知密钥只留 set 标记、邮箱打码、网关 Key 只留元信息不含 hint/hash）+ stats.json（数据表行数 + 平台×状态账号计数，不含别名）+ health.json（`/healthz` 同源）；面板「通知与平台 → 诊断包」一键下载 | NextAgentX | P2 | S | 2026-12-18 完成，tests/test_diagnostics.py 3 项 |
 | F89 | OAuth / 凭据导入导出兼容通用迁移格式 | ❌ | CreditDaddy | P2 | S | 可选：兼容标准 OAuth 迁移 JSON |
 

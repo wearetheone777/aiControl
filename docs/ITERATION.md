@@ -20,8 +20,8 @@
 
 - 日期：2026-12-20
 - 分支：`dev`，最新提交见 `git log -1`（第六轮：F95 补、F48 补已入，详见第 5 节第六轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1332 项**
-- 本机复跑（2026-12-20 第六轮，Git Bash）：**1332 passed，退出码 0**（3 分 43 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1334 项**
+- 本机复跑（2026-12-20 第六轮，Git Bash）：**1334 passed，退出码 0**（3 分 13 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第六轮（`REAL-WORLD-VERIFICATION.md` 第 55–79 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -80,10 +80,11 @@
 - 完成：
   - F95 补 各出口脱敏（`services/runlog.py` 的 `redact_deep`、`task_service._log`、`runner._unit_finish` / `_save`、`checkin_service._record_detail` / `_outcome`、`notifier._insert` / `_record` / `deliver`、`gateway/usage.record`）：平台返回的错误文字进任务执行日志、动作记录、签到记录、通知（落库 + 外发 + 发送失败原因）、网关请求日志之前都过 `runlog.redact`；通知发送失败的判定仍看原始错误文本。`tests/test_redact_exits.py` 8 项。提交 `bdfa311`。
   - F48 补 推理档位归一（`gateway/internal.py` 的 `effort_of` / `ChatRequest.effort`、`upstreams/qoder.py` 的 `build_body`、`upstreams/base.py` 模块头说明）：子代理在隔离的 detached worktree 里实现，主控审查后 cherry-pick（`0f509d4`）；子代理没来得及提交的测试文件由主控核对后补上（`46782cd`，`tests/test_gateway_effort.py` 28 个用例函数、参数化后 123 项）。
+  - 审计报告核实后修复 2 项（工作区里并行工具产出的 `docs/audit-2026-12-20/`，只核实了标「高」又和本轮改动相关的两条，其余没有核实）：运行日志轮转改按编码后的字节数算（原来 `tell()` 是字节、`len(line)` 是字符，中文多的日志能把 2 MB 上限撑到三倍；`tests/test_runlog.py` 新增 1 项）；`POST /gateway/v1/messages/count_tokens` 对非法 JSON 回 400 而不是 500（`tests/test_gateway.py` 新增 1 项）。
   - 文档：README（运行日志脱敏范围、推理档位说明、测试数）、BACKLOG（F95 / F48 补验收、F78 改 ✅、基线测试数、第 6 节界面语言描述）、本文件。
-- 验证证据：开工基线 `python -m pytest tests -q` → 1201 passed（Git Bash，退出码 0，3 分 20 秒）；F95 受影响子集 275 项通过；F48 在 worktree 里网关回归 250 项通过；两项并入后全量 **1332 passed（退出码 0，3 分 43 秒）**。本轮没有改前端，没跑浏览器冒烟。
+- 验证证据：开工基线 `python -m pytest tests -q` → 1201 passed（Git Bash，退出码 0，3 分 20 秒）；F95 受影响子集 275 项通过；F48 在 worktree 里网关回归 250 项通过；两项并入后全量 **1332 passed（退出码 0，3 分 43 秒）**；再加上这两项修复后全量 **1334 passed**（数字见第 3 节）。本轮没有改前端，没跑浏览器冒烟。
 - 过程记录：两个子代理各因「模型繁忙」中断两次。F48 的第二次中断前已留下实现提交和测试文件，审查后采纳；F42 的只写了 `pool.py` / `settings.py` 的半截（触发函数没写、没测试），不并入，补丁存档、设计要点写进第 4 节。
-- 未验证 / 遗留：F95 补只有回放验证（真实 Trae 适配器 + 回放器抛带令牌的连接异常），没有在真实断网、真实通知渠道上看过；别名等用户数据长得像密钥时在这些出口也会被抹成 `***`；抽奖记录、登录流程这些出口没有逐一过一遍（切换器日志走运行日志、已脱敏）。F48 补：真实 Qoder 上游对 low / medium / high 的实际表现没有真实账号核对，WorkBuddy / Trae / CodeArts 是否接受推理档位参数未知；openai 入口带 `minimal` / `xhigh` / 大写档位时，发往 Qoder 的值从原样变成归一后的 `low` / `high`。工作区里另有一个不是本轮产生的 `docs/audit-2026-12-20/`（审计报告，并行工具的产物），没有提交、没有处理。
+- 未验证 / 遗留：F95 补只有回放验证（真实 Trae 适配器 + 回放器抛带令牌的连接异常），没有在真实断网、真实通知渠道上看过；别名等用户数据长得像密钥时在这些出口也会被抹成 `***`；抽奖记录、登录流程这些出口没有逐一过一遍（切换器日志走运行日志、已脱敏）。F48 补：真实 Qoder 上游对 low / medium / high 的实际表现没有真实账号核对，WorkBuddy / Trae / CodeArts 是否接受推理档位参数未知；openai 入口带 `minimal` / `xhigh` / 大写档位时，发往 Qoder 的值从原样变成归一后的 `low` / `high`。工作区里另有一个不是本轮产生的 `docs/audit-2026-12-20/`（审计报告，并行工具的产物），没有提交、没有处理；十份报告里其余的发现（约 150 条，混有存疑项）都没有核实。已核实但还没修的一条：`gateway/config.update` 对 `gateway_enabled` 用 `bool(value)`，脚本传字符串 `"false"` / `"0"` 会被当成开（面板发的是真布尔，所以平时踩不到；下一轮改成只认布尔值、非布尔回 422，并查一遍调用方与既有用例）。
 - 下一轮：F42 补 关联冷却按出口分组（设计见第 4 节）；F40 补 `/v1/models` 能力字段；逐条核实审计报告。
 
 ### 第五轮（2026-12-19 17:04 起）
