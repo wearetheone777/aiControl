@@ -6,6 +6,7 @@ backend/data-restore*/
 backend/tests/.testdata/
 backend/tests/.testdata-multi/
 backend/tests/.testdata-doctor/
+backend/tests/.testdata-global/
 
 # 虚拟环境
 backend/.venv/

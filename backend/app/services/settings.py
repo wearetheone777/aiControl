@@ -30,6 +30,17 @@ BOOL_KEYS = ("sync_enabled", "sync_include_credentials")
 # 也不走通用的设置接口（面板上每个用户都能改自己那份），只由管理员接口 /api/sync/config 保存。
 SYNC_KEYS = frozenset({"sync_url", "sync_username", "sync_last_at", "sync_last_result", "sync_password",
                        "sync_passphrase", "sync_keep", *BOOL_KEYS})
+# 整台设备的设置：由没有 owner 作用域的后台线程 / 网关读取（调度器排自动备份与凭据巡视、网关算关联冷却），
+# 所以固定读写全局那一份（owner 0），不跟着当前请求的用户走。以前管理员在面板保存时写在自己名下，
+# 调度器重启后按全局读不到——多用户模式下定时自动备份重启一次就不再排期。多用户下只有管理员能改。
+GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_patrol_hours", "credential_renew_age_days",
+                         "proxy_group_cooldown_minutes"})
+
+
+def _device_scope():
+    """整台设备的设置固定在全局作用域读写：settings 表受 owner 作用域管辖，作用域激活时 INSERT 的
+    owner_id 会被改写成当前写入者，所以要显式绑到 owner 0。"""
+    return db.owner_scope(None, write_owner=0)
 # 整数键 → 允许的取值范围
 RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critical_days": (0, 3650),
           "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60),
@@ -128,7 +139,14 @@ def get(key: str):
     恰好排在前面的另一个用户的设置；没有作用域时才退回原来的单行查询。
     """
     owner = db.write_owner()
-    if owner is None:
+    if key in GLOBAL_KEYS:
+        with _device_scope():
+            row = db.one("SELECT value FROM settings WHERE key = ? AND owner_id = 0", (key,))
+            if row is None:
+                # 修复前管理员保存时写在自己名下：全局那一份还没有时沿用最近改过的那一条
+                row = db.one("SELECT value FROM settings WHERE key = ? AND owner_id != 0 "
+                             "ORDER BY updated_at DESC, owner_id LIMIT 1", (key,))
+    elif owner is None:
         # 无 owner 作用域（如后台启动早期）按全局设置读，避免跨用户读到别人的配置
         row = db.one("SELECT value FROM settings WHERE key = ? AND owner_id = 0", (key,))
     else:
@@ -229,6 +247,9 @@ def update(patch: dict, include_sync: bool = False) -> dict:
     include_sync=True 才处理 F104 的同步设置（只有管理员接口 /api/sync/config 这么调）；
     其它途径发来的同步键一律忽略，普通用户改不到这台设备的同步配置。
     """
+    if config.AUTH_MODE == "multi" and db.current_owner() is not None:
+        # 多用户模式下普通用户改不到整台设备的设置：表单里带了也只当没带，他自己的通知设置照常保存
+        patch = {key: value for key, value in patch.items() if key not in GLOBAL_KEYS}
     data, plain = {}, {}
     for key in TEXT_KEYS + SECRET_KEYS:
         if key not in patch or patch[key] is None:
@@ -288,10 +309,16 @@ def update(patch: dict, include_sync: bool = False) -> dict:
         owner = db.write_owner()
         if owner is None:
             owner = 0
+        sql = ("INSERT INTO settings (owner_id, key, value, updated_at) VALUES (?, ?, ?, ?) "
+               "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
         with db.tx() as c:
             for key, value in data.items():
-                c.execute(
-                    "INSERT INTO settings (owner_id, key, value, updated_at) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                    (owner, key, json.dumps(value), db.now()))
+                if key in GLOBAL_KEYS:
+                    continue
+                c.execute(sql, (owner, key, json.dumps(value), db.now()))
+        device = {key: value for key, value in data.items() if key in GLOBAL_KEYS}
+        if device:
+            with _device_scope(), db.tx() as c:      # 整台设备的设置写到全局那一份（owner 0）
+                for key, value in device.items():
+                    c.execute(sql, (0, key, json.dumps(value), db.now()))
     return public()

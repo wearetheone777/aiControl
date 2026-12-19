@@ -43,8 +43,9 @@ function eventsCard(cfg) {
         <label class="field">登录凭证提前几天提醒<input name="cred_warn_days" type="number" min="1" max="90" value="${cfg.cred_warn_days}"></label>
         <label class="field">日报发送时间<input name="daily_report_time" type="time" value="${esc(cfg.daily_report_time)}"></label>
         <label class="field">批量签到错峰上限（秒）<input name="checkin_jitter_seconds" type="number" min="0" max="60" value="${cfg.checkin_jitter_seconds ?? 0}"><small class="hint">多账号批量 / 调度签到时，账号之间随机等 1–N 秒；0 = 关闭</small></label>
+        ${AUTH.mode === 'multi' && !isAdmin() ? '' : `
         <label class="field">凭据巡视间隔（小时）<input name="credential_patrol_hours" type="number" min="0" max="168" value="${cfg.credential_patrol_hours ?? 6}"><small class="hint">每隔几小时看一遍凭据；0 = 关闭（改完保存后按新间隔重排）</small></label>
-        <label class="field">续期令牌满几天主动续<input name="credential_renew_age_days" type="number" min="1" max="365" value="${cfg.credential_renew_age_days ?? 15}"><small class="hint">等 accessToken 过期再续风险太大；客户端正在登录的账号不插手</small></label>
+        <label class="field">续期令牌满几天主动续<input name="credential_renew_age_days" type="number" min="1" max="365" value="${cfg.credential_renew_age_days ?? 15}"><small class="hint">等 accessToken 过期再续风险太大；客户端正在登录的账号不插手</small></label>`}
       </div>
       <p class="hint">被限流、网络不通这类还会自动补跑的不算问题，等当天补跑结束仍没成才报。登录凭证只提醒不能自动续期的（凭据里没有续期令牌的）；到点时没开机，日报会在下次启动时补发。</p>
     </div>
@@ -79,9 +80,11 @@ function proxyCard(list, cooldownMinutes) {
         <button class="btn sm primary" data-act="new-proxy">${Icon('zap', 14)}新建代理</button></span></div>
     <div class="card-b">${rows || emptyBlock('还没有代理。新建后在账号详情里绑定到具体账号。', 'link')}
       <p class="hint">代理只接管 HTTP 接口、网关上游与官方抽奖代理；依赖本机客户端窗口或浏览器配置的通道仍使用该客户端的网络。停用或到期后，绑定账号自动回退直连。</p>
-      <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:14px">
-        <label class="field" style="margin:0;max-width:420px">关联冷却（分钟）<input id="proxy-group-cooldown" type="number" min="0" max="10080" step="1" value="${esc(cooldownMinutes ?? 30)}"><small class="hint">账号被平台判为受限时，同平台、同一代理出口的其它账号在网关选号里避让这么久；0 = 关闭。改小或关闭只影响之后新触发的冷却，已经挂着的到点自动恢复，也可以在「API 网关」页手动解除</small></label>
-        <button class="btn sm" type="button" data-act="save-proxy-cooldown">保存关联冷却时长</button>
+      ${AUTH.mode === 'multi' && !isAdmin() ? '' : `
+    <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:14px">
+      <label class="field" style="margin:0;max-width:420px">关联冷却（分钟）<input id="proxy-group-cooldown" type="number" min="0" max="10080" step="1" value="${esc(cooldownMinutes ?? 30)}"><small class="hint">账号被平台判为受限时，同平台、同一代理出口的其它账号在网关选号里避让这么久；0 = 关闭。改小或关闭只影响之后新触发的冷却，已经挂着的到点自动恢复，也可以在「API 网关」页手动解除</small></label>
+      <button class="btn sm" type="button" data-act="save-proxy-cooldown">保存关联冷却时长</button>
+      </div>`}
       </div></div>
   </div>`;
 }
@@ -464,8 +467,8 @@ function backupCard() {
   return `<div class="card">
     <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台 + 网关 Key / 模型路由</span></div>
     <div class="card-b">
-      ${autoBackupBox()}
-      ${syncBox()}
+      ${AUTH.mode === 'multi' && !isAdmin() ? '' : autoBackupBox()}   // 定时自动备份仅管理员可用
+      ${AUTH.mode === 'multi' && !isAdmin() ? '' : syncBox()}      // 云端同步仅管理员可用
       <div class="section-h"><span>口令备份（跨机器搬运）</span></div>
       <label class="field" style="max-width:340px">备份口令<input id="bk-pass" type="password" autocomplete="new-password" placeholder="导出和导入要用同一个口令"></label>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="bk-include-cred" checked>
