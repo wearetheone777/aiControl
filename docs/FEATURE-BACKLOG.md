@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 1335 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_channels） |
+| 测试 | 1396 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels） |
 
 ---
 
@@ -129,7 +129,7 @@
 |---|---|---|---|---|---|---|
 | F40 | 模型路由与别名：`namespace/model` 前缀、模型级映射、默认模型改写 | ✅ 路由表 + 上游模型名改写（f8454af）；`/v1/models` 未带倍率 / 上下文等能力字段 | yreidev、NextAgentX、TraeWorkAssistant | P0 | M | 面板配置"公开模型 → 上游池/模型"映射；`/v1/models` 返回能力字段（倍率、上下文、限流） |
 | F41 | 子 Key 增强：到期时间、月度/总量上限、模型白名单、分组/账号池范围 | ✅ `models` / `pool_scope` / `expires_at` / `total_limit` 已在鉴权与 `/v1/models` 求交 | yreidev、TraeWorkAssistant | P1 | M | `gateway_keys` 加 `models`、`expires_at`、`pool_scope`、`total_limit`；网关鉴权时求交 |
-| F42 | 按号代理：每个账号独立 HTTP/SOCKS5 代理槽、批量导入、连通测试、出口 IP 查看、到期提醒 | 🟡 已合并旧 Codex 分支的代理主体并适配当前架构：加密代理池 CRUD / 批量导入 / 启停 / 出口检测 / 到期待办；账号绑定与 HTTP 适配器、网关上游、官方抽奖代理接线；完整备份携带代理与绑定、不含凭据包不导出；多用户按 owner 隔离。验收：`tests/test_proxies.py` 9 项 + 网关 / 抽奖 / 备份 / i18n 回归。未做：关联风控冷却按出口分组；未连真实代理端点验证 SOCKS5 出口 | yreidev、workbuddy2api-hub | P1 | L | 2026-12-19 从旧分支选择性移植 |
+| F42 | 按号代理：每个账号独立 HTTP/SOCKS5 代理槽、批量导入、连通测试、出口 IP 查看、到期提醒 | 🟡 已合并旧 Codex 分支的代理主体并适配当前架构：加密代理池 CRUD / 批量导入 / 启停 / 出口检测 / 到期待办；账号绑定与 HTTP 适配器、网关上游、官方抽奖代理接线；完整备份携带代理与绑定、不含凭据包不导出；多用户按 owner 隔离。验收：`tests/test_proxies.py` 9 项 + 网关 / 抽奖 / 备份 / i18n 回归。关联冷却按出口分组已做（2026-12-20）：账号被平台判为受限时，同平台、同一代理出口的其它启用账号在网关选号里避让一段时间——设置项 `proxy_group_cooldown_minutes`（默认 30 分钟，0 = 关闭，设置页代理卡片可改）；直连账号不归组；整组一起解除，测活成功只清自己，同一触发者在冷却期内再判受限不续时。验收：`tests/test_proxy_group_cooldown.py` 17 项；面板入口只核对到管理员能看到时长输入框（REAL-WORLD 第 81 条）。未验证：真实代理出口与真实受限事件。未连真实代理端点验证 SOCKS5 出口 | yreidev、workbuddy2api-hub | P1 | L | 2026-12-19 从旧分支选择性移植 |
 | F43 | 主备入口与 HTTPDNS 切换、按入口熔断 | ❌ | yreidev | P2 | M | WorkBuddy / Trae 等多入口域名，上游失败自动切备用入口 |
 | F44 | 上游出站请求头对齐官方客户端（UA、X-IDE-*、设备头、会话 id 形状） | 🟡 已有部分对齐；UA / 头字段可配置这一半有了（2026-12-19 核对） | yreidev、workbuddy2api-panel | P1 | M | 「UA / 头字段可配置」已有：网关设置里的自定义出站请求头（F51 的 `gateway_extra_headers`，`Name: value` 行或 JSON 对象）可以给上游补 UA、X-IDE-* 这类头，不覆盖适配器已设的同名头。没做的：「官方客户端对照」表——要有真实客户端的抓包才能建，各平台默认发的头是否和官方客户端一致没有核对过 |
 | F45 | 会话缓存与粘性增强：客户端无会话 id 时派生稳定会话 id（UUID v7），存盘重启不变，换号先回到历史账号 | 🟡 派生已做：请求没有显式会话标识（`user` / `session_id` / `conversation_id` / `prompt_cache_key`）时，取 `metadata.user_id` / `X-Session-Id` / `X-Conversation-Id` / 系统提示词哈希作线索，HMAC-SHA256(服务端密钥, Key id:本地日期:线索) 填 v7 随机位、时间戳位取当天零点——同一 Key + 同一用户当天 id 完全一致、跨天换号、换 Key 或换用户即不同；粘性会话仍随 `gateway_state` 落盘；没有任何线索时保持原行为（首条用户消息哈希）；显式标识原样使用，跨 Key 共享粘连记录这一点未改 | yreidev | P1 | S | 2026-12-18 完成，tests/test_gateway_session_headers.py（含两个账号的粘连路由） |
@@ -214,7 +214,7 @@
 | F101 | Android 应用内更新 / 版本检查 | ❌ | — | P2 | L | 检测新版本 + 下载 APK + 安装（需 FileProvider） |
 | F102 | Tauri 自动更新与发布流程 | ❌ | yreidev | P2 | L | `tauri-plugin-updater` + 签名密钥 |
 | F103 | macOS 公证（notarization）与正式签名 | ❌ | TraeWorkAssistant | P2 | M | Apple Developer 账号 + 公证脚本 |
-| F104 | 多端数据同步 | ❌ | — | P2 | L | 各端数据独立；可选：WebDAV/S3 加密备份同步 |
+| F104 | 多端数据同步 | 🟡 WebDAV 已做（2026-12-20）：每天本机自动备份之后，把一份口令加密的备份上传到自己的 WebDAV 目录（网盘 / NAS 的通用协议）；换一台设备填同样的地址和同步口令，就能列出云端备份并还原（默认只补本机没有的，勾选后整库覆盖）。只读写自己上传的 `aicontrol-sync-*.json`，目录里别的东西不读不删；云端保留最近 N 份（默认 10）；WebDAV 密码与同步口令加密保存、不回显；多用户下仅管理员。设置页「云端同步（WebDAV）」卡片：保存 / 测试连接 / 立即同步 / 刷新列表 / 还原。验收：`tests/test_sync.py` 37 项（内存版 WebDAV 回放 MKCOL / PUT / GET / DELETE / PROPFIND）+ 面板冒烟 `tools/verify_p14.py` 17/17。未做：S3；未验证：真实 WebDAV 服务、还原到第二台真实设备、英文界面的实际观感 | — | P2 | L | 各端数据独立；可选：WebDAV/S3 加密备份同步 |
 | F105 | 浏览器扩展 / 油猴脚本 | ❌ | — | P2 | M | 捕获当前页面 Cookie / Token 一键导入本地面板 |
 | F106 | 桌面壳托盘常驻与开机自启 | 🟡 Android 开机自启已有，桌面侧可补开机自启 | NextAgentX、TraeWorkAssistant | P2 | S | Tauri `autostart` 插件（用户可选） |
 

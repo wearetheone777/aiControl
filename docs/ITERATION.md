@@ -19,18 +19,20 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第六轮：F95 补、F48 补已入，详见第 5 节第六轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1335 项**
-- 本机复跑（2026-12-20 第六轮，Git Bash）：**1335 passed，退出码 0**（3 分 26 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第六轮（`REAL-WORLD-VERIFICATION.md` 第 55–79 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第七轮：F104 云端同步、F42 补关联冷却、多用户下整台设备的设置归属修复，详见第 5 节第七轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1396 项**
+- 本机复跑（2026-12-20 第七轮，Git Bash）：**1396 passed，退出码 0**（3 分 23 秒）。从 PowerShell 跑时 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 这 1 项会失败——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第七轮（`REAL-WORLD-VERIFICATION.md` 第 55–81 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **多用户下整台设备的设置归属** — P1 / S — 已修（2026-12-20，第七轮）：自动备份时间 / 保留份数、凭据巡视间隔、续期天数、关联冷却时长这几个由调度器 / 网关线程读的键（`settings.GLOBAL_KEYS`）固定读写全局那一份（owner 0）；多用户下普通用户改不到（表单里带了也只当没带，自己的通知设置照常保存），面板上这几处入口、定时自动备份与云端同步两张卡片只给管理员看。`tests/test_settings_global.py` 7 项 + 面板冒烟 `tools/verify_multi_settings.py` 11 项（REAL-WORLD 第 81 条）。
+- [x] **F104 云端同步（WebDAV）** — P2 / L — 已完成到 🟡（2026-12-20，第七轮）：`services/sync_service.py` + `api/sync.py`（配置 / 测试连接 / 立即同步 / 列表 / 还原，仅管理员、进审计），每天自动备份后同步一份口令加密的备份，只读写自己上传的 `aicontrol-sync-*.json`，云端保留最近 N 份。设置页「云端同步（WebDAV）」卡片。`tests/test_sync.py` 37 项 + `tools/verify_p14.py` 17/17。S3 没做，真实 WebDAV 服务未验证。
 - [x] **F95 补 其它出口脱敏** — P1 / S — 已完成（2026-12-20，第六轮）：任务执行日志、动作记录、签到记录、通知（落库的正文与失败原因、实际发到渠道的内容）、网关请求日志在落库 / 外发前过同一套 `runlog.redact`（整包结构用 `redact_deep`）。`tests/test_redact_exits.py` 9 项。
 - [x] **F48 补 推理档位归一** — P1 / S — 已完成（2026-12-20，第六轮）：三种入口的推理档位归一成 `ChatRequest.effort`（none / low / medium / high），Qoder 上游带上；WorkBuddy / Trae / CodeArts 不默认加。`tests/test_gateway_effort.py` 123 项。
-- [ ] **F42 补 关联风控冷却按出口分组** — P1 / M — 第六轮派子代理做了半截没并入。下一轮直接按这个设计做：触发点收敛到 `proxy_service.on_restricted(account_id)`（网关 `pool.on_upstream_error` 的 restricted 分支、`server._mark(..., "restricted")`、`pool.probe_account` / `sweep_probe`、签到侧 `cs.mark_restricted`；401 / 429 / 余额不足不触发）；兄弟账号 = 同平台、同 `proxy_id`、启用、未删除、不是触发者自己，且代理当前实际生效（`for_account` 非 None）；**直连账号不归组**（本机直连就是用户自己的网络，一个号受限就全停等于整体不可用）；时长设置 `proxy_group_cooldown_minutes`（默认 30，0 = 关闭）；状态放 `gateway_state["group"]`（账号 id → until / reason / by / proxy_id / platform），`account_ready` / `candidates` / `pick` / `health` 都当不可选，`revive_account` 整组解除，`probe_account` 成功只清自己，同一触发者在冷却没到期前再判受限不续时。半成品补丁（只改了 `pool.py` / `settings.py`，未经测试、触发函数还没写）留在本机 `.zcode/patches/f42-group-cooldown-wip.patch`，仅供参考。
+- [x] **F42 补 关联风控冷却按出口分组** — P1 / M — 已完成（2026-12-20，第七轮：子代理在隔离的 worktree 里实现并自测，主控审查后并入 `a1143c6` / `ead8abc`；`tests/test_proxy_group_cooldown.py` 17 项）。实现的设计要点：触发点收敛到 `proxy_service.on_restricted(account_id)`（网关 `pool.on_upstream_error` 的 restricted 分支、`server._mark(..., "restricted")`、`pool.probe_account` / `sweep_probe`、签到侧 `cs.mark_restricted`；401 / 429 / 余额不足不触发）；兄弟账号 = 同平台、同 `proxy_id`、启用、未删除、不是触发者自己，且代理当前实际生效（`for_account` 非 None）；**直连账号不归组**（本机直连就是用户自己的网络，一个号受限就全停等于整体不可用）；时长设置 `proxy_group_cooldown_minutes`（默认 30，0 = 关闭）；状态放 `gateway_state["group"]`（账号 id → until / reason / by / proxy_id / platform），`account_ready` / `candidates` / `pick` / `health` 都当不可选，`revive_account` 整组解除，`probe_account` 成功只清自己，同一触发者在冷却没到期前再判受限不续时。（第六轮留下的半成品补丁 `.zcode/patches/f42-group-cooldown-wip.patch` 已用不上。）
 - [ ] **F40 补 `/v1/models` 能力字段** — S — 模型路由表按公开模型名给出倍率 / 上下文等能力字段并在 `/v1/models` 里带上（纯新增字段，不改既有字段）。
 - [ ] **审计报告核实（暂缓）** — 工作区里 `docs/audit-2026-12-20/` 是并行工具产出的审计报告（未提交）。用户已指示开发代理不跟进它（D11），是否处理由用户决定。
 - [x] **F21 QQ 官方机器人** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：`notifier.py` 新增 `QqBotChannel`，AppID + AppSecret 换令牌并按 AppID / Secret 指纹缓存；群 / 单聊 / 频道三类目标；401 或失效码清缓存重试一次；网络和 4xx/5xx 沿用现有通知重试分类。设置项校验、Secret 与目标 ID 加密脱敏。`tests/test_qq_bot_channel.py` 9 项，相关回归 122 项；全量 1166 passed / 1 项已知 WSL bash 环境失败。未验证：真实 QQ 开放平台凭据与主动消息权限。
@@ -73,6 +75,23 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第七轮（2026-12-20 01:25 起，用户授权自主开发第二小时）
+
+- 背景：用户要求「继续下 1 小时」，仍按 AGENTS.md 红线执行（不 push、不改 CI / 发布、不加依赖、不改既有对外字段），一次最多派两个子代理（D11）。这一小时的定时汇报没能建（已经处在定时任务拉起的会话里，系统不允许再建，见第 7 节），改为到点自己交汇报。
+- 完成：
+  - F104 云端同步（WebDAV）：`services/sync_service.py`（MKCOL / PUT / GET / DELETE / PROPFIND 走普通 HTTP 动词，不引库）+ `api/sync.py`（配置 / 测试连接 / 立即同步 / 列表 / 还原，全部仅管理员、进审计）。每天本机自动备份写完后接着同步（两件事分开兜底，同步失败不影响本地备份）；只读写自己上传的 `aicontrol-sync-*.json`，云端保留最近 N 份（默认 10，含义是总共留这么多份）；WebDAV 密码与同步口令加密保存、不回显；同步设置本身不进备份内容（`backup_service.SETTING_KEYS`）。设置页「云端同步（WebDAV）」卡片。`tests/test_sync.py` 37 项；`tools/verify_p14.py` 加 5 项（17/17，全程不联网）。提交 `5c27767`（后端）、`fc41fe8`（面板）。
+  - F42 补 关联冷却按出口分组：子代理在隔离的 worktree 里实现并自测，主控审查、解掉 `settings.py` 的冲突后并入（`a1143c6` 后端、`ead8abc` 面板）。`proxy_service.on_restricted` 收敛触发点，状态放 `gateway_state["group"]`，直连账号不归组，`revive_account` 整组解除。`tests/test_proxy_group_cooldown.py` 17 项。
+  - 多用户下整台设备的设置归属（本轮自查发现的既有缺陷，D13）：管理员在面板保存的自动备份时间 / 保留份数、凭据巡视间隔 / 续期天数、关联冷却时长落在自己名下，调度器重启后按全局读不到——多用户模式下定时自动备份重启一次就不再排期。现在 `settings.GLOBAL_KEYS` 固定读写 owner 0（管理员名下的老行在全局那份出现前沿用，不迁移）；普通用户改不到；面板上这几处入口、定时自动备份与云端同步两张卡片只给管理员看（后两张的接口本来就仅管理员，原先对普通用户也显示，点了会 403）。`tests/test_settings_global.py` 7 项 + 面板冒烟脚本 `tools/verify_multi_settings.py` 11 项。提交 `0233a9a`（修复）、`16d79c9`（冒烟脚本）。
+  - 文档：README（云端同步、关联冷却、测试数、冒烟脚本清单）、BACKLOG（F104 改 🟡、F42 补验收、基线测试数）、REAL-WORLD（第 80、81 条 + 还没验证）、本文件。
+- 验证证据：F104 后端并入后全量 1372 passed（退出码 0）；F42 补并入后相关回归 182 项通过；设置归属修复后全量 **1396 passed（退出码 0，3 分 20 秒）**；面板可见性补齐后再跑一次全量 **1396 passed（退出码 0，3 分 23 秒）**。浏览器（headless Edge/Chrome、临时数据目录）：`tools/verify_p14.py` 17/17；`tools/verify_multi_settings.py` 11 项全过（管理员与普通用户两种登录态各看一遍「通知与平台」页 + 接口层 4 项，REAL-WORLD 第 81 条）。
+- 过程记录：这一小时只派了一个子代理（F42 补），中途也报过一次「模型繁忙」，续跑后做完。英文字典改坏过三次（写进单反斜杠的正则、修正脚本按行首特征找行时覆盖了一条原有正则、漏补前一组的闭合 `]`），每次 `git checkout` 还原该文件后重做（见第 7 节）。中途给普通用户做过「只读显示自动备份安排」，浏览器核对时才发现 `/api/backup/auto` 本来就是仅管理员接口、前提不成立，撤回改成整块不显示。
+- 未验证 / 遗留：
+  - F104：真实 WebDAV 服务没连过（只用内存版回放，各家 PROPFIND 回包与鉴权的差异没核对）；没有在第二台真实设备上还原；英文界面没实际看过；S3 没做。
+  - F42 补：没有真实代理出口与真实受限事件；面板入口只核对到渲染，没有单独点过保存（保存走 `/api/notify/config`，接口层有单测）；子代理另报告一个既有现象（未核实）：httpx 0.29 下账号同时有代理和回放传输时，代理优先、回放传输被绕过。
+  - 设置归属修复：「重启后调度器能读到」是用新建一个调度器重新排期模拟的，没有在真实服务上重启过；安卓 / Docker 多用户部署下没试。
+  - `gateway/config.update` 对 `gateway_enabled` 用 `bool(value)`（字符串 `"false"` 被当成开）——第六轮记过，仍未修。
+- 下一轮：不依赖真实条件的条目基本做完；候选是 F40 补 `/v1/models` 能力字段（要先定字段名与语义，属于对外格式，D5）、S3 同步（要不要做得用户定）、`gateway_enabled` 严格布尔。
 
 ### 第六轮（2026-12-20 00:15 起，用户授权自主开发一小时）
 
@@ -161,6 +180,8 @@
 - **D9（2026-12-20）** 推理档位只往有证据的 Qoder 上游带；WorkBuddy / Trae / CodeArts 没有联调证据前不往请求体里加 `reasoning_effort` 一类字段，认不出的档位值不回 400。
 - **D10（2026-12-20）** 脱敏落在「出口」而不是适配器：任务执行日志、动作 / 签到记录、通知（落库 + 外发）、网关请求日志各自在落库 / 外发前过 `runlog.redact`；通知发送失败的判定仍看原始错误文本。
 - **D11（2026-12-20，用户要求）** 自主开发时一次最多派两个子代理；并行进行，每个在独立的 detached worktree 里干活，主控审查后 cherry-pick。工作区里别的工具的产物（如 `.workbuddy/`、它写进 `docs/` 的报告）不提交、不处理、不花时间核实，只做自己的开发。
+- **D12（2026-12-20）** 云端同步只用 WebDAV 的基本动词（MKCOL / PUT / GET / DELETE / PROPFIND），不引第三方库；只读写自己上传的 `aicontrol-sync-*.json`，目录里别的文件不读不删；保留份数的含义是「总共留这么多份」；同步设置本身不进备份内容；接口全部仅管理员。
+- **D13（2026-12-20）** 由后台线程（调度器 / 网关）读取的设置属于「整台设备的设置」（`settings.GLOBAL_KEYS`：自动备份时间与保留份数、凭据巡视间隔、续期天数、关联冷却时长），固定读写全局那一份（owner 0）；多用户下只有管理员能改，普通用户表单里带了也只当没带。面板上这类设置的入口对普通用户不显示；接口本来就仅管理员的功能（定时自动备份、云端同步）整张卡片不显示。
 
 ## 7. 已知坑（踩过的，别再踩）
 
@@ -183,6 +204,9 @@
 - **子代理会因「模型繁忙」中断**（2026-12-20 第六轮，两个子代理各中断两次）：派活时要求在自己的 worktree 里边做边提交；中断后先 `git -C <worktree> log / status` 看留下的东西——有提交和测试的审查后可以采纳，只有半截改动的不并入。续跑一次不成就自己接手，别反复重试。
 - **从仓库根目录跑不了 backend 的 pytest**：根目录没有 `pytest.ini`，要先 `cd backend` 再 `python -m pytest tests -q`（在根目录加 `--rootdir` / `-c` 会报找不到配置）。
 - **`redact` 会动到长得像密钥的普通文字**：32 位以上带数字的 base64 串、`key: xxx` / `token=xxx` 形状的文字在所有脱敏出口（运行日志、执行日志、记录、通知、网关请求日志）都会变成 `***`，用户自己起的别名也不例外；写断言时别拿这种形状当普通文本。
+- **英文字典是严格 JSON**（`frontend/dist/js/i18n-en.js` 里 `window.AIC_I18N_EN = ` 后面那一段）：不能写注释、不能有多余逗号；正则里的反斜杠在文件里要是两个（`\\d`）。用 bash heredoc 写补丁脚本时反斜杠会被吃掉一半——补丁脚本用写文件的工具落盘，不要用 heredoc；插入后立刻 `json.loads` 自检。按「行首特征」找行去改会误中字典里原有的条目（第七轮覆盖过一条`^每天 (\d\d:\d\d)$`，靠 `git checkout` 还原该文件）；只按唯一锚点插入。
+- **`settings` 表受 owner 作用域管辖**：作用域激活时 `INSERT INTO settings` 的 `owner_id` 会被改写成当前写入者，想写全局那一份要显式 `with db.owner_scope(None, write_owner=0):`（同步设置、`GLOBAL_KEYS` 都是这个写法），读也一样。多用户模式的面板登录态在 `sessionStorage.aic_session`（`aic_token` 是单用户模式的访问令牌），写冒烟脚本别混。
+- **定时任务会话里不能再建定时任务**：由定时任务拉起的会话里 CronCreate 会被拒（Cannot create a scheduled task inside a session that already belongs to a scheduled task）；连做下一个小时时只能自己看时间交汇报。
 
 ## 8. 每轮收工清单
 
