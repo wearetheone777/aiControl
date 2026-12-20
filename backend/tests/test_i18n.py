@@ -36,6 +36,8 @@ RUNTIME_JOINED = {
 BACKEND_ORIGIN = {
     "服务启动": "main.py",
     "服务停止": "main.py",
+    # F19：Loomy 邀请码接口返回的只读说明（adapters/loomy.py 的 invites() note）
+    "邀请码只读展示；邀请与绑定请到 Loomy 客户端里自己操作": "adapters/loomy.py",
     "还没配置通知渠道": "services/credit_service.py",
     "告警和日报现在只留在面板里，发不出去": "services/credit_service.py",
     "任务正在运行，等上一次跑完再试": "api/tasks.py",

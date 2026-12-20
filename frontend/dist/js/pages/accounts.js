@@ -267,7 +267,7 @@ function streakText(a) {
 }
 
 async function openAccountDetail(id) {
-  const [accts, recs, actions, catalog, realPoints, proxies, campaigns] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.accountPoints(id, 30).catch(() => null), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null)]);
+  const [accts, recs, actions, catalog, realPoints, proxies, campaigns, invites] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.accountPoints(id, 30).catch(() => null), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null)]);
   const a = accts.find(x => x.id === id);
   if (!a) return toast('账号不存在', 'err');
   const rows = recs.map(r => {
@@ -298,6 +298,17 @@ async function openAccountDetail(id) {
         <td>${c.active ? tag(c.status === 'CLAIMABLE' ? 'ok' : 'gray', c.status || '—') : tag('gray', '不在档期')}</td>
         <td class="num">${c.amount ? c.amount : '—'}</td>
       </tr>`).join('')}</tbody></table></div>` : `<p class="hint">现在没有活动档期</p>`}` : '';
+  // F19：邀请码只读展示（目前 Loomy 有）——只展示，不给邀请 / 绑定入口
+  const inviteBox = invites && invites.ok ? `
+    <div class="section-h"><span>邀请码</span><span class="card-hint">${esc(invites.note || '')}</span></div>
+    ${(invites.invites || []).length ? `<div class="table-wrap"><table>
+      <thead><tr><th>邀请码</th><th>已用</th><th>上限</th><th>状态</th></tr></thead>
+      <tbody>${invites.invites.map(v => `<tr>
+        <td><code>${esc(v.code)}</code></td>
+        <td class="num muted">${Number(v.used) || 0}</td>
+        <td class="num muted">${v.limit ? Number(v.limit) : '—'}</td>
+        <td>${esc(v.status || '—')}</td>
+      </tr>`).join('')}</tbody></table></div>` : `<p class="hint">还没有邀请码</p>`}` : '';
   const info = a.channel_info || {};
   const channelBox = (info.options || []).length > 1 ? `
     <div class="local-import"><label class="field" style="margin:0;min-width:220px">签到通道${channelSelect(a.channel, info.options)}</label>
@@ -333,6 +344,7 @@ async function openAccountDetail(id) {
     ${last ? `<p class="hint">最近一次没签成（${esc(last.date)}，${esc(TAG_TEXT[last.result] || last.result)}）：${esc((last.reason || []).join('；'))}</p>` : ''}
     ${validity}
     ${campaignBox}
+    ${inviteBox}
     ${realPoints && realPoints.supported ? `<div class="section-h"><span>平台真实积分</span><span class="card-hint">${realPoints.ok ? '实时读取 · ' + esc(realPoints.fetched_at || '') : ''}</span></div>${realPointsBody(a, realPoints, { compact: true })}` : ''}
     <div class="section-h"><span>余额趋势</span>
       <span class="trend-days">

@@ -25,6 +25,8 @@
 HTTP 401 或 code=UNAUTHENTICATED / 100002 → no_session（2026-12-21 匿名实测：假 token → HTTP 401
 {"success":false,"code":"100002","error":"会话失效"}）；其它 success != true 或非 2xx → failed。
 businessDate 取汇总里的（YYYY-MM-DD 形式），没有 / 不合格式用配置时区的今天。
+凭据里可选 `workspace_base` / `points_base` 覆盖两个基地址（参考实现的 pointsBaseUrl 同款覆盖；冒烟 / 自建
+环境的测试钩子，默认 https://loomy.xunfei.cn/api/workspace 与 https://loomyad.xunfei.cn）。
 """
 from __future__ import annotations
 
@@ -155,6 +157,8 @@ class LoomyAdapter(HttpAdapter):
         if not self.token or not str(self.token).strip():
             raise CredentialError("缺少 token（Loomy 客户端会话 token）")
         self.token = str(self.token).strip()
+        self.workspace = str(pick(self.cred, "workspace_base", "workspaceBase") or WORKSPACE).rstrip("/")
+        self.points_base = str(pick(self.cred, "points_base", "pointsBase") or POINTS_BASE).rstrip("/")
 
     def _headers(self, has_body: bool = False) -> dict:
         headers = {"token": self.token, "Accept": "application/json", "X-Loomy-Client": CLIENT}
@@ -165,7 +169,7 @@ class LoomyAdapter(HttpAdapter):
     def _call(self, path: str, method: str = "GET", body=None):
         """调 Workspace 接口 → (data | None, 错误结果 | None, server_code)。"""
         has_body = body is not None
-        reply = self.send(method, WORKSPACE + path, self._headers(has_body),
+        reply = self.send(method, self.workspace + path, self._headers(has_body),
                           body if has_body else _NO_BODY)
         payload = reply.dict
         code = str(payload.get("code") or "")
@@ -266,7 +270,7 @@ class LoomyAdapter(HttpAdapter):
 
     def _invites_call(self):
         """GET points 基地址的 /api/v1/invitation-codes → (payload | None, 错误结果 | None)。"""
-        reply = self.send("GET", POINTS_BASE + INVITES_PATH, {"token": self.token})
+        reply = self.send("GET", self.points_base + INVITES_PATH, {"token": self.token})
         payload = reply.dict
         code = str(payload.get("code") or "")
         if reply.status == 401 or code in _INVITE_AUTH_CODES:

@@ -241,3 +241,13 @@ def test_invites_auth_lost_and_errors():
     fake = Fake({})
     res = lo(fake, token="").invites()
     assert res["ok"] is False and "凭据不可用" in res["error"] and fake.requests == []
+
+
+def test_base_overrides_route_workspace_and_points_calls():
+    fake = Fake({INVITES: [ok_inv([{"inviteCode": "X1", "usedCount": 0, "maxUses": 1, "status": "active"}])]})
+    res = lo(fake, points_base="http://127.0.0.1:9/").invites()
+    assert res["ok"] is True and fake.requests[0][1] == "127.0.0.1"
+    fake = Fake({SUMMARY: [ok({"permanent": 1, "daily": 0,
+                               "dailyCheckIn": {"status": "claimed", "amount": 5000}})]})
+    assert lo(fake, workspace_base="http://127.0.0.1:9/api/workspace/").probe().result == "ok"
+    assert fake.requests[0][1] == "127.0.0.1" and fake.paths() == [SUMMARY[1]]

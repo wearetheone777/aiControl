@@ -104,6 +104,7 @@ const API = {
   probeAccount: id => API.post(`/api/accounts/${id}/probe`),
   accountPoints: (id, days) => API.get(`/api/accounts/${id}/points` + csvQuery({ days })),
   accountCampaigns: id => API.get(`/api/accounts/${id}/campaigns`),
+  accountInvites: id => API.get(`/api/accounts/${id}/invites`),
   refreshAccount: id => API.post(`/api/accounts/${id}/refresh`),
   scanLocal: platform => API.get('/api/import/scan?platform=' + encodeURIComponent(platform)),
   scanAllLocal: () => API.get('/api/import/scan-all'),
