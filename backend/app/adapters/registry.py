@@ -111,6 +111,17 @@ PLATFORMS: dict[str, dict] = {
              "required": True, "wide": True},
         ],
     },
+    "catpaw": {
+        "name": "妙手 CatPaw", "verified": True, "tier": "A", "channel": "http",
+        "editions": _CN_READONLY,
+        "note": "只读：可用 Credits 与套餐（体验版 / 专业版、下次刷新时间）；没有签到接口，"
+                "凭据由妙手客户端登录轮转，失效请在客户端重新登录后更新 token",
+        "local_import": False,
+        "fields": [
+            {"key": "token", "label": "X-Auth-Token（妙手桌面客户端的访问令牌）", "secret": True,
+             "required": True, "wide": True},
+        ],
+    },
     # ---- B：有参考实现，待实装 ----
     "minimax": {
         "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,

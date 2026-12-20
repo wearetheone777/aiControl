@@ -22,6 +22,7 @@ from .zhipu import ZhipuAdapter
 from .minimax import MiniMaxAdapter
 from .codearts import CodeArtsAdapter
 from .modelscope import ModelScopeAdapter
+from .catpaw import CatPawAdapter
 
 REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     TraeAdapter.platform_key: TraeAdapter,
@@ -34,6 +35,7 @@ REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     MiniMaxAdapter.platform_key: MiniMaxAdapter,
     CodeArtsAdapter.platform_key: CodeArtsAdapter,
     ModelScopeAdapter.platform_key: ModelScopeAdapter,
+    CatPawAdapter.platform_key: CatPawAdapter,
 }
 
 
