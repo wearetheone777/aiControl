@@ -509,6 +509,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：tests/test_adapters.py +2（档期归一化、intl 备注与 401），tests/test_p1.py +1（接口委派 / 不支持 / 404）。
     - 未验证：国际版多账号自动按顺序轮换没做；月历网格没做（是活动列表）；#10 国际版没单独看（同一接口，note 带限领说明）。
 
+95. **F31 补 Trae 真实过期日（第十九轮）**（2026-12-20 23:10–23:25，回放 + 沿用第十六轮真实 Trae 包形状）：
+    - Trae 真实 `user_entitlement_pack_list` 的 `expire_time` 在第十六轮已取到（30 个包，如 每日签到 100 用 97.29 → 剩 2.71，到期 2026-12-23）。本轮把未用完的包按到期日聚合成 `expiries`（{expire_at, points}，取整）放进 `_balance()` 的 detail；`checkin_service.register_expiry` 据此写 `point_expiries`（source=reported，ref_id=pkg:<date>），`credit_service.apply_expiry_rules` 见到 reported 就清掉估算规则行。
+    - 单测：tests/test_adapters.py 的 Trae 逐包用例补 expiries 断言；tests/test_credits.py 新增 1 项（expiries 列表 → reported，清掉 rule）。
+    - 未验证：没有用真实 Trae 账号跑一遍签到 / balance_sync 核对 point_expiries 真落了 pkg 行（只回放）；分数取整（2.71 → 3）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

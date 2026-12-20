@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第十八轮：F06 档期展示——Qoder 活动档期，详见第 5 节第十八轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1463 项**
-- 本机复跑（2026-12-20 第十八轮，PowerShell）：**1462 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1463 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十八轮（`REAL-WORLD-VERIFICATION.md` 第 55–94 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第十九轮：F31 补 Trae 积分包真实到期日 → 过期提醒，详见第 5 节第十九轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1464 项**
+- 本机复跑（2026-12-20 第十九轮，PowerShell）：**1463 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1464 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十九轮（`REAL-WORLD-VERIFICATION.md` 第 55–95 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -77,6 +77,8 @@
 
 - [x] **F06 补 Qoder 活动档期展示** — P2 / S — 已完成（2026-12-20，第十八轮）：`qoder.campaigns()` 读 `/sash/api/v1/me/campaigns` 归一化成档期行（起止日期 UTC+8、actionType、claimStatus、奖励、是否在档期），note 带「每日 10:00（UTC+8）刷新 / 国际版限领」；`GET /api/accounts/{id}/campaigns`；账号详情弹窗加「活动档期」表格。`tests/test_adapters.py` 2 项 + `tests/test_p1.py` 1 项 + 真实账号浏览器核对（REAL-WORLD 第 94 条）。F06 的「国际版多账号自动按顺序轮换」仍未做。
 
+- [x] **F31 补 Trae 积分包真实到期日** — P1 / S — 已完成（2026-12-20，第十九轮）：`trae._expiry_groups()` 把未用完的包按到期日聚合成 `expiries` 放进 `_balance()` 的 detail，`checkin_service.register_expiry` 写成 source=reported 的 `pkg:<date>` 行，`apply_expiry_rules` 见到 reported 就清掉估算。`tests/test_credits.py` 新增 1 项 + Trae 逐包用例补断言（REAL-WORLD 第 95 条）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -89,6 +91,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第十九轮（2026-12-20 23:10 起，F31 补：Trae 积分包真实到期日 → 过期提醒）
+
+- 背景：继续推进（用户说「继续推进 1 小时后汇报」）。第十八轮做完 F06 档期展示后，接上一轮 Trae 逐包的遗留：包里已有 `expire_time` 的真实到期日，但只显示在积分包表格里，过期提醒还在用平台估算规则（Trae 也没有规则）。把 Trae 的 `expiries` 喂给 `register_expiry`，让过期提醒用真实日期。
+- 完成：
+  - `backend/app/adapters/trae.py`：新增 `_expiry_groups(packages)`（和百度搭子同一口径：未用完的包按到期日分组、合计取整、去掉 0 分），`_balance()` 的 detail 加 `expiries = _expiry_groups(packages)`（没有包时是 []，让 `register_expiry` 的「整表同步」语义把旧的 pkg 行清掉）。
+  - `tests/test_adapters.py` 的 Trae 逐包用例补断言：detail["expiries"] == [{2026-12-23, 3}, {2026-12-31, 500}]（2.71 → 四舍五入 3）。
+  - `tests/test_credits.py` 新增 1 项：`register_expiry` 收 `expiries` 列表（`pkg:<date>`）后 `apply_expiry_rules` 清掉 rule 估算、只留 reported。
+  - 真实数据形状沿用第十六轮 Trae #7 的 30 个包（带 expire_time）；本轮没有重新调上游。
+- 提交：`8eae148`（Trae 积分包真实到期日），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`pytest tests/test_adapters.py -q -k trae` → 18 passed；`pytest tests/test_credits.py -q -k expir` → 8 passed；全量 **1463 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1（共 1464 项）。
+- 未验证 / 遗留：没有对真实 Trae 账号重新跑一次签到 / balance_sync 来看 point_expiries 里真的落了 pkg 行（只做了回放）；`expiries` 取整（剩余 2.71 记 3 分）；其它平台（WorkBuddy / Qoder）平台没给到期日，仍走规则或无到期日。
+- 下一轮计划：继续。
 
 ### 第十八轮（2026-12-20 22:54 起，F06 档期展示：Qoder 活动档期）
 
@@ -360,6 +375,7 @@
 
 - **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
 
+- **D24（2026-12-20）** Trae 的积分包带 `expire_time`：`_balance()` 的 detail 带 `expiries`（未用完的包按到期日聚合、取整），经 `register_expiry` 写成 source=reported 的 `pkg:<date>` 行，`apply_expiry_rules` 随之清掉估算；没有包 / 没有到期日时 `expiries=[]`（同步语义是整表覆盖）。
 - **D23（2026-12-20）** F06 的档期展示放账号详情弹窗（「活动档期」表格），数据走 Qoder 现有的 `/me/campaigns`（与 checkin 同一个接口）；活动档期只读展示、不参与签到调度。国际版「多账号按顺序轮换」未做、等有明确设计再做。
 - **D22（2026-12-20）** MiniMax 的库内快照会落后于客户端（accessToken 12 小时、客户端持续续期并轮换 refreshToken）：401 或令牌快到期时先只读账号的 `authFile`（`local.read_minimax`）拿客户端最新令牌重试、`credential_update` 写回账号库，再轮到自己 `_refresh()`；不去写客户端文件，避免两边同时轮换。
 - **D21（2026-12-20）** Trae 的逐包来自 `user_entitlement_pack_list` 里有 `quota.credits_limit` 的条目（没有额度的免费功能权益不算包，与 `_balance_points` 同口径）；`expire_time` 转成配置时区的 YYYY-MM-DD；`package_type` 用 `group_name`（每日签到 / 每月登录积分）、`product` 用 `display_desc`。MiniMax 没有公开的余额接口，真实令牌过期时不去刷新试探（轮换 refresh_token 会伤到用户真实凭据）。
