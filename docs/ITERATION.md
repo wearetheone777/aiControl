@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第十一轮：F98 配额卡 + 参考接收端，详见第 5 节第十一轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1435 项**
-- 本机复跑（2026-12-20 第十一轮，PowerShell）：**1434 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1435 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十一轮（`REAL-WORLD-VERIFICATION.md` 第 55–87 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第十二轮：F98 入站回调（只读），详见第 5 节第十二轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1443 项**
+- 本机复跑（2026-12-20 第十二轮，PowerShell）：**1442 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1443 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十二轮（`REAL-WORLD-VERIFICATION.md` 第 55–88 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -44,7 +44,7 @@
 - [x] **F97 一次性浏览器登录档案** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：登录流程结束后删独立 profile，覆盖成功 / 取消 / 超时 / 窗口提前关闭；宿主应用内登录无本地档案时跳过；`tests/test_login.py` 新增 2 项。
 - [x] **F42 按号出站代理主体** — P1 / L — 已从 `codex/autonomous-dev-20261218` 选择性移植（2026-12-19）：加密代理池 CRUD / 批量导入 / 启停 / 出口检测 / 到期待办，账号绑定并接入 HTTP、网关与官方抽奖代理；备份与多用户隔离完成。`tests/test_proxies.py` 9 项 + 相关回归；剩「关联风控冷却按出口分组」和真实代理端点验证。
 - [ ] **F53 主动模型配额探测** — 已观测 429 的「账号 × 模型」冷却、展示 / 复活 / 测活边界已做；剩下主动发请求测各模型真实配额，需要真实账号额度，暂不进自动回归。
-- [x] **F98 配额卡与接收端策略** — P2 / L — 已完成（2026-12-20，第十一轮）：`app/services/quota_card.py` 把当前额度汇总成版本化 JSON（口径同 `/api/credits/by-platform`），`GET/POST /api/notify/quota-card` 预览 / 立即推；带配额卡的通知在自定义 Webhook 的 JSON 里多一个 `card` 字段（签名覆盖整份字节），其它渠道发文字版；通知与平台页加「推送配额卡」按钮。`tools/webhook_receiver.py` 是接收端参考实现：验签（原始字节）+ 时间窗 ±300 秒 + 同签名重放 409 + 每来源 IP 60 次/60 秒（429 + Retry-After）+ 64 KB 上限。`tests/test_quota_card.py` 7 项 + `tests/test_webhook_receiver.py` 6 项 + `tools/verify_quota_card.py` 15/15（REAL-WORLD 第 87 条）。剩下的「入站回调（外部系统 → aiControl 的对外接口）」挪到 4.2 待拍板。
+- [x] **F98 配额卡与接收端策略** — P2 / L — 已完成（2026-12-20，第十一轮）：`app/services/quota_card.py` 把当前额度汇总成版本化 JSON（口径同 `/api/credits/by-platform`），`GET/POST /api/notify/quota-card` 预览 / 立即推；带配额卡的通知在自定义 Webhook 的 JSON 里多一个 `card` 字段（签名覆盖整份字节），其它渠道发文字版；通知与平台页加「推送配额卡」按钮。`tools/webhook_receiver.py` 是接收端参考实现：验签（原始字节）+ 时间窗 ±300 秒 + 同签名重放 409 + 每来源 IP 60 次/60 秒（429 + Retry-After）+ 64 KB 上限。`tests/test_quota_card.py` 7 项 + `tests/test_webhook_receiver.py` 6 项 + `tools/verify_quota_card.py` 15/15（REAL-WORLD 第 87 条）。**入站回调**（第十二轮，用户选 A）：`POST /api/inbound/event` 只读（`ping` / `quota_card`），`inbound_secret` 签名 + 时间窗 + 重放 + 限流，`TokenMiddleware` 对这一条放行；`tests/test_inbound.py` 8 项 + `tools/verify_inbound.py` 15/15 + `tools/verify_multi_settings.py` 18/18（REAL-WORLD 第 88 条）。F98 ✅。
 - [x] **F13 七态结果机** — P1 / S — 已完成（2026-12-19）：`app/services/result_state.py` 收七态，账号总览 / 账号列表 / 积分中心 / 批量签到进度弹窗统一徽标，限流带「N 分钟」与到点时间、页面里每 30 秒就地刷新。`tests/test_result_states.py` 27 项 + 浏览器冒烟 8 项（REAL-WORLD 第 62 条）。
 - [x] **F14 当日守卫 + 窗口轮询** — P1 / S — 已完成（2026-12-19）：`AdapterResult.checkin_after` 承载平台给的绝对开窗时刻，随动作单元 / 记录明细落库；`plan_retry(..., opens_at)` 在阶梯、冷却、开窗三者里取最晚，窗口越过当天截止就不再补。`tests/test_checkin_window.py` 11 项 + 浏览器冒烟 11 项（REAL-WORLD 第 63 条）。
 - [x] **F16 age-based 续期** — P1 / S — 已完成（2026-12-19）：`accounts.credential_issued_at` + `credential_service.patrol`，满 15 天主动续、每 6 小时巡视（均可调，0 = 关闭），客户端托管的账号跳过。`tests/test_credential_patrol.py` 12 项 + 设置页冒烟 7 项（REAL-WORLD 第 64 条）。
@@ -75,11 +75,26 @@
 - **F54 的 IPv4 / IPv6 地址族多池** — 同一上游按地址族分组、按家族挑号与计冷却；需要真实网络条件核对，先给设计再动手（F05 / F54 的跨域合池那半已在第三轮做完）。
 - 任何发版相关：F101 / F102 / F103、版本号、GitHub Release、CI / 发布流程。
 - **F106 桌面壳开机自启** — 要加官方插件 `tauri-plugin-autostart`（新的 Rust 依赖），按红线「不加第三方依赖先问用户」先问再动；Android 开机自启已有。
-- **F98 剩下的「入站回调」（外部系统带签名调用 aiControl）** — 要新增一个免面板令牌、改成 HMAC 验签的对外接口（改 `TokenMiddleware` 的免鉴权名单，多用户模式还要进 `_PUBLIC_API`，属于新增对外 API + 动鉴权），得先定：开放哪些动作（只读 ping / 配额卡，还是能触发签到 / 跑任务）、密钥怎么配、限流参数、要不要落记录。先问再做。
 - **F11 剩下的两类模板：连登管家（连登兑换 + 抽奖）/ 旅行轮询** — 连登兑换、盲盒、抽奖都是不可逆动作（默认只查不做），模板替用户默认打开不合适；旅行轮询要先有旅行事件链（F15）。要做请先说清期望的默认档位。
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第十二轮（2026-12-20 20:00 起，F98 入站回调（只读），用户选方案 A）
+
+- 背景：第十一轮收工请示 F98 剩下的「入站回调」怎么落，用户选 A：新增只读入站接口 `POST /api/inbound/event`，用新的 `inbound_secret` 做 HMAC 验签 + 时间窗 + 重放 + 限流，只开放 `ping` 与 `quota_card`，不开放任何写动作。
+- 完成：
+  - 服务 `backend/app/services/inbound.py`：`signature()` 与自定义 Webhook 出站签名同一算法；`handle(headers, raw, source, now)` 依次做 按来源限流（30 次 / 60 秒，429 + Retry-After）→ 64 KB 上限（413）→ 没设密钥 503 `inbound_disabled` → 缺签名头 / 时间戳不是 10 位 / 时间窗 ±300 秒 / 验签（constant-time）各回 401 → 同签名 600 秒内重放 409 → 坏 JSON 400 → 动作白名单 `ping` / `quota_card`（未知动作 400 并列出允许动作）→ 200。`quota_card` 返回 `quota_card.build()` 同一张卡（设备级汇总，不含别名与凭据）。没有任何写操作。
+  - 路由 `backend/app/api/inbound.py`（不走 `@endpoint`：签名要按原始字节验，所以自己 `await request.body()` 再交给 `inbound.handle`）；`main.py` 把 `inbound.routes()` 挂进路径表。
+  - 鉴权放行：`web.TokenMiddleware` 新增 `INBOUND_PATH = "/api/inbound/event"`——single 模式的 X-AIC-Token 检查与 multi 模式的会话检查都放行这一条，改由 `inbound.handle` 的验签把关；其余 `/api/` 行为不变。
+  - 设置：`inbound_secret` 加进 `SECRET_KEYS`（加密落库、不回显）与 `GLOBAL_KEYS`（整台设备一份，多用户下只有管理员能设）；`settings.public()` 多 `inbound_secret_set`；格式校验不许带空格。面板：通知与平台页加「入站回调」卡片（`canUseAdminApi()` 才显示，多用户下普通用户看不到）；`i18n-en.js` 补 5 条英文。
+  - 打包：`backend/aicontrol-backend.spec` 的 hiddenimports 补 `app.api.inbound`、`app.services.inbound`、`app.services.quota_card`（上一轮漏了 quota_card）。
+  - 冒烟脚本：`tools/verify_inbound.py`（新）；`tools/verify_multi_settings.py` 加 2 项（管理员看得到入站密钥框、普通用户看不到）→ 18 项。
+  - 文档：BACKLOG（F98 改 ✅）、README（1443 项、冒烟清单）、REAL-WORLD 第 88 条、本文件第 3/4/5/6/7 节。
+- 提交：`c91a057`（功能 + 单测 + 冒烟脚本 + spec），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`tests/test_inbound.py` 8 项（没设密钥 503；签名 ping / quota_card 与面板同口径、未知动作 400 且只列 ping/quota_card；缺头 / 错密钥 / 改一字节 / 时间窗外 / 坏时间戳 401、重放 409、坏 JSON 400、过大 413；每来源限流 30 次后 429 + Retry-After；设了 AICTRL_TOKEN 时入站不要 X-AIC-Token 而其余 /api 仍 401；密钥加密 / 掩码 / 格式校验 / 清除后 503；多用户下管理员能设、普通用户改不动且没有会话也能带签名调、/api/accounts 仍 401；面板只给管理员显示入站卡片）；相关回归 85 项（inbound / quota_card / i18n / settings_global / api / multi_panel_scope / multiuser / webhook_signature）通过；全量 **1442 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1。浏览器冒烟 `tools/verify_inbound.py` **15/15**（临时数据目录 + headless Edge/Chrome：通知与平台页有「入站回调」卡片与密码框 → 面板填密钥保存 → `inbound_secret_set` 为 True 且响应不含密钥 → 重绘后占位变「留空保持不变」 → 带签名 ping 200 / quota_card 200（1 个账号、100 分）/ checkin 400 只列 ping 与 quota_card / 无签名 401 / 错签名 401 / 旧时间戳 401 / 同签名重放 409）；`tools/verify_multi_settings.py` **18/18**。
+- 未验证 / 遗留：没有连真实外部调用方（自己的脚本 / n8n / Home Assistant）联调；入站方向没有单独的发客户端示例（签名算法与 `inbound.signature()` 一致，可按文档自己写）；定时自动推送配额卡仍未做；多用户下入站返回的是整台设备汇总的配额卡（设备级密钥 = 管理员级只读凭据，已在文档写明）。
+- 下一轮计划：4.1 里无需真实条件的条目已空，4.2 都是要拍板 / 要真实账号真机的；等用户指定下一个 4.2 项（如 F94 Windows DPAPI 保险库）或给真实条件。
 
 ### 第十一轮（2026-12-20 19:10 起，F98 配额卡 + 参考接收端）
 
@@ -249,6 +264,8 @@
 - **D15（2026-12-20）** 进程级注册表（如 `registry.all_platforms()`，含所有 owner 的自定义平台）不直接返回给普通用户：接口要用时按当前请求过滤（`custom_service.visible_entries()`，与 `/api/platforms` 的 `summary()` 同一口径——单用户模式看全部，多用户下只看自己名下的，管理员也是）。
 - **D16（2026-12-20）** F98 配额卡口径固定复用 `credit_service.by_platform`（演示 / 回收站账号不计、余额取每账号最近一天快照、没有快照记 unknown），结构只增不改（`type/version/generated_at/window_days/total/platforms`）；Webhook 用新增的可选 `card` 字段带出去，没带就保持旧形状；配额卡是主动推送不是告警（不进 `notify_events` 开关、不进「只看告警」、不弹安卓系统通知）。「入站回调」（外部 → aiControl）属于新增对外接口 + 改鉴权，待用户拍板。
 
+- **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
+
 ## 7. 已知坑（踩过的，别再踩）
 
 - **全量测试看汇总行与退出码**：`| tail` 会吞掉失败（第一轮教训）。存在「单跑过、全量挂」的用例（别的测试改过日志器 propagate），以全量结果为准，查因改实现，不要改断言敷衍。
@@ -279,6 +296,8 @@
 - **进程级目录 / 注册表别直接返回给普通用户**：`registry.all_platforms()`、`registry.custom_keys()` 这类是给调度器 / 适配器用的，包含所有 owner 的数据。接口里要返回给普通用户时按当前请求过滤（`custom_service.visible_entries()`）；第九轮就是`/api/dashboard/platforms` 与 `/api/actions` 直接返回了它，把别的用户的自定义平台名、说明、字段露了出去。新增这类接口后，在 `tests/test_multi_panel_scope.py` 的跨用户隔离用例里补一条断言。
 - **布尔设置只认 JSON 布尔值**：`bool("false")` 是 True。网关开关这类安全相关的设置不能 `bool(value)` 静默转换——`gateway_enabled` 已在 `gateway/config.update` 里只认布尔（其余 422）；`settings.BOOL_KEYS`（同步开关）同样严格。新增布尔设置照这个写法。
 - **配额卡 / 积分汇总不算演示账号**：`credit_service.by_platform` 跳过 `maintenance.is_demo_account` 为真的账号（凭据带 `mock: true` 或 `points` / `signin_points` 这类 mock 键）。冒烟要造「有额度」的配额卡，账号凭据别带这些键（用 `{"token": "..."}` 形状），余额直接往临时库的 `balance_snapshots` 插一条；`tools/verify_quota_card.py` 就是这么做的。另外保存通知设置后面板整页重绘，冒烟里要等重绘完（如 Webhook 卡片变成「已配置」）再点下一个按钮。
+
+- **入站回调放行要改两处，验签要拿原始字节（F98）**：`/api/inbound/event` 不走面板令牌，`web.TokenMiddleware` 的 single 分支（X-AIC-Token 检查）与 multi 分支（`_PUBLIC_API` 判断）都要放行（都用同一个 `web.INBOUND_PATH` 常量）；新增别的免鉴权路径同理，且要确认 handler 自己做了鉴权（入站是 `services/inbound.handle` 的验签，没设 `inbound_secret` 时 503）。验签必须按 `await request.body()` 的原始字节——`@endpoint` 装饰器会先把 body 解析成 dict，所以入站路由是手写的 Starlette Route（像 gateway 那样用 `routes()` 注册，`main.py` 里加进 `paths`）；测试里发签名请求用 `client.post(..., content=raw, headers=...)`，别走 `json=`（序列化字节可能和你签的对不上）。
 
 ## 8. 每轮收工清单
 

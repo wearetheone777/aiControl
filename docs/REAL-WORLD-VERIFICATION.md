@@ -463,6 +463,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 真实浏览器（`tools/verify_quota_card.py`，15/15）：通知与平台页有「推送配额卡」按钮 → 点开是预览弹窗（不发送、不落记录）→ 在面板里把自定义 Webhook 设成 `http://127.0.0.1:<端口>/hook` + 签名密钥并保存（Webhook 卡片变「已配置」）→ 再点预览里的「立即推送」→ 提示「配额卡已推送」→ 参考接收端验签收下 1 份：`event=quota_card`、`card.type=quota_card`、`card.version=1`、`total.accounts=2`、`total.balance=100`（1 个账号余额未知）、`platforms=[minimax]` → `GET /api/notify?event=quota_card` 有 1 条 `status=sent / channel=webhook`。参考接收端策略走真 HTTP：同一个包重放 409 `replay`、改一字节 401 `bad_signature`。回归 `tools/verify_p14.py` 17/17。
     - 未验证：没有连真实外部接收端（n8n / Home Assistant / 自建服务）做验签 / 限流联调（参考接收端是本仓库自写的标准库服务）；「入站回调」（外部系统带签名调用 aiControl）没做——要新增免面板令牌的对外接口与鉴权改动，待用户拍板；配额卡只有手动推送，没有定时自动推；只有分平台汇总，没有每账号明细。
 
+88. **F98 入站回调（第十二轮，用户选 A：只读）**（2026-12-20 20:00–20:40，临时数据目录，headless Edge/Chrome，全程本地）：
+    - 单测：`tests/test_inbound.py` 8 项 —— 没设 `inbound_secret` 时 503 `inbound_disabled`；带签名 `ping` 200（pong + time）、`quota_card` 200（`card.type=quota_card` / `version=1`，与 `GET /api/notify/quota-card` 预览同口径）；未知动作 `checkin` 400 且 `actions == ["ping", "quota_card"]`（没有任何写动作）；缺签名头 / 错密钥 / 改一字节 / 时间窗外 ±400 秒 / 时间戳不是 10 位 → 401（`missing_signature` / `bad_signature` / `timestamp_out_of_window` / `bad_timestamp`）；同签名重放 409 `replay`；坏 JSON 400；65 KB 请求体 413；每来源 30 次后 429 + `Retry-After`；设了 `AICTRL_TOKEN` 时入站不要 `X-AIC-Token` 而 `GET /api/accounts` 仍 401（入站的 401 是 `missing_signature` 形状，不是令牌中间件的）；`inbound_secret` 加密落库、`/api/notify/config` 只回 `inbound_secret_set`、带空格被拒、清除后回到 503；多用户模式下管理员能设、普通用户改不动（`st.get("inbound_secret")` 仍是管理员的），没有会话带签名仍能调、没会话调 `/api/accounts` 仍 401；面板只在 `canUseAdminApi()` 时渲染入站卡片。
+    - 浏览器冒烟 `tools/verify_inbound.py` 15/15：通知与平台页有「入站回调」卡片与密码框 → 面板填 `smoke-inbound-secret` 保存 → `/api/notify/config` 的 `inbound_secret_set` 为 True 且响应里没有密钥原文 → 重绘后占位变「留空保持不变」 → 从 Python 用 urllib 带签名 POST `http://127.0.0.1:<端口>/api/inbound/event`：`ping` 200、`quota_card` 200（1 个账号 / 100 分，与造的临时账号+余额快照对得上）、`checkin` 400、无签名 401 `missing_signature`、错签名 401 `bad_signature`、旧时间戳 401 `timestamp_out_of_window`、同签名再来 409 `replay`。`tools/verify_multi_settings.py` 18/18（管理员看得到入站密钥框、普通用户看不到）。
+    - 未验证：没有连真实外部调用方（自己的脚本 / n8n / Home Assistant）联调；入站方向没有单独的发客户端示例（算法与 `inbound.signature()` 一致，可按文档自己写）；定时自动推送配额卡未做；多用户下入站读到的是整台设备汇总的配额卡（设备级密钥等价于管理员级只读凭据）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
