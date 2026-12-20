@@ -256,6 +256,8 @@ const ACT = {
   'delete-proxy': el => deleteProxy(el),
   // F42 补 关联冷却时长（按出口分组避让多久），在「出站代理池」卡片里单独保存
   'save-proxy-cooldown': el => saveProxyCooldown(el),
+  // F43 补 HTTPDNS（DoH）设置，单独保存（整台设备的设置）
+  'save-httpdns': el => saveHttpdns(el),
   // P14 数据导出：积分流水 / 签到记录 CSV（不含凭据）
   'export-ledger-csv': el => withLoading(el, async () => {
     try {

@@ -23,7 +23,7 @@ from starlette.routing import Route
 
 from ..adapters import entries
 from ..adapters.workbuddy import WorkBuddyAdapter
-from ..services import proxy_service, runlog
+from ..services import httpdns, proxy_service, runlog
 from .. import config, db
 from . import internal, keys, pool, usage
 from . import config as gw
@@ -317,7 +317,16 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
             last_connect_error = None
             for _base, url in urls:
                 client = make_client(**client_options)
-                ctx_holder = client.stream("POST", url, headers=prepared.headers, **payload)
+                # F43 补 HTTPDNS：直连账号先用 DoH 把上游域名解析成 IP 再连（Host / SNI 仍是原域名）；
+                # 绑了出站代理的账号交给代理解析，DoH 查询放到线程里做，不堵事件循环
+                req_url, req_headers, req_ext = url, prepared.headers, None
+                if not proxy_url:
+                    req_url, req_headers, req_ext = await asyncio.to_thread(
+                        httpdns.rewrite, url, prepared.headers)
+                if req_ext:
+                    ctx_holder = client.stream("POST", req_url, headers=req_headers, extensions=req_ext, **payload)
+                else:
+                    ctx_holder = client.stream("POST", req_url, headers=req_headers, **payload)
                 try:
                     resp = await ctx_holder.__aenter__()
                 except (httpx.ConnectError, httpx.ConnectTimeout) as e:

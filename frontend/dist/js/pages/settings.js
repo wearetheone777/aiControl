@@ -182,6 +182,43 @@ async function saveProxyCooldown(btn) {
   } catch (err) { toast(err.message, 'err'); }
 }
 
+// F43 补 HTTPDNS（DoH）：整台设备的设置（GLOBAL_KEYS），多用户下只有管理员能改，所以这张卡片只给管理员看
+function dnsCard(cfg) {
+  return `<div class="card" data-card="httpdns">
+    <div class="card-h"><span class="card-title">DNS 解析（DoH）</span>
+      <span class="card-hint">直连上游时用 DNS over HTTPS 解析出 IP 再连接，保留 SNI 与 Host</span></div>
+    <div class="card-b">
+      <p class="hint">打开后，适配器与网关上游的直连请求先用 DoH 把域名解析成 IP，再按 IP 建连（TLS 仍按原域名校验、Host 头仍是原域名）。绑了出站代理的账号交给代理解析，不走这里；DoH 失败、超时或没有记录时自动退回系统 DNS。结果按记录 TTL 缓存（30 秒到 1 小时），失败结果缓存 30 秒。</p>
+      <label class="check"><input type="checkbox" id="httpdns-enabled"${cfg.httpdns_enabled ? ' checked' : ''}><span><b>开启 DoH 解析</b><small>只对没绑代理的上游请求生效：适配器（签到 / 余额 / 探测）与网关上游</small></span></label>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">
+        <label class="field" style="margin:0;min-width:280px">地址族
+          <select id="httpdns-family">
+            <option value="auto"${cfg.httpdns_family === 'auto' ? ' selected' : ''}>auto：IPv4 优先，没有 IPv4 再试 IPv6</option>
+            <option value="v4"${cfg.httpdns_family === 'v4' ? ' selected' : ''}>v4：只用 IPv4</option>
+            <option value="v6"${cfg.httpdns_family === 'v6' ? ' selected' : ''}>v6：只用 IPv6</option>
+          </select></label>
+        <label class="field" style="margin:0;min-width:320px;flex:1">DoH 地址
+          <input id="httpdns-endpoint" value="${esc(cfg.httpdns_endpoint || '')}" placeholder="https://223.5.5.5/resolve">
+          <small class="hint">填返回 Status / Answer 的 JSON 接口（GET ?name=…&type=A|AAAA）；默认阿里 DNS 的 223.5.5.5，用 IP 访问不依赖系统 DNS</small></label>
+      </div>
+      <div class="form-foot"><span class="hint">改完点保存；正在跑的请求不受影响。</span>
+        <button class="btn sm" type="button" data-act="save-httpdns">${Icon('check', 14)}保存 DNS 设置</button></div>
+    </div>
+  </div>`;
+}
+
+async function saveHttpdns(btn) {
+  const enabled = !!document.getElementById('httpdns-enabled')?.checked;
+  const family = document.getElementById('httpdns-family')?.value || 'auto';
+  const endpoint = (document.getElementById('httpdns-endpoint')?.value || '').trim();
+  if (!/^https:\/\/\S+$/.test(endpoint)) return toast('DoH 地址要以 https:// 开头', 'err');
+  try {
+    await withLoading(btn, () => API.saveNotifyConfig({
+      httpdns_enabled: enabled, httpdns_family: family, httpdns_endpoint: endpoint }));
+    toast('DNS 设置已保存');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
 function notesTable(notes, channels) {
   const names = { none: ['alert', '未配置渠道'] };
   channels.forEach(c => { names[c.key] = [c.icon, c.name]; });
@@ -738,6 +775,7 @@ async function pageSettings() {
     ${desktopCard(caps)}
     ${platformCard(custom)}
     ${proxyCard(proxies, cfg.proxy_group_cooldown_minutes)}
+    ${canUseAdminApi() ? dnsCard(cfg) : ''}
     ${backupCard()}
     ${canUseAdminApi() ? diagCard() : ''}   // 诊断包的接口多用户下仅管理员
     ${storageInfo ? storageCard(storageInfo) : ''}

@@ -12,6 +12,7 @@ import ssl
 import certifi
 import httpx
 
+from ..services import httpdns
 from . import entries
 from .base import AdapterResult, BaseAdapter
 from .credentials import CredentialError, load, merge_update
@@ -134,8 +135,16 @@ class JsonClient:
             kwargs = {}
         else:
             kwargs = {"json": json_body}
+        # F43 补 HTTPDNS：直连（没绑出站代理）时用 DoH 解析出的 IP 建连，Host / SNI 仍是原域名；
+        # 关闭、有代理、解析不到时 rewrite 原样返回，这里什么都不变
+        extensions = None
+        if not self._proxy:
+            url, headers, extensions = httpdns.rewrite(url, headers)
         try:
-            resp = self._client.request(method, url, headers=headers, **kwargs)
+            if extensions:
+                resp = self._client.request(method, url, headers=headers, extensions=extensions, **kwargs)
+            else:
+                resp = self._client.request(method, url, headers=headers, **kwargs)
         except httpx.HTTPError as e:
             raise NetworkError(f"{type(e).__name__}: {e}",
                                connect=isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))) from None

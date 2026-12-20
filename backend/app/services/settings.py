@@ -15,7 +15,9 @@ TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_
              # F21：企业微信应用、QQ 官方机器人、Bark 分组
              "wecom_corp_id", "wecom_agent_id", "wecom_to_user", "qq_app_id", "qq_target_type", "bark_group",
              # F104 云端同步（WebDAV）：地址、账号，以及服务自己记的上次同步时间与结果（后两项不开放给面板改）
-             "sync_url", "sync_username", "sync_last_at", "sync_last_result")
+             "sync_url", "sync_username", "sync_last_at", "sync_last_result",
+             # F43 补 HTTPDNS（DoH）：解析服务地址与地址族（只对没绑出站代理的直连上游请求生效）
+             "httpdns_endpoint", "httpdns_family")
 SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhook", "dingtalk_access_token",
                "dingtalk_secret", "pushplus_token", "serverchan_sendkey", "bark_url", "telegram_token",
                "webhook_url", "webhook_token", "webhook_secret",
@@ -27,18 +29,21 @@ SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhoo
                # F104：WebDAV 密码与同步口令（上传的备份用这个口令加密）
                "sync_password", "sync_passphrase")
 # 布尔键：只认真正的布尔值（字符串 "false" 不算——bool("false") 是 True，那种写法会把开关弄反）
-BOOL_KEYS = ("sync_enabled", "sync_include_credentials")
+SYNC_BOOL_KEYS = ("sync_enabled", "sync_include_credentials")
+BOOL_KEYS = (*SYNC_BOOL_KEYS, "httpdns_enabled")
 # F104 的同步设置是这台设备的部署配置，不是用户数据：不进任何备份（backup_service.SETTING_KEYS 里排除），
 # 也不走通用的设置接口（面板上每个用户都能改自己那份），只由管理员接口 /api/sync/config 保存。
 SYNC_KEYS = frozenset({"sync_url", "sync_username", "sync_last_at", "sync_last_result", "sync_password",
-                       "sync_passphrase", "sync_keep", *BOOL_KEYS})
+                       "sync_passphrase", "sync_keep", *SYNC_BOOL_KEYS})
 # 整台设备的设置：由没有 owner 作用域的后台线程 / 网关读取（调度器排自动备份与凭据巡视、网关算关联冷却），
 # 所以固定读写全局那一份（owner 0），不跟着当前请求的用户走。以前管理员在面板保存时写在自己名下，
 # 调度器重启后按全局读不到——多用户模式下定时自动备份重启一次就不再排期。多用户下只有管理员能改。
 GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_patrol_hours", "credential_renew_age_days",
                          "proxy_group_cooldown_minutes",
                          # F98：入站回调没有会话（外部系统用签名），密钥只能是一份设备级的；多用户下只有管理员能设
-                         "inbound_secret"})
+                         "inbound_secret",
+                         # F43 补 HTTPDNS：网关线程与后台适配器请求都读这份设备级设置；多用户下只有管理员能改
+                         "httpdns_enabled", "httpdns_endpoint", "httpdns_family"})
 
 
 def _device_scope():
@@ -100,6 +105,10 @@ _DEFAULTS = {
     "sync_include_credentials": lambda: True,
     "proxy_group_cooldown_minutes": lambda: 30,
     "notify_events": lambda: None,
+    # F43 补 HTTPDNS（DoH）：默认关闭；默认解析服务是阿里 DNS 的 JSON 接口（用 IP 访问，不依赖系统 DNS）
+    "httpdns_enabled": lambda: False,
+    "httpdns_endpoint": lambda: "https://223.5.5.5/resolve",
+    "httpdns_family": lambda: "auto",
 }
 
 # 填了值的文本 / 密钥键要过的格式检查：(正则, 不合法时的提示)
@@ -134,6 +143,8 @@ _PATTERNS = {
     "qq_target_type": (r"^(group|user|channel)$", "QQ 机器人目标类型只能是 group / user / channel"),
     "qq_target_id": (r"^[0-9A-Za-z_=-]+$", "QQ 机器人目标 ID 只含字母、数字、_、- 和 ="),
     "sync_url": (r"^https?://\S+$", "WebDAV 地址要以 http:// 或 https:// 开头"),
+    "httpdns_endpoint": (r"^https://\S+$", "DoH 地址要以 https:// 开头"),
+    "httpdns_family": (r"^(auto|v4|v6)$", "地址族只能是 auto / v4 / v6"),
 }
 
 
@@ -243,6 +254,9 @@ def public() -> dict:
         "credential_patrol_hours": int(get("credential_patrol_hours") or 0),
         "credential_renew_age_days": int(get("credential_renew_age_days") or 15),
         "proxy_group_cooldown_minutes": int(get("proxy_group_cooldown_minutes") or 0),
+        "httpdns_enabled": bool(get("httpdns_enabled")),
+        "httpdns_endpoint": str(get("httpdns_endpoint") or ""),
+        "httpdns_family": str(get("httpdns_family") or "auto"),
         "events": {group["key"]: group["key"] in enabled for group in EVENT_GROUPS},
     }
 
@@ -278,13 +292,12 @@ def update(patch: dict, include_sync: bool = False) -> dict:
         if not low <= value <= high:
             raise ValueError(f"{key} 超出取值范围")
         data[key] = value
-    if include_sync:
-        for key in BOOL_KEYS:
-            if key not in patch:
-                continue
-            if not isinstance(patch[key], bool):
-                raise ValueError(f"{key} 必须是布尔值")
-            data[key] = patch[key]
+    for key in BOOL_KEYS:
+        if key not in patch or (key in SYNC_KEYS and not include_sync):
+            continue
+        if not isinstance(patch[key], bool):
+            raise ValueError(f"{key} 必须是布尔值")
+        data[key] = patch[key]
     if "notify_events" in patch:
         value = patch["notify_events"]
         if not isinstance(value, list) or any(not isinstance(v, str) for v in value):

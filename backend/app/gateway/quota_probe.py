@@ -23,7 +23,7 @@ from datetime import timedelta
 import httpx
 
 from .. import config, db
-from ..services import proxy_service
+from ..services import httpdns, proxy_service
 from . import config as gw
 from . import internal, pool
 from .upstreams import base as upstreams
@@ -123,7 +123,14 @@ async def _probe_one(upstream, row, pool_name: str, model: str) -> dict:
             options["proxy"] = proxy_url
         client = gw_server.make_client(**options)
         body = {"content": prepared.body_bytes} if prepared.body_bytes is not None else {"json": prepared.body}
-        async with client.stream("POST", prepared.url, headers=prepared.headers, **body) as resp:
+        # F43 补 HTTPDNS：与网关转发同一条规则——直连账号先用 DoH 解析出的 IP 建连，有代理就交给代理解析
+        req_url, req_headers, req_ext = prepared.url, prepared.headers, None
+        if not proxy_url:
+            req_url, req_headers, req_ext = await asyncio.to_thread(
+                httpdns.rewrite, prepared.url, prepared.headers)
+        ctx_holder = (client.stream("POST", req_url, headers=req_headers, extensions=req_ext, **body)
+                      if req_ext else client.stream("POST", req_url, headers=req_headers, **body))
+        async with ctx_holder as resp:
             out["http_status"] = resp.status_code
             if resp.status_code >= 400:
                 text = (await resp.aread()).decode("utf-8", "replace")

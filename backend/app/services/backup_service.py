@@ -32,7 +32,9 @@ ITERATIONS = 200_000
 # 备份里带的设置：文本项 + 密钥项 + 数值项 + 事件开关。密钥解密后备份里是明文，靠口令加密保护。
 # F104 的云端同步设置不带走：它是这台设备的部署配置（新设备本来就要先填同步配置才拉得到备份），
 # 同步口令更不该出现在用它加密的备份里。
-SETTING_KEYS = tuple(key for key in (*st.TEXT_KEYS, *st.SECRET_KEYS, *st.RANGES, "notify_events")
+SETTING_KEYS = tuple(key for key in (*st.TEXT_KEYS, *st.SECRET_KEYS, *st.RANGES, "notify_events",
+                                     # F43 补 HTTPDNS（DoH）的开关；地址与地址族在 TEXT_KEYS 里已经带上
+                                     "httpdns_enabled")
                     if key not in st.SYNC_KEYS)
 
 

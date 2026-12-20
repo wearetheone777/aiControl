@@ -34,6 +34,8 @@ a = Analysis(
         # 自定义平台与加密备份由面板按需调用，同样列出来防漏
         "app.services.runner", "app.services.growth_policy", "app.services.locks", "app.services.credit_service",
         "app.services.custom_service", "app.services.backup_service", "app.services.proxy_service",
+        # F43 补 HTTPDNS（DoH）：适配器 JsonClient / 网关上游 / 模型配额探测共用
+        "app.services.httpdns",
         # F104 云端同步（WebDAV）：由定时备份作业和面板的管理员接口调用
         "app.services.sync_service",
         # F98 配额卡 / 入站回调：面板的配额卡接口与 /api/inbound/event 用到
