@@ -526,6 +526,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：tests/test_b_tier.py 新增 2 项（窗口 / limit / 字段映射 / 消耗不支持；记录接口 500 时余额仍在），-k doubao 19 项通过。
     - 未验证：豆包积分中心明细表格没在浏览器里点过；quota/records 一次最多 100 条（total_count 是取到的窗口内条数，不是平台总数）；没有逐笔消耗 / 积分包 / 到期日。
 
+98. **F43 适配器入口主备（第二十二轮，真实网络只读）**（2026-12-20 23:35–23:50，匿名探测 + 真实库临时拷贝只读）：
+    - 匿名探测（不带任何凭据，只用与适配器相同的路径 / 方法）：WorkBuddy 国内版 4 条路径（`/v2/billing/meter/checkin-status`、`/v2/billing/meter/checkin-activity-status`、`/billing/meter/get-user-resource-summary`、`/v2/activity/growth/tasks`）在 `https://copilot.tencent.com` 与 `https://www.codebuddy.cn` 都返回同一套 JSON 信封（401 invalid_token / session expired）；国际版 `https://www.workbuddy.ai` 与 `https://www.codebuddy.ai` 同样返回该信封。Trae：`https://api.trae.cn/trae/api/v2/ug/checkin_credits/status` 回 200 JSON（code 1001 未认证）；`https://api.trae.com.cn` 同路径 404（它只是 OAuth 换票入口）、`https://api.trae.ai` 同路径 404 HTML —— 两者都不登记为 Trae 接口的备用入口。
+    - 真实令牌只读 probe（`backend/data` 临时拷贝 + `AICTRL_DATA_DIR`，令牌不打印、不写回）：账号 #5（WorkBuddy 国际版，`edition=intl`，accessToken 还有 351.9 天到期、不触发续期）分别用三个入口调 `WorkBuddyAdapter.probe()`（只打签到状态接口）：`www.workbuddy.ai` → ok（今日已签）；`www.codebuddy.ai` → ok（同一份令牌可用）；`www.codebuddy.cn` → no_session（401，国际版令牌不被接受）→ 国际版备用入口只登记 `www.codebuddy.ai`。
+    - 结论：WorkBuddy 国内版主入口 `copilot.tencent.com`、备用 `www.codebuddy.cn`；国际版主入口 `www.workbuddy.ai`、备用 `www.codebuddy.ai`；Trae 只有 `api.trae.cn`。国内版带真实令牌的 probe 没有做（真实库里的国内账号 #6 已过期），只做了匿名信封核对。
+    - 实现与回放验证：`tests/test_adapter_entries.py` 11 项（主备切换 / 熔断 / 半开 / 读超时不重发 / 写请求不重放 / 全熔断挑最早解封 / 凭据 endpoint 仍排第一）；全量 1477 passed / 1 failed（已知 WSL bash 环境项）。
+    - 未验证：真实主入口故障时的整轮切换（没有人为打挂主入口）；HTTPDNS 解析切换；网关 `/v2/chat/completions` 流式上游的入口切换。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -586,6 +593,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-20 多用户写操作排查与越权自查是一次性脚本（临时数据目录），没有进仓库；跨用户隔离已固化为 `tests/test_multi_panel_scope.py`。
 - 2026-12-20 `gateway_enabled` 严格布尔只做了本地回放：没有在真实部署上用脚本传字符串验证 422（接口层用例已覆盖）。
 - 2026-12-20 `/v1/models` 能力字段（F40 补）只有本地回放与本机浏览器核对：没有在真实客户端（Codex / Claude Code / 各类 SDK）上看它们是否消费这些新增字段。
+- 2026-12-20 F43 适配器入口主备（第二十二轮）：真实核对只做到「匿名信封一致」+ 真实 intl 令牌在备用入口 `www.codebuddy.ai` 的只读 probe 成功；国内版备用入口 `www.codebuddy.cn` 没有可用的国内真实账号做带令牌 probe（#6 已过期），也没有在真实网络里人为打挂主入口看请求整轮迁到备用；HTTPDNS 与网关流式上游的切换没做。
 
 ## 记录模板
 

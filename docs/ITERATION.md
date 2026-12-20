@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十一轮：F111 豆包真实积分发放流水，详见第 5 节第二十一轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1467 项**
-- 本机复跑（2026-12-20 第二十一轮，PowerShell）：**1466 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1467 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十一轮（`REAL-WORLD-VERIFICATION.md` 第 55–97 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十二轮：F43 适配器入口主备与按入口熔断，详见第 5 节第二十二轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1478 项**
+- 本机复跑（2026-12-20 第二十二轮，PowerShell）：**1477 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1478 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十二轮（`REAL-WORLD-VERIFICATION.md` 第 55–98 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -83,6 +83,8 @@
 
 - [x] **F111 豆包真实积分发放流水** — P2 / S — 已完成（2026-12-20，第二十一轮）：`doubao.points_detail()` 覆盖基类默认——余额取活动详情 `progress.total_amount`，发放流水取 `quota/records`（按 days 过滤、limit 截断、最新在前，source=task_name / change_type=task_code / package_id=record_id）；逐笔消耗 / 积分包 / 到期日如实标注不支持。`tests/test_b_tier.py` 新增 2 项 + 真实账号联调（REAL-WORLD 第 97 条）。
 
+- [x] **F43 适配器入口主备与按入口熔断** — P2 / M — 已完成（2026-12-20，第二十二轮）：新增 `backend/app/adapters/entries.py`（按平台版本登记入口：WorkBuddy 国内 `copilot.tencent.com` → `www.codebuddy.cn`，国际 `www.workbuddy.ai` → `www.codebuddy.ai`，Trae 国内 `api.trae.cn`；按入口熔断：连续 2 次连接失败 / 502·503·504 → 冷却 300 秒、半开再失败翻倍封顶 1800 秒、有响应即清零，全熔断时挑最早解封的）；`http.py` 的 `NetworkError.connect` 区分「肯定没送达」与「可能已送达」，`HttpAdapter.send` 对登记了入口的适配器做选入口与故障切换，写请求只在连接失败（或读请求遇 5xx）时同调用内换入口，读超时不重发；`workbuddy.py` / `trae.py` 的 prepare 登记入口，凭据里显式 `endpoint` / `host` 仍排第一顺位；`aicontrol-backend.spec` 登记新模块。`tests/test_adapter_entries.py` 11 项（回放）+ `tests/conftest.py` 每例清入口状态；真实只读核对（REAL-WORLD 第 98 条）：匿名请求下 `copilot.tencent.com` / `www.codebuddy.cn`（国内）与 `www.workbuddy.ai` / `www.codebuddy.ai`（国际）返回同一套 JSON 信封，真实 intl 账号 #5 的只读 probe 在 `www.workbuddy.ai` 与 `www.codebuddy.ai` 都是 ok（`www.codebuddy.cn` 对该令牌 401，不混用）。**未做：HTTPDNS 解析切换、网关 `/v2/chat/completions` 流式上游的入口切换**（F43 在 BACKLOG 记 🟡）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -95,6 +97,20 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十二轮（2026-12-20 23:35 起，F43 适配器入口主备与按入口熔断）
+
+- 背景：用户说「继续」。4.1 队列里的条目全部完成，按约定从 `FEATURE-BACKLOG.md` 取不需要真实凭据、不需要真机的 ❌ 项：F43「主备入口与 HTTPDNS 切换、按入口熔断」。本轮做适配器这一半（主备入口 + 按入口熔断）；HTTPDNS 与网关流式上游的切换留到下一轮 / 另行说明。
+- 完成：
+  - 新增 `backend/app/adapters/entries.py`：`DEFAULT_ENTRIES`（workbuddy cn：`https://copilot.tencent.com` → `https://www.codebuddy.cn`；workbuddy intl：`https://www.workbuddy.ai` → `https://www.codebuddy.ai`；trae cn：`https://api.trae.cn`）、`candidates / pick`（没熔断的按登记顺序；全部熔断按最早解封排）、`note_failure`（连续 2 次入口级故障 → 熔断 300 秒；半开再失败 → 冷却翻倍，封顶 1800 秒）、`note_success`（有响应即清零）、`snapshot / reset`。状态只在进程内（锁保护），不进备份、不进 `/healthz`。
+  - `backend/app/adapters/http.py`：`NetworkError` 带 `connect`（`ConnectError` / `ConnectTimeout` 为 True = 请求肯定没送达）；`HttpAdapter.send` 对登记了入口的适配器先按入口健康选 base、拼回路径再发；入口级故障 = 连接失败或 502 / 503 / 504。同一调用内换入口只发生在：连接失败（任何方法，请求没送达）、读请求（GET / HEAD）遇 5xx；读超时 / 连接中断（可能已送达）与写请求遇 5xx 不重发，只记入口故障、下一次请求避开它。没登记入口的适配器（`entry_bases` 为空）走原来的单请求路径，行为不变。
+  - `backend/app/adapters/workbuddy.py` / `trae.py`：`prepare` 里设置 `entry_platform / entry_edition / entry_bases`（凭据里显式 `endpoint` / `host` 仍排第一顺位，后面跟平台登记的入口；统一去掉尾斜杠）。
+  - `backend/tests/test_adapter_entries.py` 新增 11 项（主机级回放）：主备切换 + 熔断后不再撞主入口、一次失败不熔断且成功清零、半开成功清零 / 半开再失败冷却翻倍、业务 401 不算入口故障、WorkBuddy 入口与凭据 endpoint 覆盖、intl 专属备用入口、Trae 入口、GET 遇 5xx 换入口 / POST 遇 5xx 不重发、POST 连接失败换入口 / 读超时不换入口、全熔断挑最早解封 + 冷却封顶、没登记入口的适配器不受影响。`tests/conftest.py` 加自动 fixture 每例前后 `entries.reset()`，避免进程级状态跨用例串。
+  - 真实只读核对（REAL-WORLD 第 98 条）：匿名请求下 `copilot.tencent.com` / `www.codebuddy.cn` 对 WorkBuddy 国内版 4 条路径返回同一套 JSON 信封（401 invalid_token）；`www.codebuddy.ai` 同；`api.trae.com.cn` 同路径 404、`api.trae.ai` 404 HTML（都不是 Trae 接口备用入口，不登记）；真实账号 #5（intl，令牌还有 351 天、不触发续期）在临时拷贝上只读 probe：`www.workbuddy.ai` ok、`www.codebuddy.ai` ok、`www.codebuddy.cn` no_session（401）→ 国际版只把 `www.codebuddy.ai` 当备用。
+  - 文档：BACKLOG F43 改 🟡 并写验收证据与剩余项；README 测试数 1478；REAL-WORLD 第 98 条 + 「还没验证」补 F43；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_adapter_entries.py -q` → 11 passed；`tests/test_adapter_entries.py tests/test_adapters.py -q` → 94 passed；全量 **1477 passed / 1 failed（已知 WSL bash 环境项）**（共 1478 项，退出码 1；第一次全量复跑另撞上一次 `test_task_stream` 的 15 秒等待时序偶发，单文件 24 项全过后复跑全量正常，见第 7 节）。真实数据核对用 `backend/data` 的临时拷贝（`AICTRL_DATA_DIR` 指向 `%TEMP%\aic-entryprobe-*`，用完删除），没有写真库、没有把任何令牌写出来。
+- 未验证 / 遗留：① HTTPDNS 解析切换没做（要选定 DoH 服务、还要在 httpx 里按 IP 连接 + 保留 SNI / Host，属于要先拍板的外部依赖）；② 网关 `/v2/chat/completions` 流式上游的入口切换没做（`gateway/upstreams/*.prepare` 仍固定单 URL，流式请求失败重连涉及「请求是否已经发出」的语义，留待后续）；③ 主入口真的故障时换入口只有回放验证 + 匿名探测 + 备份入口带真实令牌只读 probe，没有人为打挂主入口在真实网络里看一整轮请求迁移；④ 国内版备用入口 `www.codebuddy.cn` 没有可用的国内真实账号（#6 已过期）做带令牌的只读 probe，只做了匿名信封核对。
+- 下一轮计划：继续从 BACKLOG 挑不需要真实凭据 / 真机的未完成项（F19 邀请码展示需要平台接口形状、F50 企业号模型目录需要企业号、F89 迁移格式会动数据格式要先问、F03 客户端定位配置要对照参考实现 / 本机客户端）；如无合适项就回来推进 F43 的网关流式上游切换。
 
 ### 第二十一轮（2026-12-20 23:18 起，F111 豆包真实积分发放流水）
 
@@ -412,6 +428,7 @@
 - **D20（2026-12-20）** Qoder 的余额 / 逐包按 `/sash/api/v2/me/usage` 的 `qoderUsage` 来：余额 = `userQuota.remaining` + `addOnQuota.remaining`，两个桶作积分包（`user_quota` / `addon_quota`；全 0 的桶不算包）；`expiresAt` / `refreshAt`（9999 年）不当到期日；平台没给真实到期日就不编。
 - **D19（2026-12-20）** 积分包逐包明细沿用百度搭子那套统一字段（`total/left/used/expire_at/start_at/package_type/source/product/status`），平台没给的字段留空、不编：WorkBuddy 的 resource-summary 没有到期日 / 类型，就不补 `expire_at` / `package_type`（前端显示「—」），包号放 `product`、单位与冻结量作为附加字段 `unit` / `frozen`。真实响应形状以真实账号联调为准（REAL-WORLD 第 90 条），回放用例照真实形状写。
 - **D18（2026-12-20）** F53 补的主动模型配额探测是唯一「会发真实对话请求」的手动动作：只由人点（面板按钮先 confirm）或显式调 `POST /api/gateway/pool-health/{id}/probe-models` 触发，不挂调度、不进自动回归（回放用假上游）、不写 `gateway_usage`、不发通知；每个模型只发 `max_tokens=1` 一句 "hi"；结论只走既有那套模型冷却（`pool.on_upstream_error(..., model=...)` / `pool.note_success`），模型名 / 参数错（11102 等）与网络错不改冷却。
+- **D27（2026-12-20）** F43 适配器入口主备：入口按「平台 + 版本」登记（国际版和国内版不互相兜底，实测 intl 令牌对 `www.codebuddy.cn` 回 401）；入口级故障只认「连接没建起来」与网关 502 / 503 / 504，业务 4xx / 429 / 500 不算入口故障；同一次调用里换入口仅限请求肯定没送达（连接失败）或读请求遇 5xx，读超时与写请求遇 5xx 不自动重发（避免签到 / 领取被重放），只记故障让下一次请求避开；熔断状态放进程内，连续 2 次触发、300 秒起、半开再失败翻倍封顶 1800 秒，有响应即清零。HTTPDNS 与网关流式上游切换不在本轮，F43 保持 🟡。
 
 ## 7. 已知坑（踩过的，别再踩）
 
@@ -461,6 +478,8 @@
 - **MiniMax 凭据快照过期（第十七轮）**：库里存的 accessToken 12 小时就过期，MiniMax Code 客户端自己续期后会轮换 refreshToken，库里那份就 401 invalid access token——这不代表账号坏了。适配器现在会在 401 / 快到期时先读 `authFile` 拿新令牌；测试里 `CRED` 没有 authFile → 照旧走 refresh 逻辑（新用例在 test_minimax.py 末尾）。
 
 - **`QoderAdapter.campaigns()` 自己调 `prepare()`**：它不走 `HttpAdapter._guard`（`_guard` 才调 `prepare`），漏了会 `AttributeError: 'QoderAdapter' object has no attribute 'base'`。新加「给接口直接调」的适配器方法要注意这一点。
+
+- **全量跑时 `test_task_stream.py::test_disconnect_reported_over_asgi_stops_before_the_next_item` 偶发超时（第二十二轮踩到）**：`entered.wait(timeout=15)` 等待 B 账号开始执行超时；单文件跑 24 项 3 秒全过，复跑全量通过。该用例走 Mock 适配器、不经过 `HttpAdapter.send` / 入口熔断（`entries` 只在 `HttpAdapter.send` 里用），与本轮无关，是慢机器上的时序偶发。全量里看到它失败时先单独复跑 `python -m pytest tests/test_task_stream.py -q` 确认，别当成本轮代码问题。
 
 ## 8. 每轮收工清单
 
