@@ -291,6 +291,8 @@ def campaign(status):
 
 
 def qoder_adapter(fake, **cred):
+    # 签到成功 / 已签后会调一次 /sash/api/v2/me/usage 补真实余额；没单独预设的用例给零额度默认回放
+    fake.routes.setdefault(("GET", "/sash/api/v2/me/usage"), [(200, QD_USAGE_ZERO)])
     return get_adapter("qoder", credential=json.dumps({**QD_CRED, **cred}), transport=fake)
 
 
@@ -312,7 +314,16 @@ def test_qoder_claims_claimable_campaigns():
 def test_qoder_already_claimed_sends_no_claim():
     fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMED")]})]})
     res = qoder_adapter(fake).checkin()
-    assert res.result == "already" and fake.paths() == [QD_CAMPAIGNS[1]]
+    assert res.result == "already" and fake.paths() == [QD_CAMPAIGNS[1], "/sash/api/v2/me/usage"]
+
+
+def test_qoder_checkin_refreshes_balance_after_claim():
+    """F31 补：签到成功 / 已签后回填平台真实余额（/sash/api/v2/me/usage），points_after 不再靠本地推算。"""
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMABLE")]})], QD_CLAIM: [(200, QD_CLAIMED)]})
+    fake.routes[("GET", "/sash/api/v2/me/usage")] = [(200, QD_USAGE_INTL)]
+    res = qoder_adapter(fake).checkin()
+    assert (res.result, res.gained_points, res.points_after) == ("ok", 100, 1185)
+    assert fake.paths()[-1] == "/sash/api/v2/me/usage" and res.detail["points"] == 1185
 
 
 def test_qoder_before_window_is_retried_not_finished(monkeypatch):

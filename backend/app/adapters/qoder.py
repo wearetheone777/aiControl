@@ -261,9 +261,9 @@ class QoderAdapter(HttpAdapter):
             if self.dry_run:
                 amount = int(round(sum(_amount(c) for c in picked["todo"])))
                 return AdapterResult(result="dry_run", message=f"dry_run：可领取 {amount} Credits，未发起领取")
-            return self._claim_all(picked["todo"])
+            return self._with_balance(self._claim_all(picked["todo"]))
         if picked["claimed"]:
-            return AdapterResult(result="already", message="今日已领取 Credits")
+            return self._with_balance(AdapterResult(result="already", message="今日已领取 Credits"))
         return self._nothing_to_claim(picked)
 
     def _balance(self) -> AdapterResult:
