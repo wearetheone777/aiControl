@@ -428,6 +428,23 @@ def test_account_points_api_delegates_and_reports_unsupported(client, monkeypatc
     assert data["ok"] is True and data["days"] == 7 and data["limit"] == 5
     assert client.get("/api/accounts/99999/points").status_code == 404
 
+
+def test_account_campaigns_api_delegates_and_reports_unsupported(client, monkeypatch):
+    """F06：活动档期接口——没有 campaigns() 的平台报 supported=false；有就原样转出去；账号不存在 404。"""
+    from app.services import channel_service
+    aid = add_account(client, platform="doubao", alias="没有档期")
+    data = client.get(f"/api/accounts/{aid}/campaigns").json()
+    assert data["supported"] is False and "活动档期" in data["message"]
+
+    class FakeAdapter:
+        def campaigns(self):
+            return {"ok": True, "supported": True, "campaigns": [{"key": "daily"}]}
+
+    monkeypatch.setattr(channel_service, "http_adapter", lambda row, **kw: FakeAdapter())
+    data = client.get(f"/api/accounts/{aid}/campaigns").json()
+    assert data["ok"] is True and data["campaigns"][0]["key"] == "daily"
+    assert client.get("/api/accounts/99999/campaigns").status_code == 404
+
 def test_http_adapter_ignores_account_channel_and_demo_is_not_real(client):
     from app import security
     from app.adapters.trae import TraeAdapter

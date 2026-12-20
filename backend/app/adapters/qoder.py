@@ -51,6 +51,16 @@ def _amount(campaign) -> float:
     return _number(benefit.get("amount")) if isinstance(benefit, dict) else 0.0
 
 
+def _day(value) -> str:
+    """秒级时间戳 → YYYY-MM-DD（UTC+8，和活动的开窗时刻同一口径）；不是数 / 非正数返回空串。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(value, TZ_CN).date().isoformat()
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
 def _quota_packages(usage: dict) -> list[dict]:
     """F31 补：usage 里的 userQuota（套餐额度）/ addOnQuota（加量包）→ 统一积分包形状（和百度搭子同一套字段）。
 
@@ -282,6 +292,40 @@ class QoderAdapter(HttpAdapter):
                           used_points=round(sum(p["used"] or 0 for p in packages), 2))
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message="余额查询成功", detail=detail)
+
+    def campaigns(self) -> dict:
+        """F06：活动档期（给面板账号详情看）——这次拿到的所有活动（含非 CLAIM_BENEFIT 的）的开始 / 结束 / 状态。
+
+        只读：就是 checkin 用的那份活动列表（同一个 `/me/campaigns` 接口），不额外发写请求。
+        """
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "supported": True, "error": f"凭据不可用：{e}"}
+        reply = self._fetch()
+        if reply.status in (401, 403):
+            return {"ok": False, "supported": True, "error": self._auth_error(reply).message}
+        if not (reply.ok and isinstance(reply.body, dict)):
+            return {"ok": False, "supported": True,
+                    "error": f"活动列表查询失败（HTTP {reply.status} {reply.error(100)}）"}
+        now = time.time()
+        rows = []
+        for c in (reply.body.get("campaigns") or []):
+            if not isinstance(c, dict):
+                continue
+            start, end = c.get("startAt"), c.get("endAt")
+            active = not ((isinstance(start, (int, float)) and now < start)
+                          or (isinstance(end, (int, float)) and now >= end))
+            rows.append({"key": str(c.get("campaignKey") or c.get("campaignId") or ""),
+                         "action": str(c.get("actionType") or ""),
+                         "status": str(c.get("claimStatus") or ""),
+                         "start_at": _day(start), "end_at": _day(end),
+                         "amount": int(round(_amount(c))), "active": active})
+        rows.sort(key=lambda r: (r["start_at"] or "", r["end_at"] or ""))
+        note = "每日 Credits 活动 10:00（UTC+8）刷新"
+        if self.edition == "intl":
+            note += "；国际版每台设备每天限领一个账号"
+        return {"ok": True, "supported": True, "edition": self.edition, "campaigns": rows, "note": note}
 
     def _refresh_manual(self) -> AdapterResult:
         if not self.refresh_token:

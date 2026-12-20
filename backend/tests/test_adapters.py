@@ -415,6 +415,40 @@ def test_qoder_balance_auth_and_bad_reply():
     assert res.result == "failed" and "余额查询失败" in res.message
 
 
+def test_qoder_campaigns_lists_schedule_with_dates_and_status():
+    """F06：活动档期——这次拿到的所有活动（含非 CLAIM_BENEFIT 的）的起止日期 / 状态 / 奖励 / 是否在档期。"""
+    from datetime import datetime, timedelta, timezone
+    tz8 = timezone(timedelta(hours=8))
+    day = lambda ts: datetime.fromtimestamp(ts, tz8).date().isoformat()
+    payload = {"campaigns": [
+        {"campaignId": "c-1", "campaignKey": "act-20261203-279", "actionType": "VIEW_DETAILS",
+         "claimStatus": "CLAIMABLE", "startAt": NOW - 7200, "endAt": NOW - 3600},
+        {"campaignId": "c-2", "campaignKey": "daily", "actionType": "CLAIM_BENEFIT", "claimStatus": "CLAIMED",
+         "startAt": NOW - 3600, "endAt": NOW + 3600, "benefit": {"kind": "CREDITS", "amount": 100}},
+        {"campaignId": "c-3", "campaignKey": "future", "actionType": "CLAIM_BENEFIT", "claimStatus": "LOCKED",
+         "startAt": NOW + 3600, "endAt": NOW + 7200, "benefit": {"kind": "CREDITS", "amount": 50}}]}
+    out = qoder_adapter(Fake({QD_CAMPAIGNS: [(200, payload)]})).campaigns()
+    assert out["ok"] is True and out["supported"] is True and out["edition"] == "cn"
+    assert "10:00" in out["note"] and "限领" not in out["note"]
+    rows = {r["key"]: r for r in out["campaigns"]}
+    assert set(rows) == {"act-20261203-279", "daily", "future"}
+    gone = rows["act-20261203-279"]
+    assert (gone["action"], gone["status"], gone["amount"], gone["active"]) == ("VIEW_DETAILS", "CLAIMABLE", 0, False)
+    assert (gone["start_at"], gone["end_at"]) == (day(NOW - 7200), day(NOW - 3600))
+    daily = rows["daily"]
+    assert (daily["action"], daily["status"], daily["amount"], daily["active"]) == ("CLAIM_BENEFIT", "CLAIMED", 100, True)
+    assert (daily["start_at"], daily["end_at"]) == (day(NOW - 3600), day(NOW + 3600))
+    assert rows["future"]["active"] is False and rows["future"]["status"] == "LOCKED"
+
+
+def test_qoder_campaigns_intl_note_and_auth_error():
+    out = qoder_adapter(Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]}), edition="intl").campaigns()
+    assert out["ok"] is True and out["edition"] == "intl" and "限领" in out["note"]
+    assert out["campaigns"] == []
+    bad = qoder_adapter(Fake({QD_CAMPAIGNS: [(401, {})]})).campaigns()
+    assert bad["ok"] is False and bad["supported"] is True and "登录" in bad["error"]
+
+
 # ---------------------------------------------------------------- 百度搭子
 DM_INFO = ("GET", "/api/dumate/points/loginBonusInfo")
 DM_CLAIM = ("POST", "/api/dumate/points/loginBonus")

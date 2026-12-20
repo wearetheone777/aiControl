@@ -390,6 +390,24 @@ def account_points(request, body: dict):
         raise ApiError(502, f"读取平台积分明细失败：{type(e).__name__}: {e}") from None
 
 
+@endpoint("/api/accounts/{account_id}/campaigns")
+def account_campaigns(request, body: dict):
+    """F06：平台活动档期（目前只有 Qoder 有）——起止日期、状态、奖励；其它平台 supported=false。只读。"""
+    account_id = path_int(request, "account_id")
+    row = db.one(f"SELECT * FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,))
+    if not row:
+        raise ApiError(404, "账号不存在")
+    adapter = channel_service.http_adapter(row)
+    method = getattr(adapter, "campaigns", None)
+    if not callable(method):
+        return {"ok": False, "supported": False,
+                "message": f"{registry.platform_name(row['platform'])} 暂无活动档期接口"}
+    try:
+        return method()
+    except Exception as e:
+        raise ApiError(502, f"读取活动档期失败：{type(e).__name__}: {e}") from None
+
+
 @endpoint("/api/accounts/{account_id}/credential")
 def credential(request, body: dict):
     """只返回凭据的状态（是否已设置、版本、距过期天数），永不返回凭据本身。"""

@@ -267,7 +267,7 @@ function streakText(a) {
 }
 
 async function openAccountDetail(id) {
-  const [accts, recs, actions, catalog, realPoints, proxies] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.accountPoints(id, 30).catch(() => null), API.proxies().catch(() => [])]);
+  const [accts, recs, actions, catalog, realPoints, proxies, campaigns] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.accountPoints(id, 30).catch(() => null), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null)]);
   const a = accts.find(x => x.id === id);
   if (!a) return toast('账号不存在', 'err');
   const rows = recs.map(r => {
@@ -285,6 +285,19 @@ async function openAccountDetail(id) {
   }).join('');
   const last = (a.fail_list || [])[0];
   const validity = a.validity ? `<p class="hint">积分时效：${esc(a.validity.note || a.validity.kind)}。平台没报过期日时，过期提醒按这条规则估算。</p>` : '';
+  // F06：活动档期（目前 Qoder 有）——起止日期、状态、奖励；备注写清刷新时间 / 限领规则
+  const campaignBox = campaigns && campaigns.ok ? `
+    <div class="section-h"><span>活动档期</span><span class="card-hint">${esc(campaigns.note || '')}</span></div>
+    ${(campaigns.campaigns || []).length ? `<div class="table-wrap"><table>
+      <thead><tr><th>活动</th><th>类型</th><th>开始</th><th>结束</th><th>状态</th><th>奖励</th></tr></thead>
+      <tbody>${campaigns.campaigns.map(c => `<tr>
+        <td><span data-i18n-skip>${esc(c.key)}</span></td>
+        <td>${esc(c.action)}</td>
+        <td class="num muted">${esc(c.start_at || '—')}</td>
+        <td class="num muted">${esc(c.end_at || '—')}</td>
+        <td>${c.active ? tag(c.status === 'CLAIMABLE' ? 'ok' : 'gray', c.status || '—') : tag('gray', '不在档期')}</td>
+        <td class="num">${c.amount ? c.amount : '—'}</td>
+      </tr>`).join('')}</tbody></table></div>` : `<p class="hint">现在没有活动档期</p>`}` : '';
   const info = a.channel_info || {};
   const channelBox = (info.options || []).length > 1 ? `
     <div class="local-import"><label class="field" style="margin:0;min-width:220px">签到通道${channelSelect(a.channel, info.options)}</label>
@@ -319,6 +332,7 @@ async function openAccountDetail(id) {
     ${browserBox}
     ${last ? `<p class="hint">最近一次没签成（${esc(last.date)}，${esc(TAG_TEXT[last.result] || last.result)}）：${esc((last.reason || []).join('；'))}</p>` : ''}
     ${validity}
+    ${campaignBox}
     ${realPoints && realPoints.supported ? `<div class="section-h"><span>平台真实积分</span><span class="card-hint">${realPoints.ok ? '实时读取 · ' + esc(realPoints.fetched_at || '') : ''}</span></div>${realPointsBody(a, realPoints, { compact: true })}` : ''}
     <div class="section-h"><span>余额趋势</span>
       <span class="trend-days">
