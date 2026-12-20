@@ -551,6 +551,15 @@ const ACT = {
       await render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),
+  'preview-quota-card': () => openQuotaCardPreview(),
+  'send-quota-card': el => withLoading(el, async () => {
+    try {
+      const r = await API.sendQuotaCard();
+      toast(r.message, r.ok ? 'ok' : 'err');
+      closeModal();
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   'filter-notes': el => { _noteFilter = el.dataset.arg; render('settings'); },
   'save-notify': el => withLoading(el, async () => {
     const form = document.getElementById('notify-form');

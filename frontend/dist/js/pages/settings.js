@@ -2,7 +2,7 @@
 const EVENT_NAME = {
   expire_critical: '积分过期·紧急', expire_warn: '积分过期·预警', checkin_failed: '签到没成功', no_session: '登录失效',
   restricted: '账号受限', cred_expiring: '登录凭证将过期', daily_report: '日报', test: '测试',
-  gateway_blocked: '网关被风控拦截', gateway_empty: '网关收到空响应',
+  gateway_blocked: '网关被风控拦截', gateway_empty: '网关收到空响应', quota_card: '配额卡',
 };
 // 通知记录的筛选：'' 全部，'alerts' 只看告警，其余是事件名
 const AUTO_RETRY_MAX = 2;    // F24：与后端 notifier.ASYNC_RETRY_MAX 一致
@@ -206,6 +206,18 @@ async function openReportPreview() {
       <ul class="report-lines">${r.data.lines.map(line => `<li>${esc(line)}</li>`).join('')}</ul>
       <div class="form-foot stick"><span class="hint">${esc(r.data.title)}</span>
         <button class="btn primary" data-act="send-report">${Icon('send', 14)}立即发送</button></div>`);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// F98 配额卡：把当前每个平台的额度汇总成一张卡，推到已配置的通知渠道（Webhook 的 JSON 里带 card 字段）
+async function openQuotaCardPreview() {
+  try {
+    const r = await API.quotaCardPreview();
+    openModal('配额卡', `
+      <p class="hint">这是现在推出去会看到的内容。预览本身不发送。自定义 Webhook 的 JSON 里带 card 字段（type: quota_card），其它渠道发下面的文字版。</p>
+      <ul class="report-lines">${r.data.lines.map(line => `<li>${esc(line)}</li>`).join('')}</ul>
+      <div class="form-foot stick"><span class="hint">${esc(r.data.title)}</span>
+        <button class="btn primary" data-act="send-quota-card">${Icon('send', 14)}立即推送</button></div>`);
   } catch (err) { toast(err.message, 'err'); }
 }
 
@@ -698,6 +710,7 @@ async function pageSettings() {
       <div class="channels">${cfg.channels.map(channelCard).join('')}</div>
       <div class="form-foot notify-foot"><span class="hint">密钥在本机加密保存，留空表示不修改。桌面端也可以用环境变量 AICTRL_SMTP_* / AICTRL_FEISHU_* 配置邮箱和飞书，在面板保存过的项以面板为准。</span>
         <span style="display:flex;gap:8px"><button class="btn" type="button" data-act="preview-report">${Icon('file', 14)}查看今天的日报</button>
+          <button class="btn" type="button" data-act="preview-quota-card">${Icon('file', 14)}推送配额卡</button>
           <button class="btn primary" type="submit">${Icon('check', 14)}保存通知设置</button></span></div>
     </form>
     ${notesTable(notes, cfg.channels)}

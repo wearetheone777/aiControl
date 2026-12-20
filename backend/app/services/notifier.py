@@ -548,6 +548,8 @@ class WebhookChannel(Channel):
         payload = {"source": "aiControl", "event": msg.get("event", ""), "level": msg["level"],
                    "title": msg["title"], "text": plain(msg), "lines": list(msg["lines"]),
                    "time": config.now().isoformat(timespec="seconds")}
+        if msg.get("quota_card") is not None:
+            payload["card"] = msg["quota_card"]           # F98 配额卡：结构化字段，签名时一起覆盖
         secret = settings.get("webhook_secret")
         if secret:
             # 接收方必须按收到的原始字节验签；规范化只用于在发送端生成完全一致的字节
@@ -854,7 +856,7 @@ def emit(event: str, msg: dict, *, account_id: int | None = None, dedup_key: str
         else:
             rows = {ch.key: _insert(c, ch.key, msg, "pending", "", key) for ch in channels}
     results = {ch.key: ch.deliver(msg, event=event, dedup_key=key, row_id=rows[ch.key]) for ch in channels}
-    if event != "daily_report" and msg["lines"]:
+    if event not in ("daily_report", "quota_card") and msg["lines"]:
         device.notify(msg["title"], "\n".join(msg["lines"])[:300])     # 安卓系统通知；桌面端静默跳过
     sent = any(r["ok"] for r in results.values())
     return {"status": "sent" if sent else ("failed" if channels else "skipped"), "sent": sent, "channels": results}

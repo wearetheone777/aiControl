@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .. import db
 from ..serialize import notification as notification_json
-from ..services import notifier
+from ..services import notifier, quota_card as quota_card_service
 from ..services import settings as settings
 from ..services.task_service import scheduler
 from ..web import ApiError, endpoint
@@ -13,7 +13,7 @@ from ..web import ApiError, endpoint
 def list_notifications(request, body: dict):
     """通知记录，新的在前。event 留空是全部，alerts 是除日报、测试外的告警，其余按事件名精确筛。"""
     event = request.query_params.get("event", "")
-    where, params = {"": ("", ()), "alerts": ("WHERE event NOT IN ('daily_report', 'test')", ())}.get(
+    where, params = {"": ("", ()), "alerts": ("WHERE event NOT IN ('daily_report', 'test', 'quota_card')", ())}.get(
         event, ("WHERE event = ?", (event,)))
     rows = db.all(f"SELECT * FROM notifications {where} ORDER BY id DESC LIMIT 200", params)
     return [notification_json(r) for r in rows]
@@ -89,3 +89,19 @@ def resend_notification(request, body: dict):
         raise ApiError(404, "通知记录不存在") from None
     ok = r.get("ok")
     return {"ok": bool(ok), "message": "已重发" if ok else (r.get("message") or "重发失败"), "data": r}
+
+
+@endpoint("/api/notify/quota-card", methods=("GET", "POST"))
+def quota_card(request, body: dict):
+    """GET 预览配额卡（不发送）；POST 立即推一份到已配置的通知渠道（Webhook 的 JSON 里带 card 字段）。"""
+    msg = quota_card_service.message()
+    card = msg["quota_card"]
+    data = {"title": msg["title"], "lines": msg["lines"], "text": notifier.plain(msg),
+            "level": msg["level"], "card": card}
+    if request.method == "GET":
+        return {"ok": True, "message": "配额卡预览", "data": data}
+    r = quota_card_service.push()
+    broken = [f"{notifier.channel(key).name}：{res['message']}" for key, res in r["channels"].items() if not res["ok"]]
+    message = ("配额卡已推送" if r["sent"] else "没有配置通知渠道" if not r["channels"]
+               else "配额卡没推出去：" + "；".join(broken))
+    return {"ok": r["sent"], "message": message, "data": {**data, "channels": r["channels"]}}

@@ -154,6 +154,9 @@ const API = {
   testChannel: key => API.post('/api/notify/test', { channel: key }),
   reportPreview: () => API.get('/api/notify/report'),
   sendReport: () => API.post('/api/notify/report'),
+  // F98 配额卡：预览 / 立即推送（自定义 Webhook 的 JSON 里带 card 字段）
+  quotaCardPreview: () => API.get('/api/notify/quota-card'),
+  sendQuotaCard: () => API.post('/api/notify/quota-card'),
   // 自定义平台（请求模板）与加密备份
   customPlatforms: () => API.get('/api/platforms'),
   customPlatform: key => API.get('/api/platforms/' + encodeURIComponent(key)),
