@@ -670,6 +670,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 F94 Windows DPAPI 保护 `.secret.key`（第三十二轮）：只在当前 Windows 用户下验证（拷贝 + 真实数据目录）；换 Windows 用户 / 机器时 DPAPI 解不开的路径只靠 `SecretKeyError` 文案与 doctor 检查保证，没有真的换用户 / 换机器试；Linux / macOS / Android 仍是明文密钥文件（没有 OS 凭据保护）。
 - 2026-12-21 F106 桌面壳开机自启（第三十三轮）：浏览器冒烟 12/12 用的是假壳 exe 路径 + 测试用注册表子键；没在真实安装的桌面壳上验证（没重新打包），也没在 Linux / macOS 真机登录会话里看 autostart 是否被拉起；旧壳（不传 `--shell-exe`）下设置页不显示开机自启这一块只由后端测试覆盖。
 - 2026-12-21 F43 补 HTTPDNS（DoH）（第三十四轮）：真实 DoH + TLS 直连只验证了两个域名根路径的匿名 GET（HTTP 200）；没有在真实账号的签到 / 余额 / 网关请求上强制走 DoH，也没验证系统 DNS 失效 / 被污染时的切换效果；多 IP 只取第一条（无轮询 / 故障切换）；真实桌面壳 / 安卓 / Docker 部署下没验；浏览器冒烟 17/17 的 DoH 配置保存走 `/api/notify/config`，冒烟本身不联网查询 DoH。
+- 2026-12-21 F03 客户端定位配置补齐（第三十五轮）：本机没装豆包工作 / AS Studio / AutoClaw，三份配置的可执行文件路径、进程名、调试端口、页面地址、选择器与文案只取自公开实现（credit-board / CreditDaddy），离线验证工具 16/16 只是 headless Chrome 跑按公开实现搭的模拟页面；没对着真实客户端跑过 probe / checkin / balance，也没验证 AS Studio 的 visit 语义、AutoClaw 的只读余额在真实弹层上的读数、豆包的「立即签到」弹窗实际是否出现。
 
 ## 记录模板
 

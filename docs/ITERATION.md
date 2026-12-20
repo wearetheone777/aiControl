@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-21
-- 分支：`dev`，最新提交见 `git log -1`（第三十四轮：F43 补 HTTPDNS（DoH），详见第 5 节第三十四轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1576 项**
-- 本机复跑（2026-12-21 第三十四轮，PowerShell，带 `NO_PROXY=127.0.0.1,localhost` 绕开本机系统代理）：**1575 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1576 全绿。不带 NO_PROXY 时另有 2 项 localhost 用例会被系统代理（127.0.0.1:17899）拦成 502，见第 7 节。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十三轮（`REAL-WORLD-VERIFICATION.md` 第 55–108 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第三十五轮：F03 客户端定位配置补齐，详见第 5 节第三十五轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1586 项**
+- 本机复跑（2026-12-21 第三十五轮，Bash + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、干净 `tests/.testdata`、`NO_PROXY=127.0.0.1,localhost`）：**1579 passed / 7 failed**（退出码 1）。7 条全是宿主沙箱权限限制（写注册表 / 删文件被拒），不是代码回归：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py` 两条临时档案清理、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 两条 Dumate 快照轮转 unlink。`test_deploy_template` 在 Git Bash 下通过。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十五轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -120,6 +120,22 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第三十五轮（2026-12-21 06:03 起，F03 客户端定位配置补齐）
+
+- 背景：4.1 队列已清空，用户说「继续」。从 `FEATURE-BACKLOG.md` 选不依赖真实凭据的 🟡 项 F03：补豆包工作 / AS Studio / AutoClaw 三份客户端定位配置。只借公开实现的路径与界面事实，独立实现，`verified: false`。
+- 完成：
+  - `backend/app/channels/specs/doubao.json`（新）：豆包工作 CDP 定位配置，flow=dom、端口 9531、页面 `doubao-chat/chat`、6 条 Windows 可执行文件候选、`state_js` 找「今日签到」弹窗的「立即签到」坐标并按「签到成功 / 已签到 / 明天再来」回读；只做当前登录账号的弹窗路径。
+  - `backend/app/channels/specs/astudio.json`（新）：AS Studio，flow=visit、端口 9535、`%LOCALAPPDATA%\Programs\AStudio\AStudio.exe`、侧边栏底部 `[data-slot="sidebar-footer"]` 就绪与账号名、点开 `[data-slot="menu-popup"]` 读「积分余额」。
+  - `backend/app/channels/specs/autoclaw.json`（新）：AutoClaw，flow=visit、`read_only: true`、端口 9532、页面 `zwork.html`、进程 `AutoClaw2.exe` / `AutoClaw.exe`、右上角积分数字点击后读「总积分」（带「万」乘 10000）；checkin 回 `unsupported`。
+  - `backend/app/channels/clients.py`：新增 `problems(spec)` 静态自检（字段、端口、steps 形状、exe / process / verified / read_only）。
+  - `backend/app/adapters/client.py`：`build()` 分派 `VisitClientAdapter`；dom 步骤支持 `click_js` 与指定 `steps`、余额先跑 `balance_steps`；新增 `flow=visit`（probe 确认登录、checkin 本次拉起 ok / 已在运行 already、`read_only` 不拉起客户端直接回 unsupported、余额先跑 `balance_steps`）；`_number` 兼容千分位字符串。
+  - `backend/tests/test_channels.py`：新增 10 项；测试数 1576 → 1586。
+  - `tools/verify_client_specs.py`（新）：5 份配置静态校验 + headless Chrome 加载三份模拟页面实跑 JS 与点击步骤，**16/16 通过**。
+  - `THIRD-PARTY-NOTICES.md`：补三份新配置的来源说明（credit-board MIT；CreditDaddy 只取路径事实）。
+- 验证证据：`python -m pytest tests/test_channels.py -q` → 104 passed；`python tools/verify_client_specs.py` → 16/16；全量 **1579 passed / 7 failed（宿主沙箱权限限制，见第 3 节）**，共 1586 项。
+- 未验证 / 遗留：① 本机没装这三个客户端，选择器 / 文案 / 端口只来自公开实现与模拟页面，未对真实客户端核对；② 豆包多账号切号与「免费用豆包工作」任务面板兜底未做；③ 客户端改版后可在数据目录 `channel-clients/` 放同名 JSON 覆盖。
+- 下一轮计划：4.1 暂无队列，可从 F04 剩余平台 / F03 真机核对 / F02 / F15 中挑，或等用户指定。
 
 ### 第三十四轮（2026-12-21 05:00 起，F43 补 HTTPDNS（DoH）解析切换）
 
@@ -659,6 +675,8 @@
 
 - **D39（2026-12-21，用户「全部权限」）** F43 补 HTTPDNS（DoH）：默认关闭，设备级设置（`httpdns_enabled` / `httpdns_endpoint` / `httpdns_family` 进 `GLOBAL_KEYS`，多用户仅管理员能改；默认阿里 DNS JSON 接口 `https://223.5.5.5/resolve`，用 IP 访问不依赖系统 DNS）；`auto` = IPv4 优先、没有 A 再问 AAAA，`v4` / `v6` 只用一种；DoH 查询失败 / 超时 / 非 200 / 非 JSON / Status 非 0 / 空记录都回退系统 DNS（DoH 不能让请求直接失败）；记录按 TTL 缓存（30 秒–1 小时），空 / 失败缓存 30 秒；只改写直连（没绑出站代理）请求：适配器 `JsonClient`、网关上游 `_attempt`、模型配额探测；不改通知 / WebDAV / 代理出口检测 / 官方抽奖；把 URL 主机名换成解析出的 IP 建连，Host 头与 TLS SNI / 证书校验仍是原域名（`sni_hostname` 扩展）；一个域名只取第一条 IP，不做轮询 / 多 DoH 竞速；`httpdns_enabled` 只认 JSON 布尔（`BOOL_KEYS` 拆出 `SYNC_BOOL_KEYS` 后照常严格校验）。
 
+- **D40（2026-12-21）** F03 三份客户端定位配置（豆包 / AS Studio / AutoClaw）：只取公开实现的路径、端口、页面与文案事实（credit-board MIT；CreditDaddy 只取安装路径事实、不复制代码），全部标 `verified: false`、未对真实客户端核对；新增 `flow=visit`（打开客户端确认已登录，本次拉起记 ok / 本来运行记 already，`read_only: true` 的客户端 checkin 不拉起直接回 `unsupported`）；dom 步骤新增 `click_js`（返回 {x,y} 坐标点击）、余额支持 `balance_steps`；`clients.problems(spec)` 是结构自检，不代替真机；豆包只做当前账号弹窗签到，多账号切号与任务面板兜底不做。
+
 ## 7. 已知坑（踩过的，别再踩）
 
 - **全量测试看汇总行与退出码**：`| tail` 会吞掉失败（第一轮教训）。存在「单跑过、全量挂」的用例（别的测试改过日志器 propagate），以全量结果为准，查因改实现，不要改断言敷衍。
@@ -711,6 +729,8 @@
 - **全量跑时 `test_task_stream.py::test_disconnect_reported_over_asgi_stops_before_the_next_item` 偶发超时（第二十二轮踩到）**：`entered.wait(timeout=15)` 等待 B 账号开始执行超时；单文件跑 24 项 3 秒全过，复跑全量通过。该用例走 Mock 适配器、不经过 `HttpAdapter.send` / 入口熔断（`entries` 只在 `HttpAdapter.send` 里用），与本轮无关，是慢机器上的时序偶发。全量里看到它失败时先单独复跑 `python -m pytest tests/test_task_stream.py -q` 确认，别当成本轮代码问题。
 
 - **本机两处环境坑（第三十四轮）**：① Windows 系统代理（本机 `127.0.0.1:17899`）会被 httpx / urllib 自动读到，localhost 用例（`test_pipeline::test_embedded_server`、`test_webhook_receiver::test_ai_control_signed_webhook_received_by_reference_server`）会拿到 502 空 body，跑测试 / 冒烟前设 `NO_PROXY=127.0.0.1,localhost`；② 本机 `tempfile.gettempdir()` 回退到仓库根目录（TEMP 候选目录探测失败），冒烟截图 / 临时目录会落在 cwd，跑完要清掉别提交；在宿主 Job 对象里用 Python `subprocess.Popen` 起 headless Chrome 会以 `0x80000003` 立即退出，冒烟给 Chrome 加 `--no-sandbox` 即可（仅本机冒烟脚本用）。
+
+- **宿主沙箱注入导致删文件 / 写注册表类用例失败（第三十五轮）**：宿主环境把 WorkBuddy 的 `sitecustomize.py` 放进 `PYTHONPATH`，会拦截 `os.unlink` 等删除调用；同时沙箱进程写出的文件带 Low 完整性标签，换进程后删不掉（表现为 `PermissionError: [WinError 5]`）。跑全量用 `backend/.venv/Scripts/python.exe` 并设 `PYTHONPATH=`；先清干净 `backend/tests/.testdata`（被锁的目录可 PowerShell `icacls <dir> /setintegritylevel "(OI)(CI)M" /T /Q` 后 `Remove-Item -Recurse -Force`）；系统 Python 没装 `socksio`，`test_proxies` 会因此报错。该环境下 7 条删除 / 注册表用例失败是环境限制，不是回归（清单见第 3 节）。
 
 ## 8. 每轮收工清单
 

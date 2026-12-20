@@ -123,3 +123,79 @@ def public(spec: dict) -> dict:
             "note": spec.get("note") or "", "flow": spec.get("flow") or "",
             "installed": exe is not None, "exe": exe or "", "version": procs.file_version(exe) if exe else "",
             "running": running(spec), "listening": listening(spec), "port": spec.get("port")}
+
+
+FLOWS = ("js", "dom", "visit")
+
+
+def _bad_steps(steps) -> bool:
+    return not isinstance(steps, list) or any(
+        not isinstance(step, dict) or not step.get("label")
+        or not (step.get("click_selector") or step.get("click_text") or step.get("click_js"))
+        for step in steps)
+
+
+def problems(spec: dict) -> list[str]:
+    """定位配置的静态自检：缺字段 / 形状不对列成问题清单（空列表 = 通过）。
+
+    只查结构，不判断界面选择器在真实客户端里对不对（那需要装客户端，见 tools/verify_client_specs.py）。
+    """
+    if not isinstance(spec, dict):
+        return ["配置不是对象"]
+    out: list[str] = []
+    for key in ("key", "name"):
+        if not isinstance(spec.get(key), str) or not spec.get(key, "").strip():
+            out.append(f"缺少 {key}")
+    platforms = spec.get("platforms")
+    if not isinstance(platforms, list) or not platforms or any(not (isinstance(p, str) and p.strip()) for p in platforms):
+        out.append("platforms 要是非空字符串数组")
+    channel = spec.get("channel")
+    if channel not in CHANNELS:
+        out.append(f"channel 只能是 {' / '.join(CHANNELS)}")
+    if channel == "cdp":
+        port = spec.get("port")
+        if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+            out.append("port 要是 1–65535 的整数")
+        flow = spec.get("flow") or "js"
+        if flow not in FLOWS:
+            out.append(f"flow 只能是 {' / '.join(FLOWS)}")
+        elif flow == "js":
+            actions = spec.get("actions") if isinstance(spec.get("actions"), dict) else {}
+            if any(not (isinstance((actions.get(name) or {}).get("js"), str) and actions[name]["js"].strip())
+                   for name in ("status", "claim")):
+                out.append("js 流要有 actions.status.js 与 actions.claim.js")
+            mapping = spec.get("mapping")
+            if not isinstance(mapping, dict) or not mapping.get("checked_in"):
+                out.append("js 流要在 mapping 里给出 checked_in")
+        elif flow == "dom":
+            if not isinstance(spec.get("state_js"), str) or not spec["state_js"].strip():
+                out.append("dom 流要有 state_js")
+            keywords = spec.get("keywords")
+            if not isinstance(keywords, dict) or not keywords.get("already") or not keywords.get("success"):
+                out.append("dom 流要有 keywords.already / keywords.success")
+            if spec.get("steps") is not None and _bad_steps(spec.get("steps")):
+                out.append("steps 每步要有 label 与 click_selector / click_text / click_js 之一")
+            if spec.get("balance_steps") is not None and _bad_steps(spec.get("balance_steps")):
+                out.append("balance_steps 每步要有 label 与 click_selector / click_text / click_js 之一")
+        elif flow == "visit":
+            if not isinstance(spec.get("balance_js", ""), str):
+                out.append("balance_js 要是字符串")
+            if _bad_steps(spec.get("balance_steps") or []):
+                out.append("balance_steps 每步要有 label 与 click_selector / click_text / click_js 之一")
+            if spec.get("steps") is not None and _bad_steps(spec.get("steps")):
+                out.append("steps 每步要有 label 与 click_selector / click_text / click_js 之一")
+            if spec.get("read_only") not in (None, True, False):
+                out.append("read_only 要是布尔")
+    exe = spec.get("exe")
+    if not isinstance(exe, dict) or any(not isinstance(exe.get(key) or [], list) for key in ("win", "mac", "linux")):
+        out.append("exe 要是 {win / mac / linux: 路径数组}")
+    elif not (exe.get("win") or []):
+        out.append("exe.win 至少要有一个候选路径")
+    process = spec.get("process")
+    if not isinstance(process, list) or not process or any(not (isinstance(p, str) and p) for p in process):
+        out.append("process 要是非空的进程名数组")
+    if not isinstance(spec.get("note", ""), str):
+        out.append("note 要是字符串")
+    if not isinstance(spec.get("verified"), bool):
+        out.append("verified 要是布尔")
+    return out

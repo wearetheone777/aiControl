@@ -1,0 +1,48 @@
+{
+  "key": "autoclaw",
+  "name": "AutoClaw",
+  "platforms": [
+    "autoclaw"
+  ],
+  "channel": "cdp",
+  "flow": "visit",
+  "verified": false,
+  "read_only": true,
+  "reference": "l-da-da/credit-board 的 auto-checkin/collect.mjs collectAutoClaw（MIT）；客户端安装路径参照 techysy/CreditDaddy 的 src/autoclawLocal.js（只取路径事实）",
+  "note": "智谱 AutoClaw 桌面端（Electron 壳）：只读余额、不参与签到——点右上角积分数字，弹层里读「总积分」（带「万」的按 10000 换算）。checkin 如实回 unsupported。2026-12-21 依据公开实现整理，未对着真实客户端核对。",
+  "exe": {
+    "win": [
+      "%LOCALAPPDATA%\\Programs\\AutoClaw2\\AutoClaw2.exe",
+      "%ProgramFiles%\\AutoClaw2\\AutoClaw2.exe",
+      "%ProgramFiles(x86)%\\AutoClaw2\\AutoClaw2.exe",
+      "%LOCALAPPDATA%\\Programs\\AutoClaw\\AutoClaw.exe",
+      "%ProgramFiles%\\AutoClaw\\AutoClaw.exe",
+      "%ProgramFiles(x86)%\\AutoClaw\\AutoClaw.exe"
+    ],
+    "mac": [],
+    "linux": []
+  },
+  "process": [
+    "AutoClaw2.exe",
+    "AutoClaw.exe"
+  ],
+  "port": 9532,
+  "page_url_match": "zwork.html",
+  "page_timeout": 60,
+  "ready_js": "!!document.body && (document.body.innerText || '').length > 60",
+  "ready_timeout": 90,
+  "viewport": [
+    1208,
+    777
+  ],
+  "quit_after": true,
+  "steps": [],
+  "balance_steps": [
+    {
+      "label": "积分弹层",
+      "click_js": "(() => {\n  const cands = [...document.querySelectorAll('div,span,button')].filter(e => {\n    const t = (e.innerText || '').trim();\n    const r = e.getBoundingClientRect();\n    return /^[\\d\\.]+\\s*万?$/.test(t) && r.y < 80 && r.x > innerWidth - 420 && r.width > 20 && r.height > 10;\n  });\n  if (!cands.length) return null;\n  const r = cands[cands.length - 1].getBoundingClientRect();\n  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };\n})()",
+      "wait": 1.0
+    }
+  ],
+  "balance_js": "(() => {\n  const t = (document.body && document.body.innerText) || '';\n  const m = t.match(/总积分\\s*\\n?\\s*([\\d\\.]+)\\s*(万?)/);\n  if (!m) return null;\n  const n = Number(m[1]) * (m[2] === '万' ? 10000 : 1);\n  return Number.isFinite(n) ? Math.round(n) : null;\n})()"
+}

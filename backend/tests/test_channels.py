@@ -1435,3 +1435,151 @@ def test_account_actions_all_go_through_the_channel_builder():
     offenders = [path.name for path in root.glob("*.py")
                  if path.name != "channel_service.py" and "get_adapter(" in path.read_text(encoding="utf-8")]
     assert offenders == [], f"这些地方还在直接构造适配器：{offenders}"
+
+
+# ---------------------------------------------------------------- F03 定位配置补齐
+def spec_of(key: str) -> dict:
+    return json.loads((clients.BUILT_IN / f"{key}.json").read_text(encoding="utf-8"))
+
+
+def test_builtin_client_specs_are_valid_and_ports_are_unique(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    specs = clients.reload()
+    assert {"workbuddy", "codearts", "doubao", "astudio", "autoclaw"} <= set(specs)
+    for key, spec in specs.items():
+        assert clients.problems(spec) == [], f"{key}: {clients.problems(spec)}"
+    ports = [spec["port"] for spec in specs.values() if spec.get("channel") == "cdp"]
+    assert len(ports) == len(set(ports))
+
+
+def test_f03_doubao_and_visit_specs_carry_reference_facts():
+    doubao = spec_of("doubao")
+    assert doubao["platforms"] == ["doubao"] and doubao["channel"] == "cdp" and doubao["flow"] == "dom"
+    assert doubao["port"] == 9531 and doubao["process"] == ["Doubao.exe"]
+    assert doubao["page_url_match"] == "doubao-chat/chat" and doubao["verified"] is False
+    assert any("Application" in path and path.endswith("Doubao.exe") for path in doubao["exe"]["win"])
+    assert "立即签到" in doubao["state_js"] and "签到成功|已签到|明天再来" in doubao["state_js"]
+
+    astudio = spec_of("astudio")
+    assert astudio["channel"] == "cdp" and astudio["flow"] == "visit" and not astudio.get("read_only")
+    assert astudio["port"] == 9535 and astudio["process"] == ["AStudio.exe"]
+    assert astudio["exe"]["win"] == ["%LOCALAPPDATA%\\Programs\\AStudio\\AStudio.exe"]
+    assert "sidebar-footer" in astudio["ready_js"] and "积分余额" in astudio["balance_js"]
+
+    autoclaw = spec_of("autoclaw")
+    assert autoclaw["channel"] == "cdp" and autoclaw["flow"] == "visit" and autoclaw["read_only"] is True
+    assert autoclaw["port"] == 9532 and autoclaw["page_url_match"] == "zwork.html"
+    assert {"AutoClaw2.exe", "AutoClaw.exe"} <= set(autoclaw["process"])
+    assert "总积分" in autoclaw["balance_js"] and autoclaw["balance_steps"][0]["click_js"]
+
+
+def test_spec_validator_reports_shape_problems():
+    workbuddy = spec_of("workbuddy")
+    assert clients.problems(workbuddy) == []
+    assert clients.problems({})
+    assert any("port" in item for item in clients.problems({**workbuddy, "port": 0}))
+    assert any("actions.status.js" in item for item in clients.problems({**workbuddy, "actions": {}}))
+    dom = spec_of("codearts")
+    assert clients.problems(dom) == []
+    assert any("state_js" in item for item in clients.problems({**dom, "state_js": ""}))
+    assert any("steps" in item for item in clients.problems({**dom, "steps": [{"label": "展开"}]}))
+    visit = spec_of("autoclaw")
+    assert clients.problems(visit) == []
+    assert any("balance_steps" in item for item in clients.problems({**visit, "balance_steps": [{"label": "积分"}]}))
+    assert any("read_only" in item for item in clients.problems({**visit, "read_only": "yes"}))
+
+
+def test_dom_click_js_step_clicks_the_returned_point_and_reports_missing_target():
+    spec = dom_spec(steps=[{"label": "积分弹层", "click_js": "pos"}])
+    page = StubPage(evals={"pos": {"x": 3, "y": 4},
+                           spec["state_js"]: {"signed": True, "btn": None, "text": "今日已领"}})
+    res = dom_adapter(spec, page).checkin()
+    assert res.result == "already" and ("at", 3, 4) in page.clicks
+    missing = StubPage(evals={"pos": None})
+    res = dom_adapter(spec, missing).checkin()
+    assert res.result == "failed" and res.code == "client_step" and "积分弹层" in res.message
+
+
+def test_dom_balance_runs_balance_steps_before_reading():
+    spec = dom_spec(balance_steps=[{"label": "开菜单", "click_selector": "#menu"}], balance_js="bal")
+    page = StubPage(evals={"bal": 456})
+    res = dom_adapter(spec, page).balance()
+    assert res.result == "ok" and res.points_after == 456 and ("sel", "#menu") in page.clicks
+
+
+def visit_adapter(spec, page, launched=False, **kwargs):
+    session = FakeSession(page)
+    session.launched = launched
+    adapter = client_adapters.VisitClientAdapter(spec, takeover_factory=lambda s: session,
+                                                 sleep=lambda s: None, **kwargs)
+    return adapter, session
+
+
+def test_visit_flow_probe_and_checkin_launched_or_already():
+    spec = spec_of("astudio")
+    page = StubPage(evals={spec["state_js"]: {"account": "张三"}, "__text__": "退出登录 设置"})
+    adapter, session = visit_adapter(spec, page, credential=json.dumps({"uid": "u-mine"}))
+    res = adapter.probe()
+    assert res.result == "ok" and "客户端已登录" in res.message
+    assert res.detail["client_account"] == "unverified" and res.detail["channel"] == "cdp"
+    assert adapter.checkin().result == "already" and session.opened == 2
+    launched, _ = visit_adapter(spec, page, launched=True)
+    res = launched.checkin()
+    assert res.result == "ok" and "已启动" in res.message and res.writes == 0
+
+
+def test_visit_flow_login_wall_and_missing_account_are_no_session():
+    spec = spec_of("astudio")
+    wall, _ = visit_adapter(spec, StubPage(evals={"__text__": "扫码登录 请先登录"}))
+    res = wall.probe()
+    assert res.result == "no_session" and res.code == "client_login"
+    blank, _ = visit_adapter(spec, StubPage(evals={"__text__": "退出登录", spec["state_js"]: {"account": ""}}))
+    res = blank.checkin()
+    assert res.result == "no_session" and res.session_valid is False and "看不到登录账号" in res.message
+
+
+def test_visit_read_only_checkin_does_not_launch_or_write():
+    adapter, session = visit_adapter(spec_of("autoclaw"), StubPage(), launched=True)
+    res = adapter.checkin()
+    assert res.result == "unsupported" and res.writes == 0
+    assert res.detail["channel"] == "cdp" and session.opened == 0
+
+
+def test_visit_balance_runs_balance_steps():
+    astudio = spec_of("astudio")
+    page = StubPage(evals={"__text__": "退出登录", astudio["state_js"]: {"account": "张三"},
+                           astudio["balance_js"]: 1234})
+    menu_open = {"open": False}
+    original_eval, original_click = page.eval, page.click_selector
+
+    def eval_after(expression, **kwargs):
+        if expression == client_adapters._present_js('[data-slot="menu-popup"]'):
+            return menu_open["open"]
+        return original_eval(expression, **kwargs)
+
+    def click_after(selector):
+        menu_open["open"] = True
+        return original_click(selector)
+
+    page.eval, page.click_selector = eval_after, click_after
+    res = visit_adapter(astudio, page)[0].balance()
+    assert res.result == "ok" and res.points_after == 1234
+    assert ("sel", '[data-slot="sidebar-footer"]') in page.clicks
+    autoclaw = spec_of("autoclaw")
+    page = StubPage(evals={autoclaw["balance_steps"][0]["click_js"]: {"x": 9, "y": 8},
+                           autoclaw["balance_js"]: "12,345"})
+    res = visit_adapter(autoclaw, page)[0].balance()
+    assert res.result == "ok" and res.points_after == 12345 and ("at", 9, 8) in page.clicks
+
+
+def test_f03_specs_are_selectable_and_visit_platforms_build_without_http(desktop):
+    astudio = {item["key"]: item for item in ch.options("astudio")}
+    assert astudio["cdp"]["available"] is True and "定位配置来自公开实现" in astudio["cdp"]["hint"]
+    autoclaw = {item["key"]: item for item in ch.options("autoclaw")}
+    assert autoclaw["cdp"]["available"] is True and autoclaw["http"]["available"] is False
+    doubao = {item["key"]: item for item in ch.options("doubao")}
+    assert doubao["http"]["available"] is True and doubao["cdp"]["available"] is True
+    built = ch.build(row(account("astudio", "")))
+    assert type(built).__name__ == "VisitClientAdapter"
+    assert type(client_adapters.build(spec_of("astudio"))).__name__ == "VisitClientAdapter"
+    assert type(client_adapters.build(spec_of("doubao"))).__name__ == "DomClientAdapter"

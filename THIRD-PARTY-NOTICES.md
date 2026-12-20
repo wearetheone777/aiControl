@@ -87,6 +87,7 @@ SOFTWARE.
 | 本仓库代码 | 参考项目 | 用到的内容 |
 |---|---|---|
 | `backend/app/logins/qoder.py`、`backend/app/logins/workbuddy.py` | [techysy/CreditDaddy](https://github.com/techysy/CreditDaddy)（`authDevice.js`、`workbuddyAuth.js`） | 设备授权与 state 轮询登录的请求格式；代码为独立实现 |
+| `backend/app/channels/specs/doubao.json`、`astudio.json`、`autoclaw.json`（2026-12-21 补） | [l-da-da/credit-board](https://github.com/l-da-da/credit-board)（`auto-checkin/checkin.mjs`、`collect.mjs`、`run-checkin.ps1`，MIT）；[techysy/CreditDaddy](https://github.com/techysy/CreditDaddy)（`src/doubaoLocal.js`、`src/autoclawLocal.js`，许可证 NOASSERTION） | 豆包 / AS Studio / AutoClaw 的界面文案、页面路径、调试端口、积分读数规则与 Windows 安装路径事实；CreditDaddy 只取路径事实、不复制代码，配置与脚本为独立编写 |
 | `backend/app/adapters/registry.py` 的积分时效规则 | zaoba 的 `docs/CREDITS.md`（AI 积分活动与时效对照表，2026-10-31 核验） | Qoder 当日窗口、MiniMax 30 天、WorkBuddy 月底清零；没有向平台核实，面板和通知里都标“估算” |
 | `backend/app/adapters/generic.py`（自定义平台模板） | [qd-today/qd](https://github.com/qd-today/qd)、[luoyechenfei/ai-checkin](https://github.com/luoyechenfei/ai-checkin) | “用请求模板描述一个签到站”的设计、常见积分字段名；没有采用它们的模板格式 |
 | `backend/app/services/backup_service.py` | [Ginkgoooo/newapi-auto-checkin](https://github.com/Ginkgoooo/newapi-auto-checkin) | 配置导入导出分“覆盖 / 合并”两种模式的设计 |

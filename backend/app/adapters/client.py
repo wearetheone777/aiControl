@@ -13,6 +13,9 @@
   dom   操作阶梯（§3.5）：等界面就绪 → 跑前置步骤（点头像开菜单、点入口、展开折叠区）→
         读状态 → 没签就点领取按钮 → 0 / 2 / 4 / 6 秒回读；读不到明确结果记"待确认"并留截图。
         CodeArts 走这条：它的签到入口只在界面上，没有可依赖的内部接口。
+  visit 打开客户端并确认已登录：登录即发放、界面上没有签到按钮的平台（AS Studio）走这条，
+        checkin = 确认当天登录（本次拉起记 ok，本来就在运行记 already）；read_only=true 的
+        只读余额客户端（AutoClaw）checkin 如实回 unsupported。
 接口名、选择器、文案都来自公开实现（见配置里的 reference），没有对着真实客户端核对过 ——
 客户端改版后改配置即可，不用重新打包。
 """
@@ -36,7 +39,7 @@ _LOGGED_IN_TEXT = ("退出登录", "切换账号", "个人中心", "我的主页
 
 def build(spec: dict, credential: str | None = None, dry_run: bool = False, **kwargs) -> BaseAdapter:
     """按定位配置的 flow 选实现。"""
-    cls = DomClientAdapter if (spec.get("flow") or "js") == "dom" else JsClientAdapter
+    cls = {"dom": DomClientAdapter, "visit": VisitClientAdapter}.get(spec.get("flow") or "js", JsClientAdapter)
     return cls(spec, credential=credential, dry_run=dry_run, **kwargs)
 
 
@@ -306,18 +309,20 @@ class DomClientAdapter(ClientAdapter):
         return AdapterResult(result="no_session", session_valid=False, code="client_login",
                              message=f"客户端界面停在登录页（出现「{hit}」），请在客户端里登录") if hit else None
 
-    def _run_steps(self) -> AdapterResult | None:
-        for step in self.steps:
+    def _run_steps(self, steps=None) -> AdapterResult | None:
+        for step in (self.steps if steps is None else steps):
             if step.get("skip_if") and self._present(step["skip_if"]):
                 continue
             done = False
-            if step.get("click_selector"):
+            if step.get("click_js"):
+                done = self._click_js(step["click_js"])
+            if not done and step.get("click_selector"):
                 done = self._page.click_selector(step["click_selector"])
             if not done and step.get("click_text"):
                 done = bool(self._page.click_text(list(step["click_text"])))
             if not done:
                 return AdapterResult(result="failed", code="client_step",
-                                     message=f"界面上找不到「{step.get('label') or step.get('click_text') or step.get('click_selector')}」，"
+                                     message=f"界面上找不到「{step.get('label') or step.get('click_text') or step.get('click_selector') or '步骤'}」，"
                                              "客户端可能改版了，请看截图")
             wait_for = step.get("wait_for")
             if wait_for and not self._page.wait_for(_present_js(wait_for), float(step.get("wait_timeout") or 15.0), 0.7):
@@ -326,6 +331,20 @@ class DomClientAdapter(ClientAdapter):
             if step.get("wait"):
                 self._sleep(float(step["wait"]))
         return None
+
+    def _click_js(self, script: str) -> bool:
+        """步骤里的动态定位：脚本返回页面坐标 {x, y}（或 null）就点它。"""
+        try:
+            box = self._page.eval(script)
+        except cdp.CdpError:
+            return False
+        if not isinstance(box, dict):
+            return False
+        x, y = box.get("x"), box.get("y")
+        if not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in (x, y)):
+            return False
+        self._page.click(x, y)
+        return True
 
     def _present(self, selector: str) -> bool:
         try:
@@ -393,10 +412,89 @@ class DomClientAdapter(ClientAdapter):
         if not script:
             return AdapterResult(result="no_entry",
                                  message=f"{self.platform_name} 的客户端通道读不到余额，按本地流水记账")
+        if not self._ready():
+            return AdapterResult(result="failed", code="not_ready", message=f"{self.platform_name} 的界面没加载出来，请看截图")
+        wall = self._login_wall()
+        if wall:
+            return wall
+        if (miss := self._run_steps(self.spec.get("balance_steps") or [])) is not None:
+            return miss
         value = self._page.eval(script)
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
+        points = _number(value)
+        if points is None:
             return AdapterResult(result="failed", code="client_error", message="余额读不到，客户端可能改版了，请看截图")
-        return AdapterResult(result="ok", points_after=int(value), message="余额查询成功", detail={"points": int(value)})
+        return AdapterResult(result="ok", points_after=points, message="余额查询成功", detail={"points": points})
+
+
+class VisitClientAdapter(DomClientAdapter):
+    """打开客户端并确认已登录（flow=visit）：登录即发放的平台，或只读余额的客户端。
+
+    界面上没有签到 / 领取按钮：checkin 只确认当天客户端已登录——本次由接管拉起记 ok，
+    本来就在运行记 already；read_only=true 的客户端 checkin 如实回 unsupported（只读余额，不参与签到）。
+    配置字段沿用 dom 的 ready_js / ready_timeout / state_js（返回 {account} 可自检登录态）/ steps /
+    balance_steps / balance_js，另加 read_only。
+    """
+
+    def _logged_in(self, steps=None) -> tuple[str, AdapterResult | None]:
+        if not self._ready():
+            return "", AdapterResult(result="failed", code="not_ready",
+                                     message=f"{self.platform_name} 的界面没加载出来，请看截图")
+        wall = self._login_wall()
+        if wall:
+            return "", wall
+        if steps is not None:
+            if steps and (miss := self._run_steps(steps)) is not None:
+                return "", miss
+        elif self.steps and (miss := self._run_steps()) is not None:
+            return "", miss
+        if not self.state_js:
+            return "", None
+        state = self._state()
+        if state is None:
+            return "", AdapterResult(result="failed", code="client_error",
+                                     message="登录态判据没有返回对象，客户端可能改版了，请看截图")
+        account = str(state.get("account") or "").strip()
+        if not account:
+            return "", AdapterResult(result="no_session", session_valid=False, code="client_login",
+                                     message=f"{self.platform_name} 客户端界面看不到登录账号，请在客户端里登录")
+        return account, None
+
+    def _probe(self) -> AdapterResult:
+        _account, failed = self._logged_in()
+        if failed:
+            return failed
+        return AdapterResult(result="ok", message=f"客户端已登录（{self.platform_name}）")
+
+    def checkin(self) -> AdapterResult:
+        if self.spec.get("read_only"):
+            # 只读余额的客户端不参与签到：不接管、不拉起客户端，也不装作成功
+            return AdapterResult(result="unsupported",
+                                 message=f"{self.platform_name} 的客户端通道只读余额，不参与签到",
+                                 detail={"channel": self.channel})
+        return super().checkin()
+
+    def _checkin(self) -> AdapterResult:
+        _account, failed = self._logged_in()
+        if failed:
+            return failed
+        if bool(getattr(self._session, "launched", False)):
+            return AdapterResult(result="ok",
+                                 message=f"已启动 {self.platform_name} 并确认登录（每日登录积分随登录发放）")
+        return AdapterResult(result="already",
+                             message=f"{self.platform_name} 客户端已登录（每日登录积分随登录发放，今日登录已确认）")
+
+    def _balance(self) -> AdapterResult:
+        script = self.spec.get("balance_js") or ""
+        if not script:
+            return AdapterResult(result="no_entry",
+                                 message=f"{self.platform_name} 的客户端通道读不到余额，按本地流水记账")
+        _account, failed = self._logged_in(self.spec.get("balance_steps") or [])
+        if failed:
+            return failed
+        points = _number(self._page.eval(script))
+        if points is None:
+            return AdapterResult(result="failed", code="client_error", message="余额读不到，客户端可能改版了，请看截图")
+        return AdapterResult(result="ok", points_after=points, message="余额查询成功", detail={"points": points})
 
 
 def _present_js(selector: str) -> str:
@@ -405,6 +503,20 @@ def _present_js(selector: str) -> str:
 
 def _int(value) -> int:
     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
+def _number(value) -> int | None:
+    """余额脚本的返回值：数字（或带千分位的数字串）四舍五入成整数；别的形状算读不到。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(round(value))
+    if isinstance(value, str) and value.strip():
+        try:
+            return int(round(float(value.replace(",", "").strip())))
+        except ValueError:
+            return None
+    return None
 
 
 def _js_error(text: str, writes: int = 0) -> AdapterResult:

@@ -1,0 +1,45 @@
+{
+  "key": "astudio",
+  "name": "AS Studio",
+  "platforms": [
+    "astudio"
+  ],
+  "channel": "cdp",
+  "flow": "visit",
+  "verified": false,
+  "reference": "l-da-da/credit-board 的 auto-checkin/checkin.mjs doAStudio / collect.mjs collectAStudio / run-checkin.ps1（MIT）",
+  "note": "讯飞 AS Studio（AStudio）：每日登录积分随登录发放，界面上没有签到按钮——checkin 只打开客户端并确认已登录（本次拉起记 ok，本来就在运行记 already）；余额从侧边栏底部账号菜单的「积分余额」读。2026-12-21 依据公开实现整理，未对着真实客户端核对。",
+  "exe": {
+    "win": [
+      "%LOCALAPPDATA%\\Programs\\AStudio\\AStudio.exe"
+    ],
+    "mac": [],
+    "linux": []
+  },
+  "process": [
+    "AStudio.exe"
+  ],
+  "port": 9535,
+  "page_url_match": "",
+  "page_timeout": 60,
+  "ready_js": "!!document.querySelector('[data-slot=\"sidebar-footer\"]')",
+  "ready_timeout": 120,
+  "viewport": [
+    1440,
+    900
+  ],
+  "quit_after": true,
+  "steps": [],
+  "state_js": "(() => {\n  const foot = document.querySelector('[data-slot=\"sidebar-footer\"]');\n  const lines = foot ? (foot.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean) : [];\n  return { account: (lines[0] || '').slice(0, 80), signed: !!lines[0], text: (lines[0] || '') };\n})()",
+  "balance_js": "(() => {\n  const menu = document.querySelector('[data-slot=\"menu-popup\"]');\n  const t = (menu && menu.innerText) || '';\n  const m = t.match(/积分余额\\s*\\r?\\n?\\s*([\\d,\\.]+)/);\n  if (!m) return null;\n  const n = Number(String(m[1]).replace(/,/g, ''));\n  return Number.isFinite(n) ? Math.round(n) : null;\n})()",
+  "balance_steps": [
+    {
+      "label": "账号菜单",
+      "skip_if": "[data-slot=\"menu-popup\"]",
+      "click_selector": "[data-slot=\"sidebar-footer\"]",
+      "wait_for": "[data-slot=\"menu-popup\"]",
+      "wait_timeout": 12,
+      "wait": 0.8
+    }
+  ]
+}

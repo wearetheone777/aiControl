@@ -1,0 +1,49 @@
+{
+  "key": "doubao",
+  "name": "豆包",
+  "platforms": [
+    "doubao"
+  ],
+  "channel": "cdp",
+  "flow": "dom",
+  "verified": false,
+  "reference": "l-da-da/credit-board 的 auto-checkin/checkin.mjs（doDoubao / signByPopup，MIT）；客户端安装路径参照 techysy/CreditDaddy 的 src/doubaoLocal.js（只取路径事实）与 run-checkin.ps1",
+  "note": "豆包工作桌面端（Chromium 壳）：在聊天页检测「今日签到」弹窗并点「立即签到」，2.5 秒后按页面文案回读。只覆盖当前登录账号的弹窗路径；参考实现里账号弹窗切号逐个签与「免费用豆包工作 → 每日签到」卡片兜底没做。2026-12-21 依据公开实现整理，未对着真实客户端核对。",
+  "exe": {
+    "win": [
+      "%LOCALAPPDATA%\\Programs\\Doubao\\Doubao.exe",
+      "%LOCALAPPDATA%\\Doubao\\Application\\Doubao.exe",
+      "%LOCALAPPDATA%\\Doubao\\Application\\Doubao\\Doubao.exe",
+      "%LOCALAPPDATA%\\Doubao\\Application\\app\\Doubao.exe",
+      "C:\\Program Files\\Doubao\\Doubao.exe",
+      "C:\\Program Files (x86)\\Doubao\\Doubao.exe"
+    ],
+    "mac": [],
+    "linux": []
+  },
+  "process": [
+    "Doubao.exe"
+  ],
+  "port": 9531,
+  "page_url_match": "doubao-chat/chat",
+  "page_timeout": 60,
+  "ready_js": "!!document.body && (document.body.innerText || '').length > 20",
+  "ready_timeout": 90,
+  "viewport": [
+    1208,
+    777
+  ],
+  "quit_after": true,
+  "steps": [],
+  "state_js": "(() => {\n  const t = (document.body && document.body.innerText) || '';\n  const signed = /签到成功|已签到|明天再来/.test(t);\n  let btn = null;\n  const cands = [...document.querySelectorAll('button,[role=button],div,span,li')].filter(e => {\n    const r = e.getBoundingClientRect();\n    return (e.innerText || '').trim() === '立即签到' && r.width >= 40 && r.height >= 20;\n  }).sort((a, b) => {\n    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();\n    return ra.width * ra.height - rb.width * rb.height;\n  });\n  if (cands.length) {\n    const r = cands[0].getBoundingClientRect();\n    btn = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };\n  }\n  const m = t.match(/今日签到[^\\n]{0,24}/);\n  return { signed, btn: signed ? null : btn, text: ((m && m[0]) || t.replace(/\\s+/g, ' ').slice(0, 80)) };\n})()",
+  "keywords": {
+    "already": "今日已签到（页面显示）",
+    "success": "已点「立即签到」，回读显示已签到",
+    "fail": [
+      "签到失败",
+      "签到未成功",
+      "请稍后重试",
+      "活动已结束"
+    ]
+  }
+}
