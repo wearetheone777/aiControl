@@ -147,6 +147,16 @@ PLATFORMS: dict[str, dict] = {
             {"key": "token", "label": "token（mirasim 登录凭据）", "secret": True, "required": True, "wide": True},
         ],
     },
+    "loomy": {
+        "name": "讯飞 Loomy", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "Loomy 2.0：积分汇总（永久积分 + 每日赠送积分）与每日签到（+每日积分）；"
+                "签到要安全验证时请到 Loomy 客户端里手动领取",
+        "local_import": False,
+        "fields": [
+            {"key": "token", "label": "token（Loomy 客户端会话 token）", "secret": True, "required": True,
+             "wide": True},
+        ],
+    },
     # ---- B：有参考实现，待实装 ----
     "minimax": {
         "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
