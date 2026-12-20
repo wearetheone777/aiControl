@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 
+from ...adapters import entries
 from ...adapters.workbuddy import CN_ENDPOINT, INTL_ENDPOINT
 from .base import Prepared, StreamParser, UpstreamError, openai_delta_chunk, register
 
@@ -137,6 +138,16 @@ def build_headers(ctx, base: str, conv_id: str) -> dict:
 class WorkBuddyUpstream:
     pool = "workbuddy"
     label = "WorkBuddy"
+
+    @staticmethod
+    def entry_plan(ctx, prepared):
+        """F43：入口主备。凭据里的 endpoint 排第一顺位，其后是平台登记的主 / 备入口。"""
+        edition = "intl" if ctx.intl else "cn"
+        registered = entries.entries_for("workbuddy", edition)
+        base = str(ctx.extra.get("endpoint") or "").rstrip("/") or (INTL_ENDPOINT if ctx.intl else CN_ENDPOINT)
+        bases = tuple(dict.fromkeys([base, *registered]))
+        suffix = prepared.url[len(base):] if prepared.url.startswith(base) else CHAT_PATH
+        return "workbuddy", edition, bases, suffix
 
     @staticmethod
     def load(account_row):

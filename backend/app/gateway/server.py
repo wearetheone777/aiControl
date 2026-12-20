@@ -21,6 +21,7 @@ import httpx
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from ..adapters import entries
 from ..adapters.workbuddy import WorkBuddyAdapter
 from ..services import proxy_service, runlog
 from .. import config, db
@@ -235,6 +236,33 @@ async def _dispatch(request, protocol: str) -> Response:
 RESERVED_OUTBOUND_HEADERS = {"host", "content-length", "transfer-encoding", "connection"}
 
 
+def _entry_urls(upstream, ctx, prepared):
+    """F43：登记了入口的池（目前是 WorkBuddy）按入口健康给出 [(base, url), ...]。
+
+    没登记入口的池返回 (None, [("", prepared.url)])，和引入入口主备之前完全一样。
+    """
+    plan_of = getattr(upstream, "entry_plan", None)
+    plan = plan_of(ctx, prepared) if plan_of else None
+    if not plan:
+        return None, [("", prepared.url)]
+    platform, edition, bases, suffix = plan
+    return plan, [(base, base + suffix) for base in entries.candidates(platform, edition, bases)]
+
+
+def _entry_report(plan, url, resp=None, failure: str = "") -> None:
+    """F43：把一次入口尝试的结果回报给入口熔断状态。plan 为 None 时什么都不做。"""
+    if not plan:
+        return
+    platform, edition, _bases, suffix = plan
+    base = url[:-len(suffix)] if suffix and url.endswith(suffix) else url
+    if failure:
+        entries.note_failure(platform, edition, base, failure)
+    elif resp is not None and resp.status_code in entries.DOWN_STATUSES:
+        entries.note_failure(platform, edition, base, f"HTTP {resp.status_code}")
+    elif resp is not None:
+        entries.note_success(platform, edition, base)
+
+
 def _with_extra_headers(headers: dict) -> dict:
     """F51：补上面板配置的自定义出站头（如 X-Private-Data）。
 
@@ -279,13 +307,34 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
         proxy_url = proxy_service.for_account(row)
         if proxy_url:
             client_options["proxy"] = proxy_url
-        client = make_client(**client_options)
+        client = None
         ctx_holder = None
+        resp = None
         try:
             payload = ({"content": prepared.body_bytes} if prepared.body_bytes is not None
                        else {"json": prepared.body})
-            ctx_holder = client.stream("POST", prepared.url, headers=prepared.headers, **payload)
-            resp = await ctx_holder.__aenter__()
+            plan, urls = _entry_urls(upstream, ctx, prepared)
+            last_connect_error = None
+            for _base, url in urls:
+                client = make_client(**client_options)
+                ctx_holder = client.stream("POST", url, headers=prepared.headers, **payload)
+                try:
+                    resp = await ctx_holder.__aenter__()
+                except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                    # F43：连接没建起来 = 请求肯定没送达，记入口故障后换下一个健康入口再试
+                    last_connect_error = e
+                    _entry_report(plan, url, failure=f"{type(e).__name__}: {e}")
+                    await _close(ctx_holder, client)
+                    client, ctx_holder = None, None
+                    continue
+                except httpx.HTTPError as e:
+                    # 可能已经送达（读超时 / 连接中断）：不换入口重发，只记故障让后续请求避开
+                    _entry_report(plan, url, failure=f"{type(e).__name__}: {e}")
+                    raise
+                _entry_report(plan, url, resp=resp)
+                break
+            if resp is None:
+                raise last_connect_error or httpx.ConnectError("没有可用的入口")
             if (resp.status_code == 401 and not refreshed and hasattr(upstream, "invalidate_token")):
                 # 令牌可能被服务端提前作废（同账号在别处登录等）：换新令牌后同账号再试一次
                 await _drain(resp)

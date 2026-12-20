@@ -8,12 +8,19 @@ os.environ.setdefault("AICTRL_SEED", "0")
 
 import httpx
 import pytest
+from starlette.testclient import TestClient
 
 from helpers import jwt  # noqa: E402
 
+from app import db, security  # noqa: E402
 from app.adapters import entries  # noqa: E402
 from app.adapters.factory import get_adapter  # noqa: E402
 from app.adapters.http import _NO_BODY, HttpAdapter, NetworkError  # noqa: E402
+from app.db import init_db, reset_data  # noqa: E402
+from app.gateway import config as gw  # noqa: E402
+from app.gateway import pool  # noqa: E402
+from app.gateway import server as gw_server  # noqa: E402
+from app.main import app  # noqa: E402
 
 WB_STATUS = "/v2/billing/meter/checkin-activity-status"
 WB_OPEN = {"code": 0, "data": {"active": True, "today_checked_in": False, "daily_credit": 100, "streak_days": 3}}
@@ -234,3 +241,102 @@ def test_adapters_without_entries_are_untouched():
     fake = HostFake({("GET", "a.example", "/x"): [(200, {"ok": True})]})
     reply = _Plain(transport=fake).send("GET", "https://a.example/x")
     assert reply.status == 200 and fake.requests == [("GET", "a.example", "/x")]
+
+
+# ---------------------------------------------------------------- 网关流式上游（F43 补）
+class _SSE(httpx.AsyncByteStream):
+    def __init__(self, *chunks):
+        self.chunks = list(chunks)
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+
+
+@pytest.fixture()
+def gateway_wb(monkeypatch):
+    init_db()
+    reset_data()
+    pool._reset()
+    account_id = db.insert("accounts", {"platform": "workbuddy", "alias": "号", "status": "active",
+                                        "credential_ref": security.encrypt(json.dumps(WB_CRED)), "channel": "",
+                                        "created_at": db.now()})
+    seen = []
+
+    async def handler(request):
+        seen.append(request.url.host)
+        if request.url.host == PRIMARY:
+            raise httpx.ConnectError("refused", request=request)
+        frame = "data: " + json.dumps({"choices": [{"delta": {"content": "备用入口答"}, "finish_reason": "stop"}],
+                                       "usage": {"prompt_tokens": 3, "completion_tokens": 2}}) + "\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              stream=_SSE(frame.encode(), b"data: [DONE]\n\n"))
+
+    monkeypatch.setattr(gw_server, "make_client",
+                        lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw))
+    gw.update({"gateway_enabled": True})
+    with TestClient(app) as client:
+        yield client, seen, account_id
+
+
+CHAT_BODY = {"model": "workbuddy/hy4", "messages": [{"role": "user", "content": "你好"}]}
+
+
+def test_gateway_workbuddy_chat_fails_over_to_backup_when_primary_unreachable(gateway_wb):
+    client, seen, _account_id = gateway_wb
+    out = client.post("/gateway/v1/chat/completions", json=CHAT_BODY)
+    assert out.status_code == 200, out.text
+    assert "备用入口答" in out.text
+    assert seen == [PRIMARY, BACKUP]
+    assert entries.snapshot()["workbuddy:cn:" + PRIMARY_BASE]["fails"] == 1
+    assert [r["status"] for r in db.all("SELECT status FROM gateway_usage")] == ["ok"]
+
+
+def test_gateway_workbuddy_all_entries_unreachable_keeps_account_network_cooldown(monkeypatch):
+    init_db()
+    reset_data()
+    pool._reset()
+    account_id = db.insert("accounts", {"platform": "workbuddy", "alias": "号", "status": "active",
+                                        "credential_ref": security.encrypt(json.dumps(WB_CRED)), "channel": "",
+                                        "created_at": db.now()})
+    seen = []
+
+    async def handler(request):
+        seen.append(request.url.host)
+        raise httpx.ConnectError("refused", request=request)
+
+    monkeypatch.setattr(gw_server, "make_client",
+                        lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw))
+    gw.update({"gateway_enabled": True})
+    with TestClient(app) as client:
+        out = client.post("/gateway/v1/chat/completions", json=CHAT_BODY)
+    assert out.status_code == 503
+    assert seen == [PRIMARY, BACKUP]          # 两个入口都试过，仍连不上才按账号网络故障处置
+    state = entries.snapshot()
+    assert state["workbuddy:cn:" + PRIMARY_BASE]["fails"] == 1
+    assert state["workbuddy:cn:https://www.codebuddy.cn"]["fails"] == 1
+    assert pool.account_ready(account_id)[0] is False     # 账号照样进网络冷却（既有语义不变）
+    assert [r["status"] for r in db.all("SELECT status FROM gateway_usage")] == ["failed"]
+
+
+def test_gateway_workbuddy_5xx_is_recorded_but_not_replayed_within_the_call(monkeypatch):
+    init_db()
+    reset_data()
+    pool._reset()
+    db.insert("accounts", {"platform": "workbuddy", "alias": "号", "status": "active",
+                           "credential_ref": security.encrypt(json.dumps(WB_CRED)), "channel": "",
+                           "created_at": db.now()})
+    seen = []
+
+    async def handler(request):
+        seen.append(request.url.host)
+        return httpx.Response(503, json={"code": 503, "msg": "busy"})
+
+    monkeypatch.setattr(gw_server, "make_client",
+                        lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw))
+    gw.update({"gateway_enabled": True})
+    with TestClient(app) as client:
+        out = client.post("/gateway/v1/chat/completions", json=CHAT_BODY)
+    assert out.status_code >= 500
+    assert seen == [PRIMARY]                  # 写完的对话请求遇 5xx 不换入口重发
+    assert entries.snapshot()["workbuddy:cn:" + PRIMARY_BASE]["fails"] == 1

@@ -9,6 +9,8 @@
     健康入口；全部都在熔断期时按最早解封的排前面，不把流量直接掐死。
   · 熔断到期后放行（半开）：成功就清零；再失败立刻重新熔断，冷却时间翻倍，封顶 MAX_COOLDOWN_SECONDS。
   · 状态只在进程内（重启清零），不进备份、不进 /healthz；和账号级冷却、网关选号互不影响。
+  · 适配器（`adapters/http.py` 的 `HttpAdapter.send`）和网关流式上游（`gateway/server.py`
+    的 `_attempt`，WorkBuddy 池）共用同一份入口健康：适配器探到主入口不通，网关紧接着也会走备用。
 
 2026-12-20 匿名只读实测：www.codebuddy.cn 与 copilot.tencent.com 对 WorkBuddy 国内版的
 checkin-status / checkin-activity-status / resource-summary / growth tasks 返回同一套 JSON 信封
