@@ -694,6 +694,20 @@ const ACT = {
       await render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),
+  'gw-probe-models': el => {
+    const alias = el.dataset.alias || ('#' + el.dataset.id);
+    if (!confirm(`对「${alias}」逐个模型发一次最小请求（1 个 token）探测配额——会消耗一点真实额度，继续？`)) return;
+    withLoading(el, async () => {
+      try {
+        const r = await API.gatewayPoolProbeModels(+el.dataset.id);
+        const label = { ok: '可用', limited: '被限流', error: '没测成', expired: '登录失效', restricted: '账号受限' };
+        toast(r.message, (r.results || []).some(x => x.result === 'ok') ? 'ok' : 'err');
+        await render(current);
+        const rows = (r.results || []).map(x => `<li><b data-i18n-skip>${esc(x.model)}</b>：${esc(label[x.result] || x.result)}${x.message ? ' — ' + esc(x.message) : ''}</li>`).join('');
+        openModal(`模型配额探测 · ${alias}`, rows ? `<ul class="report-lines">${rows}</ul>` : `<p class="hint">${esc(r.message)}</p>`);
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  },
   'gw-revive': el => {
     if (!confirm(`解除「${el.dataset.alias}」的冷却，立即放回账号池？如果平台仍在限流或账号确实有问题，下一次请求会再触发冷却与告警。`)) return;
     withLoading(el, async () => {

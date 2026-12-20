@@ -199,6 +199,8 @@ const API = {
   gatewayPoolHealth: () => API.get('/api/gateway/pool-health'),
   gatewayPoolRevive: id => API.post('/api/gateway/pool-health/' + id + '/revive'),
   gatewayPoolProbe: id => API.post('/api/gateway/pool-health/' + id + '/probe'),
+  // F53 补：主动模型配额探测（手动；会花 1 token 级的真实额度）
+  gatewayPoolProbeModels: id => API.post('/api/gateway/pool-health/' + id + '/probe-models'),
   // 登录态切换：客户端检出、建档、切换、回滚、绑定账号
   switcherClients: () => API.get('/api/switcher/clients'),
   switcherSnapshot: body => API.post('/api/switcher/snapshot', body),

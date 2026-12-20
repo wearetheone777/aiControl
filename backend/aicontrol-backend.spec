@@ -42,7 +42,7 @@ a = Analysis(
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
         # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到
         "app.gateway.server", "app.gateway.pool", "app.gateway.keys", "app.gateway.usage",
-        "app.gateway.internal", "app.gateway.config",
+        "app.gateway.internal", "app.gateway.config", "app.gateway.quota_probe",
         "app.gateway.upstreams.workbuddy", "app.gateway.upstreams.trae",
         "app.gateway.upstreams.qoder", "app.gateway.upstreams.codearts", "app.gateway.upstreams.badazi",
         # 登录态切换（P9）：快照库、六步流程、定位配置加载与身份探测按需 import

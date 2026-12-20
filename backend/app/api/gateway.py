@@ -2,12 +2,14 @@
 
 这里不替用户发真实对话请求做"连通性测试"——那会消耗账号额度。要看通不通，
 `GET /api/gateway` 里的池状态会给出可用账号数、正在冷却的账号与整池冷却原因。
+唯一例外是 F53 补的「测模型配额」（POST /api/gateway/pool-health/{id}/probe-models）：
+只由人手动触发，明确消耗 1 token 级的真实额度，见 gateway/quota_probe.py。
 """
 from __future__ import annotations
 
 from .. import config
 from ..gateway import keys as gw_keys
-from ..gateway import pool, usage
+from ..gateway import pool, quota_probe, usage
 from ..gateway import config as gw
 from ..gateway.upstreams import base as upstreams
 from ..services import export_service
@@ -143,6 +145,24 @@ def gateway_pool_probe(request, body: dict):
         return pool.probe_account(path_int(request, "account_id"))
     except LookupError:
         raise ApiError(404, "账号不存在") from None
+
+
+@endpoint("/api/gateway/pool-health/{account_id}/probe-models", methods=("POST",))
+def gateway_pool_probe_models(request, body: dict):
+    """F53 补：主动模型配额探测（手动）。对指定账号逐个模型发一次最小请求（1 token），
+    看每个模型现在能不能用（结论写回同一套模型冷却状态）。会消耗一点真实额度。
+
+    body 可带 {"models": ["hy4", ...]}；不带就探这个账号冷却中的模型 + 路由里指向本池的模型 + 本池最近用过的模型。
+    """
+    models = body.get("models")
+    if models is not None and (not isinstance(models, list) or any(not isinstance(m, str) for m in models)):
+        raise ApiError(422, "models 必须是字符串数组")
+    try:
+        return quota_probe.probe_models_sync(path_int(request, "account_id"), models)
+    except LookupError:
+        raise ApiError(404, "账号不存在") from None
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
 
 
 @endpoint("/api/gateway/requests")

@@ -164,6 +164,9 @@ function gatewayPoolHealth(state) {
     if (!['expired', 'restricted', 'disabled', 'no_credential'].includes(a.status)) ops.push(
       `<button class="btn sm ghost" type="button" data-act="gw-probe" data-id="${a.id}"
         data-alias="${esc(a.alias)}" title="只读探测一次登录态，通过就放回账号池">${Icon('refresh', 12)}测活</button>`);
+    if (!['expired', 'restricted', 'disabled', 'no_credential'].includes(a.status)) ops.push(
+      `<button class="btn sm ghost" type="button" data-act="gw-probe-models" data-id="${a.id}"
+        data-alias="${esc(a.alias)}" title="逐个模型发一次 1 token 的最小请求探测配额（会消耗一点额度）">${Icon('zap', 12)}测模型配额</button>`);
     const action = ops.length ? `<span style="display:inline-flex;gap:6px;flex-wrap:wrap">${ops.join('')}</span>`
       : '<span class="muted">—</span>';
     return `<tr>
