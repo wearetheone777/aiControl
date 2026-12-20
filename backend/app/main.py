@@ -29,8 +29,8 @@ from .web import routes as api_routes
 
 # 路由在导入各 API 模块时注册，必须先导入再取
 from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, checkins, dashboard,
-                  doctor as doctor_api, gateway, host as host_api, login, lottery, notify, platforms, search, tasks,
-                  proxies, sync, switcher as switcher_api, runlog as runlog_api)  # noqa: F401
+                  doctor as doctor_api, gateway, host as host_api, inbound, login, lottery, notify, platforms,
+                  search, tasks, proxies, sync, switcher as switcher_api, runlog as runlog_api)  # noqa: F401
 
 
 def static_dir() -> Path | None:
@@ -76,7 +76,7 @@ async def healthz(request):
 
 
 def build_app() -> Starlette:
-    paths = [*api_routes(), *gateway_server.routes(), *official_lottery.routes(),
+    paths = [*api_routes(), *gateway_server.routes(), *official_lottery.routes(), *inbound.routes(),
              Route("/api/health", health, methods=["GET"]), Route("/healthz", healthz, methods=["GET"])]
     static = static_dir()
     if static is not None:

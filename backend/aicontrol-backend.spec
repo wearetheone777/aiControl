@@ -18,7 +18,8 @@ a = Analysis(
     hiddenimports=[
         "app.main",
         "app.api.accounts", "app.api.actions", "app.api.backup", "app.api.checkins", "app.api.dashboard",
-        "app.api.host", "app.api.login", "app.api.lottery", "app.api.notify", "app.api.platforms", "app.api.tasks",
+        "app.api.host", "app.api.inbound", "app.api.login", "app.api.lottery", "app.api.notify", "app.api.platforms",
+        "app.api.tasks",
         "app.api.proxies", "app.api.sync",
         "app.adapters.mock", "app.adapters.registry",
         # 真实签到适配器：工厂按平台名查表构造，静态分析看不到，显式列出防漏
@@ -33,6 +34,8 @@ a = Analysis(
         "app.services.custom_service", "app.services.backup_service", "app.services.proxy_service",
         # F104 云端同步（WebDAV）：由定时备份作业和面板的管理员接口调用
         "app.services.sync_service",
+        # F98 配额卡 / 入站回调：面板的配额卡接口与 /api/inbound/event 用到
+        "app.services.quota_card", "app.services.inbound",
         # 通道层（P7）：宿主能力矩阵、通道选择、CDP 接管、界面点击、进程密钥、本机 RPC、截图留证
         "app.services.host", "app.services.channel_service", "app.services.health",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",

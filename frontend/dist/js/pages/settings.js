@@ -32,6 +32,17 @@ function channelCard(ch) {
   </div>`;
 }
 
+// F98 入站回调：外部系统带签名调用 /api/inbound/event（只读：ping / quota_card）。
+// 密钥是一份设备级的设置（多用户下只有管理员能改），所以这个区块只给管理员看（单用户模式人人可见）
+function inboundCard(cfg) {
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">${Icon('link', 16)}入站回调</span><span class="card-hint">外部系统带签名调用 aiControl（只读）</span></div>
+    <div class="card-b"><p class="hint">外部系统可以 POST /api/inbound/event 读取这台机器的配额卡：请求头带 X-AIControl-Timestamp 与 X-AIControl-Signature（HMAC-SHA256，算法与自定义 Webhook 的签名相同）；只开放 ping 和 quota_card 两个只读动作，没有任何写操作。密钥留空表示未启用。</p>
+      ${notifyField({ key: 'inbound_secret', label: '入站回调签名密钥（可选）', placeholder: '填了就启用；不能带空格', secret: true, set: cfg.inbound_secret_set })}
+    </div>
+  </div>`;
+}
+
 function eventsCard(cfg) {
   return `<div class="card">
     <div class="card-h"><span class="card-title">告警事件</span><span class="card-hint">出问题才发，正常时安静 · 同一账号同一事件当天只发一次</span></div>
@@ -708,6 +719,7 @@ async function pageSettings() {
     <form id="notify-form" class="notify-form" autocomplete="off">
       ${eventsCard(cfg)}
       <div class="channels">${cfg.channels.map(channelCard).join('')}</div>
+      ${canUseAdminApi() ? inboundCard(cfg) : ''}
       <div class="form-foot notify-foot"><span class="hint">密钥在本机加密保存，留空表示不修改。桌面端也可以用环境变量 AICTRL_SMTP_* / AICTRL_FEISHU_* 配置邮箱和飞书，在面板保存过的项以面板为准。</span>
         <span style="display:flex;gap:8px"><button class="btn" type="button" data-act="preview-report">${Icon('file', 14)}查看今天的日报</button>
           <button class="btn" type="button" data-act="preview-quota-card">${Icon('file', 14)}推送配额卡</button>

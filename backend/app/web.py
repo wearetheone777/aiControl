@@ -174,6 +174,9 @@ class HostOriginMiddleware:
 
 # P11：multi 模式下无需登录就能访问的接口（登录、初始化、探测、健康检查）
 _PUBLIC_API = {"/api/auth/config", "/api/auth/init", "/api/auth/login", "/api/auth/register", "/api/health"}
+# F98：入站回调。不走面板令牌（single 的 X-AIC-Token / multi 的会话都不要求），
+# 改由 services/inbound.py 自己按 inbound_secret 做 HMAC 验签 + 时间窗 + 重放 + 限流。
+INBOUND_PATH = "/api/inbound/event"
 
 
 class TokenMiddleware:
@@ -198,7 +201,7 @@ class TokenMiddleware:
         headers = dict(scope.get("headers") or [])
 
         if config.AUTH_MODE == "multi":
-            if path in _PUBLIC_API:
+            if path in _PUBLIC_API or path == INBOUND_PATH:
                 await self.app(scope, receive, send)
                 return
             header = headers.get(b"authorization", b"").decode("latin-1")
@@ -221,7 +224,7 @@ class TokenMiddleware:
             return
 
         official_proxy = path.startswith("/api/dumate/") or path.startswith("/api/dumate-anonymous/")
-        if path != "/api/health" and not official_proxy:
+        if path != "/api/health" and not official_proxy and path != INBOUND_PATH:
             supplied = headers.get(b"x-aic-token", b"")
             if not hmac.compare_digest(supplied, self.token):
                 await JSONResponse({"detail": "访问令牌缺失或无效"}, status_code=401)(scope, receive, send)

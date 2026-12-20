@@ -15,7 +15,7 @@
 
 全程用临时数据目录，不碰真实 backend/data；不联网。
     python tools/verify_multi_settings.py
-另有逐页核对（16 项里的后 5 项）：管理员与普通用户各把每页加载一遍，断言没有 4xx / 5xx、普通用户页面上没有仅管理员的入口、直接路由到仅管理员的页面会回到总览。
+另有逐页核对（18 项里的后 5 项）：管理员与普通用户各把每页加载一遍，断言没有 4xx / 5xx、普通用户页面上没有仅管理员的入口、直接路由到仅管理员的页面会回到总览。
 
 退出码 0 全过，1 有失败，2 环境不满足。
 """
@@ -79,7 +79,8 @@ STATE = """(() => ({ mode: typeof AUTH === 'undefined' ? null : AUTH.mode,
   syncCard: !!document.querySelector('[data-act=save-sync]'),
   autoTime: !!document.getElementById('auto-backup-time'),
   saveAuto: !!document.querySelector('[data-act=save-auto-backup]'),
-  runAuto: !!document.querySelector('[data-act=run-auto-backup]') }))()"""
+  runAuto: !!document.querySelector('[data-act=run-auto-backup]'),
+  inbound: !!document.querySelector('#notify-form input[name=inbound_secret]') }))()"""
 
 # 逐页过一遍时挂在 fetch 上的记录器：记下每个请求的路径和状态码（只看 4xx / 5xx）
 HOOK = """(() => {
@@ -180,6 +181,7 @@ def main() -> int:
               and admin["renew"] and admin["cooldown"] and admin["cooldownBtn"])
         check("管理员看到定时自动备份与云端同步", admin["autoTime"] and admin["saveAuto"] and admin["runAuto"]
               and admin["syncCard"])
+        check("管理员看到入站回调的签名密钥输入框（F98）", admin.get("inbound") is True)
         code, _ = call(base, "PUT", "/api/notify/config",
                        {"auto_backup_time": "03:30", "proxy_group_cooldown_minutes": 45}, token=admin_token)
         check("管理员能改整台设备的设置", code == 200)
@@ -191,6 +193,7 @@ def main() -> int:
               and not user["renew"] and not user["cooldown"] and not user["cooldownBtn"])
         check("普通用户看不到定时自动备份与云端同步（接口本来就仅管理员）",
               not user["syncCard"] and not user["autoTime"] and not user["saveAuto"] and not user["runAuto"])
+        check("普通用户看不到入站回调的签名密钥输入框（F98：整台设备的设置）", user.get("inbound") is False)
         check("普通用户自己的通知设置还在", user["daily"])
         code, out = call(base, "PUT", "/api/notify/config", {"daily_report_time": "08:00", "auto_backup_time": "01:00",
                                                              "proxy_group_cooldown_minutes": 0}, token=user_token)

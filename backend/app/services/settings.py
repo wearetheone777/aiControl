@@ -19,6 +19,8 @@ TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_
 SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhook", "dingtalk_access_token",
                "dingtalk_secret", "pushplus_token", "serverchan_sendkey", "bark_url", "telegram_token",
                "webhook_url", "webhook_token", "webhook_secret",
+               # F98：入站回调的签名密钥（外部系统带签名调用 /api/inbound/event 用的，和出站 Webhook 的不是同一个）
+               "inbound_secret",
                # F21：Discord / Slack / ntfy 的地址本身就是凭据，和企业微信应用 Secret 一样加密落库、不回显
                "discord_webhook", "slack_webhook", "wecom_secret", "ntfy_url", "ntfy_token",
                "qq_client_secret", "qq_target_id",
@@ -34,7 +36,9 @@ SYNC_KEYS = frozenset({"sync_url", "sync_username", "sync_last_at", "sync_last_r
 # 所以固定读写全局那一份（owner 0），不跟着当前请求的用户走。以前管理员在面板保存时写在自己名下，
 # 调度器重启后按全局读不到——多用户模式下定时自动备份重启一次就不再排期。多用户下只有管理员能改。
 GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_patrol_hours", "credential_renew_age_days",
-                         "proxy_group_cooldown_minutes"})
+                         "proxy_group_cooldown_minutes",
+                         # F98：入站回调没有会话（外部系统用签名），密钥只能是一份设备级的；多用户下只有管理员能设
+                         "inbound_secret"})
 
 
 def _device_scope():
@@ -112,6 +116,7 @@ _PATTERNS = {
     "telegram_proxy": (r"^(https?|socks5)://\S+$", "代理地址要以 http:// 或 socks5:// 开头"),
     "webhook_url": (r"^https?://\S+$", "Webhook 地址要以 http:// 或 https:// 开头"),
     "webhook_secret": (r"^\S+$", "Webhook 签名密钥不能带空格"),
+    "inbound_secret": (r"^\S+$", "入站回调签名密钥不能带空格"),
     "daily_report_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "日报时间要是「HH:MM」形式"),
     "auto_backup_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "自动备份时间要是「HH:MM」形式（留空关闭）"),
     # F21 更多渠道
@@ -226,6 +231,7 @@ def public() -> dict:
         "smtp_host": s["host"], "smtp_port": s["port"], "smtp_user": s["user"], "mail_to": s["mail_to"],
         "smtp_password_set": bool(s["password"]),
         "feishu_webhook_set": bool(webhook), "feishu_secret_set": bool(feishu_secret),
+        "inbound_secret_set": bool(get("inbound_secret") or ""),
         "smtp_configured": bool(s["user"] and s["password"]),
         "feishu_configured": bool(webhook),
         "expire_warn_days": warn, "expire_critical_days": critical,
