@@ -581,6 +581,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 测试：`tests/test_security_dpapi.py` 8 项（真实 Windows DPAPI 往返 / 新密钥包装 / 老明文兼容 + 迁移 / 损坏 blob → SecretKeyError / 非 Windows 回退 / pool 取未包装密钥 / doctor 报 DPAPI）；相关回归 68 项。
     - 未验证：只在当前 Windows 用户下验证；换 Windows 用户 / 机器时 DPAPI 解不开（抛 `SecretKeyError`，doctor fail），跨机迁移走口令备份；Linux / macOS / Android 仍是明文密钥文件；DPAPI 没加额外 entropy。
 
+108. **F106 桌面壳开机自启（第三十三轮，真实浏览器冒烟 + cargo 检查）**（2026-12-21）：
+    - `tools/verify_autostart.py`：临时数据目录起后端，环境伪装成桌面壳（`AICTRL_HOST=desktop`、`AICTRL_SHELL_EXE=<临时假壳 exe>`、`AICTRL_AUTOSTART_RUN_KEY=Software\aiControl-smoke-autostart-<pid>` 指到测试用注册表子键）→ `GET /api/capabilities` 带 `autostart` 段（available / enabled / target）；headless 浏览器进设置页：桌面能力卡片有「开机自启」checkbox（默认不勾，有说明）；勾上 → `PUT /api/capabilities {"autostart": true}` → enabled True、Windows 测试子键值 == 带引号的假 exe 路径（REG_SZ）；再点取消 → enabled False、值被删掉；英文界面「Start on login」。**12/12 通过**（截图 `%TEMP%\aicontrol-autostart-smoke.png`），结束时删测试子键和临时目录。
+    - `cargo check`（dev，56.89s）与 `cargo test`（2 passed）通过——`main.rs` 只加了 `--shell-exe` 启动参数（`current_exe()`）；没加 `tauri-plugin-autostart`。
+    - 未验证：Linux `.desktop` / macOS plist 只测了文件读写（`tests/test_autostart.py`），没在真机登录会话里看是否被桌面环境 / launchd 拉起；没打安装包实测安装后的壳 + 自启整条链路（冒烟用假壳 exe + 假注册表子键验证的是后端与面板）；Windows 上真实 `HKCU\...\Run\aiControl` 项没写入（只用测试子键）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -657,6 +662,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 F19 补 Loomy 邀请码只读接口（第三十轮）：匿名只核对到 `invitation-codes` 假 token → HTTP 200 `code:100002`（会话失效），邀请码列表的真实 200 响应形状没核对；面板还没展示。
 - 2026-12-21 F19 补二 Loomy 邀请码面板展示（第三十一轮）：浏览器冒烟 14/14 但数据来自本机假 Loomy 端点（`points_base` / `workspace_base` 覆盖）；真实 Loomy 账号的邀请码响应仍未核对；其它平台不显示这一块（没有只读邀请码接口事实）。
 - 2026-12-21 F94 Windows DPAPI 保护 `.secret.key`（第三十二轮）：只在当前 Windows 用户下验证（拷贝 + 真实数据目录）；换 Windows 用户 / 机器时 DPAPI 解不开的路径只靠 `SecretKeyError` 文案与 doctor 检查保证，没有真的换用户 / 换机器试；Linux / macOS / Android 仍是明文密钥文件（没有 OS 凭据保护）。
+- 2026-12-21 F106 桌面壳开机自启（第三十三轮）：浏览器冒烟 12/12 用的是假壳 exe 路径 + 测试用注册表子键；没在真实安装的桌面壳上验证（没重新打包），也没在 Linux / macOS 真机登录会话里看 autostart 是否被拉起；旧壳（不传 `--shell-exe`）下设置页不显示开机自启这一块只由后端测试覆盖。
 
 ## 记录模板
 

@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第三十二轮：F94 Windows DPAPI 保护 .secret.key，详见第 5 节第三十二轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1556 项**
-- 本机复跑（2026-12-21 第三十二轮，PowerShell）：**1555 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1556 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十二轮（`REAL-WORLD-VERIFICATION.md` 第 55–107 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第三十三轮：F106 桌面壳开机自启，详见第 5 节第三十三轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1563 项**
+- 本机复跑（2026-12-21 第三十三轮，PowerShell）：**1562 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1563 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十三轮（`REAL-WORLD-VERIFICATION.md` 第 55–108 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -105,6 +105,8 @@
 
 - [x] **F94 本地加密保险库：Windows DPAPI 保护 `.secret.key`** — P2 / M — 第三十二轮（用户说「继续，给你全部权限」，4.2 数据格式类放行）：`backend/app/security.py` 重写密钥读写——Windows 上新的 `.secret.key` 写成 `b"AIC-DPAPI1\n" + CryptProtectData(密钥)`（当前 Windows 用户范围、`CRYPTPROTECT_UI_FORBIDDEN`、先做 DPAPI 往返校验再原子写盘）；老的明文密钥照读，读到后在 Windows 上先校验再原子迁移成 DPAPI 包装（失败保持明文）；`secret_key()` 返回原始 Fernet 密钥字节、`read_key_bytes()` 只读解包、`key_protected()` 判断格式、`SecretKeyError` 明示「DPAPI 解不开（换了 Windows 用户 / 机器）」；Linux / Android / macOS 照旧明文。`gateway/pool.py` 的 HMAC 密钥改用 `security.secret_key()`（不再是文件原始字节），`services/doctor.py` 的 secret_key 检查改用 `security.read_key_bytes()` 并在 ok 消息里标「（Windows DPAPI 保护）」。`tests/test_security_dpapi.py` 8 项（真实 Windows DPAPI 往返、新密钥包装、老明文兼容 + 迁移、损坏 blob → SecretKeyError、非 Windows 回退、pool 取未包装密钥、doctor 报 DPAPI）。真实数据拷贝验证：明文 44 字节 → DPAPI 315 字节、文件不含明文密钥、11 个账号凭据解密 OK。
 
+- [x] **F106 桌面壳开机自启** — P2 / S — 第三十三轮（用户说「做吧」，F106 此前因「要加官方插件 `tauri-plugin-autostart`」等拍板）：**没有加 Tauri 插件**——壳只把自身 exe 路径经 `--shell-exe` 传给后端（`desktop-tauri/src-tauri/src/main.rs` 的 `start_backend` args 加 `--shell-exe` + `current_exe()`；`backend/desktop_main.py` 解析 `--shell-exe` → 环境变量 `AICTRL_SHELL_EXE`），自启由后端按系统写**当前用户**的启动项：`backend/app/services/autostart.py`（Windows：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `aiControl` 值 = 带引号的壳 exe 路径；Linux：`~/.config/autostart/aicontrol.desktop`；macOS：`~/Library/LaunchAgents/com.aicontrol.desktop.plist` `RunAtLoad`；`status()/set_enabled()`，只在 `AICTRL_HOST=desktop` 且壳 exe 存在时 available，否则 `AutostartError`；`WIN_RUN_KEY` 可用 `AICTRL_AUTOSTART_RUN_KEY` 指向测试子键）；`services/host.py` 的 `snapshot()` 加 `autostart` 段；`api/host.py` 的 `PUT /api/capabilities` 新增 `autostart` 布尔（非布尔 422、不可用 422）；设置页「桌面能力」卡片加「开机自启」checkbox（`data-cap-flag="autostart"`，复用现有 change 处理器→`saveCapabilities`）+ 4 条英文 i18n。`tests/test_autostart.py` 7 项（Windows 注册表 Run 真实开关往返、Linux/macOS 文件写入与删除、可用性判断、API 422/委派）；`tools/verify_autostart.py` 12/12（临时数据目录 + 假壳 exe + 假注册表子键 + headless 浏览器：checkbox 默认不勾 → 勾上 → 注册表子键写入带引号 exe → 取消 → 值删掉；英文 Start on login）；`cargo check` 通过。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -118,6 +120,22 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第三十三轮（2026-12-21 07:05 起，F106 桌面壳开机自启）
+
+- 背景：用户说「做吧」。做 4.2 的 F106「桌面壳托盘常驻与开机自启」。原来以为要加 `tauri-plugin-autostart`；看了壳才发现面板与后端之间只走本地 HTTP（Tauri 没开 IPC / `withGlobalTauri`），所以没加插件：壳把自身 exe 路径传给后端，后端按系统写**当前用户**的启动项，前端在设置页「桌面能力」卡片里加一个 checkbox（复用 `data-cap-flag` → `PUT /api/capabilities`）。
+- 完成：
+  - `desktop-tauri/src-tauri/src/main.rs`：`start_backend` 的启动参数加 `--shell-exe <current_exe()>`（F106 注释）。
+  - `backend/desktop_main.py`：新增 `--shell-exe` 参数 → 设环境变量 `AICTRL_SHELL_EXE`；模块 docstring 补参数说明（略，没动）。
+  - `backend/app/services/autostart.py`（新）：`status()` → `{"available","enabled","target","platform","reason"}`；`set_enabled(bool)` → 操作后 status，失败抛 `AutostartError`；`available` 要求 `AICTRL_HOST=desktop` + `AICTRL_SHELL_EXE` 指向存在的文件 + 系统是 Windows / Linux / macOS。实现：Windows 注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `aiControl` 值 = `"<壳 exe>"`（`winreg`，`REG_SZ`；关闭时删值，没有不报错；`WIN_RUN_KEY` 可用 `AICTRL_AUTOSTART_RUN_KEY` 环境变量指到测试子键）；Linux `~/.config/autostart/aicontrol.desktop`（`[Desktop Entry]` / `Exec="<exe>"` / `X-GNOME-Autostart-enabled=true`）；macOS `~/Library/LaunchAgents/com.aicontrol.desktop.plist`（`ProgramArguments` + `RunAtLoad`，exe 经 `xml.sax.saxutils.escape`）。判断 enabled 时比较规范化后的路径（`normcase` / `normpath`、去引号）；只写当前用户位置，不需要管理员权限。
+  - `backend/app/services/host.py`：`snapshot()` 加 `"autostart": autostart.status()`；`backend/app/api/host.py`：`PUT /api/capabilities` 新增 `autostart` 键——非布尔 422、`AutostartError` → 422（文案带原因）、否则 `autostart.set_enabled()` 并记 changed；`GET` 的 snapshot 里带 autostart 段。其它开关（channel_fallback / channel_restart）行为不变。
+  - `frontend/dist/js/pages/settings.js`：`desktopCard(caps)` 在「通道开关」下加 `autoBox`（`caps.autostart.available` 才显示）：`section-h`「开机自启」+ 说明、`<label class="check"><input type="checkbox" data-cap-flag="autostart" checked?>`「开机自动启动 aiControl」+ 只写当前用户启动项的说明；复用 app.js 已有 `[data-cap-flag]` change 处理器（`API.saveCapabilities({autostart: checked})`，成功 toast 已打开 / 已关闭、失败回滚勾选）。`i18n-en.js` 加 4 条英文（Start on login / … / unchecking removes it）。
+  - `backend/tests/test_autostart.py` 7 项：不在桌面 / 没传 shell-exe / exe 不存在 → available False + `AutostartError`；`_same_target` 去引号与大小写（Windows）；**Windows 注册表 Run 真实往返**（monkeypatch `WIN_RUN_KEY` 到 `Software\aiControl-test-autostart-<pid>` 临时子键：初始 False → 开 → 值为带引号 exe 且 REG_SZ → 关 → 值不存在 → 再关不报错；finally 删子键）；Linux desktop 文件写 / 读 / 删（含另一 exe 不算 enabled）；macOS plist 写 / 读 / 删（含 XML 转义）；`/api/capabilities` snapshot 带 autostart + PUT 非布尔 422 + 委派 True / False；不可用时 PUT → 422 + 文案「桌面壳」。
+  - 新增 `tools/verify_autostart.py`（照 verify_invites：临时数据目录 + 伪造桌面形态 `AICTRL_HOST=desktop` + 临时假壳 exe + 注册表指到 `Software\aiControl-smoke-autostart-<pid>` + headless 浏览器）：GET /api/capabilities 带 autostart 段（available True / enabled False / target=假 exe）；设置页「桌面能力」卡片有「开机自启」checkbox 且默认不勾、有说明；勾上 → PUT → enabled True → Windows 测试子键值 == 带引号 exe；截图；再点取消 → enabled False → 注册表值被删；英文界面「Start on login」。**12/12 通过**（截图 `%TEMP%\aicontrol-autostart-smoke.png`）；结束时删测试注册表子键、临时目录。
+  - `cargo check` → Finished（dev, 56.89s）；`cargo test` → 2 passed（壳原有协议 / 托盘摘要用例）；Rust 侧只改了 args 向量。
+- 验证证据：`python -m pytest tests/test_autostart.py tests/test_i18n.py tests/test_channels.py -q` → 107 passed；`tools/verify_autostart.py` → 12/12；`cargo check` / `cargo test` 通过；全量 **1562 passed / 1 failed（已知 WSL bash 环境项）**（共 1563 项，退出码 1）。
+- 未验证 / 遗留：① 只在 Windows 上真实验证了注册表启动项（Linux .desktop / macOS plist 只测了文件读写，没在真机登录会话里看是否被桌面环境 / launchd 拉起）；② 没打安装包实测「安装后的壳 + 自启」整条链路（用临时假 exe 路径 + 假注册表子键验证的是后端与面板）；③ 未验证：旧壳（不传 `--shell-exe`）下设置页不显示这一块（`available=False`，有测试覆盖后端判断，浏览器里没专门演）；④ 关掉自启只删本机这一项，不会去动用户在任务计划 / 启动文件夹里自己加的其它方式。
+- 下一轮计划：4.2 还剩 F43 HTTPDNS（选 DoH、httpx 按 IP 连接保留 SNI / Host）、F54 IPv4/IPv6 多池、F10 成长中心事件链完整版、发版相关（F101 / F102 / F103）等。下一轮可做 HTTPDNS 或 F10（有授权了，但 F10 涉及平台条款要更谨慎）；或者等用户指定。
 
 ### 第三十二轮（2026-12-21 06:10 起，F94 Windows DPAPI 保护 `.secret.key`）
 
@@ -619,6 +637,8 @@
 - **D36（2026-12-21）** F19 的面板展示放账号详情弹窗里「活动档期」旁边，只读表格（邀请码 / 已用 / 上限 / 状态；空列表「还没有邀请码」；`invites.ok` 才显示，没有 `invites()` 的平台 supported=false 不显示），不放任何邀请 / 绑定按钮；后端 note 是唯一说明文字（i18n 的 `BACKEND_ORIGIN` 登记它是后端来源）；LoomyAdapter 的 `workspace_base` / `points_base` 是可选凭据覆盖（冒烟钩子，照参考实现的 pointsBaseUrl），默认仍是官方地址；冒烟 `tools/verify_invites.py` 用本机假 Loomy 端点 + 临时数据目录跑 headless 浏览器（14/14），不联网、不碰真实数据。
 
 - **D37（2026-12-21，用户「全部权限」）** F94 的 Windows DPAPI 保险库：只包 `.secret.key`（不改数据库存法）——文件格式 `b"AIC-DPAPI1\n"` + 当前 Windows 用户范围的 CryptProtectData 密文（`CRYPTPROTECT_UI_FORBIDDEN`，不加额外 entropy），解出来还是原来那把 Fernet 密钥；老明文密钥文件照读 → Windows 上往返校验后原子迁移（失败保持明文）；其它平台照旧明文。DPAPI 解不开抛 `SecretKeyError` 并给出「换过 Windows 用户 / 机器，带上原密钥或重填凭据」的文案；`pool._server_secret()` 与 `doctor` 都必须走 `security.secret_key()` / `read_key_bytes()`（不能直接读 `.secret.key` 原始字节）。跨机迁移仍走口令备份（`backup_service` 用 `security.encrypt/decrypt`，对 DPAPI 透明）。
+
+- **D38（2026-12-21，用户「做吧」）** F106 桌面壳开机自启不加 `tauri-plugin-autostart`（面板与后端只走本地 HTTP、壳没开 IPC）：壳把 `current_exe()` 经 `--shell-exe` 传给后端（`AICTRL_SHELL_EXE`），后端 `services/autostart.py` 按系统写**当前用户**的启动项（Windows `HKCU\...\Run\aiControl` = 带引号 exe / Linux `~/.config/autostart/aicontrol.desktop` / macOS `~/Library/LaunchAgents/com.aicontrol.desktop.plist`），只在 `AICTRL_HOST=desktop` 且壳 exe 存在时 available；开关走 `PUT /api/capabilities {"autostart": bool}`（非布尔 422、不可用 422），设置页「桌面能力」卡片复用 `data-cap-flag` change 处理器；`AICTRL_AUTOSTART_RUN_KEY` 是测试 / 冒烟把注册表指到临时子键的钩子（不碰真实 Run 项）。
 
 ## 7. 已知坑（踩过的，别再踩）
 

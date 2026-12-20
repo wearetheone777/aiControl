@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 1556 项 pytest（2026-12-21）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels / verify_quota_card / verify_inbound / verify_quota_probe / verify_invites） |
+| 测试 | 1563 项 pytest（2026-12-21）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels / verify_quota_card / verify_inbound / verify_quota_probe / verify_invites） |
 
 ---
 
@@ -217,7 +217,7 @@
 | F103 | macOS 公证（notarization）与正式签名 | ❌ | TraeWorkAssistant | P2 | M | Apple Developer 账号 + 公证脚本 |
 | F104 | 多端数据同步 | 🟡 WebDAV 已做（2026-12-20）：每天本机自动备份之后，把一份口令加密的备份上传到自己的 WebDAV 目录（网盘 / NAS 的通用协议）；换一台设备填同样的地址和同步口令，就能列出云端备份并还原（默认只补本机没有的，勾选后整库覆盖）。只读写自己上传的 `aicontrol-sync-*.json`，目录里别的东西不读不删；云端保留最近 N 份（默认 10）；WebDAV 密码与同步口令加密保存、不回显；多用户下仅管理员。设置页「云端同步（WebDAV）」卡片：保存 / 测试连接 / 立即同步 / 刷新列表 / 还原。验收：`tests/test_sync.py` 37 项（内存版 WebDAV 回放 MKCOL / PUT / GET / DELETE / PROPFIND）+ 面板冒烟 `tools/verify_p14.py` 17/17。未做：S3；未验证：真实 WebDAV 服务、还原到第二台真实设备、英文界面的实际观感 | — | P2 | L | 各端数据独立；可选：WebDAV/S3 加密备份同步 |
 | F105 | 浏览器扩展 / 油猴脚本 | ❌ | — | P2 | M | 捕获当前页面 Cookie / Token 一键导入本地面板 |
-| F106 | 桌面壳托盘常驻与开机自启 | 🟡 Android 开机自启已有，桌面侧可补开机自启 | NextAgentX、TraeWorkAssistant | P2 | S | Tauri `autostart` 插件（用户可选） |
+| F106 | 桌面壳托盘常驻与开机自启 | ✅ **桌面侧开机自启已做（2026-12-21，第三十三轮，用户「做吧」；没加 tauri 插件）**：壳把 `current_exe()` 经 `--shell-exe` 传给后端（`desktop-tauri/src-tauri/src/main.rs`、`backend/desktop_main.py` → `AICTRL_SHELL_EXE`）；`backend/app/services/autostart.py` 按系统写**当前用户**启动项——Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `aiControl` 值 = 带引号的壳 exe 路径，Linux `~/.config/autostart/aicontrol.desktop`，macOS `~/Library/LaunchAgents/com.aicontrol.desktop.plist`（`RunAtLoad`）；只在 `AICTRL_HOST=desktop` 且壳 exe 存在时 available；`host.snapshot()` 带 `autostart` 段，`PUT /api/capabilities {"autostart": bool}` 开关（非布尔 / 不可用 422）；设置页「桌面能力」卡片加「开机自启」checkbox（复用 `data-cap-flag`）+ 英文 i18n。验收：`tests/test_autostart.py` 7 项（含 Windows 注册表 Run 真实往返用测试子键）；`tools/verify_autostart.py` 12/12（临时数据目录 + 假壳 exe + 假注册表子键 + headless 浏览器：默认不勾 → 勾上写带引号 exe → 取消删值；英文 Start on login）；`cargo check` / `cargo test`（2 passed）通过。未验证：Linux / macOS 只在文件层测试，没在真机登录会话里看是否被拉起；没打安装包实测安装后的壳 + 自启链路（用假 exe 路径验证的是后端与面板） | NextAgentX、TraeWorkAssistant | P2 | S | 桌面侧开机自启（后端写当前用户启动项，设置页开关） |
 
 ---
 
