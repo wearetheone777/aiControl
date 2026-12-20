@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十五轮：F04 补 妙手 CatPaw 只读额度适配器，详见第 5 节第二十五轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1500 项**
-- 本机复跑（2026-12-21 第二十五轮，PowerShell）：**1499 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1500 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十五轮（`REAL-WORLD-VERIFICATION.md` 第 55–100 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十六轮：F04 补 千问办公 QwenWork 只读额度适配器，详见第 5 节第二十六轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1511 项**
+- 本机复跑（2026-12-21 第二十六轮，PowerShell）：**1510 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1511 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十六轮（`REAL-WORLD-VERIFICATION.md` 第 55–101 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -91,6 +91,8 @@
 
 - [x] **F04 补：妙手（美团 CatPaw）只读额度适配器** — P2 / S — 第二十五轮（用户说「继续」）：F04 第二个平台。新增 `backend/app/adapters/catpaw.py`（`X-Auth-Token` 头；`GET https://catx.nocode.cn/api/gateway/auth/current-user` 用户信息，`/credit/balance` 可用 Credits + 套餐 `userPlan`）；`checkin()` 如实 unsupported（Credits 按套餐发放，无每日签到）；`factory.REAL_ADAPTERS` / `registry`（tier A、只读版、token 字段）/ `aicontrol-backend.spec` 登记；`tests/test_catpaw.py` 10 项。真实匿名实测：两个网关接口带假 token → `HTTP 401 {"code":4011,"message":"Authentication failed"}`（据此把 4011 / Authentication failed 归 no_session）。接口事实来自 techysy/CreditDaddy 的 `src/catpawClient.js`（只取事实、独立实现）。
 
+- [x] **F04 补：千问办公 QwenWork 只读额度适配器** — P2 / S — 第二十六轮（用户说「继续」）：F04 第三个平台。新增 `backend/app/adapters/qwenwork.py`（Bearer token + 官方客户端身份头 `X-QwenWork-*`；`GET gateway.qwenwork.cn`（国内）/ `gateway.qwenwork.ai`（国际）`/api/v1/adapter/user/account-context?include=user,plan,quota,page,data_sharing`）；`quota.remaining` 优先、为 null 时 `total - used` 兜底（团队号别算成 0）；统一积分包行 + `plan` / `exceeded` / `is_subscribed`；`checkin()` 如实 unsupported（积分按套餐发放，无签到接口）；`factory.REAL_ADAPTERS` / `registry`（tier A、`_BOTH_READONLY`、token + edition 字段）/ `aicontrol-backend.spec` 登记；`tests/test_qwenwork.py` 11 项。真实匿名实测：国内 `gateway.qwenwork.cn` 带假 Bearer → HTTP 401 `{"errorCode":"INVALID_TOKEN","errorMessage":"token is invalid"}`；国际 `gateway.qwenwork.ai` 本机 TLS 握手失败（未核对）。接口事实来自 techysy/CreditDaddy 的 `src/qwenworkClient.js` / `constants.js` / `providers.js`（只取事实、独立实现）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -104,6 +106,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十六轮（2026-12-21 01:35 起，F04 补：千问办公 QwenWork 只读额度适配器）
+
+- 背景：继续 F04。千问办公（QwenWork）与 Qoder 同源（内部名 qoderwork），参考实现（techysy/CreditDaddy 的 `src/qwenworkClient.js` / `src/constants.js` / `src/providers.js`）里一个 `account-context` 接口就能取全 user / plan / quota，事实完整。
+- 完成：
+  - `backend/app/adapters/qwenwork.py`（新）：`QwenWorkAdapter(HttpAdapter)`，`platform_key="qwenwork"`，`capabilities=("probe","balance")`。凭据 `{"token","edition"}`（edition cn 默认 / intl；其它值 → CredentialError）。base：cn `https://gateway.qwenwork.cn`、intl `https://gateway.qwenwork.ai`；路径 `/api/v1/adapter/user/account-context?include=user,plan,quota,page,data_sharing`；头：`Authorization: Bearer`、`User-Agent: qoderwork/2.1.0`、`X-QwenWork-Version/Release-Version/Build/Platform/Arch/Channel`（版本常量取自参考实现，Platform/Arch 按运行机器推）。`unwrap_data` 认 `{code:"ok", data:{...}}` 或裸 data。`probe` → 读 `data.user`（username 取 name / nickname / username / email；detail 带 uid）；`balance` → `quota_of`：`remaining` 优先，为 null 时 `total - used`（仅 total>0），全空 → failed `no_balance`，缺 quota → failed `no_quota`；`exceeded = quota.exceeded or balance <= 0`；`is_subscribed = user.is_biz`；套餐名放 `plan` 与积分包 `package_type`；积分包形状 `{total, left, used, expire_at:"", start_at:"", package_type, source:"千问办公积分", product, unit:"积分", status}`（个人版 total/used 为 null 时 total 取余额、used 为 None）；401 / 403 → `no_session`（令牌由官方客户端续期，本适配器不续期，401 消息写清）。**`checkin()` 直接回 `unsupported`**。
+  - `factory.REAL_ADAPTERS` 加 `qwenwork`；`registry` 加 `_BOTH_READONLY` 与 tier A 条目（cn / intl 都无可领签到、token + edition 字段）；`aicontrol-backend.spec` 加 `app.adapters.qwenwork`。
+  - `backend/tests/test_qwenwork.py` 11 项：probe 用户 + 全部客户端身份头 + query；intl 走国际网关、不写版本按国内；裸 data + email 兜底；401/403 → no_session、500 与缺 user → failed；个人版 remaining（total/used null）→ 1 个活跃包；团队版 total-used 兜底；余额 0 → exhausted/exceeded、exceeded 标志；缺 quota / 全 null → no_quota / no_balance；checkin unsupported 零请求；缺 token / 非法 edition → no_credential；注册为只读平台（tier A、cn/intl `has_checkin` 都 False、动作目录只有 `balance_sync`）。
+  - 真实端点核对（匿名、带假 Bearer）：`GET https://gateway.qwenwork.cn/api/v1/adapter/user/account-context?include=user,plan,quota,page,data_sharing` → HTTP 401 `{"errorCode":"INVALID_TOKEN","errorMessage":"token is invalid","requestId":"…"}`（端点存在、归类 no_session）；国际 `gateway.qwenwork.ai` 本机 TLS 握手失败（curl 也超时，网络原因，未核对）。
+  - 文档：BACKLOG F04 加 QwenWork 部分（剩 ZCode / mirasim / 讯飞 Loomy / Kimi Code）；README（35 个已注册 / 已接入 12 个、测试数 1511）；REAL-WORLD 第 101 条 + 表格行；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_qwenwork.py -q` → 11 passed；相关回归（qwenwork / catpaw / modelscope / adapters / proxy_e2e）→ 126 passed；全量 **1510 passed / 1 failed（已知 WSL bash 环境项）**（共 1511 项，退出码 1）。
+- 未验证 / 遗留：① 没有真实千问办公 token——user / plan / quota 的真实 200 响应只来自参考实现与回放；国际网关本机连不上（TLS 握手失败），未核对；② 没有本机导入（参考实现的 `qwenworkApp.js` / 客户端凭据快照）与设备码登录；③ refreshToken 是单次轮换、官方客户端独占，本适配器不续期（与参考实现同口径）；④ 千问办公的课程/页面等其它字段（`page`、`data_sharing`）没接。
+- 下一轮计划：继续 F04 剩下的只读平台（ZCode、mirasim、讯飞 Loomy、Kimi Code）里挑事实完整、接口小的（mirasim 用 `~/.mirasim/setting.json` 的 token 与 quota 接口；或看 Loomy）；或等用户指定方向。
 
 ### 第二十五轮（2026-12-21 00:55 起，F04 补：妙手 CatPaw 只读额度适配器）
 
@@ -481,6 +496,8 @@
 - **D29（2026-12-21）** F04 的只读平台（先做 ModelScope 魔搭）统一口径：有余额 / 流水接口就做 `probe` + `balance`（真实接口的 `points_detail`），**没有可领的签到接口就不装 `checkin` 能力，`checkin()` 如实回 `unsupported`**（不伪造签到、不发写请求），`registry.has_checkin` 由 `editions` 的 `checkin: False` 给出；接口事实只取自参考实现里的路径 / 字段 / 判定规则（CreditDaddy 是 NOASSERTION，不复制代码），没真实凭据的字段形状在模块头写清来源，文档标「未验证」；「今日发放 / 长期」拆包、积分包、到期日不做没有把握的映射。
 
 - **D30（2026-12-21）** 妙手（CatPaw）只读适配器：鉴权失败按 HTTP 401 / `code` 401 或 4011 / 文案「未登录 · 登录失效 · Authentication failed」统一归 `no_session`（4011 来自匿名实测的真实形态）；`userPlan.nextRefreshTime` 只当该额度包的「到期 / 刷新」日期展示在积分包行（参考实现把它当 `expiresAt`），**不写 `point_expiries`**——刷新不等于清零，没把握不挂过期提醒；`availableCredits` 缺失 / null 不当作 0，判 `failed`（`no_credits`）；套餐名缺省按参考实现 `pro ? 专业版 : 体验版`。
+
+- **D31（2026-12-21）** 千问办公（QwenWork）只读适配器：配额按参考实现口径——`quota.remaining` 优先（个人版 total / used 常为 null），为 null 时用 `total - used` 兜底（团队号别把 800 积分算成 0），全空判 failed、不显示假 0；`exceeded = quota.exceeded or balance <= 0`；`is_subscribed` 取 `user.is_biz`；不自动续期（refresh_token 单次轮换、官方客户端独占刷新，与参考实现同口径），401 / 403 → `no_session`；`gateway.qwenwork.ai` 本机连不上未核对，国内端点匿名 401 已核对。
 
 ## 7. 已知坑（踩过的，别再踩）
 

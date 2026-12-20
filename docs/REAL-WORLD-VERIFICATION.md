@@ -543,6 +543,12 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 额度 / 套餐响应形状（`data.availableCredits`；`data.userPlan` 的 `planName / pro / expireTime / nextRefreshTime / status / autoRenew`，毫秒时间戳）来自 techysy/CreditDaddy 的 `src/catpawClient.js` + README「妙手（美团 CatPaw）」一节（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_catpaw.py` 10 项。
     - 未验证：没有真实妙手 token，余额 200 路径与真实套餐字段只来自参考实现；本机导入（`%APPDATA%\catpaw-moon\catx-credential.json` 的 AES-256-GCM 解密）、每日 token 用量、客户端切号未做。
 
+101. **F04 补 千问办公 QwenWork 只读额度适配器（第二十六轮，匿名端点核对 + 回放）**（2026-12-21）：
+    - 匿名请求（带假 `Authorization: Bearer bogus`）：`GET https://gateway.qwenwork.cn/api/v1/adapter/user/account-context?include=user,plan,quota,page,data_sharing` → `HTTP 401` `{"errorCode":"INVALID_TOKEN","errorMessage":"token is invalid","requestId":"…"}`，确认国内端点存在、未登录归类正确（适配器对 401/403 归 `no_session`）。
+    - 国际 `https://gateway.qwenwork.ai` 同路径在本机 TLS 握手失败（httpx ConnectError / curl 超时，网络原因），未核对。
+    - user / plan / quota 响应形状（`data.user`、`data.plan.name`、`data.quota.{total,used,remaining,exceeded}`；个人版 total/used 为 null 时用 remaining，团队号 remaining 为 null 时 `total - used`）来自 techysy/CreditDaddy 的 `src/qwenworkClient.js` / `src/constants.js` / `src/providers.js`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_qwenwork.py` 11 项。
+    - 未验证：没有真实千问办公 token，余额 200 路径与真实套餐字段只来自参考实现；本机导入 / 设备码登录未做；国际网关未核对。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -559,6 +565,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | CodeArts | CN | 适配器已接入（签名向量与参考实现一致）；无真实 AK/SK 账号，未联调 | 未跑 | — |
 | ModelScope 魔搭 | CN | ❌ 未验证（无真实 Cookie；匿名带假 cookie 只确认端点返回 401） | 无签到接口（只读余额 / 流水） | — |
 | 妙手 CatPaw | CN | ❌ 未验证（无真实 token；匿名带假 token 只确认两个网关接口返回 401 / code 4011） | 无签到接口（只读额度 / 套餐） | — |
+| 千问办公 QwenWork | CN / 国际版 | ❌ 未验证（无真实 token；国内端点匿名只确认 401 INVALID_TOKEN；国际网关本机 TLS 握手失败） | 无签到接口（只读余额 / 套餐） | — |
 
 ## 还没验证
 
@@ -608,6 +615,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-20 F43 适配器入口主备（第二十二轮）：真实核对只做到「匿名信封一致」+ 真实 intl 令牌在备用入口 `www.codebuddy.ai` 的只读 probe 成功；国内版备用入口 `www.codebuddy.cn` 没有可用的国内真实账号做带令牌 probe（#6 已过期），也没有在真实网络里人为打挂主入口看请求整轮迁到备用；HTTPDNS 的解析切换没做。网关流式上游（`/v2/chat/completions`，WorkBuddy 池）的入口切换（第二十三轮）只有 `MockTransport` 回放验证（主入口 `ConnectError` → 备用入口出流、全部连不上仍按账号网络冷却、5xx 不重放），没有在真实网关流量上人为让主入口挂掉看整轮迁移。
 - 2026-12-21 ModelScope 魔搭只读适配器（第二十四轮）：没有真实 Cookie，只做了匿名端点核对（假 cookie → 401 InvalidAuthentication）与参考实现字段的回放；真实 200 余额 / 流水形状、本机导入未验证。
 - 2026-12-21 妙手 CatPaw 只读适配器（第二十五轮）：没有真实 token，只做了匿名端点核对（假 token → HTTP 401 / code 4011 Authentication failed）与参考实现字段的回放；真实 200 额度 / 套餐形状、本机导入、客户端切号未验证。
+- 2026-12-21 千问办公 QwenWork 只读适配器（第二十六轮）：没有真实 token，只做了匿名端点核对（国内假 Bearer → 401 INVALID_TOKEN）与参考实现字段的回放；国际网关本机 TLS 握手失败未核对；真实 200 余额 / 套餐形状、本机导入、设备码登录未验证。
 
 ## 记录模板
 
