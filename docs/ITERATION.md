@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十七轮：F04 补 mirasim 只读额度适配器，详见第 5 节第二十七轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1519 项**
-- 本机复跑（2026-12-21 第二十七轮，PowerShell）：**1518 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1519 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十七轮（`REAL-WORLD-VERIFICATION.md` 第 55–102 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十八轮：F04 补 讯飞 Loomy 适配器，详见第 5 节第二十八轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1532 项**
+- 本机复跑（2026-12-21 第二十八轮，PowerShell）：**1531 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1532 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十八轮（`REAL-WORLD-VERIFICATION.md` 第 55–103 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -95,6 +95,8 @@
 
 - [x] **F04 补：mirasim 只读额度适配器** — P2 / S — 第二十七轮（用户说「继续」）：F04 第四个平台。新增 `backend/app/adapters/mirasim.py`（Bearer token；`GET https://auth.mirasim.ai/auth/me` 用户资料，`GET https://relay.mirasim.ai/v1/credits/activity?limit=50` 个人额度按笔到期）；单位「分」÷100（`Math.round(v)/100` 口径）；余额取 `balance.remaining`（负数钳 0，缺失时用各笔 remaining 之和），总额 / 已用按「还没用完的笔」；lots → 统一积分包行（kind 名称：原有余额 / Token 包 / 兑换码 / 额度调整 / 展示项提回 / 邀请奖励），`expiries` 按到期日合并取整；429 → cooldown 并提示绑出站代理（参考实现说 relay 对大陆直连限区域）；`checkin()` 如实 unsupported；`factory.REAL_ADAPTERS` / `registry`（tier A、只读版、token 字段）/ `aicontrol-backend.spec` 登记；`tests/test_mirasim.py` 8 项。本机到两个域名都 TLS 握手失败（curl 也超时），端点存在性未核对。接口事实来自 techysy/CreditDaddy 的 `src/mirasimClient.js`（只取事实、独立实现）。
 
+- [x] **F04 补：讯飞 Loomy 适配器（积分汇总 + 每日签到）** — P2 / M — 第二十八轮（用户说「继续」）：F04 第五个平台，也是 F04 里第一个带真签到的。新增 `backend/app/adapters/loomy.py`（`token` + `X-Loomy-Client` 头；`GET https://loomy.xunfei.cn/api/workspace/auth/points-summary` 积分汇总，`POST /points/daily-check-in {"businessDate"}` 每日签到，空汇总先 `POST /points/first-login` 初始化）；`capabilities=("probe","checkin","balance")`；积分口径照参考实现（永久 + 每日赠送；待签到不假设日额度；显式 `dailyLimitPoints` / `dailyConsumedPoints` 优先；每日积分不标到期）；签到状态机：claimed → already、inactive / 非 available → inactive、available → 提交，`DAILY_CHECK_IN_DATE_CHANGED` 重查后同一次重提交、`FREE_REWARD_VERIFICATION_REQUIRED` → 提示到客户端手领、`FREE_REWARD_REJECTED` → failed、`dry_run` 不提交；`factory.REAL_ADAPTERS` / `registry`（tier A、`_CN_ONLY`）/ `aicontrol-backend.spec` 登记；`tests/test_loomy.py` 13 项。真实匿名实测：假 token → HTTP 401 `{"success":false,"code":"100002","error":"会话失效"}`（据此把 100002 也归 no_session）。接口事实来自 techysy/CreditDaddy 的 `src/loomyClient.js`（只取事实、独立实现）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -108,6 +110,21 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十八轮（2026-12-21 02:55 起，F04 补：讯飞 Loomy 适配器——积分汇总 + 每日签到）
+
+- 背景：继续 F04。上一轮看了参考实现：Kimi Code 没有清楚的额度事实；ZCode 是双链路（BigModel 窗口额度 / z.ai 余额）比较复杂；讯飞 Loomy 的 `src/loomyClient.js` 事实完整，而且有真实的每日签到写接口（`POST /api/workspace/points/daily-check-in`），所以这轮做 Loomy（F04 里第一个带签到的）。
+- 完成：
+  - `backend/app/adapters/loomy.py`（新）：`LoomyAdapter(HttpAdapter)`，`platform_key="loomy"`，`capabilities=("probe","checkin","balance")`。凭据 `{"token"}`（认 token / apiKey / session / accessToken）。Workspace 接口 `https://loomy.xunfei.cn/api/workspace`，头 `token` + `X-Loomy-Client: loomy-desktop/2.0.0`（POST 另带 `Content-Type: application/json` + `Origin: https://loomy.xunfei.cn`）。`_call` 拆 `{success: true, data}` 信封：HTTP 401 或 `code` 为 `UNAUTHENTICATED` / `100002`（100002 来自匿名实测）→ `no_session`；非 2xx 或 `success != true` → failed（message 取 error / desc / message / 响应文本）；`data` 为空的 dict 视为空。
+  - `points_of(data)`（照参考实现 `normalizePointsBalance`）：`permanent` / `daily` 取多键兜底；`dailyLimit`：显式 `dailyLimitPoints` / `dailyLimit` / `daily_limit` 优先 → 待签到（`dailyCheckIn.status=available` 且 daily=0）→ 0 → 已签或 daily>0 → `max(daily, 签到金额)`（缺省 5000）→ 有积分 5000 → 否则 0；`dailyUsed`：待签到 0 → `dailyConsumedPoints` → `max(0, limit - daily)`；`total = permanent + dailyLimit`，`remaining = permanent + daily`；积分包两行（永久积分 / 每日赠送积分，不标到期）；`checkin = {done, status, reward, business_date, resets_at}`。`_summary()`：读汇总，空（没有 permanent / daily / dailyCheckIn）时 `POST points/first-login {}` 初始化一次再读（幂等、失败不挡第二次读）。
+  - `_checkin`：`claimed` → already（`_with_balance`）；`inactive` / 其它非 `available` → inactive；`available` → `dry_run` 只返回不提交；否则 `POST /points/daily-check-in {"businessDate"}`（businessDate 取汇总里合法 YYYY-MM-DD，否则配置时区今天）；`DAILY_CHECK_IN_DATE_CHANGED` → 重查汇总：已签 → already，仍可领且带新日期 → 同一次用新日期重提交一次；`FREE_REWARD_VERIFICATION_REQUIRED` → failed 并提示到 Loomy 客户端内手动领取；`FREE_REWARD_REJECTED` → failed（不标受限）；提交后 `dailyCheckIn.status=claimed` → `ok` + `gained_points` + `writes=1` 并 `_with_balance` 回填；未确认 → failed `unconfirmed`。
+  - `factory.REAL_ADAPTERS` 加 `loomy`；`registry` 加 tier A 条目（`_CN_ONLY`、token 字段、说明）；`aicontrol-backend.spec` 加 `app.adapters.loomy`。
+  - `backend/tests/test_loomy.py` 13 项：probe 汇总 + 请求头 + host；鉴权 / 错误映射（401、UNAUTHENTICATED、100002、500、success=false、非 JSON）；已签汇总的积分包拆分（永久 + 每日赠送、total/used/remaining、checkin 字段）；待签到不假设日额度（只有永久包）；显式日额度 + 已用；空汇总触发 first-login 初始化；already 不提交；签到提交 businessDate + 头 + 回填（+5000，points_after 6200）；日期变化重查后同一次重提交一次（两次 body 的日期）；要安全验证 / 被拒提示；inactive 与 dry_run 不提交；缺 token；注册为带签到与余额的平台（tier A、`has_checkin` True、动作目录含 checkin + balance_sync）。`backend/tests/test_tasks.py` 的 `test_action_catalog` 硬编码的 checkin 平台清单补上 `loomy`（全量首跑挂在这里，见下）。
+  - 真实端点核对（匿名、带假 token）：`GET https://loomy.xunfei.cn/api/workspace/auth/points-summary` → HTTP 401 `{"success":false,"code":"100002","error":"会话失效"}`，端点存在；据此把 100002 也归 `no_session`。
+  - 文档：BACKLOG F04 加 Loomy 部分（剩 ZCode、Kimi Code）；README（37 个已注册 / 已接入 14 个、测试数 1532）；REAL-WORLD 第 103 条 + 表格行；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_loomy.py -q` → 13 passed；相关回归（loomy / mirasim / qwenwork / catpaw / modelscope / adapters / proxy_e2e）→ 147 passed；全量首跑撞上 `tests/test_tasks.py::test_action_catalog`（硬编码的 checkin 平台清单没算上 loomy）→ 补清单后 `tests/test_tasks.py` 23 passed，复跑全量 → **1531 passed / 1 failed（已知 WSL bash 环境项）**（共 1532 项，退出码 1）。
+- 未验证 / 遗留：① 没有真实 Loomy token —— 积分汇总的真实 200 响应 / 签到真实回执只来自参考实现与回放，匿名只核对了 401 形态；② 没有本机导入（Loomy 2.0 客户端凭据）；③ 参考实现里的旧版 `points/records` 降级、模型目录校验（`/desktop/models`）、邀请码接口没接；④ 签到被风控拒绝（FREE_REWARD_REJECTED）只当 failed，不标账号受限；⑤ `dailyCheckIn.resetsAt` 原样放进 detail，没转格式。
+- 下一轮计划：F04 只剩 ZCode（双链路，需先读 `zcodeClient.js` 的 token 候选与两条额度归一）与 Kimi Code（参考实现没有清楚事实，可能不做）。下一轮做 ZCode 只读（先不接活动领取写接口，含验证码的 claim 不做）。
 
 ### 第二十七轮（2026-12-21 02:15 起，F04 补：mirasim 只读额度适配器）
 
@@ -521,6 +538,8 @@
 - **D31（2026-12-21）** 千问办公（QwenWork）只读适配器：配额按参考实现口径——`quota.remaining` 优先（个人版 total / used 常为 null），为 null 时用 `total - used` 兜底（团队号别把 800 积分算成 0），全空判 failed、不显示假 0；`exceeded = quota.exceeded or balance <= 0`；`is_subscribed` 取 `user.is_biz`；不自动续期（refresh_token 单次轮换、官方客户端独占刷新，与参考实现同口径），401 / 403 → `no_session`；`gateway.qwenwork.ai` 本机连不上未核对，国内端点匿名 401 已核对。
 
 - **D32（2026-12-21）** mirasim 只读适配器：额度接口 `relay.mirasim.ai/v1/credits/activity` 的单位是「分」→ ÷100（照参考实现先 `Math.round` 到分再除）；余额取 `balance.remaining`、负数钳 0、缺失时用各笔 remaining 之和；总额 / 已用按「还没用完的笔」口径；每笔 lot 的 `expiresAt` 当到期日进积分包行，且未用完的笔按到期日合并（取整）写 `expiries` 给 `point_expiries`；429 判 `cooldown` 并提示绑出站代理（relay 对大陆直连限区域，参考实现口径），不自动续期（refresh_token 单次轮换）；本机到 auth / relay 都 TLS 握手失败，端点存在性未核对。
+
+- **D33（2026-12-21）** 讯飞 Loomy 适配器：积分口径照参考实现（永久 + 每日赠送；待签到 `available` 且 daily=0 时不假设日额度 5000、不到推「已用 5000」；显式 `dailyLimitPoints` / `dailyConsumedPoints` 优先；每日积分是每日刷新，不写 `expire_at`）；签到是真的每日签到（`checkin` 能力 + `has_checkin` True）：先查汇总再决定——`claimed` → already、非 `available` → inactive、`available` 才 POST `{"businessDate"}`（汇总给的合法日期优先，否则配置时区今天）；`DAILY_CHECK_IN_DATE_CHANGED` 同一次重查后重提交一次；要安全验证（`FREE_REWARD_VERIFICATION_REQUIRED`）提示到客户端手领、被拒（`FREE_REWARD_REJECTED`）按 failed 不标受限；`dry_run` 不提交；鉴权失效 = HTTP 401 或 `code` `UNAUTHENTICATED` / `100002`（100002 来自匿名实测）。
 
 ## 7. 已知坑（踩过的，别再踩）
 

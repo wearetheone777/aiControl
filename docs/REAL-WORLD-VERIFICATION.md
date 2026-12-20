@@ -554,6 +554,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 字段 / 单位 / 判定规则来自 techysy/CreditDaddy 的 `src/mirasimClient.js`（2026-12-20 读取；只取接口事实，代码独立实现）：`auth/me` → `{name, email, plan, plan_exp, id}`；`credits/activity` → `balance.remaining`（单位「分」，÷100）+ `lots[{kind, credits, remaining, grantedAt, expiresAt, reward.campaign}]`；`expiresAt` 毫秒 → 本地日期；429 区域限流。用 `httpx.MockTransport` 回放：`tests/test_mirasim.py` 8 项。
     - 未验证：真实 200 余额 / 流水形状、429 区域限制都没实测；本机导入（`~/.mirasim/setting.json` + 客户端加密）、refresh_token 续期（单次轮换，不抢刷）、`/v1/limits` 降级口径、空间额度 / 智能体额度来源未做。
 
+103. **F04 补 讯飞 Loomy 适配器（第二十八轮，匿名端点核对 + 回放）**（2026-12-21）：
+    - 匿名请求（带假 `token` 与 `X-Loomy-Client: loomy-desktop/2.0.0`）：`GET https://loomy.xunfei.cn/api/workspace/auth/points-summary` → `HTTP 401` `{"success":false,"code":"100002","error":"会话失效"}`，确认端点存在、未登录归类正确（适配器对 HTTP 401 以及 `code` 为 `UNAUTHENTICATED` / `100002` 都归 `no_session`）。
+    - 积分汇总 / 签到响应形状（`data.permanent / daily / dailyCheckIn{status, amount, businessDate, resetsAt}`、`dailyLimitPoints`、`dailyConsumedPoints`；签到 `POST points/daily-check-in {"businessDate"}` 成功回 `data.dailyCheckIn.status=claimed`；错误码 `DAILY_CHECK_IN_DATE_CHANGED` / `FREE_REWARD_VERIFICATION_REQUIRED` / `FREE_REWARD_REJECTED`）来自 techysy/CreditDaddy 的 `src/loomyClient.js`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_loomy.py` 13 项。
+    - 未验证：没有真实 Loomy token —— 积分汇总真实 200 响应、签到写入真实回执（+每日积分）都没实测；本机导入、旧版 `points/records` 降级、模型目录、邀请码接口未做。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -572,6 +577,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | 妙手 CatPaw | CN | ❌ 未验证（无真实 token；匿名带假 token 只确认两个网关接口返回 401 / code 4011） | 无签到接口（只读额度 / 套餐） | — |
 | 千问办公 QwenWork | CN / 国际版 | ❌ 未验证（无真实 token；国内端点匿名只确认 401 INVALID_TOKEN；国际网关本机 TLS 握手失败） | 无签到接口（只读余额 / 套餐） | — |
 | mirasim | CN | ❌ 未验证（无真实 token；本机到 auth / relay 两个域名都 TLS 握手失败 / 超时） | 无签到接口（只读额度） | — |
+| 讯飞 Loomy | CN | ❌ 未验证（无真实 token；假 token 匿名只确认汇总接口返回 401 / code 100002 会话失效） | 未跑（参考实现：`POST points/daily-check-in` +每日积分，回放覆盖） | — |
 
 ## 还没验证
 
@@ -623,6 +629,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 妙手 CatPaw 只读适配器（第二十五轮）：没有真实 token，只做了匿名端点核对（假 token → HTTP 401 / code 4011 Authentication failed）与参考实现字段的回放；真实 200 额度 / 套餐形状、本机导入、客户端切号未验证。
 - 2026-12-21 千问办公 QwenWork 只读适配器（第二十六轮）：没有真实 token，只做了匿名端点核对（国内假 Bearer → 401 INVALID_TOKEN）与参考实现字段的回放；国际网关本机 TLS 握手失败未核对；真实 200 余额 / 套餐形状、本机导入、设备码登录未验证。
 - 2026-12-21 mirasim 只读适配器（第二十七轮）：本机到 `auth.mirasim.ai` / `relay.mirasim.ai` 两个域名都连不上（TLS 握手失败 / 超时），端点存在性、真实 200 形态都没核对；只有参考实现字段的回放；本机导入与续期未验证。
+- 2026-12-21 讯飞 Loomy 适配器（第二十八轮）：没有真实 token，只做了匿名端点核对（假 token → 401 / code 100002 会话失效）与参考实现字段的回放；真实 200 积分汇总与每日签到写入回执未验证；本机导入未做。
 
 ## 记录模板
 
