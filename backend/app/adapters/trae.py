@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import platform
 from collections import namedtuple
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
+from .. import config
 from .base import AdapterResult
 from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, pick
 from .http import HttpAdapter
@@ -69,6 +72,53 @@ def _reward(payload: dict) -> int:
     """本次签到的积分数：credits 优先，否则 extra_credits；两者不相加。"""
     credits = _int(payload.get("credits"))
     return credits or _int(payload.get("extra_credits"))
+
+
+def _day(value) -> str:
+    """秒级时间戳 → YYYY-MM-DD（按配置时区，和「今天」一个口径）；0 或解析不了返回空串。"""
+    num = _int(value)
+    if num <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(num, ZoneInfo(config.TIMEZONE)).date().isoformat()
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _packages(reply) -> list[dict]:
+    """F31 补：user_entitlement_pack_list → 统一积分包形状（和百度搭子同一套渲染字段）。
+
+    2026-12-20 真实返回每个包：entitlement_base_info.quota.credits_limit（额度）、usage.credits_amount（已用）、
+    expire_time（到期秒级时间戳）、entitlement_base_info.start_time、group_name / display_desc（例：每日签到 / 签到奖励）、
+    group_type、status、is_hide。没有 credits_limit 的权益（「免费」这类功能权益）不是积分包，跳过（和 _balance_points 同口径）。
+    """
+    packs = reply.dig("user_entitlement_pack_list")
+    if not isinstance(packs, list):
+        return []
+    out = []
+    for pack in packs:
+        if not isinstance(pack, dict):
+            continue
+        info = pack.get("entitlement_base_info") if isinstance(pack.get("entitlement_base_info"), dict) else {}
+        quota = info.get("quota") if isinstance(info.get("quota"), dict) else {}
+        limit = _int(quota.get("credits_limit"))
+        if limit <= 0:
+            continue
+        usage = pack.get("usage") if isinstance(pack.get("usage"), dict) else {}
+        used = usage.get("credits_amount")
+        used = float(used) if isinstance(used, (int, float)) and not isinstance(used, bool) else 0.0
+        left = max(limit - used, 0.0)
+        out.append({
+            "total": float(limit), "used": round(used, 2), "left": round(left, 2),
+            "expire_at": _day(pack.get("expire_time") or info.get("end_time")),
+            "start_at": _day(info.get("start_time")),
+            "package_type": str(pack.get("group_name") or pack.get("display_desc") or ""),
+            "product": str(pack.get("display_desc") or ""),
+            "source": "",
+            "status": "active" if left > 0 else "exhausted",
+        })
+    out.sort(key=lambda p: (p["expire_at"] or "9999-12-31", -(p["left"] or 0)))
+    return out
 
 
 def _balance_points(reply) -> int | None:
@@ -249,6 +299,9 @@ class TraeAdapter(HttpAdapter):
             total, used = _int(summary.get("total_amount")), _int(summary.get("consumed_amount"))
             if total > 0:
                 detail.update(total_points=total, used_points=used)
+        packages = _packages(reply)
+        if packages:
+            detail["packages"] = packages
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message="余额查询成功", detail=detail)
 

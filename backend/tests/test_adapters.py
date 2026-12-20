@@ -636,6 +636,39 @@ def test_trae_points_detail_uses_real_balance_and_marks_records_unsupported():
     assert fake.paths() == [TRAE_ENTITLE[1]]
 
 
+TRAE_ENTITLE_PACKS = {"code": 0, "data": {
+    "usage_summary": {"total_amount": 600, "consumed_amount": 197.2916},
+    "user_entitlement_pack_list": [
+        {"display_desc": "免费", "entitlement_base_info": {"quota": {"enable_solo_agent": True},
+                                                            "start_time": 1796054400, "end_time": 1798732799},
+         "expire_time": 1798732799, "status": 1, "usage": {}},
+        {"display_desc": "每月登录赠送", "group_name": "每月登录积分", "group_type": 3,
+         "entitlement_base_info": {"quota": {"credits_limit": 500}, "start_time": 1796054400, "end_time": 1798732799},
+         "expire_time": 1798732799, "status": 1, "usage": {}},
+        {"display_desc": "签到奖励", "group_name": "每日签到", "group_type": 1,
+         "entitlement_base_info": {"quota": {"credits_limit": 100}, "start_time": 1795104014, "end_time": 1797782414},
+         "expire_time": 1797782414, "status": 1, "usage": {"credits_amount": 100}},
+        {"display_desc": "签到奖励", "group_name": "每日签到", "group_type": 1,
+         "entitlement_base_info": {"quota": {"credits_limit": 100}, "start_time": 1795276805, "end_time": 1797955205},
+         "expire_time": 1797955205, "status": 1, "usage": {"credits_amount": 97.2916}},
+    ]}}
+
+
+def test_trae_points_detail_exposes_packages_from_entitlement_list():
+    """F31 补：user_entitlement_pack_list（有 credits_limit 的）→ 积分包：额度 / 已用 / 到期日 / 分组名。"""
+    fake = Fake({TRAE_ENTITLE: [(200, TRAE_ENTITLE_PACKS)]})
+    detail = trae_adapter(fake).points_detail()
+    assert detail["ok"] is True and detail["packages_supported"] is True and detail["records_supported"] is False
+    assert (detail["balance"]["points"], detail["balance"]["total"], detail["balance"]["used"]) == (403, 600, 197)
+    pk = detail["packages"]
+    assert [p["package_type"] for p in pk] == ["每日签到", "每日签到", "每月登录积分"]   # 按到期日排；「免费」不算积分包
+    assert [p["left"] for p in pk] == [0.0, 2.71, 500.0]
+    assert (pk[0]["status"], pk[1]["status"]) == ("exhausted", "active")
+    assert (pk[1]["expire_at"], pk[1]["start_at"]) == ("2026-12-23", "2026-11-22")
+    assert (pk[1]["total"], pk[1]["used"], pk[1]["product"]) == (100.0, 97.29, "签到奖励")
+    assert detail["active_package_count"] == 2 and len(detail["packages"]) == 3
+
+
 def test_points_detail_marks_platforms_without_balance_as_no_balance():
     adapter = get_adapter("minimax", credential=json.dumps(
         {"accessToken": "a", "refreshToken": "r", "edition": "cn"}))
