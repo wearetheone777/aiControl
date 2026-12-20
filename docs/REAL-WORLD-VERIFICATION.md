@@ -559,6 +559,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 积分汇总 / 签到响应形状（`data.permanent / daily / dailyCheckIn{status, amount, businessDate, resetsAt}`、`dailyLimitPoints`、`dailyConsumedPoints`；签到 `POST points/daily-check-in {"businessDate"}` 成功回 `data.dailyCheckIn.status=claimed`；错误码 `DAILY_CHECK_IN_DATE_CHANGED` / `FREE_REWARD_VERIFICATION_REQUIRED` / `FREE_REWARD_REJECTED`）来自 techysy/CreditDaddy 的 `src/loomyClient.js`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_loomy.py` 13 项。
     - 未验证：没有真实 Loomy token —— 积分汇总真实 200 响应、签到写入真实回执（+每日积分）都没实测；本机导入、旧版 `points/records` 降级、模型目录、邀请码接口未做。
 
+104. **F04 补 ZCode（智谱 CLI / Z.ai）只读额度适配器（第二十九轮，匿名端点核对 + 回放）**（2026-12-21）：
+    - 匿名请求（带假 `Authorization: Bearer bogus`、`User-Agent: ZCode/3.14.3`）：
+      `GET https://open.bigmodel.cn/api/monitor/usage/quota/limit` → `HTTP 200` `{"code":401,"msg":"令牌已过期或验证不正确","success":false}`（业务层的 401，适配器归 `no_session`）；
+      `GET https://zcode.z.ai/api/v1/zcode-plan/billing/balance?app_version=3.14.3` → `HTTP 401`（空 body，同样归 `no_session`）。两个端点都存在。
+    - 窗口额度 / 订阅 / z.ai 余额的响应形状（`data.limits[{type:TOKENS_LIMIT|TIME_LIMIT, usage, currentValue, remaining?, nextResetTime}]`、`data[] {status, productName, endTime, inCurrentPeriod}`、`data.plans[] + data.balances[{show_name, unit_type, total_units, used_units, remaining_units, expire_at, period}]`；过期 one_time 包要过滤；balances 空时从 active 套餐 entitlements 派生）来自 techysy/CreditDaddy 的 `src/zcodeClient.js` 与 `test/zcode-quota.test.js`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_zcode.py` 11 项。
+    - 未验证：没有真实 ZCode token —— 真实 200 窗口额度 / 余额形状没实测；本机导入（ZCode 客户端 config.json / zcrypto 解 token）、多候选 token 轮试、客户端配置版本探测没做；活动领取（preview + claim，需人机验证）不接。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -578,6 +585,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | 千问办公 QwenWork | CN / 国际版 | ❌ 未验证（无真实 token；国内端点匿名只确认 401 INVALID_TOKEN；国际网关本机 TLS 握手失败） | 无签到接口（只读余额 / 套餐） | — |
 | mirasim | CN | ❌ 未验证（无真实 token；本机到 auth / relay 两个域名都 TLS 握手失败 / 超时） | 无签到接口（只读额度） | — |
 | 讯飞 Loomy | CN | ❌ 未验证（无真实 token；假 token 匿名只确认汇总接口返回 401 / code 100002 会话失效） | 未跑（参考实现：`POST points/daily-check-in` +每日积分，回放覆盖） | — |
+| ZCode 智谱 CLI | CN | ❌ 未验证（无真实 token；匿名只核对到 bigmodel 业务 401 与 z.ai HTTP 401） | 无签到接口（只读窗口额度 / 余额） | — |
 
 ## 还没验证
 
@@ -630,6 +638,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 千问办公 QwenWork 只读适配器（第二十六轮）：没有真实 token，只做了匿名端点核对（国内假 Bearer → 401 INVALID_TOKEN）与参考实现字段的回放；国际网关本机 TLS 握手失败未核对；真实 200 余额 / 套餐形状、本机导入、设备码登录未验证。
 - 2026-12-21 mirasim 只读适配器（第二十七轮）：本机到 `auth.mirasim.ai` / `relay.mirasim.ai` 两个域名都连不上（TLS 握手失败 / 超时），端点存在性、真实 200 形态都没核对；只有参考实现字段的回放；本机导入与续期未验证。
 - 2026-12-21 讯飞 Loomy 适配器（第二十八轮）：没有真实 token，只做了匿名端点核对（假 token → 401 / code 100002 会话失效）与参考实现字段的回放；真实 200 积分汇总与每日签到写入回执未验证；本机导入未做。
+- 2026-12-21 ZCode 智谱 CLI 只读适配器（第二十九轮）：没有真实 token，只做了匿名端点核对（bigmodel 假 Bearer → HTTP 200 code 401；zcode.z.ai → HTTP 401）与参考实现字段的回放；真实窗口额度 / z.ai 余额的 200 形状、本机导入、多候选 token 未验证；活动领取不接。
 
 ## 记录模板
 

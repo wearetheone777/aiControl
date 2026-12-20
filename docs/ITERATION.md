@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十八轮：F04 补 讯飞 Loomy 适配器，详见第 5 节第二十八轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1532 项**
-- 本机复跑（2026-12-21 第二十八轮，PowerShell）：**1531 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1532 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十八轮（`REAL-WORLD-VERIFICATION.md` 第 55–103 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十九轮：F04 补 ZCode 只读额度适配器，详见第 5 节第二十九轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1543 项**
+- 本机复跑（2026-12-21 第二十九轮，PowerShell）：**1542 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1543 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十九轮（`REAL-WORLD-VERIFICATION.md` 第 55–104 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -97,6 +97,8 @@
 
 - [x] **F04 补：讯飞 Loomy 适配器（积分汇总 + 每日签到）** — P2 / M — 第二十八轮（用户说「继续」）：F04 第五个平台，也是 F04 里第一个带真签到的。新增 `backend/app/adapters/loomy.py`（`token` + `X-Loomy-Client` 头；`GET https://loomy.xunfei.cn/api/workspace/auth/points-summary` 积分汇总，`POST /points/daily-check-in {"businessDate"}` 每日签到，空汇总先 `POST /points/first-login` 初始化）；`capabilities=("probe","checkin","balance")`；积分口径照参考实现（永久 + 每日赠送；待签到不假设日额度；显式 `dailyLimitPoints` / `dailyConsumedPoints` 优先；每日积分不标到期）；签到状态机：claimed → already、inactive / 非 available → inactive、available → 提交，`DAILY_CHECK_IN_DATE_CHANGED` 重查后同一次重提交、`FREE_REWARD_VERIFICATION_REQUIRED` → 提示到客户端手领、`FREE_REWARD_REJECTED` → failed、`dry_run` 不提交；`factory.REAL_ADAPTERS` / `registry`（tier A、`_CN_ONLY`）/ `aicontrol-backend.spec` 登记；`tests/test_loomy.py` 13 项。真实匿名实测：假 token → HTTP 401 `{"success":false,"code":"100002","error":"会话失效"}`（据此把 100002 也归 no_session）。接口事实来自 techysy/CreditDaddy 的 `src/loomyClient.js`（只取事实、独立实现）。
 
+- [x] **F04 补：ZCode（智谱 CLI / Z.ai）只读额度适配器** — P2 / M — 第二十九轮（用户说「继续」）：F04 第六个平台。新增 `backend/app/adapters/zcode.py`（Bearer token + 可选 device_mid；`GET open.bigmodel.cn/api/monitor/usage/quota/limit` 窗口额度 + `GET /api/biz/subscription/list` 订阅 → `normalize_quota_limit`；`GET zcode.z.ai/api/v1/zcode-plan/billing/balance?app_version=` 余额 → `normalize_balance`；businessOk 口径同参考实现，HTTP 200 空 body 不算成功）；窗口额度有内容优先采信，空 / 失败继续试 z.ai 余额；全部 401 → no_session，「不存在coding plan / 没有资格」且无其它错误 → 免费号 ok 0 额度，其它 → failed；z.ai 过期 one_time 包过滤、周期包保留，balances 空时从 active 套餐 entitlements 派生（effective_at 未来标 pending）；`capabilities=("probe","balance")`，无签到 → `unsupported`；活动领取（需人机验证）不做；`factory` / `registry`（tier A、只读版、token + device_mid 字段）/ `aicontrol-backend.spec` 登记；`tests/test_zcode.py` 11 项。真实匿名实测：bigmodel 假 token → HTTP 200 `code:401`，zcode.z.ai → HTTP 401。接口事实来自 techysy/CreditDaddy 的 `src/zcodeClient.js`（只取事实、独立实现）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -110,6 +112,22 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十九轮（2026-12-21 03:40 起，F04 补：ZCode 智谱 CLI / Z.ai 只读额度适配器）
+
+- 背景：继续 F04。F04 只剩 ZCode 与 Kimi Code；上一轮确认 Kimi Code 在参考实现里没有可用的额度接口事实，这轮做 ZCode（参考实现 `src/zcodeClient.js`，双链路：BigModel Coding Plan 窗口额度 / z.ai 余额，不接活动领取——`billing/preview + claim` 需人机验证）。
+- 完成：
+  - `backend/app/adapters/zcode.py`（新）：`ZCodeAdapter(HttpAdapter)`，`platform_key="zcode"`，`capabilities=("probe","balance")`。凭据 `{"token","device_mid"}`（token 认 token / accessToken / access_token / apiKey；device_mid 可选进 `X-Device-Mid`）。常量：`BIGMODEL_LIMIT`（`https://open.bigmodel.cn/api/monitor/usage/quota/limit`）、`BIGMODEL_SUBS`（`/api/biz/subscription/list`）、`ZAI_BALANCE`（`https://zcode.z.ai/api/v1/zcode-plan/billing/balance?app_version=3.14.3`，版本取参考实现的兜底常量 3.14.3）、UA `ZCode/3.14.3`。`business_ok` / `body_ok`：2xx +（code 缺省 / 0 / 200）+ success !== false，**空 body 不算成功**；`business_message` 取 msg / message；`is_no_plan` 认「不存在coding plan」「没有资格」与 `/no.*coding.*plan/i`。
+  - `normalize_quota_limit(body, sub_body)`：`data.limits[]` → 窗口（`TOKENS_LIMIT` → 提示次数 / 单位「次」；`TIME_LIMIT` → 使用时长 / 单位「分钟」；其余用原 type）；`total=usage`、`used=currentValue`、`remaining` 缺省 `max(0, total-used)`、`expires_at` 取 `nextResetTime`（毫秒 → 配置时区日期）；订阅取 `data[]` 里 `status=VALID` 且 `inCurrentPeriod !== false` 的第一条（否则第一条）→ `plan` / `plan_expire_at`；主额度先「使用时长」后「提示次数」。`normalize_balance(body, now)`：`data.balances[]` → 包（`show_name|name|entitlement_id|plan_id|'额度'`、unit_type=token → `Token`、total/used/remaining(_units|available_units)、`expire_at` 或 `period_end`（秒 <1e12 乘 1000，≥1e12 当毫秒）、period → recurring）；**过期 one_time 包丢弃，周期包（period_end 是重置点）保留**；balances 为空时从 active 套餐的 `entitlements`（`unit_type=token` 且 `grant_units>0`）派生，`effective_at` / 套餐 `starts_at` 在未来的标 pending（remaining 0）；过期 one_time 套餐不派生；total/used/remaining 求和。
+  - `_balance`：① BigModel `quota/limit`（头 Authorization Bearer、UA、x-request-id）——业务成功且有窗口 → 再取 subscription/list（失败 / NetworkError 不影响）→ 有 `parts` 采信 `_from_windows`（package_type=窗口名、source="ZCode 窗口额度"、unit=次 / 分钟，detail 带 unit / plan / plan_expire_at / source=bigmodel）；② 否则（有效但零窗口 / 非成功）→ 试 z.ai `billing/balance`（zaiHeaders：UA、HTTP-Referer、X-Title `Z Code@electron`、X-ZCode-App-Version、X-Platform `<plat>-<x64|arm64>`、X-Release-Channel stable、X-Client-Language zh-CN、X-Client-Timezone Asia/Shanghai、X-Os-Category windows / macos / linux、X-Device-Mid（有才带）、Authorization、x-request-id）——业务成功有包 → `_from_billing`（source="ZCode 余额"、unit=Token / 其他、package_type=包名）；业务成功但无包 → `_empty_result` ok 0 额度「没有查到有效的额度套餐（可能是免费账号）」；③ 两条都 401 / code 401 → `no_session`；有其它错误 → failed；只有「不存在 coding plan」且没其它错误 → ok 0 额度。
+  - `_probe`：跑同一条 `_balance` 链，ok 加前缀「登录态正常；」；no_session / failed 原样。**`checkin()` 直接回 `unsupported`**（ZCode 没有每日签到；活动领取需人机验证，不接）。
+  - `factory.REAL_ADAPTERS` 加 `zcode`；`registry` 加 tier A 条目（`_CN_READONLY`、token + device_mid 字段、说明）；`aicontrol-backend.spec` 加 `app.adapters.zcode`。
+  - `backend/tests/test_zcode.py` 11 项：窗口额度优先且不碰 z.ai（两包、主额度取使用时长、订阅 → plan / plan_expire_at、请求头）；空窗口落 z.ai 余额（balance 头全套、X-Device-Mid、app_version 查询串、包名 / 单位 / 到期）；两条 401（body code 401 与 HTTP 401）→ no_session；no-plan + z.ai 空 → ok 0 额度；其它错误 → failed 且 401 胜出；过期 one_time 过滤 / 周期包保留（period_end 当到期展示）/ 余额合计；派生权益 + pending；probe ok / no_session；checkin unsupported 零请求；缺 token；注册为只读平台（tier A、`has_checkin` False、动作目录只有 `balance_sync`）。
+  - 真实端点核对（匿名、假 Bearer）：`GET https://open.bigmodel.cn/api/monitor/usage/quota/limit` → HTTP 200 `{"code":401,"msg":"令牌已过期或验证不正确","success":false}`；`GET https://zcode.z.ai/api/v1/zcode-plan/billing/balance?app_version=3.14.3` → HTTP 401（空 body）。两个端点都存在，都归 `no_session`。
+  - 文档：BACKLOG F04 加 ZCode 部分（剩 Kimi Code）；README（38 个已注册 / 已接入 15 个、测试数 1543）；REAL-WORLD 第 104 条 + 表格行；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_zcode.py -q` → 11 passed；相关回归（zcode / loomy / mirasim / qwenwork / catpaw / modelscope / adapters / proxy_e2e / tasks）→ 181 passed；全量 **1542 passed / 1 failed（已知 WSL bash 环境项）**（共 1543 项，退出码 1）。
+- 未验证 / 遗留：① 没有真实 ZCode token——窗口额度 / 订阅 / z.ai 余额的真实 200 形状只来自参考实现与回放（匿名只核对到 401 形态）；② 没有本机导入（参考实现从 ZCode 客户端 config.json / zcrypto 解 token），要手填 token；③ 参考实现的 token 多候选轮试（coding-plan key / zcodejwttoken / oauth）与版本号探测（`/api/v1/client/configs`）没做——用固定 3.14.3 与单一 token；④ 活动领取 / 激活事件上报 / 验证码不做；⑤ 窗口额度（次 / 分钟）与 Token 包不是积分单位，作为 points 入账只取主额度数值，detail 里带 unit。
+- 下一轮计划：F04 只剩 Kimi Code——参考实现（CreditDaddy）里没有 Kimi Code 的额度接口事实（只有模型名出现），没有事实就不硬做，准备在 BACKLOG 把它标「无参考接口、不做」或等用户给接口样本。做完这轮 F04 的 1–6 个平台都接完了（ModelScope / CatPaw / QwenWork / mirasim / Loomy / ZCode），队列 4.1 又会空：下一轮向用户汇报并列出 4.2 待拍板项。
 
 ### 第二十八轮（2026-12-21 02:55 起，F04 补：讯飞 Loomy 适配器——积分汇总 + 每日签到）
 
@@ -540,6 +558,8 @@
 - **D32（2026-12-21）** mirasim 只读适配器：额度接口 `relay.mirasim.ai/v1/credits/activity` 的单位是「分」→ ÷100（照参考实现先 `Math.round` 到分再除）；余额取 `balance.remaining`、负数钳 0、缺失时用各笔 remaining 之和；总额 / 已用按「还没用完的笔」口径；每笔 lot 的 `expiresAt` 当到期日进积分包行，且未用完的笔按到期日合并（取整）写 `expiries` 给 `point_expiries`；429 判 `cooldown` 并提示绑出站代理（relay 对大陆直连限区域，参考实现口径），不自动续期（refresh_token 单次轮换）；本机到 auth / relay 都 TLS 握手失败，端点存在性未核对。
 
 - **D33（2026-12-21）** 讯飞 Loomy 适配器：积分口径照参考实现（永久 + 每日赠送；待签到 `available` 且 daily=0 时不假设日额度 5000、不到推「已用 5000」；显式 `dailyLimitPoints` / `dailyConsumedPoints` 优先；每日积分是每日刷新，不写 `expire_at`）；签到是真的每日签到（`checkin` 能力 + `has_checkin` True）：先查汇总再决定——`claimed` → already、非 `available` → inactive、`available` 才 POST `{"businessDate"}`（汇总给的合法日期优先，否则配置时区今天）；`DAILY_CHECK_IN_DATE_CHANGED` 同一次重查后重提交一次；要安全验证（`FREE_REWARD_VERIFICATION_REQUIRED`）提示到客户端手领、被拒（`FREE_REWARD_REJECTED`）按 failed 不标受限；`dry_run` 不提交；鉴权失效 = HTTP 401 或 `code` `UNAUTHENTICATED` / `100002`（100002 来自匿名实测）。
+
+- **D34（2026-12-21）** ZCode 只读适配器：两条链路都试——BigModel `quota/limit`（+ `subscription/list`）有窗口就采信，空窗口或失败继续试 z.ai `billing/balance`，z.ai 业务成功但无包当「免费号」ok 0 额度；两层都 401 / code 401 → `no_session`，只有「不存在 coding plan / 没有资格」且无其它错误 → ok 0 额度；HTTP 200 空 body 不算业务成功（参考实现踩过的坑，empty falsy dict 判失败）；窗口额度不是积分单位（次 / 分钟），points 取主额度（先使用时长再提示次数）数值、单位放 detail `unit` 与积分包 `unit`；z.ai 过期 `one_time` 包丢弃、周期包 period_end 是重置点不过滤；活动领取（preview + claim，需 `X-Aliyun-Captcha-Verify-Param` 人机验证）不接；版本号用参考实现的兜底常量 3.14.3，不探测客户端配置；不自动续期（401 → no_session）。
 
 ## 7. 已知坑（踩过的，别再踩）
 
