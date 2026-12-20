@@ -458,6 +458,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 真实浏览器（一次性脚本）：网关页「加一条路由」行有第 4 个「能力（可空）」输入框；填 `f40-alias / workbuddy / ctx=128k out=8k reasoning` 保存成功；刷新后回显归一化后的能力串；`GET /api/gateway` 的 `gateway_model_routes` 带出 `context_length=128000 / max_output_tokens=8000 / reasoning=true / pool=workbuddy`；建子 Key 后 `GET /gateway/v1/models` 的 `f40-alias` 条目带出这三个能力字段（`object / created / owned_by` 原样）。
     - 未验证：真实客户端（Codex / Claude Code / 各类 SDK）会不会消费这些字段；倍率字段没做（要真实计价数据）。
 
+87. **F98 配额卡 + 签名 Webhook 参考接收端（第十一轮）**（2026-12-20 19:10–19:55，临时数据目录，headless Edge/Chrome + 本机参考接收端，全程本地、不联网）：
+    - 单测：`tests/test_quota_card.py` 7 项（空卡结构 / 汇总口径同 `/api/credits/by-platform` / GET 预览不发送不落记录 / 无渠道时的提示与 skipped 记录 / 配了 `webhook_secret` 时 payload 带 `card` 且 HMAC 覆盖整份字节 / 普通通知 payload 无 `card` 键 / 配额卡不弹安卓系统通知）；`tests/test_webhook_receiver.py` 6 项（有效签名收下、同签名重放 409；缺头 / 错密钥 / 改一字节 / 坏时间戳 401；时间窗边界 ±300 秒与 0 关闭；按来源 IP 限流 429 + Retry-After 且别的来源不受影响；坏 JSON 400 / 过大 413；aiControl 的 WebhookChannel 真发 http://127.0.0.1 到参考接收端被验签收下）。
+    - 真实浏览器（`tools/verify_quota_card.py`，15/15）：通知与平台页有「推送配额卡」按钮 → 点开是预览弹窗（不发送、不落记录）→ 在面板里把自定义 Webhook 设成 `http://127.0.0.1:<端口>/hook` + 签名密钥并保存（Webhook 卡片变「已配置」）→ 再点预览里的「立即推送」→ 提示「配额卡已推送」→ 参考接收端验签收下 1 份：`event=quota_card`、`card.type=quota_card`、`card.version=1`、`total.accounts=2`、`total.balance=100`（1 个账号余额未知）、`platforms=[minimax]` → `GET /api/notify?event=quota_card` 有 1 条 `status=sent / channel=webhook`。参考接收端策略走真 HTTP：同一个包重放 409 `replay`、改一字节 401 `bad_signature`。回归 `tools/verify_p14.py` 17/17。
+    - 未验证：没有连真实外部接收端（n8n / Home Assistant / 自建服务）做验签 / 限流联调（参考接收端是本仓库自写的标准库服务）；「入站回调」（外部系统带签名调用 aiControl）没做——要新增免面板令牌的对外接口与鉴权改动，待用户拍板；配额卡只有手动推送，没有定时自动推；只有分平台汇总，没有每账号明细。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
