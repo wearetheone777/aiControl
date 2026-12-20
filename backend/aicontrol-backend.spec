@@ -25,7 +25,7 @@ a = Analysis(
         # 真实签到适配器：工厂按平台名查表构造，静态分析看不到，显式列出防漏
         "app.adapters.base", "app.adapters.factory", "app.adapters.http", "app.adapters.credentials",
         "app.adapters.entries", "app.adapters.modelscope", "app.adapters.catpaw", "app.adapters.qwenwork",
-        "app.adapters.mirasim", "app.adapters.loomy",
+        "app.adapters.mirasim", "app.adapters.loomy", "app.adapters.zcode",
         "app.adapters.trae", "app.adapters.workbuddy", "app.adapters.qoder", "app.adapters.badazi",
         "app.adapters.doubao", "app.adapters.doubao_browser", "app.adapters.lobsterai", "app.adapters.zhipu",
         "app.adapters.minimax", "app.adapters.codearts",

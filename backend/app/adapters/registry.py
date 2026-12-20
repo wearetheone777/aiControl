@@ -157,6 +157,18 @@ PLATFORMS: dict[str, dict] = {
              "wide": True},
         ],
     },
+    "zcode": {
+        "name": "ZCode 智谱 CLI", "verified": True, "tier": "A", "channel": "http",
+        "editions": _CN_READONLY,
+        "note": "只读：BigModel Coding Plan 窗口额度（提示次数 / 使用时长）或 z.ai 余额（Token 包，按到期）；"
+                "没有每日签到；活动领取需要人机验证，未接入；凭据为 ZCode 的 coding-plan API key 或 zcodejwttoken",
+        "local_import": False,
+        "fields": [
+            {"key": "token", "label": "token（ZCode 凭据：coding-plan API key 或 zcodejwttoken）", "secret": True,
+             "required": True, "wide": True},
+            {"key": "device_mid", "label": "X-Device-Mid（可选，客户端设备号）"},
+        ],
+    },
     # ---- B：有参考实现，待实装 ----
     "minimax": {
         "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,

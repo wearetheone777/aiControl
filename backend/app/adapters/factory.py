@@ -26,6 +26,7 @@ from .catpaw import CatPawAdapter
 from .qwenwork import QwenWorkAdapter
 from .mirasim import MirasimAdapter
 from .loomy import LoomyAdapter
+from .zcode import ZCodeAdapter
 
 REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     TraeAdapter.platform_key: TraeAdapter,
@@ -42,6 +43,7 @@ REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     QwenWorkAdapter.platform_key: QwenWorkAdapter,
     MirasimAdapter.platform_key: MirasimAdapter,
     LoomyAdapter.platform_key: LoomyAdapter,
+    ZCodeAdapter.platform_key: ZCodeAdapter,
 }
 
 
