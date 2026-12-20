@@ -213,7 +213,7 @@ def test_stream_reports_a_broken_expiry_check_as_a_failed_row(client, monkeypatc
     assert (events[-1]["status"], events[-1]["failed"], events[-1]["total"]) == ("failed", 1, 1)
 
 
-def test_stream_events_match_what_the_sync_run_returns(client):
+def test_stream_events_match_what_the_sync_run_returns(client, clock):
     """同一条执行路径：流式推出来的结果 = 同步接口返回的结果，done = 同步接口的汇总。"""
     def seed():
         reset_data()
@@ -483,7 +483,7 @@ def test_disconnect_during_the_stagger_wait_skips_that_item(client, monkeypatch)
     _assert_run_wrapped_up(task["id"], "partial", ["小A"])
 
 
-def test_an_aborted_run_still_schedules_the_retry_of_what_is_pending(client, monkeypatch):
+def test_an_aborted_run_still_schedules_the_retry_of_what_is_pending(client, monkeypatch, clock):
     """中止不影响已经跑出来的结论：待补跑的照常排上、日志和汇总都对得上（被停掉的只是后面没执行的部分）。"""
     a, b, c = add("小A"), add("失败号", {"fail": True}), add("小C")
     gate, entered, ran, _ = _gate_on(monkeypatch, b)
