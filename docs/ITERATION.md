@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十三轮：F43 补 网关流式上游入口切换，详见第 5 节第二十三轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1481 项**
-- 本机复跑（2026-12-20 第二十三轮，PowerShell）：**1480 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1481 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十三轮（`REAL-WORLD-VERIFICATION.md` 第 55–98 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十四轮：F04 补 ModelScope 魔搭只读额度适配器，详见第 5 节第二十四轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1490 项**
+- 本机复跑（2026-12-20 第二十四轮，PowerShell）：**1489 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1490 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十四轮（`REAL-WORLD-VERIFICATION.md` 第 55–99 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -87,6 +87,8 @@
 
 - [x] **F43 补：网关流式上游入口切换** — P2 / S — 已完成（2026-12-20，第二十三轮）：`gateway/upstreams/workbuddy.py` 加 `entry_plan(ctx, prepared)`（返回 platform / edition / bases / suffix：凭据 `endpoint` 第一顺位，其后是 `entries` 登记的主 / 备入口）；`gateway/server.py` 新增 `_entry_urls` / `_entry_report`，`_attempt` 对登记了入口的池按 `entries.candidates` 的顺序逐个建 `make_client` 连接——`httpx.ConnectError` / `ConnectTimeout`（请求肯定没送达）时记入口故障并换下一个健康入口同一次调用内重试；读超时 / 连接中断不重发、只记故障并走原网络故障路径；拿到响应（含 4xx / 401 刷新令牌）报入口健康，502 / 503 / 504 记入口故障但不在同一次调用里重放 POST；全部入口都连不上时仍按既有 `_fail` / `pool.on_upstream_error` 给账号网络冷却；没登记 `entry_plan` 的池（qoder / trae / badazi / codearts）走原来的单 URL 路径。`tests/test_adapter_entries.py` 新增 3 项网关回放（主入口连接失败 → 备用入口出流式答复、两个入口都连不上仍进账号网络冷却、5xx 同调用不重放）；网关相关 10 个测试文件回归 274 passed；全量 **1480 passed / 1 failed（已知 WSL bash 环境项）**（共 1481 项）。F43 只剩 HTTPDNS 解析切换（需先定 DoH 服务，含外部依赖，见 4.2）。真实网关流量上的入口切换未验证（只回放）。
 
+- [x] **F04 补：ModelScope（魔搭）只读额度适配器** — P2 / S — 第二十四轮（用户说「继续」）：队列空了从 BACKLOG F04「更多平台」取第一个。新增 `backend/app/adapters/modelscope.py`（cookie 鉴权；`GET /openapi/v1/magicubes/balance` 取 `total_balance`，`available_balance` 兜底；`/openapi/v1/magicubes/transactions` 的 EARN / SPEND_CONFIRM / EXPIRE 映射成发放 / 消耗流水，`points_detail` 按 days 过滤、limit 截断；**无签到接口** → `checkin()` 返回 unsupported，不发写请求）；`factory.REAL_ADAPTERS` / `registry`（tier A、editions 只读、cookie 字段）/ `aicontrol-backend.spec` 登记；`tests/test_modelscope.py` 9 项；匿名实测端点存在（带假 cookie → 401 InvalidAuthentication）。接口事实来自 techysy/CreditDaddy 的 `src/modelscopeClient.js`（只取路径 / 字段 / 判定规则，代码独立实现）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -100,6 +102,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十四轮（2026-12-21 00:20 起，F04 补：ModelScope 魔搭只读额度适配器）
+
+- 背景：用户说「继续」。4.1 又空了；按上一轮定的计划去公开参考实现里找 F04（更多平台）里能做只读额度监控的平台。下载了 techysy/CreditDaddy（NOASSERTION，只读设计 / 事实、不复制代码）与 88lin/workbuddy-auto-signin、smart-open/TraeWorkAssistant、linguo2625469/workbuddy2api-panel（MIT）到临时目录检索：F19 邀请码在参考实现里只是写死的作者邀请链接 / 一个需要写请求的分享任务（不做）；F03 的 GUI 定位没有可对照的界面描述；F04 里 ModelScope（魔搭）的只读接口事实最完整（`src/modelscopeClient.js` + `test/modelscope.test.js` 的样例响应），先做它。
+- 完成：
+  - `backend/app/adapters/modelscope.py`（新）：`ModelScopeAdapter(HttpAdapter)`，`platform_key="modelscope"`，`capabilities=("probe","balance")`。凭据 `{"cookie": "..."}`（`prepare` 认 cookie / Cookie / token / session，缺了抛 `CredentialError`）。`balance_of()` 从响应 `data`（其次 `result`、根）按 `total_balance` → `available_balance` → 其余兜底键取数（两位小数、非负、布尔不算）；`records_of()` 认 `data` 数组或 `records/list/items`。`probe` / `balance` 走 `GET /openapi/v1/magicubes/balance`（带 Cookie、Referer、浏览器 UA）；401 / 403 → `no_session`；非 2xx 或解析不出余额 → `failed`。**`checkin()` 直接回 `unsupported`**（魔粒随登录每日自动发放，没有可领接口），不发任何请求。`points_detail(days, limit)`：余额 + `GET /openapi/v1/magicubes/transactions?page=1&page_size=50` 的流水——`EARN` → charge（正数，「魔粒发放」）、`SPEND_CONFIRM` / `SPEND` → usage（负数，「魔粒消耗」）、`EXPIRE` → usage（负数，「魔粒过期」）、其它类型跳过；按日期窗口过滤、同一天保持原顺序、最新日期在前、`limit` 截断；transactions 失败时余额仍 `ok=True`、两段流水 `ok=False` 带错误；会话失效整体 `ok=False`；积分包 / 到期日如实标注不支持。
+  - `backend/app/adapters/factory.py`（`REAL_ADAPTERS` 加 `modelscope`）、`registry.py`（tier A、`editions=_CN_READONLY` 让 `has_checkin("modelscope")` 为 False、cookie 字段）、`aicontrol-backend.spec`（hiddenimports 加 `app.adapters.modelscope`）。
+  - `backend/tests/test_modelscope.py` 9 项：probe 读 total_balance + 请求头；余额字段兜底与小数；401 → no_session / 垃圾响应 / 500 → failed；缺 cookie → no_credential 且不发请求；checkin → unsupported 且不发请求；points_detail 的 EARN / SPEND_CONFIRM / EXPIRE 映射 + 窗口 + limit + 次日排序 + query；transactions 500 时余额仍在；会话失效；注册为只读平台（`REAL_ADAPTERS` / tier A / `has_checkin` False / 动作目录里只有 `balance_sync` 没有 `checkin`）。
+  - 真实端点核对（匿名、无凭据）：`GET https://modelscope.cn/openapi/v1/magicubes/balance` 带假 cookie → 401 `{"success":false,"code":"InvalidAuthentication","message":"Invalid authentication: authentication required"}`，确认端点存在、未登录归类正确；没有真实 ModelScope cookie，200 路径只做了回放。
+  - 文档：BACKLOG F04 改 🟡 并写证据；README 平台适配器一节（33 个平台已注册 / 已接入 10 个 + ModelScope 说明）与测试数 1490；REAL-WORLD 第 99 条；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_modelscope.py -q` → 9 passed；相关回归（`test_adapters.py` / `test_proxy_e2e.py` / `test_checkin_flow.py` / `test_b_tier.py` / `test_i18n.py`）→ 165 passed；全量 **1489 passed / 1 failed（已知 WSL bash 环境项）**（共 1490 项，退出码 1）。
+- 未验证 / 遗留：① 没有真实 ModelScope Cookie —— 余额 / 流水的真实响应形状只有参考实现与它的回放样例（借的字段名）；② 参考实现的「今日发放 / 长期」拆包没做（只给了流水两段），积分包 / 到期日没做；③ 本机导入 ModelScope 会话（CreditDaddy 用网页会话捕获）没做，凭据要手填 Cookie；④ F04 里其余平台（ZCode、mirasim、妙手 CatPaw、讯飞 Loomy、Kimi Code、QwenWork）未做。
+- 下一轮计划：继续 F04 的只读额度适配器：妙手（美团 CatPaw，`GET https://catx.nocode.cn/api/gateway/credit/balance`，`X-Auth-Token` 头，返回可用额度 + 套餐名 / 到期 / 下次刷新）或 QwenWork 千问办公（Bearer token + account-context）；或用户指定别的方向。
 
 ### 第二十三轮（2026-12-20 23:55 起，F43 补：网关流式上游入口切换）
 
@@ -447,6 +462,8 @@
 - **D27（2026-12-20）** F43 适配器入口主备：入口按「平台 + 版本」登记（国际版和国内版不互相兜底，实测 intl 令牌对 `www.codebuddy.cn` 回 401）；入口级故障只认「连接没建起来」与网关 502 / 503 / 504，业务 4xx / 429 / 500 不算入口故障；同一次调用里换入口仅限请求肯定没送达（连接失败）或读请求遇 5xx，读超时与写请求遇 5xx 不自动重发（避免签到 / 领取被重放），只记故障让下一次请求避开；熔断状态放进程内，连续 2 次触发、300 秒起、半开再失败翻倍封顶 1800 秒，有响应即清零。HTTPDNS 与网关流式上游切换不在本轮，F43 保持 🟡。
 
 - **D28（2026-12-20）** F43 补的网关流式上游入口切换：与适配器共用 `entries` 的入口健康；只有 `ConnectError` / `ConnectTimeout`（请求肯定没送达）才在同一次 `_attempt` 里换下一个健康入口重发，读超时 / 连接中断（可能已送达）与 5xx 响应不在同一次调用里重放 POST，只记入口故障让后续请求避开；拿到任何 HTTP 响应（含 4xx / 401）都算入口可达（502 / 503 / 504 除外）；全部入口连不上仍走既有 `_fail` → 账号级网络冷却。没有 `entry_plan` 的池（qoder / trae / badazi / codearts）完全走原路径。流式响应开始后断流不换入口（沿用「首字发出后不换号」）。
+
+- **D29（2026-12-21）** F04 的只读平台（先做 ModelScope 魔搭）统一口径：有余额 / 流水接口就做 `probe` + `balance`（真实接口的 `points_detail`），**没有可领的签到接口就不装 `checkin` 能力，`checkin()` 如实回 `unsupported`**（不伪造签到、不发写请求），`registry.has_checkin` 由 `editions` 的 `checkin: False` 给出；接口事实只取自参考实现里的路径 / 字段 / 判定规则（CreditDaddy 是 NOASSERTION，不复制代码），没真实凭据的字段形状在模块头写清来源，文档标「未验证」；「今日发放 / 长期」拆包、积分包、到期日不做没有把握的映射。
 
 ## 7. 已知坑（踩过的，别再踩）
 

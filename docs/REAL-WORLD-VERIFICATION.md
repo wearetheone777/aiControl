@@ -533,6 +533,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 实现与回放验证：`tests/test_adapter_entries.py` 11 项（主备切换 / 熔断 / 半开 / 读超时不重发 / 写请求不重放 / 全熔断挑最早解封 / 凭据 endpoint 仍排第一）；全量 1477 passed / 1 failed（已知 WSL bash 环境项）。
     - 未验证：真实主入口故障时的整轮切换（没有人为打挂主入口）；HTTPDNS 解析切换；网关 `/v2/chat/completions` 流式上游的入口切换。
 
+99. **F04 补 ModelScope 魔搭只读额度适配器（第二十四轮，匿名端点核对 + 回放）**（2026-12-21）：
+    - 匿名请求（无任何凭据）：`GET https://modelscope.cn/openapi/v1/magicubes/balance` 带 `Cookie: session-id=bogus` → **401** `{"success":false,"request_id":"…","code":"InvalidAuthentication","message":"Invalid authentication: authentication required"}`，确认端点存在、未登录分类正确（适配器对 401/403 归 `no_session`）。
+    - 余额 / 流水响应形状（`data.total_balance` / `available_balance`、`data.records[]` 的 `type` / `expire_days` / `total_amount|amount` / `date|gmt_created`）来自 techysy/CreditDaddy 的 `src/modelscopeClient.js` + `test/modelscope.test.js`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_modelscope.py` 9 项。
+    - 未验证：没有真实 ModelScope 账号 Cookie，余额 200 路径与真实流水字段只来自参考实现；本机导入会话、今日发放 / 长期拆包、积分包 / 到期日未做。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -547,6 +552,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | WorkBuddy | CN | ❌ no_session（401，续期被拒，需重新登录） | 未跑 | — |
 | MiniMax | Code（CN） | ✅ probe ok：已签到、连登 3、今日 400；续期写回客户端授权文件 | POST `/signin/claim` 真实返回 `claim_result=2`（今日已由客户端领取，幂等）；待明日未签到时验证领取成功路径 | — |
 | CodeArts | CN | 适配器已接入（签名向量与参考实现一致）；无真实 AK/SK 账号，未联调 | 未跑 | — |
+| ModelScope 魔搭 | CN | ❌ 未验证（无真实 Cookie；匿名带假 cookie 只确认端点返回 401） | 无签到接口（只读余额 / 流水） | — |
 
 ## 还没验证
 
@@ -594,6 +600,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-20 `gateway_enabled` 严格布尔只做了本地回放：没有在真实部署上用脚本传字符串验证 422（接口层用例已覆盖）。
 - 2026-12-20 `/v1/models` 能力字段（F40 补）只有本地回放与本机浏览器核对：没有在真实客户端（Codex / Claude Code / 各类 SDK）上看它们是否消费这些新增字段。
 - 2026-12-20 F43 适配器入口主备（第二十二轮）：真实核对只做到「匿名信封一致」+ 真实 intl 令牌在备用入口 `www.codebuddy.ai` 的只读 probe 成功；国内版备用入口 `www.codebuddy.cn` 没有可用的国内真实账号做带令牌 probe（#6 已过期），也没有在真实网络里人为打挂主入口看请求整轮迁到备用；HTTPDNS 的解析切换没做。网关流式上游（`/v2/chat/completions`，WorkBuddy 池）的入口切换（第二十三轮）只有 `MockTransport` 回放验证（主入口 `ConnectError` → 备用入口出流、全部连不上仍按账号网络冷却、5xx 不重放），没有在真实网关流量上人为让主入口挂掉看整轮迁移。
+- 2026-12-21 ModelScope 魔搭只读适配器（第二十四轮）：没有真实 Cookie，只做了匿名端点核对（假 cookie → 401 InvalidAuthentication）与参考实现字段的回放；真实 200 余额 / 流水形状、本机导入未验证。
 
 ## 记录模板
 
