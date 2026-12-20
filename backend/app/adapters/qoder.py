@@ -11,6 +11,7 @@ GET 活动列表 → 对可领取（CLAIMABLE）的活动逐个 POST 领取 → 
    "machine_token" / "machine_code" / "machine_type": "可选，本机客户端生成的设备风控标识",
    "machine_os": "可选，如 x86_64_windows", "hostname": "可选", "version": "可选"}
 设备标识只用本机客户端已有的值，不生成。国际版每台设备每天只能领一个账号。
+token 也支持 Qoder PAT（pt- 开头）：适配器自动兑换短期 job token 用于签到 / 余额，不写回凭据。
 """
 from __future__ import annotations
 
@@ -26,6 +27,11 @@ BASE_URLS = {"cn": "https://openapi.qoder.com.cn", "intl": "https://openapi.qode
 CAMPAIGNS_PATH = "/sash/api/v1/me/campaigns"
 USAGE_PATH = "/sash/api/v2/me/usage"
 REFRESH_PATH = "/api/v1/deviceToken/refresh"
+PAT_PREFIX = "pt-"
+PAT_EXCHANGE_PATH = "/api/v1/jobToken/exchange"
+# PAT → job token 的兑换头（模拟官方 qodercli；普通 JSON POST，不做 COSY 签名）
+EXCHANGE_HEADERS = {"Content-Type": "application/json", "Accept": "application/json",
+                    "User-Agent": "qodercli/1.0.0", "Cosy-Version": "1.0.0", "Cosy-ClientType": "5"}
 BASE_HEADERS = {"Accept": "application/json", "User-Agent": "Qoder/claim", "Cosy-ClientType": "10"}
 # 风控头：缺 Cosy-ClientType 服务端会返回空的活动列表；机器标识由本机已安装的客户端提供
 _RISK_HEADERS = (("machine_token", "Cosy-MachineToken"), ("machine_code", "Cosy-MachineCode"),
@@ -140,9 +146,41 @@ class QoderAdapter(HttpAdapter):
         # 浏览器登录拿到的是 dt- 开头的设备令牌（不是 JWT）：过期时间看凭据里记下的 expires_at
         self.expires_at = jwt_exp(self.token) or timestamp(self.cred.get("expires_at") or self.cred.get("expiresAt"))
         self.platform_name = "Qoder" if self.edition == "cn" else "Qoder 国际版"
+        # F02 补：pt- 开头是 Qoder PAT，不能直接当 Bearer 用，先兑换成短期 job token（不写回凭据）
+        self.pat = self.token.startswith(PAT_PREFIX)
+        self.auth_token = self.token
+        self.job_token = ""
+        self.job_expires_at = 0.0
+
+    def _exchange_pat(self) -> AdapterResult | None:
+        """PAT 兑换 job token；成功返回 None，失败返回对应的结果（401 / 403 = PAT 无效，429 / 5xx = 冷却）。"""
+        if not self.pat:
+            return None
+        if self.job_token and (not self.job_expires_at or self.job_expires_at > time.time() + 30):
+            return None
+        reply = self.send("POST", self.base + PAT_EXCHANGE_PATH, dict(EXCHANGE_HEADERS),
+                          {"personal_token": self.token})
+        token = pick(reply.dict, "token", "accessToken")
+        if reply.ok and token:
+            self.job_token = token
+            self.job_expires_at = jwt_exp(token) or timestamp(reply.dict.get("expires_at"))
+            self.auth_token = token
+            self.expires_at = self.job_expires_at or self.expires_at
+            return None
+        if reply.status in (401, 403):
+            return AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
+                                 message=f"PAT 无效或已过期（HTTP {reply.status}），请重新生成 Qoder PAT 后更新凭据")
+        if reply.status == 429 or reply.status >= 500:
+            return AdapterResult(result="cooldown", code=str(reply.status), retry_after=60 if reply.status == 429 else 300,
+                                 message=f"PAT 兑换暂时失败（HTTP {reply.status}），稍后自动重试")
+        if reply.ok:
+            return AdapterResult(result="failed", code="pat_exchange",
+                                 message="PAT 兑换没有返回 job token（响应非 JSON 或缺 token）")
+        return AdapterResult(result="failed", code="pat_exchange",
+                             message=f"PAT 兑换失败：HTTP {reply.status} {reply.error(100)}")
 
     def _headers(self) -> dict:
-        headers = {**BASE_HEADERS, "Authorization": f"Bearer {self.token}"}
+        headers = {**BASE_HEADERS, "Authorization": f"Bearer {self.auth_token}"}
         for key, name in _RISK_HEADERS:
             value = pick(self.cred, key)
             if value:
@@ -150,7 +188,7 @@ class QoderAdapter(HttpAdapter):
         return headers
 
     def _refresh(self) -> bool:
-        if not self.allow_refresh or not self.refresh_token:
+        if self.pat or not self.allow_refresh or not self.refresh_token:
             return False
         reply = self.send("POST", self.base + REFRESH_PATH, dict(BASE_HEADERS),
                           {"refresh_token": self.refresh_token})
@@ -179,14 +217,30 @@ class QoderAdapter(HttpAdapter):
                              message=f"服务端限流或异常（HTTP {reply.status}），稍后自动重试")
 
     def _fetch(self, allow_refresh: bool = True):
-        """取活动列表；401 且有 refreshToken 时续期一次再取。返回 (reply, 已鉴权失败)。"""
+        """取活动列表，返回 (reply, failure)。
+
+        PAT 先兑换 job token（失败直接返回 failure）；job token 过期被 401 时重兑换一次；
+        普通 token 401 且有 refreshToken 时续期一次再取。
+        """
+        failure = self._exchange_pat()
+        if failure is not None:
+            return None, failure
         reply = self._campaigns()
-        if reply.status == 401 and allow_refresh and self.refresh_token and self._refresh():
-            reply = self._campaigns()
-        return reply
+        if reply.status == 401:
+            if self.pat:
+                self.job_token = ""
+                failure = self._exchange_pat()
+                if failure is not None:
+                    return None, failure
+                reply = self._campaigns()
+            elif allow_refresh and self.refresh_token and self._refresh():
+                reply = self._campaigns()
+        return reply, None
 
     def _probe(self) -> AdapterResult:
-        reply = self._fetch()
+        reply, failure = self._fetch()
+        if failure is not None:
+            return failure
         if reply.status in (401, 403):
             return self._auth_error(reply)
         if not (reply.ok and isinstance(reply.body, dict)):
@@ -224,6 +278,10 @@ class QoderAdapter(HttpAdapter):
                 failures.append(f"{key}: 活动 ID 格式异常")
                 continue
             reply = self.send("POST", f"{self.base}{CAMPAIGNS_PATH}/{campaign_id}/claim", self._headers())
+            if reply.status == 401 and self.pat:
+                self.job_token = ""
+                if self._exchange_pat() is None:
+                    reply = self.send("POST", f"{self.base}{CAMPAIGNS_PATH}/{campaign_id}/claim", self._headers())
             if reply.status in (401, 403):
                 return self._auth_error(reply)
             if reply.status == 429 or reply.status >= 500:
@@ -248,7 +306,9 @@ class QoderAdapter(HttpAdapter):
         return AdapterResult(result="ok", gained_points=gained, message=message, detail=detail)
 
     def _checkin(self) -> AdapterResult:
-        reply = self._fetch()
+        reply, failure = self._fetch()
+        if failure is not None:
+            return failure
         if reply.status in (401, 403):
             return self._auth_error(reply)
         if reply.status == 429 or reply.status >= 500:
@@ -272,7 +332,16 @@ class QoderAdapter(HttpAdapter):
         余额 = userQuota.remaining + addOnQuota.remaining（套餐额度 + 加量包）；两个桶都作积分包
         放进 detail（全 0 的桶不算）。真实返回样例见 tests/test_adapters.py 的 QD_USAGE_*。
         """
+        failure = self._exchange_pat()
+        if failure is not None:
+            return failure
         reply = self.send("GET", self.base + USAGE_PATH, self._headers())
+        if reply.status == 401 and self.pat:
+            self.job_token = ""
+            failure = self._exchange_pat()
+            if failure is not None:
+                return failure
+            reply = self.send("GET", self.base + USAGE_PATH, self._headers())
         if reply.status in (401, 403):
             return self._auth_error(reply)
         if reply.status == 429 or reply.status >= 500:
@@ -302,7 +371,9 @@ class QoderAdapter(HttpAdapter):
             self.prepare()
         except CredentialError as e:
             return {"ok": False, "supported": True, "error": f"凭据不可用：{e}"}
-        reply = self._fetch()
+        reply, failure = self._fetch()
+        if failure is not None:
+            return {"ok": False, "supported": True, "error": failure.message}
         if reply.status in (401, 403):
             return {"ok": False, "supported": True, "error": self._auth_error(reply).message}
         if not (reply.ok and isinstance(reply.body, dict)):
@@ -328,6 +399,9 @@ class QoderAdapter(HttpAdapter):
         return {"ok": True, "supported": True, "edition": self.edition, "campaigns": rows, "note": note}
 
     def _refresh_manual(self) -> AdapterResult:
+        if self.pat:
+            return AdapterResult(result="failed", code="pat_no_refresh",
+                                 message="PAT 凭据不支持续期：job token 会自动兑换，PAT 失效时请重新生成并更新凭据")
         if not self.refresh_token:
             return AdapterResult(result="failed", code="no_refresh_token", message="凭据里没有 refresh_token，无法续期")
         if self._refresh():

@@ -55,12 +55,12 @@ PLATFORMS: dict[str, dict] = {
     },
     "qoder": {
         "name": "Qoder", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
-        "note": "国内版、国际版都有每日 100 Credits；国际版每台设备每天限领一个账号", "local_import": True,
+        "note": "国内版、国际版都有每日 100 Credits；国际版每台设备每天限领一个账号；token 可直接填 PAT（pt- 开头，自动兑换 job token 用于签到 / 余额）", "local_import": True,
         "validity": {"kind": "daily", "note": "当日窗口：当天没用完的 Credits 会清零"},
         "login": {"kind": "device", "editions": True,
                   "hint": "打开 Qoder 设备授权页，选择账号授权后自动完成；国内版、国际版要分别登录。"},
         "fields": [
-            {"key": "token", "label": "accessToken", "secret": True, "required": True},
+            {"key": "token", "label": "accessToken / PAT（pt- 开头）", "secret": True, "required": True},
             {"key": "edition", "label": "版本", "type": "select", "options": ["cn", "intl"], "required": True},
             {"key": "refresh_token", "label": "refreshToken（可选）", "secret": True},
             {"key": "machine_id", "label": "machine-id（可选，设备标识）"},

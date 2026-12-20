@@ -460,6 +460,66 @@ def test_qoder_campaigns_intl_note_and_auth_error():
     assert bad["ok"] is False and bad["supported"] is True and "登录" in bad["error"]
 
 
+# ---------------------------------------------------------------- Qoder PAT（F02 补）
+QD_PAT_EXCHANGE = ("POST", "/api/v1/jobToken/exchange")
+
+
+def test_qoder_pat_exchanges_job_token_for_checkin():
+    """pt- 开头是 PAT：先兑换成 job token，再用 job token 取活动 / 领取 / 余额，不把 PAT 当 Bearer。"""
+    fake = Fake({QD_PAT_EXCHANGE: [(200, {"token": "jt-1", "expires_at": int(NOW) + 3600})],
+                 QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMABLE")]})],
+                 QD_CLAIM: [(200, QD_CLAIMED)],
+                 QD_USAGE: [(200, QD_USAGE_ZERO)]})
+    res = qoder_adapter(fake, token="pt-secret").checkin()
+    assert res.result == "ok" and res.gained_points == 100
+    assert fake.paths() == [QD_PAT_EXCHANGE[1], QD_CAMPAIGNS[1], QD_CLAIM[1], QD_USAGE[1]]
+    exchange = fake.requests[0]
+    assert json.loads(exchange[4]) == {"personal_token": "pt-secret"}
+    assert exchange[3]["user-agent"] == "qodercli/1.0.0"
+    assert exchange[3]["cosy-clienttype"] == "5" and exchange[3]["cosy-version"] == "1.0.0"
+    assert fake.headers(1)["authorization"] == "Bearer jt-1"
+    assert not res.detail.get("credential_update")
+
+
+@pytest.mark.parametrize("status,body,result", [
+    (401, {}, "no_session"), (403, {}, "no_session"), (429, {}, "cooldown"),
+    (503, {}, "cooldown"), (400, {"msg": "bad pat"}, "failed"), (200, {"msg": "no token"}, "failed"),
+])
+def test_qoder_pat_exchange_failures_map_to_results(status, body, result):
+    fake = Fake({QD_PAT_EXCHANGE: [(status, body)]})
+    res = qoder_adapter(fake, token="pt-bad").checkin()
+    assert res.result == result and QD_CAMPAIGNS[1] not in fake.paths()
+    if result == "failed":
+        assert res.code == "pat_exchange" and "PAT" in res.message
+
+
+def test_qoder_pat_exchange_failure_surfaces_in_probe_and_campaigns():
+    probe = qoder_adapter(Fake({QD_PAT_EXCHANGE: [(401, {})]}), token="pt-bad").probe()
+    assert probe.result == "no_session" and "PAT" in probe.message
+    out = qoder_adapter(Fake({QD_PAT_EXCHANGE: [(401, {})]}), token="pt-bad").campaigns()
+    assert out["ok"] is False and out["supported"] is True and "PAT" in out["error"]
+
+
+def test_qoder_pat_reexchanges_when_job_token_rejected():
+    fake = Fake({QD_PAT_EXCHANGE: [(200, {"token": "jt-1"}), (200, {"token": "jt-2"})],
+                 QD_USAGE: [(401, {}), (200, QD_USAGE_INTL)]})
+    res = qoder_adapter(fake, token="pt-secret").balance()
+    assert res.result == "ok" and res.points_after == 1185
+    assert fake.paths() == [QD_PAT_EXCHANGE[1], QD_USAGE[1], QD_PAT_EXCHANGE[1], QD_USAGE[1]]
+    assert fake.headers(1)["authorization"] == "Bearer jt-1"
+    assert fake.headers(3)["authorization"] == "Bearer jt-2"
+
+
+def test_qoder_pat_never_uses_device_refresh():
+    fake = Fake({QD_PAT_EXCHANGE: [(200, {"token": "jt-1"}), (200, {"token": "jt-2"})],
+                 QD_CAMPAIGNS: [(401, {}), (200, {"campaigns": [campaign("CLAIMED")]})],
+                 QD_USAGE: [(200, QD_USAGE_ZERO)]})
+    res = qoder_adapter(fake, token="pt-secret", refresh_token="r1").checkin()
+    assert res.result == "already" and qoder.REFRESH_PATH not in fake.paths()
+    manual = qoder_adapter(Fake({}), token="pt-secret", refresh_token="r1").refresh()
+    assert manual.result == "failed" and manual.code == "pat_no_refresh"
+
+
 # ---------------------------------------------------------------- 百度搭子
 DM_INFO = ("GET", "/api/dumate/points/loginBonusInfo")
 DM_CLAIM = ("POST", "/api/dumate/points/loginBonus")

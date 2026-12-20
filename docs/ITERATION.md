@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-21
-- 分支：`dev`，最新提交见 `git log -1`（第三十五轮：F03 客户端定位配置补齐，详见第 5 节第三十五轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1586 项**
-- 本机复跑（2026-12-21 第三十五轮，Bash + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、干净 `tests/.testdata`、`NO_PROXY=127.0.0.1,localhost`）：**1579 passed / 7 failed**（退出码 1）。7 条全是宿主沙箱权限限制（写注册表 / 删文件被拒），不是代码回归：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py` 两条临时档案清理、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 两条 Dumate 快照轮转 unlink。`test_deploy_template` 在 Git Bash 下通过。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十五轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第三十六轮：F02 补 Qoder PAT 导入支持，详见第 5 节第三十六轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1596 项**
+- 本机复跑（2026-12-21 第三十六轮，Bash + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、干净 `tests/.testdata`、`NO_PROXY=127.0.0.1,localhost`）：**1589 passed / 7 failed**（退出码 1）。7 条仍是宿主沙箱权限限制（写注册表 / 删文件被拒），清单与第三十五轮相同：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py` 两条临时档案清理、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 两条 Dumate 快照轮转 unlink。`test_deploy_template` 在 Git Bash 下通过。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十六轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -120,6 +120,18 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第三十六轮（2026-12-21 06:56 起，F02 补 Qoder PAT 导入支持）
+
+- 背景：用户说「继续」。从 F02（账号多渠道录入，🟡 缺扫码 / PAT / 抓包）挑出 Qoder PAT 这一项：`pt-` 开头的 Personal Access Token 以前当普通 token 直接发 Bearer 会 401，现在适配器自动兑换短期 job token。
+- 完成：
+  - `backend/app/adapters/qoder.py`：识别 `pt-` 前缀（`self.pat`）；`_exchange_pat()` 走 `POST {base}/api/v1/jobToken/exchange`（头 `User-Agent: qodercli/1.0.0`、`Cosy-Version: 1.0.0`、`Cosy-ClientType: 5`，体 `{"personal_token": PAT}`），成功取 `token` / `expires_at` 当 Bearer，不写回凭据；401/403 → `no_session`、429/5xx → `cooldown`、其它 → `failed`（`pat_exchange`）；`_fetch()` 改为返回 `(reply, failure)`，job token 被 401 时重兑换一次；余额 / 领取同样遇 401 重兑换一次；PAT 不走 deviceToken refresh（手动续期回 `pat_no_refresh` 文案）。
+  - `backend/app/adapters/registry.py`：Qoder 说明补 PAT 支持，token 字段标签改为「accessToken / PAT（pt- 开头）」。
+  - `backend/tests/test_adapters.py`：新增 10 项（PAT 兑换后签到链路与请求头 / 6 种兑换失败映射 / probe 与 campaigns 透出失败 / job token 401 重兑换 / 不走 refresh 与手动续期文案）；测试数 1586 → 1596。
+  - 匿名核对（REAL-WORLD 第 111 条）：假 `pt-fake-probe` 打两个兑换端点，国内 `openapi.qoder.com.cn` 与国际 `openapi.qoder.sh` 都回 HTTP 400 `{"errorCode":"BadRequest"}`（端点存在、非法 PAT 被拒；真实 PAT 兑换与签到未验证）。
+- 验证证据：`tests/test_adapters.py -q` → 93 passed；`tests/test_adapters.py tests/test_i18n.py tests/test_growth.py -q` → 151 passed；全量 **1589 passed / 7 failed（宿主沙箱权限限制）**，共 1596 项。
+- 未验证 / 遗留：① 没有真实 Qoder PAT，兑换成功响应（`{token, expires_at}`）与带 PAT 的签到 / 余额 / 档期只来自参考实现与回放；② PAT 只用于签到 / 余额 / 档期，网关 Qoder 上游仍需客户端令牌（未接 PAT）；③ F02 仍缺 WorkBuddy 扫码登录、MITM 抓包。
+- 下一轮计划：4.1 暂无队列，可继续从 F02 / F04 / F15 中挑，或等用户指定。
 
 ### 第三十五轮（2026-12-21 06:03 起，F03 客户端定位配置补齐）
 
@@ -676,6 +688,8 @@
 - **D39（2026-12-21，用户「全部权限」）** F43 补 HTTPDNS（DoH）：默认关闭，设备级设置（`httpdns_enabled` / `httpdns_endpoint` / `httpdns_family` 进 `GLOBAL_KEYS`，多用户仅管理员能改；默认阿里 DNS JSON 接口 `https://223.5.5.5/resolve`，用 IP 访问不依赖系统 DNS）；`auto` = IPv4 优先、没有 A 再问 AAAA，`v4` / `v6` 只用一种；DoH 查询失败 / 超时 / 非 200 / 非 JSON / Status 非 0 / 空记录都回退系统 DNS（DoH 不能让请求直接失败）；记录按 TTL 缓存（30 秒–1 小时），空 / 失败缓存 30 秒；只改写直连（没绑出站代理）请求：适配器 `JsonClient`、网关上游 `_attempt`、模型配额探测；不改通知 / WebDAV / 代理出口检测 / 官方抽奖；把 URL 主机名换成解析出的 IP 建连，Host 头与 TLS SNI / 证书校验仍是原域名（`sni_hostname` 扩展）；一个域名只取第一条 IP，不做轮询 / 多 DoH 竞速；`httpdns_enabled` 只认 JSON 布尔（`BOOL_KEYS` 拆出 `SYNC_BOOL_KEYS` 后照常严格校验）。
 
 - **D40（2026-12-21）** F03 三份客户端定位配置（豆包 / AS Studio / AutoClaw）：只取公开实现的路径、端口、页面与文案事实（credit-board MIT；CreditDaddy 只取安装路径事实、不复制代码），全部标 `verified: false`、未对真实客户端核对；新增 `flow=visit`（打开客户端确认已登录，本次拉起记 ok / 本来运行记 already，`read_only: true` 的客户端 checkin 不拉起直接回 `unsupported`）；dom 步骤新增 `click_js`（返回 {x,y} 坐标点击）、余额支持 `balance_steps`；`clients.problems(spec)` 是结构自检，不代替真机；豆包只做当前账号弹窗签到，多账号切号与任务面板兜底不做。
+
+- **D41（2026-12-21）** F02 补 Qoder PAT：`pt-` 开头视为 PAT，不直接当 Bearer；每次适配器实例按需 `POST {base}/api/v1/jobToken/exchange` 换短期 job token（请求头照官方 qodercli：`User-Agent: qodercli/1.0.0` / `Cosy-Version: 1.0.0` / `Cosy-ClientType: 5`，体 `{"personal_token": PAT}`），job token 只驻内存、不写回凭据；401/403 归 `no_session`、429/5xx 归 `cooldown`、其它归 `failed`（`pat_exchange`）；job token 被 401 时重兑换一次；PAT 永不走 deviceToken refresh；只覆盖签到 / 余额 / 档期，网关 Qoder 上游未接 PAT。
 
 ## 7. 已知坑（踩过的，别再踩）
 
