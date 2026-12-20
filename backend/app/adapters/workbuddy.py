@@ -111,6 +111,38 @@ def _text(value) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _packages(body) -> list[dict]:
+    """F31 补：resource-summary 的 data.Packages → 统一积分包形状（和百度搭子同一套渲染字段）。
+
+    2026-12-20 真实返回：每个包有 PackageCode / CycleTotalCapacity / CycleRemainCapacity /
+    CycleUsedCapacity / CycleFrozenCapacity / CapacityUnit / TotalCount，**没有到期日**（expire_at 留空，
+    前端显示「—」），也没有类型名（package_type 留空）；包号放 product，单位放 unit（额外字段）。
+    数值是浮点信用点，保留两位小数。
+    """
+    out = []
+    for item in (body or []) if isinstance(body, list) else []:
+        if not isinstance(item, dict):
+            continue
+        total, left, used = (_num(item.get("CycleTotalCapacity")), _num(item.get("CycleRemainCapacity")),
+                             _num(item.get("CycleUsedCapacity")))
+        frozen = _num(item.get("CycleFrozenCapacity"))
+        if total is None and left is None and used is None:
+            continue
+        left = None if left is None else round(left, 2)
+        out.append({
+            "total": None if total is None else round(total, 2),
+            "left": left,
+            "used": None if used is None else round(used, 2),
+            "frozen": None if frozen is None else round(frozen, 2),
+            "expire_at": "", "start_at": "", "package_type": "", "source": "",
+            "product": _text(item.get("PackageCode")),
+            "unit": _text(item.get("CapacityUnit")),
+            "status": "active" if (left or 0) > 0 else "exhausted",
+        })
+    out.sort(key=lambda p: -(p["left"] or 0))
+    return out
+
+
 def refusal_kind(reply) -> str:
     """"channel"（渠道指纹被拦）/ "restricted"（账号受限）/ ""。
 
@@ -424,8 +456,14 @@ class WorkBuddyAdapter(HttpAdapter):
             return AdapterResult(result="failed", code=str(reply.business_code() or reply.status),
                                  message=f"余额查询失败（{reply.error(100)}）")
         points = int(round(num))
+        packages = _packages(reply.dig("Packages")) if reply.business_ok() else []
+        detail = {"points": points, "is_subscribed": bool(reply.dig("IsPaidUser"))}
+        if packages:
+            detail.update(packages=packages,
+                          total_points=round(sum(p["total"] or 0 for p in packages), 2),
+                          used_points=round(sum(p["used"] or 0 for p in packages), 2))
         return AdapterResult(result="ok", points_before=points, points_after=points,
-                             message="余额查询成功", detail={"points": points})
+                             message="余额查询成功", detail=detail)
 
     def _refresh_manual(self) -> AdapterResult:
         if not self.refresh_token:

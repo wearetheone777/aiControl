@@ -231,6 +231,44 @@ def test_workbuddy_international_edition_accepts_numeric_string_credits():
     assert (res.result, res.points_after) == ("ok", 364)
 
 
+WB_PACKAGES = {"code": 0, "data": {"TotalCredits": "514.1100001", "IsPaidUser": False, "Packages": [
+    {"PackageCode": "TCACA_code_007_x", "CycleTotalCapacity": 415, "CycleRemainCapacity": 314.1200001,
+     "CycleUsedCapacity": 100.8799999, "CycleFrozenCapacity": 0, "CapacityUnit": "credit", "TotalCount": 14},
+    {"PackageCode": "TCACA_code_035_y", "CycleTotalCapacity": 100, "CycleRemainCapacity": 0,
+     "CycleUsedCapacity": 100, "CycleFrozenCapacity": 0, "CapacityUnit": "credits", "TotalCount": 1},
+    {"PackageCode": "TCACA_code_053_z", "CycleTotalCapacity": 200, "CycleRemainCapacity": 199.99,
+     "CycleUsedCapacity": 0.01, "CycleFrozenCapacity": 0, "CapacityUnit": "credits", "TotalCount": 6},
+]}}
+
+
+def test_workbuddy_points_detail_exposes_packages_from_resource_summary():
+    """F31 补：resource-summary 的 data.Packages 归一化成统一积分包形状，走既有积分中心渲染。"""
+    fake = Fake({WB_RESOURCE: [(200, WB_PACKAGES)]})
+    detail = wb_adapter(fake).points_detail(days=7)
+    assert detail["ok"] is True and detail["supported"] is True
+    assert detail["balance"] == {"points": 514, "points_exact": 514, "total": 715.0, "used": 200.89,
+                                 "is_subscribed": False}
+    assert detail["packages_supported"] is True and detail["active_package_count"] == 2
+    pk = detail["packages"]
+    assert [p["left"] for p in pk] == [314.12, 199.99, 0.0]          # 按余量从多到少
+    assert (pk[0]["total"], pk[0]["used"], pk[0]["frozen"]) == (415.0, 100.88, 0.0)
+    assert pk[0]["product"] == "TCACA_code_007_x" and pk[0]["unit"] == "credit"
+    assert pk[0]["expire_at"] == "" and pk[0]["package_type"] == ""   # 平台没给到期日 / 类型，不编
+    assert (pk[0]["status"], pk[2]["status"]) == ("active", "exhausted")
+    assert detail["records_supported"] is False and detail["expiries"] == []
+    assert fake.paths() == [WB_RESOURCE[1]]
+
+
+def test_workbuddy_balance_without_packages_keeps_old_detail():
+    """没 Packages 的老响应（或平台没给）不影响余额；积分包字段仍是空的、packages_supported 为 False。"""
+    fake = Fake({WB_RESOURCE: [(200, WB_TOTAL)]})
+    res = wb_adapter(fake).balance()
+    assert (res.result, res.points_after) == ("ok", 1234)
+    assert "packages" not in res.detail and res.detail["points"] == 1234
+    detail = wb_adapter(Fake({WB_RESOURCE: [(200, WB_TOTAL)]})).points_detail()
+    assert detail["ok"] is True and detail["packages"] == [] and detail["packages_supported"] is False
+
+
 def test_workbuddy_accepts_nested_credential_shape():
     nested = {"auth": {"accessToken": WB_CRED["accessToken"], "refreshToken": "r2", "domain": "codebuddy.cn"},
               "account": {"uid": "u9", "enterpriseId": "e1"}}
