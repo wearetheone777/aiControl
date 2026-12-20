@@ -623,6 +623,13 @@ function desktopCard(caps) {
   const flags = Object.entries(caps.flag_info).map(([name, info]) => `
     <label class="check"><input type="checkbox" data-cap-flag="${name}"${caps.flags[name] ? ' checked' : ''}>
       <span><b>${esc(info.name)}</b><small>${esc(info.hint)}</small></span></label>`).join('');
+  // F106 开机自启：只有桌面安装包（壳传了 --shell-exe）才有
+  const auto = caps.autostart || {};
+  const autoBox = auto.available ? `
+    <div class="section-h" style="margin-top:18px"><span>开机自启</span>
+      <span class="card-hint">登录系统后自动启动 aiControl 桌面壳</span></div>
+    <label class="check"><input type="checkbox" data-cap-flag="autostart"${auto.enabled ? ' checked' : ''}>
+      <span><b>开机自动启动 aiControl</b><small>只写当前用户的启动项（不需要管理员权限）；取消勾选即删掉这一项</small></span></label>` : '';
   const clients = caps.clients.length ? caps.clients.map(c => `<div class="channel">
       <div class="row-main"><b>${esc(c.name)}${c.version ? `<span class="chip mono" style="margin-left:6px">${esc(c.version)}</span>` : ''}
         ${clientState(c)}${c.verified ? '' : tag('orange', '未用真实客户端核对')}</b>
@@ -673,6 +680,7 @@ function desktopCard(caps) {
       <div class="check-grid">${Object.keys(caps.labels).filter(key => !ANDROID_ONLY.has(key)).map(key => capabilityRow(key, caps)).join('')}</div>
       <div class="section-h" style="margin-top:18px"><span>通道开关</span></div>
       <div class="check-grid">${flags}</div>
+      ${autoBox}
       <div class="section-h" style="margin-top:18px"><span>可接管的客户端</span>
         <span class="card-hint">定位配置在 app/channels/specs/，客户端改版后可在数据目录的 channel-clients/ 里覆盖</span></div>
       ${clients}

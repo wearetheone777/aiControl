@@ -15,7 +15,7 @@ import time
 from ..adapters import local
 from ..adapters.workbuddy import STATUS_PATHS
 from ..channels import evidence, keys
-from ..services import channel_service, host
+from ..services import autostart, channel_service, host
 from ..web import ApiError, endpoint
 
 KEY_CHANNELS = ("auto", "memory", "inspect")
@@ -36,6 +36,14 @@ def capabilities(request, body: dict):
             raise ApiError(422, f"{name} 必须是 true 或 false")
         host.set_flag(name, body[name])
         changed.append(name)
+    if "autostart" in body:
+        if not isinstance(body["autostart"], bool):
+            raise ApiError(422, "autostart 必须是 true 或 false")
+        try:
+            autostart.set_enabled(body["autostart"])
+        except autostart.AutostartError as e:
+            raise ApiError(422, str(e)) from None
+        changed.append("autostart")
     if not changed:
         raise ApiError(422, "没有要保存的开关")
     return host.snapshot()

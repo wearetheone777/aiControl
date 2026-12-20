@@ -18,6 +18,7 @@ import sys
 from .. import db
 from ..adapters import local
 from ..channels import browser, clients, gui, keys
+from . import autostart
 
 DESKTOP, BROWSER, ANDROID = "desktop", "browser", "android"
 FLAGS = {
@@ -169,6 +170,7 @@ def snapshot() -> dict:
         "workbuddy_key": key_state(present),
         "rpc": rpc_state(),
         "browser": browser_state(),
+        "autostart": autostart.status(),
     }
 
 

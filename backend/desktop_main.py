@@ -53,6 +53,7 @@ def main() -> int:
     ap.add_argument("--data-dir", default="")
     ap.add_argument("--tz", default="")
     ap.add_argument("--parent-pid", type=int, default=0, help="壳进程 PID，其退出后本进程自动退出")
+    ap.add_argument("--shell-exe", default="", help="桌面壳程序路径（F106 开机自启要写它的启动项）")
     args = ap.parse_args()
 
     if args.data_dir:
@@ -61,6 +62,8 @@ def main() -> int:
         os.environ["AICTRL_TZ"] = args.tz
     if args.token:
         os.environ["AICTRL_TOKEN"] = args.token
+    if args.shell_exe:
+        os.environ["AICTRL_SHELL_EXE"] = args.shell_exe
     # 宿主标记：能力矩阵据此区分桌面安装包与浏览器模式
     os.environ.setdefault("AICTRL_HOST", "desktop")
 

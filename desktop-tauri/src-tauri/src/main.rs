@@ -54,6 +54,9 @@ fn start_backend(app: &tauri::AppHandle) -> Result<(backend::Backend, u16), Stri
         data.to_string_lossy().into_owned(),
         "--parent-pid".into(),
         std::process::id().to_string(),
+        // F106 开机自启：后端要写「壳 exe」的启动项（Windows 注册表 Run / Linux autostart / macOS LaunchAgent）
+        "--shell-exe".into(),
+        std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
     ];
 
     // 打包模式：资源目录里的 aicontrol-backend（PyInstaller 目录模式，exe 与依赖同目录）；
