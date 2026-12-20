@@ -37,6 +37,7 @@ backend/build/
 
 # 会话/工具状态
 .zcode/
+.workbuddy/
 
 # Python / 通用
 __pycache__/
