@@ -37,11 +37,15 @@ from .credentials import CredentialError, pick
 from .http import HttpAdapter, _NO_BODY
 
 WORKSPACE = "https://loomy.xunfei.cn/api/workspace"
+POINTS_BASE = "https://loomyad.xunfei.cn"
+INVITES_PATH = "/api/v1/invitation-codes"
 CLIENT = "loomy-desktop/2.0.0"
 SUMMARY_PATH = "/auth/points-summary"
 CHECKIN_PATH = "/points/daily-check-in"
 FIRST_LOGIN_PATH = "/points/first-login"
 DEFAULT_CHECKIN_AMOUNT = 5000.0
+_INVITE_AUTH_CODES = ("100002", "020002")
+_POINTS_OK_CODES = ("0", "000000")
 
 
 def _num(value, default: float = 0.0) -> float:
@@ -69,6 +73,25 @@ def _valid_day(text) -> bool:
     except ValueError:
         return False
     return True
+
+
+def invite_rows(payload) -> list[dict]:
+    """邀请码列表：payload.data.list[]（生产 {inviteCode, usedCount, maxUses, status}；
+    客户端 bundle {code, usedCount, limit} 两种都归一化，照参考实现）。"""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    items = data.get("list") if isinstance(data, dict) and isinstance(data.get("list"), list) else []
+    rows = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("inviteCode") or item.get("code") or "").strip()
+        if not code:
+            continue
+        limit_raw = item.get("maxUses") if item.get("maxUses") is not None else item.get("limit")
+        rows.append({"id": str(item.get("id") or code), "code": code,
+                     "used": int(_num(item.get("usedCount"), 0)), "limit": int(_num(limit_raw, 0)),
+                     "status": str(item.get("status") or "").strip()})
+    return rows
 
 
 def points_of(data) -> dict:
@@ -240,3 +263,42 @@ class LoomyAdapter(HttpAdapter):
         gained = int(round(gained))
         return self._with_balance(AdapterResult(result="ok", gained_points=gained, writes=1,
                                                 message=f"签到成功 +{gained} 积分"))
+
+    def _invites_call(self):
+        """GET points 基地址的 /api/v1/invitation-codes → (payload | None, 错误结果 | None)。"""
+        reply = self.send("GET", POINTS_BASE + INVITES_PATH, {"token": self.token})
+        payload = reply.dict
+        code = str(payload.get("code") or "")
+        if reply.status == 401 or code in _INVITE_AUTH_CODES:
+            return None, AdapterResult(result="no_session", session_valid=False, code=code or "401",
+                                       message="Loomy 会话已失效，请在 Loomy 客户端重新登录后更新 token")
+        if not reply.ok or (code and code not in _POINTS_OK_CODES):
+            message = str(payload.get("desc") or payload.get("message") or payload.get("error")
+                          or reply.error(120))
+            return None, AdapterResult(result="failed", code=code or str(reply.status),
+                                       message=f"Loomy 邀请码查询失败：{message}")
+        return payload, None
+
+    def invites(self) -> dict:
+        """F19：我的邀请码（只读展示）——GET https://loomyad.xunfei.cn/api/v1/invitation-codes（头 token）。
+
+        响应 data.list[]（生产字段 inviteCode / usedCount / maxUses / status，客户端 bundle 字段
+        code / usedCount / limit 两种都归一）；code 100002 / 020002 → 会话失效；列表为空时先
+        POST first-login 初始化积分档案再查一次（新号，照参考实现）。只读展示，不做任何邀请 / 绑定写操作。
+        """
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "supported": True, "error": f"凭据不可用：{e}"}
+        payload, error = self._invites_call()
+        if error:
+            return {"ok": False, "supported": True, "code": error.code, "error": error.message}
+        rows = invite_rows(payload)
+        if not rows:
+            self._call(FIRST_LOGIN_PATH, "POST", {})
+            payload, error = self._invites_call()
+            if error:
+                return {"ok": False, "supported": True, "code": error.code, "error": error.message}
+            rows = invite_rows(payload)
+        return {"ok": True, "supported": True, "invites": rows,
+                "note": "邀请码只读展示；邀请与绑定请到 Loomy 客户端里自己操作"}

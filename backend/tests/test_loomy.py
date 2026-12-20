@@ -15,6 +15,7 @@ from app.services import runner  # noqa: E402
 SUMMARY = ("GET", "/api/workspace/auth/points-summary")
 CHECKIN = ("POST", "/api/workspace/points/daily-check-in")
 FIRST = ("POST", "/api/workspace/points/first-login")
+INVITES = ("GET", "/api/v1/invitation-codes")
 CRED = {"token": "lo-token-1"}
 TODAY = config.today().isoformat()
 
@@ -29,6 +30,10 @@ def lo(fake, **cred):
 
 def body_at(fake, index):
     return json.loads(fake.requests[index][4].decode("utf-8"))
+
+
+def ok_inv(items):
+    return (200, {"code": "000000", "data": {"list": items}})
 
 
 def test_probe_reads_summary_with_loomy_headers():
@@ -189,3 +194,50 @@ def test_loomy_is_registered_with_checkin_and_balance():
     catalog = {action["key"]: action for action in runner.catalog()["actions"]}
     assert "loomy" in catalog["checkin"]["platforms"]
     assert "loomy" in catalog["balance_sync"]["platforms"]
+
+
+def test_invites_normalizes_both_wire_shapes_and_is_read_only():
+    fake = Fake({INVITES: [ok_inv([
+        {"inviteCode": "ABC123", "usedCount": 2, "maxUses": 15, "status": "active"},
+        {"id": "x-1", "code": "XYZ", "usedCount": "1", "limit": 5, "status": ""},
+        {"inviteCode": "", "code": ""},
+    ])]})
+    res = lo(fake).invites()
+    assert res["ok"] is True and res["supported"] is True
+    assert res["invites"] == [
+        {"id": "ABC123", "code": "ABC123", "used": 2, "limit": 15, "status": "active"},
+        {"id": "x-1", "code": "XYZ", "used": 1, "limit": 5, "status": ""},
+    ]
+    assert "只读展示" in res["note"]
+    assert fake.requests[0][1] == "loomyad.xunfei.cn" and fake.headers(0)["token"] == "lo-token-1"
+    assert fake.paths() == [INVITES[1]]
+    assert CHECKIN[1] not in fake.paths() and FIRST[1] not in fake.paths()
+
+
+def test_invites_empty_list_initializes_first_login_then_requeries():
+    fake = Fake({INVITES: [ok_inv([]), ok_inv([{"inviteCode": "NEW1", "usedCount": 0, "maxUses": 15,
+                                                "status": "active"}])],
+                 FIRST: [ok({})]})
+    res = lo(fake).invites()
+    assert res["ok"] is True and [row["code"] for row in res["invites"]] == ["NEW1"]
+    assert fake.paths() == [INVITES[1], FIRST[1], INVITES[1]]
+    assert fake.requests[1][0] == "POST"
+
+
+def test_invites_auth_lost_and_errors():
+    for payload in ({"code": "100002", "desc": "会话失效"}, {"code": "020002"}):
+        fake = Fake({INVITES: [(200, payload)]})
+        res = lo(fake).invites()
+        assert res["ok"] is False and res["supported"] is True and res["code"] == payload["code"]
+        assert "会话已失效" in res["error"]
+    fake = Fake({INVITES: [(401, {})]})
+    res = lo(fake).invites()
+    assert res["ok"] is False and res["code"] == "401"
+    fake = Fake({INVITES: [(200, {"code": "999999", "desc": "boom"})]})
+    res = lo(fake).invites()
+    assert res["ok"] is False and "boom" in res["error"]
+    fake = Fake({INVITES: [(500, "x")]})
+    assert lo(fake).invites()["ok"] is False
+    fake = Fake({})
+    res = lo(fake, token="").invites()
+    assert res["ok"] is False and "凭据不可用" in res["error"] and fake.requests == []

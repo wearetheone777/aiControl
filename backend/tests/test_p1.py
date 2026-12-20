@@ -445,6 +445,23 @@ def test_account_campaigns_api_delegates_and_reports_unsupported(client, monkeyp
     assert data["ok"] is True and data["campaigns"][0]["key"] == "daily"
     assert client.get("/api/accounts/99999/campaigns").status_code == 404
 
+def test_account_invites_api_delegates_and_reports_unsupported(client, monkeypatch):
+    """F19：邀请码只读展示接口——没有 invites() 的平台报 supported=false；有就原样转出去；账号不存在 404。"""
+    from app.services import channel_service
+    aid = add_account(client, platform="doubao", alias="没有邀请码")
+    data = client.get(f"/api/accounts/{aid}/invites").json()
+    assert data["supported"] is False and "邀请码" in data["message"]
+
+    class FakeAdapter:
+        def invites(self):
+            return {"ok": True, "supported": True, "invites": [{"code": "ABC"}]}
+
+    monkeypatch.setattr(channel_service, "http_adapter", lambda row, **kw: FakeAdapter())
+    data = client.get(f"/api/accounts/{aid}/invites").json()
+    assert data["ok"] is True and data["invites"][0]["code"] == "ABC"
+    assert client.get("/api/accounts/99999/invites").status_code == 404
+
+
 def test_http_adapter_ignores_account_channel_and_demo_is_not_real(client):
     from app import security
     from app.adapters.trae import TraeAdapter

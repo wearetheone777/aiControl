@@ -408,6 +408,24 @@ def account_campaigns(request, body: dict):
         raise ApiError(502, f"读取活动档期失败：{type(e).__name__}: {e}") from None
 
 
+@endpoint("/api/accounts/{account_id}/invites")
+def account_invites(request, body: dict):
+    """F19：平台邀请码只读展示（目前只有 Loomy 有）——只读，不自动化；其它平台 supported=false。"""
+    account_id = path_int(request, "account_id")
+    row = db.one(f"SELECT * FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,))
+    if not row:
+        raise ApiError(404, "账号不存在")
+    adapter = channel_service.http_adapter(row)
+    method = getattr(adapter, "invites", None)
+    if not callable(method):
+        return {"ok": False, "supported": False,
+                "message": f"{registry.platform_name(row['platform'])} 暂无邀请码接口"}
+    try:
+        return method()
+    except Exception as e:
+        raise ApiError(502, f"读取邀请码失败：{type(e).__name__}: {e}") from None
+
+
 @endpoint("/api/accounts/{account_id}/credential")
 def credential(request, body: dict):
     """只返回凭据的状态（是否已设置、版本、距过期天数），永不返回凭据本身。"""
