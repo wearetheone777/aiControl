@@ -519,6 +519,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：tests/test_adapters.py 新增 1 项（usage 回 QD_USAGE_INTL → points_after 1185）；qoder_adapter helper 给 usage 加零额度默认回放；already 用例 paths 断言加 usage。
     - 未验证：真实 Qoder 账号没跑过签到成功（今天已领）——回放验证。
 
+97. **F111 豆包真实积分发放流水（第二十一轮，真实账号）**（2026-12-20 23:18–23:35，真实库临时拷贝 + 真实豆包上游只读）：
+    - 发现：`/alice/ug/campaign/quota/records/` 真实返回 13 条发放记录：amount（"200" 字符串）、create_time_ms（毫秒）、record_id、source_platform=pc、task_code（daily_signin / select_work_fields）、task_name（每日签到 / 选择工作领域）、unit=POINT；活动详情 `progress.total_amount = 2900`。没有逐笔消耗、没有积分包 / 到期日字段。
+    - 实现：`doubao.points_detail(days, limit)`（覆盖基类默认）——余额 total_amount；charge 来自 quota/records（按 days 过滤、limit 截断、最新在前、字段映射见上）；usage 如实写「暂未通过公开接口提供逐笔消耗流水」；packages / expiries 为空、packages_supported False、records_supported True。
+    - 真实账号实测（临时拷贝、只读）：#12 → ok、balance 2900、30 天 13 条发放（limit 5 → 5 条；最新 3 条 daily_signin 200 点，ts 12-19 22:06:33 / 12-18 00:17:55 / 12-17 20:12:02）。#13（同账号另一 Profile）没单独跑。
+    - 单测：tests/test_b_tier.py 新增 2 项（窗口 / limit / 字段映射 / 消耗不支持；记录接口 500 时余额仍在），-k doubao 19 项通过。
+    - 未验证：豆包积分中心明细表格没在浏览器里点过；quota/records 一次最多 100 条（total_count 是取到的窗口内条数，不是平台总数）；没有逐笔消耗 / 积分包 / 到期日。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 1465 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels / verify_quota_card / verify_inbound / verify_quota_probe） |
+| 测试 | 1467 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels / verify_quota_card / verify_inbound / verify_quota_probe） |
 
 ---
 
@@ -161,6 +161,7 @@
 | F108 | 百度搭子 DuMate 接入客户端账号切换：auth.json 账号档案探测 / 多档案直接切换 / 仅快照 auth.json + .cookie-key / 六步切换与回滚 | ✅ 真实客户端只读探测两个档案（我谁敌 / usecanwe777），切换流程在假 auth.json 上完整跑通 | 自研（本机客户端实际布局核对） | P0 | M | 客户端账号页显示已保存账号档案，可直接切到另一个档案，无需重新登录 |
 | F109 | 百度搭子真实积分：`quota_overview` 可用余额（total-used）与积分包明细，签到成功后自动刷新 | ✅ 真实账号 #11 回读 4529 积分（total 15690 / used 11160.63，14 个未用完的包），已回填账号 #11 快照 | 自研（参考 dumate2api MIT） | P0 | S | 积分中心显示平台真实可用积分，不再只是本地签到流水推算 |
 | F110 | 积分中心 / 签到明细「平台真实积分」详情页：平台通道标签 + 左侧账号列表（账号名称 / 平台用户名 @username / 平台 / #ID / 通道 / 今日状态 / 来源）+ 右侧账号详情；余额、积分包（含到期）、近 N 天消耗与发放逐笔流水；真实积分包过期日同步进过期清单；所有平台 / 通道统一入口；详情内可改账号名与切换签到通道 | ✅ 参考 TraeWorkAssistant / CreditDaddy / NextAgentX 工作台重设计；百度搭子完整明细（#11 5029 分 / 15 个未用完包 / 892 笔消耗 / 19 笔发放）；默认 `points_detail` 覆盖所有 HTTP 适配器（Trae #7 2810、WorkBuddy #5 439、豆包 #12/#13 2700 等实测；无余额接口平台明确说明）；账号指定客户端通道也能用 HTTP 读积分；演示账号隐藏且已从真实库清理（备份在 data-backup-20261218-before-demo-purge） | 自研（参考 dumate2api MIT） | P0 | M | 积分中心不再混杂演示数据；多账号按名称、平台用户名与平台通道清晰区分；用户名取自 JWT / 本机客户端真实登录信息 |
+| F111 | 豆包真实积分发放流水（quota/records） | ✅ `DoubaoAdapter.points_detail()` 覆盖基类默认：余额取活动详情的 `progress.total_amount`；发放流水取 `/alice/ug/campaign/quota/records/`（`create_time_ms` 毫秒、`amount`、`task_code` / `task_name`、`record_id`）——按 days 窗口过滤、按 limit 截断、最新在前（source=task_name、change_type=task_code、package_id=record_id）。逐笔消耗 / 积分包 / 到期日没有接口，如实标注不支持（不拿本地账本冒充）。真实账号 #12 实测：balance 2900、30 天 13 条发放、最近 3 条 daily_signin 200 点。验收：`tests/test_b_tier.py` 新增 2 项（REAL-WORLD 第 97 条） | 自研（F110 扩展） | P2 | S | 2026-12-20 豆包真实发放流水 |
 
 ### 3.7 界面与交互
 

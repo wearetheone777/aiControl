@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十轮：F31 补 Qoder 签到后回填真实余额，详见第 5 节第二十轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1465 项**
-- 本机复跑（2026-12-20 第二十轮，PowerShell）：**1464 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1465 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十轮（`REAL-WORLD-VERIFICATION.md` 第 55–96 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十一轮：F111 豆包真实积分发放流水，详见第 5 节第二十一轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1467 项**
+- 本机复跑（2026-12-20 第二十一轮，PowerShell）：**1466 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1467 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十一轮（`REAL-WORLD-VERIFICATION.md` 第 55–97 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -81,6 +81,8 @@
 
 - [x] **F31 补 Qoder 签到后回填真实余额** — P1 / S — 已完成（2026-12-20，第二十轮）：`qoder._checkin` 的成功（claim ok）与「已领」两条路径包 `self._with_balance(...)`（签到后调 usage 回填 `points_after` / `detail["points"]`）。`tests/test_adapters.py` 新增 1 项 + 已签用例 paths 加 usage（REAL-WORLD 第 96 条）。
 
+- [x] **F111 豆包真实积分发放流水** — P2 / S — 已完成（2026-12-20，第二十一轮）：`doubao.points_detail()` 覆盖基类默认——余额取活动详情 `progress.total_amount`，发放流水取 `quota/records`（按 days 过滤、limit 截断、最新在前，source=task_name / change_type=task_code / package_id=record_id）；逐笔消耗 / 积分包 / 到期日如实标注不支持。`tests/test_b_tier.py` 新增 2 项 + 真实账号联调（REAL-WORLD 第 97 条）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -93,6 +95,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十一轮（2026-12-20 23:18 起，F111 豆包真实积分发放流水）
+
+- 背景：用户说「继续」。F31 的逐包剩 MiniMax（没有余额接口）、F110 的逐笔流水只有百度搭子完整。看豆包：它的 `/alice/ug/campaign/quota/records/`（checkin 已在用的「额度流水」）是真实的逐笔发放记录；活动详情里还有 `progress.total_amount` 额度总量。
+- 完成：
+  - `backend/app/adapters/doubao.py`：新增 `_iso_time()`（毫秒时间戳 → 本地时区 ISO，按 config.TIMEZONE）与 `points_detail(days, limit)` 覆盖基类默认——`balance` 用 `_total(_detail())`（活动详情的 progress.total_amount）；`charge` 用 `_records()`（quota/records）：按 `create_time_ms` 的 days 窗口过滤、按 limit 截断、最新在前，每项 {ts, change(+amount), source=task_name 或 task_code, change_type=task_code, package_id=record_id}；`usage`（逐笔消耗）如实写「豆包 暂未通过公开接口提供逐笔消耗流水」，packages / expiries 为空。额度流水 / 活动详情有异常时各自如实回报（详情失败整体 ok=false；流水失败只影响 charge 区块）。
+  - `backend/tests/test_b_tier.py` 新增 2 项：窗口过滤 + limit + 字段映射 + 消耗不支持；记录接口 500 时余额仍在、charge.ok=False。
+  - 真实账号核对（临时拷贝、只读）：豆包 #12 → points_detail ok、balance 2900、30 天 13 条发放（limit 5 → 5 条、最新 3 条 daily_signin 200 点：ts 12-19 22:06:33 等）、usage 不支持的错误文案。
+  - 文档：BACKLOG 新增 F111 行 + 测试数 1467、README（1467 项）、REAL-WORLD 第 97 条、本文件第 3/4/5/6 节。
+- 提交：`871d9f6`（豆包真实发放流水），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`pytest tests/test_b_tier.py -q -k doubao` → 19 passed（含新增 2 项）；真实账号核对见上；全量 **1466 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1（共 1467 项）。
+- 未验证 / 遗留：豆包的逐笔消耗 / 积分包 / 到期日没有接口（如实标注）；`quota/records` 一次最多取 100 条、total_count 是取到的窗口内条数（不是平台总数）；积分中心里豆包的明细表格没在浏览器里点过（接口与真实数据验过）。
+- 下一轮计划：继续。
 
 ### 第二十轮（2026-12-20 23:20 起，F31 补：Qoder 签到后回填真实余额）
 
@@ -388,6 +403,7 @@
 
 - **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
 
+- **D26（2026-12-20）** 豆包的真实积分详情（F111）只做有接口的两块：余额（"progress.total_amount"）+ 发放流水（quota/records）；消耗流水 / 积分包 / 到期日没接口就如实标注不支持，不拿本地账本或估算冒充。记录字段：source=task_name（每日签到…）、change_type=task_code（daily_signin…）、package_id=record_id，amount 是正数发放。
 - **D25（2026-12-20）** Qoder 的 `_checkin` 在成功（`_claim_all` ok）与「已领」两条路径上包 `_with_balance`：签到后用 `/sash/api/v2/me/usage` 回填 `points_after` 与 `detail["points"]`（拿不到不影响签到结论）。
 - **D24（2026-12-20）** Trae 的积分包带 `expire_time`：`_balance()` 的 detail 带 `expiries`（未用完的包按到期日聚合、取整），经 `register_expiry` 写成 source=reported 的 `pkg:<date>` 行，`apply_expiry_rules` 随之清掉估算；没有包 / 没有到期日时 `expiries=[]`（同步语义是整表覆盖）。
 - **D23（2026-12-20）** F06 的档期展示放账号详情弹窗（「活动档期」表格），数据走 Qoder 现有的 `/me/campaigns`（与 checkin 同一个接口）；活动档期只读展示、不参与签到调度。国际版「多账号按顺序轮换」未做、等有明确设计再做。
