@@ -489,6 +489,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：`tests/test_adapters.py` 新增 3 项（intl 形状走 points_detail、CN 全 0 形态、401/429/坏响应），`-k qoder` 17 项通过。
     - 未验证：MiniMax 没有余额接口、没做；Qoder 的积分包表格没在浏览器里点过（只验了接口与真实数据）；签到成功后的 `_with_balance` 没加到 Qoder。
 
+92. **F31 补 Trae 积分包逐包明细（第十六轮，真实账号）**（2026-12-20 22:20–22:35，真实库临时拷贝 + 真实 Trae 上游只读）：
+    - 发现：Trae `user_current_entitlement_list` 真实返回的 `user_entitlement_pack_list` 有 31 个条目（含 1 个无额度的「免费」功能权益），有 `entitlement_base_info.quota.credits_limit`、`usage.credits_amount`、`expire_time`（秒）、`entitlement_base_info.start_time`、`group_name`（每日签到 / 每月登录积分）、`display_desc`（签到奖励 / 每月登录赠送）。
+    - 实现：`trae._packages()` 归一化（只算有 credits_limit 的；total/left/used、expire_at/start_at 按配置时区转日期、package_type=group_name、product=display_desc、status active/exhausted，按到期日排）；`_balance()` 把 packages 放进 detail；新增 `_day()`。前端没改（沿用积分包表格）。
+    - 真实账号实测（临时拷贝、只读）：#7 Trae CN → ok、packages_supported=True、30 个包 / 28 个未用完；样例：每日签到 100 用 97.29 剩 2.71（2026-12-23 到期）、每月登录积分 500；balance points 2753、total 3050、used 297。#8 Trae 国际版余额接口 404（原有情况，未改）。
+    - 单测：`tests/test_adapters.py` 新增 1 项（真实返回形状），`-k trae` 18 项通过。
+    - 未验证：Trae 积分包表格没在浏览器里点过；Trae 国际版没有余额接口；MiniMax 的余额 / 逐包没接（真实 accessToken 过期未刷新试探，避免轮换 refresh_token）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

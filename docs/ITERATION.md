@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第十五轮：F31 补 Qoder 余额与逐包，详见第 5 节第十五轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1456 项**
-- 本机复跑（2026-12-20 第十五轮，PowerShell）：**1455 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1456 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十五轮（`REAL-WORLD-VERIFICATION.md` 第 55–91 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第十六轮：F31 补 Trae 积分包逐包明细，详见第 5 节第十六轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1457 项**
+- 本机复跑（2026-12-20 第十六轮，PowerShell）：**1456 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1457 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十六轮（`REAL-WORLD-VERIFICATION.md` 第 55–92 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -71,6 +71,8 @@
 
 - [x] **F31 补 Qoder 余额与逐包** — P1 / M — 已完成（2026-12-20，第十五轮，用户说「继续」）：`qoder._balance()` 读 `GET /sash/api/v2/me/usage` 的 `qoderUsage`（余额 = userQuota.remaining + addOnQuota.remaining），`_quota_packages()` 把 userQuota / addOnQuota 归一化成积分包（`user_quota` / `addon_quota`，全 0 的桶不算、没有到期日）；补上了 Qoder 之前声明了 balance 能力却没有实现的缺口。`frontend/dist/js/pages/credits.js` 加两个包类型标签 + `i18n-en.js` 2 条。`tests/test_adapters.py` 新增 3 项；真实账号联调（REAL-WORLD 第 91 条）：CN 余额 0 无包、国际版 1185（addOn 1200/15/1185）。
 
+- [x] **F31 补 Trae 积分包逐包明细** — P1 / M — 已完成（2026-12-20，第十六轮，用户说「继续接入」）：`trae._packages()` 把 `user_entitlement_pack_list` 里有 `quota.credits_limit` 的条目归一化成积分包（expire_at/start_at 按配置时区、package_type=group_name、product=display_desc、status active/exhausted；「免费」这类无额度权益不算包），`_balance()` 的 detail 带上 packages 与 total_points/used_points，经 `points_detail()` 走既有积分包表格。`tests/test_adapters.py` 新增 1 项 + 真实账号联调（REAL-WORLD 第 92 条：30 个包 / 28 个未用完）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -83,6 +85,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第十六轮（2026-12-20 22:20 起，F31 补 Trae 积分包逐包明细）
+
+- 背景：用户说「继续接入」。F31 剩的 MiniMax 真实 accessToken 已过期（401，刷新会轮换 refresh_token、可能把用户真实库里的凭据弄失效，没碰）；改看 Trae——它的 entitlement 返回里有 `user_entitlement_pack_list`。用真实 Trae CN 账号（临时拷贝、只读）看了形状。
+- 完成：
+  - `backend/app/adapters/trae.py`：新增 `_day()`（秒级时间戳 → 配置时区的 YYYY-MM-DD）与 `_packages(reply)`——把 `user_entitlement_pack_list` 里有 `entitlement_base_info.quota.credits_limit` 的条目归一化成统一积分包形状（total/left/used、expire_at/start_at、package_type=group_name、product=display_desc、status=active/exhausted；没有 credits_limit 的「免费」这类功能权益不算积分包，与 `_balance_points` 同口径）；`_balance()` 把 packages 放进 detail，经 `points_detail()` 在积分中心 / 账号详情直接渲染（前端没改）。
+  - `backend/tests/test_adapters.py` 新增 1 项 `test_trae_points_detail_exposes_packages_from_entitlement_list`（真实返回形状：按到期日排、签到奖励 100 用 97.29 剩 2.71、每月登录积分 500、免费权益跳过、balance 总账 600/197）。
+  - 真实账号联调（真实库临时拷贝、只读、用完已删）：Trae CN #7 → `points_detail()` ok、packages_supported=True、30 个包（28 个未用完；最近到期：每日签到 100 分用 97.29 剩 2.71，2026-12-23 到期），balance points 2753、total 3050、used 297。
+  - 文档：BACKLOG（F31 写清 Trae 已接、MiniMax 因令牌过期未探；测试数 1457；顺带更正 F15 过时的「缺活动任务轮询」——activities 已有实现 + 2 项回放用例）、README（1457 项）、REAL-WORLD 第 92 条、本文件第 3/4/5/6/7 节。
+- 提交：`7960bcb`（Trae 积分包逐包），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`python -m pytest tests/test_adapters.py -q -k trae` → 18 passed（含新增 1 项）；真实账号联调见上；全量 **1456 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1。
+- 未验证 / 遗留：MiniMax 的余额 / 逐包没接（真实令牌过期，没去刷新，避免轮换 refresh_token 影响用户真实凭据；也没有猜测性探测接口）；Trae 国际版 #8 余额接口本来就 404（未改）；Trae 的积分包表格没在浏览器里点过（接口与真实数据验过）；`is_hide` 的包没特殊处理（照样列出）。
+- 下一轮计划：F31 基本收口（百度搭子 / WorkBuddy / Qoder / Trae 都有逐包；MiniMax 没有可用接口）；接着看 F06 Qoder 档期月历或其它 🟡 项。
 
 ### 第十五轮（2026-12-20 22:00 起，F31 补 Qoder 余额与逐包）
 
@@ -314,6 +329,7 @@
 
 - **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
 
+- **D21（2026-12-20）** Trae 的逐包来自 `user_entitlement_pack_list` 里有 `quota.credits_limit` 的条目（没有额度的免费功能权益不算包，与 `_balance_points` 同口径）；`expire_time` 转成配置时区的 YYYY-MM-DD；`package_type` 用 `group_name`（每日签到 / 每月登录积分）、`product` 用 `display_desc`。MiniMax 没有公开的余额接口，真实令牌过期时不去刷新试探（轮换 refresh_token 会伤到用户真实凭据）。
 - **D20（2026-12-20）** Qoder 的余额 / 逐包按 `/sash/api/v2/me/usage` 的 `qoderUsage` 来：余额 = `userQuota.remaining` + `addOnQuota.remaining`，两个桶作积分包（`user_quota` / `addon_quota`；全 0 的桶不算包）；`expiresAt` / `refreshAt`（9999 年）不当到期日；平台没给真实到期日就不编。
 - **D19（2026-12-20）** 积分包逐包明细沿用百度搭子那套统一字段（`total/left/used/expire_at/start_at/package_type/source/product/status`），平台没给的字段留空、不编：WorkBuddy 的 resource-summary 没有到期日 / 类型，就不补 `expire_at` / `package_type`（前端显示「—」），包号放 `product`、单位与冻结量作为附加字段 `unit` / `frozen`。真实响应形状以真实账号联调为准（REAL-WORLD 第 90 条），回放用例照真实形状写。
 - **D18（2026-12-20）** F53 补的主动模型配额探测是唯一「会发真实对话请求」的手动动作：只由人点（面板按钮先 confirm）或显式调 `POST /api/gateway/pool-health/{id}/probe-models` 触发，不挂调度、不进自动回归（回放用假上游）、不写 `gateway_usage`、不发通知；每个模型只发 `max_tokens=1` 一句 "hi"；结论只走既有那套模型冷却（`pool.on_upstream_error(..., model=...)` / `pool.note_success`），模型名 / 参数错（11102 等）与网络错不改冷却。
@@ -360,6 +376,8 @@
 - **Qoder usage 的真实形状（F31 补）**：`GET /sash/api/v2/me/usage` → `qoderUsage.{userQuota, addOnQuota}` 各是 {total, used, remaining, percentage, unit}（credits），`expiresAt` / `refreshAt` 是 253402214400000 ms（9999 年，等于永久）；CN 账号实测 userQuota 全 0 且 isQuotaExceeded=True，国际版账号有 addOnQuota（1200/15/1185）——别把「全 0」当失败，也别当包放进表格。
 
 - **Qoder 有了 balance 之后，签到流程的 Qoder 测试 Fake 要带 usage 路由（F31 补）**：`checkin_service.run_checkin` 签到前会调一次 `adapter.balance()`；`test_checkin_window.py` 的 `route()` 里已给它 `setdefault` 一份零额度 `/sash/api/v2/me/usage` 回放，`test_checkin_flow.py` 的那个 Fake 也内联了同样的；以后新写走 Qoder 签到流程的回放用例，Fake 里要带这条路由，否则报「未预设的请求」。
+
+- **Trae 积分包的真实形状（F31 补）**：`user_entitlement_pack_list[i]` 的积分额度在 `entitlement_base_info.quota.credits_limit`、已用在 `usage.credits_amount`、到期 `expire_time`（秒）、开始 `entitlement_base_info.start_time`；「免费」这类条目没有 credits_limit，不是积分包；`usage_summary.total_amount/consumed_amount` 是总账，别拿包合计覆盖 balance。
 
 ## 8. 每轮收工清单
 
