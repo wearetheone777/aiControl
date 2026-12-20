@@ -18,10 +18,10 @@
 
 ## 3. 当前基线（每轮更新）
 
-- 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第三十三轮：F106 桌面壳开机自启，详见第 5 节第三十三轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1563 项**
-- 本机复跑（2026-12-21 第三十三轮，PowerShell）：**1562 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1563 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 日期：2026-12-21
+- 分支：`dev`，最新提交见 `git log -1`（第三十四轮：F43 补 HTTPDNS（DoH），详见第 5 节第三十四轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1576 项**
+- 本机复跑（2026-12-21 第三十四轮，PowerShell，带 `NO_PROXY=127.0.0.1,localhost` 绕开本机系统代理）：**1575 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1576 全绿。不带 NO_PROXY 时另有 2 项 localhost 用例会被系统代理（127.0.0.1:17899）拦成 502，见第 7 节。每轮复跑以 pytest 自己的汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十三轮（`REAL-WORLD-VERIFICATION.md` 第 55–108 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -107,19 +107,36 @@
 
 - [x] **F106 桌面壳开机自启** — P2 / S — 第三十三轮（用户说「做吧」，F106 此前因「要加官方插件 `tauri-plugin-autostart`」等拍板）：**没有加 Tauri 插件**——壳只把自身 exe 路径经 `--shell-exe` 传给后端（`desktop-tauri/src-tauri/src/main.rs` 的 `start_backend` args 加 `--shell-exe` + `current_exe()`；`backend/desktop_main.py` 解析 `--shell-exe` → 环境变量 `AICTRL_SHELL_EXE`），自启由后端按系统写**当前用户**的启动项：`backend/app/services/autostart.py`（Windows：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `aiControl` 值 = 带引号的壳 exe 路径；Linux：`~/.config/autostart/aicontrol.desktop`；macOS：`~/Library/LaunchAgents/com.aicontrol.desktop.plist` `RunAtLoad`；`status()/set_enabled()`，只在 `AICTRL_HOST=desktop` 且壳 exe 存在时 available，否则 `AutostartError`；`WIN_RUN_KEY` 可用 `AICTRL_AUTOSTART_RUN_KEY` 指向测试子键）；`services/host.py` 的 `snapshot()` 加 `autostart` 段；`api/host.py` 的 `PUT /api/capabilities` 新增 `autostart` 布尔（非布尔 422、不可用 422）；设置页「桌面能力」卡片加「开机自启」checkbox（`data-cap-flag="autostart"`，复用现有 change 处理器→`saveCapabilities`）+ 4 条英文 i18n。`tests/test_autostart.py` 7 项（Windows 注册表 Run 真实开关往返、Linux/macOS 文件写入与删除、可用性判断、API 422/委派）；`tools/verify_autostart.py` 12/12（临时数据目录 + 假壳 exe + 假注册表子键 + headless 浏览器：checkbox 默认不勾 → 勾上 → 注册表子键写入带引号 exe → 取消 → 值删掉；英文 Start on login）；`cargo check` 通过。
 
+- [x] **F43 补 HTTPDNS（DoH）** — P2 / M — 已完成（2026-12-21，第三十四轮）：`backend/app/services/httpdns.py` 新增 DoH JSON 解析（默认阿里 `https://223.5.5.5/resolve`、A / AAAA、TTL 缓存 30 秒–1 小时、失败缓存 30 秒、失败回退系统 DNS）；`rewrite()` 把直连请求 URL 换成解析出的 IP、Host 头写回原域名、HTTPS 带 `sni_hostname`（有代理 / 已是 IP / localhost / 解析不到原样不动）；接进适配器 `JsonClient`、网关 `_attempt`、模型配额探测。设置项 `httpdns_enabled / httpdns_endpoint / httpdns_family` 进 `GLOBAL_KEYS`（默认关闭、仅管理员改、严格校验），设置页「DNS 解析（DoH）」卡片 + 15 条英文 i18n；`aicontrol-backend.spec` 登记 `app.services.httpdns`。验收：`tests/test_httpdns.py` 13 项；`tools/verify_httpdns.py` 17/17；真实 DoH 查询 + TLS 直连（`www.codebuddy.cn` / `copilot.tencent.com` 均 HTTP 200，SNI / Host 为原域名，REAL-WORLD 第 109 条）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
 - **F20** 真实通知渠道核对（需真实渠道凭据）。
 - **F10** 成长中心事件链完整版（涉及平台条款与写请求上限，需拍板）。
 - **F54 的 IPv4 / IPv6 地址族多池** — 同一上游按地址族分组、按家族挑号与计冷却；需要真实网络条件核对，先给设计再动手（F05 / F54 的跨域合池那半已在第三轮做完）。
-- **F43 剩余的 HTTPDNS 解析切换** — 要先选定 DoH 服务（外部端点，可能是第三方 / 需真实网络核对）与替换层次（httpx 按解析出的 IP 连接同时保留 SNI / Host），属外部依赖，先给方案再动；主备入口 + 按入口熔断已在第二十二 / 二十三轮做完。
 - 任何发版相关：F101 / F102 / F103、版本号、GitHub Release、CI / 发布流程。
-- **F106 桌面壳开机自启** — 要加官方插件 `tauri-plugin-autostart`（新的 Rust 依赖），按红线「不加第三方依赖先问用户」先问再动；Android 开机自启已有。
 - **F11 剩下的两类模板：连登管家（连登兑换 + 抽奖）/ 旅行轮询** — 连登兑换、盲盒、抽奖都是不可逆动作（默认只查不做），模板替用户默认打开不合适；旅行轮询要先有旅行事件链（F15）。要做请先说清期望的默认档位。
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第三十四轮（2026-12-21 05:00 起，F43 补 HTTPDNS（DoH）解析切换）
+
+- 背景：用户说「开始吧，给你全部的权限」。上一轮把 F43 的 HTTPDNS 改动留在工作区未提交（`httpdns.py` / 接线 / 设置 / 前端 / 单测），本轮收尾：登记打包 spec、补浏览器冒烟、真实 DoH + TLS 核对、更新文档并提交。
+- 完成：
+  - `backend/app/services/httpdns.py`（新，202 行）：`ask(endpoint, host, rtype)` 走 JSON DoH（`GET ?name=…&type=A|AAAA`，`Accept: application/dns-json`，超时 3 秒；连不上 / 非 200 / 非 JSON 返回 None）；`parse_answer()` 只取匹配地址族的合法 IP（去重、取最小 TTL）；`resolve()` 按地址族解析（auto = IPv4 优先、无 A 再 AAAA；v4 / v6 单一），TTL 夹 30 秒–1 小时、空结果与 DoH 不可用缓存 30 秒、DoH 出错不再试下一种记录；`rewrite()` 换 URL 主机名为解析出的 IP（IPv6 加方括号）、写回 Host 头（非默认端口保留端口）、HTTPS 给 `sni_hostname` 扩展；关闭 / 有代理 / 已是 IP / localhost / 解析不到 / 任何异常时原样返回。
+  - 接线：`adapters/http.py` 的 `JsonClient.request` 在没绑代理时 rewrite；`gateway/server.py` 的 `_attempt` 对直连账号在每次入口尝试的 URL 上 rewrite（`asyncio.to_thread`，不堵事件循环），绑代理不改写；`gateway/quota_probe.py` 的 `_probe_one` 同规则。
+  - 设置：`settings.py` 新增 `httpdns_enabled`（只认 JSON 布尔）、`httpdns_endpoint`（只认 `https://…`，默认 `https://223.5.5.5/resolve`）、`httpdns_family`（auto / v4 / v6，默认 auto），三者进 `GLOBAL_KEYS`（设备级，多用户仅管理员能改）；`BOOL_KEYS` 拆出 `SYNC_BOOL_KEYS` 后通用校验照旧（同步开关仍只在 `include_sync` 时认）；`backup_service.SETTING_KEYS` 加 `httpdns_enabled`（endpoint / family 已在 TEXT_KEYS）。
+  - 面板：设置页「DNS 解析（DoH）」卡片（仅管理员可见）：开关、地址族、DoH 地址与保存按钮（`saveHttpdns` → `API.saveNotifyConfig`，前端先校验 https），`app.js` 注册 `save-httpdns` 动作；`i18n-en.js` 15 条英文。
+  - 打包：`backend/aicontrol-backend.spec` hiddenimports 加 `app.services.httpdns`。
+  - 测试：`backend/tests/test_httpdns.py` 13 项（解析 / 地址族 / TTL 与失败缓存 / DoH 响应与失败映射 / rewrite 跳过与改写（端口、IPv6、已有 Host）/ JsonClient 改写成 IP 且 Host + SNI 保留 / DoH 不通回退系统 DNS / 有代理跳过 / 网关直连走 DoH 与有代理不改写 / 设置默认值、严格校验、GLOBAL_KEYS 多用户不改全局）；测试数 1563 → 1576。
+  - 冒烟：新增 `tools/verify_httpdns.py`（照 verify_autostart：临时数据目录起后端 + headless Chrome）：默认配置、4 个非法 PUT 422、设置页卡片与默认值、勾选 + 改 v6 + 改地址保存、面板校验 toast、取消保存、英文界面；**17/17 通过**（截图 `%TEMP%\aicontrol-httpdns-smoke.png`）。headless Chrome 在本机宿主的 Job 对象里需要 `--no-sandbox` 才起得来（见第 7 节）。
+  - 真实核对（REAL-WORLD 第 109 条）：默认 DoH 端点真实查询 `www.codebuddy.cn` → 4 个 A 记录，按解析出的 IP 建连 + Host + `sni_hostname` 保留原域名 → HTTP 200（APISIX）；`copilot.tencent.com` 同样 200。
+  - 提交：`d2072b4`（代码 + 测试 + 冒烟 + spec）、`944a30d`（chore: 忽略 `.workbuddy/` 工具状态目录）、docs 提交见 `git log`。
+- 验证证据：`python -m pytest tests/test_httpdns.py -q` → 13 passed；`tests/test_i18n.py tests/test_settings_global.py tests/test_gateway_quota_probe.py -q` → 21 passed；`-k "backup or settings"` → 116 passed；全量（`NO_PROXY=127.0.0.1,localhost`）**1575 passed / 1 failed（已知 WSL bash 环境项）**，共 1576 项，退出码 1。
+- 未验证 / 遗留：① DoH 只覆盖适配器 `JsonClient`、网关上游 `_attempt`、模型配额探测；通知 / WebDAV 同步 / 代理出口检测 / 官方抽奖等通用服务不改写（口径见 `httpdns.py` 模块头）；② 一个域名解析出多个 IP 时只用第一条（没有轮询 / 故障切换 / 健康探测）；③ DoH 查询自己走 httpx 默认环境（系统代理环境变量能影响 DoH 查询本身），不吃账号绑定的出站代理；④ 未在真实 Windows 桌面壳 / 安卓 / Docker 部署上验证 DoH；⑤ 没有 DNS 记录过期前主动刷新 / 多 DoH 服务竞速。
+- 下一轮计划：4.2 还剩 F43 HTTPDNS 的真实流量验证（真实账号 / 上游故障条件）、F54 IPv4/IPv6 多池、F10 成长中心事件链完整版、F01 真实 AK/SK、F20 真实通知渠道、F11 两类模板、发版相关（F101 / F102 / F103）等；下一轮挑能做的或等用户指定。
 
 ### 第三十三轮（2026-12-21 07:05 起，F106 桌面壳开机自启）
 
@@ -640,6 +657,8 @@
 
 - **D38（2026-12-21，用户「做吧」）** F106 桌面壳开机自启不加 `tauri-plugin-autostart`（面板与后端只走本地 HTTP、壳没开 IPC）：壳把 `current_exe()` 经 `--shell-exe` 传给后端（`AICTRL_SHELL_EXE`），后端 `services/autostart.py` 按系统写**当前用户**的启动项（Windows `HKCU\...\Run\aiControl` = 带引号 exe / Linux `~/.config/autostart/aicontrol.desktop` / macOS `~/Library/LaunchAgents/com.aicontrol.desktop.plist`），只在 `AICTRL_HOST=desktop` 且壳 exe 存在时 available；开关走 `PUT /api/capabilities {"autostart": bool}`（非布尔 422、不可用 422），设置页「桌面能力」卡片复用 `data-cap-flag` change 处理器；`AICTRL_AUTOSTART_RUN_KEY` 是测试 / 冒烟把注册表指到临时子键的钩子（不碰真实 Run 项）。
 
+- **D39（2026-12-21，用户「全部权限」）** F43 补 HTTPDNS（DoH）：默认关闭，设备级设置（`httpdns_enabled` / `httpdns_endpoint` / `httpdns_family` 进 `GLOBAL_KEYS`，多用户仅管理员能改；默认阿里 DNS JSON 接口 `https://223.5.5.5/resolve`，用 IP 访问不依赖系统 DNS）；`auto` = IPv4 优先、没有 A 再问 AAAA，`v4` / `v6` 只用一种；DoH 查询失败 / 超时 / 非 200 / 非 JSON / Status 非 0 / 空记录都回退系统 DNS（DoH 不能让请求直接失败）；记录按 TTL 缓存（30 秒–1 小时），空 / 失败缓存 30 秒；只改写直连（没绑出站代理）请求：适配器 `JsonClient`、网关上游 `_attempt`、模型配额探测；不改通知 / WebDAV / 代理出口检测 / 官方抽奖；把 URL 主机名换成解析出的 IP 建连，Host 头与 TLS SNI / 证书校验仍是原域名（`sni_hostname` 扩展）；一个域名只取第一条 IP，不做轮询 / 多 DoH 竞速；`httpdns_enabled` 只认 JSON 布尔（`BOOL_KEYS` 拆出 `SYNC_BOOL_KEYS` 后照常严格校验）。
+
 ## 7. 已知坑（踩过的，别再踩）
 
 - **全量测试看汇总行与退出码**：`| tail` 会吞掉失败（第一轮教训）。存在「单跑过、全量挂」的用例（别的测试改过日志器 propagate），以全量结果为准，查因改实现，不要改断言敷衍。
@@ -690,6 +709,8 @@
 - **`QoderAdapter.campaigns()` 自己调 `prepare()`**：它不走 `HttpAdapter._guard`（`_guard` 才调 `prepare`），漏了会 `AttributeError: 'QoderAdapter' object has no attribute 'base'`。新加「给接口直接调」的适配器方法要注意这一点。
 
 - **全量跑时 `test_task_stream.py::test_disconnect_reported_over_asgi_stops_before_the_next_item` 偶发超时（第二十二轮踩到）**：`entered.wait(timeout=15)` 等待 B 账号开始执行超时；单文件跑 24 项 3 秒全过，复跑全量通过。该用例走 Mock 适配器、不经过 `HttpAdapter.send` / 入口熔断（`entries` 只在 `HttpAdapter.send` 里用），与本轮无关，是慢机器上的时序偶发。全量里看到它失败时先单独复跑 `python -m pytest tests/test_task_stream.py -q` 确认，别当成本轮代码问题。
+
+- **本机两处环境坑（第三十四轮）**：① Windows 系统代理（本机 `127.0.0.1:17899`）会被 httpx / urllib 自动读到，localhost 用例（`test_pipeline::test_embedded_server`、`test_webhook_receiver::test_ai_control_signed_webhook_received_by_reference_server`）会拿到 502 空 body，跑测试 / 冒烟前设 `NO_PROXY=127.0.0.1,localhost`；② 本机 `tempfile.gettempdir()` 回退到仓库根目录（TEMP 候选目录探测失败），冒烟截图 / 临时目录会落在 cwd，跑完要清掉别提交；在宿主 Job 对象里用 Python `subprocess.Popen` 起 headless Chrome 会以 `0x80000003` 立即退出，冒烟给 Chrome 加 `--no-sandbox` 即可（仅本机冒烟脚本用）。
 
 ## 8. 每轮收工清单
 

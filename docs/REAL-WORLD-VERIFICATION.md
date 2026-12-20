@@ -586,6 +586,12 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - `cargo check`（dev，56.89s）与 `cargo test`（2 passed）通过——`main.rs` 只加了 `--shell-exe` 启动参数（`current_exe()`）；没加 `tauri-plugin-autostart`。
     - 未验证：Linux `.desktop` / macOS plist 只测了文件读写（`tests/test_autostart.py`），没在真机登录会话里看是否被桌面环境 / launchd 拉起；没打安装包实测安装后的壳 + 自启整条链路（冒烟用假壳 exe + 假注册表子键验证的是后端与面板）；Windows 上真实 `HKCU\...\Run\aiControl` 项没写入（只用测试子键）。
 
+109. **F43 补 HTTPDNS（DoH）解析切换（第三十四轮，真实 DoH + TLS 直连）**（2026-12-21）：
+    - 默认 DoH 端点 `https://223.5.5.5/resolve`（httpx 直连、`trust_env=False`）：`GET ?name=www.codebuddy.cn&type=A` → `Status 0`，4 条 A 记录（111.2.133.71 / 112.13.210.71 / 39.173.157.69 / 39.174.179.6）；`copilot.tencent.com` → 4 条 A 记录（39.174.179.6 / 111.2.133.71 / 112.13.210.71 / 39.173.157.69）。
+    - 走适配器同一套 `httpdns.rewrite`（启用开关 + 默认端点）：URL 主机名换成第一条解析 IP、`Host` 头写回原域名、HTTPS 带 `extensions={"sni_hostname": <原域名>}`，用 httpx 真实 TLS 连接（系统证书校验，`trust_env=False`）：`https://www.codebuddy.cn/` → HTTP 200（3,397 字节，`server: APISIX/3.9.1`）；`https://copilot.tencent.com/` → HTTP 200（3,397 字节，同 server）。「按 IP 建连 + 原域名 SNI / Host」在真实 TLS 上可用。
+    - 浏览器冒烟 `tools/verify_httpdns.py`：**17/17 通过**（设置页卡片、默认关闭 / auto / 默认地址、非法 PUT 422、勾选保存 / 取消、面板 https 校验 toast、英文界面；截图 `%TEMP%\aicontrol-httpdns-smoke.png`）。单测 `tests/test_httpdns.py` 13 项。
+    - 未验证：没有在真实账号的签到 / 余额 / 网关请求上强制走 DoH（只做了匿名 GET 首页的 TLS 直连）；没验证系统 DNS 被污染 / 失效时的实际切换效果；多 IP 只取第一条（无轮询 / 故障切换）；真实 Windows 桌面壳 / 安卓 / Docker 部署下没验；DoH 查询本身走 httpx 默认环境（系统代理环境变量会影响它）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -663,6 +669,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 F19 补二 Loomy 邀请码面板展示（第三十一轮）：浏览器冒烟 14/14 但数据来自本机假 Loomy 端点（`points_base` / `workspace_base` 覆盖）；真实 Loomy 账号的邀请码响应仍未核对；其它平台不显示这一块（没有只读邀请码接口事实）。
 - 2026-12-21 F94 Windows DPAPI 保护 `.secret.key`（第三十二轮）：只在当前 Windows 用户下验证（拷贝 + 真实数据目录）；换 Windows 用户 / 机器时 DPAPI 解不开的路径只靠 `SecretKeyError` 文案与 doctor 检查保证，没有真的换用户 / 换机器试；Linux / macOS / Android 仍是明文密钥文件（没有 OS 凭据保护）。
 - 2026-12-21 F106 桌面壳开机自启（第三十三轮）：浏览器冒烟 12/12 用的是假壳 exe 路径 + 测试用注册表子键；没在真实安装的桌面壳上验证（没重新打包），也没在 Linux / macOS 真机登录会话里看 autostart 是否被拉起；旧壳（不传 `--shell-exe`）下设置页不显示开机自启这一块只由后端测试覆盖。
+- 2026-12-21 F43 补 HTTPDNS（DoH）（第三十四轮）：真实 DoH + TLS 直连只验证了两个域名根路径的匿名 GET（HTTP 200）；没有在真实账号的签到 / 余额 / 网关请求上强制走 DoH，也没验证系统 DNS 失效 / 被污染时的切换效果；多 IP 只取第一条（无轮询 / 故障切换）；真实桌面壳 / 安卓 / Docker 部署下没验；浏览器冒烟 17/17 的 DoH 配置保存走 `/api/notify/config`，冒烟本身不联网查询 DoH。
 
 ## 记录模板
 
