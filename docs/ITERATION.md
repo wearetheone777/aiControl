@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第十七轮：MiniMax 凭据快照过期自动从客户端 authFile 同步，详见第 5 节第十七轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1460 项**
-- 本机复跑（2026-12-20 第十七轮，PowerShell）：**1459 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1460 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十七轮（`REAL-WORLD-VERIFICATION.md` 第 55–93 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第十八轮：F06 档期展示——Qoder 活动档期，详见第 5 节第十八轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1463 项**
+- 本机复跑（2026-12-20 第十八轮，PowerShell）：**1462 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1463 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十八轮（`REAL-WORLD-VERIFICATION.md` 第 55–94 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -75,6 +75,8 @@
 
 - [x] **MiniMax 凭据快照过期自动从客户端 authFile 同步** — P1 / S — 已完成（2026-12-20，第十七轮，用户问「我的 minimax 好着呢，为何不能导入呢」后做的）：`minimax._sync_from_client()` 只读 `authFile`（`local.read_minimax`）取客户端最新令牌并挂 `credential_update`；`_request_checked` 401 时先试它再 `_refresh()`；`_probe` / `_checkin` 的令牌快到期预检也先试它。`tests/test_minimax.py` 新增 3 项 + 真实数据核对（REAL-WORLD 第 93 条）。
 
+- [x] **F06 补 Qoder 活动档期展示** — P2 / S — 已完成（2026-12-20，第十八轮）：`qoder.campaigns()` 读 `/sash/api/v1/me/campaigns` 归一化成档期行（起止日期 UTC+8、actionType、claimStatus、奖励、是否在档期），note 带「每日 10:00（UTC+8）刷新 / 国际版限领」；`GET /api/accounts/{id}/campaigns`；账号详情弹窗加「活动档期」表格。`tests/test_adapters.py` 2 项 + `tests/test_p1.py` 1 项 + 真实账号浏览器核对（REAL-WORLD 第 94 条）。F06 的「国际版多账号自动按顺序轮换」仍未做。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -87,6 +89,21 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第十八轮（2026-12-20 22:54 起，F06 档期展示：Qoder 活动档期）
+
+- 背景：用户说「继续推进 1 小时后汇报」。上一轮的下一轮计划就是 F06（Qoder 国际版每日限一账号的风控处理与档期月历）。「国际版多账号自动按顺序轮换」要按设备协调、风险大，本轮先做口径清楚、只读的「档期展示」。
+- 完成：
+  - `backend/app/adapters/qoder.py`：新增 `_day()`（UTC+8 秒级时间戳 → YYYY-MM-DD）与 `campaigns()`——走 checkin 同一个 `GET /sash/api/v1/me/campaigns`（`_fetch()`，401 时照旧 refresh 一次），把**所有**活动（含非 CLAIM_BENEFIT 的 VIEW_DETAILS）归一化成 {key, action, status, start_at, end_at, amount, active}（active = 现在在 startAt..endAt 之间），按开始日期排；`note` 写「每日 Credits 活动 10:00（UTC+8）刷新」，国际版再带「每台设备每天限领一个账号」。方法自己先 `prepare()`（接口直接调它，不走 `_guard`）；凭据不可用 / 401·403 / HTTP 错都回 `{"ok": False, "supported": True, "error": ...}`。
+  - `backend/app/api/accounts.py`：新增 `GET /api/accounts/{account_id}/campaigns`（只读；账号不存在 404；没有 `campaigns()` 的平台回 `supported: false`）。
+  - 面板：`frontend/dist/js/pages/accounts.js` 的账号详情弹窗多一块「活动档期」表格（活动 / 类型 / 开始 / 结束 / 状态 / 奖励；不在档期的显示「不在档期」），数据来自 `API.accountCampaigns(id)`（`api.js` 新增）。
+  - `backend/tests/test_adapters.py` 新增 2 项（档期归一化：在档期 / 已结束 / 未开始、日期按 UTC+8、奖励；intl 备注与 401 错误）、`tests/test_p1.py` 新增 1 项（接口：没有 campaigns() 的平台 supported=false、有就原样透传、账号不存在 404）。
+  - 真实账号核对（真实库临时拷贝 + 真实 Qoder 上游 + headless 浏览器）：#9 的 API 返回 ok，2 个活动（act-20261130-824：2026-12-01~2026-12-31 CLAIMED；act-20261203-279：2026-12-03~2026-12-22 CLAIMABLE，都是 VIEW_DETAILS），note「每日 Credits 活动 10:00（UTC+8）刷新」；浏览器点开 #9「明细」，弹窗里「活动档期」表格渲染出这两行与日期。
+  - 文档：BACKLOG（F06 写清档期展示已做、轮换未做；测试数 1463）、README（1463 项）、REAL-WORLD 第 94 条、本文件第 3/4/5/6/7 节。
+- 提交：`9d052d2`（F06 活动档期），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`pytest tests/test_adapters.py -q -k qoder` → 19 passed；`pytest tests/test_p1.py -q -k campaigns` → 1 passed；浏览器核对见上；全量 **1462 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1。
+- 未验证 / 遗留：**国际版多账号自动按顺序轮换没做**（要按设备协调，本轮没碰）；「每月档期月历」没做成月历网格，是活动列表（起止日期）；其它平台没有活动档期接口（supported=false）。
+- 下一轮计划：继续 4.x 里能用真实数据推进的 🟡 项。
 
 ### 第十七轮（2026-12-20 22:45 起，MiniMax 凭据快照过期自动从客户端同步）
 
@@ -343,6 +360,7 @@
 
 - **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
 
+- **D23（2026-12-20）** F06 的档期展示放账号详情弹窗（「活动档期」表格），数据走 Qoder 现有的 `/me/campaigns`（与 checkin 同一个接口）；活动档期只读展示、不参与签到调度。国际版「多账号按顺序轮换」未做、等有明确设计再做。
 - **D22（2026-12-20）** MiniMax 的库内快照会落后于客户端（accessToken 12 小时、客户端持续续期并轮换 refreshToken）：401 或令牌快到期时先只读账号的 `authFile`（`local.read_minimax`）拿客户端最新令牌重试、`credential_update` 写回账号库，再轮到自己 `_refresh()`；不去写客户端文件，避免两边同时轮换。
 - **D21（2026-12-20）** Trae 的逐包来自 `user_entitlement_pack_list` 里有 `quota.credits_limit` 的条目（没有额度的免费功能权益不算包，与 `_balance_points` 同口径）；`expire_time` 转成配置时区的 YYYY-MM-DD；`package_type` 用 `group_name`（每日签到 / 每月登录积分）、`product` 用 `display_desc`。MiniMax 没有公开的余额接口，真实令牌过期时不去刷新试探（轮换 refresh_token 会伤到用户真实凭据）。
 - **D20（2026-12-20）** Qoder 的余额 / 逐包按 `/sash/api/v2/me/usage` 的 `qoderUsage` 来：余额 = `userQuota.remaining` + `addOnQuota.remaining`，两个桶作积分包（`user_quota` / `addon_quota`；全 0 的桶不算包）；`expiresAt` / `refreshAt`（9999 年）不当到期日；平台没给真实到期日就不编。
@@ -395,6 +413,8 @@
 - **Trae 积分包的真实形状（F31 补）**：`user_entitlement_pack_list[i]` 的积分额度在 `entitlement_base_info.quota.credits_limit`、已用在 `usage.credits_amount`、到期 `expire_time`（秒）、开始 `entitlement_base_info.start_time`；「免费」这类条目没有 credits_limit，不是积分包；`usage_summary.total_amount/consumed_amount` 是总账，别拿包合计覆盖 balance。
 
 - **MiniMax 凭据快照过期（第十七轮）**：库里存的 accessToken 12 小时就过期，MiniMax Code 客户端自己续期后会轮换 refreshToken，库里那份就 401 invalid access token——这不代表账号坏了。适配器现在会在 401 / 快到期时先读 `authFile` 拿新令牌；测试里 `CRED` 没有 authFile → 照旧走 refresh 逻辑（新用例在 test_minimax.py 末尾）。
+
+- **`QoderAdapter.campaigns()` 自己调 `prepare()`**：它不走 `HttpAdapter._guard`（`_guard` 才调 `prepare`），漏了会 `AttributeError: 'QoderAdapter' object has no attribute 'base'`。新加「给接口直接调」的适配器方法要注意这一点。
 
 ## 8. 每轮收工清单
 

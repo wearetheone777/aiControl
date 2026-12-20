@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 1460 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels / verify_quota_card / verify_inbound / verify_quota_probe） |
+| 测试 | 1463 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels / verify_quota_card / verify_inbound / verify_quota_probe） |
 
 ---
 
@@ -82,7 +82,7 @@
 | F03 | 客户端定位配置补齐：豆包工作 / AS Studio / AutoClaw / CodeArts GUI | 🟡 部分 | TraeWorkAssistant、CreditDaddy | P1 | M | 参考实现里都有对应界面描述；补齐 `app/channels/specs/` 与定位验证工具 |
 | F04 | 更多平台：ZCode（智谱 CLI）、mirasim、妙手、ModelScope、讯飞 Loomy、Kimi Code、QwenWork | ❌ | CreditDaddy、TraeWorkAssistant | P2 | L | 先做"余额/额度监控 + 保活"只读模式，有签到接口的（ZCode 活动领取）再做签到 |
 | F05 | 平台 × 版本双域模型：同一平台国内/国际双池与独立账号库 | ✅ 网关三档跨域策略 + 账号页按版本筛选已做（2026-12-19）；账号表不单列 `edition` 列，版本仍从凭据的 `edition` / 国际域名读 | yreidev、NextAgentX | P1 | M | 账号本来就是一行一个登录态，国际版账号在自己的凭据里带 `edition=intl` 或国际站域名，等于已经有了独立账号库；这一轮补的是**网关侧怎么用**：`pool.edition_of`（`edition=intl` 或 `workbuddy.ai` 域名 → 国际版，读不出来按国内版）、`candidates` 按 `gateway_cross_domain` 过滤——`merge` 混池（老行为、默认）/ `cn_first` 国内有可用账号就只用国内、全冷却或失效才回落国际 / `off` 国际账号根本不进池；候选与账号池健康都带 `edition`，面板给国际账号标「国际版」。设置项走 `/api/gateway`，面板「调度设置」里有下拉。验收：`tests/test_gateway.py` 6 项 + 浏览器冒烟 8 项（REAL-WORLD 第 66 条）。**账号页按版本筛选（2026-12-19 补）**：`account_overview` 带 `edition`（和 `pool.edition_of` 同一口径），账号页筛选条多一个「全部版本 / 国内版 / 国际版」下拉（中英文都有），和其它筛选（搜索 / 状态 / 分组 / 标签）一起生效、清除筛选时一并复位。验收：`tests/test_p1.py` 1 项（国内号 / 国际号 / 国际站域名 / 演示号）+ 浏览器冒烟 4 项（REAL-WORLD 第 79 条） |
-| F06 | Qoder 国际版每日限一账号的风控处理与档期月历 | 🟡 已提示限领 | TraeWorkAssistant、88lin | P2 | S | 面板展示每月档期/刷新时间；国际版多账号时自动按顺序轮换 |
+| F06 | Qoder 国际版每日限一账号的风控处理与档期月历 | 🟡 已提示限领；**档期展示已做（2026-12-20，第十八轮）**：Qoder 账号详情多一块「活动档期」——`qoder.campaigns()` 读 `/sash/api/v1/me/campaigns`（checkin 用的同一接口），列出所有活动的 campaignKey / actionType / 起止日期（UTC+8）/ claimStatus / 奖励 / 是否在档期，并注明「每日 Credits 活动 10:00（UTC+8）刷新；国际版每台设备每天限领一个账号」；接口 `GET /api/accounts/{id}/campaigns`（其它平台 supported=false）。**未做：国际版多账号时自动按顺序轮换**（要按设备协调，先不碰）。验收：`tests/test_adapters.py` 2 项 + `tests/test_p1.py` 1 项 + 真实账号浏览器核对（REAL-WORLD 第 94 条） | TraeWorkAssistant、88lin | P2 | S | 面板展示每月档期/刷新时间；国际版多账号时自动按顺序轮换 |
 | F07 | Token Harbor / 小米 MiMo / River AI / ModelScope / LongCat / Meoo 等"会话即额度"站点的通用 Cookie 捕获框架 | ❌ | CreditDaddy | P2 | M | 配置驱动的网页会话捕获 + 到期提醒；只做只读额度监控 |
 | F08 | 自定义平台模板扩展：从 HAR / 浏览器录制生成模板 | 🟡 HAR 导入已做（2026-12-19）；「浏览器录制」没做（HAR 本来就能从开发者工具导出，不再单列） | qd-today/qd、BingLi37 | P2 | M | 做法：`services/har_import.py` + `POST /api/platforms/har-import`（只猜不存，保存仍走原接口、由人过目后提交）；设置页「新建自定义平台」里选 HAR 文件 → 按地址关键词挑出签到（地址带 sign_in / checkin / claim 的写入请求，没有才退回只读的 GET 并提示核对）、查余额 / 查登录态（返回 JSON 里带数字余额字段的 GET）三个请求；凭据换成占位符（`Authorization: Bearer {token}`、`Cookie: {cookie}`、`X-Api-Key` 一类、查询串 / 请求体里名字像凭据的参数），凭据字段自动列出；认不出名字但一眼像密钥的请求头不带进草稿、在 notes 里说明；非标准 HTTPS 端口保留在 `base_url`，Referer 去掉查询串 / 片段 / 账号信息；从响应里认出余额字段与「到账多少」的取值路径，按 success / code / message 给成功条件；请求体里当天的日期 / 时间戳换成 `{date}` / `{unix}`；只看出现最多的主机、只读前 3000 条、丢掉统计参数。验收：`tests/test_har_import.py` 15 项（合成 HAR，含「草稿里没有 HAR 里的凭据值」「草稿原样通过保存校验」「8443 端口与 Referer」）；真实浏览器 6 项（REAL-WORLD 第 76 条）。未验证：真实站点的 HAR 里猜得准不准（只有合成样本） |
 
