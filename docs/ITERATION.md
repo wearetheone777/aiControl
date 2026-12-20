@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第十四轮：F31 补 WorkBuddy 积分包逐包明细，详见第 5 节第十四轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1453 项**
-- 本机复跑（2026-12-20 第十四轮，PowerShell）：**1452 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1453 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十四轮（`REAL-WORLD-VERIFICATION.md` 第 55–90 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第十五轮：F31 补 Qoder 余额与逐包，详见第 5 节第十五轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1456 项**
+- 本机复跑（2026-12-20 第十五轮，PowerShell）：**1455 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1456 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十五轮（`REAL-WORLD-VERIFICATION.md` 第 55–91 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -69,6 +69,8 @@
 
 - [x] **F31 补 WorkBuddy 积分包逐包明细** — P1 / M — 已完成（2026-12-20，第十四轮，用户说「继续」）：`workbuddy._balance()` 读 `/billing/meter/get-user-resource-summary` 的 `data.Packages`，`_packages()` 归一化成统一积分包形状（total/left/used/frozen、product=PackageCode、unit、status），经既有 `points_detail()` 走积分中心 / 账号详情已有的积分包表格；`total_points/used_points/is_subscribed` 一并给。真实账号（只读拷贝）实测 3 个包 / 2 个未用完；平台没给到期日与类型（显示「—」）。`tests/test_adapters.py` 新增 2 项 + 真实联调（REAL-WORLD 第 90 条）。
 
+- [x] **F31 补 Qoder 余额与逐包** — P1 / M — 已完成（2026-12-20，第十五轮，用户说「继续」）：`qoder._balance()` 读 `GET /sash/api/v2/me/usage` 的 `qoderUsage`（余额 = userQuota.remaining + addOnQuota.remaining），`_quota_packages()` 把 userQuota / addOnQuota 归一化成积分包（`user_quota` / `addon_quota`，全 0 的桶不算、没有到期日）；补上了 Qoder 之前声明了 balance 能力却没有实现的缺口。`frontend/dist/js/pages/credits.js` 加两个包类型标签 + `i18n-en.js` 2 条。`tests/test_adapters.py` 新增 3 项；真实账号联调（REAL-WORLD 第 91 条）：CN 余额 0 无包、国际版 1185（addOn 1200/15/1185）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -81,6 +83,21 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第十五轮（2026-12-20 22:00 起，F31 补 Qoder 余额与逐包）
+
+- 背景：用户说「继续」。接着 F31 剩的 Qoder / MiniMax：PLAN 里记着 Qoder 有 `GET /sash/api/v2/me/usage`。用真实账号（临时拷贝、只读）调了一次看形状。
+- 完成：
+  - `backend/app/adapters/qoder.py`：新增 `USAGE_PATH` 与 `_quota_packages(usage)`——把 `qoderUsage.userQuota`（套餐额度）与可选的 `addOnQuota`（加量包）归一化成统一积分包形状（total/used/left 两位小数、package_type=user_quota/addon_quota、unit、status=active/exhausted，expire_at 留空）；实现 `_balance()`：GET usage，401/403 → `_auth_error`、429/5xx → `_rate_limited`、没 `qoderUsage` → failed；余额 = userQuota.remaining + addOnQuota.remaining，detail 带 packages / total_points / used_points。原先 Qoder 声明了 balance 能力却没有实现（调用回 no_entry「Qoder 没有余额接口」），现在补上了，积分中心的余额与积分包表格直接可用。
+  - `frontend/dist/js/pages/credits.js`：`RP_PACKAGE_TYPE` 加 `user_quota: '套餐额度'`、`addon_quota: '加量包'`；`frontend/dist/js/i18n-en.js` 补 2 条英文。
+  - `backend/tests/test_adapters.py` 新增 3 项：intl 形状（addOnQuota 1200/15/1185 → balance 1185、total 1200、used 15、一个 active 包）、CN 全 0 形状（ok 余额 0、无包、packages_supported False）、401/429/坏响应。
+  - 连带修测试：Qoder 现在真的会走 `balance()`——`checkin_service.run_checkin` 签到前会先调 `adapter.balance()` 取签到前积分，原来只预设了 campaigns 的 Qoder 测试 Fake 在全量里报「未预设的请求：GET …/sash/api/v2/me/usage」（test_checkin_window 4 项、test_checkin_flow 1 项）；`tests/test_checkin_window.py` 的 `route()` 给 usage 加了零额度默认回放，`tests/test_checkin_flow.py` 那一个 Fake 也补了同样的回放。
+  - 真实数据联调（真实库临时拷贝、只读、用完已删）：#9 Qoder CN → ok、balance 0、无积分包；#10 Qoder 国际版 → ok、balance 1185、addon_quota 1200/15/1185 active。
+  - 文档：BACKLOG（F31 写清 Qoder 已接、MiniMax 仍待补；测试数 1456）、README（1456 项）、REAL-WORLD 第 91 条、本文件第 3/4/5/6/7 节。
+- 提交：`a9c184e`（Qoder 余额与逐包）、`106141f`（Qoder 签到回放 Fake 补 usage 路由），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`python -m pytest tests/test_adapters.py -q -k qoder` → **17 passed**（含新增 3 项）；`tests/test_checkin_window.py tests/test_checkin_flow.py` → 27 passed；真实账号联调见上；全量第一次 **1450 passed / 6 failed**（1 个已知 WSL bash 环境项 + 5 个上面说的 Qoder balance 连带测试，当时 %TEMP%\aic_full_round15.log），补完 Fake 回放后再跑 **1455 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1（共 1456 项）。
+- 未验证 / 遗留：MiniMax 没有余额接口（capabilities 只有 probe/checkin），逐包没做；Qoder 的余额是「remaining 之和」的口径（套餐额度 + 加量包），CN 账号 userQuota 全 0 / isQuotaExceeded=True 时显示 0 分；`expiresAt`/`refreshAt` 是 9999 年的「永久」值，没当到期日用；积分中心的 Qoder 积分包表格没在浏览器里点过（接口层与真实数据验过）；`_with_balance`（签到后回填余额）没加到 Qoder 的签到成功路径。
+- 下一轮计划：F31 只剩 MiniMax（没有余额接口，得先看有没有别的公开接口）；或 F06 Qoder 档期月历（已探到真实 campaigns 的 startAt/endAt 形状，但没有每日 Credits 活动时的展示要再想）。
 
 ### 第十四轮（2026-12-20 21:45 起，F31 补 WorkBuddy 积分包逐包明细）
 
@@ -297,6 +314,7 @@
 
 - **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
 
+- **D20（2026-12-20）** Qoder 的余额 / 逐包按 `/sash/api/v2/me/usage` 的 `qoderUsage` 来：余额 = `userQuota.remaining` + `addOnQuota.remaining`，两个桶作积分包（`user_quota` / `addon_quota`；全 0 的桶不算包）；`expiresAt` / `refreshAt`（9999 年）不当到期日；平台没给真实到期日就不编。
 - **D19（2026-12-20）** 积分包逐包明细沿用百度搭子那套统一字段（`total/left/used/expire_at/start_at/package_type/source/product/status`），平台没给的字段留空、不编：WorkBuddy 的 resource-summary 没有到期日 / 类型，就不补 `expire_at` / `package_type`（前端显示「—」），包号放 `product`、单位与冻结量作为附加字段 `unit` / `frozen`。真实响应形状以真实账号联调为准（REAL-WORLD 第 90 条），回放用例照真实形状写。
 - **D18（2026-12-20）** F53 补的主动模型配额探测是唯一「会发真实对话请求」的手动动作：只由人点（面板按钮先 confirm）或显式调 `POST /api/gateway/pool-health/{id}/probe-models` 触发，不挂调度、不进自动回归（回放用假上游）、不写 `gateway_usage`、不发通知；每个模型只发 `max_tokens=1` 一句 "hi"；结论只走既有那套模型冷却（`pool.on_upstream_error(..., model=...)` / `pool.note_success`），模型名 / 参数错（11102 等）与网络错不改冷却。
 
@@ -338,6 +356,10 @@
 - **WorkBuddy 积分包的真实形状（F31 补）**：`get-user-resource-summary` 的 `data.Packages[i]` 是 CycleTotalCapacity / CycleRemainCapacity / CycleUsedCapacity / CycleFrozenCapacity / CapacityUnit / TotalCount / PackageCode，**没有到期日与类型**；`data.CreditGroups` 是按 Kind 聚合（plan_base / plan_bonus / addon / benefit），跟 Packages 没有逐条对应关系，别拿来当包类型。真实数值是浮点字符串/数字混着来（`_num` 统一转），四舍五入到 2 位后再加总。
 
 - **test_task_stream 的两个用例曾经漏带 `clock`（时段性失败，第十四轮修）**：`test_stream_events_match_what_the_sync_run_returns` / `test_an_aborted_run_still_schedules_the_retry_of_what_is_pending` 算的补跑时间依赖 `config.now()`，而当天 22:00（`DEFAULT_DEADLINE`）之后 `plan_retry` 返回 None；同一个文件里早有 `clock` fixture（固定 08:00），这两项漏了。以后写依赖「今天几点」的用例要么带 clock，要么 22:00 之后再跑一遍全量。
+
+- **Qoder usage 的真实形状（F31 补）**：`GET /sash/api/v2/me/usage` → `qoderUsage.{userQuota, addOnQuota}` 各是 {total, used, remaining, percentage, unit}（credits），`expiresAt` / `refreshAt` 是 253402214400000 ms（9999 年，等于永久）；CN 账号实测 userQuota 全 0 且 isQuotaExceeded=True，国际版账号有 addOnQuota（1200/15/1185）——别把「全 0」当失败，也别当包放进表格。
+
+- **Qoder 有了 balance 之后，签到流程的 Qoder 测试 Fake 要带 usage 路由（F31 补）**：`checkin_service.run_checkin` 签到前会调一次 `adapter.balance()`；`test_checkin_window.py` 的 `route()` 里已给它 `setdefault` 一份零额度 `/sash/api/v2/me/usage` 回放，`test_checkin_flow.py` 的那个 Fake 也内联了同样的；以后新写走 Qoder 签到流程的回放用例，Fake 里要带这条路由，否则报「未预设的请求」。
 
 ## 8. 每轮收工清单
 

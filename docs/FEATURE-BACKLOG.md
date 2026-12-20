@@ -63,7 +63,7 @@
 | 多用户 | single / multi 模式、登录页、管理员页、审计日志、owner 隔离、开放注册、孤儿数据管理；Docker 镜像与 compose |
 | 数据与运维 | doctor 自检、口令加密跨机备份（导出预览 + 可选不含凭据）、定时自动备份与一键还原、加密备份导入预览（含网关 Key / 路由 / 设置计数）、诊断包导出、存储占用与清理、运行日志页（写盘前脱敏）、截图留证、CLI（scan/import/probe/checkin/doctor） |
 | 端形态 | Tauri 2 桌面（Windows/macOS/Linux）、Chaquopy Android APK、浏览器模式、Docker |
-| 测试 | 1453 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels / verify_quota_card / verify_inbound / verify_quota_probe） |
+| 测试 | 1456 项 pytest（2026-12-20）、真浏览器冒烟脚本（verify_panel / verify_docker / verify_p0 / verify_p1 / verify_p14 / verify_multi_settings / verify_channels / verify_quota_card / verify_inbound / verify_quota_probe） |
 
 ---
 
@@ -117,7 +117,7 @@
 | # | 功能 | 状态 | 来源 | 优先级 | 工作量 | 说明 / 验收 |
 |---|---|---|---|---|---|---|
 | F30 | 积分看板升级：KPI / 趋势 / 日热度 / 到期日历分平台互不混装 | ✅ 积分页新增三块：分平台概览（每个平台的账号数 / 已知余额合计 / 近 N 天积分进出 / N 天内将过期积分与最近过期日，点卡片只看该平台的账号）、近 30 天每日积分进出柱状图（获得与消耗各自按最大值缩放）、未来 60 天到期日历（红 ≤ 7 天 / 橙 ≤ 30 天 / 浅色 31–60 天，悬停看当天哪些账号的积分过期）；`GET /api/credits/by-platform?days=`，口径与余额趋势一致（不含回收站与演示账号），没有快照的账号单独计数、不按 0 冒充。「月底清零」的专门日历视图未单独做 | TraeWorkAssistant、NextAgentX | P1 | M | 2026-12-19 完成，tests/test_credits_platform.py 4 项，真实浏览器核对渲染与卡片筛选 |
-| F31 | 积分包逐包明细（Qoder / WorkBuddy / MiniMax 套餐余量与到期） | 🟡 百度搭子已完整接入并在积分中心 / 账号详情渲染积分包表格与逐笔流水（F110）；Trae 已带总额/已用；**WorkBuddy 已接逐包（2026-12-20，第十四轮）**：`workbuddy._balance()` 读 resource-summary 的 `data.Packages` 归一化成积分包（total/left/used/frozen、product=PackageCode、unit、status=active/exhausted），经既有 `points_detail()` 在积分中心 / 账号详情的积分包表格渲染（前端没改）；真实账号实测 3 个包（2 个还有余额、1 个用完，包余量合计与 `TotalCredits` 对得上），平台没给到期日 / 类型（显示「—」）；Qoder / MiniMax 待补逐包接口。验收：`tests/test_adapters.py` 新增 2 项 + 真实账号联调（REAL-WORLD 第 90 条） | TraeWorkAssistant、CreditDaddy | P1 | M | 读平台 resource-summary 的 packages 字段，展示「今日 / 长期 / 赠送包」三腿 |
+| F31 | 积分包逐包明细（Qoder / WorkBuddy / MiniMax 套餐余量与到期） | 🟡 百度搭子已完整接入并在积分中心 / 账号详情渲染积分包表格与逐笔流水（F110）；Trae 已带总额/已用；**WorkBuddy 已接逐包（2026-12-20，第十四轮）**：`workbuddy._balance()` 读 resource-summary 的 `data.Packages` 归一化成积分包（total/left/used/frozen、product=PackageCode、unit、status=active/exhausted），经既有 `points_detail()` 在积分中心 / 账号详情的积分包表格渲染（前端没改）；真实账号实测 3 个包（2 个还有余额、1 个用完，包余量合计与 `TotalCredits` 对得上），平台没给到期日 / 类型（显示「—」）；**Qoder 已接余额与逐包（2026-12-20，第十五轮）**：`qoder._balance()` 读 `GET /sash/api/v2/me/usage` 的 `qoderUsage`——余额 = `userQuota.remaining` + `addOnQuota.remaining`，两个桶归一化成积分包（package_type=`user_quota` / `addon_quota`，全 0 的桶不算包；`expiresAt` / `refreshAt` 是 9999 年的永久值 → expire_at 留空）；真实账号实测：CN 账号余额 0（无包）、国际版账号余额 1185（addOnQuota 1200/15/1185）。积分中心 / 账号详情的 `RP_PACKAGE_TYPE` 加「套餐额度 / 加量包」两个标签。验收：`tests/test_adapters.py` 新增 3 项（Qoder）+ 2 项（WorkBuddy）+ 真实账号联调（REAL-WORLD 第 90、91 条）；MiniMax 仍待补（没有 balance 接口） | TraeWorkAssistant、CreditDaddy | P1 | M | 读平台 resource-summary 的 packages 字段，展示「今日 / 长期 / 赠送包」三腿 |
 | F32 | 用量与限流透视：账号 × 模型限流状态、冷却倒计时、余额护栏提示 | ✅ 网关页「账号池健康」面板：每个网关池账号一行——状态（可用 / 冷却中 / 忙碌 / 余额不足 / 缺凭据 / 登录失效 / 账号受限 / 已停用）、余额与保留阈值、冷却原因 + 恢复倒计时 + 下次测活 ETA、在途并发 / 上限、近 7 天成功率 / 平均延迟、最近一次失败码与原因；`GET /api/gateway/pool-health`，多用户按 owner 隔离；每行可「测活」或「解除冷却」（见 F53） | NextAgentX、yreidev | P1 | M | 2026-12-18 完成，tests/test_gateway_health.py 8 项 |
 | F33 | 网关用量按模型/账号的 P50/P95 与费用估算 | ✅ | yreidev | — | — | 已有 P50/P95；费用估算可按平台积分倍率补 |
 | F34 | 积分规则估算更精确：Qoder 当日窗口、MiniMax 30 天、WorkBuddy 月底清零 | ✅ | 88lin、zaoba | — | — | 已实现 |

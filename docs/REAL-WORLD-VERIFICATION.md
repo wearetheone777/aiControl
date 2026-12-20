@@ -482,6 +482,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：`tests/test_adapters.py` 新增 2 项（`test_workbuddy_points_detail_exposes_packages_from_resource_summary`：归一化、四舍五入、按余量排序、active/exhausted、expire_at 留空、balance 的 total/used 为包合计；`test_workbuddy_balance_without_packages_keeps_old_detail`：没 Packages 的响应保持旧行为），`-k workbuddy` 16 项通过。
     - 未验证：Qoder / MiniMax 的逐包接口没做（没探它们的包接口形状）；Trae 仍只有总额/已用；WorkBuddy 平台没给到期日 / 类型（面板显示「—」与包号）；浏览器核对是一次性 CDP 脚本（没进仓库）。
 
+91. **F31 补 Qoder 余额与逐包（第十五轮，真实账号）**（2026-12-20 22:00–22:15，真实库临时拷贝 + 真实 Qoder 上游只读）：
+    - 发现：`GET /sash/api/v2/me/usage` 真实返回 `qoderUsage.userQuota`（CN 账号全 0、isQuotaExceeded=True）与可选的 `addOnQuota`（国际版账号 total 1200 / used 15 / remaining 1185 / unit credits）；`expiresAt` / `refreshAt` 是 253402214400000（9999 年，等于永久）。之前 Qoder 声明了 `balance` 能力却没有 `_balance` 实现（积分详情回 no_entry）。
+    - 实现：`qoder._balance()` GET usage（401/403→`_auth_error`、429/5xx→`_rate_limited`、没 `qoderUsage`→failed）；余额 = userQuota.remaining + addOnQuota.remaining；`_quota_packages()` 把两个桶归一化成积分包（package_type=user_quota/addon_quota、全 0 的桶不算、expire_at 留空）；detail 带 total_points/used_points。前端只加了 `RP_PACKAGE_TYPE` 两个标签（套餐额度 / 加量包）+ 2 条英文。
+    - 真实账号实测（临时拷贝、只读）：#9 Qoder CN → ok、balance 0、无积分包；#10 Qoder 国际版 → ok、balance 1185、total 1200、used 15、一个 active 的 addon_quota 包。
+    - 单测：`tests/test_adapters.py` 新增 3 项（intl 形状走 points_detail、CN 全 0 形态、401/429/坏响应），`-k qoder` 17 项通过。
+    - 未验证：MiniMax 没有余额接口、没做；Qoder 的积分包表格没在浏览器里点过（只验了接口与真实数据）；签到成功后的 `_with_balance` 没加到 Qoder。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
