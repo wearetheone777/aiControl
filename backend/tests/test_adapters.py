@@ -701,6 +701,9 @@ def test_trae_points_detail_exposes_packages_from_entitlement_list():
     assert (pk[1]["expire_at"], pk[1]["start_at"]) == ("2026-12-23", "2026-11-22")
     assert (pk[1]["total"], pk[1]["used"], pk[1]["product"]) == (100.0, 97.29, "签到奖励")
     assert detail["active_package_count"] == 2 and len(detail["packages"]) == 3
+    # F31 补：按到期日聚合未用完的包（point_expiries 要整数分），交给 register_expiry 做真实过期提醒
+    assert detail["expiries"] == [{"expire_at": "2026-12-23", "points": 3},
+                                  {"expire_at": "2026-12-31", "points": 500}]
 
 
 def test_points_detail_marks_platforms_without_balance_as_no_balance():

@@ -121,6 +121,17 @@ def _packages(reply) -> list[dict]:
     return out
 
 
+def _expiry_groups(packages: list[dict]) -> list[dict]:
+    """把未用完的积分包按到期日合并（point_expiries 需要整数分）；和百度搭子同一口径。"""
+    groups: dict[str, float] = {}
+    for p in packages:
+        day, left = p.get("expire_at"), p.get("left") or 0
+        if day and left > 0:
+            groups[day] = groups.get(day, 0.0) + float(left)
+    return [{"expire_at": day, "points": int(round(points))} for day, points in sorted(groups.items())
+            if int(round(points)) > 0]
+
+
 def _balance_points(reply) -> int | None:
     """可用余额 = usage_summary.total_amount − consumed_amount；没有 usage_summary 时按积分包求和。"""
     root = reply.dig("usage_summary")
@@ -302,6 +313,7 @@ class TraeAdapter(HttpAdapter):
         packages = _packages(reply)
         if packages:
             detail["packages"] = packages
+        detail["expiries"] = _expiry_groups(packages)
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message="余额查询成功", detail=detail)
 

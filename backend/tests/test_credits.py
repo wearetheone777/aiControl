@@ -227,6 +227,21 @@ def test_reported_expiry_wins_and_clears_the_estimates(clock):
     assert [(r["source"], r["points"], r["expire_at"]) for r in rows] == [("reported", 42, day(9))]
 
 
+def test_package_expiries_list_registers_reported_and_clears_estimates(clock):
+    """F31 补：Trae 那种按到期日聚合的 expiries 列表（pkg:<date>）登记成 reported，估算规则随之清掉。"""
+    account_id = add("minimax")
+    ledger(account_id, day(-1), 50)
+    credits.apply_expiry_rules(account_id)
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE source = 'rule'") == 1
+    with db.tx() as c:
+        cs.register_expiry(c, account_id, {"expiries": [{"expire_at": day(3), "points": 3},
+                                                         {"expire_at": day(11), "points": 500}]})
+    credits.apply_expiry_rules(account_id)
+    rows = db.all("SELECT source, points, expire_at, ref_id FROM point_expiries ORDER BY expire_at")
+    assert [(r["source"], r["points"], r["expire_at"], r["ref_id"]) for r in rows] == [
+        ("reported", 3, day(3), f"pkg:{day(3)}"), ("reported", 500, day(11), f"pkg:{day(11)}")]
+
+
 def test_platforms_without_a_rule_get_no_estimates(clock):
     account_id = add("doubao")
     ledger(account_id, day(-1), 50)
