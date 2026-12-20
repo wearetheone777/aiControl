@@ -514,6 +514,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：tests/test_adapters.py 的 Trae 逐包用例补 expiries 断言；tests/test_credits.py 新增 1 项（expiries 列表 → reported，清掉 rule）。
     - 未验证：没有用真实 Trae 账号跑一遍签到 / balance_sync 核对 point_expiries 真落了 pkg 行（只回放）；分数取整（2.71 → 3）。
 
+96. **F31 补 Qoder 签到后回填真实余额（第二十轮）**（2026-12-20 23:20–23:30，回放）：
+    - `qoder._checkin` 的成功（claim ok）与 already 路径包 `self._with_balance(...)`：签到后调一次 `/sash/api/v2/me/usage`，把真实余额设进 `points_after` / `detail["points"]`（HttpAdapter._with_balance 既有逻辑）。
+    - 单测：tests/test_adapters.py 新增 1 项（usage 回 QD_USAGE_INTL → points_after 1185）；qoder_adapter helper 给 usage 加零额度默认回放；already 用例 paths 断言加 usage。
+    - 未验证：真实 Qoder 账号没跑过签到成功（今天已领）——回放验证。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

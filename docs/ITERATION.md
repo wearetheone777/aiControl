@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第十九轮：F31 补 Trae 积分包真实到期日 → 过期提醒，详见第 5 节第十九轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1464 项**
-- 本机复跑（2026-12-20 第十九轮，PowerShell）：**1463 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1464 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十九轮（`REAL-WORLD-VERIFICATION.md` 第 55–95 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十轮：F31 补 Qoder 签到后回填真实余额，详见第 5 节第二十轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1465 项**
+- 本机复跑（2026-12-20 第二十轮，PowerShell）：**1464 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1465 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十轮（`REAL-WORLD-VERIFICATION.md` 第 55–96 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -79,6 +79,8 @@
 
 - [x] **F31 补 Trae 积分包真实到期日** — P1 / S — 已完成（2026-12-20，第十九轮）：`trae._expiry_groups()` 把未用完的包按到期日聚合成 `expiries` 放进 `_balance()` 的 detail，`checkin_service.register_expiry` 写成 source=reported 的 `pkg:<date>` 行，`apply_expiry_rules` 见到 reported 就清掉估算。`tests/test_credits.py` 新增 1 项 + Trae 逐包用例补断言（REAL-WORLD 第 95 条）。
 
+- [x] **F31 补 Qoder 签到后回填真实余额** — P1 / S — 已完成（2026-12-20，第二十轮）：`qoder._checkin` 的成功（claim ok）与「已领」两条路径包 `self._with_balance(...)`（签到后调 usage 回填 `points_after` / `detail["points"]`）。`tests/test_adapters.py` 新增 1 项 + 已签用例 paths 加 usage（REAL-WORLD 第 96 条）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -91,6 +93,17 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十轮（2026-12-20 23:20 起，F31 补：Qoder 签到后回填真实余额）
+
+- 背景：继续推进。第十五轮 Qoder 余额 / 逐包时留了一句「`_with_balance`（签到后回填余额）没加到 Qoder 的签到成功路径」；本轮补上。
+- 完成：
+  - `backend/app/adapters/qoder.py`：`_checkin` 的「有可领 → `_claim_all`」与「已领 → already」两条成功路径包一层 `self._with_balance(...)`（HttpAdapter 已有：调一次 `_balance()`，ok 时把 `points_after` 与 `detail["points"]` 设成平台真实余额；拿不到 / 断网不影响签到结论）。
+  - `backend/tests/test_adapters.py`：`qoder_adapter` helper 给 `/sash/api/v2/me/usage` 加零额度默认回放（签到成功 / 已签会调一次）；`test_qoder_already_claimed_sends_no_claim` 的 paths 断言加上 usage；新增 `test_qoder_checkin_refreshes_balance_after_claim`（usage 用 QD_USAGE_INTL → points_after 1185、detail["points"]、最后一个请求是 usage）。
+- 提交：`c77d0cb`（Qoder 签到后回填余额），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`pytest tests/test_adapters.py -q -k qoder` → 20 passed；全量 **1464 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1（共 1465 项）。
+- 未验证 / 遗留：没有在真实 Qoder 账号上跑一次签到成功看 `points_after` 的回填（回放验证；今天 Qoder 的活动是 VIEW_DETAILS / 已领状态）；其它平台的 `_with_balance` 之前就有。
+- 下一轮计划：继续。
 
 ### 第十九轮（2026-12-20 23:10 起，F31 补：Trae 积分包真实到期日 → 过期提醒）
 
@@ -375,6 +388,7 @@
 
 - **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
 
+- **D25（2026-12-20）** Qoder 的 `_checkin` 在成功（`_claim_all` ok）与「已领」两条路径上包 `_with_balance`：签到后用 `/sash/api/v2/me/usage` 回填 `points_after` 与 `detail["points"]`（拿不到不影响签到结论）。
 - **D24（2026-12-20）** Trae 的积分包带 `expire_time`：`_balance()` 的 detail 带 `expiries`（未用完的包按到期日聚合、取整），经 `register_expiry` 写成 source=reported 的 `pkg:<date>` 行，`apply_expiry_rules` 随之清掉估算；没有包 / 没有到期日时 `expiries=[]`（同步语义是整表覆盖）。
 - **D23（2026-12-20）** F06 的档期展示放账号详情弹窗（「活动档期」表格），数据走 Qoder 现有的 `/me/campaigns`（与 checkin 同一个接口）；活动档期只读展示、不参与签到调度。国际版「多账号按顺序轮换」未做、等有明确设计再做。
 - **D22（2026-12-20）** MiniMax 的库内快照会落后于客户端（accessToken 12 小时、客户端持续续期并轮换 refreshToken）：401 或令牌快到期时先只读账号的 `authFile`（`local.read_minimax`）拿客户端最新令牌重试、`credential_update` 写回账号库，再轮到自己 `_refresh()`；不去写客户端文件，避免两边同时轮换。
