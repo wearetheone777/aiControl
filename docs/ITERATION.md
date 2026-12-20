@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十二轮：F43 适配器入口主备与按入口熔断，详见第 5 节第二十二轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1478 项**
-- 本机复跑（2026-12-20 第二十二轮，PowerShell）：**1477 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1478 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十二轮（`REAL-WORLD-VERIFICATION.md` 第 55–98 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十三轮：F43 补 网关流式上游入口切换，详见第 5 节第二十三轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1481 项**
+- 本机复跑（2026-12-20 第二十三轮，PowerShell）：**1480 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1481 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十三轮（`REAL-WORLD-VERIFICATION.md` 第 55–98 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -85,18 +85,34 @@
 
 - [x] **F43 适配器入口主备与按入口熔断** — P2 / M — 已完成（2026-12-20，第二十二轮）：新增 `backend/app/adapters/entries.py`（按平台版本登记入口：WorkBuddy 国内 `copilot.tencent.com` → `www.codebuddy.cn`，国际 `www.workbuddy.ai` → `www.codebuddy.ai`，Trae 国内 `api.trae.cn`；按入口熔断：连续 2 次连接失败 / 502·503·504 → 冷却 300 秒、半开再失败翻倍封顶 1800 秒、有响应即清零，全熔断时挑最早解封的）；`http.py` 的 `NetworkError.connect` 区分「肯定没送达」与「可能已送达」，`HttpAdapter.send` 对登记了入口的适配器做选入口与故障切换，写请求只在连接失败（或读请求遇 5xx）时同调用内换入口，读超时不重发；`workbuddy.py` / `trae.py` 的 prepare 登记入口，凭据里显式 `endpoint` / `host` 仍排第一顺位；`aicontrol-backend.spec` 登记新模块。`tests/test_adapter_entries.py` 11 项（回放）+ `tests/conftest.py` 每例清入口状态；真实只读核对（REAL-WORLD 第 98 条）：匿名请求下 `copilot.tencent.com` / `www.codebuddy.cn`（国内）与 `www.workbuddy.ai` / `www.codebuddy.ai`（国际）返回同一套 JSON 信封，真实 intl 账号 #5 的只读 probe 在 `www.workbuddy.ai` 与 `www.codebuddy.ai` 都是 ok（`www.codebuddy.cn` 对该令牌 401，不混用）。**未做：HTTPDNS 解析切换、网关 `/v2/chat/completions` 流式上游的入口切换**（F43 在 BACKLOG 记 🟡）。
 
+- [x] **F43 补：网关流式上游入口切换** — P2 / S — 已完成（2026-12-20，第二十三轮）：`gateway/upstreams/workbuddy.py` 加 `entry_plan(ctx, prepared)`（返回 platform / edition / bases / suffix：凭据 `endpoint` 第一顺位，其后是 `entries` 登记的主 / 备入口）；`gateway/server.py` 新增 `_entry_urls` / `_entry_report`，`_attempt` 对登记了入口的池按 `entries.candidates` 的顺序逐个建 `make_client` 连接——`httpx.ConnectError` / `ConnectTimeout`（请求肯定没送达）时记入口故障并换下一个健康入口同一次调用内重试；读超时 / 连接中断不重发、只记故障并走原网络故障路径；拿到响应（含 4xx / 401 刷新令牌）报入口健康，502 / 503 / 504 记入口故障但不在同一次调用里重放 POST；全部入口都连不上时仍按既有 `_fail` / `pool.on_upstream_error` 给账号网络冷却；没登记 `entry_plan` 的池（qoder / trae / badazi / codearts）走原来的单 URL 路径。`tests/test_adapter_entries.py` 新增 3 项网关回放（主入口连接失败 → 备用入口出流式答复、两个入口都连不上仍进账号网络冷却、5xx 同调用不重放）；网关相关 10 个测试文件回归 274 passed；全量 **1480 passed / 1 failed（已知 WSL bash 环境项）**（共 1481 项）。F43 只剩 HTTPDNS 解析切换（需先定 DoH 服务，含外部依赖，见 4.2）。真实网关流量上的入口切换未验证（只回放）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
 - **F20** 真实通知渠道核对（需真实渠道凭据）。
 - **F10** 成长中心事件链完整版（涉及平台条款与写请求上限，需拍板）。
 - **F54 的 IPv4 / IPv6 地址族多池** — 同一上游按地址族分组、按家族挑号与计冷却；需要真实网络条件核对，先给设计再动手（F05 / F54 的跨域合池那半已在第三轮做完）。
+- **F43 剩余的 HTTPDNS 解析切换** — 要先选定 DoH 服务（外部端点，可能是第三方 / 需真实网络核对）与替换层次（httpx 按解析出的 IP 连接同时保留 SNI / Host），属外部依赖，先给方案再动；主备入口 + 按入口熔断已在第二十二 / 二十三轮做完。
 - 任何发版相关：F101 / F102 / F103、版本号、GitHub Release、CI / 发布流程。
 - **F106 桌面壳开机自启** — 要加官方插件 `tauri-plugin-autostart`（新的 Rust 依赖），按红线「不加第三方依赖先问用户」先问再动；Android 开机自启已有。
 - **F11 剩下的两类模板：连登管家（连登兑换 + 抽奖）/ 旅行轮询** — 连登兑换、盲盒、抽奖都是不可逆动作（默认只查不做），模板替用户默认打开不合适；旅行轮询要先有旅行事件链（F15）。要做请先说清期望的默认档位。
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十三轮（2026-12-20 23:55 起，F43 补：网关流式上游入口切换）
+
+- 背景：第二十二轮把 F43 的适配器侧（主备入口 + 按入口熔断）做完，留了网关 `/v2/chat/completions` 流式上游的入口切换。本轮补上：适配器探到主入口不通，网关紧接着也能避开它走备用入口（共用 `entries` 的进程内入口健康）。
+- 完成：
+  - `backend/app/gateway/upstreams/workbuddy.py`：`WorkBuddyUpstream.entry_plan(ctx, prepared)` → `("workbuddy", edition, bases, suffix)`；`bases` = 凭据 `endpoint`（有的话）排第一 + `entries.entries_for("workbuddy", edition)` 去重；`suffix` 为 chat 路径（按 base 前缀从 `prepared.url` 切出来，切不出来退回 `CHAT_PATH`）。
+  - `backend/app/gateway/server.py`：`_entry_urls`（登记了 `entry_plan` 的池按 `entries.candidates` 给出 `[(base, url)...]`；其它池 `[("", prepared.url)]` 原样）、`_entry_report`（成功响应 / 4xx 报健康；502·503·504 与网络失败记入口故障）；`_attempt` 里把「一次 `client.stream`」改成「按入口逐个 `make_client` + `stream`」：`ConnectError` / `ConnectTimeout` 时记故障、关掉这个连接、换下一个健康入口（请求肯定没送达，安全）；其它 `httpx.HTTPError`（读超时 / 连接中断，可能已送达）不重发，只记故障后交给原有 `_fail` 处理；全部入口连不上抛 `last_connect_error`，照旧走 `_fail` → `pool.on_upstream_error` 给账号网络冷却；401 刷新令牌重试的逻辑不变（进入 `while True` 下一轮时按最新入口健康重新选）。拿到响应后 `_entry_report(plan, url, resp=resp)` 在 401 / ≥400 判断之前调用——4xx 说明入口可达，不该记故障。
+  - `backend/app/adapters/entries.py`：模块头补一句「适配器与网关流式上游共用同一份入口健康」。
+  - `backend/tests/test_adapter_entries.py` 新增 3 项（`TestClient` + `MockTransport` 真 httpx 流式语义）：主入口 `ConnectError` → 备用入口收到请求并出流式答复（`seen == [copilot, codebuddy]`、`gateway_usage` 状态 ok）；两个入口都 `ConnectError` → 都记一次故障、账号仍进网络冷却（`pool.account_ready` 为 False）、用量 failed；主入口回 503 → 记入口故障但同一次调用不重放（`seen == [copilot]`）。
+  - 文档：BACKLOG F43 状态更新（只剩 HTTPDNS）、README 测试数 1481、BACKLOG 测试行 1481、REAL-WORLD「还没验证」改口径、本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_adapter_entries.py -q` → 14 passed；网关相关 10 个测试文件（`test_gateway*.py`）→ 274 passed；全量 **1480 passed / 1 failed（已知 WSL bash 环境项）**（共 1481 项，退出码 1）。
+- 未验证 / 遗留：① 真实网关流量上的入口切换没验（没有人为让主入口挂掉再看一条真实对话请求绕到备用入口；只做了回放）；② 流式响应已经开始后再断流不换入口（沿用「首字发出后不换号」纪律，既有用例覆盖）；③ HTTPDNS 解析切换仍没做（要选 DoH 服务并在 httpx 里按 IP 连接同时保留 SNI / Host，属外部依赖，先问用户）。
+- 下一轮计划：4.1 队列又空了。再看 BACKLOG 里不需要真实凭据 / 真机的未完成项：F03 客户端定位配置（要对照参考实现或本机客户端，凭空写会造出不靠谱的 spec）、F19 邀请码展示（接口形状未知）、F02 扫码 / PAT / 抓包（接口或范围未定）。若没有再合适的，就进入「候选队列清空」状态向用户汇报并列出 4.2 等待拍板的事项（HTTPDNS、F01 真实 AK/SK、F20 真实通知渠道等）。
 
 ### 第二十二轮（2026-12-20 23:35 起，F43 适配器入口主备与按入口熔断）
 
@@ -429,6 +445,8 @@
 - **D19（2026-12-20）** 积分包逐包明细沿用百度搭子那套统一字段（`total/left/used/expire_at/start_at/package_type/source/product/status`），平台没给的字段留空、不编：WorkBuddy 的 resource-summary 没有到期日 / 类型，就不补 `expire_at` / `package_type`（前端显示「—」），包号放 `product`、单位与冻结量作为附加字段 `unit` / `frozen`。真实响应形状以真实账号联调为准（REAL-WORLD 第 90 条），回放用例照真实形状写。
 - **D18（2026-12-20）** F53 补的主动模型配额探测是唯一「会发真实对话请求」的手动动作：只由人点（面板按钮先 confirm）或显式调 `POST /api/gateway/pool-health/{id}/probe-models` 触发，不挂调度、不进自动回归（回放用假上游）、不写 `gateway_usage`、不发通知；每个模型只发 `max_tokens=1` 一句 "hi"；结论只走既有那套模型冷却（`pool.on_upstream_error(..., model=...)` / `pool.note_success`），模型名 / 参数错（11102 等）与网络错不改冷却。
 - **D27（2026-12-20）** F43 适配器入口主备：入口按「平台 + 版本」登记（国际版和国内版不互相兜底，实测 intl 令牌对 `www.codebuddy.cn` 回 401）；入口级故障只认「连接没建起来」与网关 502 / 503 / 504，业务 4xx / 429 / 500 不算入口故障；同一次调用里换入口仅限请求肯定没送达（连接失败）或读请求遇 5xx，读超时与写请求遇 5xx 不自动重发（避免签到 / 领取被重放），只记故障让下一次请求避开；熔断状态放进程内，连续 2 次触发、300 秒起、半开再失败翻倍封顶 1800 秒，有响应即清零。HTTPDNS 与网关流式上游切换不在本轮，F43 保持 🟡。
+
+- **D28（2026-12-20）** F43 补的网关流式上游入口切换：与适配器共用 `entries` 的入口健康；只有 `ConnectError` / `ConnectTimeout`（请求肯定没送达）才在同一次 `_attempt` 里换下一个健康入口重发，读超时 / 连接中断（可能已送达）与 5xx 响应不在同一次调用里重放 POST，只记入口故障让后续请求避开；拿到任何 HTTP 响应（含 4xx / 401）都算入口可达（502 / 503 / 504 除外）；全部入口连不上仍走既有 `_fail` → 账号级网络冷却。没有 `entry_plan` 的池（qoder / trae / badazi / codearts）完全走原路径。流式响应开始后断流不换入口（沿用「首字发出后不换号」）。
 
 ## 7. 已知坑（踩过的，别再踩）
 
