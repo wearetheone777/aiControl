@@ -470,6 +470,8 @@ window.AIC_I18N_EN = {
     "在浏览器开发者工具的「网络」面板里操作一遍签到，右键「另存为 HAR」，再选进来：按地址认出签到 / 查余额的接口，把凭据换成占位符，填好下面的表单——过目改完再保存。文件只在本地解析，不会保存。": "Check in once in your browser with DevTools' Network panel open, right-click → \"Save all as HAR\", then pick that file here: the sign-in and balance endpoints are picked out by their URLs and credentials become placeholders, filling in the form below — review, adjust, then save. The file is parsed locally and is never stored.",
     "发放积分": "Points grant",
     "活动奖励": "Event bonus",
+    "套餐额度": "Plan quota",
+    "加量包": "Add-on pack",
     "订阅": "Subscription",
     "每日签到": "Daily check-in",
     "每日登录赠送": "Daily login bonus",

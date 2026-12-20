@@ -24,6 +24,7 @@ from .http import HttpAdapter
 
 BASE_URLS = {"cn": "https://openapi.qoder.com.cn", "intl": "https://openapi.qoder.sh"}
 CAMPAIGNS_PATH = "/sash/api/v1/me/campaigns"
+USAGE_PATH = "/sash/api/v2/me/usage"
 REFRESH_PATH = "/api/v1/deviceToken/refresh"
 BASE_HEADERS = {"Accept": "application/json", "User-Agent": "Qoder/claim", "Cosy-ClientType": "10"}
 # 风控头：缺 Cosy-ClientType 服务端会返回空的活动列表；机器标识由本机已安装的客户端提供
@@ -48,6 +49,29 @@ def _number(value) -> float:
 def _amount(campaign) -> float:
     benefit = campaign.get("benefit") if isinstance(campaign, dict) else None
     return _number(benefit.get("amount")) if isinstance(benefit, dict) else 0.0
+
+
+def _quota_packages(usage: dict) -> list[dict]:
+    """F31 补：usage 里的 userQuota（套餐额度）/ addOnQuota（加量包）→ 统一积分包形状（和百度搭子同一套字段）。
+
+    2026-12-20 真实返回：qoderUsage.userQuota {total, used, remaining, percentage, unit}，部分账号多一个
+    addOnQuota（同形，另有 detailUrl）；单位 credits。全 0 的桶不算包。没有真正的到期日字段
+    （expiresAt / refreshAt 是 9999 年那种"永久"值），expire_at 留空。
+    """
+    out = []
+    for key, kind in (("userQuota", "user_quota"), ("addOnQuota", "addon_quota")):
+        quota = usage.get(key) if isinstance(usage.get(key), dict) else None
+        if not quota:
+            continue
+        total, used, left = (_number(quota.get("total")), _number(quota.get("used")),
+                             _number(quota.get("remaining")))
+        if total <= 0 and used <= 0 and left <= 0:
+            continue
+        out.append({"total": round(total, 2), "used": round(used, 2), "left": round(left, 2),
+                    "expire_at": "", "start_at": "", "package_type": kind, "source": "",
+                    "product": "", "unit": str(quota.get("unit") or "credits"),
+                    "status": "active" if left > 0 else "exhausted"})
+    return out
 
 
 def _now_cn() -> datetime:
@@ -231,6 +255,33 @@ class QoderAdapter(HttpAdapter):
         if picked["claimed"]:
             return AdapterResult(result="already", message="今日已领取 Credits")
         return self._nothing_to_claim(picked)
+
+    def _balance(self) -> AdapterResult:
+        """F31 补：Qoder 的余额 / 额度来自 GET /sash/api/v2/me/usage 的 qoderUsage。
+
+        余额 = userQuota.remaining + addOnQuota.remaining（套餐额度 + 加量包）；两个桶都作积分包
+        放进 detail（全 0 的桶不算）。真实返回样例见 tests/test_adapters.py 的 QD_USAGE_*。
+        """
+        reply = self.send("GET", self.base + USAGE_PATH, self._headers())
+        if reply.status in (401, 403):
+            return self._auth_error(reply)
+        if reply.status == 429 or reply.status >= 500:
+            return self._rate_limited(reply)
+        usage = reply.dig("qoderUsage") if reply.ok else None
+        if not isinstance(usage, dict):
+            return AdapterResult(result="failed", code=str(reply.status),
+                                 message=f"余额查询失败（HTTP {reply.status} {reply.error(100)}）")
+        packages = _quota_packages(usage)
+        user = usage.get("userQuota") if isinstance(usage.get("userQuota"), dict) else {}
+        addon = usage.get("addOnQuota") if isinstance(usage.get("addOnQuota"), dict) else {}
+        points = int(round(_number(user.get("remaining")) + _number(addon.get("remaining"))))
+        detail = {"points": points}
+        if packages:
+            detail.update(packages=packages,
+                          total_points=round(sum(p["total"] or 0 for p in packages), 2),
+                          used_points=round(sum(p["used"] or 0 for p in packages), 2))
+        return AdapterResult(result="ok", points_before=points, points_after=points,
+                             message="余额查询成功", detail=detail)
 
     def _refresh_manual(self) -> AdapterResult:
         if not self.refresh_token:

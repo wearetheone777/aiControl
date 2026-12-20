@@ -7,7 +7,8 @@ let _creditsQuery = '';           // 账号搜索
 let _creditsLedgerAll = false;    // 本地流水：false 只看当前账号，true 看全部账号
 let _creditsDetailCache = { days: null, at: 0, map: null };   // 切换账号不重复打平台接口（点「刷新」清空）
 const CREDITS_CACHE_MS = 15000;
-const RP_PACKAGE_TYPE = { grant_point: '发放积分', event_bonus: '活动奖励', subscription: '订阅' };
+const RP_PACKAGE_TYPE = { grant_point: '发放积分', event_bonus: '活动奖励', subscription: '订阅',
+  user_quota: '套餐额度', addon_quota: '加量包' };   // user_quota / addon_quota：Qoder 的套餐额度与加量包
 const RP_SOURCE = { login_bonus: '每日签到', daily_login_grant: '每日登录赠送',
   growth_plan_2026_bonus: '成长计划奖励' };
 const RP_CHANGE_TYPE = { reward: '奖励', free_grant: '免费发放' };

@@ -373,6 +373,48 @@ def test_qoder_dry_run_never_claims():
     assert res.result == "dry_run" and fake.paths() == [QD_CAMPAIGNS[1]]
 
 
+QD_USAGE = ("GET", "/sash/api/v2/me/usage")
+QD_USAGE_INTL = {"displayMode": "qoder", "qoderUsage": {
+    "userType": "personal_standard", "usageType": "credits", "totalUsagePercentage": 0.01,
+    "isQuotaExceeded": False, "expiresAt": 253402214400000, "refreshAt": 253402214400000,
+    "userQuota": {"total": 0, "used": 0, "remaining": 0, "percentage": 0, "unit": "credits"},
+    "addOnQuota": {"total": 1200, "used": 15, "remaining": 1185, "percentage": 0.01, "unit": "credits"}}}
+QD_USAGE_ZERO = {"displayMode": "qoder", "qoderUsage": {
+    "userType": "personal_standard", "usageType": "credits", "isQuotaExceeded": True,
+    "userQuota": {"total": 0, "used": 0, "remaining": 0, "percentage": 0, "unit": "credits"}}}
+
+
+def test_qoder_points_detail_exposes_quota_packages_from_usage():
+    """F31 补：/sash/api/v2/me/usage 的 userQuota / addOnQuota → 余额与积分包（2026-12-20 真实返回形状）。"""
+    fake = Fake({QD_USAGE: [(200, QD_USAGE_INTL)]})
+    detail = qoder_adapter(fake).points_detail(days=7)
+    assert detail["ok"] is True and detail["supported"] is True
+    assert detail["balance"]["points"] == 1185
+    assert (detail["balance"]["total"], detail["balance"]["used"]) == (1200, 15)
+    assert detail["packages_supported"] is True and detail["active_package_count"] == 1
+    pkg = detail["packages"][0]
+    assert (pkg["package_type"], pkg["total"], pkg["used"], pkg["left"]) == ("addon_quota", 1200.0, 15.0, 1185.0)
+    assert pkg["status"] == "active" and pkg["expire_at"] == "" and pkg["unit"] == "credits"
+    assert detail["records_supported"] is False
+    assert fake.paths() == [QD_USAGE[1]] and fake.requests[0][1] == "openapi.qoder.com.cn"
+
+
+def test_qoder_balance_zero_quota_is_ok_without_packages():
+    """国内版实测形状：userQuota 全 0（isQuotaExceeded=True）→ 余额 0、没有积分包，不是失败。"""
+    res = qoder_adapter(Fake({QD_USAGE: [(200, QD_USAGE_ZERO)]})).balance()
+    assert (res.result, res.points_after) == ("ok", 0)
+    assert "packages" not in res.detail
+    detail = qoder_adapter(Fake({QD_USAGE: [(200, QD_USAGE_ZERO)]})).points_detail()
+    assert detail["ok"] is True and detail["packages"] == [] and detail["packages_supported"] is False
+
+
+def test_qoder_balance_auth_and_bad_reply():
+    assert qoder_adapter(Fake({QD_USAGE: [(401, {})]})).balance().result == "no_session"
+    assert qoder_adapter(Fake({QD_USAGE: [(429, {})]})).balance().result == "cooldown"
+    res = qoder_adapter(Fake({QD_USAGE: [(200, {"displayMode": "qoder"})]})).balance()
+    assert res.result == "failed" and "余额查询失败" in res.message
+
+
 # ---------------------------------------------------------------- 百度搭子
 DM_INFO = ("GET", "/api/dumate/points/loginBonusInfo")
 DM_CLAIM = ("POST", "/api/dumate/points/loginBonus")
