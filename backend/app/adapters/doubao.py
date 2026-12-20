@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import uuid
+import time
 from datetime import datetime
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -184,6 +185,17 @@ def _today(record: dict) -> bool:
         return False
 
 
+def _iso_time(value) -> str:
+    """毫秒时间戳 → 本地时区 ISO 时间字符串（和 config.now 一个口径）；解析不了返回空串。"""
+    stamp = timestamp(value)
+    if not stamp:
+        return ""
+    try:
+        return datetime.fromtimestamp(stamp, ZoneInfo(config.TIMEZONE)).replace(tzinfo=None).isoformat(timespec="seconds")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
 class DoubaoAdapter(HttpAdapter):
     platform_key = "doubao"
     platform_name = "豆包"
@@ -339,6 +351,59 @@ class DoubaoAdapter(HttpAdapter):
             if balance.streak_days and not result.streak_days:
                 result.streak_days = balance.streak_days
         return result
+
+    def points_detail(self, days: int = 30, limit: int = 30) -> dict:
+        """F111：豆包真实积分详情（只读）——活动详情里的额度总量 + 额度流水里的逐笔发放记录。
+
+        `quota/records` 只有发放（每日签到 / 任务奖励，amount 是正数；一次最多取前 100 条），没有逐笔消耗接口；
+        packages / expiries 也拿不到，按「暂未提供」如实标注，不拿本地账本冒充。
+        """
+        def clamp(value, low, high, default):
+            try:
+                return max(low, min(int(value or default), high))
+            except (TypeError, ValueError):
+                return default
+        days, limit = clamp(days, 1, 365, 30), clamp(limit, 1, 100, 30)
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "supported": True, "error": f"凭据不可用：{e}"}
+        name = self.platform_name or "豆包"
+        usage = {"ok": False, "error": f"{name} 暂未通过公开接口提供逐笔消耗流水",
+                 "items": [], "total_count": 0, "consumed_points": None}
+        try:
+            data = self._detail()
+        except _ApiFailure as e:
+            return {"ok": False, "supported": True, "code": e.result.code, "error": e.result.message}
+        total = _total(data)
+        if total is None:
+            return {"ok": False, "supported": True, "code": "no_balance", "error": f"{name} 活动详情里没有额度总量"}
+        cutoff = time.time() - days * 86400
+        try:
+            records = self._records()
+            error = None
+        except _ApiFailure as e:
+            records, error = [], e.result.message
+        items = []
+        for record in records:
+            stamp = timestamp(record.get("create_time_ms"))
+            if not stamp or stamp < cutoff:
+                continue
+            amount = _number(record.get("amount"))
+            items.append({"ts": _iso_time(record.get("create_time_ms")),
+                          "change": None if amount is None else round(float(amount), 2),
+                          "package_type": "", "source": _text(record, "task_name") or _text(record, "task_code"),
+                          "change_type": _text(record, "task_code"), "expires_at": "",
+                          "package_id": str(record.get("record_id") or "")})
+        items.sort(key=lambda it: it["ts"], reverse=True)
+        charge = ({"ok": True, "error": "", "items": items[:limit], "total_count": len(items)}
+                  if error is None else {"ok": False, "error": error, "items": [], "total_count": 0})
+        return {"ok": True, "supported": True, "days": days, "limit": limit,
+                "fetched_at": config.now().isoformat(timespec="seconds"),
+                "balance": {"points": int(total), "points_exact": total, "total": None, "used": None,
+                            "is_subscribed": False},
+                "packages": [], "packages_supported": False, "active_package_count": 0, "expiries": [],
+                "records_supported": True, "usage": usage, "charge": charge}
 
     def _claim(self, max_writes: int) -> AdapterResult:
         try:

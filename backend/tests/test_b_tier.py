@@ -280,6 +280,37 @@ def test_doubao_checkin_through_the_service(replay):
     assert "claim" in runner._supported_actions()["doubao"]
 
 
+def test_doubao_points_detail_returns_grants_and_marks_usage_unsupported(replay):
+    """F111：豆包真实积分详情——额度总量 + quota/records 的逐笔发放（按天数窗口过滤、按 limit 截断）；消耗流水不支持。"""
+    now_ms = int(time.time() * 1000)
+    recent, older = now_ms - 3600 * 1000, now_ms - 7200 * 1000
+    old = now_ms - 40 * 86400 * 1000
+    replay({("POST", D_DETAIL): [d_detail(total=2900)], ("POST", D_RECORDS): [d_records(
+        {"amount": "200", "create_time_ms": recent, "record_id": "r1", "task_code": "daily_signin",
+         "task_name": "每日签到", "unit": "POINT"},
+        {"amount": "100", "create_time_ms": older, "record_id": "r2", "task_code": "select_work_fields",
+         "task_name": "选择工作领域", "unit": "POINT"},
+        {"amount": "200", "create_time_ms": old, "record_id": "r3", "task_code": "daily_signin",
+         "task_name": "每日签到", "unit": "POINT"})]})
+    out = Doubao().points_detail(days=7, limit=1)
+    assert out["ok"] is True and out["supported"] is True and (out["days"], out["limit"]) == (7, 1)
+    assert out["balance"]["points"] == 2900
+    assert out["packages"] == [] and out["packages_supported"] is False and out["expiries"] == []
+    assert out["usage"]["ok"] is False and "逐笔消耗" in out["usage"]["error"]
+    assert out["charge"]["ok"] is True and out["charge"]["total_count"] == 2      # 40 天前那条在窗口外
+    items = out["charge"]["items"]
+    assert len(items) == 1                                                      # limit=1，最新的在前
+    assert (items[0]["change"], items[0]["source"], items[0]["change_type"]) == (200.0, "每日签到", "daily_signin")
+    assert items[0]["package_id"] == "r1" and items[0]["ts"]
+
+
+def test_doubao_points_detail_keeps_balance_when_records_fail(replay):
+    replay({("POST", D_DETAIL): [d_detail(total=150)], ("POST", D_RECORDS): [(500, "busy")]})
+    out = Doubao().points_detail()
+    assert out["ok"] is True and out["balance"]["points"] == 150
+    assert out["charge"]["ok"] is False and out["charge"]["items"] == []
+
+
 # ====================================================================== 有道 LobsterAI
 L_SLOT = "/api/client-activities/slot"
 L_CONTEXT = "/api/client-activities/daily_checkin/context"
