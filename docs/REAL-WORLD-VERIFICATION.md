@@ -468,6 +468,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 浏览器冒烟 `tools/verify_inbound.py` 15/15：通知与平台页有「入站回调」卡片与密码框 → 面板填 `smoke-inbound-secret` 保存 → `/api/notify/config` 的 `inbound_secret_set` 为 True 且响应里没有密钥原文 → 重绘后占位变「留空保持不变」 → 从 Python 用 urllib 带签名 POST `http://127.0.0.1:<端口>/api/inbound/event`：`ping` 200、`quota_card` 200（1 个账号 / 100 分，与造的临时账号+余额快照对得上）、`checkin` 400、无签名 401 `missing_signature`、错签名 401 `bad_signature`、旧时间戳 401 `timestamp_out_of_window`、同签名再来 409 `replay`。`tools/verify_multi_settings.py` 18/18（管理员看得到入站密钥框、普通用户看不到）。
     - 未验证：没有连真实外部调用方（自己的脚本 / n8n / Home Assistant）联调；入站方向没有单独的发客户端示例（算法与 `inbound.signature()` 一致，可按文档自己写）；定时自动推送配额卡未做；多用户下入站读到的是整台设备汇总的配额卡（设备级密钥等价于管理员级只读凭据）。
 
+89. **F53 补 主动模型配额探测（第十三轮，真实账号数据）**（2026-12-20 21:40–21:55，真实库只读拷贝 + 真实 WorkBuddy 上游，只发 max_tokens=1 的探测请求）：
+    - 做法：把本机真实 `backend/data/aicontrol.db` 与 `.secret.key` 拷到临时目录（不写真实库），在拷贝上对 workbuddy 账号 #5（active）调 `gateway.quota_probe.probe_models_sync(5, [...])`。
+    - 结果（真实上游）：`hy4` → 200「可用」；`hy4-preview`、`hy4-preview-f`（用量表里 12-13 用过）→ 上游 400 / 11102 "service info not found"（模型已弃用），分类为 `error`、不算账号故障（`pool.account_state(5)` 仍为空、账号仍可用）。探测前后 `gateway_usage` 行数 7→7（探测不记用量、不影响质量统计）。三次请求都是 `max_tokens=1`、一句 user "hi"。临时拷贝用完已删。
+    - 单测：`tests/test_gateway_quota_probe.py` 8 项（假上游回放：成功清该模型冷却且发的是 max_tokens=1 最小请求 / 429 只冷却那个模型、账号仍 ready、Retry-After 钳 60 秒 / 401 标 expired / 400·11102 模型问题与空响应与连不上 / 非网关池平台被拒 / default_models = 冷却中 + 路由 + 近 30 天用量（换上游真实名、去重、按序）/ 接口层 200·422·404 / 没有可探测模型时的说明）。
+    - 浏览器冒烟 `tools/verify_quota_probe.py` 14/14（临时数据目录 + headless 浏览器 + 本机假上游：账号池健康有「测模型配额」按钮 → 点它先 confirm（含「会消耗」）→ 假上游收到 smoke-model 与 quota-limited-model 各一次 max_tokens=1 → 弹窗「一个可用、一个被限流」→ 只有 quota-limited-model 记进 model_cooling、账号本身没冷却 → 接口层按指定模型探测 ok、未知账号 404、models 非数组 422）。
+    - 未验证：没在真实 WorkBuddy 账号上触发过真实 429 看「limited」分类（只有假上游回放）；没在真实账号上遇到 401 标失效这条路径（只有回放）；其它池（trae / qoder / codearts / badazi）没有用真实账号跑主动模型探测；真实探测是直接调 `probe_models_sync` 做的，没在真实账号上从面板按钮点过（面板按钮只在假上游的冒烟里点过）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |

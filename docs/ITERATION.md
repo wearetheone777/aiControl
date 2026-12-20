@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第十二轮：F98 入站回调（只读），详见第 5 节第十二轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1443 项**
-- 本机复跑（2026-12-20 第十二轮，PowerShell）：**1442 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1443 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十二轮（`REAL-WORLD-VERIFICATION.md` 第 55–88 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第十三轮：F53 主动模型配额探测，详见第 5 节第十三轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1451 项**
+- 本机复跑（2026-12-20 第十三轮，PowerShell）：**1450 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1451 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十三轮（`REAL-WORLD-VERIFICATION.md` 第 55–89 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -43,7 +43,7 @@
 - [x] **F68 macOS 钥匙串与磁盘权限诊断** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：doctor 读取用户钥匙串 / 默认钥匙串配置，尝试列举桌面 / 文稿 / 下载目录，命令缺失、失败、超时或 TCC 拒绝都给出修复提示；`tests/test_doctor.py` 新增 4 项。未验证：未在真实 macOS 上运行。
 - [x] **F97 一次性浏览器登录档案** — P2 / S — 已完成（2026-12-19，本小时的第五轮）：登录流程结束后删独立 profile，覆盖成功 / 取消 / 超时 / 窗口提前关闭；宿主应用内登录无本地档案时跳过；`tests/test_login.py` 新增 2 项。
 - [x] **F42 按号出站代理主体** — P1 / L — 已从 `codex/autonomous-dev-20261218` 选择性移植（2026-12-19）：加密代理池 CRUD / 批量导入 / 启停 / 出口检测 / 到期待办，账号绑定并接入 HTTP、网关与官方抽奖代理；备份与多用户隔离完成。`tests/test_proxies.py` 9 项 + 相关回归；剩「关联风控冷却按出口分组」和真实代理端点验证。
-- [ ] **F53 主动模型配额探测** — 已观测 429 的「账号 × 模型」冷却、展示 / 复活 / 测活边界已做；剩下主动发请求测各模型真实配额，需要真实账号额度，暂不进自动回归。
+- [x] **F53 主动模型配额探测** — P2 / M — 已完成（2026-12-20，第十三轮，用户说「用真实数据开发」）：`gateway/quota_probe.py` + `POST /api/gateway/pool-health/{account_id}/probe-models`（body 可带 `{"models": [...]}`，不带就按 冷却中 + 路由 + 近 30 天用量 推默认名单，最多 10 个）；每个模型一次 `max_tokens=1` 最小请求，结论回写同一套模型冷却（ok 清冷却 / 429 记该模型冷却 / 401·403·余额耗尽·5xx 走账号级处置 / 模型问题与网络错不改冷却）；不写 `gateway_usage`、不挂调度；面板「账号池健康」加「测模型配额」按钮（先 confirm，再弹逐模型结果）。`tests/test_gateway_quota_probe.py` 8 项 + `tools/verify_quota_probe.py` 14/14 + 真实账号联调（REAL-WORLD 第 89 条）。
 - [x] **F98 配额卡与接收端策略** — P2 / L — 已完成（2026-12-20，第十一轮）：`app/services/quota_card.py` 把当前额度汇总成版本化 JSON（口径同 `/api/credits/by-platform`），`GET/POST /api/notify/quota-card` 预览 / 立即推；带配额卡的通知在自定义 Webhook 的 JSON 里多一个 `card` 字段（签名覆盖整份字节），其它渠道发文字版；通知与平台页加「推送配额卡」按钮。`tools/webhook_receiver.py` 是接收端参考实现：验签（原始字节）+ 时间窗 ±300 秒 + 同签名重放 409 + 每来源 IP 60 次/60 秒（429 + Retry-After）+ 64 KB 上限。`tests/test_quota_card.py` 7 项 + `tests/test_webhook_receiver.py` 6 项 + `tools/verify_quota_card.py` 15/15（REAL-WORLD 第 87 条）。**入站回调**（第十二轮，用户选 A）：`POST /api/inbound/event` 只读（`ping` / `quota_card`），`inbound_secret` 签名 + 时间窗 + 重放 + 限流，`TokenMiddleware` 对这一条放行；`tests/test_inbound.py` 8 项 + `tools/verify_inbound.py` 15/15 + `tools/verify_multi_settings.py` 18/18（REAL-WORLD 第 88 条）。F98 ✅。
 - [x] **F13 七态结果机** — P1 / S — 已完成（2026-12-19）：`app/services/result_state.py` 收七态，账号总览 / 账号列表 / 积分中心 / 批量签到进度弹窗统一徽标，限流带「N 分钟」与到点时间、页面里每 30 秒就地刷新。`tests/test_result_states.py` 27 项 + 浏览器冒烟 8 项（REAL-WORLD 第 62 条）。
 - [x] **F14 当日守卫 + 窗口轮询** — P1 / S — 已完成（2026-12-19）：`AdapterResult.checkin_after` 承载平台给的绝对开窗时刻，随动作单元 / 记录明细落库；`plan_retry(..., opens_at)` 在阶梯、冷却、开窗三者里取最晚，窗口越过当天截止就不再补。`tests/test_checkin_window.py` 11 项 + 浏览器冒烟 11 项（REAL-WORLD 第 63 条）。
@@ -79,6 +79,21 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第十三轮（2026-12-20 21:30 起，F53 主动模型配额探测，用户说「用真实数据开发呗」）
+
+- 背景：第十二轮收工说 4.2 都是要拍板 / 要真实数据的；用户回复「用真实数据开发呗」。挑了 FEATURE-BACKLOG 里写明「需要真实账号额度」的那半——F53 剩下的「主动请求各模型探测真实配额」——用本机真实库的只读拷贝 + 真实 WorkBuddy 账号做了联调。
+- 完成：
+  - 新增 `backend/app/gateway/quota_probe.py`：`probe_models(account_id, models=None)`（async）与 `probe_models_sync`。没传 models 时 `default_models()` 取 ①该账号冷却中的模型 ②`gateway_model_routes` 里指向本池的模型 ③本池近 30 天 `gateway_usage` 用过的模型（过路由换成上游真实名），去重保序、最多 10 个。每个模型用 `internal.normalize` 造一个 `max_tokens=1`、一句 "hi" 的 OpenAI 请求，按池的上游模块 `load/prepare/prepare_async` 准备（和正常转发同一套请求构造，含 `_with_extra_headers` 与按号代理），读回包：正常回帧 → `pool.note_success(..., model)` 清该模型冷却并回 `ok`；>=400 或流里的错误帧 → `upstream.error(...)` 归一后交 `pool.on_upstream_error(..., model=...)`：429 → 记该模型冷却（回 `limited` + `retry_after`，Retry-After 照旧钳 [60 秒, 7 天]）；401/403/余额耗尽/5xx 等 → 账号级处置并 `server._mark` 标 expired / restricted；模型问题（11102 等）不改冷却；缺凭据 / 连不上 / 超时 → `error` 不改冷却；流里一帧都没收到按「空响应」处理（同正常转发）。不写 `gateway_usage`、不发通知、不挂调度。
+  - `backend/app/api/gateway.py`：新增 `POST /api/gateway/pool-health/{account_id}/probe-models`（body 可带 `{"models": [...]}`，模型名不是字符串数组 422；账号不在 404；平台不在网关池 422；没有可探测模型时 200 + checked 0）。顺带把模块头「不替用户发真实对话请求」那句加了唯一例外说明。
+  - 面板：`frontend/dist/js/pages/gateway.js` 账号池健康行加「测模型配额」按钮（和「测活」同样的可用状态过滤）；`frontend/dist/js/app.js` 的 `gw-probe-models` 先 `confirm`（说明逐个模型发 1 个 token、会消耗真实额度）再调接口，toast 结论并弹窗逐模型列出（模型名 / 可用 / 被限流 / 没测成 / 失效 / 受限 / 说明）；`frontend/dist/js/api.js` 加 `gatewayPoolProbeModels`。
+  - 打包：`backend/aicontrol-backend.spec` hiddenimports 补 `app.gateway.quota_probe`。
+  - 冒烟：`tools/verify_quota_probe.py`（新：临时数据目录 + headless 浏览器 + 本机假上游，14 项）。
+  - 文档：BACKLOG（F53 改 ✅、测试表加 verify_quota_probe）、README（1451 项）、REAL-WORLD 第 89 条、本文件第 3/4/5/6/7 节。
+- 提交：`9449853`（功能 + 单测 + 冒烟脚本 + spec），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`tests/test_gateway_quota_probe.py` 8 项（假上游回放）通过；`tools/verify_quota_probe.py` 14/14；真实账号联调（真实库只读拷贝、不写真实数据目录）：workbuddy #5 `hy4` → 200 可用；`hy4-preview` / `hy4-preview-f` → 400 / 11102 "service info not found"，分类 error、账号状态未变；探测前后 `gateway_usage` 7→7；全量 **1450 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1。
+- 未验证 / 遗留：真实 429 / 401 的「limited / expired」分类只在假上游回放里验过，真实账号没撞到；其它池（trae / qoder / codearts / badazi）没用真实账号跑主动模型探测；真实探测是直接调 `quota_probe.probe_models_sync` 做的，面板按钮只在本机假上游冒烟里点过（没对真实账号从面板点）；探测每次会花 1 个 token 级的真实额度（按设计：只手动触发）。
+- 下一轮计划：4.1 里无需真实条件的条目仍为空；4.2 剩下的（F01 需 CodeArts 凭据、F20 真实通知渠道、F10 成长中心写请求要拍板、F54 IPv4/IPv6 需真实网络、发版 / 新依赖类）都还需要用户拍板或条件；等指示。
 
 ### 第十二轮（2026-12-20 20:00 起，F98 入站回调（只读），用户选方案 A）
 
@@ -266,6 +281,8 @@
 
 - **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
 
+- **D18（2026-12-20）** F53 补的主动模型配额探测是唯一「会发真实对话请求」的手动动作：只由人点（面板按钮先 confirm）或显式调 `POST /api/gateway/pool-health/{id}/probe-models` 触发，不挂调度、不进自动回归（回放用假上游）、不写 `gateway_usage`、不发通知；每个模型只发 `max_tokens=1` 一句 "hi"；结论只走既有那套模型冷却（`pool.on_upstream_error(..., model=...)` / `pool.note_success`），模型名 / 参数错（11102 等）与网络错不改冷却。
+
 ## 7. 已知坑（踩过的，别再踩）
 
 - **全量测试看汇总行与退出码**：`| tail` 会吞掉失败（第一轮教训）。存在「单跑过、全量挂」的用例（别的测试改过日志器 propagate），以全量结果为准，查因改实现，不要改断言敷衍。
@@ -298,6 +315,8 @@
 - **配额卡 / 积分汇总不算演示账号**：`credit_service.by_platform` 跳过 `maintenance.is_demo_account` 为真的账号（凭据带 `mock: true` 或 `points` / `signin_points` 这类 mock 键）。冒烟要造「有额度」的配额卡，账号凭据别带这些键（用 `{"token": "..."}` 形状），余额直接往临时库的 `balance_snapshots` 插一条；`tools/verify_quota_card.py` 就是这么做的。另外保存通知设置后面板整页重绘，冒烟里要等重绘完（如 Webhook 卡片变成「已配置」）再点下一个按钮。
 
 - **入站回调放行要改两处，验签要拿原始字节（F98）**：`/api/inbound/event` 不走面板令牌，`web.TokenMiddleware` 的 single 分支（X-AIC-Token 检查）与 multi 分支（`_PUBLIC_API` 判断）都要放行（都用同一个 `web.INBOUND_PATH` 常量）；新增别的免鉴权路径同理，且要确认 handler 自己做了鉴权（入站是 `services/inbound.handle` 的验签，没设 `inbound_secret` 时 503）。验签必须按 `await request.body()` 的原始字节——`@endpoint` 装饰器会先把 body 解析成 dict，所以入站路由是手写的 Starlette Route（像 gateway 那样用 `routes()` 注册，`main.py` 里加进 `paths`）；测试里发签名请求用 `client.post(..., content=raw, headers=...)`，别走 `json=`（序列化字节可能和你签的对不上）。
+
+- **主动模型配额探测（F53 补）的测试与状态**：自动回归只用假上游（`monkeypatch.setattr(gw_server, "make_client", ...)`，`MockTransport` 回 SSE 帧 / 429 / 401），绝不连真上游；`pool._reset()` 只是丢掉进程内缓存，之后第一次 `_load()` 会从 `gateway_state` 重新读回，要清冷却用 `pool.note_success(aid, pool)`（或 `reset_data()`）；该接口走 `@endpoint` 的线程池，里面用 `asyncio.run` 跑 async 探测（`probe_models_sync`），不要在已有事件循环的线程里直接调它。
 
 ## 8. 每轮收工清单
 
