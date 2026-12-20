@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第三十轮：F19 补 Loomy 邀请码只读接口（后端），详见第 5 节第三十轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1547 项**
-- 本机复跑（2026-12-21 第三十轮，PowerShell）：**1546 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1547 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十轮（`REAL-WORLD-VERIFICATION.md` 第 55–105 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第三十一轮：F19 补二 Loomy 邀请码面板展示，详见第 5 节第三十一轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1548 项**
+- 本机复跑（2026-12-21 第三十一轮，PowerShell）：**1547 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1548 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十一轮（`REAL-WORLD-VERIFICATION.md` 第 55–106 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -101,6 +101,8 @@
 
 - [x] **F19 补：Loomy 邀请码只读接口（后端）** — P2 / S — 第三十轮（用户说「继续」）：队列空了从 BACKLOG F19「邀请/裂变任务（只读展示，不自动化）」取。参考实现 `loomyClient.js` 的 `fetchLoomyMyInviteCodes`：`GET https://loomyad.xunfei.cn/api/v1/invitation-codes`（头 `token`）→ `data.list[]`（生产 `{inviteCode, usedCount, maxUses, status}`，客户端 bundle `{code, usedCount, limit}` 两种都归一）；`code` 100002 / 020002 / HTTP 401 → 会话失效；列表为空先 `POST /points/first-login` 初始化再查一次；`ok` 码 `0` / `000000`。新增 `LoomyAdapter.invites()` + `invite_rows()` + `GET /api/accounts/{id}/invites`（没有 `invites()` 的平台 supported=false，账号不存在 404）；只读展示，不做邀请 / 绑定写操作；**面板展示未做**（F19 保持 🟡）。`tests/test_loomy.py` 加 3 项、`tests/test_p1.py` 加 1 项（接口按 campaigns 同款 fake adapter 委派测试）。
 
+- [x] **F19 补二：Loomy 邀请码面板展示** — P2 / S — 第三十一轮（用户说「继续」）：`frontend/dist/js/api.js` 加 `accountInvites`；`frontend/dist/js/pages/accounts.js` 账号详情 `openAccountDetail` 多拉一个 `API.accountInvites(id)`，在「活动档期」旁加「邀请码」只读块（`invites.ok` 才显示；表格 邀请码 / 已用 / 上限 / 状态 + 后端 note 只读说明；空列表显示「还没有邀请码」；没有 `invites()` 的平台 supported=false → 不显示）；`frontend/dist/js/i18n-en.js` 加 4 条英文（Invite codes / Limit / No invite codes yet / 只读说明）+ `tests/test_i18n.py` 的 `BACKEND_ORIGIN` 登记只读说明（来源 `adapters/loomy.py`）；`LoomyAdapter.prepare` 加可选凭据覆盖 `workspace_base` / `points_base`（照参考实现 pointsBaseUrl，冒烟用）。新增 `tools/verify_invites.py`（临时数据目录 + 本机假 Loomy 端点 + headless 浏览器）：14/14 通过——接口字段归一、doubao supported=false、未知账号 404、中文块含两条邀请码与列、没有邀请 / 绑定按钮、英文界面 Invite codes、假端点没有写请求。`tests/test_loomy.py` 加 1 项（base 覆盖路由）。F19 → ✅。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -114,6 +116,21 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第三十一轮（2026-12-21 05:20 起，F19 补二：Loomy 邀请码面板展示）
+
+- 背景：继续 F19。上一轮做了后端只读接口（`LoomyAdapter.invites()` + `GET /api/accounts/{id}/invites`），这轮把账号详情弹窗里的展示补上（照 Qoder「活动档期」那块的样子）+ 英文 i18n + 浏览器冒烟。
+- 完成：
+  - `frontend/dist/js/api.js`：加 `accountInvites: id => API.get(\`/api/accounts/${id}/invites\`)`。
+  - `frontend/dist/js/pages/accounts.js`：`openAccountDetail` 的 `Promise.all` 多拉一个 `API.accountInvites(id).catch(() => null)`；新增 `inviteBox`（`invites && invites.ok` 才显示）：`section-h`「邀请码」+ `card-hint` 显示后端 `note`（只读说明）；有邀请码 → 表格（邀请码 `<code>` / 已用 / 上限（0 或空显示 —）/ 状态）；空列表 → 「还没有邀请码」；没有 `invites()` 的平台接口回 supported=false → 不显示这一块。没有任何邀请 / 绑定按钮。插入位置在 `${campaignBox}` 后。
+  - `frontend/dist/js/i18n-en.js`：exact 字典加 4 条——「邀请码」→ Invite codes、「上限」→ Limit、「还没有邀请码」→ No invite codes yet、只读说明 → "Invite codes are read-only here; do invites and binding in the Loomy client yourself"；`backend/tests/test_i18n.py` 的 `BACKEND_ORIGIN` 登记只读说明（来源 `adapters/loomy.py`，这条文字是后端 note 渲染到页面上的）。
+  - `backend/app/adapters/loomy.py`：`prepare` 加可选凭据覆盖 `workspace_base` / `points_base`（照参考实现的 pointsBaseUrl 覆盖；`_call` 用 `self.workspace`、`_invites_call` 用 `self.points_base`，默认还是原地址），给冒烟把 Loomy 指到本机假端点用。模块头写清。
+  - 新增 `tools/verify_invites.py`（照 verify_quota_probe：临时数据目录 + uvicorn 子进程 + 本机假 Loomy 端点 + headless 浏览器 CDP）：建 loomy 账号（`token` + `points_base` / `workspace_base` 指到 127.0.0.1 假端点）与一个 doubao 演示账号；接口层断言两条邀请码 + 字段归一 `{id, code, used, limit, status}` + 假端点收到 invitation-codes + doubao supported=false + 未知账号 404；浏览器里账号页 → 点详情 → 弹窗含「邀请码」、LOOMYINV1 / LOOMYINV2、「已用 / 上限 / 状态 / active / expired / 只读展示」、没有邀请 / 绑定按钮；切英文后是「Invite codes」；假端点没有 POST。**14/14 通过**（截图 `%TEMP%\\aicontrol-invites-smoke.png`）。
+  - `backend/tests/test_loomy.py` 加 1 项：`test_base_overrides_route_workspace_and_points_calls`（points_base / workspace_base 指到 127.0.0.1 时请求确实走它、路径不变）。测试数 1547 → 1548。
+  - 文档：BACKLOG F19 → ✅（后端 + 面板 + 冒烟证据）、测试行 1548；README 测试数 1548 + 冒烟脚本列表加 verify_invites（14 项）；REAL-WORLD 第 106 条；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_loomy.py tests/test_i18n.py -q` → 23 passed；相关回归（loomy / i18n / p1 / adapters / proxy_e2e）→ 146 passed；`backend\\.venv\\Scripts\\python.exe tools\\verify_invites.py` → 14/14（退出码 0）；全量 **1547 passed / 1 failed（已知 WSL bash 环境项）**（共 1548 项，退出码 1）。
+- 未验证 / 遗留：① 没有真实 Loomy token —— 邀请码的真实 200 形状仍只来自参考实现，冒烟里的数据是本机假端点给的（真实「邀请码」数据待有号时核对）；② 其它平台（WorkBuddy 等）没有可用的只读邀请码接口事实，这块只对 Loomy 出现；③ 邀请码激活 / 绑定（写操作）不做（F19「不自动化」）；④ 英文界面详情弹窗还有零星中文（原有问题，不是本轮引入）。
+- 下一轮计划：4.1 再次清空（F19 ✅）。看 4.2：F43 剩余 HTTPDNS、F01 真实 AK/SK、F20 真实通知渠道、F54 IPv4/IPv6、F100 真机、F104 真实 WebDAV/S3、F106 自动更新插件、F89 / F94 数据格式类——都要用户拍板或真实条件；或者按用户指定方向。停下来向用户汇报。
 
 ### 第三十轮（2026-12-21 04:40 起，F19 补：Loomy 邀请码只读接口——后端）
 
@@ -577,6 +594,8 @@
 - **D34（2026-12-21）** ZCode 只读适配器：两条链路都试——BigModel `quota/limit`（+ `subscription/list`）有窗口就采信，空窗口或失败继续试 z.ai `billing/balance`，z.ai 业务成功但无包当「免费号」ok 0 额度；两层都 401 / code 401 → `no_session`，只有「不存在 coding plan / 没有资格」且无其它错误 → ok 0 额度；HTTP 200 空 body 不算业务成功（参考实现踩过的坑，empty falsy dict 判失败）；窗口额度不是积分单位（次 / 分钟），points 取主额度（先使用时长再提示次数）数值、单位放 detail `unit` 与积分包 `unit`；z.ai 过期 `one_time` 包丢弃、周期包 period_end 是重置点不过滤；活动领取（preview + claim，需 `X-Aliyun-Captcha-Verify-Param` 人机验证）不接；版本号用参考实现的兜底常量 3.14.3，不探测客户端配置；不自动续期（401 → no_session）。
 
 - **D35（2026-12-21）** F19 的邀请码只读展示先做后端（Loomy）：`LoomyAdapter.invites()` → `GET https://loomyad.xunfei.cn/api/v1/invitation-codes`（头 `token`，与 workspace 的 `{success:true,data:{…}}` 信封不同：这里是 `{code, desc, data:{list:[…]}}`，ok 码 `0` / `000000`，`100002` / `020002` 是会话失效）；列表为空先 `POST points/first-login` 初始化再查一次（新号，照参考实现）；两种 wire 形状（生产 `inviteCode/usedCount/maxUses/status`、客户端 bundle `code/usedCount/limit`）都归一成 `{id, code, used, limit, status}`；只读展示，不接绑定（`POST points/activation` 是写操作，按 F19「不自动化」不做）；接口 `GET /api/accounts/{id}/invites` 与 `/campaigns` 同款写法（无方法 → supported=false、账号不存在 404）。
+
+- **D36（2026-12-21）** F19 的面板展示放账号详情弹窗里「活动档期」旁边，只读表格（邀请码 / 已用 / 上限 / 状态；空列表「还没有邀请码」；`invites.ok` 才显示，没有 `invites()` 的平台 supported=false 不显示），不放任何邀请 / 绑定按钮；后端 note 是唯一说明文字（i18n 的 `BACKEND_ORIGIN` 登记它是后端来源）；LoomyAdapter 的 `workspace_base` / `points_base` 是可选凭据覆盖（冒烟钩子，照参考实现的 pointsBaseUrl），默认仍是官方地址；冒烟 `tools/verify_invites.py` 用本机假 Loomy 端点 + 临时数据目录跑 headless 浏览器（14/14），不联网、不碰真实数据。
 
 ## 7. 已知坑（踩过的，别再踩）
 

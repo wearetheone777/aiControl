@@ -571,6 +571,10 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 列表形状（`data.list[]` 的 `inviteCode / usedCount / maxUses / status`，客户端 bundle 的 `code / usedCount / limit` 兼容；空列表先 `POST /api/workspace/points/first-login` 再查）来自 techysy/CreditDaddy 的 `src/loomyClient.js` 的 `fetchLoomyMyInviteCodes`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_loomy.py` 新增 3 项 + `tests/test_p1.py` 新增 1 项（接口委派）。
     - 未验证：没有真实 Loomy token —— 邀请码列表的真实 200 形状没核对；面板还没展示（下一轮）；邀请码绑定（写操作）不做。
 
+106. **F19 补二 Loomy 邀请码面板展示（第三十一轮，真实浏览器冒烟 + 假 Loomy 端点）**（2026-12-21）：
+    - `tools/verify_invites.py`：临时数据目录起后端（AICTRL_DATA_DIR=临时目录）→ 建 loomy 账号（凭据 `token` + `points_base` / `workspace_base` 指到本机 127.0.0.1 假 Loomy 端点）与一个 doubao 演示账号 → 接口层：`GET /api/accounts/{id}/invites` 返回两条邀请码（LOOMYINV1 / LOOMYINV2）、字段 `{id, code, used, limit, status}` 归一、假端点收到 `/api/v1/invitation-codes`、doubao 账号 `supported=false`、未知账号 404 → headless 浏览器：账号页 → 账号详情弹窗含「邀请码」表格（两条邀请码、已用 / 上限 / 状态、只读说明），没有任何邀请 / 绑定按钮；切英文界面后是「Invite codes」；假端点没有收到任何 POST。**14/14 通过**，截图 `%TEMP%\\aicontrol-invites-smoke.png`。
+    - 未验证：没有真实 Loomy token —— 冒烟里邀请码数据是本机假端点给的；真实邀请码响应形状只来自参考实现（`loomyClient.js` 的 `fetchLoomyMyInviteCodes`），等有号时核对。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -645,6 +649,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 讯飞 Loomy 适配器（第二十八轮）：没有真实 token，只做了匿名端点核对（假 token → 401 / code 100002 会话失效）与参考实现字段的回放；真实 200 积分汇总与每日签到写入回执未验证；本机导入未做。
 - 2026-12-21 ZCode 智谱 CLI 只读适配器（第二十九轮）：没有真实 token，只做了匿名端点核对（bigmodel 假 Bearer → HTTP 200 code 401；zcode.z.ai → HTTP 401）与参考实现字段的回放；真实窗口额度 / z.ai 余额的 200 形状、本机导入、多候选 token 未验证；活动领取不接。
 - 2026-12-21 F19 补 Loomy 邀请码只读接口（第三十轮）：匿名只核对到 `invitation-codes` 假 token → HTTP 200 `code:100002`（会话失效），邀请码列表的真实 200 响应形状没核对；面板还没展示。
+- 2026-12-21 F19 补二 Loomy 邀请码面板展示（第三十一轮）：浏览器冒烟 14/14 但数据来自本机假 Loomy 端点（`points_base` / `workspace_base` 覆盖）；真实 Loomy 账号的邀请码响应仍未核对；其它平台不显示这一块（没有只读邀请码接口事实）。
 
 ## 记录模板
 
