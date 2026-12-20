@@ -20,6 +20,7 @@ from typing import Optional
 
 _CN = {"label": "国内版", "checkin": True}
 _CN_ONLY = {"cn": _CN}
+_CN_READONLY = {"cn": {"label": "国内版", "checkin": False}}
 _BOTH = {"cn": _CN, "intl": {"label": "国际版", "checkin": True}}
 _INTL_NO_CHECKIN = {"cn": _CN, "intl": {"label": "国际版", "checkin": False}}
 
@@ -99,6 +100,15 @@ PLATFORMS: dict[str, dict] = {
         "fields": [
             {"key": "token", "label": "token（Cookie 里的 chatglm_token）", "secret": True, "required": True},
             {"key": "device_id", "label": "设备 ID（可选，默认从 token 里取）"},
+        ],
+    },
+    "modelscope": {
+        "name": "ModelScope 魔搭", "verified": True, "tier": "A", "channel": "http",
+        "editions": _CN_READONLY,
+        "note": "只读：魔粒余额与发放 / 消耗流水；魔粒随登录每日自动发放，没有可领的签到接口", "local_import": False,
+        "fields": [
+            {"key": "cookie", "label": "Cookie（modelscope.cn 的 havana 登录会话）", "secret": True,
+             "required": True, "wide": True},
         ],
     },
     # ---- B：有参考实现，待实装 ----
