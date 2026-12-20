@@ -65,17 +65,19 @@ def _secret_key(checks: list[dict]) -> bool:
                             "首次启动会自动生成；如果是从别的机器搬来的数据目录，必须同时带上原来的 .secret.key，否则凭据解不开"))
         return False
     try:
-        key = config.SECRET_KEY_PATH.read_bytes().strip()
+        key = security.read_key_bytes()                    # Windows 上 .secret.key 可能被 DPAPI 包着，交给 security 解
         fernet = Fernet(key)
         token = fernet.encrypt(b"doctor")
         if fernet.decrypt(token) != b"doctor":
             raise InvalidToken("roundtrip")
-    except (OSError, ValueError, InvalidToken) as e:
+    except (OSError, ValueError, InvalidToken, security.SecretKeyError) as e:
         checks.append(_item("secret_key", "fail", "加密密钥",
                             f"{config.SECRET_KEY_PATH} 不可用：{type(e).__name__}",
                             "恢复原来的 .secret.key；没有备份时只能重新填写全部账号凭据和通知密钥"))
         return False
-    checks.append(_item("secret_key", "ok", "加密密钥", f"{config.SECRET_KEY_PATH} 可读写，加解密往返正常",
+    protected = security.key_protected()
+    checks.append(_item("secret_key", "ok", "加密密钥",
+                        f"{config.SECRET_KEY_PATH} 可读写，加解密往返正常" + ("（Windows DPAPI 保护）" if protected else ""),
                         "" if accounts else "目前还没有账号"))
     return True
 

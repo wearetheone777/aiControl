@@ -101,9 +101,8 @@ def _server_secret() -> bytes:
     """
     global _fallback_secret
     try:
-        security._fernet()                                  # 首次运行时密钥文件是懒生成的，先确保它在
-        return config.SECRET_KEY_PATH.read_bytes().strip()
-    except OSError:
+        return security.secret_key()                        # 首次运行时密钥文件是懒生成的，先确保它在（DPAPI 包装会在这里解开）
+    except (OSError, security.SecretKeyError):
         if _fallback_secret is None:
             _fallback_secret = secrets.token_bytes(32)
         return _fallback_secret
