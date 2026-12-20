@@ -566,6 +566,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 窗口额度 / 订阅 / z.ai 余额的响应形状（`data.limits[{type:TOKENS_LIMIT|TIME_LIMIT, usage, currentValue, remaining?, nextResetTime}]`、`data[] {status, productName, endTime, inCurrentPeriod}`、`data.plans[] + data.balances[{show_name, unit_type, total_units, used_units, remaining_units, expire_at, period}]`；过期 one_time 包要过滤；balances 空时从 active 套餐 entitlements 派生）来自 techysy/CreditDaddy 的 `src/zcodeClient.js` 与 `test/zcode-quota.test.js`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_zcode.py` 11 项。
     - 未验证：没有真实 ZCode token —— 真实 200 窗口额度 / 余额形状没实测；本机导入（ZCode 客户端 config.json / zcrypto 解 token）、多候选 token 轮试、客户端配置版本探测没做；活动领取（preview + claim，需人机验证）不接。
 
+105. **F19 补 Loomy 邀请码只读接口（第三十轮，匿名端点核对 + 回放）**（2026-12-21）：
+    - 匿名请求（带假 `token: bogus`）：`GET https://loomyad.xunfei.cn/api/v1/invitation-codes` → `HTTP 200` `{"code":"100002","desc":"登录已失效，请重新登录","trace_id":"…","data":{}}`，端点存在；`code 100002` 归会话失效与真实响应一致（适配器把 100002 / 020002 / HTTP 401 都归 `no_session`）。
+    - 列表形状（`data.list[]` 的 `inviteCode / usedCount / maxUses / status`，客户端 bundle 的 `code / usedCount / limit` 兼容；空列表先 `POST /api/workspace/points/first-login` 再查）来自 techysy/CreditDaddy 的 `src/loomyClient.js` 的 `fetchLoomyMyInviteCodes`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_loomy.py` 新增 3 项 + `tests/test_p1.py` 新增 1 项（接口委派）。
+    - 未验证：没有真实 Loomy token —— 邀请码列表的真实 200 形状没核对；面板还没展示（下一轮）；邀请码绑定（写操作）不做。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -639,6 +644,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 mirasim 只读适配器（第二十七轮）：本机到 `auth.mirasim.ai` / `relay.mirasim.ai` 两个域名都连不上（TLS 握手失败 / 超时），端点存在性、真实 200 形态都没核对；只有参考实现字段的回放；本机导入与续期未验证。
 - 2026-12-21 讯飞 Loomy 适配器（第二十八轮）：没有真实 token，只做了匿名端点核对（假 token → 401 / code 100002 会话失效）与参考实现字段的回放；真实 200 积分汇总与每日签到写入回执未验证；本机导入未做。
 - 2026-12-21 ZCode 智谱 CLI 只读适配器（第二十九轮）：没有真实 token，只做了匿名端点核对（bigmodel 假 Bearer → HTTP 200 code 401；zcode.z.ai → HTTP 401）与参考实现字段的回放；真实窗口额度 / z.ai 余额的 200 形状、本机导入、多候选 token 未验证；活动领取不接。
+- 2026-12-21 F19 补 Loomy 邀请码只读接口（第三十轮）：匿名只核对到 `invitation-codes` 假 token → HTTP 200 `code:100002`（会话失效），邀请码列表的真实 200 响应形状没核对；面板还没展示。
 
 ## 记录模板
 

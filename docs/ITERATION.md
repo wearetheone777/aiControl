@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十九轮：F04 补 ZCode 只读额度适配器，详见第 5 节第二十九轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1543 项**
-- 本机复跑（2026-12-21 第二十九轮，PowerShell）：**1542 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1543 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十九轮（`REAL-WORLD-VERIFICATION.md` 第 55–104 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第三十轮：F19 补 Loomy 邀请码只读接口（后端），详见第 5 节第三十轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1547 项**
+- 本机复跑（2026-12-21 第三十轮，PowerShell）：**1546 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1547 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十轮（`REAL-WORLD-VERIFICATION.md` 第 55–105 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -99,6 +99,8 @@
 
 - [x] **F04 补：ZCode（智谱 CLI / Z.ai）只读额度适配器** — P2 / M — 第二十九轮（用户说「继续」）：F04 第六个平台。新增 `backend/app/adapters/zcode.py`（Bearer token + 可选 device_mid；`GET open.bigmodel.cn/api/monitor/usage/quota/limit` 窗口额度 + `GET /api/biz/subscription/list` 订阅 → `normalize_quota_limit`；`GET zcode.z.ai/api/v1/zcode-plan/billing/balance?app_version=` 余额 → `normalize_balance`；businessOk 口径同参考实现，HTTP 200 空 body 不算成功）；窗口额度有内容优先采信，空 / 失败继续试 z.ai 余额；全部 401 → no_session，「不存在coding plan / 没有资格」且无其它错误 → 免费号 ok 0 额度，其它 → failed；z.ai 过期 one_time 包过滤、周期包保留，balances 空时从 active 套餐 entitlements 派生（effective_at 未来标 pending）；`capabilities=("probe","balance")`，无签到 → `unsupported`；活动领取（需人机验证）不做；`factory` / `registry`（tier A、只读版、token + device_mid 字段）/ `aicontrol-backend.spec` 登记；`tests/test_zcode.py` 11 项。真实匿名实测：bigmodel 假 token → HTTP 200 `code:401`，zcode.z.ai → HTTP 401。接口事实来自 techysy/CreditDaddy 的 `src/zcodeClient.js`（只取事实、独立实现）。
 
+- [x] **F19 补：Loomy 邀请码只读接口（后端）** — P2 / S — 第三十轮（用户说「继续」）：队列空了从 BACKLOG F19「邀请/裂变任务（只读展示，不自动化）」取。参考实现 `loomyClient.js` 的 `fetchLoomyMyInviteCodes`：`GET https://loomyad.xunfei.cn/api/v1/invitation-codes`（头 `token`）→ `data.list[]`（生产 `{inviteCode, usedCount, maxUses, status}`，客户端 bundle `{code, usedCount, limit}` 两种都归一）；`code` 100002 / 020002 / HTTP 401 → 会话失效；列表为空先 `POST /points/first-login` 初始化再查一次；`ok` 码 `0` / `000000`。新增 `LoomyAdapter.invites()` + `invite_rows()` + `GET /api/accounts/{id}/invites`（没有 `invites()` 的平台 supported=false，账号不存在 404）；只读展示，不做邀请 / 绑定写操作；**面板展示未做**（F19 保持 🟡）。`tests/test_loomy.py` 加 3 项、`tests/test_p1.py` 加 1 项（接口按 campaigns 同款 fake adapter 委派测试）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -112,6 +114,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第三十轮（2026-12-21 04:40 起，F19 补：Loomy 邀请码只读接口——后端）
+
+- 背景：用户说「继续」。4.1 又空；F04 已做完能做的（ModelScope / CatPaw / QwenWork / mirasim / Loomy / ZCode，Kimi Code 无参考事实）。从 BACKLOG 取 F19「邀请/裂变任务（只读展示，不自动化）」：参考实现 `loomyClient.js` 的 `fetchLoomyMyInviteCodes` 给了 Loomy 的「我的邀请码」只读接口，先做后端（方法 + 接口 + 测试），面板展示下一轮。
+- 完成：
+  - `backend/app/adapters/loomy.py`：常量 `POINTS_BASE="https://loomyad.xunfei.cn"`、`INVITES_PATH="/api/v1/invitation-codes"`、`_INVITE_AUTH_CODES=("100002","020002")`、`_POINTS_OK_CODES=("0","000000")`；`invite_rows(payload)` 把 `payload.data.list[]` 归一成 `{id, code, used, limit, status}`——生产字段 `inviteCode / usedCount / maxUses / status` 与客户端 bundle 字段 `code / usedCount / limit` 两种都认，空 code 的行跳过。`LoomyAdapter._invites_call()`：`GET` 邀请码接口（头 `token`），HTTP 401 或 `code` 为 100002 / 020002 → `no_session`；非 2xx 或 `code` 不在 ok 集 → failed（desc / message / error）。`LoomyAdapter.invites()`：`prepare` 失败 → `{"ok": False, "supported": True, "error": "凭据不可用：…"}`；成功 → `{"ok": True, "supported": True, "invites": [...], "note": "邀请码只读展示；邀请与绑定请到 Loomy 客户端里自己操作"}`（失败带 `code`、`error`）；列表为空时先 `POST points/first-login` 初始化积分档案再查一次（新号，照参考实现）。只读：没有任何邀请 / 绑定 / 激活写请求。
+  - `backend/app/api/accounts.py`：`GET /api/accounts/{account_id}/invites`（与 `/campaigns` 同一写法：账号不存在 404；adapter 没有 `invites()` → `{"ok": False, "supported": False, "message": "<平台> 暂无邀请码接口"}`；有就原样转出；异常 → 502）。
+  - `backend/tests/test_loomy.py` 加 3 项：两种 wire 形状归一 + 只读（只打 loomyad.xunfei.cn、不发签到 / first-login 请求、note 写只读）；空列表 → first-login 初始化 → 再查（paths 三步、POST）；鉴权 100002 / 020002 / HTTP 401 → ok False + code，业务错误 / 500 → ok False，缺 token → 凭据不可用且零请求。`backend/tests/test_p1.py` 加 1 项：`test_account_invites_api_delegates_and_reports_unsupported`（doubao 账号 supported=false、fake adapter 原样委派、99999 → 404）。
+  - 真实匿名核对：`GET https://loomyad.xunfei.cn/api/v1/invitation-codes` 带假 `token` → HTTP 200 `{"code":"100002","desc":"登录已失效，请重新登录","trace_id":"…","data":{}}` —— 端点存在，100002 归会话失效与真实响应一致。
+  - 文档：BACKLOG F19 改 🟡（后端只读接口已做，面板展示未做）+ 测试行 1547；README 测试数 1547；REAL-WORLD 第 105 条；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_loomy.py -q` → 16 passed（含新增 3）；`tests/test_p1.py -k "invites or campaigns"` → 2 passed；相关回归（loomy / p1 / adapters / proxy_e2e）→ 139 passed；全量 **1546 passed / 1 failed（已知 WSL bash 环境项）**（共 1547 项，退出码 1）。
+- 未验证 / 遗留：① 没有真实 Loomy token —— 邀请码列表的 200 响应形状（`data.list[]` 字段）只来自参考实现与回放（匿名只核对到 100002 会话失效）；② **面板展示未做**（账号详情还没有「邀请码」那块，`api.js` / `accounts.js` / i18n 下一轮）；③ 参考实现里的「邀请码激活状态」`GET /api/v1/points/activation` 与绑定 `POST /api/v1/points/activation` 没接（绑定是写操作，按 F19「不自动化」不做）；④ 其它平台（WorkBuddy 等）没有可用的邀请码只读接口事实。
+- 下一轮计划：给面板账号详情加「邀请码」只读展示（`api.js` `accountInvites` + `accounts.js` 与活动档期并列的一块 + `i18n-en.js` 英文），跑浏览器冒烟（临时数据目录 + 假 Loomy 端点或 monkeypatch）；或者等用户指定方向。
 
 ### 第二十九轮（2026-12-21 03:40 起，F04 补：ZCode 智谱 CLI / Z.ai 只读额度适配器）
 
@@ -560,6 +575,8 @@
 - **D33（2026-12-21）** 讯飞 Loomy 适配器：积分口径照参考实现（永久 + 每日赠送；待签到 `available` 且 daily=0 时不假设日额度 5000、不到推「已用 5000」；显式 `dailyLimitPoints` / `dailyConsumedPoints` 优先；每日积分是每日刷新，不写 `expire_at`）；签到是真的每日签到（`checkin` 能力 + `has_checkin` True）：先查汇总再决定——`claimed` → already、非 `available` → inactive、`available` 才 POST `{"businessDate"}`（汇总给的合法日期优先，否则配置时区今天）；`DAILY_CHECK_IN_DATE_CHANGED` 同一次重查后重提交一次；要安全验证（`FREE_REWARD_VERIFICATION_REQUIRED`）提示到客户端手领、被拒（`FREE_REWARD_REJECTED`）按 failed 不标受限；`dry_run` 不提交；鉴权失效 = HTTP 401 或 `code` `UNAUTHENTICATED` / `100002`（100002 来自匿名实测）。
 
 - **D34（2026-12-21）** ZCode 只读适配器：两条链路都试——BigModel `quota/limit`（+ `subscription/list`）有窗口就采信，空窗口或失败继续试 z.ai `billing/balance`，z.ai 业务成功但无包当「免费号」ok 0 额度；两层都 401 / code 401 → `no_session`，只有「不存在 coding plan / 没有资格」且无其它错误 → ok 0 额度；HTTP 200 空 body 不算业务成功（参考实现踩过的坑，empty falsy dict 判失败）；窗口额度不是积分单位（次 / 分钟），points 取主额度（先使用时长再提示次数）数值、单位放 detail `unit` 与积分包 `unit`；z.ai 过期 `one_time` 包丢弃、周期包 period_end 是重置点不过滤；活动领取（preview + claim，需 `X-Aliyun-Captcha-Verify-Param` 人机验证）不接；版本号用参考实现的兜底常量 3.14.3，不探测客户端配置；不自动续期（401 → no_session）。
+
+- **D35（2026-12-21）** F19 的邀请码只读展示先做后端（Loomy）：`LoomyAdapter.invites()` → `GET https://loomyad.xunfei.cn/api/v1/invitation-codes`（头 `token`，与 workspace 的 `{success:true,data:{…}}` 信封不同：这里是 `{code, desc, data:{list:[…]}}`，ok 码 `0` / `000000`，`100002` / `020002` 是会话失效）；列表为空先 `POST points/first-login` 初始化再查一次（新号，照参考实现）；两种 wire 形状（生产 `inviteCode/usedCount/maxUses/status`、客户端 bundle `code/usedCount/limit`）都归一成 `{id, code, used, limit, status}`；只读展示，不接绑定（`POST points/activation` 是写操作，按 F19「不自动化」不做）；接口 `GET /api/accounts/{id}/invites` 与 `/campaigns` 同款写法（无方法 → supported=false、账号不存在 404）。
 
 ## 7. 已知坑（踩过的，别再踩）
 
