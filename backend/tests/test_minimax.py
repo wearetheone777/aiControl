@@ -190,3 +190,53 @@ def test_local_import_reads_minimax_auth_file(tmp_path):
     cred = local.read_minimax(region / "auth.json")
     assert (cred["accessToken"], cred["refreshToken"], cred["edition"]) == ("a1", "r1", "cn")
     assert cred["authFile"] == str(region / "auth.json")
+
+
+def _write_auth(tmp_path, access="client-access-2", refresh="client-refresh-2", expires_ms=None):
+    region = tmp_path / "auth" / "prod" / "cn" / "mcode-public"
+    region.mkdir(parents=True, exist_ok=True)
+    auth = region / "auth.json"
+    auth.write_text(json.dumps({"schemaVersion": 1, "records": {"k": {
+        "accessToken": access, "refreshToken": refresh,
+        "expiresAtMs": expires_ms or int((time.time() + 12 * 3600) * 1000)}}}), encoding="utf-8")
+    return auth
+
+
+def test_401_uses_newer_client_token_before_refreshing(tmp_path):
+    """库里快照过期（401）时，先看 MiniMax Code 的 authFile 里有没有更新的令牌——有就用它重试，不轮换 refreshToken。"""
+    auth = _write_auth(tmp_path)
+    fake = Fake({STATUS: [(401, {"error": "unauthorized"}), panel(UNCLAIMED)]})
+    res = mm(fake, authFile=str(auth)).probe()
+    assert res.result == "ok"
+    assert fake.paths() == [STATUS_PATH, STATUS_PATH]        # 没有打 OAuth 续期端点
+    assert fake.headers(1)["authorization"] == "Bearer client-access-2"
+    update = res.detail["credential_update"]
+    assert (update["accessToken"], update["refreshToken"]) == ("client-access-2", "client-refresh-2")
+    assert update["expiresAtMs"] > int(time.time() * 1000)
+
+
+def test_token_due_syncs_from_client_before_refreshing(tmp_path):
+    """快到期的预检也一样：客户端那份更新就先用它，不去自己续期。"""
+    auth = _write_auth(tmp_path)
+    fake = Fake({STATUS: [panel(UNCLAIMED)]})
+    soon = {"accessToken": "mm-access-1", "refreshToken": "mm-refresh-1",
+            "expiresAtMs": int((time.time() + 10 * 60) * 1000), "edition": "cn"}
+    res = mm(fake, authFile=str(auth), **soon).probe()
+    assert res.result == "ok" and fake.paths() == [STATUS_PATH]
+    assert fake.headers(0)["authorization"] == "Bearer client-access-2"
+    assert res.detail["credential_update"]["accessToken"] == "client-access-2"
+
+
+def test_sync_from_client_skips_same_token_and_missing_file(tmp_path):
+    """文件里就是同一个令牌（或没有 authFile）时不当作同步成功，照旧走原来的 refresh 流程。"""
+    auth = _write_auth(tmp_path, access="mm-access-1", refresh="mm-refresh-1")
+    fake = Fake({STATUS: [(401, {"error": "unauthorized"})],
+                 TOKEN: [(400, {"error": "invalid_grant"})]})
+    res = mm(fake, authFile=str(auth)).probe()
+    assert (res.result, res.session_valid) == ("no_session", False)
+    assert TOKEN[1] in fake.paths()
+
+    fake2 = Fake({STATUS: [(401, {"error": "unauthorized"})],
+                  TOKEN: [(400, {"error": "invalid_grant"})]})
+    res2 = mm(fake2).probe()
+    assert res2.result == "no_session" and TOKEN[1] in fake2.paths()
