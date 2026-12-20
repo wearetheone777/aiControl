@@ -18,6 +18,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .. import config
+from . import entries
 from .base import AdapterResult
 from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, pick
 from .http import HttpAdapter
@@ -170,10 +171,15 @@ class TraeAdapter(HttpAdapter):
         self.uid = pick(self.cred, "uid", "userId") or jwt_uid(self.token)
         if not self.token:
             raise CredentialError("缺少 token（accessToken）")
-        self.host = pick(self.cred, "host") or HOST
         self.expires_at = jwt_exp(self.token)
         # 国际版没有签到活动，接口也不同；这里只如实返回，不发请求
         self.intl = pick(self.cred, "edition").lower() == "intl"
+        edition = "intl" if self.intl else "cn"
+        builtin = entries.entries_for("trae", edition)
+        self.entry_platform = "trae"
+        self.entry_edition = edition
+        self.host = (pick(self.cred, "host") or (builtin[0] if builtin else HOST)).rstrip("/")
+        self.entry_bases = tuple(dict.fromkeys([self.host, *builtin]))
         self._refresh_rejected = False
 
     def _headers(self) -> dict:

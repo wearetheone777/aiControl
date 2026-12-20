@@ -12,6 +12,7 @@ import ssl
 import certifi
 import httpx
 
+from . import entries
 from .base import AdapterResult, BaseAdapter
 from .credentials import CredentialError, load, merge_update
 
@@ -23,7 +24,15 @@ _SSL_CONTEXT: ssl.SSLContext | None = None
 
 
 class NetworkError(Exception):
-    """请求没有送达（断网、超时、DNS 失败）。和"服务端返回了错误"分开处理。"""
+    """请求没有送达（断网、超时、DNS 失败）。和"服务端返回了错误"分开处理。
+
+    connect=True 表示连接没建起来（DNS 失败 / 连接被拒 / 连接超时），请求肯定没有送到对方，
+    换入口重发是安全的；False 表示请求可能已经送达（读超时、连接中断），不能自动重发。
+    """
+
+    def __init__(self, message: str, connect: bool = False):
+        super().__init__(message)
+        self.connect = connect
 
 
 def _ssl_context() -> ssl.SSLContext:
@@ -128,7 +137,8 @@ class JsonClient:
         try:
             resp = self._client.request(method, url, headers=headers, **kwargs)
         except httpx.HTTPError as e:
-            raise NetworkError(f"{type(e).__name__}: {e}") from None
+            raise NetworkError(f"{type(e).__name__}: {e}",
+                               connect=isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))) from None
         text = resp.text
         try:
             body = json.loads(text) if text else None
@@ -148,6 +158,11 @@ class HttpAdapter(BaseAdapter):
 
     channel = "http"
     verified = True
+    # F43 入口主备：登记了入口的适配器（workbuddy / trae）在 prepare 里填这三项；
+    # 没登记的适配器行为不变（send 直接发原地址）。
+    entry_platform = ""
+    entry_edition = "cn"
+    entry_bases: tuple[str, ...] = ()
 
     def __init__(self, credential: str | None = None, dry_run: bool = False, transport=None):
         super().__init__(credential, dry_run)
@@ -166,8 +181,44 @@ class HttpAdapter(BaseAdapter):
 
     def send(self, method: str, url: str, headers: dict | None = None, json_body=_NO_BODY,
              form: dict | None = None) -> Reply:
-        self._requests += 1
-        return self.http.request(method, url, headers, json_body, form)
+        plan = self._entry_plan(url)
+        if plan is None:
+            self._requests += 1
+            return self.http.request(method, url, headers, json_body, form)
+        bases, suffix = plan
+        last_reply: Reply | None = None
+        last_error: NetworkError | None = None
+        for base in entries.candidates(self.entry_platform, self.entry_edition, bases):
+            self._requests += 1
+            try:
+                reply = self.http.request(method, base + suffix, headers, json_body, form)
+            except NetworkError as e:
+                entries.note_failure(self.entry_platform, self.entry_edition, base, str(e))
+                if e.connect:
+                    last_error = e
+                    continue
+                raise       # 请求可能已经送达：不换入口重发，交给上层按网络故障冷却
+            if reply.status in entries.DOWN_STATUSES:
+                entries.note_failure(self.entry_platform, self.entry_edition, base, f"HTTP {reply.status}")
+                if method.upper() in ("GET", "HEAD"):
+                    last_reply = reply
+                    continue
+                return reply    # 写请求不换入口重发；这个入口已记故障，下一次请求会避开它
+            entries.note_success(self.entry_platform, self.entry_edition, base)
+            return reply
+        if last_reply is not None:
+            return last_reply
+        raise last_error or NetworkError("没有可用的入口", connect=True)
+
+    def _entry_plan(self, url: str):
+        """url 落在本适配器登记的某个入口上时返回 (全部登记入口, 路径后缀)，否则 None。"""
+        bases = tuple(str(b).rstrip("/") for b in (self.entry_bases or ()) if str(b).strip())
+        if not bases:
+            return None
+        for base in bases:
+            if url == base or url.startswith(base + "/"):
+                return bases, url[len(base):]
+        return None
 
     def _guard(self, action):
         """统一出口：凭据问题 / 网络问题翻成结果；续期产生的新凭据挂到 detail 带回 runner。"""

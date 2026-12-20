@@ -30,6 +30,7 @@ from datetime import date
 from urllib.parse import parse_qsl, quote, urlsplit
 
 from ..channels import keys
+from . import entries
 from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult
 from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick, timestamp
 from .http import _NO_BODY, HttpAdapter, NetworkError, Reply, dig
@@ -260,7 +261,13 @@ class WorkBuddyAdapter(HttpAdapter):
             self.expires_at = jwt_exp(self.access)   # 凭据没写 expiresAt 时，从 JWT 的 exp 里读
         intl_domain = self.domain == "workbuddy.ai" or self.domain.endswith(".workbuddy.ai")
         self.intl = intl_domain or pick(self.cred, "edition") == "intl"
-        self.endpoint = pick(self.cred, "endpoint") or (INTL_ENDPOINT if self.intl else CN_ENDPOINT)
+        edition = "intl" if self.intl else "cn"
+        builtin = entries.entries_for("workbuddy", edition)
+        self.entry_platform = "workbuddy"
+        self.entry_edition = edition
+        # 凭据里显式指定的入口优先（第一顺位），平台登记的主 / 备入口跟在后面
+        self.endpoint = (pick(self.cred, "endpoint") or builtin[0]).rstrip("/")
+        self.entry_bases = tuple(dict.fromkeys([self.endpoint, *builtin]))
         self._session_dead = False
 
     def _headers(self) -> dict:
