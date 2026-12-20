@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第三十一轮：F19 补二 Loomy 邀请码面板展示，详见第 5 节第三十一轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1548 项**
-- 本机复跑（2026-12-21 第三十一轮，PowerShell）：**1547 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1548 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十一轮（`REAL-WORLD-VERIFICATION.md` 第 55–106 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第三十二轮：F94 Windows DPAPI 保护 .secret.key，详见第 5 节第三十二轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1556 项**
+- 本机复跑（2026-12-21 第三十二轮，PowerShell）：**1555 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1556 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十二轮（`REAL-WORLD-VERIFICATION.md` 第 55–107 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -103,6 +103,8 @@
 
 - [x] **F19 补二：Loomy 邀请码面板展示** — P2 / S — 第三十一轮（用户说「继续」）：`frontend/dist/js/api.js` 加 `accountInvites`；`frontend/dist/js/pages/accounts.js` 账号详情 `openAccountDetail` 多拉一个 `API.accountInvites(id)`，在「活动档期」旁加「邀请码」只读块（`invites.ok` 才显示；表格 邀请码 / 已用 / 上限 / 状态 + 后端 note 只读说明；空列表显示「还没有邀请码」；没有 `invites()` 的平台 supported=false → 不显示）；`frontend/dist/js/i18n-en.js` 加 4 条英文（Invite codes / Limit / No invite codes yet / 只读说明）+ `tests/test_i18n.py` 的 `BACKEND_ORIGIN` 登记只读说明（来源 `adapters/loomy.py`）；`LoomyAdapter.prepare` 加可选凭据覆盖 `workspace_base` / `points_base`（照参考实现 pointsBaseUrl，冒烟用）。新增 `tools/verify_invites.py`（临时数据目录 + 本机假 Loomy 端点 + headless 浏览器）：14/14 通过——接口字段归一、doubao supported=false、未知账号 404、中文块含两条邀请码与列、没有邀请 / 绑定按钮、英文界面 Invite codes、假端点没有写请求。`tests/test_loomy.py` 加 1 项（base 覆盖路由）。F19 → ✅。
 
+- [x] **F94 本地加密保险库：Windows DPAPI 保护 `.secret.key`** — P2 / M — 第三十二轮（用户说「继续，给你全部权限」，4.2 数据格式类放行）：`backend/app/security.py` 重写密钥读写——Windows 上新的 `.secret.key` 写成 `b"AIC-DPAPI1\n" + CryptProtectData(密钥)`（当前 Windows 用户范围、`CRYPTPROTECT_UI_FORBIDDEN`、先做 DPAPI 往返校验再原子写盘）；老的明文密钥照读，读到后在 Windows 上先校验再原子迁移成 DPAPI 包装（失败保持明文）；`secret_key()` 返回原始 Fernet 密钥字节、`read_key_bytes()` 只读解包、`key_protected()` 判断格式、`SecretKeyError` 明示「DPAPI 解不开（换了 Windows 用户 / 机器）」；Linux / Android / macOS 照旧明文。`gateway/pool.py` 的 HMAC 密钥改用 `security.secret_key()`（不再是文件原始字节），`services/doctor.py` 的 secret_key 检查改用 `security.read_key_bytes()` 并在 ok 消息里标「（Windows DPAPI 保护）」。`tests/test_security_dpapi.py` 8 项（真实 Windows DPAPI 往返、新密钥包装、老明文兼容 + 迁移、损坏 blob → SecretKeyError、非 Windows 回退、pool 取未包装密钥、doctor 报 DPAPI）。真实数据拷贝验证：明文 44 字节 → DPAPI 315 字节、文件不含明文密钥、11 个账号凭据解密 OK。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -116,6 +118,25 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第三十二轮（2026-12-21 06:10 起，F94 Windows DPAPI 保护 `.secret.key`）
+
+- 背景：用户说「继续，给你全部权限」。4.1 已空，从 4.2 里挑数据格式类、之前等拍板的 F94「本地加密保险库（DPAPI 保护）」：把 Windows 上的 `.secret.key` 用当前 Windows 用户的 DPAPI（CryptProtectData）包一层，老的明文密钥文件兼容并自动迁移，其它平台（Linux / Android / macOS）保持明文。
+- 完成：
+  - `backend/app/security.py` 重写密钥读写：
+    - Windows（`sys.platform == "win32"`）用 ctypes 调 `crypt32.CryptProtectData` / `CryptUnprotectData`（`_DataBlob` 结构、`CRYPTPROTECT_UI_FORBIDDEN = 0x01`、`LocalFree` 释放），`_dpapi_protect` / `_dpapi_unprotect`；
+    - 文件格式：`b"AIC-DPAPI1\n"` + DPAPI 密文（解出来是原来那把 Fernet 密钥，base64 文本）；老明文密钥文件照读；
+    - `secret_key()`：文件在 → DPAPI 包装就解包返回；明文 → 返回并把文件**迁移**成 DPAPI 包装（`_upgrade_plaintext` 先做 protect→unprotect 往返校验，再 `_atomic_write`（写 `.tmp` 后 `os.replace`）；失败保持原样）；文件不在 → `Fernet.generate_key()` 后 `_wrap_key`（Windows 上往返校验通过的 DPAPI 包装，否则明文）原子写盘；
+    - `_unwrap`：DPAPI 解不开 → 抛 `SecretKeyError`，文案写清「用当前 Windows 用户的 DPAPI 解不开（…）；换过 Windows 用户或机器时请带上原来的 .secret.key，或重新填写凭据」；
+    - `read_key_bytes()`（只读、不生成、不迁移，doctor 用）、`key_protected()`（文件是否 DPAPI 包装）、`_fernet()` 改为 `Fernet(secret_key())`（`config.SECRET_KEY_PATH` 改为动态读 `config.SECRET_KEY_PATH`——测试 monkeypatch 才生效；保留 `_fernet` 的 `lru_cache`，清缓存仍有效）。
+  - `backend/app/gateway/pool.py`：`_server_secret()` 改用 `security.secret_key()`（拿未包装的 Fernet 密钥字节，而不是 `.secret.key` 文件原始字节），`except (OSError, security.SecretKeyError)` 仍退回进程级随机密钥。
+  - `backend/app/services/doctor.py`：`_secret_key` 读密钥改用 `security.read_key_bytes()`（不再直接 `read_bytes()`），捕获 `SecretKeyError`；ok 消息在 Windows DPAPI 包装时加「（Windows DPAPI 保护）」。
+  - `backend/tests/test_security_dpapi.py` 8 项：DPAPI 不可用（monkeypatch `_dpapi_available` False）时新密钥明文、老明文不迁移；真实 Windows DPAPI 往返（`_dpapi_protect` / `_dpapi_unprotect`）；Windows 新密钥文件以 `AIC-DPAPI1\n` 开头、明文密钥不在文件里、`read_key_bytes` / `secret_key` 一致、encrypt/decrypt 往返；老明文密钥照读后迁移成 DPAPI、明文不再在文件里；损坏的 DPAPI blob → `SecretKeyError`（`secret_key()` 与 `read_key_bytes()` 都抛）；`pool._server_secret()` 等于未包装的密钥；doctor 报告 secret_key ok 且消息含 DPAPI。
+  - 真实数据拷贝验证（`backend/data` 的临时拷贝，用完删除，不打印密钥）：迁移前 `.secret.key` 44 字节明文 → 迁移后 315 字节、以 DPAPI 前缀开头、文件里不含明文密钥；`read_key_bytes() == secret_key()`；11 个账号的 `credential_ref` 全部能解成 JSON（11/11）；`security.encrypt/decrypt` 往返正常。
+  - 文档：BACKLOG F94 → ✅ 并写证据（Windows DPAPI；其它平台照旧明文）；README「凭据安全」一句补 DPAPI + 换 Windows 用户 / 机器时的提示，测试数 1556；REAL-WORLD 第 107 条；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_security_dpapi.py -q` → 8 passed；相关回归（test_security_dpapi / test_doctor / test_custom / test_inbound / test_multi_panel_scope）→ 68 passed；全量 **1555 passed / 1 failed（已知 WSL bash 环境项）**（共 1556 项，退出码 1）。
+- 未验证 / 遗留：① 真实数据目录的 `.secret.key` 在服务重启（加载新代码）时由 `secret_key()` 自动迁移成 DPAPI 包装——迁移前已把原明文 `.secret.key` 备份到临时目录，重启后确认 /api/health 与原账号接口可用（见 REAL-WORLD 第 107 条）；② 只在当前 Windows 用户下验证过；换 Windows 用户 / 换机器时 DPAPI 解不开 → `SecretKeyError` + doctor fail（文案提示），跨机迁移仍走口令备份（`backup_service` 用 `security.encrypt/decrypt`，对 DPAPI 透明）；③ Linux / macOS / Android 没有 DPAPI，仍是明文密钥文件（原来行为）；④ DPAPI 未加额外 entropy（只靠当前用户范围）。
+- 下一轮计划：4.2 还剩 F43 HTTPDNS、F106 桌面壳开机自启（tauri-plugin-autostart，新 Rust 依赖，现在已有授权）、F54 IPv4/IPv6、F10 成长中心事件链完整版、发版相关（F101 / F102 / F103）等；下一轮继续挑一项可做的（比如 F106 或 HTTPDNS），或等用户指定。
 
 ### 第三十一轮（2026-12-21 05:20 起，F19 补二：Loomy 邀请码面板展示）
 
@@ -596,6 +617,8 @@
 - **D35（2026-12-21）** F19 的邀请码只读展示先做后端（Loomy）：`LoomyAdapter.invites()` → `GET https://loomyad.xunfei.cn/api/v1/invitation-codes`（头 `token`，与 workspace 的 `{success:true,data:{…}}` 信封不同：这里是 `{code, desc, data:{list:[…]}}`，ok 码 `0` / `000000`，`100002` / `020002` 是会话失效）；列表为空先 `POST points/first-login` 初始化再查一次（新号，照参考实现）；两种 wire 形状（生产 `inviteCode/usedCount/maxUses/status`、客户端 bundle `code/usedCount/limit`）都归一成 `{id, code, used, limit, status}`；只读展示，不接绑定（`POST points/activation` 是写操作，按 F19「不自动化」不做）；接口 `GET /api/accounts/{id}/invites` 与 `/campaigns` 同款写法（无方法 → supported=false、账号不存在 404）。
 
 - **D36（2026-12-21）** F19 的面板展示放账号详情弹窗里「活动档期」旁边，只读表格（邀请码 / 已用 / 上限 / 状态；空列表「还没有邀请码」；`invites.ok` 才显示，没有 `invites()` 的平台 supported=false 不显示），不放任何邀请 / 绑定按钮；后端 note 是唯一说明文字（i18n 的 `BACKEND_ORIGIN` 登记它是后端来源）；LoomyAdapter 的 `workspace_base` / `points_base` 是可选凭据覆盖（冒烟钩子，照参考实现的 pointsBaseUrl），默认仍是官方地址；冒烟 `tools/verify_invites.py` 用本机假 Loomy 端点 + 临时数据目录跑 headless 浏览器（14/14），不联网、不碰真实数据。
+
+- **D37（2026-12-21，用户「全部权限」）** F94 的 Windows DPAPI 保险库：只包 `.secret.key`（不改数据库存法）——文件格式 `b"AIC-DPAPI1\n"` + 当前 Windows 用户范围的 CryptProtectData 密文（`CRYPTPROTECT_UI_FORBIDDEN`，不加额外 entropy），解出来还是原来那把 Fernet 密钥；老明文密钥文件照读 → Windows 上往返校验后原子迁移（失败保持明文）；其它平台照旧明文。DPAPI 解不开抛 `SecretKeyError` 并给出「换过 Windows 用户 / 机器，带上原密钥或重填凭据」的文案；`pool._server_secret()` 与 `doctor` 都必须走 `security.secret_key()` / `read_key_bytes()`（不能直接读 `.secret.key` 原始字节）。跨机迁移仍走口令备份（`backup_service` 用 `security.encrypt/decrypt`，对 DPAPI 透明）。
 
 ## 7. 已知坑（踩过的，别再踩）
 

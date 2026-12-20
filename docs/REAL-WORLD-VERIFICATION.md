@@ -575,6 +575,12 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - `tools/verify_invites.py`：临时数据目录起后端（AICTRL_DATA_DIR=临时目录）→ 建 loomy 账号（凭据 `token` + `points_base` / `workspace_base` 指到本机 127.0.0.1 假 Loomy 端点）与一个 doubao 演示账号 → 接口层：`GET /api/accounts/{id}/invites` 返回两条邀请码（LOOMYINV1 / LOOMYINV2）、字段 `{id, code, used, limit, status}` 归一、假端点收到 `/api/v1/invitation-codes`、doubao 账号 `supported=false`、未知账号 404 → headless 浏览器：账号页 → 账号详情弹窗含「邀请码」表格（两条邀请码、已用 / 上限 / 状态、只读说明），没有任何邀请 / 绑定按钮；切英文界面后是「Invite codes」；假端点没有收到任何 POST。**14/14 通过**，截图 `%TEMP%\\aicontrol-invites-smoke.png`。
     - 未验证：没有真实 Loomy token —— 冒烟里邀请码数据是本机假端点给的；真实邀请码响应形状只来自参考实现（`loomyClient.js` 的 `fetchLoomyMyInviteCodes`），等有号时核对。
 
+107. **F94 Windows DPAPI 保护 `.secret.key`（第三十二轮，真实数据目录）**（2026-12-21）：
+    - 先在 `backend/data` 的临时拷贝上验证：迁移前 `.secret.key` 是 44 字节明文；`security.secret_key()` 之后变成 315 字节、以 `AIC-DPAPI1\n` 开头、文件里不含明文 Fernet 密钥；`read_key_bytes() == secret_key()`；11 个账号的 `credential_ref` 全部能解成 JSON（11/11）；`encrypt/decrypt` 往返正常。
+    - 真实数据目录：重启 8123 服务（加载新代码）后 `backend/data/.secret.key` 已被自动迁移成 DPAPI 包装（315 字节、`protected=True`）；11 个账号凭据解密 11/11；`GET http://127.0.0.1:8123/api/accounts/5/credential` → 200 `{"has_credential":true,"edition":"intl","expires_in_days":352,…}`（服务端从 DPAPI 包装的密钥解出凭据正常）；`/api/health` 200。迁移前的明文密钥只备份在 `%TEMP%` 里、验证后删除。
+    - 测试：`tests/test_security_dpapi.py` 8 项（真实 Windows DPAPI 往返 / 新密钥包装 / 老明文兼容 + 迁移 / 损坏 blob → SecretKeyError / 非 Windows 回退 / pool 取未包装密钥 / doctor 报 DPAPI）；相关回归 68 项。
+    - 未验证：只在当前 Windows 用户下验证；换 Windows 用户 / 机器时 DPAPI 解不开（抛 `SecretKeyError`，doctor fail），跨机迁移走口令备份；Linux / macOS / Android 仍是明文密钥文件；DPAPI 没加额外 entropy。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -650,6 +656,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 ZCode 智谱 CLI 只读适配器（第二十九轮）：没有真实 token，只做了匿名端点核对（bigmodel 假 Bearer → HTTP 200 code 401；zcode.z.ai → HTTP 401）与参考实现字段的回放；真实窗口额度 / z.ai 余额的 200 形状、本机导入、多候选 token 未验证；活动领取不接。
 - 2026-12-21 F19 补 Loomy 邀请码只读接口（第三十轮）：匿名只核对到 `invitation-codes` 假 token → HTTP 200 `code:100002`（会话失效），邀请码列表的真实 200 响应形状没核对；面板还没展示。
 - 2026-12-21 F19 补二 Loomy 邀请码面板展示（第三十一轮）：浏览器冒烟 14/14 但数据来自本机假 Loomy 端点（`points_base` / `workspace_base` 覆盖）；真实 Loomy 账号的邀请码响应仍未核对；其它平台不显示这一块（没有只读邀请码接口事实）。
+- 2026-12-21 F94 Windows DPAPI 保护 `.secret.key`（第三十二轮）：只在当前 Windows 用户下验证（拷贝 + 真实数据目录）；换 Windows 用户 / 机器时 DPAPI 解不开的路径只靠 `SecretKeyError` 文案与 doctor 检查保证，没有真的换用户 / 换机器试；Linux / macOS / Android 仍是明文密钥文件（没有 OS 凭据保护）。
 
 ## 记录模板
 
