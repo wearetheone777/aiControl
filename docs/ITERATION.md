@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第十三轮：F53 主动模型配额探测，详见第 5 节第十三轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1451 项**
-- 本机复跑（2026-12-20 第十三轮，PowerShell）：**1450 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1451 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十三轮（`REAL-WORLD-VERIFICATION.md` 第 55–89 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第十四轮：F31 补 WorkBuddy 积分包逐包明细，详见第 5 节第十四轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1453 项**
+- 本机复跑（2026-12-20 第十四轮，PowerShell）：**1452 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1453 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十四轮（`REAL-WORLD-VERIFICATION.md` 第 55–90 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -67,6 +67,8 @@
 
 （以上做完后：从 `FEATURE-BACKLOG.md` 里再挑无需真实条件的 ❌ / 🟡 项，先追加到本节再开工。还不依赖真实条件的候选：F06 档期月历、F19 邀请任务只读展示、F89 迁移格式——都要先确认平台接口形状。）
 
+- [x] **F31 补 WorkBuddy 积分包逐包明细** — P1 / M — 已完成（2026-12-20，第十四轮，用户说「继续」）：`workbuddy._balance()` 读 `/billing/meter/get-user-resource-summary` 的 `data.Packages`，`_packages()` 归一化成统一积分包形状（total/left/used/frozen、product=PackageCode、unit、status），经既有 `points_detail()` 走积分中心 / 账号详情已有的积分包表格；`total_points/used_points/is_subscribed` 一并给。真实账号（只读拷贝）实测 3 个包 / 2 个未用完；平台没给到期日与类型（显示「—」）。`tests/test_adapters.py` 新增 2 项 + 真实联调（REAL-WORLD 第 90 条）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -79,6 +81,20 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第十四轮（2026-12-20 21:45 起，F31 补 WorkBuddy 积分包逐包明细）
+
+- 背景：用户说「继续」。上一轮把 F53 做掉后，接着挑 FEATURE-BACKLOG 里能靠真实数据推进的 🟡 项：F31（积分包逐包明细）剩下 WorkBuddy / Qoder / MiniMax。先用真实账号（只读拷贝）调了一次 WorkBuddy 的 resource-summary 看形状。
+- 完成：
+  - `backend/app/adapters/workbuddy.py`：新增 `_packages(body)` 把 `data.Packages` 归一化成百度搭子同一套积分包字段（total/left/used/frozen、product=PackageCode、unit=CapacityUnit、status=active/exhausted，expire_at/start_at/package_type/source 留空——平台没给）；`_balance()` 把 `packages` 与 `total_points` / `used_points` / `is_subscribed` 放进 detail，经 `BaseAdapter.points_detail()` 自动透出（`packages_supported=True`、`active_package_count`）。前端没改：积分中心 / 账号详情的积分包表格（`credits.js` 的 `realPointsBody`）本来就按这套字段渲染。
+  - `backend/tests/test_adapters.py` 新增 2 项：`test_workbuddy_points_detail_exposes_packages_from_resource_summary`（真实响应形状：三位小数四舍五入、按余量排序、active/exhausted、expire_at 留空、balance 的 total/used 是包合计）与 `test_workbuddy_balance_without_packages_keeps_old_detail`（没 Packages 的老响应不影响余额、packages 为空、supported=False）。
+  - 顺手修了一个时段性测试（全量里冒出来的）：`tests/test_task_stream.py` 的 `test_stream_events_match_what_the_sync_run_returns` 与 `test_an_aborted_run_still_schedules_the_retry_of_what_is_pending` 没带本文件已有的 `clock` fixture（固定 config.now=08:00），22:00 之后跑全量时 `plan_retry` 把下一轮补跑算过当天截止线、返回 None，断言「失败的那项排了补跑 / 待补跑 1 项」就挂；给这两项加上 `clock` 后 24 项通过，断言没动。
+  - 真实数据联调（在真实库的临时拷贝上做，没写真实数据目录、用完已删）：workbuddy #5 的 `points_detail()` 返回 3 个包、2 个未用完（314.12 / 199.99）、1 个用完（0），balance points 514、total 715.0、used 200.89；`TotalCredits` 514.11 与三个包余量合计一致。headless 浏览器（同样用临时拷贝）：账号列表 → #5「明细」→ 弹窗「积分包」表格渲染出 `— · TCACA_code_007_… / 314.12 / 415 / 100.88 / active` 等两行，并写「另有 1 个已用完」。
+  - 文档：BACKLOG（F31 状态写清 WorkBuddy 已接、Qoder/MiniMax 未做；测试数 1453）、README（1453 项）、REAL-WORLD 第 90 条、本文件第 3/4/5/6/7 节。
+- 提交：`e58a8c7`（WorkBuddy 积分包逐包）、`662e291`（时段性测试修复），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`python -m pytest tests/test_adapters.py -q -k workbuddy` → **16 passed**（含新增 2 项）；`tests/test_task_stream.py` → 24 passed（加 clock 后）；真实账号联调见上；全量第一次 **1450 passed / 3 failed**（1 个已知 WSL bash 环境项 + 上面 2 个时段性测试），修完那两个测试后再跑 **1452 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1（共 1453 项）。
+- 未验证 / 遗留：Qoder / MiniMax 的逐包接口没做（没探它们的包接口形状）；Trae 仍只有总额 / 已用；WorkBuddy 平台没给到期日与包类型（面板那两列是「—」）；浏览器核对是一次性 CDP 脚本（没进仓库）；真实数据验证用的都是临时拷贝。
+- 下一轮计划：继续挑 F31 剩下的平台（Qoder / MiniMax）或其它可用真实数据推进的 🟡 项（F06 Qoder 档期月历、F19 邀请只读展示），先探真实接口形状再动手。
 
 ### 第十三轮（2026-12-20 21:30 起，F53 主动模型配额探测，用户说「用真实数据开发呗」）
 
@@ -281,6 +297,7 @@
 
 - **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
 
+- **D19（2026-12-20）** 积分包逐包明细沿用百度搭子那套统一字段（`total/left/used/expire_at/start_at/package_type/source/product/status`），平台没给的字段留空、不编：WorkBuddy 的 resource-summary 没有到期日 / 类型，就不补 `expire_at` / `package_type`（前端显示「—」），包号放 `product`、单位与冻结量作为附加字段 `unit` / `frozen`。真实响应形状以真实账号联调为准（REAL-WORLD 第 90 条），回放用例照真实形状写。
 - **D18（2026-12-20）** F53 补的主动模型配额探测是唯一「会发真实对话请求」的手动动作：只由人点（面板按钮先 confirm）或显式调 `POST /api/gateway/pool-health/{id}/probe-models` 触发，不挂调度、不进自动回归（回放用假上游）、不写 `gateway_usage`、不发通知；每个模型只发 `max_tokens=1` 一句 "hi"；结论只走既有那套模型冷却（`pool.on_upstream_error(..., model=...)` / `pool.note_success`），模型名 / 参数错（11102 等）与网络错不改冷却。
 
 ## 7. 已知坑（踩过的，别再踩）
@@ -317,6 +334,10 @@
 - **入站回调放行要改两处，验签要拿原始字节（F98）**：`/api/inbound/event` 不走面板令牌，`web.TokenMiddleware` 的 single 分支（X-AIC-Token 检查）与 multi 分支（`_PUBLIC_API` 判断）都要放行（都用同一个 `web.INBOUND_PATH` 常量）；新增别的免鉴权路径同理，且要确认 handler 自己做了鉴权（入站是 `services/inbound.handle` 的验签，没设 `inbound_secret` 时 503）。验签必须按 `await request.body()` 的原始字节——`@endpoint` 装饰器会先把 body 解析成 dict，所以入站路由是手写的 Starlette Route（像 gateway 那样用 `routes()` 注册，`main.py` 里加进 `paths`）；测试里发签名请求用 `client.post(..., content=raw, headers=...)`，别走 `json=`（序列化字节可能和你签的对不上）。
 
 - **主动模型配额探测（F53 补）的测试与状态**：自动回归只用假上游（`monkeypatch.setattr(gw_server, "make_client", ...)`，`MockTransport` 回 SSE 帧 / 429 / 401），绝不连真上游；`pool._reset()` 只是丢掉进程内缓存，之后第一次 `_load()` 会从 `gateway_state` 重新读回，要清冷却用 `pool.note_success(aid, pool)`（或 `reset_data()`）；该接口走 `@endpoint` 的线程池，里面用 `asyncio.run` 跑 async 探测（`probe_models_sync`），不要在已有事件循环的线程里直接调它。
+
+- **WorkBuddy 积分包的真实形状（F31 补）**：`get-user-resource-summary` 的 `data.Packages[i]` 是 CycleTotalCapacity / CycleRemainCapacity / CycleUsedCapacity / CycleFrozenCapacity / CapacityUnit / TotalCount / PackageCode，**没有到期日与类型**；`data.CreditGroups` 是按 Kind 聚合（plan_base / plan_bonus / addon / benefit），跟 Packages 没有逐条对应关系，别拿来当包类型。真实数值是浮点字符串/数字混着来（`_num` 统一转），四舍五入到 2 位后再加总。
+
+- **test_task_stream 的两个用例曾经漏带 `clock`（时段性失败，第十四轮修）**：`test_stream_events_match_what_the_sync_run_returns` / `test_an_aborted_run_still_schedules_the_retry_of_what_is_pending` 算的补跑时间依赖 `config.now()`，而当天 22:00（`DEFAULT_DEADLINE`）之后 `plan_retry` 返回 None；同一个文件里早有 `clock` fixture（固定 08:00），这两项漏了。以后写依赖「今天几点」的用例要么带 clock，要么 22:00 之后再跑一遍全量。
 
 ## 8. 每轮收工清单
 

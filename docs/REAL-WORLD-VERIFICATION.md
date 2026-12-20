@@ -475,6 +475,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 浏览器冒烟 `tools/verify_quota_probe.py` 14/14（临时数据目录 + headless 浏览器 + 本机假上游：账号池健康有「测模型配额」按钮 → 点它先 confirm（含「会消耗」）→ 假上游收到 smoke-model 与 quota-limited-model 各一次 max_tokens=1 → 弹窗「一个可用、一个被限流」→ 只有 quota-limited-model 记进 model_cooling、账号本身没冷却 → 接口层按指定模型探测 ok、未知账号 404、models 非数组 422）。
     - 未验证：没在真实 WorkBuddy 账号上触发过真实 429 看「limited」分类（只有假上游回放）；没在真实账号上遇到 401 标失效这条路径（只有回放）；其它池（trae / qoder / codearts / badazi）没有用真实账号跑主动模型探测；真实探测是直接调 `probe_models_sync` 做的，没在真实账号上从面板按钮点过（面板按钮只在假上游的冒烟里点过）。
 
+90. **F31 补 WorkBuddy 积分包逐包明细（第十四轮，真实账号）**（2026-12-20 21:45–22:00，真实库临时拷贝 + 真实 WorkBuddy 上游只读）：
+    - 发现：`POST /billing/meter/get-user-resource-summary` 的真实返回里 `data.Packages` 有逐包字段（PackageCode / CycleTotalCapacity / CycleRemainCapacity / CycleUsedCapacity / CycleFrozenCapacity / CapacityUnit / TotalCount），另有 `data.CreditGroups`（plan_base / plan_bonus / addon / benefit）与 `TotalCredits`；**没有到期日、类型名**。
+    - 实现：`workbuddy._packages()` 归一化 `data.Packages` 为统一积分包形状（total/left/used/frozen、product=PackageCode、unit、status=active/exhausted，expire_at/start_at/package_type/source 留空），`_balance()` 把 `packages` 与 `total_points/used_points/is_subscribed` 放进 detail，经既有 `points_detail()` 与前端已有的积分包表格（`credits.js` 的 `realPointsBody`）直接渲染，前端没改。
+    - 真实账号实测（临时拷贝、只读）：workbuddy #5 → `points_detail()` 返回 ok、`packages_supported=True`、3 个包（2 个未用完 314.12 / 199.99，1 个用完 0），balance points 514、total 715.0、used 200.89；`TotalCredits` 514.11 与三个包余量合计一致。headless 浏览器（同类临时拷贝）：账号列表 → #5「明细」→ 弹窗出现「积分包」表格，渲染出 `— · TCACA_code_007_… / 314.12 / 415 / 100.88 / active` 等，并写「另有 1 个已用完」。
+    - 单测：`tests/test_adapters.py` 新增 2 项（`test_workbuddy_points_detail_exposes_packages_from_resource_summary`：归一化、四舍五入、按余量排序、active/exhausted、expire_at 留空、balance 的 total/used 为包合计；`test_workbuddy_balance_without_packages_keeps_old_detail`：没 Packages 的响应保持旧行为），`-k workbuddy` 16 项通过。
+    - 未验证：Qoder / MiniMax 的逐包接口没做（没探它们的包接口形状）；Trae 仍只有总额/已用；WorkBuddy 平台没给到期日 / 类型（面板显示「—」与包号）；浏览器核对是一次性 CDP 脚本（没进仓库）。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
