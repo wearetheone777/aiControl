@@ -538,6 +538,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 余额 / 流水响应形状（`data.total_balance` / `available_balance`、`data.records[]` 的 `type` / `expire_days` / `total_amount|amount` / `date|gmt_created`）来自 techysy/CreditDaddy 的 `src/modelscopeClient.js` + `test/modelscope.test.js`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_modelscope.py` 9 项。
     - 未验证：没有真实 ModelScope 账号 Cookie，余额 200 路径与真实流水字段只来自参考实现；本机导入会话、今日发放 / 长期拆包、积分包 / 到期日未做。
 
+100. **F04 补 妙手（美团 CatPaw）只读额度适配器（第二十五轮，匿名端点核对 + 回放）**（2026-12-21）：
+    - 匿名请求（带假 `X-Auth-Token: bogus`）：`GET https://catx.nocode.cn/api/gateway/credit/balance` 与 `GET https://catx.nocode.cn/api/gateway/auth/current-user` → 都是 `HTTP 401` `{"code":4011,"message":"Authentication failed","data":null,"errorCode":null}`，确认两个网关接口存在；据此外加把 `code 4011` / `Authentication failed` 也归 `no_session`（不只 HTTP 401）。
+    - 额度 / 套餐响应形状（`data.availableCredits`；`data.userPlan` 的 `planName / pro / expireTime / nextRefreshTime / status / autoRenew`，毫秒时间戳）来自 techysy/CreditDaddy 的 `src/catpawClient.js` + README「妙手（美团 CatPaw）」一节（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_catpaw.py` 10 项。
+    - 未验证：没有真实妙手 token，余额 200 路径与真实套餐字段只来自参考实现；本机导入（`%APPDATA%\catpaw-moon\catx-credential.json` 的 AES-256-GCM 解密）、每日 token 用量、客户端切号未做。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -553,6 +558,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | MiniMax | Code（CN） | ✅ probe ok：已签到、连登 3、今日 400；续期写回客户端授权文件 | POST `/signin/claim` 真实返回 `claim_result=2`（今日已由客户端领取，幂等）；待明日未签到时验证领取成功路径 | — |
 | CodeArts | CN | 适配器已接入（签名向量与参考实现一致）；无真实 AK/SK 账号，未联调 | 未跑 | — |
 | ModelScope 魔搭 | CN | ❌ 未验证（无真实 Cookie；匿名带假 cookie 只确认端点返回 401） | 无签到接口（只读余额 / 流水） | — |
+| 妙手 CatPaw | CN | ❌ 未验证（无真实 token；匿名带假 token 只确认两个网关接口返回 401 / code 4011） | 无签到接口（只读额度 / 套餐） | — |
 
 ## 还没验证
 
@@ -601,6 +607,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-20 `/v1/models` 能力字段（F40 补）只有本地回放与本机浏览器核对：没有在真实客户端（Codex / Claude Code / 各类 SDK）上看它们是否消费这些新增字段。
 - 2026-12-20 F43 适配器入口主备（第二十二轮）：真实核对只做到「匿名信封一致」+ 真实 intl 令牌在备用入口 `www.codebuddy.ai` 的只读 probe 成功；国内版备用入口 `www.codebuddy.cn` 没有可用的国内真实账号做带令牌 probe（#6 已过期），也没有在真实网络里人为打挂主入口看请求整轮迁到备用；HTTPDNS 的解析切换没做。网关流式上游（`/v2/chat/completions`，WorkBuddy 池）的入口切换（第二十三轮）只有 `MockTransport` 回放验证（主入口 `ConnectError` → 备用入口出流、全部连不上仍按账号网络冷却、5xx 不重放），没有在真实网关流量上人为让主入口挂掉看整轮迁移。
 - 2026-12-21 ModelScope 魔搭只读适配器（第二十四轮）：没有真实 Cookie，只做了匿名端点核对（假 cookie → 401 InvalidAuthentication）与参考实现字段的回放；真实 200 余额 / 流水形状、本机导入未验证。
+- 2026-12-21 妙手 CatPaw 只读适配器（第二十五轮）：没有真实 token，只做了匿名端点核对（假 token → HTTP 401 / code 4011 Authentication failed）与参考实现字段的回放；真实 200 额度 / 套餐形状、本机导入、客户端切号未验证。
 
 ## 记录模板
 

@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十四轮：F04 补 ModelScope 魔搭只读额度适配器，详见第 5 节第二十四轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1490 项**
-- 本机复跑（2026-12-20 第二十四轮，PowerShell）：**1489 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1490 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十四轮（`REAL-WORLD-VERIFICATION.md` 第 55–99 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十五轮：F04 补 妙手 CatPaw 只读额度适配器，详见第 5 节第二十五轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1500 项**
+- 本机复跑（2026-12-21 第二十五轮，PowerShell）：**1499 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1500 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十五轮（`REAL-WORLD-VERIFICATION.md` 第 55–100 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -89,6 +89,8 @@
 
 - [x] **F04 补：ModelScope（魔搭）只读额度适配器** — P2 / S — 第二十四轮（用户说「继续」）：队列空了从 BACKLOG F04「更多平台」取第一个。新增 `backend/app/adapters/modelscope.py`（cookie 鉴权；`GET /openapi/v1/magicubes/balance` 取 `total_balance`，`available_balance` 兜底；`/openapi/v1/magicubes/transactions` 的 EARN / SPEND_CONFIRM / EXPIRE 映射成发放 / 消耗流水，`points_detail` 按 days 过滤、limit 截断；**无签到接口** → `checkin()` 返回 unsupported，不发写请求）；`factory.REAL_ADAPTERS` / `registry`（tier A、editions 只读、cookie 字段）/ `aicontrol-backend.spec` 登记；`tests/test_modelscope.py` 9 项；匿名实测端点存在（带假 cookie → 401 InvalidAuthentication）。接口事实来自 techysy/CreditDaddy 的 `src/modelscopeClient.js`（只取路径 / 字段 / 判定规则，代码独立实现）。
 
+- [x] **F04 补：妙手（美团 CatPaw）只读额度适配器** — P2 / S — 第二十五轮（用户说「继续」）：F04 第二个平台。新增 `backend/app/adapters/catpaw.py`（`X-Auth-Token` 头；`GET https://catx.nocode.cn/api/gateway/auth/current-user` 用户信息，`/credit/balance` 可用 Credits + 套餐 `userPlan`）；`checkin()` 如实 unsupported（Credits 按套餐发放，无每日签到）；`factory.REAL_ADAPTERS` / `registry`（tier A、只读版、token 字段）/ `aicontrol-backend.spec` 登记；`tests/test_catpaw.py` 10 项。真实匿名实测：两个网关接口带假 token → `HTTP 401 {"code":4011,"message":"Authentication failed"}`（据此把 4011 / Authentication failed 归 no_session）。接口事实来自 techysy/CreditDaddy 的 `src/catpawClient.js`（只取事实、独立实现）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -102,6 +104,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十五轮（2026-12-21 00:55 起，F04 补：妙手 CatPaw 只读额度适配器）
+
+- 背景：继续 F04 只读平台。上一轮做完 ModelScope，这轮做妙手（美团 CatPaw）——参考实现（techysy/CreditDaddy 的 `src/catpawClient.js` 与 README「妙手（美团 CatPaw）」一节）里接口事实清楚：桌面网关 `https://catx.nocode.cn/api/gateway/*`，`X-Auth-Token` 头，信封 `{code, message, data}`。
+- 完成：
+  - `backend/app/adapters/catpaw.py`（新）：`CatPawAdapter(HttpAdapter)`，`platform_key="catpaw"`，`capabilities=("probe","balance")`。凭据 `{"token": "..."}`（认 token / access_token / accessToken / ssoToken）。`_unpack` 拆信封：HTTP 401 → no_session；非 2xx → failed；`code != 0` → failed，其中 `code` 为 401 / 4011 或 message 含「未登录 / 登录失效 / 登录凭据已过期 / Authentication failed」→ no_session（4011 来自匿名实测）；`code == 0` 取 `data`。`probe`：`GET /api/gateway/auth/current-user` → 缺 `userId` 判 failed，成功带 `detail={"uid", "username"}`。`balance`：`GET /api/gateway/credit/balance` → `data.availableCredits`（数字或字符串，`_num` 判空：null / 空串 / 布尔 → None）；套餐 `userPlan` → `planName`（缺省 `pro ? 专业版 : 体验版`）、`pro`、`expireTime`（→ `plan_expire_at`）、`nextRefreshTime`（→ 积分包行的 `expire_at`，只展示、不写 `point_expiries`——「刷新」不等于清零，没把握不挂过期提醒）；`detail` 带统一的包形状（total / left / used=None / expire_at / package_type / source / product / unit=Credits / status）与 `total_points` / `used_points`。**`checkin()` 直接回 `unsupported`**（Credits 按套餐发放，没有每日签到接口）。`points_detail()` 继承基类（余额 + 1 个套餐额度包；expiries 为空）。
+  - `factory.REAL_ADAPTERS` 加 `catpaw`；`registry` 加 tier A 条目（`_CN_READONLY`、token 字段、说明）；`aicontrol-backend.spec` hiddenimports 加 `app.adapters.catpaw`。
+  - `backend/tests/test_catpaw.py` 10 项：probe 读 profile + `X-Auth-Token` 头；401 / code 401 / 「登录失效」/ code 4011 → no_session；业务错误 / 非 JSON / 缺 userId / 500 → failed；balance 读 Credits + 套餐 + 刷新日期 → 统一包形状；套餐名缺省兜底 + 额度为 0 → exhausted；缺 availableCredits → `no_credits`、401 → no_session、code 403 → failed；checkin unsupported 且零请求；缺 token → no_credential；`points_detail` 继承（1 个活跃包、无 expiries）；注册为只读平台（tier A、`has_checkin` False、动作目录只有 `balance_sync`）。
+  - 真实端点核对（匿名、带假 token）：`GET https://catx.nocode.cn/api/gateway/credit/balance` 与 `/api/gateway/auth/current-user` → 都是 `HTTP 401 {"code":4011,"message":"Authentication failed","data":null,"errorCode":null}`，端点存在；并据此把 4011 / "Authentication failed" 也归 no_session。
+  - 文档：BACKLOG F04 更新（ModelScope + 妙手都做了，剩 ZCode / mirasim / 讯飞 Loomy / Kimi Code / QwenWork）；README 平台适配器（34 个已注册 / 已接入 11 个）与测试数 1500；REAL-WORLD 第 100 条 + 表格行；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_catpaw.py tests/test_modelscope.py tests/test_adapters.py tests/test_proxy_e2e.py -q` → 115 passed；全量 **1499 passed / 1 failed（已知 WSL bash 环境项）**（共 1500 项，退出码 1）。
+- 未验证 / 遗留：① 没有真实妙手 token——余额 / 套餐的真实 200 响应只来自参考实现与回放（匿名只能确认 401 形态）；② 本机导入（`%APPDATA%\catpaw-moon\catx-credential.json` 的 AES-256-GCM 解密）没做，要手填 token；③ 没有 `daily token usage`（参考实现的 `fetchCatpawTokenDaily`）接入；④ 妙手客户端切号没做。
+- 下一轮计划：继续 F04：QwenWork 千问办公（Bearer token + `account-context` 一次取全 quota）或 ZCode（智谱 CLI，接口多、量大，先看小步可行）；也可以停在这里等用户指定。
 
 ### 第二十四轮（2026-12-21 00:20 起，F04 补：ModelScope 魔搭只读额度适配器）
 
@@ -464,6 +479,8 @@
 - **D28（2026-12-20）** F43 补的网关流式上游入口切换：与适配器共用 `entries` 的入口健康；只有 `ConnectError` / `ConnectTimeout`（请求肯定没送达）才在同一次 `_attempt` 里换下一个健康入口重发，读超时 / 连接中断（可能已送达）与 5xx 响应不在同一次调用里重放 POST，只记入口故障让后续请求避开；拿到任何 HTTP 响应（含 4xx / 401）都算入口可达（502 / 503 / 504 除外）；全部入口连不上仍走既有 `_fail` → 账号级网络冷却。没有 `entry_plan` 的池（qoder / trae / badazi / codearts）完全走原路径。流式响应开始后断流不换入口（沿用「首字发出后不换号」）。
 
 - **D29（2026-12-21）** F04 的只读平台（先做 ModelScope 魔搭）统一口径：有余额 / 流水接口就做 `probe` + `balance`（真实接口的 `points_detail`），**没有可领的签到接口就不装 `checkin` 能力，`checkin()` 如实回 `unsupported`**（不伪造签到、不发写请求），`registry.has_checkin` 由 `editions` 的 `checkin: False` 给出；接口事实只取自参考实现里的路径 / 字段 / 判定规则（CreditDaddy 是 NOASSERTION，不复制代码），没真实凭据的字段形状在模块头写清来源，文档标「未验证」；「今日发放 / 长期」拆包、积分包、到期日不做没有把握的映射。
+
+- **D30（2026-12-21）** 妙手（CatPaw）只读适配器：鉴权失败按 HTTP 401 / `code` 401 或 4011 / 文案「未登录 · 登录失效 · Authentication failed」统一归 `no_session`（4011 来自匿名实测的真实形态）；`userPlan.nextRefreshTime` 只当该额度包的「到期 / 刷新」日期展示在积分包行（参考实现把它当 `expiresAt`），**不写 `point_expiries`**——刷新不等于清零，没把握不挂过期提醒；`availableCredits` 缺失 / null 不当作 0，判 `failed`（`no_credits`）；套餐名缺省按参考实现 `pro ? 专业版 : 体验版`。
 
 ## 7. 已知坑（踩过的，别再踩）
 
