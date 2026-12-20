@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第十六轮：F31 补 Trae 积分包逐包明细，详见第 5 节第十六轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1457 项**
-- 本机复跑（2026-12-20 第十六轮，PowerShell）：**1456 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1457 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十六轮（`REAL-WORLD-VERIFICATION.md` 第 55–92 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第十七轮：MiniMax 凭据快照过期自动从客户端 authFile 同步，详见第 5 节第十七轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1460 项**
+- 本机复跑（2026-12-20 第十七轮，PowerShell）：**1459 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1460 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第十七轮（`REAL-WORLD-VERIFICATION.md` 第 55–93 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -73,6 +73,8 @@
 
 - [x] **F31 补 Trae 积分包逐包明细** — P1 / M — 已完成（2026-12-20，第十六轮，用户说「继续接入」）：`trae._packages()` 把 `user_entitlement_pack_list` 里有 `quota.credits_limit` 的条目归一化成积分包（expire_at/start_at 按配置时区、package_type=group_name、product=display_desc、status active/exhausted；「免费」这类无额度权益不算包），`_balance()` 的 detail 带上 packages 与 total_points/used_points，经 `points_detail()` 走既有积分包表格。`tests/test_adapters.py` 新增 1 项 + 真实账号联调（REAL-WORLD 第 92 条：30 个包 / 28 个未用完）。
 
+- [x] **MiniMax 凭据快照过期自动从客户端 authFile 同步** — P1 / S — 已完成（2026-12-20，第十七轮，用户问「我的 minimax 好着呢，为何不能导入呢」后做的）：`minimax._sync_from_client()` 只读 `authFile`（`local.read_minimax`）取客户端最新令牌并挂 `credential_update`；`_request_checked` 401 时先试它再 `_refresh()`；`_probe` / `_checkin` 的令牌快到期预检也先试它。`tests/test_minimax.py` 新增 3 项 + 真实数据核对（REAL-WORLD 第 93 条）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -85,6 +87,18 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第十七轮（2026-12-20 22:45 起，MiniMax 凭据快照过期自动从客户端同步）
+
+- 背景：用户问「我的 minimax 好着呢，为何不能导入呢」——排查：#14 库里凭据是 12-17 导入的快照，accessToken 12-18 08:13 就过期（12 小时有效）；客户端 auth.json 22:29 自己续过期（generation 23）。先就地重新导入覆盖 #14（`app.cli probe 14` → ok：今日已签到、连登 6 天、今日 400 积分）。随后用户说「继续开发」→ 把这条做成自动：401 时先读客户端 authFile 的新令牌重试，不必每次人工重新导入。
+- 完成：
+  - `backend/app/adapters/minimax.py`：新增 `_sync_from_client()`——只读凭据里的 `authFile`（`local.read_minimax`），文件里 accessToken 与手头不同就采用（顺带 refreshToken / expiresAtMs），挂 `credential_update`（`_guard` 会挂到 detail，`checkin_service.keep_credential` 写回账号库）。`_request_checked` 收到 401 时先试它、成功就用新令牌重发，再走原来的 `_refresh()`；`_probe` / `_checkin` 的「令牌快到期」预检也先试它（客户端已续期就不用自己轮换 refreshToken）。只读客户端文件、不增加 OAuth 请求。
+  - `backend/tests/test_minimax.py` 新增 3 项：401 先用客户端新令牌重试（paths 里没有 OAuth token 端点，第 2 次请求带新 token，credential_update 带新 token / refresh / expiry）；令牌快到期时先从客户端同步（不打续期端点）；文件里同一个令牌 / 没有 authFile 时照旧走 refresh 流程。
+  - 真实数据核对（临时拷贝、只读 authFile）：把拷贝里 #14 的 accessToken 改成失效值、expiresAtMs=1 → `adapter.probe()` 返回 ok（登录态正常、今日已签到、连登 6 天），credential_update 带回客户端的 accessToken / refreshToken / expiresAtMs（1797820189107）。
+- 提交：`b3e0a27`（MiniMax 从客户端 authFile 同步新令牌），随后一条 docs 提交（BACKLOG / README / REAL-WORLD / 本文件）。
+- 验证证据：`python -m pytest tests/test_minimax.py -q` → 19 passed（含新增 3 项）；真实数据核对见上；全量 **1459 passed / 1 failed（已知 WSL bash 环境项）**，退出码 1（共 1460 项）。
+- 未验证 / 遗留：没有在「客户端正在刷新」的瞬间并发测试过（同时读 / 写 auth.json 的竞态）；`_sync_from_client` 只对带 authFile 的账号（本地导入的）生效，没有 authFile 的仍走 refresh；真实 401 恢复是用「拷贝里把令牌改失效」模拟的，不是真的等 12 小时过期；MiniMax 仍没有余额 / 逐包接口。
+- 下一轮计划：F06 Qoder 档期月历或其它 🟡 项。
 
 ### 第十六轮（2026-12-20 22:20 起，F31 补 Trae 积分包逐包明细）
 
@@ -329,6 +343,7 @@
 
 - **D17（2026-12-20，用户选 A）** F98 入站回调只读：`POST /api/inbound/event` 不走面板令牌，改由 `inbound_secret`（设备级、加密存、不回显、多用户下仅管理员能设）的 HMAC-SHA256 验签（`时间戳 + "." + 原始字节`，与 Webhook 出站同一算法）+ ±300 秒时间窗 + 同签名 600 秒去重 + 每来源 IP 30 次/60 秒；动作白名单只有 `ping` 与 `quota_card`，不开放任何写动作（要加写动作得重新拍板）。
 
+- **D22（2026-12-20）** MiniMax 的库内快照会落后于客户端（accessToken 12 小时、客户端持续续期并轮换 refreshToken）：401 或令牌快到期时先只读账号的 `authFile`（`local.read_minimax`）拿客户端最新令牌重试、`credential_update` 写回账号库，再轮到自己 `_refresh()`；不去写客户端文件，避免两边同时轮换。
 - **D21（2026-12-20）** Trae 的逐包来自 `user_entitlement_pack_list` 里有 `quota.credits_limit` 的条目（没有额度的免费功能权益不算包，与 `_balance_points` 同口径）；`expire_time` 转成配置时区的 YYYY-MM-DD；`package_type` 用 `group_name`（每日签到 / 每月登录积分）、`product` 用 `display_desc`。MiniMax 没有公开的余额接口，真实令牌过期时不去刷新试探（轮换 refresh_token 会伤到用户真实凭据）。
 - **D20（2026-12-20）** Qoder 的余额 / 逐包按 `/sash/api/v2/me/usage` 的 `qoderUsage` 来：余额 = `userQuota.remaining` + `addOnQuota.remaining`，两个桶作积分包（`user_quota` / `addon_quota`；全 0 的桶不算包）；`expiresAt` / `refreshAt`（9999 年）不当到期日；平台没给真实到期日就不编。
 - **D19（2026-12-20）** 积分包逐包明细沿用百度搭子那套统一字段（`total/left/used/expire_at/start_at/package_type/source/product/status`），平台没给的字段留空、不编：WorkBuddy 的 resource-summary 没有到期日 / 类型，就不补 `expire_at` / `package_type`（前端显示「—」），包号放 `product`、单位与冻结量作为附加字段 `unit` / `frozen`。真实响应形状以真实账号联调为准（REAL-WORLD 第 90 条），回放用例照真实形状写。
@@ -378,6 +393,8 @@
 - **Qoder 有了 balance 之后，签到流程的 Qoder 测试 Fake 要带 usage 路由（F31 补）**：`checkin_service.run_checkin` 签到前会调一次 `adapter.balance()`；`test_checkin_window.py` 的 `route()` 里已给它 `setdefault` 一份零额度 `/sash/api/v2/me/usage` 回放，`test_checkin_flow.py` 的那个 Fake 也内联了同样的；以后新写走 Qoder 签到流程的回放用例，Fake 里要带这条路由，否则报「未预设的请求」。
 
 - **Trae 积分包的真实形状（F31 补）**：`user_entitlement_pack_list[i]` 的积分额度在 `entitlement_base_info.quota.credits_limit`、已用在 `usage.credits_amount`、到期 `expire_time`（秒）、开始 `entitlement_base_info.start_time`；「免费」这类条目没有 credits_limit，不是积分包；`usage_summary.total_amount/consumed_amount` 是总账，别拿包合计覆盖 balance。
+
+- **MiniMax 凭据快照过期（第十七轮）**：库里存的 accessToken 12 小时就过期，MiniMax Code 客户端自己续期后会轮换 refreshToken，库里那份就 401 invalid access token——这不代表账号坏了。适配器现在会在 401 / 快到期时先读 `authFile` 拿新令牌；测试里 `CRED` 没有 authFile → 照旧走 refresh 逻辑（新用例在 test_minimax.py 末尾）。
 
 ## 8. 每轮收工清单
 

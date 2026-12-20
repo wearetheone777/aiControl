@@ -496,6 +496,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 单测：`tests/test_adapters.py` 新增 1 项（真实返回形状），`-k trae` 18 项通过。
     - 未验证：Trae 积分包表格没在浏览器里点过；Trae 国际版没有余额接口；MiniMax 的余额 / 逐包没接（真实 accessToken 过期未刷新试探，避免轮换 refresh_token）。
 
+93. **MiniMax 凭据快照过期 → 从客户端 authFile 自动同步（第十七轮）**（2026-12-20 22:40–23:00）：
+    - 事实：真实库 #14 的凭据是 12-17 导入的：accessToken 到期 2026-12-18 08:13（12 小时），而客户端 `C:\Users\zhou\.minimax\auth\prod\cn\mcode-public\auth.json` 22:29 自己续过期（generation 23，expiresAtMs 1797820189107 → 12-21 10:29）。库里旧令牌调 signin/status 得 401 invalid access token。手动就地重新导入 #14（scan minimax → credential_for → credential_fields → db.update）后 `app.cli probe 14` → ok（今日已签到、连登 6 天、今日 400 积分）。
+    - 代码：`minimax._sync_from_client()` 只读 authFile（read_minimax）→ 采用更新的 accessToken / refreshToken / expiresAtMs → credential_update；`_request_checked` 401 先试它再 `_refresh()`；`_probe` / `_checkin` 的 token-due 预检也先试它。
+    - 真实数据核对（临时拷贝、只读 authFile）：把拷贝里 #14 的 accessToken 改成失效值、expiresAtMs=1 → `adapter.probe()` ok；credential_update 带回客户端的 accessToken / refreshToken / expiresAtMs。
+    - 单测：`tests/test_minimax.py` 新增 3 项，19 项通过。
+    - 未验证：没有和客户端刷新并发跑过；没有真等 12 小时过期再测（用拷贝里改失效令牌模拟）；没有 authFile 的账号仍走 refresh。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
