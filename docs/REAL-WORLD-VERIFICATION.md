@@ -549,6 +549,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - user / plan / quota 响应形状（`data.user`、`data.plan.name`、`data.quota.{total,used,remaining,exceeded}`；个人版 total/used 为 null 时用 remaining，团队号 remaining 为 null 时 `total - used`）来自 techysy/CreditDaddy 的 `src/qwenworkClient.js` / `src/constants.js` / `src/providers.js`（2026-12-20 读取；只取接口事实，代码独立实现），用 `httpx.MockTransport` 回放：`tests/test_qwenwork.py` 11 项。
     - 未验证：没有真实千问办公 token，余额 200 路径与真实套餐字段只来自参考实现；本机导入 / 设备码登录未做；国际网关未核对。
 
+102. **F04 补 mirasim 只读额度适配器（第二十七轮，回放；本机端点不可达）**（2026-12-21）：
+    - 匿名请求：`https://auth.mirasim.ai/auth/me` 与 `https://relay.mirasim.ai/v1/credits/activity?limit=50` 在本机都是 TLS 握手失败（httpx `ConnectError: UNEXPECTED_EOF_WHILE_READING`；curl 20 秒超时 `status=000`）。**端点存在性没有核对**（与参考实现说 relay 对大陆直连限区域一致）。
+    - 字段 / 单位 / 判定规则来自 techysy/CreditDaddy 的 `src/mirasimClient.js`（2026-12-20 读取；只取接口事实，代码独立实现）：`auth/me` → `{name, email, plan, plan_exp, id}`；`credits/activity` → `balance.remaining`（单位「分」，÷100）+ `lots[{kind, credits, remaining, grantedAt, expiresAt, reward.campaign}]`；`expiresAt` 毫秒 → 本地日期；429 区域限流。用 `httpx.MockTransport` 回放：`tests/test_mirasim.py` 8 项。
+    - 未验证：真实 200 余额 / 流水形状、429 区域限制都没实测；本机导入（`~/.mirasim/setting.json` + 客户端加密）、refresh_token 续期（单次轮换，不抢刷）、`/v1/limits` 降级口径、空间额度 / 智能体额度来源未做。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -566,6 +571,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | ModelScope 魔搭 | CN | ❌ 未验证（无真实 Cookie；匿名带假 cookie 只确认端点返回 401） | 无签到接口（只读余额 / 流水） | — |
 | 妙手 CatPaw | CN | ❌ 未验证（无真实 token；匿名带假 token 只确认两个网关接口返回 401 / code 4011） | 无签到接口（只读额度 / 套餐） | — |
 | 千问办公 QwenWork | CN / 国际版 | ❌ 未验证（无真实 token；国内端点匿名只确认 401 INVALID_TOKEN；国际网关本机 TLS 握手失败） | 无签到接口（只读余额 / 套餐） | — |
+| mirasim | CN | ❌ 未验证（无真实 token；本机到 auth / relay 两个域名都 TLS 握手失败 / 超时） | 无签到接口（只读额度） | — |
 
 ## 还没验证
 
@@ -616,6 +622,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 ModelScope 魔搭只读适配器（第二十四轮）：没有真实 Cookie，只做了匿名端点核对（假 cookie → 401 InvalidAuthentication）与参考实现字段的回放；真实 200 余额 / 流水形状、本机导入未验证。
 - 2026-12-21 妙手 CatPaw 只读适配器（第二十五轮）：没有真实 token，只做了匿名端点核对（假 token → HTTP 401 / code 4011 Authentication failed）与参考实现字段的回放；真实 200 额度 / 套餐形状、本机导入、客户端切号未验证。
 - 2026-12-21 千问办公 QwenWork 只读适配器（第二十六轮）：没有真实 token，只做了匿名端点核对（国内假 Bearer → 401 INVALID_TOKEN）与参考实现字段的回放；国际网关本机 TLS 握手失败未核对；真实 200 余额 / 套餐形状、本机导入、设备码登录未验证。
+- 2026-12-21 mirasim 只读适配器（第二十七轮）：本机到 `auth.mirasim.ai` / `relay.mirasim.ai` 两个域名都连不上（TLS 握手失败 / 超时），端点存在性、真实 200 形态都没核对；只有参考实现字段的回放；本机导入与续期未验证。
 
 ## 记录模板
 

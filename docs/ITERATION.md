@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-20
-- 分支：`dev`，最新提交见 `git log -1`（第二十六轮：F04 补 千问办公 QwenWork 只读额度适配器，详见第 5 节第二十六轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1511 项**
-- 本机复跑（2026-12-21 第二十六轮，PowerShell）：**1510 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1511 全绿。每轮复跑以 pytest 自己的汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十六轮（`REAL-WORLD-VERIFICATION.md` 第 55–101 条，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第二十七轮：F04 补 mirasim 只读额度适配器，详见第 5 节第二十七轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1519 项**
+- 本机复跑（2026-12-21 第二十七轮，PowerShell）：**1518 passed / 1 failed**（退出码 1）。唯一失败是 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`——PATH 上的 `bash` 是 WSL bash（见第 7 节），属环境问题、不是代码缺陷；在 PATH 上是 Git Bash 的环境里应 1519 全绿。每轮复跑以 pytest 自己的汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第二十七轮（`REAL-WORLD-VERIFICATION.md` 第 55–102 条，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -93,6 +93,8 @@
 
 - [x] **F04 补：千问办公 QwenWork 只读额度适配器** — P2 / S — 第二十六轮（用户说「继续」）：F04 第三个平台。新增 `backend/app/adapters/qwenwork.py`（Bearer token + 官方客户端身份头 `X-QwenWork-*`；`GET gateway.qwenwork.cn`（国内）/ `gateway.qwenwork.ai`（国际）`/api/v1/adapter/user/account-context?include=user,plan,quota,page,data_sharing`）；`quota.remaining` 优先、为 null 时 `total - used` 兜底（团队号别算成 0）；统一积分包行 + `plan` / `exceeded` / `is_subscribed`；`checkin()` 如实 unsupported（积分按套餐发放，无签到接口）；`factory.REAL_ADAPTERS` / `registry`（tier A、`_BOTH_READONLY`、token + edition 字段）/ `aicontrol-backend.spec` 登记；`tests/test_qwenwork.py` 11 项。真实匿名实测：国内 `gateway.qwenwork.cn` 带假 Bearer → HTTP 401 `{"errorCode":"INVALID_TOKEN","errorMessage":"token is invalid"}`；国际 `gateway.qwenwork.ai` 本机 TLS 握手失败（未核对）。接口事实来自 techysy/CreditDaddy 的 `src/qwenworkClient.js` / `constants.js` / `providers.js`（只取事实、独立实现）。
 
+- [x] **F04 补：mirasim 只读额度适配器** — P2 / S — 第二十七轮（用户说「继续」）：F04 第四个平台。新增 `backend/app/adapters/mirasim.py`（Bearer token；`GET https://auth.mirasim.ai/auth/me` 用户资料，`GET https://relay.mirasim.ai/v1/credits/activity?limit=50` 个人额度按笔到期）；单位「分」÷100（`Math.round(v)/100` 口径）；余额取 `balance.remaining`（负数钳 0，缺失时用各笔 remaining 之和），总额 / 已用按「还没用完的笔」；lots → 统一积分包行（kind 名称：原有余额 / Token 包 / 兑换码 / 额度调整 / 展示项提回 / 邀请奖励），`expiries` 按到期日合并取整；429 → cooldown 并提示绑出站代理（参考实现说 relay 对大陆直连限区域）；`checkin()` 如实 unsupported；`factory.REAL_ADAPTERS` / `registry`（tier A、只读版、token 字段）/ `aicontrol-backend.spec` 登记；`tests/test_mirasim.py` 8 项。本机到两个域名都 TLS 握手失败（curl 也超时），端点存在性未核对。接口事实来自 techysy/CreditDaddy 的 `src/mirasimClient.js`（只取事实、独立实现）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - **F01** CodeArts 真实联调（需真实 AK/SK）。
@@ -106,6 +108,25 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第二十七轮（2026-12-21 02:15 起，F04 补：mirasim 只读额度适配器）
+
+- 背景：继续 F04。参考实现（techysy/CreditDaddy 的 `src/mirasimClient.js`）里 mirasim 的现行额度口径清楚：`GET relay.mirasim.ai/v1/credits/activity?limit=50` 的 `balance.remaining` + 按笔的 `lots`（带 `expiresAt`），单位是「分」。
+- 完成：
+  - `backend/app/adapters/mirasim.py`（新）：`MirasimAdapter(HttpAdapter)`，`platform_key="mirasim"`，`capabilities=("probe","balance")`。凭据 `{"token"}`。`probe` → `GET https://auth.mirasim.ai/auth/me`（name / id / plan → detail username / uid / plan）；401 → `no_session`（不自动续期，参考实现的 refresh_token 是单次轮换）；500 / 空体 → failed。`balance` → `GET https://relay.mirasim.ai/v1/credits/activity?limit=50`：
+    - 单位换算 `_to_credits(v) = round(round(v) / 100, 2)`（照参考实现 `Math.round(v)/100`，接口值先取整到分再 ÷100）；
+    - `quota_of(activity)`：`balance.remaining` 优先（负数钳 0；缺失时用各笔 remaining 之和；全无 → `no_balance`）；`total` = 剩余 > 0 的笔的 credits 之和（没有这样的笔时用全部笔的 credits 之和，照参考实现的 `aliveTotal > 0 ? aliveTotal : personalTotal`）；`used = total - remaining`（钳 ≥ 0）；
+    - `lots` → 统一积分包行（total / left / used / expire_at / start_at / package_type=种类名 / source="mirasim 额度" / product=kind / unit="额度" / status），按到期日 → 发放日排序；种类名：carry 原有余额、token_pack Token 包、code 兑换码、ops 额度调整、payout 展示项提回、reward.campaign=invite 邀请奖励；
+    - `expiries`：未用完的笔按到期日合并、`int(round())` 取整（真正上报给 `point_expiries` 的 provider 数据）；`detail` 带 points / points_exact / total_points / used_points / packages / expiries；
+    - 429 → `cooldown` 300 秒，提示 relay 对大陆直连限区域、给账号绑出站代理（参考实现：relay.mirasim.ai 对大陆直连 429）；401 → `no_session`；500 → failed。
+  - **`checkin()` 直接回 `unsupported`**（参考实现 mirasim 没有签到动作）。
+  - `factory.REAL_ADAPTERS` 加 `mirasim`；`registry` 加 tier A 条目（`_CN_READONLY`、token 字段、说明里写明 relay 大陆直连可能 429 需代理）；`aicontrol-backend.spec` 加 `app.adapters.mirasim`。
+  - `backend/tests/test_mirasim.py` 8 项：probe 读资料（host auth.mirasim.ai、Bearer 头）；401 / 500 / 空体 / 仅 email；balance 的 lots 映射（分→额度、三种 kind、按到期日排序、3 个包 / 2 个活跃、expiries 合并取整、used 按活跃笔合计）；`remaining` 缺失时用 lots 之和、负数钳 0；429 → cooldown + 代理提示、401 → no_session、500 → failed、无余额 → `no_balance`；checkin unsupported 零请求；缺 token → no_credential；注册为只读平台（tier A、`has_checkin` False、动作目录只有 `balance_sync`）。
+  - 真实端点核对：本机到 `auth.mirasim.ai` 与 `relay.mirasim.ai` 都 TLS 握手失败（httpx `ConnectError: UNEXPECTED_EOF_WHILE_READING`；curl 20 秒超时 status=000）——**端点存在性没有核对**，与参考实现「relay 对大陆直连限区域」的说法一致，纯回放 + 参考事实。
+  - 文档：BACKLOG F04 加 mirasim 部分（剩 ZCode / 讯飞 Loomy / Kimi Code）；README（36 个已注册 / 已接入 13 个、测试数 1519）；REAL-WORLD 第 102 条 + 表格行；本文件第 3 / 4.1 / 5 / 6 节。
+- 验证证据：`python -m pytest tests/test_mirasim.py -q` → 8 passed；相关回归（mirasim / qwenwork / catpaw / modelscope / adapters / proxy_e2e）→ 134 passed；全量 **1518 passed / 1 failed（已知 WSL bash 环境项）**（共 1519 项，退出码 1）。
+- 未验证 / 遗留：① 本机连不上两个域名——端点存在性、真实 200 响应形状、429 区域限制全都没实测（只有参考实现与回放）；② 没有本机导入（参考实现的 `mirasimLocal.js` 读 `~/.mirasim/setting.json` + 客户端加密），要手填 token；③ 没有自动续期（refresh_token 单次轮换；参考实现会刷，但本适配器不抢）；④ 参考实现的 `/v1/limits` 降级口径、空间额度（`/v2/machines/:nodeId/credit`）、智能体额度来源没接；⑤ 参考实现的「额度」小数被取整进 `point_expiries`（7.65 → 8）是精度损失。
+- 下一轮计划：F04 还剩 ZCode（智谱 CLI，接口多 & 有活动领取写接口，先只做只读额度需要看 `zcodeClient.js` 的额度函数）、讯飞 Loomy、Kimi Code（参考实现里没找到清楚的事实）。下一轮要么做 ZCode 只读额度，要么停下向用户汇报；本轮到此先汇报。
 
 ### 第二十六轮（2026-12-21 01:35 起，F04 补：千问办公 QwenWork 只读额度适配器）
 
@@ -498,6 +519,8 @@
 - **D30（2026-12-21）** 妙手（CatPaw）只读适配器：鉴权失败按 HTTP 401 / `code` 401 或 4011 / 文案「未登录 · 登录失效 · Authentication failed」统一归 `no_session`（4011 来自匿名实测的真实形态）；`userPlan.nextRefreshTime` 只当该额度包的「到期 / 刷新」日期展示在积分包行（参考实现把它当 `expiresAt`），**不写 `point_expiries`**——刷新不等于清零，没把握不挂过期提醒；`availableCredits` 缺失 / null 不当作 0，判 `failed`（`no_credits`）；套餐名缺省按参考实现 `pro ? 专业版 : 体验版`。
 
 - **D31（2026-12-21）** 千问办公（QwenWork）只读适配器：配额按参考实现口径——`quota.remaining` 优先（个人版 total / used 常为 null），为 null 时用 `total - used` 兜底（团队号别把 800 积分算成 0），全空判 failed、不显示假 0；`exceeded = quota.exceeded or balance <= 0`；`is_subscribed` 取 `user.is_biz`；不自动续期（refresh_token 单次轮换、官方客户端独占刷新，与参考实现同口径），401 / 403 → `no_session`；`gateway.qwenwork.ai` 本机连不上未核对，国内端点匿名 401 已核对。
+
+- **D32（2026-12-21）** mirasim 只读适配器：额度接口 `relay.mirasim.ai/v1/credits/activity` 的单位是「分」→ ÷100（照参考实现先 `Math.round` 到分再除）；余额取 `balance.remaining`、负数钳 0、缺失时用各笔 remaining 之和；总额 / 已用按「还没用完的笔」口径；每笔 lot 的 `expiresAt` 当到期日进积分包行，且未用完的笔按到期日合并（取整）写 `expiries` 给 `point_expiries`；429 判 `cooldown` 并提示绑出站代理（relay 对大陆直连限区域，参考实现口径），不自动续期（refresh_token 单次轮换）；本机到 auth / relay 都 TLS 握手失败，端点存在性未核对。
 
 ## 7. 已知坑（踩过的，别再踩）
 
