@@ -130,6 +130,8 @@ def test_device_already_used_is_terminal_and_not_counted_as_signed(monkeypatch):
 def test_task_treats_no_activity_as_done_and_cooldown_as_pending(monkeypatch):
     monkeypatch.setattr(qoder, "_now_cn", lambda: datetime(2026, 12, 13, 9, 0, tzinfo=qoder.TZ_CN))
     fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})],
+                 ("GET", "/sash/api/v2/me/usage"): [(200, {"qoderUsage": {"userQuota": {
+                     "total": 0, "used": 0, "remaining": 0, "unit": "credits"}}})],
                  WB_STATUS: [(200, {"code": 0, "data": {"active": False, "today_checked_in": False}})],
                  WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": 5}})]})
     route_all(monkeypatch, fake)

@@ -67,6 +67,10 @@ def task_row(actions, **extra):
 
 
 def route(monkeypatch, fake):
+    # 签到流程签到前会调一次 adapter.balance()（Qoder → /sash/api/v2/me/usage）；没单独预设时给一份零额度回放
+    fake.routes.setdefault(("GET", "/sash/api/v2/me/usage"),
+                           [(200, {"qoderUsage": {"userQuota": {"total": 0, "used": 0, "remaining": 0,
+                                                                "unit": "credits"}}})])
     monkeypatch.setattr(channel_service, "get_adapter",
                         lambda platform, credential, dry_run: get_adapter(platform, credential, dry_run, transport=fake))
 
