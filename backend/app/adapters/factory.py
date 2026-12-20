@@ -24,6 +24,7 @@ from .codearts import CodeArtsAdapter
 from .modelscope import ModelScopeAdapter
 from .catpaw import CatPawAdapter
 from .qwenwork import QwenWorkAdapter
+from .mirasim import MirasimAdapter
 
 REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     TraeAdapter.platform_key: TraeAdapter,
@@ -38,6 +39,7 @@ REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     ModelScopeAdapter.platform_key: ModelScopeAdapter,
     CatPawAdapter.platform_key: CatPawAdapter,
     QwenWorkAdapter.platform_key: QwenWorkAdapter,
+    MirasimAdapter.platform_key: MirasimAdapter,
 }
 
 

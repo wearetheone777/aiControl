@@ -136,6 +136,17 @@ PLATFORMS: dict[str, dict] = {
             {"key": "edition", "label": "版本", "type": "select", "options": ["cn", "intl"], "required": True},
         ],
     },
+    "mirasim": {
+        "name": "mirasim", "verified": True, "tier": "A", "channel": "http",
+        "editions": _CN_READONLY,
+        "note": "只读：个人额度（按笔到期，单位「额度」= 接口「分」÷100）；没有签到接口。"
+                "额度接口 relay.mirasim.ai 对大陆直连可能 429，请给账号绑出站代理；"
+                "token 过期请在客户端重新登录后更新",
+        "local_import": False,
+        "fields": [
+            {"key": "token", "label": "token（mirasim 登录凭据）", "secret": True, "required": True, "wide": True},
+        ],
+    },
     # ---- B：有参考实现，待实装 ----
     "minimax": {
         "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
