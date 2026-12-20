@@ -21,6 +21,8 @@ from typing import Optional
 _CN = {"label": "国内版", "checkin": True}
 _CN_ONLY = {"cn": _CN}
 _CN_READONLY = {"cn": {"label": "国内版", "checkin": False}}
+_BOTH_READONLY = {"cn": {"label": "国内版", "checkin": False},
+                  "intl": {"label": "国际版", "checkin": False}}
 _BOTH = {"cn": _CN, "intl": {"label": "国际版", "checkin": True}}
 _INTL_NO_CHECKIN = {"cn": _CN, "intl": {"label": "国际版", "checkin": False}}
 
@@ -120,6 +122,18 @@ PLATFORMS: dict[str, dict] = {
         "fields": [
             {"key": "token", "label": "X-Auth-Token（妙手桌面客户端的访问令牌）", "secret": True,
              "required": True, "wide": True},
+        ],
+    },
+    "qwenwork": {
+        "name": "千问办公 QwenWork", "verified": True, "tier": "A", "channel": "http",
+        "editions": _BOTH_READONLY,
+        "note": "只读：account-context 的积分余额与套餐（国内 gateway.qwenwork.cn / 国际 gateway.qwenwork.ai）；"
+                "没有每日签到接口，token 由官方客户端续期，过期请重新登录后更新",
+        "local_import": False,
+        "fields": [
+            {"key": "token", "label": "token（千问办公 account-context 的 Bearer 令牌）", "secret": True,
+             "required": True, "wide": True},
+            {"key": "edition", "label": "版本", "type": "select", "options": ["cn", "intl"], "required": True},
         ],
     },
     # ---- B：有参考实现，待实装 ----

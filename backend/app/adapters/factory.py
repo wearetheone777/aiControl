@@ -23,6 +23,7 @@ from .minimax import MiniMaxAdapter
 from .codearts import CodeArtsAdapter
 from .modelscope import ModelScopeAdapter
 from .catpaw import CatPawAdapter
+from .qwenwork import QwenWorkAdapter
 
 REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     TraeAdapter.platform_key: TraeAdapter,
@@ -36,6 +37,7 @@ REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     CodeArtsAdapter.platform_key: CodeArtsAdapter,
     ModelScopeAdapter.platform_key: ModelScopeAdapter,
     CatPawAdapter.platform_key: CatPawAdapter,
+    QwenWorkAdapter.platform_key: QwenWorkAdapter,
 }
 
 
