@@ -778,8 +778,8 @@ def test_trae_points_detail_exposes_packages_from_entitlement_list():
 
 
 def test_points_detail_marks_platforms_without_balance_as_no_balance():
-    adapter = get_adapter("minimax", credential=json.dumps(
-        {"accessToken": "a", "refreshToken": "r", "edition": "cn"}))
+    # MiniMax 2026-12-22 起已有余额接口（credit/details + 会员摘要），这里换用仍无余额接口的有道
+    adapter = get_adapter("youdao", credential=json.dumps({"cookie": "x"}))
     detail = adapter.points_detail()
     assert detail["ok"] is False and detail["code"] == "no_balance" and detail["supported"] is True
     assert "暂未提供余额接口" in detail["error"] and detail["balance"] is None

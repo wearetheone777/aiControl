@@ -2324,7 +2324,7 @@ window.AIC_I18N_EN = {
     "ModelScope 魔搭": "ModelScope",
     "只读：魔粒余额与发放 / 消耗流水；魔粒随登录每日自动发放，没有可领的签到接口": "Read-only: Modi balance and grant / spend history; Modi is granted automatically each day on login, and there is no claimable check-in endpoint",
     "ZCode 智谱 CLI": "ZCode Zhipu CLI",
-    "MiniMax Code 每日签到（借用本机 MiniMax Code 客户端的 OAuth 登录态，签名 HTTP 接口）": "MiniMax Code daily check-in (uses the OAuth login state of the local MiniMax Code client; signed HTTP endpoint)",
+    "MiniMax Code 每日签到 + 积分余额（会员摘要给总额 / 购买与签到赠送拆分，credit/details 给逐包剩余与到期日；借用本机 MiniMax Code 客户端的 OAuth 登录态，签名 HTTP 接口）": "MiniMax Code daily check-in + credit balance (membership summary for total / purchased vs check-in gift split; credit/details for per-package remaining and expiry; uses the OAuth login state of the local MiniMax Code client; signed HTTP endpoint)",
     "华为云码道（国内站）每日签到与积分统计：AK/SK 签名 HTTP 接口；也可走客户端通道": "Huawei Cloud MaDao (China site) daily check-in and credit stats: AK/SK-signed HTTP endpoint; the client channel also works",
     "GUI / 巡检": "GUI / inspection",
     "HTTP 接口签到，待验证": "HTTP endpoint check-in, pending verification",

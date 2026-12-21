@@ -240,3 +240,76 @@ def test_sync_from_client_skips_same_token_and_missing_file(tmp_path):
                   TOKEN: [(400, {"error": "invalid_grant"})]})
     res2 = mm(fake2).probe()
     assert res2.result == "no_session" and TOKEN[1] in fake2.paths()
+
+
+SUMMARY = ("POST", "/matrix/api/v1/commerce/get_membership_info")
+CREDITS = ("GET", "/minimax-cloud/api/v1/credit/details")
+
+
+def test_balance_reads_summary_and_credit_packages():
+    """真实接口形状（2026-12-22 本机实测）：会员摘要给总余额/购买/签到赠送，明细按包给剩余与到期日。"""
+    fake = Fake({
+        SUMMARY: [(200, {"base_resp": {"status_code": 0, "status_msg": "success"},
+                          "has_token_plan": False, "subscription_type": "none",
+                          "op_credit_summary": {"total_remaining_amount": "8622.582",
+                                                "purchased_remaining_amount": "0",
+                                                "free_remaining_amount": "8622.582"}})],
+        CREDITS: [(200, {"total_count": 3, "base_resp": {"status_code": 0}, "details": [
+            {"credit_type": 2, "granted_amount": "1000.00", "remaining_amount": "1000.00",
+             "consumed_amount": "0.00", "granted_at_ms": 1797812713321, "expire_at_ms": 1800374400000},
+            {"credit_type": 2, "granted_amount": "400.00", "remaining_amount": "300.00",
+             "consumed_amount": "100.00", "granted_at_ms": 1797697679797, "expire_at_ms": 1800288000000},
+            {"credit_type": 2, "granted_amount": "400.00", "remaining_amount": "0.00",
+             "consumed_amount": "400.00", "granted_at_ms": 1795971620363, "expire_at_ms": 1798560000000},
+        ]})],
+    })
+    adapter = mm(fake)
+    res = adapter.balance()
+    assert (res.result, res.points_after) == ("ok", 8623)
+    assert res.detail["points_exact"] == 8622.582 and res.detail["unit"] == "积分"
+    assert (res.detail["purchased_remaining"], res.detail["free_remaining"]) == (0.0, 8622.582)
+    assert "8622.58" in res.message and "2 个未用完的积分包" in res.message
+    pkgs = res.detail["packages"]
+    assert len(pkgs) == 3 and sum(1 for p in pkgs if p["left"] > 0) == 2
+    by_day = {p["expire_at"]: p for p in pkgs}
+    assert by_day["2027-01-19"]["package_type"] == "签到赠送" and by_day["2027-01-19"]["left"] == 300.0
+    assert by_day["2027-01-20"]["status"] == "active" and by_day["2027-01-20"]["left"] == 1000.0
+    assert any(p["status"] == "exhausted" and p["left"] == 0 for p in pkgs)
+    assert res.detail["expiries"] == [{"expire_at": "2027-01-19", "points": 300},
+                                      {"expire_at": "2027-01-20", "points": 1000}]
+    # 明细请求带 page_size=100，并且和普通请求一样带签名头
+    assert fake.requests[0][:3] == ("POST", "agent.minimax.cn", SUMMARY[1])
+    assert fake.requests[1][:3] == ("GET", "agent.minimax.cn", CREDITS[1])
+    assert fake.query(1)["page_size"] == "100" and fake.headers(1)["yy"] and fake.headers(1)["authorization"] == "Bearer mm-access-1"
+
+    detail = adapter.points_detail(days=30, limit=10)
+    assert detail["ok"] is True and detail["packages_supported"] is True and detail["active_package_count"] == 2
+    assert detail["balance"]["points_exact"] == 8622.582
+
+
+def test_balance_falls_back_to_package_sum_when_summary_lacks_amounts():
+    fake = Fake({
+        SUMMARY: [(200, {"base_resp": {"status_code": 0, "status_msg": "ok"}})],
+        CREDITS: [(200, {"total_count": 2, "base_resp": {"status_code": 0}, "details": [
+            {"credit_type": 1, "granted_amount": "50.00", "remaining_amount": "30.50",
+             "consumed_amount": "19.50", "granted_at_ms": 1797697679797, "expire_at_ms": 1800288000000},
+            {"credit_type": 2, "granted_amount": "20.00", "remaining_amount": "19.90",
+             "consumed_amount": "0.10", "granted_at_ms": 1797697679797, "expire_at_ms": 0},
+        ]})],
+    })
+    res = mm(fake).balance()
+    assert res.result == "ok" and res.points_after == 50
+    assert res.detail["points_exact"] == 50.4
+    types = {p["package_type"]: p for p in res.detail["packages"]}
+    assert types["购买"]["left"] == 30.5 and types["签到赠送"]["expire_at"] == ""
+    # 没有到期日的包不进过期提醒，只留 购买 那笔
+    assert res.detail["expiries"] == [{"expire_at": "2027-01-19", "points": 30}]
+
+
+def test_balance_session_expired_returns_no_session():
+    fake = Fake({
+        SUMMARY: [(401, {"error": "unauthorized"})],
+        TOKEN: [(400, {"error": "invalid_grant"})],
+    })
+    res = mm(fake).balance()
+    assert (res.result, res.session_valid, res.code) == ("no_session", False, "401")

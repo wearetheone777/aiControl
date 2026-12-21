@@ -48,7 +48,7 @@ class LocalImportError(Exception):
         self.key_id = key_id
 
 
-PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "doubao", "youdao", "minimax")
+PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "doubao", "youdao", "minimax", "qwenwork")
 DUMATE_COOKIE_HOST = "console.bce.baidu.com"
 DUMATE_CSRF_COOKIE = "bce-user-info"
 
@@ -838,6 +838,78 @@ def _atomic_json(path: Path, data) -> None:
         raise
 
 
+# ---------------------------------------------------------------- 千问办公 QwenWork
+_QWENWORK_DIRS = {"cn": "QwenWorkCN", "intl": "QwenWork"}
+_QWENWORK_AUTH_FILES = ("auth-v2.dat", "auth.dat")
+
+
+def qwenwork_roots() -> list[tuple[str, Path]]:
+    """本机千问办公客户端的数据目录：国内版 QwenWorkCN / 国际版 QwenWork（%APPDATA% 下）。"""
+    base = _env_dir("APPDATA", "AppData", "Roaming")
+    return [(edition, base / name) for edition, name in _QWENWORK_DIRS.items() if (base / name).is_dir()]
+
+
+def read_qwenwork(root: Path, edition: str | None = None) -> dict:
+    """读千问办公客户端登录态：auth-v2.dat（旧版 auth.dat）= "v10" + 12 字节 nonce + AES-256-GCM(会话 JSON)。
+
+    密钥在 Local State 的 os_crypt.encrypted_key 里（DPAPI 保护）。会话 JSON 含 token / refreshToken /
+    expiresAt / user{id,name,username,email}；优先 auth-v2.dat（新），没有再用 auth.dat。
+    """
+    root = Path(root)
+    edition = edition if edition in ("cn", "intl") else ("cn" if root.name == "QwenWorkCN" else "intl")
+    raw, used = None, ""
+    for name in _QWENWORK_AUTH_FILES:
+        candidate = root / name
+        if candidate.is_file():
+            raw, used = candidate.read_bytes(), name
+            break
+    if raw is None:
+        raise LocalImportError("目录里没有 auth-v2.dat / auth.dat，请先在千问办公客户端登录")
+    if raw[:3] != b"v10":
+        raise LocalImportError(f"{used} 格式无法识别")
+    if len(raw) < 3 + 12 + 16:
+        raise LocalImportError(f"{used} 过短，可能正被客户端改写，请稍后重试")
+    state = _read_json(root / "Local State")
+    crypt = state.get("os_crypt") if isinstance(state, dict) else None
+    if not isinstance(crypt, dict):
+        raise LocalImportError("Local State 里缺少 os_crypt 配置")
+    try:
+        key_blob = base64.b64decode(crypt.get("encrypted_key") or "")
+    except (ValueError, TypeError):
+        key_blob = b""
+    if key_blob[:5] != b"DPAPI":
+        raise LocalImportError("Local State 的 os_crypt 结构变了")
+    try:
+        key = _dpapi_unprotect(key_blob[5:])
+        session = json.loads(AESGCM(key).decrypt(raw[3:15], raw[15:], None).decode("utf-8"))
+    except LocalImportError:
+        raise
+    except Exception as e:
+        raise LocalImportError(f"解密登录态失败（{type(e).__name__}），请打开千问办公重新登录一次") from None
+    if not isinstance(session, dict):
+        raise LocalImportError("登录态不是 JSON 对象")
+    token = pick(session, "token", "accessToken", "access_token")
+    if not token:
+        raise LocalImportError("登录态里没有 token")
+    user = session.get("user") if isinstance(session.get("user"), dict) else {}
+    cred = {"token": token, "edition": edition,
+            "refreshToken": pick(session, "refreshToken", "refresh_token")}
+    if uid := pick(user, "id", "uid"):
+        cred["uid"] = uid
+    username = pick(user, "name", "username") or pick(user, "email")
+    if username:
+        cred["username"] = username
+    if pick(user, "email"):
+        cred["email"] = pick(user, "email")
+    for key_name in ("planName", "tier"):
+        if pick(user, key_name):
+            cred[key_name] = pick(user, key_name)
+    if expires := pick(session, "expiresAt"):
+        cred["expiresAt"] = expires
+    cred["_label"] = f"千问办公{'（国际版）' if edition == 'intl' else ''} {username or root.name}".strip()
+    return cred
+
+
 def _candidates(platform: str) -> list[tuple]:
     """(版本, 显示名, 来源标识, 读取函数)。来源标识用于导入时按同一个文件再读一遍。"""
     if platform == "trae":
@@ -866,6 +938,11 @@ def _candidates(platform: str) -> list[tuple]:
                  f"MiniMax Code（{'国内版' if p.parents[1].name == 'cn' else '国际版'}）", str(p),
                  (lambda p=p: read_minimax(p)))
                 for p in minimax_auth_files()]
+    if platform == "qwenwork":
+        return [(edition, f"千问办公（{'国内版' if edition == 'cn' else '国际版'}）", str(root),
+                 (lambda root=root, edition=edition: read_qwenwork(root, edition)))
+                for edition, root in qwenwork_roots()
+                if any((root / name).is_file() for name in _QWENWORK_AUTH_FILES)]
     raise LocalImportError(f"{platform} 不支持从本机客户端导入")
 
 

@@ -1104,7 +1104,7 @@ BACKEND_ORIGIN = {
     "ModelScope 魔搭": "adapters/registry.py",
     "只读：魔粒余额与发放 / 消耗流水；魔粒随登录每日自动发放，没有可领的签到接口": "adapters/registry.py",
     "ZCode 智谱 CLI": "adapters/registry.py",
-    "MiniMax Code 每日签到（借用本机 MiniMax Code 客户端的 OAuth 登录态，签名 HTTP 接口）": "adapters/registry.py",
+    "MiniMax Code 每日签到 + 积分余额（会员摘要给总额 / 购买与签到赠送拆分，credit/details 给逐包剩余与到期日；借用本机 MiniMax Code 客户端的 OAuth 登录态，签名 HTTP 接口）": "adapters/registry.py",
     "华为云码道（国内站）每日签到与积分统计：AK/SK 签名 HTTP 接口；也可走客户端通道": "adapters/registry.py",
     "GUI / 巡检": "adapters/registry.py",
     "HTTP 接口签到，待验证": "adapters/registry.py",

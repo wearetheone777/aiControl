@@ -660,8 +660,13 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 
 119. **WorkBuddy 国内版登录态新路径修正（第五十一轮补充，2026-12-22）**：用户指出 CN 账号实际已登录。排查：WorkBuddy 5.13 客户端把 auth 目录从 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth` 迁到 `~/.workbuddy/auth`（有 `.migrated` 标记，12-14）；旧 `workbuddy-desktop.info`（mtime 12-14，令牌已过期）导入后 401，新文件（mtime 12-22 00:50，expiresAt 在 669h 后）解密后可正常调接口。修 `local.workbuddy_auth_files()` 扫旧 + `~/.workbuddy/auth` + `~/.workbuddy-ai/auth`、同名取 mtime 最新、跳过 observation / logout-origin sidecar，`switcher/clients/workbuddy_cn.json` 改到新目录；`import_local`（account_id=33）用新凭据重导 → active、probe ok（今日未签到）、balance ok **3687**；9 个账号全部 active，有余额合计 **17413**。另：auth 文件 `allAccounts` 只有 1 个账号（2d0e117c…/Alonely…），第二个账号 b1439e8b… 只在客户端 UI 缓存里、磁盘未找到令牌文件，暂无法导入（需在客户端切到该账号后重扫）。测试：`tests/test_adapters.py` +1（新目录优先 / sidecar 过滤）；全量 1654 passed / 5 failed，共 1659 项。
 
+120. **MiniMax Code 积分余额真实接口实测（第五十一轮补充，2026-12-22）**：用户指出客户端 / 网页可见积分。真机实测（本机 `~/.minimax/auth/prod/cn/mcode-public/auth.json` 登录态、签名请求）：`POST /matrix/api/v1/commerce/get_membership_info` → `op_credit_summary {total_remaining_amount:"8622.582", purchased_remaining_amount:"0", free_remaining_amount:"8622.582"}`；`GET /minimax-cloud/api/v1/credit/details?page_size=100` → `total_count 24`、`details[]`（`credit_type` 1 购买 / 2 签到赠送、granted/remaining/consumed、granted_at_ms / expire_at_ms；16 个 remaining>0，合计 8622.58）。已实现 `minimax._balance()`（capabilities +balance；默认 page_size=20 只回 20 条所以要 100），账号 #38 测试连接 ok、余额同步 ok：overview 8623 积分、16 条 point_expiries 落库；`tests/test_minimax.py` +3。未验证：国际版（agent.minimax.io）余额接口未用真实账号核对；购买类（credit_type=1）真实样本无（本账号全为签到赠送）。
+
+121. **千问办公 QwenWork 本机登录态导入 + 真实实测（第五十一轮补充，2026-12-22）**：客户端 `%APPDATA%\QwenWorkCN`（国内）/ `QwenWork`（国际）的 `auth-v2.dat` 用同 Chromium `Local State` os_crypt 密钥（DPAPI）AES-256-GCM 解密可得 token/refreshToken/expiresAt/user；`local.read_qwenwork()` + `qwenwork` 本地导入（registry `local_import=True`）。真实导入 #39（国内 150qianwenwork，个人免费版，**286.74 → 287 积分**）、#40（国际 gugeqianwen，Free，0 积分），probe/balance 均 ok。`tests/test_qwenwork.py` +1。未验证：auth-v2 在客户端中被轮换后需重新导入（适配器不续期，按设计）。
+
 ## 还没验证
 
+- 本机已装但尚未接入 aiControl 的客户端：ZCode（适配器已有，本机凭据 `enc:v2:os:` 由 OS 密钥环加密，未解）、Kimi Code（客户端包里没有额度接口事实，registry 仅占位）；ChatGPT / Claude 桌面端、飞书、VS Code、Orca、CloudCLI、DSH NEXT、Motty、OfficeAce、Marvis、CreditDaddy、Magpie 不是已支持平台或非积分平台；商汤小浣熊本机只有浏览器访客态（适配器支持手动 Cookie）。
 - 豆包的签到成功路径：本机豆包工作导入、只读探测通过，浏览器点击通道也能打开活动页并点到原生「立即签到」按钮，但平台返回「签到失败，请稍后重试」/ `710010702`；需要等风控解除或换个账号再验证一次成功回执。
 - WorkBuddy 成长中心的真实写路径（已完成任务奖励领取 / 能量开 Buddy 盲盒 / 连登兑换）：账号 #5 国际版当前没有可领项与能量/机会；国际版没有接单接口。国内版账号 #6 登录态 401，需重新登录后联调。
 - 通知渠道真实发送（邮件 / 飞书 / 企业微信等）：本机 `settings` 里 `feishu_webhook` / SMTP 均为空，没有真实渠道凭据；只能验证到本地接收端与格式回放。

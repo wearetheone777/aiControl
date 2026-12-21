@@ -129,8 +129,9 @@ PLATFORMS: dict[str, dict] = {
         "name": "千问办公 QwenWork", "verified": True, "tier": "A", "channel": "http",
         "editions": _BOTH_READONLY,
         "note": "只读：account-context 的积分余额与套餐（国内 gateway.qwenwork.cn / 国际 gateway.qwenwork.ai）；"
-                "没有每日签到接口，token 由官方客户端续期，过期请重新登录后更新",
-        "local_import": False,
+                "没有每日签到接口，token 由官方客户端续期，过期请重新登录后更新；"
+                "可从本机千问办公客户端导入登录态（QwenWorkCN / QwenWork 的 auth-v2.dat）",
+        "local_import": True,
         "fields": [
             {"key": "token", "label": "token（千问办公 account-context 的 Bearer 令牌）", "secret": True,
              "required": True, "wide": True},
@@ -244,7 +245,7 @@ PLATFORMS: dict[str, dict] = {
     # ---- B：有参考实现，待实装 ----
     "minimax": {
         "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
-        "note": "MiniMax Code 每日签到（借用本机 MiniMax Code 客户端的 OAuth 登录态，签名 HTTP 接口）",
+        "note": "MiniMax Code 每日签到 + 积分余额（会员摘要给总额 / 购买与签到赠送拆分，credit/details 给逐包剩余与到期日；借用本机 MiniMax Code 客户端的 OAuth 登录态，签名 HTTP 接口）",
         "local_import": True,
         "validity": {"kind": "rolling", "days": 30, "note": "每笔积分 30 天内有效"},
         "fields": [

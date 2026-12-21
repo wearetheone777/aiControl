@@ -140,3 +140,41 @@ def test_qwenwork_is_registered_readonly_platform():
     catalog = {action["key"]: action for action in runner.catalog()["actions"]}
     assert "qwenwork" in catalog["balance_sync"]["platforms"]
     assert "qwenwork" not in catalog["checkin"]["platforms"]
+
+
+def test_local_import_reads_qwenwork_auth_v2(tmp_path, monkeypatch):
+    """本机千问办公客户端（国内 QwenWorkCN / 国际 QwenWork）的 auth-v2.dat 解密导入。"""
+    import base64
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from app.adapters import local
+    key, nonce = os.urandom(32), os.urandom(12)
+    session = {"schemaVersion": 1, "token": "qw-access-1", "refreshToken": "qw-refresh-1",
+               "expiresAt": "2026-12-28T18:05:21.150Z",
+               "user": {"id": "u-1", "name": "150qianwenwork", "username": "9294o11",
+                        "email": "phone_u-1@phone.local", "planName": "个人免费版", "tier": "个人免费版"}}
+    sealed = AESGCM(key).encrypt(nonce, json.dumps(session).encode(), None)
+    for name in ("QwenWorkCN", "QwenWork"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "auth-v2.dat").write_bytes(b"v10" + nonce + sealed)
+        (root / "auth.dat").write_text("legacy-format-not-used", encoding="utf-8")
+        (root / "Local State").write_text(json.dumps({"os_crypt": {
+            "encrypted_key": base64.b64encode(b"DPAPI" + b"k").decode()}}), encoding="utf-8")
+    monkeypatch.setattr(local, "_dpapi_unprotect", lambda blob: key)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+
+    scanned = local.scan("qwenwork")
+    assert [(it["edition"], it["ready"], it["label"]) for it in scanned] == [
+        ("cn", True, "千问办公 150qianwenwork"), ("intl", True, "千问办公（国际版） 150qianwenwork")]
+    cred_json, edition, label = local.credential_for("qwenwork", str(tmp_path / "QwenWorkCN"))
+    cred = json.loads(cred_json)
+    assert (cred["token"], cred["edition"], cred["uid"], cred["username"]) == (
+        "qw-access-1", "cn", "u-1", "150qianwenwork")
+    assert cred["planName"] == "个人免费版" and cred["expiresAt"] == "2026-12-28T18:05:21.150Z"
+    assert edition == "cn" and label == "千问办公 150qianwenwork"
+    assert registry.get_platform("qwenwork")["local_import"] is True
+
+    # auth-v2.dat 损坏时如实报错，不静默回退到旧格式
+    (tmp_path / "QwenWork" / "auth-v2.dat").write_bytes(b"broken")
+    intl = {it["edition"]: it for it in local.scan("qwenwork")}["intl"]
+    assert intl["ready"] is False and "格式" in intl["error"]

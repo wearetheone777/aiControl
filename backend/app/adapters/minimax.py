@@ -24,6 +24,10 @@ from .credentials import CredentialError, pick, timestamp
 from .http import HttpAdapter, Reply
 
 SIGNIN_PATH = "/minimax-cloud/api/v1/signin"
+# 积分余额相关（2026-12-22 本机真实登录态实测）：会员摘要给总余额，明细接口给逐笔积分包（含到期时间）
+SUMMARY_PATH = "/matrix/api/v1/commerce/get_membership_info"
+CREDITS_PATH = "/minimax-cloud/api/v1/credit/details"
+CREDIT_TYPES = {1: "购买", 2: "签到赠送"}
 # 客户端与参考实现共用的静态签名常量
 SIGNATURE_SALT = "I*7Cf%WZ#S&%1RlZJ&C2"
 YY_SUFFIX = "ooui"
@@ -76,10 +80,12 @@ def query_params(time_ms: int) -> dict[str, str]:
 
 
 def signed_request(path: str, method: str, body_text: str, token: str,
-                   time_ms: int | None = None) -> tuple[str, dict[str, str]]:
-    """拼出带签名的 URL（相对路径 + 查询串）和请求头。"""
+                   time_ms: int | None = None, params: dict | None = None) -> tuple[str, dict[str, str]]:
+    """拼出带签名的 URL（相对路径 + 查询串 + 可选额外参数）和请求头。"""
     time_ms = int(time.time() * 1000) if time_ms is None else time_ms
     query = urllib.parse.urlencode(query_params(time_ms))
+    if params:
+        query += "&" + urllib.parse.urlencode(params)
     signed = f"{path}?{query}"
     second = time_ms // 1000
     # JS 的 encodeURIComponent 不转义 A-Z a-z 0-9 - _ . ! ~ * ' ( )
@@ -133,6 +139,32 @@ def _data(reply: Reply) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _day_from_ms(value) -> str:
+    """毫秒时间戳 → 日期（按 UTC+8，和积分包的 expire_at_ms 口径一致）；空 / 0 / 9999 年占位返回空串。"""
+    try:
+        ms = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if ms <= 0:
+        return ""
+    from datetime import datetime, timedelta, timezone
+    try:
+        day = datetime.fromtimestamp(ms / 1000.0, timezone(timedelta(hours=8))).date()
+    except (OverflowError, OSError, ValueError):
+        return ""
+    return "" if day.year >= 9000 else day.isoformat()
+
+
+def _expiry_groups(packages: list[dict]) -> list[dict]:
+    """把未用完的积分包按到期日合并（和百度搭子 / Trae / 会话额度站同一口径）。"""
+    groups: dict[str, float] = {}
+    for p in packages:
+        day, left = p.get("expire_at"), p.get("left") or 0
+        if day and left > 0:
+            groups[day] = groups.get(day, 0.0) + float(left)
+    return [{"expire_at": d, "points": int(round(v))} for d, v in sorted(groups.items()) if int(round(v)) > 0]
+
+
 def normalize_panel(data: dict) -> dict:
     """把 signin/status 的 data 整理成面板：今天是否已领、有没有可领的、连登天数。"""
     days = [d for d in (data.get("days") or []) if isinstance(d, dict)]
@@ -156,7 +188,7 @@ def normalize_panel(data: dict) -> dict:
 class MiniMaxAdapter(HttpAdapter):
     platform_key = "minimax"
     platform_name = "MiniMax"
-    capabilities = ("probe", "checkin")
+    capabilities = ("probe", "checkin", "balance")
 
     def prepare(self) -> None:
         super().prepare()
@@ -175,17 +207,17 @@ class MiniMaxAdapter(HttpAdapter):
         return bool(self.expires_at) and time.time() + REFRESH_MARGIN > self.expires_at
 
     # ---- 签名请求
-    def _call(self, method: str, path: str, body: dict | None = None) -> Reply:
+    def _call(self, method: str, path: str, body: dict | None = None, params: dict | None = None) -> Reply:
         body_text = "" if method == "GET" else "{}"
-        signed, headers = signed_request(path, method, body_text, self.access)
+        signed, headers = signed_request(path, method, body_text, self.access, params=params)
         if method == "GET":
             return self.send("GET", self.endpoint + signed, headers)
         return self.send(method, self.endpoint + signed, headers, body if body is not None else {})
 
-    def _signed(self, method: str, path: str, body: dict | None = None) -> Reply:
+    def _signed(self, method: str, path: str, body: dict | None = None, params: dict | None = None) -> Reply:
         if method == "GET":
-            return self._call(method, path)
-        return self._call(method, path, body if body is not None else {})
+            return self._call(method, path, params=params)
+        return self._call(method, path, body if body is not None else {}, params=params)
 
     def _refresh(self) -> bool:
         """用 refreshToken 换新令牌（OAuth2，令牌会轮换）。失败区分会话失效与暂时性错误。"""
@@ -261,13 +293,14 @@ class MiniMaxAdapter(HttpAdapter):
         self.credential_update = update
         return True
 
-    def _request_checked(self, method: str, path: str, body: dict | None = None) -> tuple[Reply, AdapterResult | None]:
+    def _request_checked(self, method: str, path: str, body: dict | None = None,
+                         params: dict | None = None) -> tuple[Reply, AdapterResult | None]:
         """发一个签名请求；401 且续期成功时重发一次。返回 (reply, 失败结果或 None)。"""
-        reply = self._signed(method, path, body)
+        reply = self._signed(method, path, body, params)
         if reply.status == 401 and self._sync_from_client():
-            reply = self._signed(method, path, body)      # 客户端已经自己续过期：用它的新令牌重试
+            reply = self._signed(method, path, body, params)      # 客户端已经自己续过期：用它的新令牌重试
         if reply.status == 401 and self.refresh_token and self._refresh():
-            reply = self._signed(method, path, body)
+            reply = self._signed(method, path, body, params)
         if reply.status == 401:
             return reply, AdapterResult(result="no_session", session_valid=False, code="401",
                                         message="MiniMax 登录态失效，请在 MiniMax Code 里重新登录后再导入")
@@ -293,13 +326,20 @@ class MiniMaxAdapter(HttpAdapter):
             return None, failed
         return normalize_panel(_data(reply)), None
 
-    # ---- 三个动作
-    def _probe(self) -> AdapterResult:
+    def _ensure_token(self) -> AdapterResult | None:
+        """令牌快到（或已过）有效期：先从客户端文件同步，必要时续期；会话真死了返回失败结果。"""
         if self._token_due():
             self._sync_from_client()
             if self._token_due() and self._refresh() is False and self._session_dead:
                 return AdapterResult(result="no_session", session_valid=False, code="invalid_grant",
                                      message="MiniMax 登录态已过期且续期被拒，请在 MiniMax Code 里重新登录后再导入")
+        return None
+
+    # ---- 四个动作
+    def _probe(self) -> AdapterResult:
+        failed = self._ensure_token()
+        if failed:
+            return failed
         panel, failed = self._status()
         if failed:
             return failed
@@ -309,11 +349,9 @@ class MiniMaxAdapter(HttpAdapter):
                                      "edition": self.edition, "today_points": panel["today_points"]})
 
     def _checkin(self) -> AdapterResult:
-        if self._token_due():
-            self._sync_from_client()
-            if self._token_due() and self._refresh() is False and self._session_dead:
-                return AdapterResult(result="no_session", session_valid=False, code="invalid_grant",
-                                     message="MiniMax 登录态已过期且续期被拒，请在 MiniMax Code 里重新登录后再导入")
+        failed = self._ensure_token()
+        if failed:
+            return failed
         panel, failed = self._status()
         if failed:
             return failed
@@ -342,6 +380,95 @@ class MiniMaxAdapter(HttpAdapter):
                                  message=f"签到失败：{_base_message(reply) or code}")
         return AdapterResult(result="failed", code="invalid_response", writes=1,
                              message="签到接口没有返回可确认的结果")
+
+    def _balance(self) -> AdapterResult:
+        """积分余额：会员摘要（总余额 + 购买 / 签到赠送拆分）+ 积分明细（逐包金额 / 到期日）。
+
+        2026-12-22 本机真实登录态实测：
+          POST /matrix/api/v1/commerce/get_membership_info {}
+            → op_credit_summary.total_remaining_amount / purchased_remaining_amount / free_remaining_amount
+          GET  /minimax-cloud/api/v1/credit/details?page_size=100
+            → details[{credit_type(1 购买 / 2 签到赠送), granted_amount, remaining_amount, consumed_amount,
+                       granted_at_ms, expire_at_ms}], total_count
+        """
+        failed = self._ensure_token()
+        if failed:
+            return failed
+        summary_reply, failed = self._request_checked("POST", SUMMARY_PATH, {})
+        if failed:
+            return failed
+        summary = summary_reply.dict if isinstance(summary_reply.body, dict) else {}
+        credit = summary.get("op_credit_summary") if isinstance(summary.get("op_credit_summary"), dict) else {}
+
+        def _num(value):
+            if isinstance(value, bool) or value is None:
+                return None
+            try:
+                number = float(str(value).strip())
+            except (TypeError, ValueError):
+                return None
+            return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+        total = _num(credit.get("total_remaining_amount"))
+        purchased = _num(credit.get("purchased_remaining_amount"))
+        free = _num(credit.get("free_remaining_amount"))
+        if total is None:
+            total = _num(summary.get("opcredit_balance")) if summary.get("opcredit_balance") else None
+        if total is None:
+            total = _num(summary.get("total_remains_credit")) if summary.get("total_remains_credit") else None
+
+        details_reply, failed = self._request_checked("GET", CREDITS_PATH, params={"page_size": 100})
+        if failed:
+            return failed
+        body = details_reply.dict if isinstance(details_reply.body, dict) else {}
+        rows = body.get("details") if isinstance(body.get("details"), list) else []
+        packages: list[dict] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            granted = _num(row.get("granted_amount")) or 0.0
+            left = _num(row.get("remaining_amount")) or 0.0
+            used = _num(row.get("consumed_amount")) or 0.0
+            ctype = _int(row.get("credit_type"))
+            packages.append({
+                "total": round(granted, 3), "left": round(left, 3), "used": round(used, 3),
+                "expire_at": _day_from_ms(row.get("expire_at_ms")), "start_at": _day_from_ms(row.get("granted_at_ms")),
+                "package_type": CREDIT_TYPES.get(ctype, f"类型 {ctype}" if ctype else ""),
+                "source": "MiniMax Code", "product": "", "unit": "积分",
+                "status": "active" if left > 0 else "exhausted"})
+        packages.sort(key=lambda p: (p["expire_at"] or "9999-12-31", p["start_at"] or ""))
+        left_sum = sum(p["left"] for p in packages)
+        granted_sum = sum(p["total"] for p in packages)
+        used_sum = sum(p["used"] for p in packages)
+        if total is None:
+            if not packages and "details" not in body:
+                return AdapterResult(result="failed", code="no_credits",
+                                     message="MiniMax 积分响应里没有余额字段（上游结构可能变化）")
+            total = left_sum
+        points = int(round(total))
+        exact = round(total, 3)
+        expiries = _expiry_groups(packages)
+        detail = {"points": points, "points_exact": exact, "total_points": round(granted_sum, 3),
+                  "used_points": round(used_sum, 3), "unit": "积分", "packages": packages,
+                  "expiries": expiries, "is_subscribed": bool(summary.get("has_token_plan")
+                                                              or summary.get("subscription_type") not in (None, "none", ""))}
+        if purchased is not None:
+            detail["purchased_remaining"] = round(purchased, 3)
+        if free is not None:
+            detail["free_remaining"] = round(free, 3)
+        message = f"余额查询成功：{exact:g} 积分"
+        parts = []
+        if purchased:
+            parts.append(f"购买 {round(purchased, 3):g}")
+        if free:
+            parts.append(f"签到赠送 {round(free, 3):g}")
+        if parts:
+            message += "（" + " / ".join(parts) + "）"
+        active = [p for p in packages if p["left"] > 0]
+        if active:
+            message += f"，{len(active)} 个未用完的积分包"
+        return AdapterResult(result="ok", points_before=points, points_after=points,
+                             message=message, detail=detail)
 
     def _refresh_manual(self) -> AdapterResult:
         if not self.refresh_token:
