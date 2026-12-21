@@ -672,6 +672,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 F43 补 HTTPDNS（DoH）（第三十四轮）：真实 DoH + TLS 直连只验证了两个域名根路径的匿名 GET（HTTP 200）；没有在真实账号的签到 / 余额 / 网关请求上强制走 DoH，也没验证系统 DNS 失效 / 被污染时的切换效果；多 IP 只取第一条（无轮询 / 故障切换）；真实桌面壳 / 安卓 / Docker 部署下没验；浏览器冒烟 17/17 的 DoH 配置保存走 `/api/notify/config`，冒烟本身不联网查询 DoH。
 - 2026-12-21 F03 客户端定位配置补齐（第三十五轮）：本机没装豆包工作 / AS Studio / AutoClaw，三份配置的可执行文件路径、进程名、调试端口、页面地址、选择器与文案只取自公开实现（credit-board / CreditDaddy），离线验证工具 16/16 只是 headless Chrome 跑按公开实现搭的模拟页面；没对着真实客户端跑过 probe / checkin / balance，也没验证 AS Studio 的 visit 语义、AutoClaw 的只读余额在真实弹层上的读数、豆包的「立即签到」弹窗实际是否出现。
 - 2026-12-21 F02 补 Qoder PAT（第三十六轮）：匿名用假 PAT `pt-fake-probe` 打国内 `openapi.qoder.com.cn` 与国际 `openapi.qoder.sh` 的 `/api/v1/jobToken/exchange`，两边都回 HTTP 400 `{"errorCode":"BadRequest","errorMessage":"Bad request"}`（端点存在、非法 PAT 被拒）；没有真实 PAT，兑换成功的 `{token, expires_at}` 形状、带 PAT 的签到 / 余额 / 档期全部只来自参考实现与回放，未做真实联调。
+- 2026-12-21 F02 补 百度搭子扫码登录（第三十七轮）：匿名请求真实 `passport.baidu.com/v2/api/getqrcode`（假 gid / callback）返回 HTTP 200 JSONP，`errno:0`、带 `sign` 与 `imgurl`，与解析逻辑一致；没有用真实百度账号扫码，`channel/unicast` 确认、`qrbdusslogin`、回跳控制台、quickLogin 兜底与 `bce-user-info` 修补的真实响应只来自参考实现与回放；浏览器冒烟 11/11 用的是假扫码流程后端，不访问百度。
 
 ## 记录模板
 

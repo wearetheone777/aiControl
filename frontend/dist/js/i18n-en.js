@@ -138,6 +138,8 @@ window.AIC_I18N_EN = {
     "客户端接管": "Client takeover",
     "界面点击": "UI clicks",
     "浏览器登录": "Browser login",
+    "扫码登录": "QR login",
+    "登录二维码": "Login QR code",
     "添加账号": "Add account",
     "等待中": "Waiting",
     "签到中": "Checking in",

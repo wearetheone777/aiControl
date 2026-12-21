@@ -22,6 +22,7 @@ from ..adapters.local import cookie_header
 from ..logins import manager
 from ..logins.base import OK, PENDING, LoginError
 from ..logins.browser import BrowserCookieFlow
+from ..logins.dumate_qr import DumateQrFlow
 from ..logins.host import HostedCookieFlow, HostedLogin, normalize_cookies
 from ..logins.qoder import QoderLoginFlow
 from ..logins.trae import TraeLoginFlow
@@ -79,6 +80,12 @@ def build_flow(platform: str, options: dict | None = None, account_id: int | Non
     edition = str(options.get("edition") or "cn")
     # 应用内登录页的流程不自己开浏览器：交给宿主的地址就是 self.url
     open_in_app = (lambda url: None) if in_app else None
+    if platform == "badazi" and str(options.get("method") or "") == "qr":
+        flow = DumateQrFlow()
+        flow.platform = platform
+        flow.account_id = account_id
+        flow.alias = alias
+        return flow
     if platform == "trae":
         flow = TraeLoginFlow(device_id=options.get("device_id", ""), open_browser=open_in_app) if in_app \
             else TraeLoginFlow(device_id=options.get("device_id", ""))
@@ -133,6 +140,21 @@ def _sweep() -> None:
 
 
 def start(platform: str, options: dict | None = None, account_id: int | None = None, alias: str = "") -> dict:
+    if platform == "badazi" and str((options or {}).get("method") or "") == "qr":
+        # 扫码登录是纯 HTTP 流程：二维码直接在面板里显示，不需要系统浏览器，也不需要应用内登录页
+        flow = build_flow(platform, options, account_id, alias, in_app=False)
+        try:
+            flow.start()
+        except LoginError:
+            flow.close()
+            raise
+        except Exception as e:
+            flow.close()
+            raise LoginError(f"登录流程启动失败：{type(e).__name__}: {e}") from None
+        return {"session_id": manager.register(flow), "platform": platform, "kind": flow.kind,
+                "url": "", "message": flow.hint, "expires_in": max(int(flow.deadline - time.time()), 0),
+                "host": "", "callback": "", "cookie_urls": [],
+                "qr": getattr(flow, "qr", ""), "qr_status": getattr(flow, "state", "")}
     in_app = in_app_login()
     if in_app:
         flow = build_flow(platform, options, account_id, alias, in_app=True)

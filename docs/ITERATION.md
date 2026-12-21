@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-21
-- 分支：`dev`，最新提交见 `git log -1`（第三十六轮：F02 补 Qoder PAT 导入支持，详见第 5 节第三十六轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1596 项**
-- 本机复跑（2026-12-21 第三十六轮，Bash + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、干净 `tests/.testdata`、`NO_PROXY=127.0.0.1,localhost`）：**1589 passed / 7 failed**（退出码 1）。7 条仍是宿主沙箱权限限制（写注册表 / 删文件被拒），清单与第三十五轮相同：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py` 两条临时档案清理、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 两条 Dumate 快照轮转 unlink。`test_deploy_template` 在 Git Bash 下通过。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十六轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第三十七轮：F02 补 百度搭子扫码登录，详见第 5 节第三十七轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1601 项**
+- 本机复跑（2026-12-21 第三十七轮，Bash + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、干净 `tests/.testdata`、`NO_PROXY=127.0.0.1,localhost`）：**1596 passed / 5 failed**（退出码 1）。5 条仍是宿主沙箱权限限制（写注册表 / 删文件被拒）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py` 两条临时档案清理、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`（两条 Dumate 快照轮转这次通过）。`test_deploy_template` 在 Git Bash 下通过。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十七轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -120,6 +120,21 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第三十七轮（2026-12-21 17:51 起，F02 补 百度搭子扫码登录）
+
+- 背景：用户说「继续」。F02 还缺扫码 / 抓包：先做百度搭子（DuMate）的纯 HTTP 扫码登录（百度 Passport 二维码流程，不开浏览器），协议事实来自 techysy/CreditDaddy 的 `src/dumateQr.js` / `src/dumateClient.js`（许可证 NOASSERTION，只取事实、独立实现）。
+- 完成：
+  - `backend/app/logins/dumate_qr.py`（新）：`DumateQrFlow`（kind=qr）——取码（`getqrcode` JSONP，取 `sign` / `imgurl`）→ 取二维码 PNG 转 data URI → 后台线程长轮询 `channel/unicast`（errno=1 等待、channel_v.status=1 已扫码、=0 已确认、errno=50000 风控拦截）→ `qrbdusslogin` 落 Passport Cookie（`errInfo.no==0`，JSONP / 对象字面量正则兜底）→ 跟随 `data.u` 回跳进控制台拿 `bce-sessionid` → 缺 `bce-user-info` 调 `/api/dumate/app/token/get` 补齐 → 缺 `bce-sessionid` 用 Passport Cookie 走 quickLogin 快捷登录链兜底；`credential = {cookie, csrf}` 交给 login_service 落库；二维码 10 分钟过期 / 取消 / 失败均有明确结论。
+  - `backend/app/services/login_service.py`：`build_flow` 对 `badazi` + `options.method == "qr"` 构造 `DumateQrFlow`；`start()` 对该路径直接登记普通登录会话（不在安卓壳里包 HostedLogin），响应多带 `qr` / `qr_status`。
+  - `backend/app/adapters/registry.py`：百度搭子 `login` 加 `qr: True` 与 `qr_hint`。
+  - 面板：添加账号 / 更新凭据里百度搭子多一个「扫码登录」按钮；等待态渲染二维码图片与状态文案，轮询时更新二维码；`i18n-en.js` 补「扫码登录 / 登录二维码」英文。
+  - 测试：`backend/tests/test_dumate_qr.py` 5 项（完整扫码链路与请求参数、快捷登录兜底 + bce-user-info 修补、过期 / 取消、风控 / 取码失败 / 非图片 / 确认被拒、login_service 接线含安卓壳直走）；测试数 1596 → 1601。
+  - 冒烟：新增 `tools/verify_dumate_qr.py`（临时数据目录 + 假扫码流程后端 + headless 浏览器）：接口 qr 标记、start 返回二维码、状态 waiting → scanned、面板二维码图片、状态文案切换、自动建号「扫码测试号」、英文「QR login」；**11/11 通过**。
+  - 匿名核对（REAL-WORLD 第 112 条）：真实请求 `passport.baidu.com/v2/api/getqrcode`（假 gid / callback）返回 HTTP 200 JSONP `{"imgurl":"passport.baidu.com/v2/api/qrcode?sign=...","errno":0,"sign":"..."}`，与解析逻辑一致。
+- 验证证据：`tests/test_dumate_qr.py -q` → 5 passed；`tests/test_i18n.py tests/test_dumate_qr.py -q` 通过；`python tools/verify_dumate_qr.py` → 11/11；全量 **1596 passed / 5 failed（宿主沙箱权限限制）**，共 1601 项。
+- 未验证 / 遗留：① 没有用真实百度账号扫过码，`unicast` 确认 / `qrbdusslogin` / 回跳 / 快捷登录 / 修补的真实响应只来自参考实现与回放；② 面板失败文案仍会说「重新点浏览器登录」（未为扫码单独改文案）；③ F02 仍缺 WorkBuddy 扫码登录、MITM 抓包。
+- 下一轮计划：4.1 暂无队列，可继续从 F02 / F04 / F15 中挑，或等用户指定。
 
 ### 第三十六轮（2026-12-21 06:56 起，F02 补 Qoder PAT 导入支持）
 
@@ -690,6 +705,8 @@
 - **D40（2026-12-21）** F03 三份客户端定位配置（豆包 / AS Studio / AutoClaw）：只取公开实现的路径、端口、页面与文案事实（credit-board MIT；CreditDaddy 只取安装路径事实、不复制代码），全部标 `verified: false`、未对真实客户端核对；新增 `flow=visit`（打开客户端确认已登录，本次拉起记 ok / 本来运行记 already，`read_only: true` 的客户端 checkin 不拉起直接回 `unsupported`）；dom 步骤新增 `click_js`（返回 {x,y} 坐标点击）、余额支持 `balance_steps`；`clients.problems(spec)` 是结构自检，不代替真机；豆包只做当前账号弹窗签到，多账号切号与任务面板兜底不做。
 
 - **D41（2026-12-21）** F02 补 Qoder PAT：`pt-` 开头视为 PAT，不直接当 Bearer；每次适配器实例按需 `POST {base}/api/v1/jobToken/exchange` 换短期 job token（请求头照官方 qodercli：`User-Agent: qodercli/1.0.0` / `Cosy-Version: 1.0.0` / `Cosy-ClientType: 5`，体 `{"personal_token": PAT}`），job token 只驻内存、不写回凭据；401/403 归 `no_session`、429/5xx 归 `cooldown`、其它归 `failed`（`pat_exchange`）；job token 被 401 时重兑换一次；PAT 永不走 deviceToken refresh；只覆盖签到 / 余额 / 档期，网关 Qoder 上游未接 PAT。
+
+- **D42（2026-12-21）** F02 补 百度搭子扫码登录：纯 HTTP 跑百度 Passport 二维码流程（不打开浏览器、不依赖应用内登录页，安卓壳也直接登记普通会话）；`kind="qr"`，`start()` 返回 `qr` data URI，`poll()` 带 `qr` / `qr_status`（waiting → scanned → confirming），凭据 `{cookie, csrf}` 只在成功时交给 login_service 加密落库；保留全部 Cookie 交给 `cookie_header` 按 console 域筛选，且补 `bce-user-info`（`/api/dumate/app/token/get` 修补）用于 csrf；缺 `bce-sessionid` 才走 quickLogin 兜底；二维码 10 分钟过期，失败 / 取消给明确文案；协议只取自参考实现（CreditDaddy），未用真实百度账号扫码核对。
 
 ## 7. 已知坑（踩过的，别再踩）
 

@@ -567,10 +567,12 @@ function loginOptionsBox(p, target) {
   const t = target ? ` data-target="${target}"` : '';
   const buttons = [
     canImport ? `<button class="btn sm" data-act="scan-local"${t}>${Icon('sparkles', 13)}从本机客户端导入</button>` : '',
+    p.login && p.login.qr ? `<button class="btn sm" data-act="start-login" data-method="qr"${t}>扫码登录</button>` : '',
     p.login ? `<button class="btn sm primary" data-act="start-login"${t}>${Icon('play', 13)}浏览器登录</button>` : '',
   ].filter(Boolean).join('');
   const hints = [
     canImport && '读取这台电脑上已登录客户端的登录态（只读，不改客户端文件）',
+    p.login && p.login.qr && p.login.qr_hint,
     p.login && p.login.hint,
   ].filter(Boolean).join('；');
   return `<div class="local-import" data-platform="${esc(p.key)}">${loginEditionField(p)}${buttons}
@@ -714,6 +716,12 @@ async function discoverImport(btn) {
 // s.host === 'webview'：这次登录在应用内登录页里进行（安卓壳，F100）。登录页由壳打开、盯着，
 // 这里不需要登录链接，也不需要粘回调链接；页面被关掉时可以让宿主再开一次
 function waitingMarkup(s) {
+  if (s.kind === 'qr') {
+    return `<div class="login-wait">
+    ${s.qr ? `<img alt="登录二维码" data-role="qr" src="${esc(s.qr)}" style="width:200px;height:200px;display:block;margin:0 auto 10px;background:#fff;padding:6px;border-radius:8px">` : ''}
+    <p class="hint" data-role="status">${esc(s.message)}</p>
+    <div><button class="btn sm ghost" data-act="cancel-login">取消登录</button></div></div>`;
+  }
   if (s.host === 'webview') {
     return `<div class="login-wait">
     <p class="hint" data-role="status">${esc(s.message)}</p>
@@ -736,6 +744,7 @@ async function startLogin(btn) {
   const modal = box.closest('.modal');
   const p = _platforms.find(x => x.key === box.dataset.platform);
   const body = { platform: p.key, options: {}, ...(btn.dataset.target ? { account_id: btn.dataset.target } : {}) };
+  if (btn.dataset.method) body.options.method = btn.dataset.method;
   const alias = (modal.querySelector('#add-alias')?.value || '').trim();
   if (alias) body.alias = alias;
   if ((p.login.needs || []).includes('device_id')) {
@@ -770,6 +779,8 @@ async function pollLogin(box, session) {
   if (box.dataset.done || box.dataset.session !== session) return;
   if (r.status === 'pending') {
     panel.querySelector('[data-role=status]').textContent = r.message;
+    const qr = panel.querySelector('[data-role=qr]');
+    if (qr && r.qr && qr.getAttribute('src') !== r.qr) qr.setAttribute('src', r.qr);
     setTimeout(() => pollLogin(box, session), 2000);
     return;
   }

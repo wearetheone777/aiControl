@@ -72,7 +72,8 @@ PLATFORMS: dict[str, dict] = {
     "badazi": {
         "name": "百度搭子 DuMate", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
         "note": "每日登录积分 500；建议直接从本机桌面端导入登录态", "local_import": True,
-        "login": {"kind": "cookie", "hint": "弹出一个独立的浏览器窗口，登录百度账号后自动读取登录态。"},
+        "login": {"kind": "cookie", "hint": "弹出一个独立的浏览器窗口，登录百度账号后自动读取登录态。",
+                  "qr": True, "qr_hint": "用百度 App 扫码登录：在面板里显示二维码，不打开浏览器"},
         "fields": [
             {"key": "cookie", "label": "Cookie（console.bce.baidu.com）", "secret": True, "required": True, "wide": True},
             {"key": "csrf", "label": "csrftoken（取自 bce-user-info 这个 Cookie 的值）"},
