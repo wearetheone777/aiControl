@@ -2614,7 +2614,20 @@ window.AIC_I18N_EN = {
     "未处理异常": "Unhandled exception",
     "请求处理中": "Request processing",
     "DPAPI 只在 Windows 上可用": "DPAPI is only available on Windows",
-    "校验超时": "Verification timed out"
+    "校验超时": "Verification timed out",
+    "从本地抓包生成": "Capture from a local proxy",
+    "开始抓包": "Start capture",
+    "停止抓包": "Stop capture",
+    "生成草稿": "Build draft",
+    "正在读取抓包代理状态…": "Reading capture proxy status…",
+    "下载 CA 证书": "Download CA certificate",
+    "方法": "Method",
+    "主机": "Host",
+    "路径": "Path",
+    "抓包已停止": "Capture stopped",
+    "抓包已开始，代理地址见弹窗": "Capture started — the proxy address is shown in the dialog",
+    "不想手工导出 HAR 可以点「开始抓包」：代理只监听本机 127.0.0.1，抓到的内容只在内存里，停掉或清空就没了。": "If you'd rather not export a HAR by hand, click “Start capture”: the proxy only listens on 127.0.0.1 and captured traffic stays in memory — it is gone once you stop or clear it.",
+    "代理已开在下面的地址：先下载并信任 CA 证书，再把系统或浏览器的 HTTP 代理设成这个地址，然后在浏览器里操作一遍目标平台（比如打开页面点一次签到），回来点「刷新」→「生成草稿」。静态资源和预检请求不计。": "The proxy is running at the address below: download and trust the CA certificate first, point your system or browser HTTP proxy at that address, walk through the target platform in the browser (for example open the page and click check-in once), then come back and click “Refresh” → “Build draft”. Static files and preflight requests are not counted."
   },
   "pattern": [
     [
@@ -3738,6 +3751,28 @@ window.AIC_I18N_EN = {
     [
       "^上次同步：(.+?) · (.*)$",
       "Last sync: $1 · $2"
+    ],
+    [
+      "^已抓到 (\\d+) 条请求（最多留最近 (\\d+) 条）。$",
+      "Captured $1 requests (keeping the latest $2).",
+      [
+        1,
+        2
+      ]
+    ],
+    [
+      "^上次抓到的请求还有 (\\d+) 条，可以直接点「生成草稿」。$",
+      "Still holding $1 captured requests — click “Build draft” directly.",
+      [
+        1
+      ]
+    ],
+    [
+      "^已按抓到的请求填好表单：认出 (\\d+) 个凭据字段，请核对后保存$",
+      "Form filled in from captured requests: $1 credential field(s) found — check it, then save",
+      [
+        1
+      ]
     ]
   ]
 };

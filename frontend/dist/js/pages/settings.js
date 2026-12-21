@@ -345,13 +345,21 @@ async function openPlatformEditor(key) {
     ${key ? '' : `<div class="section-h"><span>从 HAR 文件猜一份</span>
       <label class="btn sm ghost" style="cursor:pointer">${Icon('file', 13)}选择 HAR 文件<input id="pf-har" type="file" accept=".har,application/json" hidden></label></div>
     <p class="hint">在浏览器开发者工具的「网络」面板里操作一遍签到，右键「另存为 HAR」，再选进来：按地址认出签到 / 查余额的接口，把凭据换成占位符，填好下面的表单——过目改完再保存。文件只在本地解析，不会保存。</p>
-    <div id="pf-har-notes"></div>`}
+    <div id="pf-har-notes"></div>
+    <div class="section-h"><span>从本地抓包生成</span>
+      <span style="display:flex;gap:6px">
+        <button class="btn sm ghost" type="button" id="cap-toggle" data-act="cap-toggle">${Icon('zap', 13)}开始抓包</button>
+        <button class="btn sm ghost" type="button" data-act="cap-refresh">${Icon('refresh', 13)}刷新</button>
+        <button class="btn sm ghost" type="button" data-act="cap-draft">${Icon('file', 13)}生成草稿</button>
+      </span></div>
+    <div id="cap-box"><p class="hint">正在读取抓包代理状态…</p></div>`}
     <div class="section-h"><span>凭据字段</span>
       <button class="btn sm ghost" type="button" data-act="pf-add-field">${Icon('zap', 13)}加一个字段</button></div>
     <div id="pf-fields">${p.fields.map(platformFieldRow).join('') || platformFieldRow()}</div>
     <label class="field">请求模板（JSON）<textarea id="pf-template" class="mono-area" rows="16" spellcheck="false">${esc(JSON.stringify(p.template, null, 2))}</textarea></label>
     <div class="form-foot stick"><span class="hint">保存后在「添加账号」里就能选它；模板不合法会被拒绝并说明哪里不对。</span>
       <button class="btn primary" type="button" data-act="pf-save" data-key="${esc(key || '')}">${Icon('check', 14)}保存平台</button></div>`, true);
+  if (!key) refreshCaptureBox();
 }
 
 function collectPlatformForm() {
@@ -368,6 +376,17 @@ function collectPlatformForm() {
     note: document.querySelector('#pf-note').value.trim(), fields, template };
 }
 
+// 把后端猜好的草稿填进表单（不保存，过目后自己点保存）；草稿里只有占位符，没有凭据值
+function applyPlatformDraft(d, notes) {
+  if (!document.getElementById('pf-template')) return false;     // 等后端的时候弹窗被关了
+  if (!document.querySelector('#pf-key').value) document.querySelector('#pf-key').value = d.key || '';
+  if (!document.querySelector('#pf-name').value) document.querySelector('#pf-name').value = d.name || '';
+  document.getElementById('pf-fields').innerHTML = (d.fields || []).map(platformFieldRow).join('') || platformFieldRow();
+  document.querySelector('#pf-template').value = JSON.stringify(d.template, null, 2);
+  if (notes) notes.innerHTML = (d.notes || []).map(n => `<p class="hint">${Icon('alert', 13)} ${esc(n)}</p>`).join('');
+  return true;
+}
+
 // F08：选了 HAR 文件 → 后端猜一份草稿 → 填进这个表单（不保存，过目后自己点保存）。
 // 文件内容只在这里读一次、发给本机后端；后端返回的草稿里只有占位符，没有 HAR 里的凭据值
 async function importHarFile(input) {
@@ -380,12 +399,7 @@ async function importHarFile(input) {
     try { har = JSON.parse(await file.text()); }
     catch (err) { throw new Error('HAR 文件不是合法的 JSON：' + err.message); }
     const d = await API.importHar(har);
-    if (!document.getElementById('pf-template')) return;            // 等后端的时候弹窗被关了
-    if (!document.querySelector('#pf-key').value) document.querySelector('#pf-key').value = d.key || '';
-    if (!document.querySelector('#pf-name').value) document.querySelector('#pf-name').value = d.name || '';
-    document.getElementById('pf-fields').innerHTML = (d.fields || []).map(platformFieldRow).join('') || platformFieldRow();
-    document.querySelector('#pf-template').value = JSON.stringify(d.template, null, 2);
-    if (notes) notes.innerHTML = (d.notes || []).map(n => `<p class="hint">${Icon('alert', 13)} ${esc(n)}</p>`).join('');
+    if (!applyPlatformDraft(d, notes)) return;
     toast(`已按 HAR 填好表单：认出 ${(d.fields || []).length} 个凭据字段，请核对后保存`);
   } catch (err) {
     if (notes) notes.innerHTML = `<p class="hint">${Icon('alert', 13)} ${esc(err.message)}</p>`;
@@ -394,6 +408,76 @@ async function importHarFile(input) {
 }
 // 弹窗是整块 innerHTML 画出来的，文件框用事件委托接（不写内联 onclick，CSP 不允许）
 document.addEventListener('change', e => { if (e.target && e.target.id === 'pf-har') importHarFile(e.target); });
+
+// F02 补：本地抓包代理（只监听 127.0.0.1）—— 在「新建自定义平台」弹窗里起 / 停、看抓到的请求
+let _capStatus = null;
+
+function capBoxHtml(st, flows) {
+  const table = rows => `<div class="table-wrap"><table><thead><tr><th>方法</th><th>主机</th><th>路径</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  if (!st.running) {
+    const rows = (flows.items || []).slice(-8).reverse().map(f => `<tr>
+      <td class="mono">${esc(f.method)}</td><td><span data-i18n-skip>${esc(f.host)}</span></td>
+      <td class="mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis"><span data-i18n-skip>${esc(f.path)}</span></td>
+      <td class="num">${f.status || '—'}</td></tr>`).join('');
+    return `<p class="hint">不想手工导出 HAR 可以点「开始抓包」：代理只监听本机 127.0.0.1，抓到的内容只在内存里，停掉或清空就没了。</p>
+      ${rows ? table(rows) + `<p class="hint">上次抓到的请求还有 ${flows.total} 条，可以直接点「生成草稿」。</p>` : ''}`;
+  }
+  const rows = (flows.items || []).slice(-8).reverse().map(f => `<tr>
+    <td class="mono">${esc(f.method)}</td><td><span data-i18n-skip>${esc(f.host)}</span></td>
+    <td class="mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis"><span data-i18n-skip>${esc(f.path)}</span></td>
+    <td class="num">${f.status || '—'}</td></tr>`).join('');
+  return `<p class="hint">代理已开在下面的地址：先下载并信任 CA 证书，再把系统或浏览器的 HTTP 代理设成这个地址，然后在浏览器里操作一遍目标平台（比如打开页面点一次签到），回来点「刷新」→「生成草稿」。静态资源和预检请求不计。</p>
+    <p class="mono" data-i18n-skip>127.0.0.1:${st.port}</p>
+    <div style="display:flex;gap:6px;margin:6px 0">
+      <button class="btn sm ghost" type="button" data-act="cap-ca">${Icon('file', 13)}下载 CA 证书</button>
+      <button class="btn sm ghost" type="button" data-act="cap-clear">${Icon('x', 13)}清空</button></div>
+    ${rows ? table(rows) : ''}
+    <p class="hint">已抓到 ${flows.total} 条请求（最多留最近 ${st.max_flows} 条）。</p>`;
+}
+
+async function refreshCaptureBox() {
+  const box = document.getElementById('cap-box');
+  if (!box) return;
+  try {
+    const [st, flows] = await Promise.all([API.captureStatus(), API.captureFlows(20)]);
+    if (!document.getElementById('cap-box')) return;
+    _capStatus = st;
+    document.getElementById('cap-box').innerHTML = capBoxHtml(st, flows);
+    const btn = document.getElementById('cap-toggle');
+    if (btn) btn.innerHTML = st.running ? `${Icon('x', 13)}停止抓包` : `${Icon('zap', 13)}开始抓包`;
+  } catch (err) { box.innerHTML = `<p class="hint">${Icon('alert', 13)} ${esc(err.message)}</p>`; }
+}
+
+async function toggleCapture(btn) {
+  try {
+    const st = await withLoading(btn, () => (_capStatus && _capStatus.running ? API.captureStop() : API.captureStart({})));
+    _capStatus = st;
+    toast(st.running ? '抓包已开始，代理地址见弹窗' : '抓包已停止');
+    await refreshCaptureBox();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function clearCapture() {
+  try { const r = await API.captureClear(); toast(r.message || '已清空'); await refreshCaptureBox(); }
+  catch (err) { toast(err.message, 'err'); }
+}
+
+async function downloadCaptureCa() {
+  try { downloadText('aicontrol-capture-ca.pem', await API.req('/api/capture/ca.pem'), 'application/x-pem-file'); }
+  catch (err) { toast(err.message, 'err'); }
+}
+
+async function draftFromCapture() {
+  const notes = document.getElementById('pf-har-notes');
+  try {
+    const d = await API.captureDraft();
+    if (!applyPlatformDraft(d, notes)) return;
+    toast(`已按抓到的请求填好表单：认出 ${(d.fields || []).length} 个凭据字段，请核对后保存`);
+  } catch (err) {
+    if (notes) notes.innerHTML = `<p class="hint">${Icon('alert', 13)} ${esc(err.message)}</p>`;
+    toast(err.message, 'err');
+  }
+}
 
 async function savePlatform(btn) {
   let body;

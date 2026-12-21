@@ -168,6 +168,13 @@ const API = {
   testPlatform: (key, body) => API.post('/api/platforms/' + encodeURIComponent(key) + '/test', body),
   // F08：从 HAR 文件猜一份自定义平台的草稿（只猜不存）
   importHar: har => API.post('/api/platforms/har-import', { har }),
+  // F02 补：本地抓包代理（只绑 127.0.0.1）—— 状态 / 开始 / 停止 / 清空 / 抓到的请求 / 生成草稿
+  captureStatus: () => API.get('/api/capture/status'),
+  captureStart: body => API.post('/api/capture/start', body || {}),
+  captureStop: () => API.post('/api/capture/stop', {}),
+  captureClear: () => API.post('/api/capture/clear', {}),
+  captureFlows: (limit = 50) => API.get('/api/capture/flows?limit=' + limit),
+  captureDraft: () => API.post('/api/capture/draft', {}),
   backupPlan: include => API.post('/api/backup/plan', { include_credentials: !!include }),
   exportBackup: (passphrase, include_credentials = true) => API.post('/api/backup/export', { passphrase, include_credentials }),
   previewBackup: (file, passphrase) => API.post('/api/backup/preview', { file, passphrase }),

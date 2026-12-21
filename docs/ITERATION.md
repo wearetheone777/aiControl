@@ -18,15 +18,17 @@
 
 ## 3. 当前基线（每轮更新）
 
-- 日期：2026-12-21
-- 分支：`dev`，最新提交见 `git log -1`（第四十五轮：CLI expiring 命令 + i18n 补齐，详见第 5 节）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1607 项**
-- 本机复跑（2026-12-21 第四十五轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1605 passed / 2 failed**（退出码 1，0:03:54）。2 条是宿主环境限制：`test_autostart.py::test_windows_registry_run_entry_toggle`（写注册表被拒）、`test_deploy_template.py::test_install_script_syntax_and_wiring`（PATH 上的 bash 是 WSL bash）。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十五轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 日期：2026-12-22
+- 分支：`dev`，最新提交见 `git log -1`（第四十六轮：F02 补 本地抓包代理（MITM）+ 面板入口，详见第 5 节）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1614 项**
+- 本机复跑（2026-12-22 第四十六轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1606 passed / 8 failed**（退出码 1，0:04:29）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十六轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
+
+- [x] **F02 补 本地抓包代理（MITM）与面板入口** — P2 / M — 第四十六轮（2026-12-22）：`services/capture_proxy.py` 在 127.0.0.1 上起 HTTP 代理（CONNECT 隧道 + 本机 CA 现签站点证书解开 HTTPS，上游证书照常校验），把方法 / 地址 / 请求头 / 请求体 / 状态 / 响应体记进内存环形缓冲（静态资源与 OPTIONS 不计，可配主机名过滤与条数上限），`har()` 转成 HAR 交 `har_import.draft()` 出草稿；`api/capture.py` 7 个接口（均 `admin=True`）；「新建自定义平台」弹窗里加抓包区（开始 / 停止 / 刷新 / 清空 / 下载 CA / 生成草稿）+ 13 条英文 i18n。验收：`tests/test_capture_proxy.py` 7 项（含本机 HTTPS 假上游端到端抓包 → 草稿）、`tools/verify_capture_proxy.py` 13/13。未验证：没在真实浏览器 + 真实站点上把代理设过去抓过，CA 信任步骤只按常理给说明。
 
 - [x] **`gateway_enabled` 严格布尔** — P1 / S — 已修（2026-12-20，第九轮）：`PUT /api/gateway` / `gw.update` 收到字符串 `"false"` / `"0"`、数字、空串时，以前 `bool(value)` 会静默转成 True / False（脚本传字符串 `"false"` 本意是关，结果把网关打开了，非环回监听时就是对外暴露账号池）；现在只接受 JSON 布尔值，其余 422。面板发的本来就是真布尔。`tests/test_gateway.py` 的网关设置校验用例补了断言（不改测试数）。提交 `0b59afa`。
 - [x] **多用户下自定义平台元数据泄露** — P1 / S — 已修（2026-12-20，第九轮）：`registry.all_platforms()` 是进程级目录（含所有 owner 的自定义平台），`/api/dashboard/platforms` 与 `/api/actions` 直接把它给普通用户——alice 能看到 bob 的自定义平台名、说明、凭据字段、能力。改为 `custom_service.visible_entries()`，与 `/api/platforms` 的 `summary()` 同一口径（单用户模式看全部，多用户下只看自己名下的，管理员也是）。`tests/test_multi_panel_scope.py` 新增 2 项（跨用户隔离自查固化 + 自定义平台元数据不泄露）。提交 `dc8f3ed`。
@@ -120,6 +122,24 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第四十六轮（2026-12-22 00:55 起，F02 补 本地抓包代理（MITM）+ 新建自定义平台弹窗入口）
+
+- 背景：用户说「继续开发项目」。4.1 队列已空，从 `FEATURE-BACKLOG.md` 的 F02「账号多渠道录入」里挑出可离线做的「MITM 本地代理抓包入池（桌面专属，可选）」：不想手工导出 HAR 的用户，用面板里的本地代理抓一遍流量就能生成自定义平台草稿（和 F08 HAR 导入同一条路）。
+- 完成：
+  - `backend/app/services/capture_proxy.py`（新，701 行）：
+    - 本机 CA：`load_ca()` 在数据目录 `capture-ca/` 生成 / 读取 EC P-256 CA（`ca.key` / `ca.pem`，10 年有效，BasicConstraints CA + keyCertSign）；`_issue_host_cert()` 给每个站点现签 30 天证书（SAN 带 DNSName / IPAddress，EKU serverAuth）；`ca_pem()` / `ca_fingerprint()`。
+    - `CaptureProxy`：只绑 `127.0.0.1`（端口 0 = 自动挑）；`CONNECT` 隧道回 200 后用目标主机证书做 TLS 服务端（SNI 回调按 `server_name` 换上下文），从解开的流里读请求 → 去上游建连（HTTPS 用 `ssl.create_default_context()` + `server_hostname=host`，校验不过回 502；`verify_upstream=False` 只给测试用）→ 原样转发请求、把响应写回（去掉压缩 / 条件请求头，统一 `Connection: close`、重算 Content-Length）；明文 HTTP 代理请求同样转发。请求 / 响应体都完整转发，只截前 256 KB 进记录。
+    - 记录：内存环形缓冲（默认 200 条，可配 1–1000），静态资源（js/css/图片/字体/html…）与 OPTIONS 不计；每条含 ts / method / scheme / host / port / path / url / 请求头 / 请求体 / 状态 / 响应头 / 响应体 / 耗时；`hosts` 主机名过滤（去 `*.` / `.` 前缀，后缀匹配；空 = 全部）；不写日志、不落盘，停掉 / 清空 / 退出即失。
+    - `har()` 把记录转 HAR 1.2 条目；`draft()` 交 `har_import.draft()`（凭据换成占位符，和手工 HAR 同一条路），空缓冲抛 `CaptureError`。
+    - 模块级单例 `start/stop/status/flows/clear/draft/ca_pem/reset_for_tests`（面板接口用）；`CaptureError` 统一参数 / 启动错误。
+  - `backend/app/api/capture.py`（新）：`GET /api/capture/status`、`POST /api/capture/start`（hosts / port / max_flows 校验，非法 422）、`POST /api/capture/stop`、`POST /api/capture/clear`、`GET /api/capture/flows?limit=`、`POST /api/capture/draft`、`GET /api/capture/ca.pem`（PEM 附件）；全部 `admin=True`。`main.py` 导入注册，`aicontrol-backend.spec` 登记 `app.services.capture_proxy` / `app.api.capture`。
+  - 面板：「新建自定义平台」弹窗（`pages/settings.js`）加「从本地抓包生成」区——`data-act` 动作 `cap-toggle / cap-refresh / cap-clear / cap-ca / cap-draft`（`app.js` 的 ACT 注册），显示代理地址 `127.0.0.1:<port>`、下载 CA、最近抓到的请求表（方法 / 主机 / 路径 / 状态）、抓包时可见的提示与空草稿报错；`api.js` 加 6 个封装；HAR 导入的填表逻辑抽成 `applyPlatformDraft()` 两边共用。`i18n-en.js` 新增 13 条 exact + 3 条 pattern（2623 / 259 条）。
+  - 测试：`backend/tests/test_capture_proxy.py`（新）7 项——CA 生成 / 复用 / 主机证书 SAN（DNS 与 IP）；本机 HTTPS 假上游端到端（httpx 走代理、trust CA → 两个接口转发原样、flows 两条、转 HAR → `har_import.draft()` 认出 checkin POST `/api/user/sign_in` 与 balance `data.quota`、草稿里不含 token / cookie）；主机名过滤 / 环形缓冲 / 静态与 OPTIONS 跳过 / 清空；上游证书不可信回 502 且记录状态；参数校验；接口 start / status / flows / stop / ca.pem 与非法参数 422、空草稿 422。
+  - 冒烟：`tools/verify_capture_proxy.py`（新）——临时数据目录 + headless 浏览器：新建平台弹窗有抓包区 → 点开始 → 后端 running 且弹窗出现 `127.0.0.1:<port>` → CA 下载返回 PEM → 空草稿提示 → 点停止 → 按钮复原 → 英文界面 `Capture from a local proxy` / `Start capture`；**13/13 通过**。
+- 验证证据：`tests/test_capture_proxy.py tests/test_i18n.py -q` → 13 passed；`python tools/verify_capture_proxy.py` → 13/13；全量 `python -m pytest tests -q` → **1606 passed / 8 failed**（8 条均为宿主沙箱删除 / 注册表权限限制，单跑同样失败），共 1614 项。README 测试数、功能说明与冒烟列表已同步。
+- 未验证 / 遗留：① 没有在真实浏览器里把系统代理指过来、在浏览器里信任本机 CA 后对真实平台抓过包（证书信任只在 httpx + 自签验证里跑通）；② 目标站点了 HTTP/2 也不会走 h2（我们这侧不宣告 ALPN，浏览器回退 HTTP/1.1）；③ 一个 CONNECT 隧道只处理一个请求（回 `Connection: close`，浏览器会自己重连）；④ 渠道层（宿主 WebView / 客户端）不走系统代理时抓不到；⑤ Android 壳里没有浏览器代理入口，只作桌面 / 浏览器面板用；⑥ 安装 CA 到系统信任库的步骤只写在面板提示里，没有自动做。
+- 下一轮计划：4.1 已清空；可继续从 F07（会话额度站点通用框架）、F50（企业号模型目录，需企业号）、F65（热切换，需真客户端）或其它 🟡 项里挑能离线做的，或等用户指定。
 
 ### 第四十五轮（2026-12-21 23:22 起，新增 CLI 命令 expiring：列出即将过期的积分）
 
@@ -804,6 +824,7 @@
 - **D42（2026-12-21）** F02 补 百度搭子扫码登录：纯 HTTP 跑百度 Passport 二维码流程（不打开浏览器、不依赖应用内登录页，安卓壳也直接登记普通会话）；`kind="qr"`，`start()` 返回 `qr` data URI，`poll()` 带 `qr` / `qr_status`（waiting → scanned → confirming），凭据 `{cookie, csrf}` 只在成功时交给 login_service 加密落库；保留全部 Cookie 交给 `cookie_header` 按 console 域筛选，且补 `bce-user-info`（`/api/dumate/app/token/get` 修补）用于 csrf；缺 `bce-sessionid` 才走 quickLogin 兜底；二维码 10 分钟过期，失败 / 取消给明确文案；协议只取自参考实现（CreditDaddy），未用真实百度账号扫码核对。
 
 - **D43（2026-12-21）** F105 做 Chrome MV3 扩展而不是油猴脚本：油猴脚本读不到 HttpOnly Cookie，而豆包 / 百度搭子等会话 Cookie 是 HttpOnly；扩展权限只取 `cookies / storage / scripting / activeTab`，host_permissions 只列本机面板与四个站点域名，不加载远程脚本；弹窗只从当前站点读 Cookie / localStorage 里的设备号，用现成 `POST /api/accounts` 建号（`credential_ref` 传凭据 JSON 字符串，可选面板令牌），不加新后端接口；只映射豆包 / 百度搭子 / ModelScope / 智谱清言，其它站点禁用并提示；真实 Chrome 扩展环境加载未验证。
+- **D44（2026-12-22）** F02 补的本地抓包代理（MITM）：只绑 127.0.0.1、全部接口 `admin=True`；本机 CA 落数据目录 `capture-ca/`（EC P-256，站点证书现签 30 天、不落库不写日志），抓到的流量只在内存环形缓冲里（默认 200 条、可配 1–1000，静态资源与 OPTIONS 不计，可按主机名后缀过滤），停掉 / 清空 / 退出即失；上游证书照常校验（校验不过回 502，`verify_upstream=False` 只给测试用）；草稿复用 `har_import.draft()`，凭据换成占位符，不另写一套猜测；每条 CONNECT 隧道只处理一个请求（响应带 `Connection: close`），不宣告 h2（浏览器回退 HTTP/1.1）；不做自动安装 CA 到系统信任库，只在面板提示里给步骤。
 
 ## 7. 已知坑（踩过的，别再踩）
 

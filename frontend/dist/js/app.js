@@ -232,6 +232,12 @@ const ACT = {
   'test-platform': el => openPlatformTest(el.dataset.arg),
   'run-platform-test': el => runPlatformTest(el),
   'pf-save': el => savePlatform(el),
+  // F02 补：本地抓包代理（在新建自定义平台弹窗里）
+  'cap-toggle': el => toggleCapture(el),
+  'cap-refresh': () => refreshCaptureBox(),
+  'cap-clear': () => clearCapture(),
+  'cap-ca': () => downloadCaptureCa(),
+  'cap-draft': () => draftFromCapture(),
   'pf-add-field': () => {
     const box = document.getElementById('pf-fields');
     box.insertAdjacentHTML('beforeend', platformFieldRow());
