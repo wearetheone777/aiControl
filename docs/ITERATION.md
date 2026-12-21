@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-21
-- 分支：`dev`，最新提交见 `git log -1`（第三十八轮：F105 浏览器扩展，详见第 5 节第三十八轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1604 项**
-- 本机复跑（2026-12-21 第三十八轮，Bash + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、干净 `tests/.testdata`、`NO_PROXY=127.0.0.1,localhost`）：**1599 passed / 5 failed**（退出码 1）。5 条仍是宿主沙箱权限限制（写注册表 / 删文件被拒）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py` 两条临时档案清理、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`。`test_deploy_template` 在 Git Bash 下通过。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十八轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第四十五轮：CLI expiring 命令 + i18n 补齐，详见第 5 节）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1607 项**
+- 本机复跑（2026-12-21 第四十五轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1605 passed / 2 failed**（退出码 1，0:03:54）。2 条是宿主环境限制：`test_autostart.py::test_windows_registry_run_entry_toggle`（写注册表被拒）、`test_deploy_template.py::test_install_script_syntax_and_wiring`（PATH 上的 bash 是 WSL bash）。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十五轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -120,6 +120,88 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第四十五轮（2026-12-21 23:22 起，新增 CLI 命令 expiring：列出即将过期的积分）
+
+- 背景：用户选「给 aiControl 做功能增量」。仓库已有 `/api/credits/expiries` 接口，但命令行没有对应入口——这次手动查「哪些积分快到期」正需要它。
+- 完成：
+  - `backend/app/cli.py` 新增 `expiring` 子命令：`python -m app.cli expiring [--days N] [--json]`，复用 `checkin_service.expiry_list()`（口径与 `/api/credits/expiries` 一致），按到期日排序；文本输出含账号、平台、积分、到期日、剩余天数与「估算」标记；`--days` 只看 N 天内；没有条目时打印「没有即将过期的积分」。
+  - `backend/tests/test_cli_expiring.py`（新）3 项：JSON 列表按到期日排序、days_left 正确、已标记 expired 的不出现；`--days` 过滤；空态与文本输出。
+- 验证证据：`tests/test_cli_expiring.py` 3 passed；`python -m app.cli --help` 列出 expiring；`python -m app.cli expiring --days 1` → 「没有即将过期的积分」；全量 `python -m pytest tests -q` → **1605 passed / 2 failed**（2 条为已知宿主环境失败：注册表写入、WSL bash 路径），共 1607 项；README 测试数与 CLI 说明已同步。
+- 说明：本轮同时用 OfficeAce 今晚到期额度跑了 README / FEATURE-BACKLOG 英译（`docs/README.en.md`、`docs/FEATURE-BACKLOG.en.md`），用户评价「翻译文档没收益」，不列入功能增量。
+- 未验证：本命令只在空库（测试临时库）跑过；真实数据下输出未在面板/真实库核对。
+
+### 第四十四轮（2026-12-21 21:59 起，F79 补：英文界面逐页核对 + 补 3 条长消息）
+
+- 背景：用户说「继续你的任务」。上一轮遗留「未在真实浏览器英文界面逐页核对」+ 剩余长句候选。
+- 完成：
+  - 扫描剩余 656 条后端候选，收紧筛选出 24 条完整句，用 `dumate/model-text` 一次性翻译；按源码校验仅 3 条可入典（其余 21 条在 Python 源码里是跨行隐式拼接，文件原文找不到整串，按 `test_i18n.py` 约束不能入典）；合并进 `i18n-en.js`（2607 → 2610 条），`BACKEND_ORIGIN` 登记 3 条。
+  - 新增 `tools/verify_i18n.py`：临时数据目录 + `AICTRL_SEED=0` 起 uvicorn，headless Edge/Chrome（CDP）把 `aic_lang` 设成 `en`，逐页点击导航并扫描残留中文（文字节点 + title / placeholder / aria-label / alt，跳过 `data-i18n-skip`）；内置「注入中文能被扫到」的扫描器自检。
+- 验证证据：`python tools/verify_i18n.py` → 扫描器自检 PASS，9 个页面（dashboard / accounts / credits / tasks / lottery / gateway / runlog / settings / admin）**0 条残留中文**，退出码 0；`tests/test_i18n.py` 6 passed。
+- 如实说明：`AICTRL_SEED=0` 是空数据（无演示账号）；`settings` 页 `content_len=0`（卡片渲染时机）；`admin` 在单用户模式下导航隐藏、标题仍为 Overview（未真正进入管理员页）；动态 toast / 后端错误消息未触发核对。
+- 下一轮计划：可用 `AICTRL_SEED=1` 再跑一遍带数据的英文界面核对，或补动态消息。
+
+### 第四十三轮（2026-12-21 20:21 起，F79 补：用今晚到期额度再翻 543 条后端适配器 / 通道消息）
+
+- 背景：用户说「继续做你的」，继续 i18n 缺口。上一轮翻了 325 条 api/services 长句，这轮处理 adapters / channels / switcher 等剩余模块。
+- 完成：
+  - 用 `ast` 扫描后端剩余未收录字符串，得 1198 条候选；三次收紧过滤（去量词开头 / 截断串 / 虚词结尾 / 碎片）后留 566 条完整句。
+  - 用 `dumate/model-text`（今晚到期额度）分 15 批翻译，566 条全出；按源码校验 544 条通过（22 条因源码是拼接串 notfound）。
+  - 合并进 `i18n-en.js` 的 `exact` 字典（2064 → 2607 条）；`BACKEND_ORIGIN` 追加登记 544 条。
+  - 处理一处冲突：新条目「签到成功」与 `test_i18n.py` 里「`签到成功` 应保持原样（样式要求前面有空格）」的断言冲突，已从字典与 `BACKEND_ORIGIN` 移除。
+- 验证证据：`tests/test_i18n.py` 6 passed；`git diff --stat` = test_i18n.py +544、i18n-en.js +543/-1。
+- 消耗：dumate/model-text 共 15 次调用，每批约 5k tokens（含 reasoning）。
+- 未验证 / 遗留：① 翻译质量人工只抽查前 20 条；② 未在真实浏览器英文界面逐页核对；③ 后端还有约 650 条候选（拼接串 / 超长句 / 碎片）未翻。
+- 下一轮计划：继续翻剩余候选，或做一次真实浏览器英文界面逐页核对。
+
+### 第四十二轮（2026-12-21 20:13 起，F79 补：用今晚到期额度再翻 325 条后端界面长句）
+
+- 背景：用户说「继续」，继续 i18n 缺口。上一轮翻了后端短消息 370 条，这轮用 AST 精确提取非 docstring 字符串常量，处理剩余完整句。
+- 完成：
+  - 用 `ast` 扫描后端 `api/`、`services/`、`channels/`、`switcher/` 等模块的非 docstring 字符串常量，筛出 1662 条未收录候选，收紧为 333 条完整句（去碎片 / 量词开头 / 截断串）。
+  - 用 `dumate/model-text`（今晚到期额度）分 9 批翻译，333 条全出；按「中文须在该后端文件原样找到」校验，325 条通过（8 条因源码是拼接串而 notfound）。
+  - 合并进 `i18n-en.js` 的 `exact` 字典（1739 → 2064 条）；`test_i18n.py` 的 `BACKEND_ORIGIN` 追加登记 325 条。
+- 验证证据：`tests/test_i18n.py` 6 passed；`git diff --stat` = test_i18n.py +325、i18n-en.js +325。
+- 消耗：dumate/model-text 共 9 次调用，每批约 5.5k tokens（含 reasoning）。
+- 未验证 / 遗留：① 翻译质量人工只抽查前 25 条；② 未在真实浏览器英文界面逐页核对；③ 后端还有约 2100 条（含 adapters / workbuddy 大量平台内部消息、拼接串）未翻。
+- 下一轮计划：继续翻 adapters / workbuddy 剩余，或收尾做一次真实浏览器英文界面逐页核对。
+
+### 第四十一轮（2026-12-21 20:03 起，F79 补：用今晚到期额度批量翻译 370 条后端界面消息）
+
+- 背景：用户说「继续」，承接上一轮「要有产出」+ i18n 缺口（文档写明「后端动态消息仍是中文、字典逐步补」）。上一轮翻了前端 118 条，这轮翻后端 `api/` 与 `services/` 的界面短消息。
+- 完成：
+  - 扫描后端 `api/`、`services/` 源码，筛出 403 条未收录的界面中文短消息，过滤 docstring / 碎片后留 370 条干净条目。
+  - 用 `dumate/model-text`（今晚到期额度）分 9 批翻译（每批 50 条），403 条全出；按「中文须在该后端文件原样找到」校验，全部通过。
+  - 合并进 `frontend/dist/js/i18n-en.js` 的 `exact` 字典（1239 → 1739 条）；同步在 `backend/tests/test_i18n.py` 的 `BACKEND_ORIGIN` 登记 340 条（其余 11 条已在 `RUNTIME_JOINED`）。
+  - 修正两处自己引入的问题：重建字典时把 370 条的 `(译文, 文件)` 数组当值写进了字典（已取数组首元素修正）；文件头 5 行注释保持完好。
+- 验证证据：`tests/test_i18n.py` 6 passed；`tests/test_i18n.py tests/test_gateway.py` 74 passed；`git diff --stat` = test_i18n.py +340、i18n-en.js +505/-3。
+- 消耗：dumate/model-text 共 9 次调用（403 条），每批约 4846 tokens（含 reasoning ~1035），总量未超今晚到期额度。
+- 未验证 / 遗留：① 翻译质量人工只抽查了前 25 条（译文自然）；② 未在真实浏览器英文界面逐页核对这 370 条新译文；③ 后端还有约 2400 条长句 / adapters / 动态消息未翻。
+- 下一轮计划：继续翻后端剩余高频长句，或把前端剩余候选翻完。
+
+### 第四十轮（2026-12-21 19:45 起，F79 补：用今晚到期额度批量翻译 118 条前端文案）
+
+- 背景：用户说「继续」，承接上一轮「要有产出」。挑 i18n 这个真实缺口——文档写明「后端动态消息仍是中文、字典逐步补」。用今晚到期的 `group/dumate-tonight` 额度批量翻译前端未收录文案。
+- 完成：
+  - 扫描 `frontend/dist` 全部 js，筛出 118 条未收录进 `i18n-en.js` 的干净中文短文案（排除代码噪声）。
+  - 经 magpie 网关 `group/dumate-tonight` 发一次翻译请求（118 条一次性翻，`max_tokens=4000`），得到 118 条英文译文；按 `test_i18n.py` 的 `sources()` 约束过滤，118 条全部可合并。
+  - 合并进 `frontend/dist/js/i18n-en.js` 的 `exact` 字典（1357 条 → 新增 118 条）；误删的文件头 5 行注释已恢复。
+- 验证证据：`tests/test_i18n.py` 6 passed；`tests/test_i18n.py tests/test_gateway.py` 74 passed；`git diff --stat` = +120/-3（仅新增字典条目 + 格式对齐）。
+- 消耗：dumate 组 1 次调用，prompt 3379 / completion 11870（其中 reasoning 10209）/ total 15249——推理模型仍不守 max_tokens，但走的是今晚到期额度。
+- 未验证 / 遗留：① 只翻了前端 118 条，后端 2786 条动态消息仍未翻（下一轮可继续）；② 翻译质量人工只抽查了前 30 条；③ 未在真实浏览器英文界面逐页核对新条目效果。
+- 下一轮计划：继续用今晚到期额度翻后端高频动态消息，或把剩余前端候选翻完。
+
+### 第三十九轮（2026-12-21 18:52 起，今晚到期积分池真实端到端评测，非功能开发）
+
+- 背景：用户「继续跑任务啊，要有产出」，承接上一轮「只消耗今天快过期的积分」。经 magpie 网关（127.0.0.1:3425）向三个今晚 23:59–00:00 清零的路由组（`group/codearts-tonight` / `group/dumate-tonight` / `group/loomy`）发真实极短请求，产出可存档的兼容性报告。
+- 完成：
+  - `tools/eval_expiring_pools.py`（新）：固定 4 个低 token 用例（short_qa / json_out / code / reason），覆盖 OpenAI chat 非流式 + 流式、Anthropic `/v1/messages`、Responses `/v1/responses` 四种协议入口，`--groups` 指定组、`--out` 出 Markdown 报告。
+  - `docs/eval-expiring-2026-12-21.md`（新）：22 次首轮请求（20 次 200）+ 2 次 300s 超时重跑记录、发现与结论。
+  - `docs/REAL-WORLD-VERIFICATION.md`「还没验证」追加第三十九轮条目。
+- 验证证据：首轮 22 次请求 20 次 200，2 例超时均为 reason 推理用例；放宽到 300s 重跑：dumate 返回 200 但 completion 16846（reasoning 16822）、耗时 176546ms，loomy 仍 timed out。额度复查（19:05）：dumate 我谁敌 已用 +0.87、loomy 两号剩余 -8 / -5、codearts hw157account 已用 +2，其余未动。
+- 发现：① 三组 × 四协议兼容性打通；② 推理模型不守 `max_tokens`（reasoning tokens 失控，是最大隐性消耗）；③ prompt 固定开销约 2600–2950 tokens/次；④ loomy 组推理用例 300s 超时。
+- 未验证 / 遗留：未锁定路由组内具体命中账号（`/v1/magpie/route` 需 session id）；只测了这三个组，其它快到期池未碰。
+- 下一轮计划：无仓库功能变更；可复跑 `python tools/eval_expiring_pools.py`。
 
 ### 第三十八轮（2026-12-21 18:41 起，F105 浏览器扩展：当前站点会话一键导入）
 

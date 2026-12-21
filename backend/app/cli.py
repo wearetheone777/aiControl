@@ -9,6 +9,7 @@
   python -m app.cli checkin <账号ID>                                 给一个账号签到
   python -m app.cli checkin --all                                    给全部启用中的账号签到
   python -m app.cli doctor [--json]                                  运行环境自检（fail 时退出码非 0）
+  python -m app.cli expiring [--days N] [--json]                     列出即将过期的积分（默认全部，按到期日排序）
 platform 取 trae / workbuddy / qoder / badazi。数据目录默认 backend/data，可用 AICTRL_DATA_DIR 改。
 """
 from __future__ import annotations
@@ -134,6 +135,25 @@ def cmd_checkin(args) -> int:
     return 0 if all(r["result"] in ("ok", "already", "inactive") for r in results) else 1
 
 
+def cmd_expiring(args) -> int:
+    """列出还没标记过期的积分条目（同 /api/credits/expiries 的口径），按到期日排序。"""
+    items = cs.expiry_list()
+    if args.days is not None:
+        items = [e for e in items if e["days_left"] <= args.days]
+    if args.json:
+        emit(items)
+        return 0
+    if not items:
+        print("没有即将过期的积分")
+        return 0
+    for e in items:
+        left = e["days_left"]
+        when = f"{left} 天后" if left > 0 else ("今天" if left == 0 else f"已过期 {-left} 天")
+        est = "（估算）" if e.get("estimated") else ""
+        print(f"#{e['account_id']} {e['alias']} [{e['platform_name']}] {e['points']} 积分 · {e['expire_at']} · {when}{est}")
+    return 0
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):     # Windows 控制台默认 GBK，统一成 UTF-8 免得中文报错
         try:
@@ -164,6 +184,10 @@ def main(argv=None) -> int:
     p = sub.add_parser("doctor", help="运行环境自检")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_doctor)
+    p = sub.add_parser("expiring", help="列出即将过期的积分")
+    p.add_argument("--days", type=int, default=None, help="只看 N 天内到期的（默认全部）")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(fn=cmd_expiring)
 
     args = parser.parse_args(argv)
     db.init_db()
