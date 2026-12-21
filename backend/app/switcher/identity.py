@@ -128,16 +128,21 @@ def _wb_uid_from_raw(path: Path) -> str:
 
 def _qoder(root: Path, spec: dict) -> ProbeResult:
     edition = "intl" if str(spec.get("edition") or "") == "intl" else "cn"
-    # 国际版目录名是前缀匹配（com.qoder.app*），取最新的一个
+    # 目录名是 com.qodercn.app*（国内版） / com.qoder.app*（国际版）前缀匹配；配置里写的就是实际目录名时优先用它
     import glob
-    dirs = sorted((Path(p) for p in glob.glob(str(root.parent / "com.qoder*")) if Path(p).is_dir()),
-                  key=lambda p: p.stat().st_mtime, reverse=True) if "com.qoder" in str(root.name) else [root]
-    for candidate in dirs or [root]:
+    pattern = "com.qoder.app*" if edition == "intl" else "com.qodercn.app*"
+    dirs = [root] if root.is_dir() else []
+    dirs += [Path(p) for p in glob.glob(str(root.parent / pattern))
+             if Path(p).is_dir() and Path(p) != root]
+    if not dirs:
+        dirs = [root]
+    for candidate in sorted(dirs, key=lambda p: p.stat().st_mtime, reverse=True):
         try:
             cred = local.read_qoder(candidate, edition)
         except local.LocalImportError:
             continue
-        uid = jwt_uid(cred.get("token") or "")
+        # Qoder 的 token 不是 JWT：当前账号标识在会话 user.id（read_qoder 放进 cred["uid"]）
+        uid = str(cred.get("uid") or "").strip() or jwt_uid(cred.get("token") or "")
         if uid:
             return ProbeResult(uid, True, "已解出登录态")
     return ProbeResult("", False, "Qoder 登录态解不出或没有登录")

@@ -652,6 +652,12 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | 办公小浣熊（F07） | CN | ❌ 未验证（无真实 Cookie；假 Bearer 匿名核对到 401 `code:200003`） | 无（签到要阿里云滑块验证码，只读余额） | — |
 | WPS 灵犀（F07） | CN | ❌ 未验证（无真实 Cookie；假 Cookie 匿名核对到 401 `UserUnauthorized`） | 未跑（先查 tasks 再 POST claim，回放覆盖） | — |
 
+116. **本机桌面客户端账号导入账号库（第五十一轮，2026-12-22）**：备份 `backend/data/aicontrol.db*` 后，用 `import_batch` 导入 9 个 ready 项（#30–#38），`balance_sync` 落快照与流水，`probe_account` 复核：7 个 ok（#30 Trae CN 2803、#32 WorkBuddy 国际版 577、#34 Qoder CN 0、#35 Qoder 国际版 1185、#36 百度搭子 5661、#37 豆包工作 3500、#38 MiniMax 无余额接口）、1 个 failed（#31 Trae 国际版，无签到活动 / 余额接口未实装）、1 个 no_session 401（#33 WorkBuddy CN → expired）。合计有余额账号 13726 积分。未验证：未跑真实签到。
+
+117. **客户端登录切换实测与修正（第五十一轮，2026-12-22）**：本机 7 个已装客户端（badazi_cn / qoder_cn / qoder_intl / trae_cn / trae_intl / workbuddy_cn / workbuddy_intl）全部检出为已登录且 uid 正确——修正 `jwt_uid` 读 Trae JWT `data.id`、`read_qoder` 写 `uid`（会话 `user.id`）且 Qoder 配置目录改成真实 `com.qodercn.app.stable` / `com.qoder.app.stable`、`list_slots` 过滤 `current` / `current_account` sidecar。百度搭子：用真实 `auth.json`（48839B）+ `.cookie-key`（32B）拷贝跑通 `save_current` 建档 → 未确认拒绝 → 切换到「我谁敌」（2bf…）→ verify ok → `rollback` 回滚 usecanwe777（两文件 sha256 与初始逐字节一致）→ `bind` 到账号 #36（`account_is_client_managed`=True）。未验证：真实客户端目录直接写（当前执行环境 python.exe 写 `%APPDATA%` 报 PermissionError，.NET 可写，失败路径未改动现场）；`_default_start` 拉起客户端未实测（stub 跳过）。
+
+118. **账号签到通道切换实测（第五十一轮，2026-12-22）**：`channel_service.options` 按宿主与平台给出可选通道（workbuddy auto/http/cdp/rpc；doubao auto/http/browser/cdp；trae/qoder/badazi/minimax auto/http）；#32 切 rpc→cdp、#37 切 browser→cdp 生效（`channel_info` 标签正确，`build` 得到 JsClientAdapter / DomClientAdapter 且 channel 对应）；不支持通道（trae→cdp、workbuddy→gui、doubao→rpc、nope）一律 422；最后全部恢复 auto（adapter.channel=http）。未验证：指定 cdp / rpc / browser 通道后真正跑一次签到或余额（会动客户端 / 账号状态）。
+
 ## 还没验证
 
 - 豆包的签到成功路径：本机豆包工作导入、只读探测通过，浏览器点击通道也能打开活动页并点到原生「立即签到」按钮，但平台返回「签到失败，请稍后重试」/ `710010702`；需要等风控解除或换个账号再验证一次成功回执。
@@ -664,7 +670,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - Trae 国际版只验证到"识别为 intl、按设计返回无签到活动"；余额接口未做（按计划国际版没有签到活动）。
 - Qoder 国际版"每设备每日一个账号"、Trae 一设备一账号等平台限制：需要多个账号。
 - 网关 Trae / Qoder / CodeArts 三个池对真实服务发对话请求（需先有真实账号并开启网关）；百度搭子池已对真实服务做过非流式与流式各一次（见上第 15 条），401 刷新重试走的是本地回放。
-- 登录态切换的写路径（会关闭并重启客户端，需单独安排时间）；百度搭子档案切换与快照流程已在假客户端目录跑通，真实客户端的切换尚未执行（会改变当前登录账号）。
+- 登录态切换的写路径（会关闭并重启客户端，需单独安排时间）；2026-12-22 第五十一轮已在真实百度搭子 `auth.json` + `.cookie-key` 的原样拷贝上跑通建档 / 切换 / 回滚（字节一致），但真实客户端目录本身与 `_default_start` 拉起客户端未实测（当前执行环境 Python 写 `%APPDATA%` 被拒）。
 
 - 2026-12-18 新增的四个通知渠道（Discord / Slack / 企业微信应用 / ntfy）只做过本地回放，没有对真实端点发过请求。
 - 2026-12-19 新增的 QQ 官方机器人只做过本地回放：没有真实 AppID / AppSecret 与群 / 单聊 / 频道目标，主动消息权限和平台当前错误码未联调。

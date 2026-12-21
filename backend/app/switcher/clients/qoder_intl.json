@@ -4,7 +4,7 @@
   "edition": "intl",
   "platforms": ["qoder"],
   "layout": "icube",
-  "data_dir": "%APPDATA%\\com.qoder.app",
+  "data_dir": "%APPDATA%\\com.qoder.app.stable",
   "exe": {
     "win": ["%LOCALAPPDATA%\\Programs\\Qoder\\Qoder.exe"]
   },
@@ -18,6 +18,6 @@
   "residue": ["code.lock", "state.vscdb-wal", "state.vscdb-shm"],
   "probe": {"method": "qoder_auth", "timeout": 10},
   "verify": {"method": "qoder_auth", "timeout": 20},
-  "verify_note": "国际版目录名 com.qoder.app*，与国内版 com.qodercn.app* 互不通用",
+  "verify_note": "国际版目录名 com.qoder.app.stable（前缀 com.qoder.app*），与国内版 com.qodercn.app* 互不通用",
   "reference": "smart-open/TraeWorkAssistant switcher/icube.rs（MIT，2026-12 读取）"
 }

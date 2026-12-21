@@ -98,6 +98,13 @@ def jwt_uid(token: str) -> str:
         value = payload.get(key)
         if value is not None and str(value).strip():
             return str(value).strip()
+    # Trae 新版 accessToken 把用户 id 放在嵌套的 data.id 里（{"data": {"id": "2328120646465818", ...}}，2026-12 本机实测）
+    nested = payload.get("data")
+    if isinstance(nested, dict):
+        for key in ("id", "uid", "userId", "user_id"):
+            value = nested.get(key)
+            if value is not None and str(value).strip():
+                return str(value).strip()
     return ""
 
 

@@ -335,6 +335,9 @@ def read_qoder(root: Path, edition: str) -> dict:
         raise LocalImportError("解密成功，但会话里没有 token")
     cred = {"token": token, "edition": edition, "refresh_token": pick(session, "refreshToken", "refresh_token")}
     user = session.get("user") if isinstance(session.get("user"), dict) else {}
+    # Qoder 的 token 是不透明短串（27 位，不是 JWT），当前登录账号的稳定标识在会话 user.id 里（2026-12 本机实测）
+    if uid := pick(user, "id", "uid"):
+        cred["uid"] = uid
     username = pick(user, "name", "username", "email", "phone")
     if username:
         cred["username"] = username

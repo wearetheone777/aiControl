@@ -4,7 +4,7 @@
   "edition": "cn",
   "platforms": ["qoder"],
   "layout": "icube",
-  "data_dir": "%APPDATA%\\QoderCN",
+  "data_dir": "%APPDATA%\\com.qodercn.app.stable",
   "exe": {
     "win": ["%LOCALAPPDATA%\\Programs\\Qoder CN\\Qoder CN.exe"]
   },

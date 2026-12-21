@@ -710,3 +710,56 @@ def test_badazi_identity_username_reads_active_profile_display_name(tmp_path):
     _write_dumate_auth(tmp_path, "b", keep_key=(tmp_path / ".cookie-key").read_bytes())
     assert account_identity.username_of("badazi", cred) == "账号乙"
 
+
+
+# ---------------------------------------------------------------- 真实登录态格式（2026-12-22 本机实测）
+
+def _b64url(raw: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def test_trae_probe_reads_uid_from_nested_jwt_data_id(tmp_path, monkeypatch):
+    """Trae 新版 accessToken 的 uid 在 JWT 的 data.id 里（{"data":{"id":"2328..."}}），不在顶层。"""
+    from app.adapters import local as local_mod
+    from app.adapters.credentials import jwt_uid
+    token = "eyJhbGciOiJub25lIn0." + _b64url(json.dumps({"data": {"id": "2328120646465818"}, "exp": 1}).encode()) + ".sig"
+    assert jwt_uid(token) == "2328120646465818"
+    storage = tmp_path / "User" / "globalStorage" / "storage.json"
+    storage.parent.mkdir(parents=True)
+    storage.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(local_mod, "read_trae", lambda path: {"token": token, "username": "test"})
+    spec = {"data_dir": str(tmp_path), "probe": {"method": "trae_storage", "timeout": 1}}
+    result = identity.probe(spec)
+    assert result.logged_in is True and result.uid == "2328120646465818"
+
+
+def test_qoder_probe_uses_session_user_id_and_real_dir_name(tmp_path, monkeypatch):
+    """Qoder 的 token 是不透明短串（不是 JWT）：身份取会话 user.id；配置里写实际目录名 com.qoder*.app.stable。"""
+    import base64
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from app.adapters import local as local_mod
+    key, nonce = os.urandom(32), os.urandom(12)
+    root = tmp_path / "com.qodercn.app.stable"
+    root.mkdir()
+    session = {"token": "dt-opaque-27-chars", "refreshToken": "rt", "user": {"id": "019e-uuid", "name": "aliyun1", "email": ""}}
+    sealed = AESGCM(key).encrypt(nonce, json.dumps(session).encode(), None)
+    (root / "auth.v1.dat").write_bytes(b"v10" + nonce + sealed)
+    (root / "Local State").write_text(json.dumps({"os_crypt": {
+        "encrypted_key": base64.b64encode(b"DPAPI" + b"k").decode()}}), encoding="utf-8")
+    monkeypatch.setattr(local_mod, "_dpapi_unprotect", lambda blob: key)
+    cred = local_mod.read_qoder(root, "cn")
+    assert cred["uid"] == "019e-uuid" and cred["token"] == "dt-opaque-27-chars"
+    spec = {"data_dir": str(root), "edition": "cn", "probe": {"method": "qoder_auth", "timeout": 1}}
+    result = identity.probe(spec)
+    assert result.logged_in is True and result.uid == "019e-uuid"
+    assert locator.get("qoder_cn")["data_dir"].endswith("com.qodercn.app.stable")
+    assert locator.get("qoder_intl")["data_dir"].endswith("com.qoder.app.stable")
+
+
+def test_list_slots_hides_current_marker_sidecars(env):
+    """set_current 写的 current.meta.json / current_account.meta.json 不是账号快照，槽位列表里不能出现。"""
+    profiles.save(KEY, "uidA", env)
+    profiles.set_current(KEY, "uidA")
+    assert [item["uid"] for item in profiles.list_slots(KEY)] == ["uidA"]
+    assert profiles.get_current(KEY) == "uidA"

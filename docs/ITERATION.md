@@ -19,15 +19,16 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-22
-- 分支：`dev`，最新提交见 `git log -1`（第五十轮：用本机真实账号 / 真实浏览器只读实测 + 小浣熊访客态修正，详见第 5 节）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1655 项**
-- 本机复跑（2026-12-22 第四十九轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1647 passed / 8 failed**（退出码 1，0:04:28）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第五十轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第五十一轮：本机桌面客户端账号导入账号库 + 客户端登录切换 / 通道切换实测与修正，详见第 5 节）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1658 项**
+- 本机复跑（2026-12-22 第五十一轮，`backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1650 passed / 8 failed**（退出码 1，0:04:38）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第五十一轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **导入本机桌面客户端账号 + 客户端登录切换 / 通道切换实测** — 第五十一轮（2026-12-22）：9 个本机客户端账号导入账号库（#30–#38）并落余额快照 / 流水（7 个 ok：2803 / 577 / 0 / 1185 / 5661 / 3500；Trae 国际版 failed；WorkBuddy CN 401 → expired）；修正 Trae（JWT data.id）/ Qoder（会话 user.id + 真实目录名）身份探测与槽位列表 sidecar 过滤；百度搭子真实文件拷贝上跑通建档→切换→校验→回滚（字节一致）→绑定 #36；workbuddy / doubao 通道切换与非法值 422 实测。验收：`tests/test_switcher.py` +3、全量 1650 passed / 8 failed（共 1658）。
 - [x] **本机真实账号只读实测 + 真实浏览器验证（抓包代理 / 小浣熊访客态）** — 第五十轮（2026-12-22，用户要求「用我的电脑有的账号优先测试」）：`tools/verify_local_accounts.py` 用本机已登录客户端（Trae CN / 国际版、WorkBuddy 国际版 / 国内版、Qoder CN / 国际版、百度搭子、豆包工作、MiniMax）实测 probe / balance（去掉刷新令牌，不写库、不轮换）；真实浏览器（Chrome profile 副本 + `--proxy-server`）实测抓包代理捕获真实 HTTPS 流量；真实浏览器会话实测小浣熊访客态 `200512` 并修正适配器（认 `xhx_token`、访客态归 no_session）。验收：`tools/verify_local_accounts.py` 实测输出 + `tests/test_session_quota.py` 22 项；全量 1647 passed / 8 failed（宿主沙箱限制），共 1655 项。
 - [x] **F07 补 办公小浣熊（只读）+ WPS 灵犀（签到 + 余额）** — P2 / M — 第四十九轮（2026-12-22）：`session_quota.py` 加 `XiaoHuanXiongAdapter`（Cookie 取 `raccoon_token` → Bearer，配额四桶）与 `LingxiAdapter`（先查 tasks 再 claim，周期累计不当当天额；资源包 + expiries），扩展站点扩到 11 个。验收：`tests/test_session_quota.py` 22 项 + `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。未验证：无真实 Cookie。
 - [x] **F104 补 S3 兼容对象存储同步（SigV4）** — P2 / L — 第四十八轮（2026-12-22）：`sync_service.py` 加 S3 后端（SigV4 用标准库 hmac / hashlib，ListObjectsV2 + PUT / GET / DELETE，路径 / 虚拟主机风格、前缀、错误码分类），设置服务登记 `sync_backend / s3_endpoint / s3_bucket / s3_region / s3_prefix / s3_access_key / s3_secret_key / s3_path_style`，设置页「云端同步（WebDAV / S3）」卡片加后端切换与 S3 表单 + 英文 i18n。验收：`tests/test_sync_s3.py` 19 项 + `tools/verify_sync_s3.py` 14/14。未验证：真实 S3 服务。
@@ -126,6 +127,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第五十一轮（2026-12-22 02:50 起，导入本机桌面客户端账号 + 客户端切换 / 通道切换实测）
+
+- 背景：用户要求「用桌面客户端跑…把本机客户端登录的账号导入到里面，显示积分信息…能不能切换登录的客户端这些功能都测试一遍」。
+- 完成：
+  - **导入本机客户端账号**：`accounts_api.import_batch` 对 `local.scan_all()` 里 9 个 ready 项批量导入（先备份 `backend/data/aicontrol.db*` 到 `.workbuddy/tmp/db-backup-20261222-025256/`），新增 9 个账号（#30–#38）：Trae CN / Trae 国际版、WorkBuddy 国际版（kwan10322@gmail.com）/ 国内版（Alonely...）、Qoder 国内版 / 国际版、百度搭子、豆包工作（Default）、MiniMax Code（国内版）。逐账号 `runner.run_action(id, "balance_sync", force=True)` 落余额快照与流水，再 `credential_service.probe_account` 复核：7 个 ok、1 个 failed（Trae 国际版无签到活动 / 余额接口未实装）、1 个 no_session 401（WorkBuddy CN 登录失效 → 标记 expired）。积分：#30 2803、#32 577、#34 0、#35 1185、#36 5661、#37 3500、#38 无余额接口；合计 13726。
+  - **客户端检出修正（真实本机）**：`trae_cn/intl` 之前报「storage.json 里没有可识别的登录信息」——真实 accessToken 的 uid 在 JWT 的 `data.id` 里；`credentials.jwt_uid` 加嵌套 `data.id` 兜底。`qoder_cn/intl` 之前报「解不出」——配置 `data_dir` 写的是 `QoderCN` / `com.qoder.app`，真实目录是 `com.qodercn.app.stable` / `com.qoder.app.stable`；Qoder token 是不透明 27 位短串（非 JWT），当前账号 id 在会话 `user.id`：`read_qoder` 补 `uid` 字段，`identity._qoder` 按版本通配并用 `cred["uid"]`。修正后本机 7 个已装客户端全部识别为已登录（badazi_cn / qoder_cn / qoder_intl / trae_cn / trae_intl / workbuddy_cn / workbuddy_intl）。
+  - **槽位列表过滤标记文件**：`set_current` 写的 `current.meta.json` / `current_account.meta.json` 被 `profiles.list_slots` 当成账号快照列出（槽位里多出 `current` / `current_`），`list_slots` 跳过 `last` / `current` / `current_account`。
+  - **百度搭子端到端实测**：真实客户端目录拷贝（auth.json 48839B + .cookie-key 32B 原样拷贝到临时目录，process/residue 置空）上跑通 `save_current` 建档（快照 2 文件）→ 未确认拒绝 → `switch` 切到档案「我谁敌」（direct profile switch）→ verify 通过 → `rollback` 回滚到 usecanwe777 → 两个文件 sha256 与初始逐字节一致 → `bind` 绑定账号 #36（badazi_cn 槽位 `f6e70d01…` → #36，`account_is_client_managed`=True）。真实客户端目录本身因当前执行环境 Python 写 `%APPDATA%` 被拒（PermissionError，.NET 可写、python.exe 不可写）未实际翻档案；已有失败回滚逻辑验证现场字节未变。
+  - **通道切换实测**：`channel_service.options` 各平台可选通道正确（workbuddy: auto/http/cdp/rpc；doubao: auto/http/browser/cdp；trae/qoder/badazi/minimax: auto/http）；#32 切 rpc→cdp、#37 切 browser→cdp 均生效（`channel_info` 标签正确，`channel_service.build` 产出 JsClientAdapter / DomClientAdapter 对应 channel），非法值 `trae→cdp`、`workbuddy→gui`、`doubao→rpc`、`nope` 均 422；随后全部恢复 `auto`（adapter.channel=http）。
+- 验证证据：`tests/test_switcher.py` 新增 3 项（Trae 嵌套 data.id、Qoder 会话 user.id + 真实目录名、槽位过滤 sidecar）全过；全量 `python -m pytest tests -q` → **1650 passed / 8 failed**（8 条均为宿主沙箱权限限制），共 1658 项。文档：BACKLOG F63 / F108、REAL-WORLD 第 116–118 条、README 测试数已同步。
+- 未验证 / 遗留：① 真实客户端目录上的切换写路径（当前执行环境 Python 写 `%APPDATA%` 被拒；桌面端进程里应可写，需用户在面板点一次确认）；② `_default_start` 拉起客户端未在本次实测（用 stub 跳过弹窗）；③ Trae 国际版余额接口仍未实装；④ WorkBuddy CN 账号需重新登录；⑤ 其余客户端（trae / qoder / workbuddy）未做快照与绑定（trae/qoder 未配 snapshot_files 会整目录快照，先不碰）。
+- 下一轮计划：等用户指示。
 
 ### 第五十轮（2026-12-22 02:30 起，用本机真实账号 / 真实浏览器只读实测）
 
@@ -891,6 +905,8 @@
 - **D47（2026-12-22）** F07 补的两个站点：办公小浣熊只读（API 根是裸域 `xiaohuanxiong.com`，office 子域拼 API 会 307；Token 从 Cookie 的 `raccoon_token` 取并 URL 解码一次，整串是 JWT 时直接用；HTTP 401/403、`code` 200001/200003 或 `biz_code` AUTH_* 都归 no_session）；WPS 灵犀带签到，**先查 tasks 再领**（claimed 不 POST；available 或状态缺省才 POST `daily_check_in/claim?date=<配置时区今天>`），当天奖励走 `extra.check_in_days[连签数].reward` 兜底 `reward_amount` 再兜底 100，**绝不读** claim 响应的 `total_claimed_credits`（周期累计会虚报 N 倍）；灵犀有新平台带签到后要同步改 `tests/test_tasks.py::test_action_catalog` 的签到平台清单。
 
 - **D48（2026-12-22，用户要求用本机账号优先测试）** 本机实测要只读、不轮换凭据：用 `local.credential_for` 取到的凭据副本先去掉 `refresh_token` / `refreshToken` / `authFile`（避免过期令牌触发刷新轮换把本机客户端登录态弄失效），只调 `probe` / `balance`，不写账号库、不改客户端文件；真实浏览器验证用**复制到 `.workbuddy/tmp/` 的最小 profile 集**（Local State + Default/Network/Cookies + Local Storage + Preferences）启动 headless Chrome，不要直接用默认 User Data（Chrome 136+ 默认 profile 忽略 `--remote-debugging-port` 且会锁/写用户配置）；小浣熊访客态是 HTTP 404 + `code:200512` + `biz_code:PERMISSION_VISITOR_NO_PERMIT`，归 `no_session`，不能当普通失败。
+
+- **D49（2026-12-22，本机客户端账号导入 + 切换实测）** 真实客户端登录态格式与旧假设不同，以本机实测为准：Trae accessToken 的 uid 在 JWT `data.id`（不能只看顶层）；Qoder token 不是 JWT，账号 id 在会话 `user.id`，客户端真实目录是 `com.qodercn.app.stable` / `com.qoder.app.stable`；`profiles.list_slots` 必须过滤 `current` / `current_account` 标记 sidecar。当前执行环境里 Python 子进程写 `%APPDATA%` 被拒（.NET 可写），会改真实客户端文件的写路径测试用**原样拷贝的真实登录态文件**在临时目录跑通并校验字节一致；不伪造成功、不把拷贝测试写成真实客户端已切换。
 
 ## 7. 已知坑（踩过的，别再踩）
 

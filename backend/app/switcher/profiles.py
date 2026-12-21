@@ -377,7 +377,8 @@ def list_slots(key: str) -> list[dict]:
         if not path.is_file() or not path.name.endswith(".meta.json"):
             continue
         uid = path.name[: -len(".meta.json")]
-        if uid == "last":
+        # last 是回滚备份；current / current_account 是"当前登录标记"的 sidecar（set_current 写的），都不是账号快照
+        if uid in ("last", "current", "current_account"):
             continue
         try:
             meta = json.loads(path.read_text(encoding="utf-8"))
