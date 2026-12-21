@@ -19,9 +19,9 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-22
-- 分支：`dev`，最新提交见 `git log -1`（第五十一轮：本机桌面客户端账号导入账号库 + 客户端登录切换 / 通道切换实测与修正，详见第 5 节）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1658 项**
-- 本机复跑（2026-12-22 第五十一轮，`backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1650 passed / 8 failed**（退出码 1，0:04:38）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
+- 分支：`dev`，最新提交见 `git log -1`（第五十一轮：本机桌面客户端账号导入账号库 + 客户端登录切换 / 通道切换实测与修正 + WorkBuddy 国内版新 auth 目录修正，详见第 5 节）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1659 项**
+- 本机复跑（2026-12-22 第五十一轮补充，`backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1654 passed / 5 failed**（退出码 1，0:04:09）。清掉 `tests/.testdata` 后 3 项 `test_switcher` 通过，剩 5 条宿主沙箱权限限制（autostart 注册表、channels 清理、login 两项、storage_maintenance）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第五十一轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
@@ -132,13 +132,14 @@
 
 - 背景：用户要求「用桌面客户端跑…把本机客户端登录的账号导入到里面，显示积分信息…能不能切换登录的客户端这些功能都测试一遍」。
 - 完成：
-  - **导入本机客户端账号**：`accounts_api.import_batch` 对 `local.scan_all()` 里 9 个 ready 项批量导入（先备份 `backend/data/aicontrol.db*` 到 `.workbuddy/tmp/db-backup-20261222-025256/`），新增 9 个账号（#30–#38）：Trae CN / Trae 国际版、WorkBuddy 国际版（kwan10322@gmail.com）/ 国内版（Alonely...）、Qoder 国内版 / 国际版、百度搭子、豆包工作（Default）、MiniMax Code（国内版）。逐账号 `runner.run_action(id, "balance_sync", force=True)` 落余额快照与流水，再 `credential_service.probe_account` 复核：7 个 ok、1 个 failed（Trae 国际版无签到活动 / 余额接口未实装）、1 个 no_session 401（WorkBuddy CN 登录失效 → 标记 expired）。积分：#30 2803、#32 577、#34 0、#35 1185、#36 5661、#37 3500、#38 无余额接口；合计 13726。
+  - **导入本机客户端账号**：`accounts_api.import_batch` 对 `local.scan_all()` 里 9 个 ready 项批量导入（先备份 `backend/data/aicontrol.db*` 到 `.workbuddy/tmp/db-backup-20261222-025256/`），新增 9 个账号（#30–#38）：Trae CN / Trae 国际版、WorkBuddy 国际版（kwan10322@gmail.com）/ 国内版（Alonely...）、Qoder 国内版 / 国际版、百度搭子、豆包工作（Default）、MiniMax Code（国内版）。逐账号 `runner.run_action(id, "balance_sync", force=True)` 落余额快照与流水，再 `credential_service.probe_account` 复核：7 个 ok、1 个 failed（Trae 国际版无签到活动 / 余额接口未实装）、1 个 no_session 401（WorkBuddy CN 登录失效 → 标记 expired；随后查明是读了迁移前旧 auth 文件，已改读新路径重导成功，见下）。积分：#30 2803、#32 577、#34 0、#35 1185、#36 5661、#37 3500、#38 无余额接口；合计 13726。
   - **客户端检出修正（真实本机）**：`trae_cn/intl` 之前报「storage.json 里没有可识别的登录信息」——真实 accessToken 的 uid 在 JWT 的 `data.id` 里；`credentials.jwt_uid` 加嵌套 `data.id` 兜底。`qoder_cn/intl` 之前报「解不出」——配置 `data_dir` 写的是 `QoderCN` / `com.qoder.app`，真实目录是 `com.qodercn.app.stable` / `com.qoder.app.stable`；Qoder token 是不透明 27 位短串（非 JWT），当前账号 id 在会话 `user.id`：`read_qoder` 补 `uid` 字段，`identity._qoder` 按版本通配并用 `cred["uid"]`。修正后本机 7 个已装客户端全部识别为已登录（badazi_cn / qoder_cn / qoder_intl / trae_cn / trae_intl / workbuddy_cn / workbuddy_intl）。
   - **槽位列表过滤标记文件**：`set_current` 写的 `current.meta.json` / `current_account.meta.json` 被 `profiles.list_slots` 当成账号快照列出（槽位里多出 `current` / `current_`），`list_slots` 跳过 `last` / `current` / `current_account`。
   - **百度搭子端到端实测**：真实客户端目录拷贝（auth.json 48839B + .cookie-key 32B 原样拷贝到临时目录，process/residue 置空）上跑通 `save_current` 建档（快照 2 文件）→ 未确认拒绝 → `switch` 切到档案「我谁敌」（direct profile switch）→ verify 通过 → `rollback` 回滚到 usecanwe777 → 两个文件 sha256 与初始逐字节一致 → `bind` 绑定账号 #36（badazi_cn 槽位 `f6e70d01…` → #36，`account_is_client_managed`=True）。真实客户端目录本身因当前执行环境 Python 写 `%APPDATA%` 被拒（PermissionError，.NET 可写、python.exe 不可写）未实际翻档案；已有失败回滚逻辑验证现场字节未变。
   - **通道切换实测**：`channel_service.options` 各平台可选通道正确（workbuddy: auto/http/cdp/rpc；doubao: auto/http/browser/cdp；trae/qoder/badazi/minimax: auto/http）；#32 切 rpc→cdp、#37 切 browser→cdp 均生效（`channel_info` 标签正确，`channel_service.build` 产出 JsClientAdapter / DomClientAdapter 对应 channel），非法值 `trae→cdp`、`workbuddy→gui`、`doubao→rpc`、`nope` 均 422；随后全部恢复 `auto`（adapter.channel=http）。
-- 验证证据：`tests/test_switcher.py` 新增 3 项（Trae 嵌套 data.id、Qoder 会话 user.id + 真实目录名、槽位过滤 sidecar）全过；全量 `python -m pytest tests -q` → **1650 passed / 8 failed**（8 条均为宿主沙箱权限限制），共 1658 项。文档：BACKLOG F63 / F108、REAL-WORLD 第 116–118 条、README 测试数已同步。
-- 未验证 / 遗留：① 真实客户端目录上的切换写路径（当前执行环境 Python 写 `%APPDATA%` 被拒；桌面端进程里应可写，需用户在面板点一次确认）；② `_default_start` 拉起客户端未在本次实测（用 stub 跳过弹窗）；③ Trae 国际版余额接口仍未实装；④ WorkBuddy CN 账号需重新登录；⑤ 其余客户端（trae / qoder / workbuddy）未做快照与绑定（trae/qoder 未配 snapshot_files 会整目录快照，先不碰）。
+  - **WorkBuddy 国内版 auth 路径修正（用户指出 CN 账号其实已登录）**：WorkBuddy 5.13 起桌面端登录态迁到 `~/.workbuddy/auth/workbuddy-desktop.info`（旧 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info` 只剩迁移前令牌，mtime 12-14，已过期 → 导入后 401）。`local.workbuddy_auth_files()` 改为扫旧目录 + `~/.workbuddy/auth` + `~/.workbuddy-ai/auth`，同名文件取 mtime 最新，并过滤 `.observation.json` / `.logout-origin.json` sidecar；`switcher/clients/workbuddy_cn.json` 的 data_dir / auth_file / residue 改到新目录。用新凭据重新导入 #33（`import_local account_id=33`）→ status active、probe ok「今日未签到」、余额 **3687**（balance_sync 落库）；9 个账号全部 active，有余额合计 **17413**。另查：客户端 `.workbuddy/auth/workbuddy-desktop.info` 的 `allAccounts` 目前只有 1 个账号（2d0e117c…/Alonely…），第二个账号 id b1439e8b… 只出现在客户端 UI 缓存（local_storage / sidebar 快照，最后活跃 12-19），磁盘上未找到它的令牌文件，暂时无法导入。
+- 验证证据：`tests/test_switcher.py` 新增 3 项（Trae 嵌套 data.id、Qoder 会话 user.id + 真实目录名、槽位过滤 sidecar）全过；全量 `python -m pytest tests -q` → **1654 passed / 5 failed**（5 条均为宿主沙箱权限限制），共 1659 项（`test_adapters` 新增 1 项）。文档：BACKLOG F63 / F108、REAL-WORLD 第 116–119 条、README 测试数已同步。
+- 未验证 / 遗留：① 真实客户端目录上的切换写路径（当前执行环境 Python 写 `%APPDATA%` 被拒；桌面端进程里应可写，需用户在面板点一次确认）；② `_default_start` 拉起客户端未在本次实测（用 stub 跳过弹窗）；③ Trae 国际版余额接口仍未实装；④ WorkBuddy CN 旧路径 401 已查明是迁移前旧 auth 文件、改读 `~/.workbuddy/auth` 重导成功（3687），第二个 CN 账号（b1439e8b…）磁盘未找到令牌文件待客户端切号后重扫；⑤ 其余客户端（trae / qoder / workbuddy）未做快照与绑定（trae/qoder 未配 snapshot_files 会整目录快照，先不碰）。
 - 下一轮计划：等用户指示。
 
 ### 第五十轮（2026-12-22 02:30 起，用本机真实账号 / 真实浏览器只读实测）
@@ -907,6 +908,8 @@
 - **D48（2026-12-22，用户要求用本机账号优先测试）** 本机实测要只读、不轮换凭据：用 `local.credential_for` 取到的凭据副本先去掉 `refresh_token` / `refreshToken` / `authFile`（避免过期令牌触发刷新轮换把本机客户端登录态弄失效），只调 `probe` / `balance`，不写账号库、不改客户端文件；真实浏览器验证用**复制到 `.workbuddy/tmp/` 的最小 profile 集**（Local State + Default/Network/Cookies + Local Storage + Preferences）启动 headless Chrome，不要直接用默认 User Data（Chrome 136+ 默认 profile 忽略 `--remote-debugging-port` 且会锁/写用户配置）；小浣熊访客态是 HTTP 404 + `code:200512` + `biz_code:PERMISSION_VISITOR_NO_PERMIT`，归 `no_session`，不能当普通失败。
 
 - **D49（2026-12-22，本机客户端账号导入 + 切换实测）** 真实客户端登录态格式与旧假设不同，以本机实测为准：Trae accessToken 的 uid 在 JWT `data.id`（不能只看顶层）；Qoder token 不是 JWT，账号 id 在会话 `user.id`，客户端真实目录是 `com.qodercn.app.stable` / `com.qoder.app.stable`；`profiles.list_slots` 必须过滤 `current` / `current_account` 标记 sidecar。当前执行环境里 Python 子进程写 `%APPDATA%` 被拒（.NET 可写），会改真实客户端文件的写路径测试用**原样拷贝的真实登录态文件**在临时目录跑通并校验字节一致；不伪造成功、不把拷贝测试写成真实客户端已切换。
+
+- **D50（2026-12-22，WorkBuddy 5.13 auth 目录迁移）** 国内版客户端 5.13 起登录态在 `%USERPROFILE%\.workbuddy\auth\workbuddy-desktop.info`（国际版可能在 `.workbuddy-ai/auth`），旧的 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth` 只是迁移前遗留、令牌已过期；扫描按同名文件 mtime 最新取值，别把旧文件当有效登录态。客户端多账号（`allAccounts`）只有 1 个账号的令牌会落盘在 auth 文件里；别的账号 id 只出现在 UI 缓存时不能当已登录。
 
 ## 7. 已知坑（踩过的，别再踩）
 

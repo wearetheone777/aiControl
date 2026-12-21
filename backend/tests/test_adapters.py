@@ -1023,3 +1023,25 @@ def test_import_doubao_work_reports_empty_profile(tmp_path):
 def test_doubao_metadata_allows_local_import():
     from app.adapters import registry
     assert "doubao" in local.PLATFORMS and registry.get_platform("doubao")["local_import"] is True
+
+
+def test_workbuddy_auth_files_prefers_new_home_auth_dir(tmp_path, monkeypatch):
+    """5.13 起 auth 迁到 ~/.workbuddy/auth：同名文件取最近修改的那份，旧目录过期文件不再列出；sidecar 不算登录态。"""
+    legacy, new = tmp_path / "legacy", tmp_path / "home_auth"
+    legacy.mkdir()
+    new.mkdir()
+    old_file = legacy / "workbuddy-desktop.info"
+    old_file.write_text("{}", encoding="utf-8")
+    new_file = new / "workbuddy-desktop.info"
+    new_file.write_text("{}", encoding="utf-8")
+    os.utime(old_file, (1000, 1000))
+    os.utime(new_file, (2000, 2000))
+    ai_file = legacy / "workbuddy-desktop-ai.info"
+    ai_file.write_text("{}", encoding="utf-8")
+    (new / "workbuddy-desktop.info.5d63bdd69323e571.observation.json").write_text("{}", encoding="utf-8")
+    (legacy / "workbuddy-desktop.info.logout-origin.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(local, "_workbuddy_auth_dirs", lambda: [legacy, new])
+    files = local.workbuddy_auth_files()
+    assert new_file in files and ai_file in files
+    assert old_file not in files
+    assert all("observation" not in p.name and "logout-origin" not in p.name for p in files)

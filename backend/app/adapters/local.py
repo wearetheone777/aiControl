@@ -178,15 +178,38 @@ def _trae_host(data: dict) -> str:
 
 # ---------------------------------------------------------------- WorkBuddy
 _WB_AUTH_DIR = ("CodeBuddyExtension", "Data", "Public", "auth")
+# 5.13 起桌面端把 auth 目录迁到 ~/.workbuddy/auth（国内版）/ ~/.workbuddy-ai/auth（国际版），
+# 旧目录里留的是迁移前不再刷新的旧令牌（2026-12-22 本机实测：旧文件 401，新文件正常）。
+_WB_HOME_AUTH_DIRS = ((".workbuddy", "auth"), (".workbuddy-ai", "auth"))
 _WB_AUTH_FILES = ("workbuddy-desktop.info", "workbuddy-desktop-ai.info", "Tencent-Cloud.coding-copilot.info")
 
 
+def _workbuddy_auth_dirs() -> list[Path]:
+    dirs = [_env_dir("LOCALAPPDATA", "AppData", "Local").joinpath(*_WB_AUTH_DIR)]
+    dirs += [Path.home().joinpath(*parts) for parts in _WB_HOME_AUTH_DIRS]
+    return [d for d in dirs if d.is_dir()]
+
+
 def workbuddy_auth_files() -> list[Path]:
-    folder = _env_dir("LOCALAPPDATA", "AppData", "Local").joinpath(*_WB_AUTH_DIR)
-    if not folder.is_dir():
-        return []
-    names = {p.name for p in folder.glob("workbuddy*.json")} | set(_WB_AUTH_FILES)
-    return sorted(p for p in (folder / name for name in names) if p.is_file())
+    """所有 WorkBuddy / CodeBuddy 登录态文件；同名文件（国内版 / 国际版各一份）取最近修改的那份。
+
+    新目录（~/.workbuddy/auth）比旧目录（%LOCALAPPDATA%/CodeBuddyExtension/.../auth）新时以新目录为准，
+    免得把迁移前的过期令牌当有效登录态导入。
+    """
+    chosen: dict[str, Path] = {}
+    for folder in _workbuddy_auth_dirs():
+        names = {p.name for p in folder.glob("workbuddy*.json")} | set(_WB_AUTH_FILES)
+        for name in names:
+            # 观测 / 退出记录之类 sidecar 不是登录态
+            if name.endswith((".observation.json", ".logout-origin.json")):
+                continue
+            path = folder / name
+            if not path.is_file():
+                continue
+            old = chosen.get(name)
+            if old is None or path.stat().st_mtime > old.stat().st_mtime:
+                chosen[name] = path
+    return sorted(chosen.values())
 
 
 def _wb_auth_of(data) -> dict:
