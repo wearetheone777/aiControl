@@ -19,15 +19,16 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-22
-- 分支：`dev`，最新提交见 `git log -1`（第四十八轮：F104 补 S3 兼容对象存储同步，详见第 5 节）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1647 项**
-- 本机复跑（2026-12-22 第四十八轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1639 passed / 8 failed**（退出码 1，0:04:25）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十八轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第四十九轮：F07 补 办公小浣熊只读 + WPS 灵犀签到，详见第 5 节）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1655 项**
+- 本机复跑（2026-12-22 第四十九轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1647 passed / 8 failed**（退出码 1，0:04:28）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十九轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **F07 补 办公小浣熊（只读）+ WPS 灵犀（签到 + 余额）** — P2 / M — 第四十九轮（2026-12-22）：`session_quota.py` 加 `XiaoHuanXiongAdapter`（Cookie 取 `raccoon_token` → Bearer，配额四桶）与 `LingxiAdapter`（先查 tasks 再 claim，周期累计不当当天额；资源包 + expiries），扩展站点扩到 11 个。验收：`tests/test_session_quota.py` 22 项 + `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。未验证：无真实 Cookie。
 - [x] **F104 补 S3 兼容对象存储同步（SigV4）** — P2 / L — 第四十八轮（2026-12-22）：`sync_service.py` 加 S3 后端（SigV4 用标准库 hmac / hashlib，ListObjectsV2 + PUT / GET / DELETE，路径 / 虚拟主机风格、前缀、错误码分类），设置服务登记 `sync_backend / s3_endpoint / s3_bucket / s3_region / s3_prefix / s3_access_key / s3_secret_key / s3_path_style`，设置页「云端同步（WebDAV / S3）」卡片加后端切换与 S3 表单 + 英文 i18n。验收：`tests/test_sync_s3.py` 19 项 + `tools/verify_sync_s3.py` 14/14。未验证：真实 S3 服务。
 - [x] **F07「会话即额度」站点只读适配器 + 扩展站点映射** — P2 / M — 第四十七轮（2026-12-22）：`adapters/session_quota.py` 共用只读基类 + 小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI 五个适配器（Cookie 凭据、probe + balance、checkin 如实 unsupported、到期日进 expiries），扩展同步加五个站点 Cookie 导入。验收：`tests/test_session_quota.py` 14 项 + `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。未验证：无真实 Cookie；River 刷新兑换链未做。
 - [x] **F02 补 本地抓包代理（MITM）与面板入口** — P2 / M — 第四十六轮（2026-12-22）：`services/capture_proxy.py` 在 127.0.0.1 上起 HTTP 代理（CONNECT 隧道 + 本机 CA 现签站点证书解开 HTTPS，上游证书照常校验），把方法 / 地址 / 请求头 / 请求体 / 状态 / 响应体记进内存环形缓冲（静态资源与 OPTIONS 不计，可配主机名过滤与条数上限），`har()` 转成 HAR 交 `har_import.draft()` 出草稿；`api/capture.py` 7 个接口（均 `admin=True`）；「新建自定义平台」弹窗里加抓包区（开始 / 停止 / 刷新 / 清空 / 下载 CA / 生成草稿）+ 13 条英文 i18n。验收：`tests/test_capture_proxy.py` 7 项（含本机 HTTPS 假上游端到端抓包 → 草稿）、`tools/verify_capture_proxy.py` 13/13。未验证：没在真实浏览器 + 真实站点上把代理设过去抓过，CA 信任步骤只按常理给说明。
@@ -124,6 +125,21 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第四十九轮（2026-12-22 01:49 起，F07 补 办公小浣熊只读 + WPS 灵犀签到）
+
+- 背景：用户说「继续开发」。继续 F07 参考实现里的其它 Cookie 站点：`xiaohuanxiongClient.js`（只读余额 + 两步签到要阿里云滑块验证码）、`lingxiClient.js`（每日签到 + 灵点余额，接口事实清楚）。CrowLLM 需要从前端 XHR 抓 JWT（Bearer 只在内存里、cookie 端点 401），不做。
+- 完成：
+  - `backend/app/adapters/session_quota.py` 追加两个类：
+    - `XiaoHuanXiongAdapter`（`xiaohuanxiong`，只读）：`_raccoon_token_of()` 从 Cookie 里的 `raccoon_token`（URL 解码一次）或裸 JWT 取 token，头 `Authorization: Bearer …` + `X-Raccoon-Language: zh`，API 根是裸域 `https://xiaohuanxiong.com`（office 子域只负责页面）；`/api/web/auth/v1/user_info` 探活（id / user_id / uid）；`/api/web/points/v1/balance` 取 `available_points` 与四桶 `daily / monthly / reward / topup`（另带 `topup_frozen` / `enterprise_topup_points`）；会话失效 = HTTP 401/403 或 `code` 200001 / 200003 或 `biz_code` 以 `AUTH_` 开头；签到如实 unsupported（需阿里云滑块验证码，不代领）。
+    - `LingxiAdapter`（`lingxi`，`capabilities=("probe","checkin","balance")`，登记到 `_CN_ONLY` 所以进签到动作目录）：`GET /api/public/v1/tasks` 找 `task_key=daily_check_in`；`_task_info` 算 `checked_in`（status=claimed）、连签天数（`extra.check_in_days` 里 claimed 的条数）与当天奖励（`days[连签数].reward`，缺省 `reward_amount` 再缺省 100）；`_checkin`：claimed → already（`_with_balance` 回填余额）；状态不在 available / 空 → inactive；`dry_run` 不提交；否则 `POST /api/public/v1/tasks/daily_check_in/claim?date=<配置时区今天>`——响应 `result=ok` → ok（`gained_points` 用当天奖励，不读响应里的 `total_claimed_credits` 周期累计）、`result` 为 already / claimed → already、否则 failed（带 message / code）；`_balance`：`GET /api/public/v1/credits/balance` → `total_balance`（兜底 `total_bonus + total_purchased`），`bonus_credits[]` + `purchased_credits[]` 归一成积分包（`expire_time` 毫秒时间戳或 ISO 串 → 配置时区日期；`sku_key=ai_credits_grant` 标「活动赠送」），`expiries` 进过期提醒；身份取 Cookie 里纯数字 `uid`；HTTP 401/403 → no_session。
+  - `registry.py` 新增 `xiaohuanxiong`（tier A、只读 editions、字段只有 cookie）与 `lingxi`（tier A、`_CN_ONLY`、字段只有 cookie）；`factory.py` REAL_ADAPTERS 登记；`aicontrol-backend.spec` 已包含 `app.adapters.session_quota`（无需改）。
+  - 扩展（F105）：`core.js` 加 2 个 Cookie 站点（小浣熊读 office + 裸域两个 URL、灵犀读 lingxi + www.kdocs.cn），`manifest.json` 升 1.2.0 加 `*.xiaohuanxiong.com` / `*.kdocs.cn` host 权限，`popup.js` 支持列表与 `extension/README.md` 同步。
+  - 测试 `tests/test_session_quota.py` 加 8 项（总 22 项）：小浣熊 Token 抽取（URL 解码 / 裸 JWT）、裸域与 Bearer 头、余额四桶、401 200003 / 200001 归 no_session、缺 token 报 no_credential、签到 unsupported 不发请求；灵犀探活与 uid、余额资源包与 `expiries`（毫秒时间戳 + ISO 串）与兜底、already 不 POST、available 才 POST claim（url 带今天日期、gained 用当天奖励 ≠ 周期累计 300）、dry_run / locked / 无任务 / 被拒 / 401 / HTTP 500；两平台注册与 capabilities。`tests/test_tasks.py::test_action_catalog` 的签到平台清单加入 `lingxi`；`tests/test_extension.py` 扩到 11 站点。
+- 匿名实测（假凭据，2026-12-22）：小浣熊 balance / user_info → HTTP 401 `{"biz_code":"AUTH_AUTHORIZATION_VERIFY_FAILED","code":200003,"message":"authorization_verify_error"}`；灵犀 tasks / balance → HTTP 401 `{"hint":"用户无权限","result":"UserUnauthorized","v7code":401020001}`。
+- 验证证据：`tests/test_session_quota.py tests/test_extension.py tests/test_i18n.py tests/test_adapters.py tests/test_p1.py -q` → 151 passed；`tests/test_tasks.py -q` → 23 passed；`tools/verify_extension.py` → 9/9；全量 `python -m pytest tests -q` → **1647 passed / 8 failed**（8 条均为宿主沙箱权限限制），共 1655 项。README / BACKLOG / REAL-WORLD 已同步。
+- 未验证 / 遗留：① 没有真实 Cookie，两个站点 200 响应与字段形状只来自参考实现与回放；② 灵犀 claim 的幂等性参考实现本身也没验证过，这里只做到「先查再领」不盲打；③ 小浣熊签到（prepare + claim + 阿里云滑块）不做；④ CrowLLM 需要抓前端 XHR 的 JWT，不做；⑤ 扩展没在真 Chrome 里对新站点读 Cookie。
+- 下一轮计划：4.1 仍空；继续能离线做的只剩零散项，或等用户指定。
 
 ### 第四十八轮（2026-12-22 01:25 起，F104 补 S3 兼容对象存储同步）
 
@@ -858,6 +874,8 @@
 - **D45（2026-12-22）** F07 会话即额度站点只读适配器：统一 `SessionQuotaAdapter`（capabilities 只有 probe / balance，checkin 一律 unsupported 且不发请求，凭据只有 `cookie` 整串，不做任何写接口——包括 Meoo 的 `entitlement/init` 每日首登代领）；HTTP 3xx 也算会话失效（匿名实测 MiMo 302、TokenHarbor 307 重定向登录）；LongCat 未登录时 `user-current` 是 200 + `loginStatus:0` 全空、Meoo `user/me` 是 200 + `data:null`+`redirectUrl`，都要单独判成 no_session；到期日只取平台给的（LongCat `expireTime` 按 UTC+8 转配置时区日期、Meoo 丢弃 9999 年占位），Token Harbor 的重置倒计时不是积分过期、不写 `point_expiries`；金额类余额（MiMo 元 / River 美元）`points` 取整记主单位、`points_exact` 保留两位；River 的 WorkOS 单次轮换刷新链不做，避免未原子落盘就把用户会话弄失效。
 
 - **D46（2026-12-22）** F104 的 S3 同步：不引云 SDK，SigV4 用标准库 hmac / hashlib 自己算（`sync_service.sigv4_headers`）；S3 默认路径风格（MinIO / R2），`s3_path_style=false` 走虚拟主机风格；只发 ListObjectsV2（list-type=2）+ PUT / GET / DELETE，桶里只认 `aicontrol-sync-*.json`，按前缀 + 保留份数清理；对象前缀必须落在 `sync_backend` 同一套同步设置里（`SYNC_KEYS`，只走 `/api/sync/config`、不进任何备份、多用户仅管理员）；S3 Secret Key 进 `SECRET_KEYS` 加密落库不回显；`s3_endpoint` 不写进 Access Key / Secret；单份备份 ≤ 64 MB 一次 PUT，不做分片上传。
+
+- **D47（2026-12-22）** F07 补的两个站点：办公小浣熊只读（API 根是裸域 `xiaohuanxiong.com`，office 子域拼 API 会 307；Token 从 Cookie 的 `raccoon_token` 取并 URL 解码一次，整串是 JWT 时直接用；HTTP 401/403、`code` 200001/200003 或 `biz_code` AUTH_* 都归 no_session）；WPS 灵犀带签到，**先查 tasks 再领**（claimed 不 POST；available 或状态缺省才 POST `daily_check_in/claim?date=<配置时区今天>`），当天奖励走 `extra.check_in_days[连签数].reward` 兜底 `reward_amount` 再兜底 100，**绝不读** claim 响应的 `total_claimed_credits`（周期累计会虚报 N 倍）；灵犀有新平台带签到后要同步改 `tests/test_tasks.py::test_action_catalog` 的签到平台清单。
 
 ## 7. 已知坑（踩过的，别再踩）
 

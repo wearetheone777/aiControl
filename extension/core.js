@@ -160,6 +160,32 @@
         if (!header) throw new Error('当前站点还没有可用的 Cookie，请先登录 console.river.ai');
         return { credential: { cookie: header }, defaultAlias: 'River AI（网页导入）' };
       }
+    },
+    {
+      key: 'xiaohuanxiong',
+      name: '办公小浣熊',
+      defaultAlias: '办公小浣熊（网页导入）',
+      host: 'xiaohuanxiong.com',
+      cookieUrls: ['https://office.xiaohuanxiong.com/', 'https://xiaohuanxiong.com/'],
+      storageKeys: [],
+      capture: function (cookies) {
+        var header = cookieHeader(cookies);
+        if (!header) throw new Error('当前站点还没有可用的 Cookie，请先登录办公小浣熊');
+        return { credential: { cookie: header }, defaultAlias: '办公小浣熊（网页导入）' };
+      }
+    },
+    {
+      key: 'lingxi',
+      name: 'WPS 灵犀',
+      defaultAlias: 'WPS 灵犀（网页导入）',
+      host: 'lingxi.kdocs.cn',
+      cookieUrls: ['https://lingxi.kdocs.cn/', 'https://www.kdocs.cn/'],
+      storageKeys: [],
+      capture: function (cookies) {
+        var header = cookieHeader(cookies);
+        if (!header) throw new Error('当前站点还没有可用的 Cookie，请先登录 WPS 灵犀');
+        return { credential: { cookie: header }, defaultAlias: 'WPS 灵犀（网页导入）' };
+      }
     }
   ];
 

@@ -27,7 +27,8 @@ from .qwenwork import QwenWorkAdapter
 from .mirasim import MirasimAdapter
 from .loomy import LoomyAdapter
 from .zcode import ZCodeAdapter
-from .session_quota import LongCatAdapter, MeooAdapter, MiMoAdapter, RiverAdapter, TokenHarborAdapter
+from .session_quota import (LingxiAdapter, LongCatAdapter, MeooAdapter, MiMoAdapter, RiverAdapter,
+                            TokenHarborAdapter, XiaoHuanXiongAdapter)
 
 REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     TraeAdapter.platform_key: TraeAdapter,
@@ -50,6 +51,8 @@ REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     MeooAdapter.platform_key: MeooAdapter,
     TokenHarborAdapter.platform_key: TokenHarborAdapter,
     RiverAdapter.platform_key: RiverAdapter,
+    XiaoHuanXiongAdapter.platform_key: XiaoHuanXiongAdapter,
+    LingxiAdapter.platform_key: LingxiAdapter,
 }
 
 

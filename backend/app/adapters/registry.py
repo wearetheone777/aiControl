@@ -220,6 +220,27 @@ PLATFORMS: dict[str, dict] = {
              "required": True, "wide": True},
         ],
     },
+
+    "xiaohuanxiong": {
+        "name": "办公小浣熊", "verified": True, "tier": "A", "channel": "http", "editions": _CN_READONLY,
+        "note": "只读：积分余额与四桶构成（每日 / 每月 / 奖励 / 加油包）；每日签到需要阿里云滑块验证码，本适配器只读、不代领；"
+                "失效请重新登录 office.xiaohuanxiong.com 后更新 Cookie（含 raccoon_token）",
+        "local_import": False,
+        "fields": [
+            {"key": "cookie", "label": "Cookie（office.xiaohuanxiong.com 的登录会话，含 raccoon_token）", "secret": True,
+             "required": True, "wide": True},
+        ],
+    },
+    "lingxi": {
+        "name": "WPS 灵犀", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "每日签到（+100 灵点，七天一轮第七天 200）与灵点余额 / 资源包（带到期日的进过期提醒）；"
+                "凭据为 WPS 会话 Cookie（wps_sid / kso_sid / rtk 等），失效请重新登录 lingxi.kdocs.cn 后更新",
+        "local_import": False,
+        "fields": [
+            {"key": "cookie", "label": "Cookie（lingxi.kdocs.cn 的 WPS 会话）", "secret": True,
+             "required": True, "wide": True},
+        ],
+    },
     # ---- B：有参考实现，待实装 ----
     "minimax": {
         "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,

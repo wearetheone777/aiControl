@@ -1,11 +1,11 @@
-"""F07「会话即额度」站点只读适配器测试：小米 MiMo / LongCat / Meoo / Token Harbor / River AI。
+"""F07「会话即额度」站点适配器测试：小米 MiMo / LongCat / Meoo / Token Harbor / River AI / 办公小浣熊 / WPS 灵犀。
 
 接口形状来自 techysy/CreditDaddy 的 cookieSites.js 与各客户端模块（只取事实），全部本地回放、不联网；
 匿名实测到的真实失败形态（302 / 307 / 401 / 200+全空）也在 Fake 里回放。
 """
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
@@ -301,3 +301,188 @@ def test_missing_cookie_is_credential_error_and_longcat_points_detail_works():
     assert detail["balance"]["points"] == 300 and detail["balance"]["points_exact"] == 300
     assert detail["packages_supported"] is True and detail["active_package_count"] == 1
     assert detail["expiries"] == [{"expire_at": "2027-02-01", "points": 300}]
+
+
+# ---------------------------------------------------------------- 办公小浣熊（只读）
+
+XHX_ME = ("GET", "/api/web/auth/v1/user_info")
+XHX_BAL = ("GET", "/api/web/points/v1/balance")
+
+
+def test_xiaohuanxiong_extracts_raccoon_token_and_reads_balance():
+    cookie = "theme=dark; raccoon_token=tok%2Eabc.def; other=1"
+    fake = Fake({XHX_ME: [(200, {"code": 0, "data": {"id": 42, "name": "浣熊"}})],
+                 XHX_BAL: [(200, {"code": 0, "data": {
+                     "available_points": "1234.6", "daily_points": 10, "monthly_points": 100,
+                     "reward_points": 24.6, "topup_points": 1100, "topup_frozen": 5}})]})
+    adapter = make("xiaohuanxiong", fake, cookie=cookie)
+    probe = adapter.probe()
+    assert probe.result == "ok" and probe.detail == {"uid": "42", "username": "浣熊"}
+    # API 在裸域 xiaohuanxiong.com，Token 从 Cookie 的 raccoon_token 取出来拼 Bearer（URL 解码一次）
+    assert fake.requests[0][1] == "xiaohuanxiong.com"
+    assert fake.headers(0)["authorization"] == "Bearer tok.abc.def"
+    assert fake.headers(0)["x-raccoon-language"] == "zh"
+    res = adapter.balance()
+    assert res.result == "ok" and (res.points_before, res.points_after) == (1235, 1235)
+    detail = res.detail
+    assert detail["points_exact"] == 1234.6 and detail["unit"] == "积分"
+    assert detail["buckets"] == {"daily": 10.0, "monthly": 100.0, "reward": 24.6, "topup": 1100.0}
+    assert detail["topup_frozen"] == 5 and "加油包 1100" in res.message
+    # 整串本身就是裸 JWT 的凭据也认
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"
+    fake = Fake({XHX_ME: [(200, {"code": 0, "data": {"uid": "u-jwt"}})]})
+    assert make("xiaohuanxiong", fake, cookie=jwt).probe().result == "ok"
+    assert fake.headers(0)["authorization"] == f"Bearer {jwt}"
+
+
+def test_xiaohuanxiong_auth_errors_and_missing_fields():
+    # 匿名实测：假 Bearer → HTTP 401 code 200003 biz_code AUTH_AUTHORIZATION_VERIFY_FAILED
+    fake = Fake({XHX_BAL: [(401, {"biz_code": "AUTH_AUTHORIZATION_VERIFY_FAILED", "code": 200003,
+                                  "message": "authorization_verify_error"})]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").balance()
+    assert (res.result, res.session_valid, res.code) == ("no_session", False, "401")
+    assert "xiaohuanxiong.com" in res.message
+    fake = Fake({XHX_BAL: [(200, {"biz_code": "AUTH_AUTHORIZATION_EMPTY", "code": 200001, "data": None})]})
+    assert make("xiaohuanxiong", fake, cookie="raccoon_token=x").balance().result == "no_session"
+    fake = Fake({XHX_BAL: [(200, {"code": 500, "message": "系统繁忙"})]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").balance()
+    assert res.result == "failed" and "500" in res.message and "系统繁忙" in res.message
+    fake = Fake({XHX_BAL: [(200, {"code": 0, "data": {"other": 1}})]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").balance()
+    assert res.result == "failed" and res.code == "no_credits"
+    # Cookie 里没有 raccoon_token 也不是 JWT → 凭据不可用
+    res = make("xiaohuanxiong", Fake({}), cookie="theme=dark; foo=bar").probe()
+    assert res.result == "failed" and res.code == "no_credential" and "raccoon_token" in res.message
+    # 只读：签到如实 unsupported 且不发请求
+    fake = Fake({})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").checkin()
+    assert res.result == "unsupported" and "验证码" in res.message and fake.requests == []
+
+
+# ---------------------------------------------------------------- WPS 灵犀（签到 + 余额）
+
+LX_TASKS = ("GET", "/api/public/v1/tasks")
+LX_BAL = ("GET", "/api/public/v1/credits/balance")
+LX_CLAIM = ("POST", "/api/public/v1/tasks/daily_check_in/claim")
+LX_COOKIE = "wps_sid=s1; kso_sid=s2; uid=1234567; rtk=r1"
+
+
+def _lingxi_tasks(status="available", days=None, reward=100):
+    days = days if days is not None else [{"status": "available", "reward": reward}]
+    return {"result": "ok", "data": {"tasks": [
+        {"task_key": "daily_check_in", "status": status, "reward_amount": reward,
+         "extra": {"check_in_days": days}},
+        {"task_key": "other_task", "status": "available"}]}}
+
+
+def _lx(key, fake, cookie=LX_COOKIE, dry_run=False):
+    return get_adapter(key, credential=json.dumps({"cookie": cookie}), transport=fake, dry_run=dry_run)
+
+
+def test_lingxi_probe_reads_task_status_and_cookie_uid():
+    fake = Fake({LX_TASKS: [(200, _lingxi_tasks("available", [{"claimed": True, "reward": 100},
+                                                               {"reward": 100}]))]})
+    res = _lx("lingxi", fake).probe()
+    assert res.result == "ok" and "今日未签到" in res.message
+    assert res.detail == {"uid": "1234567", "checked_in": False, "streak_days": 1}
+    assert fake.headers(0)["cookie"] == LX_COOKIE and "lingxi.kdocs.cn" in fake.headers(0)["referer"]
+    fake = Fake({LX_TASKS: [(200, _lingxi_tasks("claimed", [{"claimed": True}, {"status": "available"}]))]})
+    res = _lx("lingxi", fake).probe()
+    assert res.result == "ok" and res.detail["checked_in"] is True and "今日已签到" in res.message
+    # 匿名实测：假 Cookie → HTTP 401 result UserUnauthorized
+    fake = Fake({LX_TASKS: [(401, {"hint": "用户无权限", "result": "UserUnauthorized", "v7code": 401020001})]})
+    res = _lx("lingxi", fake).probe()
+    assert (res.result, res.session_valid, res.code) == ("no_session", False, "401")
+    assert "lingxi.kdocs.cn" in res.message
+    fake = Fake({LX_TASKS: [(200, {"result": "ok", "data": {"other": []}})]})
+    res = _lx("lingxi", fake).probe()
+    assert res.result == "failed" and res.code == "no_tasks"
+    fake = Fake({LX_TASKS: [(200, "<html>oops</html>")]})
+    assert _lx("lingxi", fake).probe().result == "failed"
+
+
+def test_lingxi_balance_buckets_packs_and_expiries():
+    ms = int(datetime(2027, 1, 10, 12, tzinfo=timezone.utc).timestamp() * 1000)
+    body = {"result": "ok", "data": {
+        "total_balance": 250, "total_bonus": 200, "total_purchased": 50,
+        "bonus_credits": [
+            {"balance": 100, "value": 200, "consumed": 100, "expire_time": ms, "sku_key": "ai_credits_grant"},
+            {"balance": 0, "value": 0}],
+        "purchased_credits": [
+            {"balance": 50, "value": 50, "consumed": 0, "expire_time": "2027-03-01T00:00:00Z", "sku_key": "ai_credits_pack"},
+            {"balance": 150, "value": 150, "consumed": 0, "expire_time": None, "sku_key": "ai_credits_pack"}]}}
+    fake = Fake({LX_BAL: [(200, body)]})
+    res = _lx("lingxi", fake).balance()
+    assert res.result == "ok" and (res.points_before, res.points_after) == (250, 250)
+    detail = res.detail
+    assert detail["points_exact"] == 250 and detail["unit"] == "灵点"
+    packages = detail["packages"]
+    assert [(p["package_type"], p["left"], p["expire_at"]) for p in packages] == [
+        ("活动赠送", 100.0, "2027-01-10"), ("ai_credits_pack", 50.0, "2027-03-01"),
+        ("ai_credits_pack", 150.0, "")]
+    assert detail["expiries"] == [{"expire_at": "2027-01-10", "points": 100},
+                                  {"expire_at": "2027-03-01", "points": 50}]
+    # total_balance 缺失时用 total_bonus + total_purchased 兜底
+    fake = Fake({LX_BAL: [(200, {"data": {"total_bonus": "30", "total_purchased": 20}})]})
+    res = _lx("lingxi", fake).balance()
+    assert res.result == "ok" and res.points_after == 50
+    fake = Fake({LX_BAL: [(200, {"data": {"other": 1}})]})
+    assert _lx("lingxi", fake).balance().code == "no_credits"
+    fake = Fake({LX_BAL: [(401, {"result": "UserUnauthorized"})]})
+    assert _lx("lingxi", fake).balance().result == "no_session"
+
+
+def test_lingxi_checkin_already_does_not_post_claim():
+    days = [{"claimed": True}] * 6 + [{"status": "available", "reward": 200}]
+    fake = Fake({LX_TASKS: [(200, _lingxi_tasks("claimed", days))],
+                 LX_BAL: [(200, {"data": {"total_balance": 500}})]})
+    res = _lx("lingxi", fake).checkin()
+    assert res.result == "already" and res.code == "" and "+200 灵点" in res.message
+    assert res.detail["streak_days"] == 6 and res.points_after == 500       # _with_balance 回填
+    assert not [r for r in fake.requests if r[0] == "POST"]                  # 绝不盲打 claim
+
+
+def test_lingxi_checkin_available_posts_claim_with_today_and_uses_day_reward():
+    fake = Fake({LX_TASKS: [(200, _lingxi_tasks("available", [{"claimed": True}, {"reward": 100}]))],
+                 LX_CLAIM: [(200, {"result": "ok", "data": {"total_claimed_credits": 300}})],
+                 LX_BAL: [(200, {"data": {"total_balance": 120}})]})
+    res = _lx("lingxi", fake).checkin()
+    assert res.result == "ok" and res.gained_points == 100 and res.points_after == 120
+    assert "+100 灵点" in res.message and "300" not in res.message        # 周期累计 300 不能当当天额
+    claim = [r for r in fake.requests if r[0] == "POST"][0]
+    assert claim[2] == "/api/public/v1/tasks/daily_check_in/claim"
+    assert claim[5].startswith("date=") and claim[5].endswith(config.today().isoformat())
+    assert claim[3]["cookie"] == LX_COOKIE
+
+
+def test_lingxi_checkin_dry_run_inactive_and_claim_failures():
+    fake = Fake({LX_TASKS: [(200, _lingxi_tasks("available"))]})
+    res = _lx("lingxi", fake, dry_run=True).checkin()
+    assert res.result == "dry_run" and not [r for r in fake.requests if r[0] == "POST"]
+    fake = Fake({LX_TASKS: [(200, _lingxi_tasks("locked"))]})
+    res = _lx("lingxi", fake).checkin()
+    assert res.result == "inactive" and res.code == "not_available"
+    fake = Fake({LX_TASKS: [(200, {"data": {"tasks": [{"task_key": "other"}]}})]})
+    res = _lx("lingxi", fake).checkin()
+    assert res.result == "inactive" and res.code == "no_task"
+    fake = Fake({LX_TASKS: [(200, _lingxi_tasks("available"))],
+                 LX_CLAIM: [(200, {"result": "failed", "code": "4001", "message": "触发风控，稍后再试"})]})
+    res = _lx("lingxi", fake).checkin()
+    assert res.result == "failed" and "被拒" in res.message and "风控" in res.message
+    fake = Fake({LX_TASKS: [(200, _lingxi_tasks("available"))], LX_CLAIM: [(401, {"result": "UserUnauthorized"})]})
+    res = _lx("lingxi", fake).checkin()
+    assert res.result == "no_session" and res.session_valid is False
+    fake = Fake({LX_TASKS: [(200, _lingxi_tasks("available"))], LX_CLAIM: [(500, "boom")]})
+    res = _lx("lingxi", fake).checkin()
+    assert res.result == "failed" and "HTTP 500" in res.message
+
+
+def test_new_two_registrations():
+    assert "xiaohuanxiong" in REAL_ADAPTERS and "lingxi" in REAL_ADAPTERS
+    assert registry.PLATFORMS["xiaohuanxiong"]["editions"]["cn"]["checkin"] is False
+    assert registry.PLATFORMS["lingxi"]["editions"]["cn"]["checkin"] is True
+    assert registry.has_checkin("lingxi") is True and registry.has_checkin("xiaohuanxiong") is False
+    assert get_adapter("lingxi", credential=json.dumps({"cookie": LX_COOKIE}), transport=Fake({})).capabilities == (
+        "probe", "checkin", "balance")
+    assert get_adapter("xiaohuanxiong", credential=json.dumps({"cookie": "raccoon_token=x"}),
+                       transport=Fake({})).capabilities == ("probe", "balance")

@@ -13,12 +13,16 @@ detail["expiries"]，由 checkin_service.register_expiry 进过期提醒（没�
   meoo        Meoo 秒悟：entitlement/get 取积分余额与逐笔发放（每日首登 / 邀请 / 订阅，带到期日）
   tokenharbor Token Harbor：dashboard 页面 HTML 里读 Free allowance 已用百分比（余额按剩余百分比记）
   river       River AI：billing/account 取美元余额（WorkOS 会话 Cookie 直连；不做令牌兑换，见类注释）
+  xiaohuanxiong 办公小浣熊：points/v1/balance 取积分余额与四桶构成（只读；签到要阿里云滑块验证码，不代领）
+  lingxi      WPS 灵犀：tasks 判签到状态（claimed / available）+ credits/balance 灵点余额与资源包；
+              available 才 POST tasks/daily_check_in/claim?date=YYYY-MM-DD（先查再领，幂等）
 """
 from __future__ import annotations
 
 import math
 import re
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 from .. import config
@@ -616,3 +620,330 @@ class RiverAdapter(SessionQuotaAdapter):
                   "unit": "美元"}
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message=f"余额查询成功：${value:g}", detail=detail)
+
+
+# ---------------------------------------------------------------- 办公小浣熊（只读）
+
+def _raccoon_token_of(cookie_or_token: str) -> str | None:
+    """从 Cookie 串里取 raccoon_token；整串本身就是三段式 JWT 时原样用。"""
+    raw = str(cookie_or_token or "").strip()
+    if not raw:
+        return None
+    match = re.search(r"(?:^|;\s*)raccoon_token=([^;]+)", raw)
+    if match:
+        return unquote(match.group(1).strip()).strip('"')
+    if re.match(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$", raw):
+        return raw
+    return None
+
+
+class XiaoHuanXiongAdapter(SessionQuotaAdapter):
+    """办公小浣熊（office.xiaohuanxiong.com，API 在裸域 xiaohuanxiong.com）只读积分余额。
+
+    事实（xiaohuanxiongClient.js）：
+      API 只认 `Authorization: Bearer <raccoon_token>`（从 Cookie 的 raccoon_token 里取），
+      另带 `X-Raccoon-Language: zh`；API 根是裸域 xiaohuanxiong.com（office 子域只负责页面，拼错会 307 跳登录）。
+      GET /api/web/auth/v1/user_info → data.{id,name,email}
+      GET /api/web/points/v1/balance → data.{available_points, daily_points, monthly_points, reward_points, topup_points,
+                                          topup_frozen, enterprise_topup_points?}
+      会话失效：HTTP 401/403，或 code 200001 / 200003（biz_code AUTH_*）。
+    匿名实测（2026-12-22，假 Bearer）：两个接口都回 HTTP 401
+      {"biz_code":"AUTH_AUTHORIZATION_VERIFY_FAILED","code":200003,"message":"authorization_verify_error"}。
+    每日签到是两步（daily-claim/prepare → daily-claim），第二步要阿里云滑块 captcha_param；本适配器只读、不代领。
+    """
+
+    platform_key = "xiaohuanxiong"
+    platform_name = "办公小浣熊"
+    cookie_label = "office.xiaohuanxiong.com 的登录会话（含 raccoon_token）"
+    login_hint = "请重新登录 office.xiaohuanxiong.com 后更新 Cookie"
+    checkin_message = "办公小浣熊每日签到需要阿里云滑块验证码，本适配器只读、不代领（请到网页端手动领取）"
+    BASE = "https://xiaohuanxiong.com"
+    HOME = "https://office.xiaohuanxiong.com/home"
+    _AUTH_CODES = ("200001", "200003")
+
+    def prepare(self) -> None:
+        super().prepare()
+        token = _raccoon_token_of(self.cookie)
+        if not token:
+            raise CredentialError("缺少 raccoon_token（office.xiaohuanxiong.com 登录会话的 Cookie 里那一段）")
+        self.token = token
+
+    def _headers(self) -> dict:
+        return {"Accept": "application/json, text/plain, */*", "Authorization": f"Bearer {self.token}",
+                "X-Raccoon-Language": "zh", "Referer": self.HOME, "User-Agent": UA}
+
+    def _get(self, path: str):
+        return self.send("GET", self.BASE + path, self._headers())
+
+    def _unpack(self, reply):
+        """返回 (data | None, 错误文案 | None, 是否会话失效, 业务码)。"""
+        if reply.status in (401, 403):
+            return None, f"办公小浣熊会话已失效（HTTP {reply.status}）", True, str(reply.status)
+        if not reply.ok:
+            return None, f"办公小浣熊接口失败（HTTP {reply.status}：{reply.error()}）", False, str(reply.status)
+        body = reply.dict
+        if not body:
+            return None, "办公小浣熊接口返回的不是 JSON 对象", False, ""
+        code = str(body.get("code") if body.get("code") is not None else "")
+        biz = str(body.get("biz_code") or "")
+        message = str(body.get("message") or body.get("msg") or "").strip()
+        if code in self._AUTH_CODES or biz.startswith("AUTH_"):
+            return None, f"办公小浣熊会话已失效（{code or biz}：{message or 'authorization failed'}）", True, code
+        if code not in ("", "0"):
+            return None, f"办公小浣熊接口返回错误（{code}：{message or '未知错误'}）", False, code
+        data = body.get("data")
+        return (data if isinstance(data, dict) else {}), None, False, code
+
+    def _probe(self) -> AdapterResult:
+        data, error, lost, code = self._unpack(self._get("/api/web/auth/v1/user_info"))
+        if lost:
+            return self._lost(error, code or "401")
+        if error:
+            return AdapterResult(result="failed", code="failed", message=error)
+        uid = data.get("id") or data.get("user_id") or data.get("uid")
+        if uid is None or not str(uid).strip():
+            return AdapterResult(result="failed", code="no_uid", message="办公小浣熊用户信息响应缺少 id（上游结构可能变化）")
+        name = str(data.get("name") or data.get("nickname") or data.get("email") or "").strip()
+        return AdapterResult(result="ok", message=f"登录态正常{('（' + name + '）') if name else ''}",
+                             detail={"uid": str(uid), "username": name})
+
+    def _balance(self) -> AdapterResult:
+        data, error, lost, code = self._unpack(self._get("/api/web/points/v1/balance"))
+        if lost:
+            return self._lost(error, code or "401")
+        if error:
+            return AdapterResult(result="failed", code="failed", message=error)
+        value = _num(data.get("available_points"))
+        if value is None:
+            return AdapterResult(result="failed", code="no_credits",
+                                 message="办公小浣熊余额响应里没有 available_points（上游结构可能变化）")
+
+        def bucket(key: str) -> float:
+            number = _num(data.get(key))
+            return number if number is not None else 0.0
+
+        buckets = {"daily": bucket("daily_points"), "monthly": bucket("monthly_points"),
+                   "reward": bucket("reward_points"), "topup": bucket("topup_points")}
+        points = int(round(value))
+        detail = {"points": points, "points_exact": value, "total_points": value, "used_points": None,
+                  "unit": "积分", "buckets": buckets}
+        for key in ("topup_frozen", "enterprise_topup_points"):
+            number = _num(data.get(key))
+            if number is not None:
+                detail[key] = number
+        message = (f"余额查询成功：积分 {value:g}（每日 {buckets['daily']:g} / 每月 {buckets['monthly']:g} / "
+                   f"奖励 {buckets['reward']:g} / 加油包 {buckets['topup']:g}）")
+        return AdapterResult(result="ok", points_before=points, points_after=points, message=message, detail=detail)
+
+
+# ---------------------------------------------------------------- WPS 灵犀（签到 + 余额）
+
+class LingxiAdapter(SessionQuotaAdapter):
+    """WPS 灵犀（lingxi.kdocs.cn）每日签到与灵点余额。
+
+    事实（lingxiClient.js）：
+      GET  /api/public/v1/tasks
+           data.tasks[] 里 task_key / taskKey == 'daily_check_in'：status = claimed / available，
+           reward_amount、extra.check_in_days[]（claimed 的条数 = 连签天数，当天奖励取 days[连签天数].reward）
+      POST /api/public/v1/tasks/daily_check_in/claim?date=YYYY-MM-DD → {"result":"ok","data":{"total_claimed_credits":…}}
+           **注意**：total_claimed_credits 是本轮周期累计（连签第 3 天返回 300，实际当天 +100），
+           当天奖励一律走任务状态里的当日奖励链，不读这个累计值。
+      GET  /api/public/v1/credits/balance
+           data.{total_balance, total_bonus, total_purchased, bonus_credits[], purchased_credits[]}：
+           余额看 total_balance（兜底 total_bonus + total_purchased）；逐包 {balance, value, consumed, expire_time, sku_key}。
+      凭据 = WPS 会话 Cookie（wps_sid / kso_sid / rtk 等）；身份看 Cookie 里的 uid（响应里没有身份字段）。
+      匿名实测（2026-12-22，假 Cookie）：tasks 与 balance 都回 HTTP 401
+      {"hint":"用户无权限","msg":…,"result":"UserUnauthorized","v7code":401020001}。
+      幂等：先查任务状态，claimed 直接 already；只有 available（或状态缺省）才 POST claim——绝不盲打。
+    """
+
+    platform_key = "lingxi"
+    platform_name = "WPS 灵犀"
+    capabilities = ("probe", "checkin", "balance")
+    cookie_label = "lingxi.kdocs.cn 的 WPS 会话（wps_sid / kso_sid / rtk 等）"
+    login_hint = "请重新登录 lingxi.kdocs.cn 后更新 Cookie"
+    BASE = "https://lingxi.kdocs.cn"
+    TASK_KEY = "daily_check_in"
+
+    def _headers(self) -> dict:
+        return {"Cookie": self.cookie, "Referer": self.BASE + "/", "Origin": self.BASE,
+                "Accept": "application/json, text/plain, */*", "User-Agent": UA}
+
+    @staticmethod
+    def uid_of(cookie: str) -> str:
+        """Cookie 里的 uid（纯数字）；响应里没有身份字段，它是唯一可靠身份源。"""
+        for segment in str(cookie or "").split(";"):
+            if "=" not in segment:
+                continue
+            name, _, value = segment.partition("=")
+            value = value.strip()
+            if name.strip() == "uid" and re.fullmatch(r"\d{1,20}", value):
+                return value
+        return ""
+
+    def _lost_reply(self, reply) -> AdapterResult | None:
+        if reply.status in (401, 403):
+            return self._lost(f"WPS 灵犀会话已失效（HTTP {reply.status}）", str(reply.status))
+        return None
+
+    def _tasks(self):
+        """返回 (tasks 列表 | None, daily 任务 | None, 错误结果 | None)。"""
+        reply = self.send("GET", self.BASE + "/api/public/v1/tasks", self._headers())
+        lost = self._lost_reply(reply)
+        if lost:
+            return None, None, lost
+        if not reply.ok:
+            return None, None, AdapterResult(result="failed", code=str(reply.status),
+                                             message=f"WPS 灵犀任务列表查询失败（HTTP {reply.status}：{reply.error()}）")
+        body = reply.dict
+        if not body:
+            return None, None, AdapterResult(result="failed", code=str(reply.status),
+                                             message="WPS 灵犀任务列表返回的不是 JSON 对象")
+        tasks = (body.get("data") or {}).get("tasks") if isinstance(body.get("data"), dict) else None
+        if not isinstance(tasks, list):
+            return None, None, AdapterResult(result="failed", code="no_tasks",
+                                             message="WPS 灵犀任务列表响应里没有 data.tasks（上游结构可能变化）")
+        daily = next((x for x in tasks if isinstance(x, dict)
+                      and (x.get("task_key") or x.get("taskKey")) == self.TASK_KEY), None)
+        return tasks, daily, None
+
+    @staticmethod
+    def _task_info(daily: dict | None) -> dict:
+        if not isinstance(daily, dict):
+            return {"checked_in": False, "reward": 100.0, "streak_days": 0, "status": ""}
+        checked_in = str(daily.get("status") or "") == "claimed"
+        reward = _num(daily.get("reward_amount") if daily.get("reward_amount") is not None
+                      else daily.get("rewardAmount"))
+        extra = daily.get("extra") if isinstance(daily.get("extra"), dict) else {}
+        days = extra.get("check_in_days") if isinstance(extra.get("check_in_days"), list) else extra.get("checkInDays")
+        streak = 0
+        day_reward = None
+        if isinstance(days, list):
+            streak = sum(1 for d in days if isinstance(d, dict)
+                         and (d.get("claimed") is True or d.get("status") == "claimed"))
+            if streak < len(days) and isinstance(days[streak], dict):
+                day_reward = _num(days[streak].get("reward") if days[streak].get("reward") is not None
+                                  else days[streak].get("rewardAmount"))
+        return {"checked_in": checked_in, "reward": day_reward if day_reward is not None else (reward or 100.0),
+                "streak_days": streak, "status": str(daily.get("status") or "").lower()}
+
+    @staticmethod
+    def _stamp_day(value) -> str:
+        """expire_time 可能是毫秒时间戳，也可能是 ISO 字符串 → 配置时区的 YYYY-MM-DD。"""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                return datetime.fromtimestamp(float(value) / 1000, ZoneInfo(config.TIMEZONE)).date().isoformat()
+            except (OverflowError, OSError, ValueError):
+                return ""
+        return _day_of(value)
+
+    def _probe(self) -> AdapterResult:
+        tasks, daily, error = self._tasks()
+        if error:
+            return error
+        info = self._task_info(daily)
+        uid = self.uid_of(self.cookie)
+        detail = {"uid": uid, "checked_in": info["checked_in"], "streak_days": info["streak_days"]}
+        if daily is None:
+            return AdapterResult(result="ok", message="登录态正常（任务列表里没有每日签到任务）", detail=detail)
+        text = "今日已签到" if info["checked_in"] else "今日未签到"
+        return AdapterResult(result="ok", message=f"登录态正常（{text}）", detail=detail)
+
+    def _balance(self) -> AdapterResult:
+        reply = self.send("GET", self.BASE + "/api/public/v1/credits/balance", self._headers())
+        lost = self._lost_reply(reply)
+        if lost:
+            return lost
+        if not reply.ok:
+            return AdapterResult(result="failed", code=str(reply.status),
+                                 message=f"WPS 灵犀余额查询失败（HTTP {reply.status}：{reply.error()}）")
+        body = reply.dict
+        if not body:
+            return AdapterResult(result="failed", code=str(reply.status),
+                                 message="WPS 灵犀余额返回的不是 JSON 对象")
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        balance = _num(data.get("total_balance"))
+        if balance is None:
+            bonus = _num(data.get("total_bonus"))
+            if bonus is not None:
+                balance = round(bonus + (_num(data.get("total_purchased")) or 0.0), 2)
+        if balance is None:
+            return AdapterResult(result="failed", code="no_credits",
+                                 message="WPS 灵犀余额响应里没有 total_balance（上游结构可能变化）")
+        packages: list[dict] = []
+        for kind_key, label in (("bonus_credits", "活动赠送"), ("purchased_credits", "购买")):
+            rows = data.get(kind_key) if isinstance(data.get(kind_key), list) else []
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                left = _num(item.get("balance"))
+                total = _num(item.get("value"))
+                if left is None and total is None:
+                    continue
+                left = left if left is not None else 0.0
+                total = total if total is not None else left
+                if total <= 0 and left <= 0:
+                    continue
+                sku = str(item.get("sku_key") or "")
+                consumed = _num(item.get("consumed"))
+                packages.append({
+                    "total": total, "left": left, "used": consumed if consumed is not None else round(max(total - left, 0.0), 2),
+                    "expire_at": self._stamp_day(item.get("expire_time")),
+                    "start_at": self._stamp_day(item.get("effect_time")),
+                    "package_type": ("活动赠送" if sku == "ai_credits_grant" else (label if not sku else sku)),
+                    "source": sku, "product": sku, "unit": "灵点",
+                    "status": "active" if left > 0 else "exhausted"})
+        points = int(round(balance))
+        detail = {"points": points, "points_exact": balance, "total_points": round(balance, 2), "used_points": None,
+                  "unit": "灵点", "packages": packages, "expiries": _expiry_groups(packages)}
+        return AdapterResult(result="ok", points_before=points, points_after=points,
+                             message=f"余额查询成功：灵点 {balance:g}" + (f"（{len(packages)} 个资源包）" if packages else ""),
+                             detail=detail)
+
+    def checkin(self) -> AdapterResult:
+        """先查任务状态，claimed 直接已有结论；只有 available（或状态缺省）才 POST claim。"""
+        return self._guard(self._checkin)
+
+    def _checkin(self) -> AdapterResult:
+        _, daily, error = self._tasks()
+        if error:
+            return error
+        if daily is None:
+            return AdapterResult(result="inactive", code="no_task",
+                                 message="WPS 灵犀任务列表里没有每日签到任务（daily_check_in）")
+        info = self._task_info(daily)
+        detail = {"streak_days": info["streak_days"], "reward": info["reward"]}
+        if info["checked_in"]:
+            return self._with_balance(AdapterResult(result="already", message=f"今日已签到（+{info['reward']:g} 灵点）",
+                                                    detail=detail))
+        if info["status"] not in ("available", ""):
+            return AdapterResult(result="inactive", code="not_available",
+                                 message=f"WPS 灵犀每日签到当前不可领（status={info['status']}）", detail=detail)
+        if self.dry_run:
+            return AdapterResult(result="dry_run", message="dry_run：今日未签到（available），未发起领取", detail=detail)
+        url = f"{self.BASE}/api/public/v1/tasks/{self.TASK_KEY}/claim?date={config.today().isoformat()}"
+        reply = self.send("POST", url, self._headers())
+        lost = self._lost_reply(reply)
+        if lost:
+            return lost
+        if not reply.ok:
+            return AdapterResult(result="failed", code=str(reply.status),
+                                 message=f"WPS 灵犀签到失败（HTTP {reply.status}：{reply.error()}）")
+        body = reply.dict
+        if not body:
+            return AdapterResult(result="failed", code="non_json", message="WPS 灵犀签到响应不是 JSON 对象")
+        result_text = str(body.get("result") or "")
+        code = str(body.get("code") if body.get("code") is not None else "")
+        if result_text == "ok" or (not result_text and code in ("", "0")):
+            reward = info["reward"]
+            points_after = int(round(reward))
+            res = AdapterResult(result="ok", gained_points=points_after,
+                                message=f"签到成功（+{reward:g} 灵点）", detail=detail)
+            return self._with_balance(res)
+        if result_text.lower() in ("already", "claimed", "already_claimed"):
+            return self._with_balance(AdapterResult(result="already", message=f"今日已签到（+{info['reward']:g} 灵点）",
+                                                    detail=detail))
+        message = str(body.get("message") or body.get("error") or body.get("msg") or result_text or code).strip()
+        return AdapterResult(result="failed", code=code or result_text or "rejected",
+                             message=f"WPS 灵犀签到被拒：{message[:120]}")
+

@@ -18,7 +18,8 @@ def test_manifest_and_popup_are_self_contained():
     assert {"cookies", "storage", "scripting", "activeTab"} <= set(manifest["permissions"])
     hosts = " ".join(manifest["host_permissions"])
     for needle in ("127.0.0.1", "localhost", "doubao.com", "baidu.com", "modelscope.cn", "chatglm.cn",
-                     "xiaomimimo.com", "longcat.chat", "meoo.com", "tokenharbor.ai", "river.ai"):
+                     "xiaomimimo.com", "longcat.chat", "meoo.com", "tokenharbor.ai", "river.ai",
+                     "xiaohuanxiong.com", "kdocs.cn"):
         assert needle in hosts
     html = (EXT / "popup.html").read_text(encoding="utf-8")
     assert html.index('src="core.js"') < html.index('src="popup.js"')
@@ -73,13 +74,18 @@ assert.strictEqual(c.platformForUrl('https://auth.console.river.ai/').key, 'rive
 assert.deepStrictEqual(c.capture('mimo', [{name: 'sso', value: 'm1'}]).credential, {cookie: 'sso=m1'});
 assert.deepStrictEqual(c.capture('river', [{name: 'w1', value: 'a'}, {name: 'w2', value: 'b'}]).credential, {cookie: 'w1=a; w2=b'});
 assert.strictEqual(c.capture('tokenharbor', [{name: 't', value: '1'}]).defaultAlias, 'Token Harbor（网页导入）');
+assert.strictEqual(c.platformForUrl('https://office.xiaohuanxiong.com/home').key, 'xiaohuanxiong');
+assert.strictEqual(c.platformForUrl('https://lingxi.kdocs.cn/').key, 'lingxi');
+assert.deepStrictEqual(c.capture('xiaohuanxiong', [{name: 'raccoon_token', value: 'jwt1'}]).credential, {cookie: 'raccoon_token=jwt1'});
+assert.deepStrictEqual(c.capture('lingxi', [{name: 'wps_sid', value: 's1'}, {name: 'uid', value: '9'}]).credential, {cookie: 'wps_sid=s1; uid=9'});
 console.log(JSON.stringify({ok: true, aliases: [doubao.defaultAlias, badazi.defaultAlias, zhipu.defaultAlias, scope.defaultAlias,
   c.capture('mimo', [{name: 'a', value: '1'}]).defaultAlias, c.capture('longcat', [{name: 'a', value: '1'}]).defaultAlias,
   c.capture('meoo', [{name: 'a', value: '1'}]).defaultAlias, c.capture('tokenharbor', [{name: 'a', value: '1'}]).defaultAlias,
-  c.capture('river', [{name: 'a', value: '1'}]).defaultAlias]}));
+  c.capture('river', [{name: 'a', value: '1'}]).defaultAlias, c.capture('xiaohuanxiong', [{name: 'a', value: '1'}]).defaultAlias,
+  c.capture('lingxi', [{name: 'a', value: '1'}]).defaultAlias]}));
 """
     result = json.loads(run_node(script))
-    assert result["ok"] is True and len(result["aliases"]) == 9
+    assert result["ok"] is True and len(result["aliases"]) == 11
 
 
 @pytest.mark.skipif(NODE is None, reason="没装 node：core.js 是 JS，跑不了")
@@ -97,6 +103,8 @@ assert.throws(() => c.capture('longcat', []), /Cookie/);
 assert.throws(() => c.capture('meoo', []), /Cookie/);
 assert.throws(() => c.capture('tokenharbor', []), /Cookie/);
 assert.throws(() => c.capture('river', []), /Cookie/);
+assert.throws(() => c.capture('xiaohuanxiong', []), /Cookie/);
+assert.throws(() => c.capture('lingxi', []), /Cookie/);
 assert.throws(() => c.capture('unknown', []), /不支持/);
 assert.strictEqual(c.cookieValue([{name: 'x', value: " 'v' "}], 'x'), 'v');
 console.log('rejected');

@@ -603,6 +603,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 浏览器冒烟 `tools/verify_sync_s3.py`：**14/14 通过**（本机假 S3 HTTP 服务：切后端、保存、测试连接收到 ListObjectsV2、立即同步 PUT `backups/aicontrol-sync-*.json`、刷新列表、英文界面）。
     - 未验证：真实 S3 服务（AWS S3 / R2 / MinIO / OSS）、第二台真实设备从 S3 还原、阿里云 OSS 的风格偏好。
 
+112. **F07 补 办公小浣熊只读 + WPS 灵犀签到（第四十九轮，匿名端点实测 + 回放）**（2026-12-22）：
+    - 假 Bearer（`Authorization: Bearer fake.token.value`）请求 `GET xiaohuanxiong.com/api/web/points/v1/balance` 与 `/api/web/auth/v1/user_info` → 都回 HTTP 401 `{"biz_code":"AUTH_AUTHORIZATION_VERIFY_FAILED","code":200003,"message":"authorization_verify_error"}`；假 Cookie 请求 `GET lingxi.kdocs.cn/api/public/v1/tasks` 与 `/api/public/v1/credits/balance` → 都回 HTTP 401 `{"hint":"用户无权限","msg":"服务异常，请稍后重试或联系客服（40101）","result":"UserUnauthorized","v7code":401020001}`。
+    - 回放：`tests/test_session_quota.py` 22 项（新增小浣熊 2 项、灵犀 6 项）；扩展 11 站点映射 `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。
+    - 未验证：没有真实 Cookie，两个站点 200 路径的字段形状只来自参考实现与回放；灵犀 claim 的幂等性未验证；小浣熊签到（阿里云滑块）未做。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -628,6 +633,8 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | Meoo 秒悟（F07） | CN | ❌ 未验证（无真实 Cookie；匿名 entitlement/get 401 `NEED_LOGIN`、user/me 200+`data:null`） | 无签到接口（只读积分；首登积分不代领） | — |
 | Token Harbor（F07） | 国际站 | ❌ 未验证（无真实 Cookie；匿名 dashboard 307 重定向 /login） | 无签到接口（只读免费额度 %） | — |
 | River AI（F07） | 国际站 | ❌ 未验证（无真实 Cookie；匿名 billing 401） | 无签到接口（只读 Billing 余额） | — |
+| 办公小浣熊（F07） | CN | ❌ 未验证（无真实 Cookie；假 Bearer 匿名核对到 401 `code:200003`） | 无（签到要阿里云滑块验证码，只读余额） | — |
+| WPS 灵犀（F07） | CN | ❌ 未验证（无真实 Cookie；假 Cookie 匿名核对到 401 `UserUnauthorized`） | 未跑（先查 tasks 再 POST claim，回放覆盖） | — |
 
 ## 还没验证
 
@@ -700,6 +707,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-22 本地抓包代理（第四十六轮）：只在本机回环验证——单元测试里起本机 HTTPS 假上游（自签证书），httpx 走代理 + 信任本机 CA 抓包、转发原样、转 HAR 出草稿（`tests/test_capture_proxy.py` 7 项）；headless 浏览器冒烟跑通弹窗里的开始 / 停止 / CA 下载 / 空草稿提示 / 英文界面（`tools/verify_capture_proxy.py` 13/13）。未在真实浏览器里把系统代理指过来 + 信任本机 CA 对真实平台抓过包（CA 安装步骤只写在面板提示里）。
 - 2026-12-22 F07 会话即额度站点（第四十七轮）：五个站点（小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI）只做了假 Cookie 匿名端点核对（失败形态见第 110 条）与本地回放；没有真实 Cookie，200 路径的字段形状只来自参考实现；River 的 WorkOS 刷新兑换链未做；扩展对新站点的 Cookie 读取没在真实 Chrome 里试过。
 - 2026-12-22 F104 补 S3 兼容对象存储同步（第四十八轮）：只在内存假 S3 与冒烟的本机假 S3 HTTP 服务上验证（SigV4 对齐 AWS 文档示例向量）；真实 S3 服务（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS）没联调，单份备份 ≤ 64 MB 一次 PUT（无分片上传）。
+- 2026-12-22 F07 补 办公小浣熊只读 + WPS 灵犀签到（第四十九轮）：两个站点只做了假凭据匿名端点核对（失败形态见第 112 条）与本地回放；没有真实 Cookie，200 路径的字段形状只来自参考实现；灵犀 claim 幂等性未验证；小浣熊签到不做；扩展对新站点的 Cookie 读取没在真实 Chrome 里试过。
 
 ## 记录模板
 
