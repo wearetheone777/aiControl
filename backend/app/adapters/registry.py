@@ -170,6 +170,56 @@ PLATFORMS: dict[str, dict] = {
             {"key": "device_mid", "label": "X-Device-Mid（可选，客户端设备号）"},
         ],
     },
+    # ---- F07：会话即额度站点（只读余额，凭据 = 网页登录 Cookie；没有签到接口）----
+    "mimo": {
+        "name": "小米 MiMo", "verified": True, "tier": "A", "channel": "http", "editions": _CN_READONLY,
+        "note": "只读：小米 MiMo 控制台余额（充值余额 / 赠送余额）；没有每日签到接口，"
+                "失效请重新登录 platform.xiaomimimo.com 后更新 Cookie",
+        "local_import": False,
+        "fields": [
+            {"key": "cookie", "label": "Cookie（platform.xiaomimimo.com 的登录会话）", "secret": True,
+             "required": True, "wide": True},
+        ],
+    },
+    "longcat": {
+        "name": "LongCat", "verified": True, "tier": "A", "channel": "http", "editions": _CN_READONLY,
+        "note": "只读：Token 资源包余量与逐包明细（带到期日的进过期提醒）；没有签到接口，"
+                "失效请重新登录 longcat.chat 后更新 Cookie",
+        "local_import": False,
+        "fields": [
+            {"key": "cookie", "label": "Cookie（longcat.chat 的登录会话）", "secret": True,
+             "required": True, "wide": True},
+        ],
+    },
+    "meoo": {
+        "name": "Meoo 秒悟", "verified": True, "tier": "A", "channel": "http", "editions": _CN_READONLY,
+        "note": "只读：积分余额与逐笔发放（每日首登 / 邀请 / 订阅，带到期日的进过期提醒）；"
+                "每日首登积分由网页登录触发，本适配器不代领；失效请重新登录 meoo.com 后更新 Cookie",
+        "local_import": False,
+        "fields": [
+            {"key": "cookie", "label": "Cookie（meoo.com 的登录会话）", "secret": True,
+             "required": True, "wide": True},
+        ],
+    },
+    "tokenharbor": {
+        "name": "Token Harbor", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH_READONLY,
+        "note": "只读：从 dashboard 页面读免费额度已用百分比（余额按剩余百分比记）与重置倒计时；"
+                "没有签到接口，失效请在浏览器重新登录 tokenharbor.ai 后更新 Cookie",
+        "local_import": False,
+        "fields": [
+            {"key": "cookie", "label": "Cookie（tokenharbor.ai 的登录会话）", "secret": True,
+             "required": True, "wide": True},
+        ],
+    },
+    "river": {
+        "name": "River AI", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH_READONLY,
+        "note": "只读：Billing 账户余额（美元）；没有签到接口，WorkOS 会话失效请重新登录 console.river.ai 后更新 Cookie",
+        "local_import": False,
+        "fields": [
+            {"key": "cookie", "label": "Cookie（console.river.ai 的登录会话）", "secret": True,
+             "required": True, "wide": True},
+        ],
+    },
     # ---- B：有参考实现，待实装 ----
     "minimax": {
         "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,

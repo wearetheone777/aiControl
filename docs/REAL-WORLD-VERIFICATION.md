@@ -592,6 +592,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 浏览器冒烟 `tools/verify_httpdns.py`：**17/17 通过**（设置页卡片、默认关闭 / auto / 默认地址、非法 PUT 422、勾选保存 / 取消、面板 https 校验 toast、英文界面；截图 `%TEMP%\aicontrol-httpdns-smoke.png`）。单测 `tests/test_httpdns.py` 13 项。
     - 未验证：没有在真实账号的签到 / 余额 / 网关请求上强制走 DoH（只做了匿名 GET 首页的 TLS 直连）；没验证系统 DNS 被污染 / 失效时的实际切换效果；多 IP 只取第一条（无轮询 / 故障切换）；真实 Windows 桌面壳 / 安卓 / Docker 部署下没验；DoH 查询本身走 httpx 默认环境（系统代理环境变量会影响它）。
 
+110. **F07 会话即额度站点只读适配器（第四十七轮，匿名端点实测 + 回放）**（2026-12-22）：
+    - 假 Cookie（`fake=1`）+ 浏览器 UA 匿名请求：`GET platform.xiaomimimo.com/api/v1/userProfile` 与 `/api/v1/balance` → HTTP 302 text/html（openresty，重定向登录）；`POST longcat.chat/api/pay/quota/metering/token-packs/summary` → HTTP 401 `{"code":401,"msg":"用户未登录，请先登录","data":null}`，`GET longcat.chat/api/v1/user-current` → HTTP 200 `{"code":0,"data":{…"loginStatus":0,"userId":null,…}}`（未登录是 200 + 全空）；`GET meoo.com/api/v1/user/me` → HTTP 200 `{"success":true,"data":null,"redirectUrl":…}`，`GET meoo.com/api/mc/entitlement/get` → HTTP 401 `errCode:NEED_LOGIN`；`GET console.river.ai/api/billing/account` → HTTP 401 `{"error":"unauthorized","message":"authentication required"}`；`GET tokenharbor.ai/dashboard` → HTTP 307 `{"redirect":"/login?next=%2Fdashboard"}`。据此把 3xx / 200+空 / code 401 / NEED_LOGIN 都归为 no_session。
+    - 回放：`tests/test_session_quota.py` 14 项；扩展 9 站点映射 `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。
+    - 未验证：没有真实 Cookie，五个站点 200 路径的字段形状只来自参考实现与回放。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -612,6 +617,11 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | mirasim | CN | ❌ 未验证（无真实 token；本机到 auth / relay 两个域名都 TLS 握手失败 / 超时） | 无签到接口（只读额度） | — |
 | 讯飞 Loomy | CN | ❌ 未验证（无真实 token；假 token 匿名只确认汇总接口返回 401 / code 100002 会话失效） | 未跑（参考实现：`POST points/daily-check-in` +每日积分，回放覆盖） | — |
 | ZCode 智谱 CLI | CN | ❌ 未验证（无真实 token；匿名只核对到 bigmodel 业务 401 与 z.ai HTTP 401） | 无签到接口（只读窗口额度 / 余额） | — |
+| 小米 MiMo（F07） | CN | ❌ 未验证（无真实 Cookie；假 Cookie 匿名核对到两个接口 302 重定向登录） | 无签到接口（只读余额） | — |
+| LongCat（F07） | CN | ❌ 未验证（无真实 Cookie；匿名 summary 401 `code:401`、user-current 200+`loginStatus:0`） | 无签到接口（只读 Token 包） | — |
+| Meoo 秒悟（F07） | CN | ❌ 未验证（无真实 Cookie；匿名 entitlement/get 401 `NEED_LOGIN`、user/me 200+`data:null`） | 无签到接口（只读积分；首登积分不代领） | — |
+| Token Harbor（F07） | 国际站 | ❌ 未验证（无真实 Cookie；匿名 dashboard 307 重定向 /login） | 无签到接口（只读免费额度 %） | — |
+| River AI（F07） | 国际站 | ❌ 未验证（无真实 Cookie；匿名 billing 401） | 无签到接口（只读 Billing 余额） | — |
 
 ## 还没验证
 
@@ -682,6 +692,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 F79 补 英文界面逐页核对 + 补 3 条长消息（第四十四轮）：新增 `tools/verify_i18n.py`（临时数据目录 + AICTRL_SEED=0 + headless 浏览器，`aic_lang=en` 逐页扫残留中文，含注入自检）；实测 9 页 **0 条残留中文**，扫描器自检通过，退出码 0。另扫剩余 656 条后端候选筛 24 条完整句翻译，按源码校验仅 3 条入典（其余 21 条源码为跨行隐式拼接），字典 2607 → 2610 条。未验证：空数据（无演示账号）；settings 页 content_len=0；admin 在单用户模式导航隐藏（标题仍为 Overview）；动态 toast / 后端错误消息未触发核对。
 - 2026-12-21 CLI expiring 命令（第四十五轮）：`python -m app.cli expiring` 只在测试临时库（3 项用例）与空结果路径上验证过；没有在非空的真实数据上核对文本 / JSON 输出，也未在面板或安卓壳里跑过。
 - 2026-12-22 本地抓包代理（第四十六轮）：只在本机回环验证——单元测试里起本机 HTTPS 假上游（自签证书），httpx 走代理 + 信任本机 CA 抓包、转发原样、转 HAR 出草稿（`tests/test_capture_proxy.py` 7 项）；headless 浏览器冒烟跑通弹窗里的开始 / 停止 / CA 下载 / 空草稿提示 / 英文界面（`tools/verify_capture_proxy.py` 13/13）。未在真实浏览器里把系统代理指过来 + 信任本机 CA 对真实平台抓过包（CA 安装步骤只写在面板提示里）。
+- 2026-12-22 F07 会话即额度站点（第四十七轮）：五个站点（小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI）只做了假 Cookie 匿名端点核对（失败形态见第 110 条）与本地回放；没有真实 Cookie，200 路径的字段形状只来自参考实现；River 的 WorkOS 刷新兑换链未做；扩展对新站点的 Cookie 读取没在真实 Chrome 里试过。
 
 ## 记录模板
 

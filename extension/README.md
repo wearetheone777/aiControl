@@ -15,14 +15,19 @@
    - 百度搭子 DuMate：先打开 `https://console.bce.baidu.com/dumate/channel` 并登录百度账号
    - ModelScope 魔搭：`https://www.modelscope.cn/`
    - 智谱清言：`https://www.chatglm.cn/`
+   - 小米 MiMo：`https://platform.xiaomimimo.com/`
+   - LongCat：`https://longcat.chat/`
+   - Meoo 秒悟：`https://meoo.com/`
+   - Token Harbor：`https://tokenharbor.ai/`
+   - River AI：`https://console.river.ai/`（会一起读 `auth.` / `login.console.river.ai` 的 WorkOS 会话 Cookie）
 2. 点扩展图标：弹窗会显示识别到的平台与默认账号名（可改）。
 3. 本机面板如果不是 `http://127.0.0.1:8123`，在「面板设置」里改地址；面板设了 `AICTRL_TOKEN` 时把令牌也填上。
 4. 点「读取并导入」，成功后提示「已导入：账号名（#编号）」，到面板「账号详情」里点「测试」核对登录态。
 
 ## 说明与边界
 
-- 只支持上面四个站点；其它站点会提示「当前站点暂不支持」，不发送任何数据。
-- 权限：`cookies`（读当前站点会话）、`storage`（存面板地址与令牌）、`scripting`（智谱读 localStorage 里的 `chatglm-deid` 设备号）、`activeTab`；host 权限只列本机面板与这四个站点域名，不加载远程脚本。
+- 只支持上面九个站点（后五个是 F07「会话即额度」只读站点，导入的凭据就是 Cookie 整串）；其它站点会提示「当前站点暂不支持」，不发送任何数据。
+- 权限：`cookies`（读当前站点会话）、`storage`（存面板地址与令牌）、`scripting`（智谱读 localStorage 里的 `chatglm-deid` 设备号）、`activeTab`；host 权限只列本机面板与这九个站点域名，不加载远程脚本。
 - 读到的是浏览器当前登录态；只新增账号（不覆盖已有账号的凭据），同名可手动改名。
 - 油猴脚本读不到 HttpOnly Cookie，所以本项目做的是扩展而不是油猴脚本。
 - 本扩展目录未在真实 Chrome 商店发布流程里验证；CI 只跑 `backend/tests/test_extension.py` 与 `tools/verify_extension.py`（注入 `chrome.*` 存根的 headless 冒烟）。

@@ -1,0 +1,618 @@
+"""F07「会话即额度」站点的只读余额适配器（凭据 = 网页登录 Cookie，没有签到，只读额度）。
+
+接口事实来源：techysy/CreditDaddy（2026-12-22 经 GitHub API 读取 src/cookieSites.js、xiaomiMimoClient.js、
+longcatClient.js、meooClient.js、riverClient.js；仓库 NOASSERTION，只采用接口路径 / 请求头 / 字段名 / 判定规则
+这类事实，代码为独立实现）。匿名实测（假 Cookie，2026-12-22）的真实形态记在对应类注释里。
+
+五个站点共用一个只读基类：capabilities = ("probe", "balance")，checkin() 如实 unsupported、不发写请求；
+不自动续期（Cookie 会话失效 → no_session，提示重新登录后更新 Cookie）；平台报的到期日按日期分组写进
+detail["expiries"]，由 checkin_service.register_expiry 进过期提醒（没有可靠到期日的站点不写）。
+
+  mimo        小米 MiMo 控制台：userProfile 取 userId，balance 取充值 / 赠送余额（元）
+  longcat     LongCat：token-packs/summary 取全部 ACTIVE 资源包（Token，带 expireTime → 到期提醒）
+  meoo        Meoo 秒悟：entitlement/get 取积分余额与逐笔发放（每日首登 / 邀请 / 订阅，带到期日）
+  tokenharbor Token Harbor：dashboard 页面 HTML 里读 Free allowance 已用百分比（余额按剩余百分比记）
+  river       River AI：billing/account 取美元余额（WorkOS 会话 Cookie 直连；不做令牌兑换，见类注释）
+"""
+from __future__ import annotations
+
+import math
+import re
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from .. import config
+from .base import UNSUPPORTED, AdapterResult
+from .credentials import CredentialError, pick
+from .http import HttpAdapter
+
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+      "Chrome/136.0.0.0 Safari/537.36")
+
+
+def _num(value) -> float | None:
+    """非负数字（保留两位小数）；布尔、空值、读不出来都返回 None（不要把 null 当 0）。"""
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(number, 2) if math.isfinite(number) and number >= 0 else None
+
+
+def _expiry_groups(packages: list[dict]) -> list[dict]:
+    """把未用完的包按到期日合并（point_expiries 要整数分）；和百度搭子 / Trae 同一口径。"""
+    groups: dict[str, float] = {}
+    for p in packages:
+        day, left = p.get("expire_at"), p.get("left") or 0
+        if day and left > 0:
+            groups[day] = groups.get(day, 0.0) + float(left)
+    return [{"expire_at": day, "points": int(round(points))} for day, points in sorted(groups.items())
+            if int(round(points)) > 0]
+
+
+def _day_of(value) -> str:
+    """从 'YYYY-MM-DD...' / 'YYYY-MM-DD HH:MM:SS' 里取日期部分；9999 年那种占位值当没有。"""
+    match = re.search(r"(\d{4})-(\d{2})-(\d{2})", str(value or ""))
+    if not match or int(match.group(1)) >= 9000:
+        return ""
+    try:
+        return date(int(match.group(1)), int(match.group(2)), int(match.group(3))).isoformat()
+    except ValueError:
+        return ""
+
+
+def _is_redirect(status: int) -> bool:
+    return 300 <= status < 400
+
+
+class SessionQuotaAdapter(HttpAdapter):
+    """只读会话额度适配器的公共骨架：凭据是 cookie 整串，只有 probe / balance。"""
+
+    capabilities = ("probe", "balance")
+    cookie_label = "登录会话 Cookie"
+    checkin_message = "该平台只做只读额度监控，没有可调用的签到接口"
+    login_hint = ""
+
+    def prepare(self) -> None:
+        super().prepare()
+        cookie = pick(self.cred, "cookie", "Cookie", "session", "token")
+        if not cookie or not str(cookie).strip():
+            raise CredentialError(f"缺少 cookie（{self.cookie_label}）")
+        self.cookie = str(cookie).strip()
+
+    def _lost(self, message: str, code: str = "401") -> AdapterResult:
+        hint = f"；{self.login_hint}" if self.login_hint else ""
+        return AdapterResult(result="no_session", session_valid=False, code=code, message=f"{message}{hint}")
+
+    def checkin(self) -> AdapterResult:
+        """只读适配器：没有每日签到接口，如实说，不发写请求。"""
+        return AdapterResult(result=UNSUPPORTED, code="unsupported", message=self.checkin_message)
+
+    def _before(self) -> AdapterResult | None:
+        """子类钩子：balance 前要先用别的接口拿点东西（如 MiMo 的 userId）时覆写。"""
+        return None
+
+
+# ---------------------------------------------------------------- 小米 MiMo
+
+class MiMoAdapter(SessionQuotaAdapter):
+    """小米 MiMo 控制台（platform.xiaomimimo.com）只读余额。
+
+    事实（xiaomiMimoClient.js）：
+      GET /api/v1/userProfile → { data: { userId, userName } }（宽容：data / result / 平铺，userId / user_id / id / uid）
+      GET /api/v1/balance     → 可用余额字段：availableBalance / balance / totalBalance / cashBalance / amount（data / result / 平铺）
+    匿名实测（2026-12-22，假 Cookie）：两个接口都回 HTTP 302 text/html（openresty 重定向到登录）→ 3xx 按会话失效处理。
+    """
+
+    platform_key = "mimo"
+    platform_name = "小米 MiMo"
+    cookie_label = "platform.xiaomimimo.com 的登录会话"
+    login_hint = "请重新登录 platform.xiaomimimo.com 后更新 Cookie"
+    checkin_message = "小米 MiMo 控制台是充值余额（按量扣费），没有每日签到接口"
+    BASE = "https://platform.xiaomimimo.com"
+
+    def _headers(self, referer: str | None = None) -> dict:
+        return {"Cookie": self.cookie, "Referer": referer or (self.BASE + "/"),
+                "Accept": "application/json, text/plain, */*", "User-Agent": UA}
+
+    @staticmethod
+    def _data(body) -> dict:
+        if not isinstance(body, dict):
+            return {}
+        for env in ("data", "result"):
+            if isinstance(body.get(env), dict):
+                return body[env]
+        return body
+
+    @staticmethod
+    def _auth_lost(reply) -> bool:
+        return reply.status in (401, 403) or _is_redirect(reply.status)
+
+    def _profile(self) -> AdapterResult:
+        reply = self.send("GET", self.BASE + "/api/v1/userProfile", self._headers())
+        if self._auth_lost(reply):
+            lost = self._lost(f"小米 MiMo 会话已失效（HTTP {reply.status}）", str(reply.status))
+            return lost
+        if not reply.ok:
+            return AdapterResult(result="failed", code=str(reply.status),
+                                 message=f"小米 MiMo 接口失败（HTTP {reply.status}：{reply.error()}）")
+        data = self._data(reply.body)
+        uid = data.get("userId") or data.get("user_id") or data.get("id") or data.get("uid") or reply.dig("userId")
+        if uid is None or not str(uid).strip():
+            return AdapterResult(result="failed", code="no_uid",
+                                 message="小米 MiMo 用户信息响应缺少 userId（上游结构可能变化）")
+        name = str(data.get("userName") or data.get("user_name") or data.get("nickname") or data.get("name") or "").strip()
+        return AdapterResult(result="ok", message=f"登录态正常{('（' + name + '）') if name else ''}",
+                             detail={"uid": str(uid), "username": name})
+
+    def _probe(self) -> AdapterResult:
+        return self._profile()
+
+    def _balance(self) -> AdapterResult:
+        uid = ""
+        profile = self._profile()
+        if profile.result == "no_session":
+            return profile
+        if profile.result == "ok":
+            uid = str(profile.detail.get("uid") or "")
+        referer = f"{self.BASE}/console/balance" + (f"?userId={uid}" if uid else "")
+        reply = self.send("GET", self.BASE + "/api/v1/balance", self._headers(referer))
+        if self._auth_lost(reply):
+            return self._lost(f"小米 MiMo 会话已失效（HTTP {reply.status}）", str(reply.status))
+        if not reply.ok:
+            return AdapterResult(result="failed", code=str(reply.status),
+                                 message=f"小米 MiMo 余额查询失败（HTTP {reply.status}：{reply.error()}）")
+        data = self._data(reply.body)
+        body = reply.body if isinstance(reply.body, dict) else {}
+        value = None
+        for candidate in (data.get("availableBalance"), data.get("available_balance"), data.get("balance"),
+                          data.get("totalBalance"), data.get("total_balance"), data.get("cashBalance"),
+                          data.get("cash_balance"), data.get("amount"), body.get("balance")):
+            value = _num(candidate)
+            if value is not None:
+                break
+        if value is None:
+            return AdapterResult(result="failed", code="no_credits",
+                                 message="小米 MiMo 余额响应里没有可用余额字段（上游结构可能变化）")
+        cash = _num(data.get("cashBalance") if data.get("cashBalance") is not None
+                    else data.get("cash_balance", data.get("cash")))
+        voucher = _num(next((data.get(k) for k in ("giftBalance", "gift_balance", "voucherBalance",
+                                                    "voucher_balance", "voucher") if data.get(k) is not None), None))
+        points = int(round(value))
+        detail = {"points": points, "points_exact": value, "total_points": value, "used_points": None,
+                  "unit": "元"}
+        if cash is not None:
+            detail["cash"] = cash
+        if voucher is not None:
+            detail["voucher"] = voucher
+        message = f"余额查询成功：可用余额 {value:g} 元"
+        if cash is not None or voucher is not None:
+            parts = []
+            if cash is not None:
+                parts.append(f"充值 {cash:g}")
+            if voucher is not None:
+                parts.append(f"赠送 {voucher:g}")
+            if parts:
+                message += "（" + " / ".join(parts) + "）"
+        return AdapterResult(result="ok", points_before=points, points_after=points, message=message, detail=detail)
+
+
+# ---------------------------------------------------------------- LongCat
+
+class LongCatAdapter(SessionQuotaAdapter):
+    """LongCat（longcat.chat，美团）Token 资源包只读余额。
+
+    事实（longcatClient.js）：
+      POST /api/pay/quota/metering/token-packs/summary  body {}
+        → { code: 0, data: { currentLot: {...}|null, otherLots: [...] } }
+          每个 lot：remainingToken / totalToken / consumedToken / expireTime("YYYY-MM-DD HH:mm:ss", UTC+8)
+          / consumeOrder / grantCategory / source / status（缺省 ACTIVE）
+      GET /api/v1/user-current → { code: 0, data: { userId, email, name, loginStatus, ... } }
+    匿名实测（2026-12-22，假 Cookie）：summary → HTTP 401 {"code":401,"msg":"用户未登录，请先登录"}；
+    user-current → HTTP 200 {"code":0,"data":{...,"loginStatus":0,"userId":null,...}}（没登录时是 200 + 全空）。
+    """
+
+    platform_key = "longcat"
+    platform_name = "LongCat"
+    cookie_label = "longcat.chat 的登录会话"
+    login_hint = "请重新登录 longcat.chat 后更新 Cookie"
+    checkin_message = "LongCat 的 Token 资源包为购买 / 赠送发放，没有每日签到接口"
+    BASE = "https://longcat.chat"
+    _AUTH_CODES = ("401", "403")
+
+    def _headers(self) -> dict:
+        return {"Accept": "application/json, text/plain, */*", "Content-Type": "application/json",
+                "Cookie": self.cookie, "Referer": self.BASE + "/platform/usage", "Origin": self.BASE,
+                "x-requested-with": "XMLHttpRequest",
+                "m-appkey": "fe_com.sankuai.friday.longcat.platform",
+                "X-Client-Language": "zh", "User-Agent": UA}
+
+    @staticmethod
+    def _code_of(body) -> str:
+        return str(body.get("code")) if isinstance(body, dict) and body.get("code") is not None else ""
+
+    @staticmethod
+    def _lc_day(value) -> str:
+        """'YYYY-MM-DD HH:MM:SS'（按站点口径 UTC+8）→ 配置时区的 YYYY-MM-DD；解析不出给空串。"""
+        match = re.match(r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})", str(value or ""))
+        if not match:
+            return _day_of(value)
+        try:
+            stamp = datetime(*map(int, match.groups()), tzinfo=timezone(timedelta(hours=8)))
+            return stamp.astimezone(ZoneInfo(config.TIMEZONE)).date().isoformat()
+        except (ValueError, OverflowError):
+            return ""
+
+    def _probe(self) -> AdapterResult:
+        reply = self.send("GET", self.BASE + "/api/v1/user-current", self._headers())
+        if reply.status in (401, 403):
+            return self._lost(f"LongCat 会话已失效（HTTP {reply.status}）", str(reply.status))
+        if not reply.ok:
+            return AdapterResult(result="failed", code=str(reply.status),
+                                 message=f"LongCat 身份接口失败（HTTP {reply.status}：{reply.error()}）")
+        body = reply.dict
+        code = self._code_of(body)
+        if code in self._AUTH_CODES:
+            return self._lost(f"LongCat 未登录（code {code}）", code)
+        if code not in ("", "0"):
+            return AdapterResult(result="failed", code=code, message=f"LongCat 身份接口返回错误（code {code}）")
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        uid = data.get("userId") or data.get("uid")
+        email = data.get("email") or ""
+        name = data.get("name") or ""
+        login_status = data.get("loginStatus")
+        if (not uid and not email and not name) or str(login_status) == "0":
+            return self._lost("LongCat 未登录或会话已退出")
+        label = name or email
+        return AdapterResult(result="ok", message=f"登录态正常{('（' + str(label) + '）') if label else ''}",
+                             detail={"uid": str(uid or ""), "email": str(email), "username": str(name)})
+
+    def _balance(self) -> AdapterResult:
+        reply = self.send("POST", self.BASE + "/api/pay/quota/metering/token-packs/summary", self._headers(), {})
+        if reply.status in (401, 403):
+            return self._lost(f"LongCat 会话已失效（HTTP {reply.status}）", str(reply.status))
+        if not reply.ok:
+            return AdapterResult(result="failed", code=str(reply.status),
+                                 message=f"LongCat 资源包查询失败（HTTP {reply.status}：{reply.error()}）")
+        body = reply.dict
+        code = self._code_of(body)
+        if code in self._AUTH_CODES:
+            return self._lost(f"LongCat 未登录（code {code}）", code)
+        if code not in ("", "0"):
+            return AdapterResult(result="failed", code=code, message=f"LongCat 资源包接口返回错误（code {code}）")
+        data = body.get("data")
+        if not isinstance(data, dict):
+            return AdapterResult(result="failed", code="no_data", message="LongCat 资源包响应里没有 data（上游结构可能变化）")
+        lots: list[dict] = []
+        if isinstance(data.get("currentLot"), dict):
+            lots.append(data["currentLot"])
+        if isinstance(data.get("otherLots"), list):
+            lots.extend(x for x in data["otherLots"] if isinstance(x, dict))
+        packages: list[dict] = []
+        for item in lots:
+            if str(item.get("status") or "ACTIVE").upper() != "ACTIVE":
+                continue
+            remaining, total = _num(item.get("remainingToken")), _num(item.get("totalToken"))
+            if remaining is None or total is None:
+                continue
+            consumed = _num(item.get("consumedToken"))
+            try:
+                order = int(item.get("consumeOrder"))
+            except (TypeError, ValueError):
+                order = 99
+            packages.append({
+                "total": total, "left": remaining, "used": consumed if consumed is not None else 0.0,
+                "expire_at": self._lc_day(item.get("expireTime")), "start_at": "",
+                "package_type": str(item.get("grantCategory") or ""), "source": str(item.get("source") or ""),
+                "product": "", "unit": "Token", "status": "active" if remaining > 0 else "exhausted",
+                "_order": order})
+        packages.sort(key=lambda p: (p["_order"], p["expire_at"] or "9999-12-31"))
+        for p in packages:
+            p.pop("_order", None)
+        left_sum = sum(p["left"] for p in packages)
+        total_sum = sum(p["total"] for p in packages)
+        used_sum = sum(p["used"] for p in packages)
+        points = int(round(left_sum))
+        expiries = _expiry_groups(packages)
+        detail = {"points": points, "points_exact": round(left_sum, 2), "total_points": round(total_sum, 2),
+                  "used_points": round(used_sum, 2), "unit": "Token", "packages": packages,
+                  "expiries": expiries}
+        message = f"余额查询成功：Token 余额 {left_sum:g}" + (f"（{len(packages)} 个资源包）" if packages else "")
+        return AdapterResult(result="ok", points_before=points, points_after=points, message=message, detail=detail)
+
+
+# ---------------------------------------------------------------- Meoo 秒悟
+
+class MeooAdapter(SessionQuotaAdapter):
+    """Meoo 秒悟（meoo.com，阿里云）积分只读余额。
+
+    事实（meooClient.js）：
+      GET /api/v1/user/me          → { success: true, data: { user_id } }；未登录 data:null + redirectUrl
+      GET /api/mc/entitlement/get  → { success: true, data: { userPointInfo: { account: { availableBalance },
+                                     activeGrants: [{ sourceType, grantDetails: [{ remainingAmount, grantAmount,
+                                     effectiveDate, expiresDate }] }] }, planCode, benefits: [{ typeCode, quota }] } }
+      会话失效：HTTP 401/403 或 errCode / error.code / code ∈ NEED_LOGIN / LOGIN_INVALID / LOGIN_REQUIRED / NOT_LOGIN /
+      UNAUTHORIZED，或 data.need_login=true。
+    匿名实测（2026-12-22，假 Cookie）：user/me → HTTP 200 {"success":true,"data":null,"redirectUrl":…}；
+    entitlement/get → HTTP 401 {"success":false,"errCode":"NEED_LOGIN",…}。
+    **只读**：每日首登积分由 GET /api/mc/entitlement/init 触发（写接口），本适配器不调用、不代领。
+    """
+
+    platform_key = "meoo"
+    platform_name = "Meoo 秒悟"
+    cookie_label = "meoo.com 的登录会话"
+    login_hint = "请重新登录 meoo.com 后更新 Cookie"
+    checkin_message = "Meoo 的每日首登积分由网页登录触发（写接口），本适配器只读、不代领"
+    BASE = "https://meoo.com"
+    _AUTH_CODES = {"NEED_LOGIN", "LOGIN_INVALID", "LOGIN_REQUIRED", "NOT_LOGIN", "UNAUTHORIZED"}
+    _SOURCE_LABEL = {"DAILY_LOGIN": "每日首登", "INVITE_REWARD": "邀请奖励", "SUBSCRIPTION": "订阅"}
+
+    def _headers(self) -> dict:
+        return {"Cookie": self.cookie, "Referer": self.BASE + "/", "Origin": self.BASE,
+                "Accept": "application/json, text/plain, */*", "User-Agent": UA}
+
+    def _get(self, path: str):
+        """返回 (reply, data | None, 是否会话失效, 错误文案 | None)。"""
+        reply = self.send("GET", self.BASE + path, self._headers())
+        body = reply.body if isinstance(reply.body, dict) else None
+        code = ""
+        if body:
+            err = body.get("error") if isinstance(body.get("error"), dict) else {}
+            code = str(body.get("errCode") or err.get("code") or body.get("code") or "")
+        data = body.get("data") if body and isinstance(body.get("data"), dict) else None
+        need_login = bool(body and isinstance(body.get("data"), dict) and body["data"].get("need_login") is True)
+        if reply.status in (401, 403) or code in self._AUTH_CODES or need_login:
+            return reply, None, True, f"Meoo 会话已失效（{code or 'HTTP ' + str(reply.status)}）"
+        if not reply.ok:
+            return reply, None, False, f"Meoo 接口失败（HTTP {reply.status}：{reply.error()}）"
+        if body is None:
+            return reply, None, False, "Meoo 接口返回的不是 JSON 对象"
+        if body.get("success") is False:
+            message = str(body.get("errMsg") or body.get("message") or code or "success=false").strip()
+            return reply, None, False, f"Meoo 接口返回错误（{message}）"
+        if data is None:
+            # 未登录时 user/me 是 200 + data:null + redirectUrl；没有 redirectUrl 的 data:null 按结构异常处理
+            if body.get("redirectUrl"):
+                return reply, None, True, "Meoo 未登录（接口要求跳转登录页）"
+            return reply, {}, False, None
+        return reply, data, False, None
+
+    def _probe(self) -> AdapterResult:
+        _, data, lost, error = self._get("/api/v1/user/me")
+        if lost:
+            return self._lost(error)
+        if error:
+            return AdapterResult(result="failed", code="failed", message=error)
+        data = data or {}
+        uid = data.get("user_id") or data.get("userId") or data.get("open_id")
+        if uid is None or not str(uid).strip():
+            return AdapterResult(result="failed", code="no_uid", message="Meoo 用户信息响应缺少 user_id")
+        return AdapterResult(result="ok", message="登录态正常", detail={"uid": str(uid)})
+
+    def _balance(self) -> AdapterResult:
+        _, data, lost, error = self._get("/api/mc/entitlement/get")
+        if lost:
+            return self._lost(error)
+        if error:
+            return AdapterResult(result="failed", code="failed", message=error)
+        data = data or {}
+        upi = data.get("userPointInfo") if isinstance(data.get("userPointInfo"), dict) else {}
+        account = upi.get("account") if isinstance(upi.get("account"), dict) else {}
+        balance = _num(account.get("availableBalance"))
+        if balance is None:
+            return AdapterResult(result="failed", code="no_credits",
+                                 message="Meoo 权益响应里没有 availableBalance（上游结构可能变化）")
+        plan_code = str(data.get("planCode") or "").strip().lower()
+        daily_quota = None
+        if isinstance(data.get("benefits"), list):
+            for benefit in data["benefits"]:
+                if isinstance(benefit, dict) and benefit.get("typeCode") == "daily_login":
+                    daily_quota = _num(benefit.get("quota"))
+                    break
+        packages: list[dict] = []
+        for grant in upi.get("activeGrants") if isinstance(upi.get("activeGrants"), list) else []:
+            if not isinstance(grant, dict):
+                continue
+            source = str(grant.get("sourceType") or grant.get("source") or "")
+            details = grant.get("grantDetails") if isinstance(grant.get("grantDetails"), list) and grant["grantDetails"] else [grant]
+            for item in details:
+                if not isinstance(item, dict):
+                    continue
+                remaining = _num(next((item.get(k) for k in ("remainingAmount", "remaining", "availableAmount")
+                                       if item.get(k) is not None), None))
+                if remaining is None:
+                    continue
+                total = _num(next((item.get(k) for k in ("grantAmount", "amount", "totalAmount")
+                                   if item.get(k) is not None), None))
+                total = total if total is not None else remaining
+                packages.append({
+                    "total": total, "left": remaining, "used": round(max(total - remaining, 0.0), 2),
+                    "expire_at": _day_of(item.get("expiresDate") or item.get("expireDate")),
+                    "start_at": _day_of(item.get("effectiveDate")),
+                    "package_type": self._SOURCE_LABEL.get(source.upper(), "积分包"), "source": source,
+                    "product": "", "unit": "秒悟积分", "status": "active" if remaining > 0 else "exhausted"})
+        points = int(round(balance))
+        detail = {"points": points, "points_exact": balance, "used_points": 0, "unit": "秒悟积分",
+                  "is_subscribed": False, "packages": packages, "expiries": _expiry_groups(packages)}
+        if plan_code:
+            detail["plan"] = f"Meoo {plan_code}"
+        if daily_quota is not None:
+            detail["daily_login_quota"] = daily_quota
+        return AdapterResult(result="ok", points_before=points, points_after=points,
+                             message=f"余额查询成功：积分 {balance:g}", detail=detail)
+
+
+# ---------------------------------------------------------------- Token Harbor
+
+class TokenHarborAdapter(SessionQuotaAdapter):
+    """Token Harbor（tokenharbor.ai）只读免费额度：从 dashboard 页面 HTML 里读已用百分比与重置倒计时。
+
+    事实（cookieSites.js）：
+      GET /dashboard 要带浏览器形请求头（裸 UA 会被边缘节点喂空壳页）；登录后页面有 "Free allowance"，
+      或 Next.js SSR state 里有 userEmail。
+      「已用百分比」：/Free allowance[\\s\\S]*?(\\d+)%\\s*(?:used|of total)/i，兜底 /Free allowance[\\s\\S]*?(\\d+)%/i；
+      重置倒计时：/Resets?\\s+(?:in\\s+)?(?:(\\d+)\\s*[dD])?\\s*(?:(\\d+)\\s*[hH])?\\s*(?:(\\d+)\\s*[mM])?/i。
+    匿名实测（2026-12-22，假 Cookie）：GET /dashboard → HTTP 307 {"redirect":"/login?next=%2Fdashboard",…}
+    → 3xx 按会话失效处理。
+    余额口径：points = 剩余百分比（100 − 已用），detail.unit="%"；重置时间只放 detail.reset_at，不写 point_expiries
+    （重置不等于积分过期）。页面没带百分比（额度组件改成客户端渲染）时余额如实报失败，不编。
+    """
+
+    platform_key = "tokenharbor"
+    platform_name = "Token Harbor"
+    cookie_label = "tokenharbor.ai 的登录会话"
+    login_hint = "请重新登录 tokenharbor.ai 后更新 Cookie"
+    checkin_message = "Token Harbor 的免费额度按周期重置，没有每日签到接口"
+    BASE = "https://tokenharbor.ai"
+    _UA_MAC = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+               "Chrome/136.0.0.0 Safari/537.36")
+    _EMAIL_RE = re.compile(r"userEmail[\"\\]*:[\"\\]*[^\"\\,]+@[^\"\\,]+|[\w.+-]+@[\w-]+\.[\w.]+")
+    _USED_RE = re.compile(r"Free allowance[\s\S]*?(\d+)%\s*(?:used|of total)", re.I)
+    _ANY_PCT_RE = re.compile(r"Free allowance[\s\S]*?(\d+)%", re.I)
+    _RESET_RE = re.compile(r"Resets?\s+(?:in\s+)?(?:(\d+)\s*[dD])?\s*(?:(\d+)\s*[hH])?\s*(?:(\d+)\s*[mM])?", re.I)
+    _LOGIN_RE = re.compile(r"sign\s?in|log\s?in", re.I)
+
+    def _headers(self) -> dict:
+        return {"Cookie": self.cookie, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.5", "Referer": self.BASE + "/",
+                "Upgrade-Insecure-Requests": "1", "User-Agent": self._UA_MAC}
+
+    def _page(self):
+        reply = self.send("GET", self.BASE + "/dashboard", self._headers())
+        if reply.status in (401, 403) or _is_redirect(reply.status):
+            return reply, None, self._lost(f"Token Harbor 会话已失效（HTTP {reply.status}）", str(reply.status))
+        if not reply.ok:
+            return reply, None, AdapterResult(result="failed", code=str(reply.status),
+                                              message=f"Token Harbor 页面请求失败（HTTP {reply.status}：{reply.error()}）")
+        return reply, reply.text or "", None
+
+    @classmethod
+    def parse_used_percent(cls, html: str) -> int | None:
+        if "Free allowance" not in (html or ""):
+            return None
+        match = cls._USED_RE.search(html) or cls._ANY_PCT_RE.search(html)
+        if not match:
+            return None
+        try:
+            return max(0, min(int(match.group(1)), 100))
+        except ValueError:
+            return None
+
+    @classmethod
+    def parse_reset_offset(cls, html: str) -> timedelta | None:
+        match = cls._RESET_RE.search(html or "")
+        if not match or not any(match.groups()):
+            return None
+        days, hours, minutes = (int(g) if g else 0 for g in match.groups())
+        delta = timedelta(days=days, hours=hours, minutes=minutes)
+        return delta if delta.total_seconds() > 0 else None
+
+    def _probe(self) -> AdapterResult:
+        _, html, error = self._page()
+        if error:
+            return error
+        email_match = self._EMAIL_RE.search(html)
+        if "Free allowance" in html or email_match:
+            email = email_match.group(0)[-120:] if email_match else ""
+            detail = {"email": email} if "@" in email else {}
+            return AdapterResult(result="ok", message="登录态正常", detail=detail)
+        if self._LOGIN_RE.search(html):
+            return self._lost("Token Harbor 被重定向到登录页（会话已失效）")
+        return AdapterResult(result="failed", code="no_marker",
+                             message="Token Harbor 的 dashboard 页面里既没有 Free allowance 也没有 userEmail（页面可能改版）")
+
+    def _balance(self) -> AdapterResult:
+        _, html, error = self._page()
+        if error:
+            return error
+        used = self.parse_used_percent(html)
+        if used is None:
+            if self._LOGIN_RE.search(html) and "Free allowance" not in html:
+                return self._lost("Token Harbor 被重定向到登录页（会话已失效）")
+            return AdapterResult(result="failed", code="no_quota",
+                                 message="Token Harbor 页面里没找到 Free allowance 的百分比（可能改版，或额度组件改成了客户端渲染）")
+        remaining = 100 - used
+        detail = {"points": remaining, "points_exact": remaining, "used_percent": used,
+                  "remaining_percent": remaining, "unit": "%"}
+        delta = self.parse_reset_offset(html)
+        if delta:
+            detail["reset_at"] = (config.now() + delta).strftime("%Y-%m-%d %H:%M")
+        return AdapterResult(result="ok", points_before=remaining, points_after=remaining,
+                             message=f"余额查询成功：免费额度剩余 {remaining}%（已用 {used}%）", detail=detail)
+
+
+# ---------------------------------------------------------------- River AI
+
+class RiverAdapter(SessionQuotaAdapter):
+    """River AI（console.river.ai）只读 Billing 余额。
+
+    事实（riverClient.js）：
+      GET /api/billing/account（带会话 Cookie，同源自动带；Referer /billing）→ { data: { balance_usd, ... } }
+      （宽容：data / result / 平铺；balance_usd / balanceUsd / balance / available_balance_usd / availableBalance）
+    匿名实测（2026-12-22，假 Cookie）：→ HTTP 401 {"error":"unauthorized","message":"authentication required"}。
+    边界：参考实现还有一条「cookie 授予换 WorkOS access token 再重试」的刷新链（POST auth.console.river.ai
+    /user_management/authenticate）。WorkOS 刷新是单次轮换——兑换成功后旧会话 cookie 立即作废，必须把新的
+    Set-Cookie 原子落盘，否则会把用户还能用的会话弄坏。本适配器只做 cookie 直连，不兑换、不落盘新会话；
+    直连 401 就按会话失效提示重新登录。
+    """
+
+    platform_key = "river"
+    platform_name = "River AI"
+    cookie_label = "console.river.ai 的登录会话（WorkOS 会话 cookie）"
+    login_hint = "请在浏览器重新登录 console.river.ai 后更新 Cookie"
+    checkin_message = "River AI 的额度是储值余额（$25 免费额度），没有每日签到接口"
+    BASE = "https://console.river.ai"
+
+    def _headers(self) -> dict:
+        return {"Cookie": self.cookie, "Accept": "application/json, text/plain, */*",
+                "Referer": self.BASE + "/billing", "User-Agent": UA}
+
+    @staticmethod
+    def parse_balance(body) -> float | None:
+        if not isinstance(body, dict):
+            return None
+        data = {}
+        for env in ("data", "result"):
+            if isinstance(body.get(env), dict):
+                data = body[env]
+                break
+        if not data and not any(env in body for env in ("data", "result")):
+            data = body
+        for key in ("balance_usd", "balanceUsd", "balance", "available_balance_usd", "availableBalance"):
+            value = _num(data.get(key))
+            if value is not None:
+                return value
+        return _num(body.get("balance_usd"))
+
+    def _fetch(self):
+        reply = self.send("GET", self.BASE + "/api/billing/account", self._headers())
+        if reply.status in (401, 403):
+            return None, self._lost(f"River AI 会话已失效（HTTP {reply.status}）", str(reply.status))
+        if not reply.ok:
+            return None, AdapterResult(result="failed", code=str(reply.status),
+                                       message=f"River AI 余额查询失败（HTTP {reply.status}：{reply.error()}）")
+        value = self.parse_balance(reply.body)
+        if value is None:
+            return None, AdapterResult(result="failed", code="no_credits",
+                                       message="River AI 响应里没有 balance_usd（上游结构可能变化）")
+        return value, None
+
+    def _probe(self) -> AdapterResult:
+        value, error = self._fetch()
+        if error:
+            return error
+        points = int(round(value))
+        return AdapterResult(result="ok", message=f"登录态正常，Billing 余额 ${value:g}",
+                             detail={"points": points, "balance_usd": value})
+
+    def _balance(self) -> AdapterResult:
+        value, error = self._fetch()
+        if error:
+            return error
+        points = int(round(value))
+        detail = {"points": points, "points_exact": value, "total_points": value, "used_points": None,
+                  "unit": "美元"}
+        return AdapterResult(result="ok", points_before=points, points_after=points,
+                             message=f"余额查询成功：${value:g}", detail=detail)

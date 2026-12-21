@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "aiControl 会话导入",
-  "version": "1.0.0",
-  "description": "把当前站点（豆包 / 百度搭子 / ModelScope / 智谱清言）的登录 Cookie / Token 一键导入本机 aiControl 面板；只读当前站点会话，不向第三方发送。",
+  "version": "1.1.0",
+  "description": "把当前站点（豆包 / 百度搭子 / ModelScope / 智谱清言 / 小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI）的登录 Cookie / Token 一键导入本机 aiControl 面板；只读当前站点会话，不向第三方发送。",
   "permissions": ["cookies", "storage", "scripting", "activeTab"],
   "host_permissions": [
     "http://127.0.0.1/*",
@@ -10,7 +10,12 @@
     "https://*.doubao.com/*",
     "https://*.baidu.com/*",
     "https://*.modelscope.cn/*",
-    "https://*.chatglm.cn/*"
+    "https://*.chatglm.cn/*",
+    "https://*.xiaomimimo.com/*",
+    "https://*.longcat.chat/*",
+    "https://*.meoo.com/*",
+    "https://*.tokenharbor.ai/*",
+    "https://*.river.ai/*"
   ],
   "action": {
     "default_title": "导入到 aiControl",

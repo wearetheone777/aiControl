@@ -94,6 +94,72 @@
         if (deviceId) credential.device_id = deviceId;
         return { credential: credential, defaultAlias: '智谱清言（网页导入）' };
       }
+    },
+    // F07「会话即额度」站点：只读余额，凭据就是网页登录 Cookie（整串）
+    {
+      key: 'mimo',
+      name: '小米 MiMo',
+      defaultAlias: '小米 MiMo（网页导入）',
+      host: 'xiaomimimo.com',
+      cookieUrls: ['https://platform.xiaomimimo.com/'],
+      storageKeys: [],
+      capture: function (cookies) {
+        var header = cookieHeader(cookies);
+        if (!header) throw new Error('当前站点还没有可用的 Cookie，请先登录小米 MiMo 控制台');
+        return { credential: { cookie: header }, defaultAlias: '小米 MiMo（网页导入）' };
+      }
+    },
+    {
+      key: 'longcat',
+      name: 'LongCat',
+      defaultAlias: 'LongCat（网页导入）',
+      host: 'longcat.chat',
+      cookieUrls: ['https://longcat.chat/'],
+      storageKeys: [],
+      capture: function (cookies) {
+        var header = cookieHeader(cookies);
+        if (!header) throw new Error('当前站点还没有可用的 Cookie，请先登录 LongCat');
+        return { credential: { cookie: header }, defaultAlias: 'LongCat（网页导入）' };
+      }
+    },
+    {
+      key: 'meoo',
+      name: 'Meoo 秒悟',
+      defaultAlias: 'Meoo 秒悟（网页导入）',
+      host: 'meoo.com',
+      cookieUrls: ['https://meoo.com/'],
+      storageKeys: [],
+      capture: function (cookies) {
+        var header = cookieHeader(cookies);
+        if (!header) throw new Error('当前站点还没有可用的 Cookie，请先登录 meoo.com');
+        return { credential: { cookie: header }, defaultAlias: 'Meoo 秒悟（网页导入）' };
+      }
+    },
+    {
+      key: 'tokenharbor',
+      name: 'Token Harbor',
+      defaultAlias: 'Token Harbor（网页导入）',
+      host: 'tokenharbor.ai',
+      cookieUrls: ['https://tokenharbor.ai/'],
+      storageKeys: [],
+      capture: function (cookies) {
+        var header = cookieHeader(cookies);
+        if (!header) throw new Error('当前站点还没有可用的 Cookie，请先登录 Token Harbor');
+        return { credential: { cookie: header }, defaultAlias: 'Token Harbor（网页导入）' };
+      }
+    },
+    {
+      key: 'river',
+      name: 'River AI',
+      defaultAlias: 'River AI（网页导入）',
+      host: 'river.ai',
+      cookieUrls: ['https://console.river.ai/', 'https://auth.console.river.ai/', 'https://login.console.river.ai/'],
+      storageKeys: [],
+      capture: function (cookies) {
+        var header = cookieHeader(cookies);
+        if (!header) throw new Error('当前站点还没有可用的 Cookie，请先登录 console.river.ai');
+        return { credential: { cookie: header }, defaultAlias: 'River AI（网页导入）' };
+      }
     }
   ];
 

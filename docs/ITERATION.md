@@ -19,15 +19,16 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-22
-- 分支：`dev`，最新提交见 `git log -1`（第四十六轮：F02 补 本地抓包代理（MITM）+ 面板入口，详见第 5 节）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1614 项**
-- 本机复跑（2026-12-22 第四十六轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1606 passed / 8 failed**（退出码 1，0:04:29）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十六轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第四十七轮：F07 会话即额度站点只读适配器 + 扩展站点映射，详见第 5 节）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1628 项**
+- 本机复跑（2026-12-22 第四十七轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1620 passed / 8 failed**（退出码 1，0:04:29）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十七轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **F07「会话即额度」站点只读适配器 + 扩展站点映射** — P2 / M — 第四十七轮（2026-12-22）：`adapters/session_quota.py` 共用只读基类 + 小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI 五个适配器（Cookie 凭据、probe + balance、checkin 如实 unsupported、到期日进 expiries），扩展同步加五个站点 Cookie 导入。验收：`tests/test_session_quota.py` 14 项 + `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。未验证：无真实 Cookie；River 刷新兑换链未做。
 - [x] **F02 补 本地抓包代理（MITM）与面板入口** — P2 / M — 第四十六轮（2026-12-22）：`services/capture_proxy.py` 在 127.0.0.1 上起 HTTP 代理（CONNECT 隧道 + 本机 CA 现签站点证书解开 HTTPS，上游证书照常校验），把方法 / 地址 / 请求头 / 请求体 / 状态 / 响应体记进内存环形缓冲（静态资源与 OPTIONS 不计，可配主机名过滤与条数上限），`har()` 转成 HAR 交 `har_import.draft()` 出草稿；`api/capture.py` 7 个接口（均 `admin=True`）；「新建自定义平台」弹窗里加抓包区（开始 / 停止 / 刷新 / 清空 / 下载 CA / 生成草稿）+ 13 条英文 i18n。验收：`tests/test_capture_proxy.py` 7 项（含本机 HTTPS 假上游端到端抓包 → 草稿）、`tools/verify_capture_proxy.py` 13/13。未验证：没在真实浏览器 + 真实站点上把代理设过去抓过，CA 信任步骤只按常理给说明。
 
 - [x] **`gateway_enabled` 严格布尔** — P1 / S — 已修（2026-12-20，第九轮）：`PUT /api/gateway` / `gw.update` 收到字符串 `"false"` / `"0"`、数字、空串时，以前 `bool(value)` 会静默转成 True / False（脚本传字符串 `"false"` 本意是关，结果把网关打开了，非环回监听时就是对外暴露账号池）；现在只接受 JSON 布尔值，其余 422。面板发的本来就是真布尔。`tests/test_gateway.py` 的网关设置校验用例补了断言（不改测试数）。提交 `0b59afa`。
@@ -122,6 +123,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第四十七轮（2026-12-22 01:10 起，F07 会话即额度站点只读适配器 + 扩展站点映射）
+
+- 背景：用户说「继续开发」。4.1 队列已空；从 `FEATURE_BACKLOG.md` 挑 F07（Token Harbor / 小米 MiMo / River AI / ModelScope / LongCat / Meoo 等「会话即额度」站点）。通过 GitHub API 读参考仓库 techysy/CreditDaddy 的 `src/cookieSites.js`、`xiaomiMimoClient.js`、`longcatClient.js`、`meooClient.js`、`riverClient.js`（只取接口路径 / 请求头 / 字段名 / 判定规则事实，NOASSERTION 不复制代码），并对五个站点做了假 Cookie 的匿名实测。
+- 完成：
+  - `backend/app/adapters/session_quota.py`（新）：`SessionQuotaAdapter` 基类（`capabilities=("probe","balance")`、`checkin()` 返回 unsupported、`cookie` 凭据、`_lost()` 统一 no_session 文案、`_expiry_groups()` 按到期日合并）；五个适配器——`MiMoAdapter`（`/api/v1/userProfile` → `/api/v1/balance`，充值 / 赠送余额，元；302/3xx 也算会话失效）、`LongCatAdapter`（`/api/v1/user-current` 判登录（`loginStatus=0` / 全空 → no_session）；`POST /api/pay/quota/metering/token-packs/summary` 收 `currentLot` + `otherLots`，ACTIVE 过滤、按 `consumeOrder` 排、`expireTime`(UTC+8) 转配置时区日期，产出积分包 + `expiries`）、`MeooAdapter`（`/api/v1/user/me` 判登录（200+data:null+redirectUrl → no_session）；`/api/mc/entitlement/get` 取 `userPointInfo.account.availableBalance`、`activeGrants` 拍平为积分包（`DAILY_LOGIN/INVITE_REWARD/SUBSCRIPTION` 标签、9999 年占位到期日丢弃）、`benefits[daily_login].quota`、`planCode`；不调用 `entitlement/init` 写接口）、`TokenHarborAdapter`（`/dashboard` HTML：`Free allowance` 已用百分比（两条正则）→ 余额按剩余 % 记（`unit="%"`），`Resets in …` 只放 `detail.reset_at`；浏览器形头（Mac Chrome UA）；307/登录页 → no_session；只有 `Free allowance` 没有百分比时探针 ok、余额 failed `no_quota`）、`RiverAdapter`（`/api/billing/account` 带 Cookie 直连，`balance_usd` → 美元余额；不做 WorkOS 刷新兑换，401 提示重新登录）。
+  - `registry.py` 新增 `mimo / longcat / meoo / tokenharbor / river` 五条（tier A、只读 editions、`fields` 只有 `cookie`、note 写明只读 / 到期 / 不代领 / 不续期）；`factory.py` REAL_ADAPTERS 登记；`aicontrol-backend.spec` 登记 `app.adapters.session_quota`。
+  - 扩展（F105）：`extension/core.js` PLATFORMS 加 5 个 Cookie 站点（River 读 console/auth/login 三个子域），`manifest.json` 升 1.1.0 并加 5 条 host 权限，`popup.js` 支持列表更新，`extension/README.md` 同步。
+  - 测试 `backend/tests/test_session_quota.py`（新）14 项：各站点 probe / balance / 鉴权失败（含匿名实测形态：MiMo 302、LongCat 401 `code:401` 与 user-current 200 全空、Meoo 401 NEED_LOGIN 与 user/me 200+null、TokenHarbor 307 与登录页、River 401）、LongCat 包排序 / 过期过滤 / `expiries`、Meoo 占位到期日剔除、TokenHarbor 百分比两条正则与重置解析、五站 checkin 不发请求且 unsupported、缺 cookie 报 no_credential、LongCat `points_detail()` 走 packages/expiries；`tests/test_extension.py` 扩到 9 站点。
+- 匿名实测（假 Cookie，2026-12-22）：小米 MiMo 两个接口 302 text/html；LongCat summary 401 `{"code":401,"msg":"用户未登录，请先登录"}`、user-current 200 `code:0` 且 `loginStatus:0`；Meoo user/me 200 `data:null`+redirectUrl、entitlement/get 401 `errCode:NEED_LOGIN`；River billing 401 `authentication required`；Token Harbor dashboard 307 `{"redirect":"/login?next=%2Fdashboard"}`。
+- 验证证据：`tests/test_session_quota.py tests/test_extension.py tests/test_i18n.py tests/test_adapters.py tests/test_p1.py -q` → 143 passed；`tools/verify_extension.py` → 9/9；全量 `python -m pytest tests -q` → **1620 passed / 8 failed**（8 条均为宿主沙箱权限限制），共 1628 项。README（已接入 20 个平台、测试数）、BACKLOG F07 / F105、REAL-WORLD（第 110 条 + 平台表 + 未验证）已同步。
+- 未验证 / 遗留：① 没有真实 Cookie，五个站点的 200 响应与字段形状只来自参考实现与回放（匿名只核对了失败形态）；② River 的 WorkOS 刷新兑换（cookie 授予 → access token）与 `token` Bearer 通道未做——单次轮换需原子落盘新会话，怕把用户还能用的会话弄坏；③ Token Harbor 配额组件若只在客户端渲染，余额会如实报 `no_quota`；④ 扩展只在存根 chrome API 的冒烟里跑过，没在真 Chrome 里对新站点读 Cookie。
+- 下一轮计划：4.1 已清空；F07 可继续接 CrowLLM / 办公小浣熊 / WPS 灵犀等参考实现里的其它 Cookie 站点（需先确认参考事实）；或等用户指定。
 
 ### 第四十六轮（2026-12-22 00:55 起，F02 补 本地抓包代理（MITM）+ 新建自定义平台弹窗入口）
 
@@ -825,6 +839,8 @@
 
 - **D43（2026-12-21）** F105 做 Chrome MV3 扩展而不是油猴脚本：油猴脚本读不到 HttpOnly Cookie，而豆包 / 百度搭子等会话 Cookie 是 HttpOnly；扩展权限只取 `cookies / storage / scripting / activeTab`，host_permissions 只列本机面板与四个站点域名，不加载远程脚本；弹窗只从当前站点读 Cookie / localStorage 里的设备号，用现成 `POST /api/accounts` 建号（`credential_ref` 传凭据 JSON 字符串，可选面板令牌），不加新后端接口；只映射豆包 / 百度搭子 / ModelScope / 智谱清言，其它站点禁用并提示；真实 Chrome 扩展环境加载未验证。
 - **D44（2026-12-22）** F02 补的本地抓包代理（MITM）：只绑 127.0.0.1、全部接口 `admin=True`；本机 CA 落数据目录 `capture-ca/`（EC P-256，站点证书现签 30 天、不落库不写日志），抓到的流量只在内存环形缓冲里（默认 200 条、可配 1–1000，静态资源与 OPTIONS 不计，可按主机名后缀过滤），停掉 / 清空 / 退出即失；上游证书照常校验（校验不过回 502，`verify_upstream=False` 只给测试用）；草稿复用 `har_import.draft()`，凭据换成占位符，不另写一套猜测；每条 CONNECT 隧道只处理一个请求（响应带 `Connection: close`），不宣告 h2（浏览器回退 HTTP/1.1）；不做自动安装 CA 到系统信任库，只在面板提示里给步骤。
+
+- **D45（2026-12-22）** F07 会话即额度站点只读适配器：统一 `SessionQuotaAdapter`（capabilities 只有 probe / balance，checkin 一律 unsupported 且不发请求，凭据只有 `cookie` 整串，不做任何写接口——包括 Meoo 的 `entitlement/init` 每日首登代领）；HTTP 3xx 也算会话失效（匿名实测 MiMo 302、TokenHarbor 307 重定向登录）；LongCat 未登录时 `user-current` 是 200 + `loginStatus:0` 全空、Meoo `user/me` 是 200 + `data:null`+`redirectUrl`，都要单独判成 no_session；到期日只取平台给的（LongCat `expireTime` 按 UTC+8 转配置时区日期、Meoo 丢弃 9999 年占位），Token Harbor 的重置倒计时不是积分过期、不写 `point_expiries`；金额类余额（MiMo 元 / River 美元）`points` 取整记主单位、`points_exact` 保留两位；River 的 WorkOS 单次轮换刷新链不做，避免未原子落盘就把用户会话弄失效。
 
 ## 7. 已知坑（踩过的，别再踩）
 

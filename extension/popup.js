@@ -93,7 +93,7 @@
     window.__aicPopup = { tab: tab, platform: platform };
     if (!platform) {
       $('site').textContent = '当前站点暂不支持';
-      $('hint').textContent = '支持：豆包 / 百度搭子 / ModelScope / 智谱清言';
+      $('hint').textContent = '支持：豆包 / 百度搭子 / ModelScope / 智谱清言 / 小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI';
       $('capture').disabled = true;
       $('alias').disabled = true;
       return;
