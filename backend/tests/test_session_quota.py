@@ -495,3 +495,24 @@ def test_new_two_registrations():
         "probe", "checkin", "balance")
     assert get_adapter("xiaohuanxiong", credential=json.dumps({"cookie": "raccoon_token=x"}),
                        transport=Fake({})).capabilities == ("probe", "balance")
+
+
+def test_xiaohuanxiong_local_import_reads_desktop_client_auth(tmp_path, monkeypatch):
+    """商汤小浣熊桌面客户端（@raccoonoffice-desktop）的 ~/.office-raccoon/agent/config/auth.json 导入。"""
+    from app.adapters import local
+    auth = tmp_path / ".office-raccoon" / "agent" / "config" / "auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text(json.dumps({"access_token": "eyJ.a.b", "office_identity": "personal"}), encoding="utf-8")
+    monkeypatch.setattr(local, "_raccoon_desktop_auth_file", lambda: auth)
+    items = local.scan("xiaohuanxiong")
+    assert [(i["ready"], i["label"], i["source"]) for i in items] == [
+        (True, "商汤小浣熊（桌面客户端）", str(auth))]
+    cred_json, edition, label = local.credential_for("xiaohuanxiong", str(auth))
+    cred = json.loads(cred_json)
+    assert cred["cookie"] == "raccoon_token=eyJ.a.b" and cred["edition"] == "cn" and edition == "cn"
+    assert registry.PLATFORMS["xiaohuanxiong"]["local_import"] is True
+    auth.write_text(json.dumps({"office_identity": "personal"}), encoding="utf-8")
+    bad = local.scan("xiaohuanxiong")[0]
+    assert bad["ready"] is False and "access_token" in bad["error"]
+    monkeypatch.setattr(local, "_raccoon_desktop_auth_file", lambda: tmp_path / "nope" / "auth.json")
+    assert local.scan("xiaohuanxiong") == []

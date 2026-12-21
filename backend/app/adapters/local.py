@@ -48,7 +48,8 @@ class LocalImportError(Exception):
         self.key_id = key_id
 
 
-PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "doubao", "youdao", "minimax", "qwenwork")
+PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "doubao", "youdao", "minimax", "qwenwork", "xiaohuanxiong",
+             "officeace")
 DUMATE_COOKIE_HOST = "console.bce.baidu.com"
 DUMATE_CSRF_COOKIE = "bce-user-info"
 
@@ -910,6 +911,84 @@ def read_qwenwork(root: Path, edition: str | None = None) -> dict:
     return cred
 
 
+# ---------------------------------------------------------------- 商汤小浣熊（桌面客户端）
+_RACCOON_DESKTOP_AUTH = (".office-raccoon", "agent", "config", "auth.json")
+
+
+def _raccoon_desktop_auth_file() -> Path:
+    """商汤小浣熊桌面客户端（@raccoonoffice-desktop）落盘的登录态：~/.office-raccoon/agent/config/auth.json。"""
+    return Path.home().joinpath(*_RACCOON_DESKTOP_AUTH)
+
+
+def read_raccoon_desktop(path: Path | None = None) -> dict:
+    """桌面客户端的 auth.json 里是 agent 用的 access_token（JWT，iss=xiaohuanxiong.com/iam）+ office_identity。
+
+    和网页 Cookie 里的 raccoon_token 是同一套 Bearer 令牌，适配器直接吃 cookie 形式。
+    """
+    source = Path(path) if path else _raccoon_desktop_auth_file()
+    data = _read_json(source)
+    if not isinstance(data, dict):
+        raise LocalImportError("auth.json 不是 JSON 对象")
+    token = pick(data, "access_token", "accessToken", "token")
+    if not token:
+        raise LocalImportError("商汤小浣熊客户端的 auth.json 里没有 access_token，请先在客户端登录")
+    cred = {"cookie": f"raccoon_token={token}", "edition": "cn"}
+    if identity := pick(data, "office_identity"):
+        cred["office_identity"] = identity
+    cred["_label"] = "商汤小浣熊（桌面客户端）"
+    return cred
+
+
+# ---------------------------------------------------------------- OfficeAce（桌面客户端）
+_OFFICEACE_SESSION = (".office-claw", "session.cookie")
+
+
+def _officeace_session_file() -> Path:
+    """OfficeAce 桌面端本地会话：~/.office-claw/session.cookie（"OC-DPAPI-1" + base64 DPAPI 密文）。"""
+    return Path.home().joinpath(*_OFFICEACE_SESSION)
+
+
+def read_officeace_session(path: Path | None = None) -> dict:
+    source = Path(path) if path else _officeace_session_file()
+    try:
+        text = source.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        raise LocalImportError(f"读不到 OfficeAce 会话文件（{type(e).__name__}）") from None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise LocalImportError("OfficeAce 会话文件为空，请先打开客户端登录")
+    payload = "".join(lines[1:]) if lines[0].startswith("OC-DPAPI-") else "".join(lines)
+    try:
+        blob = base64.b64decode(payload)
+    except (ValueError, TypeError):
+        raise LocalImportError("OfficeAce 会话文件编码异常") from None
+    if blob[:4] != b"\x01\x00\x00\x00":
+        # DPAPI blob 以 01 00 00 00 开头（data 段）；不是的话按明文 JSON 试一次
+        try:
+            obj = json.loads(payload)
+            blob = b""
+        except ValueError:
+            raise LocalImportError("OfficeAce 会话文件格式无法识别") from None
+    else:
+        try:
+            plain = _dpapi_unprotect(blob).decode("utf-8")
+            obj = json.loads(plain)
+        except LocalImportError:
+            raise
+        except Exception as e:
+            raise LocalImportError(f"解密 OfficeAce 会话失败（{type(e).__name__}），请在客户端重新登录") from None
+    if not isinstance(obj, dict):
+        raise LocalImportError("OfficeAce 会话内容不是 JSON 对象")
+    sid = str(obj.get("value") or obj.get("oc_sid") or "").strip()
+    if not sid:
+        raise LocalImportError("OfficeAce 会话里没有 oc_sid，请先打开客户端登录")
+    cred = {"cookie": f"oc_sid={sid}", "edition": "cn"}
+    if isinstance(obj.get("expires"), (int, float)) and not isinstance(obj.get("expires"), bool):
+        cred["expiresAt"] = obj["expires"]
+    cred["_label"] = "OfficeAce（桌面客户端）"
+    return cred
+
+
 def _candidates(platform: str) -> list[tuple]:
     """(版本, 显示名, 来源标识, 读取函数)。来源标识用于导入时按同一个文件再读一遍。"""
     if platform == "trae":
@@ -943,6 +1022,12 @@ def _candidates(platform: str) -> list[tuple]:
                  (lambda root=root, edition=edition: read_qwenwork(root, edition)))
                 for edition, root in qwenwork_roots()
                 if any((root / name).is_file() for name in _QWENWORK_AUTH_FILES)]
+    if platform == "xiaohuanxiong":
+        auth = _raccoon_desktop_auth_file()
+        return [("cn", "商汤小浣熊（桌面客户端）", str(auth), read_raccoon_desktop)] if auth.is_file() else []
+    if platform == "officeace":
+        session = _officeace_session_file()
+        return [("cn", "OfficeAce（桌面客户端）", str(session), read_officeace_session)] if session.is_file() else []
     raise LocalImportError(f"{platform} 不支持从本机客户端导入")
 
 

@@ -225,10 +225,21 @@ PLATFORMS: dict[str, dict] = {
     "xiaohuanxiong": {
         "name": "办公小浣熊", "verified": True, "tier": "A", "channel": "http", "editions": _CN_READONLY,
         "note": "只读：积分余额与四桶构成（每日 / 每月 / 奖励 / 加油包）；每日签到需要阿里云滑块验证码，本适配器只读、不代领；"
-                "失效请重新登录 office.xiaohuanxiong.com 后更新 Cookie（含 raccoon_token）",
-        "local_import": False,
+                "失效请重新登录 office.xiaohuanxiong.com 后更新 Cookie（含 raccoon_token）；"
+                "可从本机商汤小浣熊桌面客户端导入登录态（~/.office-raccoon/agent/config/auth.json）",
+        "local_import": True,
         "fields": [
             {"key": "cookie", "label": "Cookie（office.xiaohuanxiong.com 的登录会话，含 raccoon_token）", "secret": True,
+             "required": True, "wide": True},
+        ],
+    },
+    "officeace": {
+        "name": "OfficeAce", "verified": True, "tier": "A", "channel": "http", "editions": _CN_READONLY,
+        "note": "只读：订阅积分（总额 / 已用 / 剩余 + 赠送积分包与到期日）与套餐；积分接口挂在 OfficeAce 桌面端本地服务"
+                "（https://127.0.0.1:3004，需要客户端在运行），登录态从 ~/.office-claw/session.cookie 导入；没有每日签到",
+        "local_import": True,
+        "fields": [
+            {"key": "cookie", "label": "Cookie（OfficeAce 本地会话 oc_sid=…）", "secret": True,
              "required": True, "wide": True},
         ],
     },

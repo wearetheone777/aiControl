@@ -664,9 +664,15 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 
 121. **千问办公 QwenWork 本机登录态导入 + 真实实测（第五十一轮补充，2026-12-22）**：客户端 `%APPDATA%\QwenWorkCN`（国内）/ `QwenWork`（国际）的 `auth-v2.dat` 用同 Chromium `Local State` os_crypt 密钥（DPAPI）AES-256-GCM 解密可得 token/refreshToken/expiresAt/user；`local.read_qwenwork()` + `qwenwork` 本地导入（registry `local_import=True`）。真实导入 #39（国内 150qianwenwork，个人免费版，**286.74 → 287 积分**）、#40（国际 gugeqianwen，Free，0 积分），probe/balance 均 ok。`tests/test_qwenwork.py` +1。未验证：auth-v2 在客户端中被轮换后需重新导入（适配器不续期，按设计）。
 
+122. **商汤小浣熊桌面客户端导入（第五十一轮补充，2026-12-22）**：桌面端 `@raccoonoffice-desktop`（`C://Program Files\@raccoonoffice-desktop`）登录态在 `~/.office-raccoon/agent/config/auth.json`：`access_token` 为 JWT（iss `xiaohuanxiong.com/iam`，exp 715h，dec 后真实有效）、`office_identity=personal`。`local.read_raccoon_desktop` 转成 `cookie: raccoon_token=<token>`；真实导入 #41：probe ok（用户名 150手机）、**12271 积分**（每日 1796 / 每月 0 / 奖励 10475 / 加油包 0）。`tests/test_session_quota.py` +1。未验证：桌面端 token 过期后需重新从客户端导入（适配器不续期，按设计）；网页端签到（滑块）仍未做。
+
+123. **OfficeAce 只读积分真实实测（第五十一轮补充，2026-12-22）**：`OfficeAce`（Windows 客户端 1.11.0，`%LOCALAPPDATA%\Programs\OfficeAce`，OfficeClaw）的积分挂在本地服务 `https://127.0.0.1:3004/api/subscription/current`（前端 3003，自签证书，Cookie `oc_sid` 来自 `~/.office-claw/session.cookie`：`OC-DPAPI-1` + DPAPI 密文 `{value, expires}`）。实测（临时经 `OFFICE_CLAW_BUNDLED_DISTRIBUTIONS_JSON` 注入 app.asar 内置 `distributions/default.json` 拉起 `OfficeAceServiceHost.exe`，测完已杀进程）：`{planName 个人体验版, tier trial, status active, expiresAt 2027-01-17, totalCredits 350, usedCredits 19.765119, bonusSkus[每日签到有礼 50 到期 2026-12-22 / 新用户专属福利 300 已用 19.765 到期 2027-01-16]}` → 余额 **330.23（面板 330）**。已实现 `adapters/officeace.py`（只读；未开本地服务 → `service_down`）+ `local.read_officeace_session` 导入，账号 #42 入库；`tests/test_officeace.py` 4 项。未验证 / 局限：安装目录本身缺 `distributions/default.json`（独立启动服务宿主会 fatal，需客户端启动时注入；未改用户安装目录）；`claim-bonus`（客户端小时级自动领）不代调；直连上游 `api.office-claw.com` 在本机 TLS 握手失败。
+
+124. **Marvis（腾讯 Marvis 1.60.3800.92）评估：未接入（第五十一轮补充，2026-12-22）**：`C://Program Files\Tencent\Marvis\Application\1.60.3800.92\resources\app.asar` 中「积分 / 签到 / 额度 / credits」出现 0 次（「剩余 / 次数 / 订阅」仅磁盘空间 / 事件订阅 / 弹窗次数等无关文案），登录态 `%APPDATA%\Tencent\Marvis\electron_data\marvis-login-state.json` 为二进制加密；没有积分、余额或签到可接，按非积分平台处理。
+
 ## 还没验证
 
-- 本机已装但尚未接入 aiControl 的客户端：ZCode（适配器已有，本机凭据 `enc:v2:os:` 由 OS 密钥环加密，未解）、Kimi Code（客户端包里没有额度接口事实，registry 仅占位）；ChatGPT / Claude 桌面端、飞书、VS Code、Orca、CloudCLI、DSH NEXT、Motty、OfficeAce、Marvis、CreditDaddy、Magpie 不是已支持平台或非积分平台；商汤小浣熊本机只有浏览器访客态（适配器支持手动 Cookie）。
+- 本机已装但尚未接入 aiControl 的客户端：ZCode（适配器已有，本机凭据 `enc:v2:os:` 由 OS 密钥环加密，未解）、Kimi Code（客户端包里没有额度接口事实，registry 仅占位）；ChatGPT / Claude 桌面端、飞书、VS Code、Orca、CloudCLI、DSH NEXT、Motty、CreditDaddy、Magpie 不是已支持平台或非积分平台；OfficeAce 需本地服务在运行（且本机安装缺 distributions/default.json）；Marvis 无积分体系（第 124 条）；商汤小浣熊桌面客户端已接（第 122 条，浏览器访客态不再相关）。
 - 豆包的签到成功路径：本机豆包工作导入、只读探测通过，浏览器点击通道也能打开活动页并点到原生「立即签到」按钮，但平台返回「签到失败，请稍后重试」/ `710010702`；需要等风控解除或换个账号再验证一次成功回执。
 - WorkBuddy 成长中心的真实写路径（已完成任务奖励领取 / 能量开 Buddy 盲盒 / 连登兑换）：账号 #5 国际版当前没有可领项与能量/机会；国际版没有接单接口。国内版账号 #6 登录态 401，需重新登录后联调。
 - 通知渠道真实发送（邮件 / 飞书 / 企业微信等）：本机 `settings` 里 `feishu_webhook` / SMTP 均为空，没有真实渠道凭据；只能验证到本地接收端与格式回放。

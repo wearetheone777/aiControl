@@ -24,6 +24,7 @@ from .codearts import CodeArtsAdapter
 from .modelscope import ModelScopeAdapter
 from .catpaw import CatPawAdapter
 from .qwenwork import QwenWorkAdapter
+from .officeace import OfficeAceAdapter
 from .mirasim import MirasimAdapter
 from .loomy import LoomyAdapter
 from .zcode import ZCodeAdapter
@@ -53,6 +54,7 @@ REAL_ADAPTERS: dict[str, type[BaseAdapter]] = {
     RiverAdapter.platform_key: RiverAdapter,
     XiaoHuanXiongAdapter.platform_key: XiaoHuanXiongAdapter,
     LingxiAdapter.platform_key: LingxiAdapter,
+    OfficeAceAdapter.platform_key: OfficeAceAdapter,
 }
 
 
