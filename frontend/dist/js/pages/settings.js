@@ -545,8 +545,8 @@ function autoBackupBox() {
       <thead><tr><th>自动备份文件</th><th>大小</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}`;
 }
 
-// F104 云端同步：把口令加密的备份传到自己的 WebDAV，另一台设备填同样的地址和同步口令就能列出并还原。
-// 配置随页面加载；云端文件列表要连 WebDAV，只在点「刷新列表」或同步之后才取。
+// F104 云端同步：把口令加密的备份传到自己的 WebDAV / S3 兼容对象存储，另一台设备填同样的地址和同步口令就能列出并还原。
+// 配置随页面加载；云端文件列表要连远端，只在点「刷新列表」或同步之后才取。
 let _syncConfig = null;
 let _syncFiles = null;
 
@@ -560,6 +560,7 @@ function syncSecret(id, label, isSet) {
 
 function syncBox() {
   const c = _syncConfig || {};
+  const backend = c.backend === 's3' ? 's3' : 'webdav';
   const rows = (_syncFiles || []).map(f => `<tr>
       <td><b>${esc(f.filename)}</b></td>
       <td class="num muted">${f.size ? (f.size / 1024).toFixed(1) + ' KB' : '—'}</td>
@@ -568,14 +569,28 @@ function syncBox() {
   const last = c.last_at
     ? `上次同步：${esc(String(c.last_at).replace('T', ' ').slice(0, 16))} · ${esc(c.last_result || '')}`
     : '还没有同步过';
-  return `<div class="section-h"><span>云端同步（WebDAV）</span></div>
-    <p class="hint">每天自动备份之后，再把一份口令加密的备份上传到你自己的 WebDAV 目录（网盘、NAS 都支持这个协议）。换一台设备填同样的地址和同步口令，就能在下面列出云端的备份并还原。只动自己上传的 aicontrol-sync- 开头的文件，目录里的其它东西不读不删。</p>
+  return `<div class="section-h"><span>云端同步（WebDAV / S3）</span></div>
+    <p class="hint">每天自动备份之后，再把一份口令加密的备份上传到自己的 WebDAV 目录或 S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS）。换一台设备填同样的地址和同步口令，就能在下面列出云端的备份并还原。只动自己上传的 aicontrol-sync- 开头的文件，别的东西不读不删。</p>
     <div class="form-grid">
+      <label class="field">同步后端<select id="sync-backend">
+        <option value="webdav"${backend === 'webdav' ? ' selected' : ''}>WebDAV（网盘 / NAS）</option>
+        <option value="s3"${backend === 's3' ? ' selected' : ''}>S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS）</option></select></label>
+      ${syncSecret('sync-passphrase', '同步口令（加密云端备份，换设备还原时要用）', c.passphrase_set)}
+      <label class="field">云端保留最近几份<input id="sync-keep" type="number" min="1" max="60" step="1" value="${c.keep || 10}"></label>
+    </div>
+    <div class="form-grid" data-sync-pane="webdav"${backend === 's3' ? ' hidden' : ''}>
       <label class="field">WebDAV 目录地址<input id="sync-url" value="${esc(c.url || '')}" placeholder="https://dav.example.com/dav/aicontrol/" autocomplete="off"></label>
       <label class="field">WebDAV 账号（没有就留空）<input id="sync-username" value="${esc(c.username || '')}" autocomplete="off"></label>
       ${syncSecret('sync-password', 'WebDAV 密码', c.password_set)}
-      ${syncSecret('sync-passphrase', '同步口令（加密云端备份，换设备还原时要用）', c.passphrase_set)}
-      <label class="field">云端保留最近几份<input id="sync-keep" type="number" min="1" max="60" step="1" value="${c.keep || 10}"></label>
+    </div>
+    <div class="form-grid" data-sync-pane="s3"${backend === 's3' ? '' : ' hidden'}>
+      <label class="field">S3 端点地址<input id="s3-endpoint" value="${esc(c.endpoint || '')}" placeholder="https://s3.us-east-1.amazonaws.com" autocomplete="off"></label>
+      <label class="field">存储桶（Bucket）<input id="s3-bucket" value="${esc(c.bucket || '')}" placeholder="my-bucket" autocomplete="off"></label>
+      <label class="field">区域（Region）<input id="s3-region" value="${esc(c.region || 'us-east-1')}" placeholder="us-east-1" autocomplete="off"></label>
+      <label class="field">对象前缀（可选）<input id="s3-prefix" value="${esc(c.prefix || '')}" placeholder="aicontrol/" autocomplete="off"></label>
+      <label class="field">Access Key<input id="s3-access-key" value="${esc(c.access_key || '')}" autocomplete="off"></label>
+      ${syncSecret('s3-secret-key', 'Secret Key', c.secret_key_set)}
+      <label class="check"><input type="checkbox" id="s3-path-style"${c.path_style !== false ? ' checked' : ''}><span>路径风格（Path-style：MinIO / R2 勾上；AWS 新桶可取消改虚拟主机风格）</span></label>
     </div>
     <div class="form-foot" style="margin-top:8px"><span class="hint">${last}</span>
       <span style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
@@ -593,15 +608,29 @@ function syncBox() {
       : `<p class="hint" style="margin-top:8px">云端目录里还没有同步备份。</p>`) : ''}`;
 }
 
-// 「云端同步」卡片里的表单值：地址、账号，以及填了的密码 / 同步口令（留空 = 沿用已保存的，不传）
+// 「云端同步」卡片里的表单值：后端、地址 / 端点 / 桶，以及填了的密码 / 密钥 / 同步口令（留空 = 沿用已保存的，不传）
 function syncForm() {
   const val = id => (document.getElementById(id)?.value || '').trim();
-  const body = { sync_url: val('sync-url'), sync_username: val('sync-username') };
-  for (const [id, key] of [['sync-password', 'sync_password'], ['sync-passphrase', 'sync_passphrase']]) {
+  const body = { sync_backend: val('sync-backend') || 'webdav',
+    sync_url: val('sync-url'), sync_username: val('sync-username'),
+    s3_endpoint: val('s3-endpoint'), s3_bucket: val('s3-bucket'), s3_region: val('s3-region'),
+    s3_prefix: val('s3-prefix'), s3_access_key: val('s3-access-key'),
+    s3_path_style: document.getElementById('s3-path-style')?.checked !== false };
+  for (const [id, key] of [['sync-password', 'sync_password'], ['sync-passphrase', 'sync_passphrase'],
+                           ['s3-secret-key', 's3_secret_key']]) {
     if (val(id)) body[key] = val(id);
   }
   return body;
 }
+
+// 切换「同步后端」：WebDAV / S3 两组输入框互换显示（不整页重绘，页面里已填的值保留）
+document.addEventListener('change', e => {
+  if (!e.target || e.target.id !== 'sync-backend') return;
+  const s3 = e.target.value === 's3';
+  document.querySelectorAll('[data-sync-pane]').forEach(pane => {
+    pane.hidden = (pane.dataset.syncPane === 's3') !== s3;
+  });
+});
 
 async function loadSyncFiles() {
   _syncFiles = (await API.syncList()).data.files;

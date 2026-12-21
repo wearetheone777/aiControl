@@ -1,7 +1,7 @@
-"""F104 云端同步（WebDAV）API：配置、测试连接、立即同步、列出云端备份、从云端还原。
+"""F104 云端同步（WebDAV / S3 兼容对象存储）API：配置、测试连接、立即同步、列出云端备份、从云端还原。
 
 多用户模式下只有管理员能用（同步设置是这台设备的配置，同步的是整库）；每次改动、上传、还原都进审计。
-同步口令和 WebDAV 密码只写不读：GET 配置时只返回「是否已设置」。
+同步口令、WebDAV 密码和 S3 Secret Key 只写不读：GET 配置时只返回「是否已设置」。
 """
 from __future__ import annotations
 
@@ -34,9 +34,9 @@ def sync_config(request, body: dict):
 
 @endpoint("/api/sync/test", methods=("POST",), admin=True)
 def sync_test(request, body: dict):
-    """测试连接：body 里可以带还没保存的地址 / 账号 / 密码（密钥留空沿用已保存的）；目录不在就建。"""
+    """测试连接：body 里可以带还没保存的配置（密钥留空沿用已保存的）；WebDAV 目录不在就建，S3 列一下桶。"""
     out = sync_service.check(conf=sync_service.config_with(body))
-    auth.audit("sync.test", "测试 WebDAV 连接：" + ("成功" if out["ok"] else "失败"),
+    auth.audit("sync.test", "测试同步连接：" + ("成功" if out["ok"] else "失败"),
                user=getattr(request.state, "user", None), ip=_ip(request))
     return {**out, "data": out}
 

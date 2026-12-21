@@ -14,8 +14,10 @@ TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_
              "daily_report_time", "auto_backup_time",
              # F21：企业微信应用、QQ 官方机器人、Bark 分组
              "wecom_corp_id", "wecom_agent_id", "wecom_to_user", "qq_app_id", "qq_target_type", "bark_group",
-             # F104 云端同步（WebDAV）：地址、账号，以及服务自己记的上次同步时间与结果（后两项不开放给面板改）
-             "sync_url", "sync_username", "sync_last_at", "sync_last_result",
+             # F104 云端同步：WebDAV 地址 / 账号，S3 兼容对象存储的端点 / 桶 / 区域 / 前缀 / Access Key，
+             # 以及服务自己记的上次同步时间与结果（后两项不开放给面板改）
+             "sync_backend", "sync_url", "sync_username", "sync_last_at", "sync_last_result",
+             "s3_endpoint", "s3_bucket", "s3_region", "s3_prefix", "s3_access_key",
              # F43 补 HTTPDNS（DoH）：解析服务地址与地址族（只对没绑出站代理的直连上游请求生效）
              "httpdns_endpoint", "httpdns_family")
 SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhook", "dingtalk_access_token",
@@ -26,15 +28,17 @@ SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhoo
                # F21：Discord / Slack / ntfy 的地址本身就是凭据，和企业微信应用 Secret 一样加密落库、不回显
                "discord_webhook", "slack_webhook", "wecom_secret", "ntfy_url", "ntfy_token",
                "qq_client_secret", "qq_target_id",
-               # F104：WebDAV 密码与同步口令（上传的备份用这个口令加密）
-               "sync_password", "sync_passphrase")
+               # F104：WebDAV 密码、S3 Secret Key 与同步口令（上传的备份用这个口令加密）
+               "sync_password", "sync_passphrase", "s3_secret_key")
 # 布尔键：只认真正的布尔值（字符串 "false" 不算——bool("false") 是 True，那种写法会把开关弄反）
-SYNC_BOOL_KEYS = ("sync_enabled", "sync_include_credentials")
+SYNC_BOOL_KEYS = ("sync_enabled", "sync_include_credentials", "s3_path_style")
 BOOL_KEYS = (*SYNC_BOOL_KEYS, "httpdns_enabled")
 # F104 的同步设置是这台设备的部署配置，不是用户数据：不进任何备份（backup_service.SETTING_KEYS 里排除），
 # 也不走通用的设置接口（面板上每个用户都能改自己那份），只由管理员接口 /api/sync/config 保存。
-SYNC_KEYS = frozenset({"sync_url", "sync_username", "sync_last_at", "sync_last_result", "sync_password",
-                       "sync_passphrase", "sync_keep", *SYNC_BOOL_KEYS})
+SYNC_KEYS = frozenset({"sync_backend", "sync_url", "sync_username", "sync_last_at", "sync_last_result",
+                       "sync_password", "sync_passphrase", "sync_keep",
+                       "s3_endpoint", "s3_bucket", "s3_region", "s3_prefix", "s3_access_key", "s3_secret_key",
+                       *SYNC_BOOL_KEYS})
 # 整台设备的设置：由没有 owner 作用域的后台线程 / 网关读取（调度器排自动备份与凭据巡视、网关算关联冷却），
 # 所以固定读写全局那一份（owner 0），不跟着当前请求的用户走。以前管理员在面板保存时写在自己名下，
 # 调度器重启后按全局读不到——多用户模式下定时自动备份重启一次就不再排期。多用户下只有管理员能改。
@@ -99,10 +103,13 @@ _DEFAULTS = {
     "credential_patrol_hours": lambda: 6,
     "credential_renew_age_days": lambda: 15,
     "webhook_min_interval": lambda: 0,
+    "sync_backend": lambda: "webdav",
     "sync_url": lambda: "", "sync_username": lambda: "", "sync_password": lambda: "", "sync_passphrase": lambda: "",
     "sync_keep": lambda: 10, "sync_last_at": lambda: "", "sync_last_result": lambda: "",
     "sync_enabled": lambda: False,
     "sync_include_credentials": lambda: True,
+    "s3_endpoint": lambda: "", "s3_bucket": lambda: "", "s3_region": lambda: "us-east-1", "s3_prefix": lambda: "",
+    "s3_access_key": lambda: "", "s3_secret_key": lambda: "", "s3_path_style": lambda: True,
     "proxy_group_cooldown_minutes": lambda: 30,
     "notify_events": lambda: None,
     # F43 补 HTTPDNS（DoH）：默认关闭；默认解析服务是阿里 DNS 的 JSON 接口（用 IP 访问，不依赖系统 DNS）
@@ -142,7 +149,14 @@ _PATTERNS = {
     "qq_client_secret": (r"^\S+$", "QQ 机器人 AppSecret 不能带空格"),
     "qq_target_type": (r"^(group|user|channel)$", "QQ 机器人目标类型只能是 group / user / channel"),
     "qq_target_id": (r"^[0-9A-Za-z_=-]+$", "QQ 机器人目标 ID 只含字母、数字、_、- 和 ="),
+    "sync_backend": (r"^(webdav|s3)$", "同步后端只能是 webdav 或 s3"),
     "sync_url": (r"^https?://\S+$", "WebDAV 地址要以 http:// 或 https:// 开头"),
+    "s3_endpoint": (r"^https?://\S+$", "S3 端点地址要以 http:// 或 https:// 开头"),
+    "s3_bucket": (r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", "S3 存储桶名只能用小写字母、数字、点和短横线（3–63 位）"),
+    "s3_region": (r"^[a-z0-9-]{2,32}$", "S3 区域名只能用小写字母、数字和短横线（如 us-east-1）"),
+    "s3_prefix": (r"^[A-Za-z0-9._/-]*$", "S3 前缀只能含字母、数字、点、下划线、斜杠和短横线"),
+    "s3_access_key": (r"^\S+$", "S3 Access Key 不能带空格"),
+    "s3_secret_key": (r"^\S+$", "S3 Secret Key 不能带空格"),
     "httpdns_endpoint": (r"^https://\S+$", "DoH 地址要以 https:// 开头"),
     "httpdns_family": (r"^(auto|v4|v6)$", "地址族只能是 auto / v4 / v6"),
 }

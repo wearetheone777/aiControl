@@ -19,15 +19,16 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-22
-- 分支：`dev`，最新提交见 `git log -1`（第四十七轮：F07 会话即额度站点只读适配器 + 扩展站点映射，详见第 5 节）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1628 项**
-- 本机复跑（2026-12-22 第四十七轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1620 passed / 8 failed**（退出码 1，0:04:29）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十七轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第四十八轮：F104 补 S3 兼容对象存储同步，详见第 5 节）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1647 项**
+- 本机复跑（2026-12-22 第四十八轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1639 passed / 8 failed**（退出码 1，0:04:25）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十八轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **F104 补 S3 兼容对象存储同步（SigV4）** — P2 / L — 第四十八轮（2026-12-22）：`sync_service.py` 加 S3 后端（SigV4 用标准库 hmac / hashlib，ListObjectsV2 + PUT / GET / DELETE，路径 / 虚拟主机风格、前缀、错误码分类），设置服务登记 `sync_backend / s3_endpoint / s3_bucket / s3_region / s3_prefix / s3_access_key / s3_secret_key / s3_path_style`，设置页「云端同步（WebDAV / S3）」卡片加后端切换与 S3 表单 + 英文 i18n。验收：`tests/test_sync_s3.py` 19 项 + `tools/verify_sync_s3.py` 14/14。未验证：真实 S3 服务。
 - [x] **F07「会话即额度」站点只读适配器 + 扩展站点映射** — P2 / M — 第四十七轮（2026-12-22）：`adapters/session_quota.py` 共用只读基类 + 小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI 五个适配器（Cookie 凭据、probe + balance、checkin 如实 unsupported、到期日进 expiries），扩展同步加五个站点 Cookie 导入。验收：`tests/test_session_quota.py` 14 项 + `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。未验证：无真实 Cookie；River 刷新兑换链未做。
 - [x] **F02 补 本地抓包代理（MITM）与面板入口** — P2 / M — 第四十六轮（2026-12-22）：`services/capture_proxy.py` 在 127.0.0.1 上起 HTTP 代理（CONNECT 隧道 + 本机 CA 现签站点证书解开 HTTPS，上游证书照常校验），把方法 / 地址 / 请求头 / 请求体 / 状态 / 响应体记进内存环形缓冲（静态资源与 OPTIONS 不计，可配主机名过滤与条数上限），`har()` 转成 HAR 交 `har_import.draft()` 出草稿；`api/capture.py` 7 个接口（均 `admin=True`）；「新建自定义平台」弹窗里加抓包区（开始 / 停止 / 刷新 / 清空 / 下载 CA / 生成草稿）+ 13 条英文 i18n。验收：`tests/test_capture_proxy.py` 7 项（含本机 HTTPS 假上游端到端抓包 → 草稿）、`tools/verify_capture_proxy.py` 13/13。未验证：没在真实浏览器 + 真实站点上把代理设过去抓过，CA 信任步骤只按常理给说明。
 
@@ -123,6 +124,20 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第四十八轮（2026-12-22 01:25 起，F104 补 S3 兼容对象存储同步）
+
+- 背景：用户说「继续开发」。4.1 队列仍空；F104 只差 S3（BACKLOG 写明「未做：S3」）。用标准库 hmac / hashlib 自己算 AWS SigV4，不引云 SDK（后端要进 APK）。
+- 完成：
+  - `backend/app/services/sync_service.py`：新增 S3 后端——`clean_endpoint / clean_bucket / clean_region / clean_prefix`；`_config()` 同时读 WebDAV 与 S3 配置（地址坏了不抛错，原因进 `*_error` 由 `problem_of` 报给面板）；`sigv4_headers()`（AWS Signature Version 4 单段签名，canonical URI / 查询串 RFC 3986 编码、签名头序、payload 哈希）；`_s3_target()` 支持路径风格（默认，MinIO / R2）与虚拟主机风格（AWS 新桶）；`_s3_entries`（ListObjectsV2 list-type=2，按 `前缀 + aicontrol-sync-` 列、只认 `aicontrol-sync-*.json`）、`upload`（PUT + 按保留份数 DELETE）、`download` / `restore`、`check`（列桶看份数）；`_s3_failure` 按 XML `<Code>/<Message>` 分类（认证没通过 / 拒绝访问 / 没有这个桶 / 端点或区域不对 / 请求不合法）；S3 列表同样拒 DTD / 坏 XML。WebDAV 分支逻辑与文案原样保留。
+  - `backend/app/services/settings.py`：`TEXT_KEYS / SECRET_KEYS / _DEFAULTS / _PATTERNS / SYNC_KEYS / SYNC_BOOL_KEYS` 登记 `sync_backend`（默认 webdav）、`s3_endpoint / s3_bucket / s3_region / s3_prefix / s3_access_key / s3_secret_key（加密）/ s3_path_style（默认 True）`；这些键只走 `/api/sync/config`、不进任何备份。
+  - `backend/app/api/sync.py`：文案改为「WebDAV / S3 兼容对象存储」，审计动作写「测试同步连接」；接口路径不变。
+  - 面板（`frontend/dist/js/pages/settings.js`）：「云端同步（WebDAV / S3）」卡片加「同步后端」下拉（WebDAV / S3 兼容对象存储）与两组 `data-sync-pane` 输入框（切换下拉用 change 事件就地显隐，不整页重绘）；S3 组：端点 / 桶 / 区域 / 前缀（可选）/ Access Key / Secret Key（不回显）/ 路径风格 checkbox；`syncForm()` 带上全部字段；`i18n-en.js` 更新标题与长提示、新增 26 条 exact（含后端 S3 校验消息），`tests/test_i18n.py` 的 `BACKEND_ORIGIN` 登记对应来源。
+  - 测试 `backend/tests/test_sync_s3.py`（新）19 项：SigV4 与 AWS 文档 GET Object 示例向量签名逐字节一致；端点 / 桶 / 区域 / 前缀校验；配置保存不回显 Secret Key / 口令、通用设置接口改不到 S3 键、S3 设置不进备份；假 S3 端到端（上传 → keep=2 清理旧份 → 只列自己的文件 → 下载 → 还原 merge）；虚拟主机风格 Host / 路径；连接检查与缺桶提示；失败分类（SignatureDoesNotMatch / AccessDenied / PermanentRedirect / NoSuchBucket / PUT 403）；列表 DTD / 坏 XML 拒绝；库中端点被改坏时报 problem 不抛错。
+  - 冒烟 `tools/verify_sync_s3.py`（新）：临时数据目录 + 本机假 S3 HTTP 服务 + headless 浏览器——默认 WebDAV 显隐、切 S3 显隐、填表保存、测试连接 toast + 假 S3 收到 ListObjectsV2、立即同步 PUT `backups/aicontrol-sync-*.json`、刷新列表出现文件名、英文界面；**14/14 通过**（连跑两遍稳定；第一次踩到保存后整页重绘与点击 test-sync 的竞态，脚本里等下拉值变 s3 再点）。
+- 验证证据：`tests/test_sync.py tests/test_sync_s3.py tests/test_i18n.py -q` → 62 passed（37 + 19 + 6）；`tools/verify_sync_s3.py` → 14/14；全量 `python -m pytest tests -q` → **1639 passed / 8 failed**（8 条均为宿主沙箱权限限制），共 1647 项。README / BACKLOG F104 / REAL-WORLD 已同步。
+- 未验证 / 遗留：① 真实 S3 服务（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS）没联调，只在内存假 S3 与冒烟的本机假 S3 上验证；② 阿里云 OSS 对虚拟主机 / 路径风格的偏好没专门核对；③ 没在第二台真实设备上从 S3 还原；④ 大文件分片上传（multipart）没做（单份备份上限 64 MB，PUT 一次上传）。
+- 下一轮计划：4.1 仍空；剩下能离线推进的不多（F07 其它 Cookie 站点、F49 需上游事实、发版类需拍板），或等用户指定。
 
 ### 第四十七轮（2026-12-22 01:10 起，F07 会话即额度站点只读适配器 + 扩展站点映射）
 
@@ -841,6 +856,8 @@
 - **D44（2026-12-22）** F02 补的本地抓包代理（MITM）：只绑 127.0.0.1、全部接口 `admin=True`；本机 CA 落数据目录 `capture-ca/`（EC P-256，站点证书现签 30 天、不落库不写日志），抓到的流量只在内存环形缓冲里（默认 200 条、可配 1–1000，静态资源与 OPTIONS 不计，可按主机名后缀过滤），停掉 / 清空 / 退出即失；上游证书照常校验（校验不过回 502，`verify_upstream=False` 只给测试用）；草稿复用 `har_import.draft()`，凭据换成占位符，不另写一套猜测；每条 CONNECT 隧道只处理一个请求（响应带 `Connection: close`），不宣告 h2（浏览器回退 HTTP/1.1）；不做自动安装 CA 到系统信任库，只在面板提示里给步骤。
 
 - **D45（2026-12-22）** F07 会话即额度站点只读适配器：统一 `SessionQuotaAdapter`（capabilities 只有 probe / balance，checkin 一律 unsupported 且不发请求，凭据只有 `cookie` 整串，不做任何写接口——包括 Meoo 的 `entitlement/init` 每日首登代领）；HTTP 3xx 也算会话失效（匿名实测 MiMo 302、TokenHarbor 307 重定向登录）；LongCat 未登录时 `user-current` 是 200 + `loginStatus:0` 全空、Meoo `user/me` 是 200 + `data:null`+`redirectUrl`，都要单独判成 no_session；到期日只取平台给的（LongCat `expireTime` 按 UTC+8 转配置时区日期、Meoo 丢弃 9999 年占位），Token Harbor 的重置倒计时不是积分过期、不写 `point_expiries`；金额类余额（MiMo 元 / River 美元）`points` 取整记主单位、`points_exact` 保留两位；River 的 WorkOS 单次轮换刷新链不做，避免未原子落盘就把用户会话弄失效。
+
+- **D46（2026-12-22）** F104 的 S3 同步：不引云 SDK，SigV4 用标准库 hmac / hashlib 自己算（`sync_service.sigv4_headers`）；S3 默认路径风格（MinIO / R2），`s3_path_style=false` 走虚拟主机风格；只发 ListObjectsV2（list-type=2）+ PUT / GET / DELETE，桶里只认 `aicontrol-sync-*.json`，按前缀 + 保留份数清理；对象前缀必须落在 `sync_backend` 同一套同步设置里（`SYNC_KEYS`，只走 `/api/sync/config`、不进任何备份、多用户仅管理员）；S3 Secret Key 进 `SECRET_KEYS` 加密落库不回显；`s3_endpoint` 不写进 Access Key / Secret；单份备份 ≤ 64 MB 一次 PUT，不做分片上传。
 
 ## 7. 已知坑（踩过的，别再踩）
 

@@ -597,6 +597,12 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 回放：`tests/test_session_quota.py` 14 项；扩展 9 站点映射 `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。
     - 未验证：没有真实 Cookie，五个站点 200 路径的字段形状只来自参考实现与回放。
 
+111. **F104 补 S3 兼容对象存储同步（第四十八轮，本地假 S3 + 浏览器冒烟）**（2026-12-22）：
+    - SigV4 签名与 AWS 文档 GET Object 示例向量逐字节一致（`tests/test_sync_s3.py` 的参考向量断言）；
+    - 内存假 S3（路径风格 / 虚拟主机风格）回放上传 / 列表 / 取回 / 还原 / 按保留份数清理 / 失败分类；
+    - 浏览器冒烟 `tools/verify_sync_s3.py`：**14/14 通过**（本机假 S3 HTTP 服务：切后端、保存、测试连接收到 ListObjectsV2、立即同步 PUT `backups/aicontrol-sync-*.json`、刷新列表、英文界面）。
+    - 未验证：真实 S3 服务（AWS S3 / R2 / MinIO / OSS）、第二台真实设备从 S3 还原、阿里云 OSS 的风格偏好。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -693,6 +699,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-21 CLI expiring 命令（第四十五轮）：`python -m app.cli expiring` 只在测试临时库（3 项用例）与空结果路径上验证过；没有在非空的真实数据上核对文本 / JSON 输出，也未在面板或安卓壳里跑过。
 - 2026-12-22 本地抓包代理（第四十六轮）：只在本机回环验证——单元测试里起本机 HTTPS 假上游（自签证书），httpx 走代理 + 信任本机 CA 抓包、转发原样、转 HAR 出草稿（`tests/test_capture_proxy.py` 7 项）；headless 浏览器冒烟跑通弹窗里的开始 / 停止 / CA 下载 / 空草稿提示 / 英文界面（`tools/verify_capture_proxy.py` 13/13）。未在真实浏览器里把系统代理指过来 + 信任本机 CA 对真实平台抓过包（CA 安装步骤只写在面板提示里）。
 - 2026-12-22 F07 会话即额度站点（第四十七轮）：五个站点（小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI）只做了假 Cookie 匿名端点核对（失败形态见第 110 条）与本地回放；没有真实 Cookie，200 路径的字段形状只来自参考实现；River 的 WorkOS 刷新兑换链未做；扩展对新站点的 Cookie 读取没在真实 Chrome 里试过。
+- 2026-12-22 F104 补 S3 兼容对象存储同步（第四十八轮）：只在内存假 S3 与冒烟的本机假 S3 HTTP 服务上验证（SigV4 对齐 AWS 文档示例向量）；真实 S3 服务（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS）没联调，单份备份 ≤ 64 MB 一次 PUT（无分片上传）。
 
 ## 记录模板
 
