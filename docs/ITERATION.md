@@ -19,10 +19,10 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-21
-- 分支：`dev`，最新提交见 `git log -1`（第三十七轮：F02 补 百度搭子扫码登录，详见第 5 节第三十七轮）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1601 项**
-- 本机复跑（2026-12-21 第三十七轮，Bash + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、干净 `tests/.testdata`、`NO_PROXY=127.0.0.1,localhost`）：**1596 passed / 5 failed**（退出码 1）。5 条仍是宿主沙箱权限限制（写注册表 / 删文件被拒）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py` 两条临时档案清理、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`（两条 Dumate 快照轮转这次通过）。`test_deploy_template` 在 Git Bash 下通过。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十七轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第三十八轮：F105 浏览器扩展，详见第 5 节第三十八轮）
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1604 项**
+- 本机复跑（2026-12-21 第三十八轮，Bash + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、干净 `tests/.testdata`、`NO_PROXY=127.0.0.1,localhost`）：**1599 passed / 5 failed**（退出码 1）。5 条仍是宿主沙箱权限限制（写注册表 / 删文件被拒）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py` 两条临时档案清理、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`。`test_deploy_template` 在 Git Bash 下通过。以 pytest 汇总行为准
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第三十八轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -120,6 +120,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第三十八轮（2026-12-21 18:41 起，F105 浏览器扩展：当前站点会话一键导入）
+
+- 背景：用户说「继续」。从 F105（浏览器扩展 / 油猴脚本：捕获当前页面 Cookie / Token 一键导入本地面板）挑出可离线做的 Chrome MV3 扩展：油猴脚本读不到 HttpOnly Cookie，所以做扩展而不是油猴脚本。
+- 完成：
+  - `extension/manifest.json`（新）：MV3，权限 `cookies / storage / scripting / activeTab`，host_permissions 只列本机面板（127.0.0.1 / localhost）与四个站点域名（doubao.com / baidu.com / modelscope.cn / chatglm.cn），无远程脚本。
+  - `extension/core.js`（新，纯函数 UMD）：站点 → 平台映射（doubao / badazi / modelscope / zhipu），Cookie 头拼装、按名去重合并、去引号取值，以及各平台凭据构造与缺登录态报错；默认别名。
+  - `extension/popup.html` / `extension/popup.js`（新）：弹窗识别当前标签页站点 → 读 `chrome.cookies.getAll`（智谱另用 `chrome.scripting` 读 localStorage 的 `chatglm-deid`）→ `POST {面板}/api/accounts`（`credential_ref` 为凭据 JSON 字符串，令牌可选走 `X-AIC-Token`）；面板地址与令牌存 `chrome.storage.local`；只支持四个已映射站点，其余禁用并提示。
+  - 测试：`backend/tests/test_extension.py` 3 项（manifest / 弹窗静态自包含检查、node 跑 core.js 的四站点映射与凭据构造、缺 sessionid / csrf / token 等报错）；测试数 1601 → 1604。
+  - 冒烟：新增 `tools/verify_extension.py`（假面板服务器 + 注入 `chrome.*` 存根的测试页 + headless 浏览器，直接用扩展原文件）：四个站点导入请求体逐项核对、默认别名、成功提示、面板地址 / 令牌写回、站点不支持禁用；**9/9 通过**。
+- 验证证据：`tests/test_extension.py tests/test_i18n.py -q` → 9 passed；`python tools/verify_extension.py` → 9/9；全量 **1599 passed / 5 failed（宿主沙箱权限限制）**，共 1604 项。
+- 未验证 / 遗留：① 没在真实 Chrome 里「加载已解压的扩展程序」跑过，`chrome.cookies` / `chrome.scripting` / 真实平台页面的 HttpOnly Cookie 读取只由存根覆盖；② 只映射四个站点（豆包 / 百度搭子 / ModelScope / 智谱清言），其它平台与自定义平台不在扩展里；③ 油猴脚本方案未做（读不到 HttpOnly Cookie）。
+- 下一轮计划：4.1 暂无队列，可继续从 F04 / F49 / F64 / F104 S3 中挑，或等用户指定。
 
 ### 第三十七轮（2026-12-21 17:51 起，F02 补 百度搭子扫码登录）
 
@@ -707,6 +720,8 @@
 - **D41（2026-12-21）** F02 补 Qoder PAT：`pt-` 开头视为 PAT，不直接当 Bearer；每次适配器实例按需 `POST {base}/api/v1/jobToken/exchange` 换短期 job token（请求头照官方 qodercli：`User-Agent: qodercli/1.0.0` / `Cosy-Version: 1.0.0` / `Cosy-ClientType: 5`，体 `{"personal_token": PAT}`），job token 只驻内存、不写回凭据；401/403 归 `no_session`、429/5xx 归 `cooldown`、其它归 `failed`（`pat_exchange`）；job token 被 401 时重兑换一次；PAT 永不走 deviceToken refresh；只覆盖签到 / 余额 / 档期，网关 Qoder 上游未接 PAT。
 
 - **D42（2026-12-21）** F02 补 百度搭子扫码登录：纯 HTTP 跑百度 Passport 二维码流程（不打开浏览器、不依赖应用内登录页，安卓壳也直接登记普通会话）；`kind="qr"`，`start()` 返回 `qr` data URI，`poll()` 带 `qr` / `qr_status`（waiting → scanned → confirming），凭据 `{cookie, csrf}` 只在成功时交给 login_service 加密落库；保留全部 Cookie 交给 `cookie_header` 按 console 域筛选，且补 `bce-user-info`（`/api/dumate/app/token/get` 修补）用于 csrf；缺 `bce-sessionid` 才走 quickLogin 兜底；二维码 10 分钟过期，失败 / 取消给明确文案；协议只取自参考实现（CreditDaddy），未用真实百度账号扫码核对。
+
+- **D43（2026-12-21）** F105 做 Chrome MV3 扩展而不是油猴脚本：油猴脚本读不到 HttpOnly Cookie，而豆包 / 百度搭子等会话 Cookie 是 HttpOnly；扩展权限只取 `cookies / storage / scripting / activeTab`，host_permissions 只列本机面板与四个站点域名，不加载远程脚本；弹窗只从当前站点读 Cookie / localStorage 里的设备号，用现成 `POST /api/accounts` 建号（`credential_ref` 传凭据 JSON 字符串，可选面板令牌），不加新后端接口；只映射豆包 / 百度搭子 / ModelScope / 智谱清言，其它站点禁用并提示；真实 Chrome 扩展环境加载未验证。
 
 ## 7. 已知坑（踩过的，别再踩）
 

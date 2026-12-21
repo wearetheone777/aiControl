@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>导入到 aiControl</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { width: 320px; margin: 0; padding: 14px; font: 13px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .site { font-weight: 600; }
+  .hint { color: #888; font-size: 12px; }
+  label { display: block; margin: 8px 0; font-size: 12px; color: #666; }
+  input { width: 100%; box-sizing: border-box; margin-top: 3px; padding: 6px 8px; border: 1px solid #bbb8; border-radius: 6px; font: inherit; }
+  button { width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: #2f6fed; color: #fff; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  #status { min-height: 20px; margin-top: 8px; font-size: 12px; word-break: break-word; }
+  #status.ok { color: #1a8f4c; }
+  #status.err { color: #d23c3c; }
+  details { margin-top: 10px; border-top: 1px solid #8884; padding-top: 8px; }
+  summary { cursor: pointer; font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+  <h1>导入到 aiControl</h1>
+  <div class="row"><span class="site" id="site">检测站点中…</span><span class="hint" id="hint"></span></div>
+  <label>账号名称<input id="alias" maxlength="40" placeholder="导入后显示在面板里"></label>
+  <button id="capture" disabled>读取并导入</button>
+  <div id="status" role="status"></div>
+  <details>
+    <summary>面板设置</summary>
+    <label>面板地址<input id="panel-url" placeholder="http://127.0.0.1:8123"></label>
+    <label>访问令牌（可选，面板设了 AICTRL_TOKEN 时填）<input id="token" type="password" autocomplete="off"></label>
+  </details>
+  <script src="core.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
