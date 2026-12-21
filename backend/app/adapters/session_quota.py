@@ -625,11 +625,11 @@ class RiverAdapter(SessionQuotaAdapter):
 # ---------------------------------------------------------------- 办公小浣熊（只读）
 
 def _raccoon_token_of(cookie_or_token: str) -> str | None:
-    """从 Cookie 串里取 raccoon_token；整串本身就是三段式 JWT 时原样用。"""
+    """从 Cookie 串里取 raccoon_token（部分版本 / 旧页面叫 xhx_token）；整串本身就是三段式 JWT 时原样用。"""
     raw = str(cookie_or_token or "").strip()
     if not raw:
         return None
-    match = re.search(r"(?:^|;\s*)raccoon_token=([^;]+)", raw)
+    match = re.search(r"(?:^|;\s*)(?:raccoon_token|xhx_token)=([^;]+)", raw)
     if match:
         return unquote(match.group(1).strip()).strip('"')
     if re.match(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$", raw):
@@ -649,6 +649,9 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
       会话失效：HTTP 401/403，或 code 200001 / 200003（biz_code AUTH_*）。
     匿名实测（2026-12-22，假 Bearer）：两个接口都回 HTTP 401
       {"biz_code":"AUTH_AUTHORIZATION_VERIFY_FAILED","code":200003,"message":"authorization_verify_error"}。
+    本机浏览器实测（2026-12-22，Chrome / Edge 的真实会话）：Cookie 里是 `raccoon_token`（JWT，payload owner_type=visitors）；
+    只带访客会话调接口 → HTTP 404 {"biz_code":"PERMISSION_VISITOR_NO_PERMIT","code":200512,"message":"visitor_no_permit_error"}，
+    按未登录处理；Cookie 名兼容旧名 `xhx_token`。
     每日签到是两步（daily-claim/prepare → daily-claim），第二步要阿里云滑块 captcha_param；本适配器只读、不代领。
     """
 
@@ -677,18 +680,21 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
 
     def _unpack(self, reply):
         """返回 (data | None, 错误文案 | None, 是否会话失效, 业务码)。"""
-        if reply.status in (401, 403):
-            return None, f"办公小浣熊会话已失效（HTTP {reply.status}）", True, str(reply.status)
+        body = reply.dict
+        code = str(body.get("code") if body.get("code") is not None else "") if body else ""
+        biz = str(body.get("biz_code") or "") if body else ""
+        message = str(body.get("message") or body.get("msg") or "").strip() if body else ""
+        # 真实浏览器里没登录账号、只带访客会话（raccoon_token 的 owner_type=visitors）时：
+        # HTTP 404 + code 200512 + biz_code PERMISSION_VISITOR_NO_PERMIT（2026-12-22 本机实测）→ 按未登录处理
+        visitor = code == "200512" or biz.startswith("PERMISSION_VISITOR")
+        if reply.status in (401, 403) or code in self._AUTH_CODES or biz.startswith("AUTH_") or visitor:
+            hint = "（访客态，未登录账号）" if visitor else ""
+            out_code = str(reply.status) if reply.status in (401, 403) else (code or str(reply.status))
+            return None, f"办公小浣熊会话已失效{hint}（{code or biz or reply.status}：{message or 'authorization failed'}）", True, out_code
         if not reply.ok:
             return None, f"办公小浣熊接口失败（HTTP {reply.status}：{reply.error()}）", False, str(reply.status)
-        body = reply.dict
         if not body:
             return None, "办公小浣熊接口返回的不是 JSON 对象", False, ""
-        code = str(body.get("code") if body.get("code") is not None else "")
-        biz = str(body.get("biz_code") or "")
-        message = str(body.get("message") or body.get("msg") or "").strip()
-        if code in self._AUTH_CODES or biz.startswith("AUTH_"):
-            return None, f"办公小浣熊会话已失效（{code or biz}：{message or 'authorization failed'}）", True, code
         if code not in ("", "0"):
             return None, f"办公小浣熊接口返回错误（{code}：{message or '未知错误'}）", False, code
         data = body.get("data")

@@ -608,6 +608,22 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 回放：`tests/test_session_quota.py` 22 项（新增小浣熊 2 项、灵犀 6 项）；扩展 11 站点映射 `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。
     - 未验证：没有真实 Cookie，两个站点 200 路径的字段形状只来自参考实现与回放；灵犀 claim 的幂等性未验证；小浣熊签到（阿里云滑块）未做。
 
+113. **本机真实账号只读实测（第五十轮，`tools/verify_local_accounts.py`，2026-12-22）**：
+    - 本机 `backend/data` 没有账号（accounts 0 条），但本机客户端登录态齐全；脚本取凭据副本后去掉刷新令牌（不写库、不轮换、不签到），逐平台 probe + balance：
+      - `trae/cn`：probe ok（今日未签到、expires_in_days=2）· balance ok **2803**（带积分包 / expiries）
+      - `trae/intl`：probe failed（Trae 国际版没有签到活动、余额接口尚未实装，按现有设计）· balance failed 404
+      - `workbuddy/intl`：probe ok（今日未签到）· balance ok **583**
+      - `workbuddy/cn`：probe no_session 401（登录态失效）· balance failed 401
+      - `qoder/cn`：probe ok · balance ok **0**；`qoder/intl`：probe ok · balance ok **1185**
+      - `badazi/cn`：probe ok（今日已签到，连签 22 天）· balance ok **5661**（22 个未用完的积分包）
+      - `doubao/cn`（豆包工作 Default）：probe ok（今日已签到）· balance ok **3500**
+      - `minimax/cn`：probe ok（今日未签到、今日 400）· balance no_entry（无余额接口，按设计）
+    - 未验证：没有跑真实签到（会改变账号状态，未获明确指示）；WorkBuddy CN 账号需重新登录。
+
+114. **本地抓包代理真实浏览器 + 真实站点实测（第五十轮，2026-12-22）**：用本机 Chrome profile 副本（保留已有登录态）以 `--proxy-server=http://127.0.0.1:<端口>` + `--ignore-certificate-errors` 打开 `https://xiaohuanxiong.com/work/home`：代理上游证书照常校验证实可达，捕获 **19 条**真实流量（`/work/home` 200 HTML、`/api/web/auth/v1/visitor_info` 200 JSON、`/api/web/office/v3/official_cases` 200 JSON 等），主机过滤只留 `xiaohuanxiong.com`。未验证：把 CA 装进系统 / 浏览器受信任根的真实步骤（本次用 `--ignore-certificate-errors`）。
+
+115. **办公小浣熊真实浏览器会话实测（第五十轮，2026-12-22）**：本机 Chrome / Edge 的 `.xiaohuanxiong.com` 运行时 Cookie 令牌名是 `raccoon_token`（JWT，payload `owner_type=visitors`，网页访客态）；磁盘库里另见 `xhx_token`（适配器两个名字都认）。访客态调 `user_info` / `points/v1/balance` → **HTTP 404 + `code:200512` + `biz_code:PERMISSION_VISITOR_NO_PERMIT`**（`visitor_no_permit_error`）；适配器 `_unpack` 据此归 `no_session`（提示「访客态，未登录账号」），用浏览器里的真实 token 跑 probe / balance 均得 `no_session 200512`。本机浏览器没有已登录的小浣熊账号；WPS 灵犀在 Chrome / Edge 里没有 Cookie。
+
 ## 实测覆盖到的平台（真实）
 
 | 平台 | 版本 | 只读探测 | 签到写入 | 幂等（重复跑 already） |
@@ -708,6 +724,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-22 F07 会话即额度站点（第四十七轮）：五个站点（小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI）只做了假 Cookie 匿名端点核对（失败形态见第 110 条）与本地回放；没有真实 Cookie，200 路径的字段形状只来自参考实现；River 的 WorkOS 刷新兑换链未做；扩展对新站点的 Cookie 读取没在真实 Chrome 里试过。
 - 2026-12-22 F104 补 S3 兼容对象存储同步（第四十八轮）：只在内存假 S3 与冒烟的本机假 S3 HTTP 服务上验证（SigV4 对齐 AWS 文档示例向量）；真实 S3 服务（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS）没联调，单份备份 ≤ 64 MB 一次 PUT（无分片上传）。
 - 2026-12-22 F07 补 办公小浣熊只读 + WPS 灵犀签到（第四十九轮）：两个站点只做了假凭据匿名端点核对（失败形态见第 112 条）与本地回放；没有真实 Cookie，200 路径的字段形状只来自参考实现；灵犀 claim 幂等性未验证；小浣熊签到不做；扩展对新站点的 Cookie 读取没在真实 Chrome 里试过。
+- 2026-12-22 用本机真实账号 / 真实浏览器只读实测（第五十轮）：本机客户端账号只做了只读 probe / balance（去掉刷新令牌，未跑真实签到），WorkBuddy CN 登录态 401 需重登，Trae 国际版余额接口未实装；抓包代理真实浏览器实测用 `--ignore-certificate-errors`（CA 装系统受信任根未实测）；本机浏览器的小浣熊是访客会话（200512），没有已登录账号，灵犀浏览器里没有 Cookie。
 
 ## 记录模板
 

@@ -350,6 +350,15 @@ def test_xiaohuanxiong_auth_errors_and_missing_fields():
     fake = Fake({XHX_BAL: [(200, {"code": 0, "data": {"other": 1}})]})
     res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").balance()
     assert res.result == "failed" and res.code == "no_credits"
+    # 本机浏览器实测：Cookie 叫 xhx_token 也认；只带访客会话时是 HTTP 404 + code 200512 → no_session
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"
+    fake = Fake({XHX_ME: [(200, {"code": 0, "data": {"id": 7}})]})
+    assert make("xiaohuanxiong", fake, cookie=f"xhx_token={jwt}").probe().result == "ok"
+    assert fake.headers(0)["authorization"] == f"Bearer {jwt}"
+    fake = Fake({XHX_BAL: [(404, {"biz_code": "PERMISSION_VISITOR_NO_PERMIT", "code": 200512,
+                                  "message": "visitor_no_permit_error"})]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=" + jwt).balance()
+    assert (res.result, res.session_valid) == ("no_session", False) and "访客" in res.message
     # Cookie 里没有 raccoon_token 也不是 JWT → 凭据不可用
     res = make("xiaohuanxiong", Fake({}), cookie="theme=dark; foo=bar").probe()
     assert res.result == "failed" and res.code == "no_credential" and "raccoon_token" in res.message

@@ -19,15 +19,16 @@
 ## 3. 当前基线（每轮更新）
 
 - 日期：2026-12-22
-- 分支：`dev`，最新提交见 `git log -1`（第四十九轮：F07 补 办公小浣熊只读 + WPS 灵犀签到，详见第 5 节）
+- 分支：`dev`，最新提交见 `git log -1`（第五十轮：用本机真实账号 / 真实浏览器只读实测 + 小浣熊访客态修正，详见第 5 节）
 - 全量测试：`cd backend; python -m pytest tests -q` → 共 **1655 项**
 - 本机复跑（2026-12-22 第四十九轮，pwsh + `backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1647 passed / 8 failed**（退出码 1，0:04:28）。8 条都是宿主沙箱权限限制（删文件 / 写注册表被拒，单跑同样失败，见第 7 节）：`test_autostart.py::test_windows_registry_run_entry_toggle`、`test_channels.py::test_evidence_names_are_sanitised_and_pruned`、`test_login.py::test_cookie_flow_waits_for_login_cookies`、`test_login.py::test_cookie_flow_removes_profile_after_cancel_timeout_and_window_close`、`test_storage_maintenance.py::test_cleanup_prunes_expired_data_and_keeps_fresh`、`test_switcher.py` 3 项（快照 / 切换 / 直接切换）。以 pytest 汇总行为准
-- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第四十九轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
+- 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第五十轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **本机真实账号只读实测 + 真实浏览器验证（抓包代理 / 小浣熊访客态）** — 第五十轮（2026-12-22，用户要求「用我的电脑有的账号优先测试」）：`tools/verify_local_accounts.py` 用本机已登录客户端（Trae CN / 国际版、WorkBuddy 国际版 / 国内版、Qoder CN / 国际版、百度搭子、豆包工作、MiniMax）实测 probe / balance（去掉刷新令牌，不写库、不轮换）；真实浏览器（Chrome profile 副本 + `--proxy-server`）实测抓包代理捕获真实 HTTPS 流量；真实浏览器会话实测小浣熊访客态 `200512` 并修正适配器（认 `xhx_token`、访客态归 no_session）。验收：`tools/verify_local_accounts.py` 实测输出 + `tests/test_session_quota.py` 22 项；全量 1647 passed / 8 failed（宿主沙箱限制），共 1655 项。
 - [x] **F07 补 办公小浣熊（只读）+ WPS 灵犀（签到 + 余额）** — P2 / M — 第四十九轮（2026-12-22）：`session_quota.py` 加 `XiaoHuanXiongAdapter`（Cookie 取 `raccoon_token` → Bearer，配额四桶）与 `LingxiAdapter`（先查 tasks 再 claim，周期累计不当当天额；资源包 + expiries），扩展站点扩到 11 个。验收：`tests/test_session_quota.py` 22 项 + `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。未验证：无真实 Cookie。
 - [x] **F104 补 S3 兼容对象存储同步（SigV4）** — P2 / L — 第四十八轮（2026-12-22）：`sync_service.py` 加 S3 后端（SigV4 用标准库 hmac / hashlib，ListObjectsV2 + PUT / GET / DELETE，路径 / 虚拟主机风格、前缀、错误码分类），设置服务登记 `sync_backend / s3_endpoint / s3_bucket / s3_region / s3_prefix / s3_access_key / s3_secret_key / s3_path_style`，设置页「云端同步（WebDAV / S3）」卡片加后端切换与 S3 表单 + 英文 i18n。验收：`tests/test_sync_s3.py` 19 项 + `tools/verify_sync_s3.py` 14/14。未验证：真实 S3 服务。
 - [x] **F07「会话即额度」站点只读适配器 + 扩展站点映射** — P2 / M — 第四十七轮（2026-12-22）：`adapters/session_quota.py` 共用只读基类 + 小米 MiMo / LongCat / Meoo 秒悟 / Token Harbor / River AI 五个适配器（Cookie 凭据、probe + balance、checkin 如实 unsupported、到期日进 expiries），扩展同步加五个站点 Cookie 导入。验收：`tests/test_session_quota.py` 14 项 + `tests/test_extension.py` 3 项 + `tools/verify_extension.py` 9/9。未验证：无真实 Cookie；River 刷新兑换链未做。
@@ -125,6 +126,18 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第五十轮（2026-12-22 02:30 起，用本机真实账号 / 真实浏览器只读实测）
+
+- 背景：用户要求「用我的电脑有的账号优先测试啊」。本机 `backend/data` 里没有账号（accounts 0 条），但本机客户端登录态齐全：Trae CN / 国际版、WorkBuddy 国际版 / 国内版、Qoder CN / 国际版、百度搭子、豆包工作（Default）、MiniMax Code（国内版）；浏览器（Chrome / Edge）里有 `.xiaohuanxiong.com` 的 Cookie（运行时是访客会话 `raccoon_token`）。
+- 完成：
+  - 新增 `tools/verify_local_accounts.py`：扫描本机已登录客户端，取凭据副本后**去掉 `refresh_token` / `refreshToken` / `authFile`** 再调适配器 probe / balance——只读、不写账号库、不改客户端文件、不触发令牌轮换，输出不含凭据。
+  - 真实账号只读实测（2026-12-22）：`trae/cn` probe ok（今日未签到，expires_in_days=2）余额 2803；`trae/intl` probe failed（Trae 国际版无签到活动、余额接口未实装，按设计）；`workbuddy/intl` probe ok（今日未签到）余额 583；`workbuddy/cn` no_session 401（登录态失效）；`qoder/cn` probe ok 余额 0；`qoder/intl` probe ok 余额 1185；`badazi/cn` probe ok（今日已签到，连签 22 天）余额 5661（22 个积分包）；`doubao/cn`（豆包工作 Default）probe ok（今日已签到）余额 3500；`minimax/cn` probe ok（今日未签到，今日 400）无余额接口（no_entry，按设计）。
+  - 真实浏览器验证抓包代理（F02）：用本机 Chrome profile 副本（保留已有登录态）+ `--proxy-server=http://127.0.0.1:<抓包代理端口>` + `--ignore-certificate-errors` 打开 `https://xiaohuanxiong.com/work/home`——上游证书照常校验，代理成功捕获 19 条真实流量（`/work/home` HTML、`/api/web/auth/v1/visitor_info` 200 JSON、`/api/web/office/v3/official_cases` 200 JSON、静态与 `_rsc` 等），主机过滤只留 `xiaohuanxiong.com`。
+  - 真实浏览器验证小浣熊适配器并修正：运行时 Cookie 令牌名是 `raccoon_token`（JWT，payload `owner_type=visitors`）；访客态调 `user_info` / `points/v1/balance` 返回 HTTP 404 + `code:200512` + `biz_code:PERMISSION_VISITOR_NO_PERMIT` → `XiaoHuanXiongAdapter._unpack` 改为先看业务码再按 HTTP 状态判失败，`200512` / `PERMISSION_VISITOR*` 归 `no_session`（提示「访客态，未登录账号」）；`_raccoon_token_of` 兼容旧 Cookie 名 `xhx_token`；用浏览器里的真实 `raccoon_token` 跑适配器 probe / balance 均得到 `no_session 200512`（真实 API 实测）。`tests/test_session_quota.py` 补两条断言（`xhx_token=` 也认；404 visitor 200512 → no_session），总数不变 22 项。
+- 验证证据：`python tools/verify_local_accounts.py` 输出如上；`tests/test_session_quota.py` 22 passed；全量 `python -m pytest tests -q` → **1647 passed / 8 failed**（8 条均为宿主沙箱权限限制），共 1655 项。文档：README（dev 命令加 verify_local_accounts）、BACKLOG F02 / F07、REAL-WORLD 第 113–115 条与未验证清单已同步。
+- 未验证 / 遗留：① 小浣熊 / 灵犀等新站点本机没有「已登录」的真实账号（小浣熊是网页访客会话，灵犀浏览器里没有 Cookie）——200 路径仍靠参考实现与回放；② 本机 `backend/data` 账号库为空，真实账号只做了只读探测，没有跑真实签到（会改账号状态，未获明确指示）；③ Trae 国际版的余额 / 登录接口仍未实装；④ WorkBuddy CN 账号登录态失效（401），需要重新登录；⑤ 抓包代理的 CA 信任是用 `--ignore-certificate-errors` 绕过的，系统信任库安装步骤没实测。
+- 下一轮计划：等用户指示（可补 Trae 国际版只读余额、或用户重新登录后重跑本机实测）。
 
 ### 第四十九轮（2026-12-22 01:49 起，F07 补 办公小浣熊只读 + WPS 灵犀签到）
 
@@ -876,6 +889,8 @@
 - **D46（2026-12-22）** F104 的 S3 同步：不引云 SDK，SigV4 用标准库 hmac / hashlib 自己算（`sync_service.sigv4_headers`）；S3 默认路径风格（MinIO / R2），`s3_path_style=false` 走虚拟主机风格；只发 ListObjectsV2（list-type=2）+ PUT / GET / DELETE，桶里只认 `aicontrol-sync-*.json`，按前缀 + 保留份数清理；对象前缀必须落在 `sync_backend` 同一套同步设置里（`SYNC_KEYS`，只走 `/api/sync/config`、不进任何备份、多用户仅管理员）；S3 Secret Key 进 `SECRET_KEYS` 加密落库不回显；`s3_endpoint` 不写进 Access Key / Secret；单份备份 ≤ 64 MB 一次 PUT，不做分片上传。
 
 - **D47（2026-12-22）** F07 补的两个站点：办公小浣熊只读（API 根是裸域 `xiaohuanxiong.com`，office 子域拼 API 会 307；Token 从 Cookie 的 `raccoon_token` 取并 URL 解码一次，整串是 JWT 时直接用；HTTP 401/403、`code` 200001/200003 或 `biz_code` AUTH_* 都归 no_session）；WPS 灵犀带签到，**先查 tasks 再领**（claimed 不 POST；available 或状态缺省才 POST `daily_check_in/claim?date=<配置时区今天>`），当天奖励走 `extra.check_in_days[连签数].reward` 兜底 `reward_amount` 再兜底 100，**绝不读** claim 响应的 `total_claimed_credits`（周期累计会虚报 N 倍）；灵犀有新平台带签到后要同步改 `tests/test_tasks.py::test_action_catalog` 的签到平台清单。
+
+- **D48（2026-12-22，用户要求用本机账号优先测试）** 本机实测要只读、不轮换凭据：用 `local.credential_for` 取到的凭据副本先去掉 `refresh_token` / `refreshToken` / `authFile`（避免过期令牌触发刷新轮换把本机客户端登录态弄失效），只调 `probe` / `balance`，不写账号库、不改客户端文件；真实浏览器验证用**复制到 `.workbuddy/tmp/` 的最小 profile 集**（Local State + Default/Network/Cookies + Local Storage + Preferences）启动 headless Chrome，不要直接用默认 User Data（Chrome 136+ 默认 profile 忽略 `--remote-debugging-port` 且会锁/写用户配置）；小浣熊访客态是 HTTP 404 + `code:200512` + `biz_code:PERMISSION_VISITOR_NO_PERMIT`，归 `no_session`，不能当普通失败。
 
 ## 7. 已知坑（踩过的，别再踩）
 

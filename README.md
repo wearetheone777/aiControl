@@ -362,6 +362,8 @@ python ../tools/verify_autostart.py
 python ../tools/verify_httpdns.py
 python ../tools/verify_capture_proxy.py
 python ../tools/verify_sync_s3.py
+python ../tools/verify_local_accounts.py
+                              # 用本机已登录的客户端账号做只读实测（去掉刷新令牌与授权文件指针，不签发、不写库、不改客户端文件；输出不含凭据）
                               # 本地冒烟回归：verify_p0 12 项 / verify_p1 30 项 / verify_p14 17 项 / verify_multi_settings 18 项 / verify_quota_card 15 项 / verify_inbound 15 项 / verify_quota_probe 14 项 / verify_invites 14 项 / verify_autostart 12 项 / verify_httpdns 17 项 / verify_capture_proxy 13 项 / verify_sync_s3 14 项
 ```
 
