@@ -598,7 +598,7 @@ def test_new_two_registrations():
     assert get_adapter("lingxi", credential=json.dumps({"cookie": LX_COOKIE}), transport=Fake({})).capabilities == (
         "probe", "checkin", "balance")
     assert get_adapter("xiaohuanxiong", credential=json.dumps({"cookie": "raccoon_token=x"}),
-                       transport=Fake({})).capabilities == ("probe", "checkin", "balance")
+                       transport=Fake({})).capabilities == ("probe", "checkin", "balance", "community_checkin")
 
 
 def test_xiaohuanxiong_local_import_reads_desktop_client_auth(tmp_path, monkeypatch):
@@ -621,3 +621,254 @@ def test_xiaohuanxiong_local_import_reads_desktop_client_auth(tmp_path, monkeypa
     assert bad["ready"] is False and "access_token" in bad["error"]
     monkeypatch.setattr(local, "_raccoon_desktop_auth_file", lambda: tmp_path / "nope" / "auth.json")
     assert local.scan("xiaohuanxiong") == []
+
+# ---------------------------------------------------------------- 小浣熊社区 21 天打卡（2026-winter）
+
+XHX_COMMUNITY = "/api/web/community/v1"
+XHX_CONSENT = ("GET", XHX_COMMUNITY + "/winter/consent")
+XHX_CONSENT_POST = ("POST", XHX_COMMUNITY + "/winter/consent")
+XHX_CALENDAR = ("GET", XHX_COMMUNITY + "/activities/2026-winter/checkin/calendar")
+XHX_MAKEUP = ("POST", XHX_COMMUNITY + "/activities/2026-winter/checkin/makeup")
+XHX_ASSETS = ("GET", XHX_COMMUNITY + "/activities/2026-winter/me/assets")
+XHX_REWARDS = ("GET", XHX_COMMUNITY + "/winter/checkin/rewards")
+XHX_CLAIM = ("POST", XHX_COMMUNITY + "/winter/checkin/rewards/7/claim")
+XHX_DRAW = ("POST", XHX_COMMUNITY + "/activities/2026-winter/lottery/draw")
+XHX_CASES = ("GET", "/api/web/office/v3/activity_cases")
+XHX_TODAY = "2026-12-23"
+
+
+def _winter_calendar(today_status="today", today=XHX_TODAY):
+    """真实日历形状（2026-12-23 实测）：status ∈ checked_auto / checked_makeup / missed / today / future。"""
+    return {"biz_code": "success", "data": {
+        "activity_status": "active",
+        "cycles": [{"cycle_index": 2, "cycle_start": "2026-12-21", "cycle_end": "2026-12-27",
+                    "consecutive_days": 1, "makeup_used": 0, "makeup_limit": 2,
+                    "days": [{"date": "2026-12-21", "status": "checked_auto"},
+                             {"date": "2026-12-22", "status": "missed"},
+                             {"date": today, "status": today_status},
+                             {"date": "2026-12-24", "status": "future"}]}]}}
+
+
+def _community(fake, cookie="raccoon_token=x", dry_run=False):
+    adapter = get_adapter("xiaohuanxiong", credential=json.dumps({"cookie": cookie}), transport=fake,
+                          dry_run=dry_run)
+    adapter._winter_today = lambda: XHX_TODAY
+    return adapter
+
+
+def test_xiaohuanxiong_community_already_checked_reads_only():
+    """今日已打卡：只读请求（consent → 日历 → 资产 → 奖励 → 回读日历），不发任何写请求。"""
+    fake = Fake({
+        XHX_CONSENT: [(200, {"biz_code": "success", "data": {"accepted": True}})],
+        XHX_CALENDAR: [(200, _winter_calendar(today_status="checked_auto"))],
+        XHX_ASSETS: [(200, {"biz_code": "success", "data": {
+            "draw_count": 0, "nut_balance": 44, "remaining_makeup_quota": 0}})],
+        XHX_REWARDS: [(200, {"biz_code": "success", "data": [
+            {"id": 34, "days": 3, "prize_name": "10 元会员优惠券", "available": False, "claimed": True},
+            {"id": 35, "days": 7, "prize_name": "坚果 ×40", "available": False, "claimed": False}]})],
+    })
+    res = _community(fake).community_checkin()
+    assert res.result == "already" and res.writes == 0
+    assert res.detail["today_checked_in"] is True and res.detail["total_checkin_days"] == 2
+    assert "今日已打卡" in res.message and f"累计 2 天" in res.message
+    assert fake.paths() == [XHX_CONSENT[1], XHX_CALENDAR[1], XHX_ASSETS[1], XHX_REWARDS[1], XHX_CALENDAR[1]]
+    headers = fake.headers(0)
+    assert headers["authorization"] == "Bearer x"
+    assert headers["origin"] == "https://community.xiaohuanxiong.com"
+    assert headers["referer"].endswith("/2026-winter")
+
+
+def test_xiaohuanxiong_community_pending_reports_desktop_link_and_never_forges_turn():
+    """今日待打卡：不发写请求、不调用 local_turns（伪造进度），只回桌面端唤起链接与今日案例名。"""
+    fake = Fake({
+        XHX_CONSENT: [(200, {"biz_code": "success", "data": {"accepted": True}})],
+        XHX_CALENDAR: [(200, _winter_calendar())],
+        XHX_ASSETS: [(200, {"biz_code": "success", "data": {
+            "draw_count": 0, "nut_balance": 10, "remaining_makeup_quota": 0}})],
+        XHX_REWARDS: [(200, {"biz_code": "success", "data": []})],
+        XHX_CASES: [(200, {"code": 0, "data": {"activity_code": "2026-winter", "cases": [
+            {"activity_code": "2026-winter", "date": XHX_TODAY, "case_id": 160, "example_id": "abc-123",
+             "name": "部门工作总结与请示起草", "available": True}]}})],
+    })
+    res = _community(fake).community_checkin()
+    assert res.result == "failed" and res.code == "desktop_required" and res.writes == 0
+    assert res.detail["actionable"] is True and res.detail["today_checked_in"] is False
+    assert "部门工作总结与请示起草" in res.message
+    assert "office-raccoon://scenario?exampleId=abc-123&source=checkin" in res.message
+    assert XHX_MAKEUP[1] not in fake.paths() and XHX_CLAIM[1] not in fake.paths() and XHX_DRAW[1] not in fake.paths()
+    assert all("local_turns" not in path for path in fake.paths())
+    cases_index = fake.paths().index(XHX_CASES[1])
+    assert fake.query(cases_index) == {"activity_code": "2026-winter", "date": XHX_TODAY}
+
+
+def test_xiaohuanxiong_community_consent_makeup_reward_and_lottery():
+    """同意规则 → 补签当前周期 missed（有补卡额度）→ 领达标累计奖励 → 用抽奖次数转盘 → 回读日历。"""
+    fake = Fake({
+        XHX_CONSENT: [(200, {"biz_code": "success", "data": {"accepted": False}})],
+        XHX_CONSENT_POST: [(200, {"biz_code": "success", "data": {"accepted": True}})],
+        XHX_CALENDAR: [(200, _winter_calendar(today_status="checked_auto"))],
+        XHX_ASSETS: [(200, {"biz_code": "success", "data": {
+            "draw_count": 1, "nut_balance": 0, "remaining_makeup_quota": 1}}),
+            (200, {"biz_code": "success", "data": {
+                "draw_count": 0, "nut_balance": 8, "remaining_makeup_quota": 0}})],
+        XHX_MAKEUP: [(200, {"biz_code": "success", "data": {"result": "SUCCESS"}})],
+        XHX_REWARDS: [(200, {"biz_code": "success", "data": [
+            {"id": 7, "prize_name": "坚果 ×40", "available": True, "claimed": False},
+            {"id": 8, "prize_name": "小浣熊盲盒", "available": False, "claimed": False}]})],
+        XHX_CLAIM: [(200, {"biz_code": "success", "data": {"reward_order_id": 9}})],
+        XHX_DRAW: [(200, {"biz_code": "success", "data": {
+            "prize_name": "坚果 ×8", "prize_type": "nut", "sector_code": "nut_8",
+            "draw_count": 0, "nut_balance": 8}})],
+    })
+    res = _community(fake).community_checkin(max_writes=5)
+    assert res.result == "already" and res.writes == 4
+    notes = "；".join(res.detail["notes"])
+    draws = res.detail["draws"]
+    assert [d["prize"] for d in draws] == ["坚果 ×8"]
+    assert draws[0]["prize_type"] == "nut" and draws[0]["sector"] == "nut_8" and draws[0]["at"]
+    assert res.detail["draw_count"] == 0 and res.detail["nut_balance"] == 8
+    assert "已同意活动规则" in notes
+    assert "补签 2026-12-22 成功" in notes
+    assert "已领取累计奖励「坚果 ×40」" in notes
+    assert "转盘抽奖：坚果 ×8" in notes
+    def at(method, path):
+        return next(i for i, row in enumerate(fake.requests) if row[0] == method and row[2] == path)
+
+    assert at(*XHX_CONSENT_POST) < at(*XHX_MAKEUP) < at(*XHX_CLAIM) < at(*XHX_DRAW) < len(fake.requests) - 1
+    assert json.loads(fake.requests[at(*XHX_MAKEUP)][4]) == {"target_date": "2026-12-22"}
+    assert json.loads(fake.requests[at(*XHX_CONSENT_POST)][4]) == {"accepted": True}
+    assert json.loads(fake.requests[at(*XHX_DRAW)][4])["request_id"]
+    assert fake.paths()[-1] == XHX_CALENDAR[1]        # 最后回读日历确认
+
+
+def test_xiaohuanxiong_community_inactive_lost_and_dry_run():
+    inactive = Fake({XHX_CONSENT: [(200, {"biz_code": "success", "data": {"accepted": True}})],
+                     XHX_CALENDAR: [(200, {"biz_code": "success", "data": {"activity_status": "ended",
+                                                                          "cycles": []}})]})
+    res = _community(inactive).community_checkin()
+    assert res.result == "inactive" and res.code == "event_inactive" and res.writes == 0
+    # 匿名实测：401 authorization_empty；假令牌 500 invalid token（code 200003）→ 都按会话失效
+    anon = Fake({XHX_CONSENT: [(401, {"biz_code": "authorization_empty", "details": "authorization empty"})]})
+    res = _community(anon).community_checkin()
+    assert (res.result, res.session_valid) == ("no_session", False) and "community.xiaohuanxiong.com" not in res.message
+    bad = Fake({XHX_CONSENT: [(500, {"biz_code": "internal_server_error",
+                                     "message": "rpc error: code = Code(200003) desc = invalid token"})]})
+    res = _community(bad).community_checkin()
+    assert (res.result, res.session_valid) == ("no_session", False)
+    # dry_run：有待抽次数也不提交
+    dry_fake = Fake({
+        XHX_CONSENT: [(200, {"biz_code": "success", "data": {"accepted": True}})],
+        XHX_CALENDAR: [(200, _winter_calendar())],
+        XHX_ASSETS: [(200, {"biz_code": "success", "data": {"draw_count": 2, "remaining_makeup_quota": 0}})],
+        XHX_REWARDS: [(200, {"biz_code": "success", "data": []})],
+        XHX_CASES: [(200, {"code": 0, "data": {"activity_code": "2026-winter", "cases": []}})],
+    })
+    res = _community(dry_fake, dry_run=True).community_checkin()
+    assert res.result == "dry_run" and res.writes == 0
+    assert all(row[0] == "GET" for row in dry_fake.requests)       # dry_run 一条写请求都不发
+
+XHX_RECORDS = ("GET", XHX_COMMUNITY + "/activities/2026-winter/me/lottery-records")
+
+
+def test_xiaohuanxiong_community_draws_two_uses_fresh_request_ids_and_records_detail():
+    """剩余 2 次抽奖：每次新 request_id，结果写进 detail["draws"]（奖品 / 类型 / 扇区 / 时间），回读资产确认剩余 0。"""
+    fake = Fake({
+        XHX_CONSENT: [(200, {"biz_code": "success", "data": {"accepted": True}})],
+        XHX_CALENDAR: [(200, _winter_calendar(today_status="checked_auto"))],
+        XHX_ASSETS: [(200, {"biz_code": "success", "data": {
+            "draw_count": 2, "nut_balance": 44, "remaining_makeup_quota": 0, "total_checkin_days": 5}}),
+            (200, {"biz_code": "success", "data": {
+                "draw_count": 0, "nut_balance": 52, "remaining_makeup_quota": 0, "total_checkin_days": 5}})],
+        XHX_REWARDS: [(200, {"biz_code": "success", "data": []})],
+        XHX_DRAW: [(200, {"biz_code": "success", "data": {
+            "prize_name": "坚果 ×8", "prize_type": "nut", "sector_code": "nut_8",
+            "draw_count": 1, "nut_balance": 52, "reward_order_id": 798632}}),
+            (200, {"biz_code": "success", "data": {
+                "prize_name": "会员 8 折优惠券", "prize_type": "virtual", "sector_code": "member_coupon",
+                "draw_count": 0, "nut_balance": 52, "reward_order_id": 798633, "redeem_code": "SECRET-CODE"}})],
+    })
+    res = _community(fake).community_checkin()
+    assert res.result == "already" and res.writes == 2
+    detail = res.detail
+    assert [d["prize"] for d in detail["draws"]] == ["坚果 ×8", "会员 8 折优惠券"]
+    assert [d["prize_type"] for d in detail["draws"]] == ["nut", "virtual"]
+    assert [d["sector"] for d in detail["draws"]] == ["nut_8", "member_coupon"]
+    assert all(d["at"] for d in detail["draws"])
+    assert detail["draw_count"] == 0 and detail["nut_balance"] == 52
+    assert "坚果 ×8" in res.message and "会员 8 折优惠券" in res.message
+    # 兑换码这类敏感字段不落 detail / message
+    assert "SECRET-CODE" not in json.dumps(detail, ensure_ascii=False) and "SECRET-CODE" not in res.message
+    draw_reqs = [r for r in fake.requests if r[0] == "POST" and r[2].endswith("/lottery/draw")]
+    assert len(draw_reqs) == 2
+    ids = [json.loads(r[4])["request_id"] for r in draw_reqs]
+    assert len(set(ids)) == 2 and all(len(i) == 36 for i in ids)
+    # 抽完后回读资产确认剩余次数
+    assert fake.paths().count(XHX_ASSETS[1]) == 2
+
+
+def test_xiaohuanxiong_community_draw_failure_is_readable_and_retryable():
+    """转盘失败：原因写进 message / notes，不盲目重试（只打一次 POST），结果留在 failed 等补跑（draw_failed）。"""
+    fake = Fake({
+        XHX_CONSENT: [(200, {"biz_code": "success", "data": {"accepted": True}})],
+        XHX_CALENDAR: [(200, _winter_calendar(today_status="checked_auto"))],
+        XHX_ASSETS: [(200, {"biz_code": "success", "data": {
+            "draw_count": 1, "nut_balance": 44, "remaining_makeup_quota": 0}})],
+        XHX_REWARDS: [(200, {"biz_code": "success", "data": []})],
+        XHX_DRAW: [(200, {"biz_code": "lottery_limit", "message": "抽奖过于频繁，请稍后再试"})],
+    })
+    res = _community(fake).community_checkin()
+    assert res.result == "failed" and res.code == "draw_failed"
+    assert res.detail["actionable"] is True and res.detail["draw_count"] == 1
+    assert "转盘抽奖未完成" in res.message and "抽奖过于频繁" in res.message
+    assert "剩余抽奖 1 次" in res.message
+    draw_reqs = [r for r in fake.requests if r[0] == "POST" and r[2].endswith("/lottery/draw")]
+    assert len(draw_reqs) == 1
+
+def test_xiaohuanxiong_community_draws_capped_at_ten_and_leaves_retry():
+    """剩余抽奖 >10：单次只抽 10 次（每次新 request_id），回读仍有剩余 → 可重试的 draw_failed，不误判终态。"""
+    fake = Fake({
+        XHX_CONSENT: [(200, {"biz_code": "success", "data": {"accepted": True}})],
+        XHX_CALENDAR: [(200, _winter_calendar(today_status="checked_auto"))],
+        XHX_ASSETS: [(200, {"biz_code": "success", "data": {"draw_count": 12, "nut_balance": 0,
+                                                            "remaining_makeup_quota": 0}}),
+                     (200, {"biz_code": "success", "data": {"draw_count": 2, "nut_balance": 16,
+                                                            "remaining_makeup_quota": 0}})],
+        XHX_REWARDS: [(200, {"biz_code": "success", "data": []})],
+        XHX_DRAW: [(200, {"biz_code": "success", "data": {"prize_name": "坚果 ×8", "prize_type": "nut",
+                                                          "draw_count": 11, "nut_balance": 8}})],
+    })
+    res = _community(fake).community_checkin(max_writes=20)
+    assert res.result == "failed" and res.code == "draw_failed" and res.writes == 10
+    assert len(res.detail["draws"]) == 10 and res.detail["draw_count"] == 2
+    assert "还剩 2 次抽奖未抽" in res.message
+    draw_reqs = [r for r in fake.requests if r[0] == "POST" and r[2].endswith("/lottery/draw")]
+    assert len(draw_reqs) == 10
+    assert len({json.loads(r[4])["request_id"] for r in draw_reqs}) == 10
+
+
+
+def test_xiaohuanxiong_community_status_reads_calendar_assets_and_official_draws():
+    """面板只读状态：今日 / 累计打卡、剩余抽奖、坚果余额与官方抽奖记录（最近 20 条）；全程只发 GET。"""
+    fake = Fake({
+        XHX_CALENDAR: [(200, _winter_calendar(today_status="checked_auto"))],
+        XHX_ASSETS: [(200, {"biz_code": "success", "data": {
+            "draw_count": 0, "nut_balance": 52, "remaining_makeup_quota": 0, "total_checkin_days": 5}})],
+        XHX_RECORDS: [(200, {"biz_code": "success", "data": {
+            "paging": {"offset": 0, "limit": 20, "total": 2},
+            "items": [{"prize_name": "会员 8 折优惠券", "created_at": "2026-12-23T02:42:40.181886+08:00"},
+                      {"prize_name": "坚果 ×8", "created_at": "2026-12-23T02:42:38.923602+08:00"}]}})],
+    })
+    st = _community(fake).community_status()
+    assert st["ok"] is True and st["supported"] is True and st["activity"] == "2026-winter"
+    assert st["today"] == XHX_TODAY and st["today_checked_in"] is True
+    assert st["total_checkin_days"] == 5 and st["draw_count"] == 0 and st["nut_balance"] == 52
+    assert st["draws"] == [
+        {"prize": "会员 8 折优惠券", "at": "2026-12-23T02:42:40.181886+08:00"},
+        {"prize": "坚果 ×8", "at": "2026-12-23T02:42:38.923602+08:00"}]
+    assert all(r[0] == "GET" for r in fake.requests)
+    # 会话失效：支持这个接口但读不到，如实返回错误（不是抛异常）
+    anon = Fake({XHX_CALENDAR: [(401, {"biz_code": "authorization_empty"})]})
+    st = _community(anon).community_status()
+    assert st["ok"] is False and st["supported"] is True and st["session_valid"] is False
+
+

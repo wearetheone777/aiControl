@@ -130,11 +130,19 @@ PLATFORMS: dict[str, dict] = {
         "editions": _BOTH_READONLY,
         "note": "只读：account-context 的积分余额与套餐（国内 gateway.qwenwork.cn / 国际 gateway.qwenwork.ai）；"
                 "没有每日签到接口，token 由官方客户端续期，过期请重新登录后更新；"
-                "可从本机千问办公客户端导入登录态（QwenWorkCN / QwenWork 的 auth-v2.dat）",
+                "可从本机千问办公客户端导入登录态（QwenWorkCN / QwenWork 的 auth-v2.dat）；"
+                "也能从浏览器导入网页登录态（凭据 cookie + edition，适配器用 Cookie 调网页端 "
+                "/user/v2/account-context 与任务中心）：面板「从浏览器登录态导入」直接只读本机 Chrome / Edge "
+                "里已登录的 qwenwork.cn，不需要装扩展（浏览器正在运行时要先关掉；Chrome 127+ 的 App-Bound "
+                "加密会自动用浏览器无头自解）；Chrome 扩展仍是兜底渠道；"
+                "国内版支持任务中心每日积分任务（任务可视化里选「千问办公任务中心」模板，用最便宜的模型档位）",
         "local_import": True,
+        "browser_import": True,
         "fields": [
             {"key": "token", "label": "token（千问办公 account-context 的 Bearer 令牌）", "secret": True,
-             "required": True, "wide": True},
+             "required": False, "wide": True},
+            {"key": "cookie", "label": "cookie（浏览器登录 qwenwork.cn 的 Cookie，可用「从浏览器登录态导入」或扩展一键导入）", "secret": True,
+             "required": False, "wide": True},
             {"key": "edition", "label": "版本", "type": "select", "options": ["cn", "intl"], "required": True},
         ],
     },
@@ -227,6 +235,8 @@ PLATFORMS: dict[str, dict] = {
         "note": "积分余额与四桶构成（每日 / 每月 / 奖励 / 加油包）+ 每日积分：先读 setting_info 判今日是否到账，"
                 "未到账才 POST desktop/v1/login/points/grant（客户端登录发放那条路，幂等）；"
                 "网页端每日签到（points/v2/daily-claim）要阿里云滑块验证码，不代领、不绕过；"
+                "另有社区 21 天打卡挑战（community 2026-winter）「社区打卡」动作：同意规则 / 读日历 / 补签 / 领累计奖励 / 转盘，"
+                "每日打卡本身由桌面端用当日案例完成首轮生成触发（适配器给出唤起链接，不伪造进度）；"
                 "失效请重新登录 office.xiaohuanxiong.com 后更新 Cookie（含 raccoon_token）；"
                 "可从本机商汤小浣熊桌面客户端导入登录态（~/.office-raccoon/agent/config/auth.json）",
         "local_import": True,

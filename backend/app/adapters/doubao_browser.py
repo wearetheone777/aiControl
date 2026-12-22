@@ -4,10 +4,11 @@
   裸 HTTP 调 `/alice/ug/campaign/landing/checkin` 在部分账号/时段会返回 710010702
   「系统错误」。公开排查（hiclaw168-163/auto-signin-kit、llm011/buddy-proxy）指出，
   活动页前端由 `bdms.js` 生成 `a_bogus` 等签名与设备参数，裸接口缺这一层会被判为
-  异常流量；反复裸请求还可能让整个会话被降权。可行做法是让官方页面自己在浏览器里
-  发请求：用无头 Edge / Chrome 打开 `www.doubao.com/pc/agent-explore`，注入登录
-  Cookie，把 UA 对齐成客户端标识（`SamanthaDoubao/<版本>`），等签到卡片出现后用
-  CDP 真实鼠标事件点击原生「立即签到」按钮，再回读页面状态确认。
+  异常流量；反复裸请求还可能让整个会话被降权（社区排查 NOTE-04 §4.3）。可行做法是让
+  官方页面自己在浏览器里发请求：用无头 Edge / Chrome 打开 `www.doubao.com/pc/agent-explore`，
+  注入登录 Cookie，把 UA 对齐成客户端标识（`SamanthaDoubao/<版本>`），等签到卡片出现后用
+  CDP 真实鼠标事件点击原生「立即签到」按钮，再回读页面状态确认（L0NE-6/DoubaoWork-Daily
+  v1.4.0 的 `--browser` 模式同一条路）。
 
 边界：
   - 不做页面内 JS 注入、不 hook fetch/XHR（会被前端反自动化检测识别）；
@@ -27,12 +28,11 @@ from ..channels import browser as browser_channel
 from ..channels import procs
 from .base import AdapterResult
 from .credentials import CredentialError
-from .doubao import (DoubaoAdapter, SESSION_COOKIES, _ApiFailure, _checkin_state, _number,
-                     _total, cookie_header_of)
+from .doubao import (DEFAULT_CLIENT_VERSION, DoubaoAdapter, SESSION_COOKIES, _ApiFailure, _checkin_state,
+                     _number, _total, cookie_header_of)
 
 ACTIVITY_URL = "https://www.doubao.com/pc/agent-explore"
 CARD_SELECTOR = '[data-reward-code="daily_signin"]'
-DEFAULT_CLIENT_VERSION = "2.33.3"
 READBACK_SECONDS = (0.0, 2.0, 4.0, 6.0, 9.0)
 _FAIL_TEXTS = ("签到失败", "请稍后重试", "领取失败")
 _ALREADY_TEXTS = ("已签到", "今日已领", "明日再来", "已领取")
@@ -109,6 +109,7 @@ _STATE_JS = r"""(() => {
     signed: !!card && !signBtn && /每日签到/.test(cardText),
     loginWall: /扫码登录|手机号登录|验证码登录/.test(text) || (text.includes('登录') && !card),
     clientOnly: text.includes(%s),
+    versionTooLow: /版本过低|请升级/.test(text),
     regionBan: location.pathname.includes('region-ban'),
     toasts: toasts.slice(0, 4),
     text: text.slice(0, 600)
@@ -163,7 +164,9 @@ class DoubaoClickAdapter:
             self._page = None
 
     # ---- 页面准备
-    def _ensure_page(self):
+    def _ensure_page(self, fresh: bool = False):
+        if fresh:
+            self._drop_page()
         if self._page is not None:
             return self._page
         if self.account_id is None:
@@ -172,6 +175,12 @@ class DoubaoClickAdapter:
         session = self._opener(self.account_id, url="about:blank", visible=False)
         self._page = session.page
         return self._page
+
+    def _drop_page(self) -> None:
+        """丢掉当前这一页：会话是本适配器拉起来的就连浏览器一起关，重新拉一页干净的。"""
+        if self._owned and self.account_id is not None:
+            browser_channel.close_session(self.account_id)
+        self._page = None
 
     def _cookie_pairs(self) -> list[tuple[str, str]]:
         cred = json.loads(self.credential) if self.credential else {}
@@ -189,45 +198,67 @@ class DoubaoClickAdapter:
             raise CredentialError("Cookie 里没有 sessionid 类登录 Cookie")
         return pairs
 
-    def _prepare_page(self):
-        page = self._ensure_page()
+    def _apply_client_identity(self, page) -> None:
+        """把这一页装成客户端里的活动页：UA + Client Hints 对齐、注入登录 Cookie、固定视口。
+
+        CDP 调用给 15 秒上限（原来是整链 30 秒）：连上调试端口但页面没回应时尽快失败，
+        好换一页干净的重来，而不是把整个签到拖到超时。
+        """
         try:
             raw_ua = page.eval("navigator.userAgent") or ""
         except Exception:
             raw_ua = ""
         match = _CHROME_VERSION.search(raw_ua or "")
         chrome_version = match.group(1) if match else "147.0.0.0"
-        page.call("Emulation.setUserAgentOverride", _samantha_ua(chrome_version, self._client_version))
+        page.call("Emulation.setUserAgentOverride", _samantha_ua(chrome_version, self._client_version),
+                  timeout=15)
         try:
-            page.call("Network.enable")
+            page.call("Network.enable", timeout=15)
         except Exception:
             pass
         for name, value in self._cookie_pairs():
             page.call("Network.setCookie", {"name": name, "value": value, "domain": ".doubao.com",
-                                            "path": "/", "secure": True})
+                                            "path": "/", "secure": True}, timeout=15)
         try:
             page.viewport(1280, 900)
         except Exception:
             pass
-        page.navigate(ACTIVITY_URL)
-        waited = 0.0
-        step = 0
-        state = None
-        while waited < 30:
-            self._sleep(0.7)
-            waited += 0.7
-            step += 1
-            # 载入期间的自然鼠标轨迹：页面脚本会采集
+
+    def _prepare_page(self):
+        """打开活动页并等签到卡片。身份设置超时（12-23 实测过的 `setUserAgentOverride` 无回应）
+        时丢掉这页、重新拉一个会话再试一次；还不行如实报 `browser_setup_failed`。"""
+        last_error = None
+        for attempt in (1, 2):
+            page = self._ensure_page(fresh=attempt > 1)
             try:
-                page.call("Input.dispatchMouseEvent", {
-                    "type": "mouseMoved", "x": 220 + (step * 47) % 480, "y": 170 + (step * 31) % 300})
-            except Exception:
-                pass
-            state = self._state(page)
-            if state and (state.get("hasCard") or state.get("loginWall") or state.get("clientOnly")
-                          or state.get("regionBan")):
-                return page, state
-        return page, state
+                self._apply_client_identity(page)
+            except CredentialError:
+                self._drop_page()
+                raise                                  # 凭据不对不是页面问题，别白试第二次
+            except Exception as e:
+                last_error = e
+                self._drop_page()
+                continue
+            page.navigate(ACTIVITY_URL)
+            waited = 0.0
+            step = 0
+            state = None
+            while waited < 30:
+                self._sleep(0.7)
+                waited += 0.7
+                step += 1
+                # 载入期间的自然鼠标轨迹：页面脚本会采集
+                try:
+                    page.call("Input.dispatchMouseEvent", {
+                        "type": "mouseMoved", "x": 220 + (step * 47) % 480, "y": 170 + (step * 31) % 300})
+                except Exception:
+                    pass
+                state = self._state(page)
+                if state and (state.get("hasCard") or state.get("loginWall") or state.get("clientOnly")
+                              or state.get("regionBan") or state.get("versionTooLow")):
+                    return page, state
+            return page, state
+        raise browser_channel.BrowserError(f"活动页的客户端身份设置失败（{last_error}）", "browser_setup_failed")
 
     def _state(self, page) -> dict | None:
         try:
@@ -319,7 +350,9 @@ class DoubaoClickAdapter:
                 shot = self._screenshot(page, "doubao-browser-failed")
                 return AdapterResult(result="failed", code="710010702", writes=1,
                                      message="平台拒绝签到（点击官方活动页的「立即签到」后提示「签到失败，请稍后重试」）："
-                                             "账号可能处于平台风控期，今天不再自动重试，请稍后或明天再试",
+                                             "页面自己发出的请求也被拒，社区排查指向这个会话已被裸接口请求拖成「受限」"
+                                             "（NOTE-04 §4.3：此后客户端里手工点也失败，换一份新会话才恢复）。"
+                                             "今天不再自动重试：请重新登录豆包/豆包工作客户端（或重新导入 Cookie）后再试",
                                      detail={"channel": self.channel, "toast": toasts[:200],
                                              **({"screenshot": shot} if shot else {})})
         shot = self._screenshot(page, "doubao-browser-unconfirmed")
@@ -349,6 +382,10 @@ class DoubaoClickAdapter:
         if state.get("clientOnly"):
             return AdapterResult(result="failed", code="client_only",
                                  message="活动页提示仅支持在豆包电脑版参与")
+        if state.get("versionTooLow"):
+            return AdapterResult(result="failed", code="client_too_old",
+                                 message=f"活动页提示客户端版本过低（当前按 SamanthaDoubao/{self._client_version} 请求）："
+                                         "装上最新豆包电脑版后重试，或把 DOUBAO_CLIENT_VERSION 设成新版本号")
         if state.get("loginWall") and not state.get("hasCard"):
             return AdapterResult(result="no_session", session_valid=False, code="browser_login_required",
                                  message="豆包活动页停在登录页：请重新登录豆包或从本机客户端重新导入")

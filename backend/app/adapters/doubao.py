@@ -1,10 +1,17 @@
 """豆包（www.doubao.com）每日签到与活动任务奖励适配器。
 
 链路来自 best2207/doubao-checkin（MIT）：纯 HTTP，不启动浏览器，凭据是网页登录后的 Cookie。
-  查额度流水 → 今天已有 daily_signin 记录就是已签 → 否则上报一次卡片点击 → 提交签到 → 复核
-活动详情（v3/detail）是"今天到底签没签"最权威的口径：签到接口被 710010702 临时拒绝时，
+  查额度流水 → 今天已有 daily_signin 记录就是已签 → 提交签到（只发一次 {"scene": ...}）→ 复核
+活动详情（v3/detail）是"今天到底签没签"最权威的口径：签到接口被 710010702 拒绝时，
 先按它复核，再判定失败。活动接口按电脑版客户端的信封校验，缺了查询参数会回 invalid param；
 写操作 code=0 时 data.biz_error 里仍可能带业务失败，要一并看。
+
+协议细节以社区实测为准（L0NE-6/DoubaoWork-Daily、hiclaw168-163/auto-signin-kit NOTE-04、
+AIcivilization/dsh-checkin-all）：
+  · 签到路径带结尾斜杠（/landing/checkin/），与活动页前端一致；
+  · 不发送合成的 landing/report 点击事件，也不换载荷重试——活动页只发一次 {"scene": ...}，
+    裸接口多打写请求会被网关判异常，反过来把整个会话拖成 710010702（连客户端手工点也失败）；
+  · 带上按账号确定性派生的 web_id / tea_uuid：前端请求都带设备指纹，缺了会被归到限流一类。
 凭据 JSON 二选一：
   {"cookie": "sessionid=...; sid_guard=..."}                  手填：www.doubao.com 的 Cookie 串
   {"cookies": [{"name": "sessionid", "value": "..."}]}        浏览器登录 / 导出得到的 Cookie 数组
@@ -12,6 +19,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 import time
 from datetime import datetime
@@ -30,26 +38,40 @@ CAMPAIGN_GROUP = "pc_incentive_task_mvp_v3"
 SIGNIN_TASK = "daily_signin"
 DETAIL_PATH = "/alice/ug/campaign/v3/detail/"
 RECORDS_PATH = "/alice/ug/campaign/quota/records/"
-REPORT_PATH = "/alice/ug/campaign/landing/report"
-CHECKIN_PATH = "/alice/ug/campaign/landing/checkin"
+CHECKIN_PATH = "/alice/ug/campaign/landing/checkin/"
 CLAIM_PATH = "/alice/ug/campaign/item/reward/claim/"
-# 活动接口按电脑版客户端的信封校验，缺了这些查询参数会回 invalid param；web_tab_id 每个请求现生成
+# 客户端版本号（UA 的 SamanthaDoubao 后缀与 pc_version 查询参数用同一个值）：公开实现 2026-12 的默认值
+DEFAULT_CLIENT_VERSION = "2.33.5"
+# 活动接口按电脑版客户端的信封校验，缺了这些查询参数会回 invalid param；
+# web_tab_id 每个请求现生成，web_id / tea_uuid 由账号凭据确定性派生（见 device_ids）
 CLIENT_PARAMS = {
     "version_code": "20800", "language": "zh", "device_platform": "web", "doubao_device_platform": "web",
-    "aid": "497858", "real_aid": "497858", "pkg_type": "release_version", "pc_version": "2.33.3",
+    "aid": "497858", "real_aid": "497858", "pkg_type": "release_version", "pc_version": DEFAULT_CLIENT_VERSION,
     "doubao_pc_version": "5.76.11", "region": "CN", "sys_region": "CN", "samantha_web": "1",
     "web_platform": "desktop", "use-olympus-account": "1", "runtime_version": "5.76.11", "runtime": "web",
 }
 # 活动接口认这个 UA 里的电脑版客户端标识
 CLIENT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-             "Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/2.33.3")
+             f"Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/{DEFAULT_CLIENT_VERSION}")
 REFERER = SITE + "/pc/agent-explore"
 SESSION_COOKIES = ("sessionid", "sessionid_ss", "sid_tt", "sid_guard", "sid_ucp_v1", "uid_tt")
 AUTH_CODES = (10001, 10002, 10003)     # 信封里的业务码：登录态失效
-SIGNIN_CLOSED = 710010702              # 签到被临时拒绝（灰度 / 风控 / 时段），不是参数错误
-_BIZ = {"campaign_code": SIGNIN_TASK, "campaign_group_code": CAMPAIGN_GROUP}
-# 线上前端签到只带 scene；带 biz_params 的旧载荷留着做兼容兜底
-_CHECKIN_PAYLOADS = ({"scene": CAMPAIGN_GROUP}, {"scene": CAMPAIGN_GROUP, "biz_params": _BIZ})
+SIGNIN_CLOSED = 710010702              # 签到写接口被网关拒绝（签名 / 设备参数 / 会话受限），不是参数错误
+# 前端活动页的签到请求只带 scene（biz_params 是 undefined，序列化时省略）；只发这一次
+CHECKIN_PAYLOAD = {"scene": CAMPAIGN_GROUP}
+
+
+def device_ids(cookie: str) -> dict:
+    """每个账号固定的一组设备标识（web_id / tea_uuid）：由账号自己的 Cookie 派生，同一账号每次一致。
+
+    活动页前端的请求都带这两个参数；缺设备指纹的请求会被网关归到「限流」一类
+    （dsh-checkin-all、L0NE-6/DoubaoWork-Daily 的公开实现都按账号派生固定值）。Cookie 换了
+    就是换了一份会话，派生值跟着换——不会拿旧设备的指纹去配新会话。
+    """
+    digest = hashlib.sha256(f"doubao-dev:{cookie}".encode("utf-8")).digest()
+    web_id = "76" + "".join(str(byte % 10) for byte in digest[:17])       # 19 位数字，与前端同形
+    tea_uuid = "".join(str(byte % 10) for byte in digest[16:32])          # 16 位数字
+    return {"web_id": web_id, "tea_uuid": tea_uuid}
 
 
 class _ApiFailure(Exception):
@@ -217,7 +239,7 @@ class DoubaoAdapter(HttpAdapter):
                 "Agw-Js-Conv": "str", "Cookie": self.cookie}
 
     def _post(self, path: str, payload: dict) -> Reply:
-        params = {**CLIENT_PARAMS, "web_tab_id": str(uuid.uuid4())}
+        params = {**CLIENT_PARAMS, **device_ids(self.cookie), "web_tab_id": str(uuid.uuid4())}
         return self.send("POST", f"{SITE}{path}?{urlencode(params)}", self._headers(), json_body=payload)
 
     def _read(self, what: str, path: str, payload: dict) -> dict:
@@ -270,24 +292,16 @@ class DoubaoAdapter(HttpAdapter):
         if self.dry_run:
             return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起签到")
 
-        # 签到的前置动作：上报一次卡片点击，缺了它 checkin 会直接被拒；失败不阻断，checkin 自己会报原因
-        self._post(REPORT_PATH, {"event_type": "click", "biz_event_name": SIGNIN_TASK, "biz_params": _BIZ,
-                                 "card_event": {"card_group_id": "", "campaign_code": SIGNIN_TASK}})
-        closed = failure = None
-        for payload in _CHECKIN_PAYLOADS:
-            reply = self._post(CHECKIN_PATH, payload)
-            if _auth_lost(reply):
-                return AdapterResult(result="no_session", session_valid=False, code=_label(reply), writes=1,
-                                     message=f"登录态已失效（签到返回 {_label(reply)}），请重新登录豆包网页版后更新 Cookie")
-            if _ok(reply):
-                return self._from_ok(reply)
-            if _code(reply) == SIGNIN_CLOSED:
-                closed = reply
-            else:
-                failure = reply
-        if failure is not None:
-            return AdapterResult(result="failed", code=_label(failure), writes=1,
-                                 message=f"签到被拒（{_label(failure)}：{_message(failure)}）")
+        # 只发这一次写请求：不发合成的 landing/report 点击事件，也不再换载荷重试（见模块说明）
+        reply = self._post(CHECKIN_PATH, CHECKIN_PAYLOAD)
+        if _auth_lost(reply):
+            return AdapterResult(result="no_session", session_valid=False, code=_label(reply), writes=1,
+                                 message=f"登录态已失效（签到返回 {_label(reply)}），请重新登录豆包网页版后更新 Cookie")
+        if _ok(reply):
+            return self._from_ok(reply)
+        if _code(reply) != SIGNIN_CLOSED:
+            return AdapterResult(result="failed", code=_label(reply), writes=1,
+                                 message=f"签到被拒（{_label(reply)}：{_message(reply)}）")
 
         # 710010702：先复核，详情说已签、或流水出现记录，就不能算失败
         try:
@@ -300,8 +314,11 @@ class DoubaoAdapter(HttpAdapter):
         except _ApiFailure:
             pass
         return AdapterResult(result="failed", code=str(SIGNIN_CLOSED), writes=1, needs_browser=True,
-                             message="平台临时拒绝签到（710010702）：接口与登录态正常，可能是灰度、风控或时段限制；"
-                                     "可改走「浏览器点击」通道在官方活动页点原生按钮，或稍后再试")
+                             message="平台拒绝签到（710010702）：登录态与读接口正常，但签到写接口被网关拦下——"
+                                     "裸 HTTP 缺活动页前端 SDK 的签名与设备参数（a_bogus / msToken 等），"
+                                     "反复裸写还可能让整个会话被平台限流（社区排查：此后连客户端里手工点也提示失败）。"
+                                     "已改走「浏览器点击」或「客户端接管」通道在官方活动页点原生按钮；"
+                                     "若两者也被拒，请在豆包客户端里重新登录（换一份新会话）后再试")
 
     def _from_ok(self, reply: Reply) -> AdapterResult:
         data = _data(reply)

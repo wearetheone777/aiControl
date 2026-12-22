@@ -696,6 +696,11 @@ async function pageCredits() {
     trend = await creditsTrendData(trendScope, trendAcct, _creditsTrendDays);
     trend30 = _creditsTrendDays === 30 ? trend : await creditsTrendData(trendScope, trendAcct, 30);
   } catch (err) { trendErr = err.message || '加载失败'; }
+  // F128 今日余额采样（30 分钟粒度）：只读，失败不影响趋势图
+  let intraday = null;
+  try {
+    intraday = await API.creditsBalanceHistory({ days: 1, ...(trendAcct ? { account_id: trendAcct } : {}) });
+  } catch (err) { intraday = { empty: true, total: [] }; }
 
   const st = crExpStats(exp);
   const urgent = creditsUrgent(exp);
@@ -759,7 +764,15 @@ async function pageCredits() {
       <div class="section-h" style="margin-top:14px"><span>近 ${trend ? trend.days : _creditsTrendDays} 天每日积分进出</span>
         <span class="card-hint">本地记账流水的获得与消耗</span></div>
       ${creditsDailyBars(trend || { points: [] })}
+      ${!trendErr && trend ? creditsTrendAccounts(trend.accounts) : ''}
+      ${creditsIntraday(intraday, trendScope === 'one' && selected ? selected.a.alias : '全站')}
     </div>
+  </div>`;
+  const compositionCard = `<div class="card" id="cr-composition-card">
+    <div class="card-h cr-h"><span class="card-title">积分构成</span>
+      <span class="card-hint">余额由哪些积分包组成（逐包名称 / 剩余 / 到期）+ 套餐类型；逐包只读查询</span>
+      <span class="card-h-actions"><button class="btn sm ghost" type="button" data-act="credits-composition-refresh">${Icon('refresh', 13)}刷新构成</button></span></div>
+    <div class="card-b" id="cr-composition-body"><p class="hint">正在读取积分构成…</p></div>
   </div>`;
 
   const riskCol = `<div class="cr-risk-col">
@@ -840,6 +853,7 @@ async function pageCredits() {
   const html = `
     ${pendingNotice}${hero}
     <div class="cr-main-grid">${trendCard}${riskCol}</div>
+    ${compositionCard}
     <div class="cr-two">${calendarCard}${expiringCard}</div>
     <div class="card">
       <div class="card-h cr-h"><span class="card-title">平台余额构成</span>
@@ -899,7 +913,118 @@ async function pageCredits() {
         <tbody>${erows || emptyRow(5, '暂无过期积分')}</tbody>
       </table></div></div>
     </div>`;
-  return { html, after: () => Charts.bind() };
+  return { html, after: () => { Charts.bind(); loadComposition(false); } };
+}
+
+// ---- F128 余额趋势：按账号明细 + 今日 30 分钟采样 ----
+function creditsTrendAccounts(rows) {
+  if (!rows || !rows.length) return '';
+  const trs = rows.map(a => {
+    const net = a.net_change === null || a.net_change === undefined ? '—' : crSigned(a.net_change);
+    const netCls = a.net_change > 0 ? 'pos' : (a.net_change < 0 ? 'neg' : 'muted');
+    return `<tr>
+      <td><b>${esc(a.alias)}</b>${a.platform ? `<small class="muted" style="display:block">${esc(a.platform)}</small>` : ''}</td>
+      <td class="num">${a.current === null || a.current === undefined ? '—' : pfNum(a.current)}</td>
+      <td class="num muted">${a.min === null || a.min === undefined ? '—' : pfNum(a.min)}</td>
+      <td class="num muted">${a.max === null || a.max === undefined ? '—' : pfNum(a.max)}</td>
+      <td class="num ${netCls}">${net}</td>
+      <td class="num muted">+${pfNum(a.today_gained || 0)} / -${pfNum(a.today_spent || 0)}</td>
+      <td class="num muted">+${pfNum(a.month_gained || 0)} / -${pfNum(a.month_spent || 0)}</td>
+      <td class="num muted">今 +${pfNum(a.est_today_gained || 0)}/-${pfNum(a.est_today_spent || 0)}<br>月 +${pfNum(a.est_month_gained || 0)}/-${pfNum(a.est_month_spent || 0)}</td>
+      <td class="num muted">${a.samples || 0}</td></tr>`;
+  }).join('');
+  return `<div class="section-h" style="margin-top:14px"><span>按账号明细</span>
+      <span class="card-hint">当前 / 区间最低·最高 / 净变化 · 今日·本月是本地记账进出（下界）· 最后一列按 30 分钟采样差值估算（下界，不等于精确值）</span></div>
+    <div class="table-wrap"><table><thead><tr><th>账号</th><th>当前</th><th>最低</th><th>最高</th><th>净变化</th>
+      <th>今日 记账 +/−</th><th>本月 记账 +/−</th><th>采样估算 今日 / 本月</th><th>采样点</th></tr></thead>
+      <tbody>${trs}</tbody></table></div>`;
+}
+
+function creditsIntraday(hist, scopeLabel) {
+  const total = (hist && hist.total) || [];
+  const head = `<div class="section-h" style="margin-top:14px"><span>今日余额采样（30 分钟粒度）</span>
+      <span class="card-hint">${esc(scopeLabel)} · ${total.length} 个采样点 · 每次观测到余额就记一个 30 分钟桶（保留 30 天）</span></div>`;
+  if (!total.length) {
+    return `${head}<p class="hint">还没有余额采样：签到 / 刷新余额后每 30 分钟记一个桶（同一桶留最后一个值）。</p>`;
+  }
+  const pts = total.map((p, i) => {
+    const cur = Number(p.balance), prev = i ? Number(total[i - 1].balance) : cur;
+    return { date: p.bucket.slice(5, 10) + ' ' + p.bucket.slice(11, 16), balance: cur,
+      gained: Math.max(0, cur - prev), spent: Math.max(0, prev - cur), observed: true };
+  });
+  return `${head}${Charts.line(pts, { ariaLabel: '今日余额采样' })}
+    <p class="hint cr-trend-note">按 30 分钟桶采样（同一桶留最后一个值），提示里的获得 / 消耗是相邻采样差值（下界估计）。</p>`;
+}
+
+// ---- F127 积分构成（逐包）：按账号列出积分包组成与套餐类型 ----
+let _crComposition = null, _crCompositionAt = 0;
+const CR_COMPOSITION_MS = 60000;
+
+function compositionBody(data) {
+  if (!data) return '<p class="hint">正在读取积分构成…</p>';
+  const rows = data.accounts || [];
+  if (!rows.length) return emptyBlock('还没有可读取积分构成的账号', 'coins');
+  const body = rows.map(a => {
+    if (!a.supported) {
+      return `<tr><td><b>${esc(a.alias)}</b><small class="muted" style="display:block">${esc(a.platform || '')}</small></td>
+        <td colspan="5" class="muted">${esc(a.error || '这个平台没有逐包积分构成接口')}</td></tr>`;
+    }
+    if (!a.ok) {
+      return `<tr><td><b>${esc(a.alias)}</b><small class="muted" style="display:block">${esc(a.platform || '')}</small></td>
+        <td>${tag('gray', '—')}</td><td colspan="3" class="wrap">${esc(a.error || '读取失败')}</td><td></td></tr>`;
+    }
+    const groups = (a.groups || []).slice(0, 3).map(g => `<span class="chip" data-i18n-skip>${esc(g.name)} ${pfNum(g.remain)}</span>`).join(' ');
+    const more = (a.groups || []).length > 3 ? ` <small class="muted">等 ${(a.groups || []).length} 类包</small>` : '';
+    return `<tr>
+      <td><b>${esc(a.alias)}</b><small class="muted" style="display:block">${esc(a.platform || '')} · 未用完 ${a.active_count} / 共 ${a.packages_total} 个包</small></td>
+      <td>${tag(a.plan === 'standard' ? 'ok' : (a.plan === 'activity' ? 'orange' : 'gray'), a.plan_label || '未识别')}</td>
+      <td class="num"><b>${pfNum(a.remain)}</b><small class="muted"> / ${pfNum(a.size)}</small></td>
+      <td class="wrap">${groups || '<span class="muted">—</span>'}${more}</td>
+      <td class="num muted">${a.expiring_7d ? `<span class="neg">${pfNum(a.expiring_7d)}</span>` : '0'} / ${pfNum(a.expiring_30d || 0)}</td>
+      <td><button class="btn sm ghost" type="button" data-act="credits-composition-detail" data-id="${a.account_id}">${Icon('file', 12)}明细</button></td>
+    </tr>`;
+  }).join('');
+  return `<div class="table-wrap"><table><thead><tr><th>账号</th><th>套餐类型</th><th>剩余 / 总额</th><th>构成摘要（按包名）</th>
+      <th class="num">7 天 / 30 天内到期</th><th></th></tr></thead><tbody>${body}</tbody></table></div>
+    <p class="hint">逐包查询（只读）：套餐类型按包名关键词判定（判不出来显示「未识别」，不猜）。${data.note ? esc(data.note) : ''}</p>`;
+}
+
+async function loadComposition(force) {
+  const bodyEl = document.getElementById('cr-composition-body');
+  if (!bodyEl) return;
+  if (!force && _crComposition && Date.now() - _crCompositionAt < CR_COMPOSITION_MS) {
+    bodyEl.innerHTML = compositionBody(_crComposition);
+    return;
+  }
+  if (_crComposition) bodyEl.innerHTML = compositionBody(_crComposition);
+  try {
+    const data = await API.creditsComposition(force ? { refresh: 1 } : {});
+    _crComposition = data;
+    _crCompositionAt = Date.now();
+    const el = document.getElementById('cr-composition-body');
+    if (el) el.innerHTML = compositionBody(data);
+  } catch (err) {
+    const el = document.getElementById('cr-composition-body');
+    if (el) el.innerHTML = `<p class="hint">${Icon('alert', 14)} 读取积分构成失败：${esc(err.message)}</p>`;
+  }
+}
+
+function openCompositionDetail(accountId) {
+  const a = _crComposition && (_crComposition.accounts || []).find(x => x.account_id === accountId);
+  if (!a) { toast('还没有读取到该账号的积分构成', 'err'); return; }
+  const rows = (a.packages || []).map(p => `<tr>
+      <td><b>${esc(p.name || '未命名包')}</b>${p.package_code ? `<small class="muted" style="display:block" data-i18n-skip>${esc(p.package_code)}</small>` : ''}</td>
+      <td class="num muted">${esc(p.end_date || '未提供')}${p.end_estimated ? ' <span class="chip">推断</span>' : ''}</td>
+      <td class="num"><b>${pfNum(p.remain)}</b></td><td class="num muted">${pfNum(p.size)}</td>
+      <td class="num muted">${pfNum(p.used)}</td>
+      <td>${tag(p.status === 'active' ? 'ok' : 'gray', p.status === 'active' ? '未用完' : '已用完')}</td></tr>`).join('');
+  openModal(`积分构成 · ${a.alias}`, `
+    <div class="backup-nums">
+      <span>剩余 / 总额<b>${pfNum(a.remain)} / ${pfNum(a.size)}</b><small>${a.active_count} 个未用完，共 ${a.packages_total} 个包</small></span>
+      <span>套餐类型<b>${esc(a.plan_label || '未识别')}</b><small>${a.plan_evidence ? '命中：' + esc(a.plan_evidence) : '按包名判不出，不猜'}</small></span>
+      <span>7 / 30 天内到期<b>${pfNum(a.expiring_7d || 0)} / ${pfNum(a.expiring_30d || 0)}</b><small>平台给了到期日的包</small></span></div>
+    <div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>积分包</th><th>到期日</th><th>剩余</th><th>总额</th><th>已用</th><th>状态</th></tr></thead>
+      <tbody>${rows || emptyRow(6, '这个账号没有积分包')}</tbody></table></div>`);
 }
 
 async function creditsSetChannel(btn) {

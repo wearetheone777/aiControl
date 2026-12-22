@@ -155,11 +155,11 @@ def update_user(user_id: int, changes: dict) -> dict:
     return public_user(get_user(user_id))
 
 
-_TRANSFER_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots",
+_TRANSFER_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
                     "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
                     "gateway_keys", "gateway_usage", "account_profiles")
 _ACCOUNT_CHILD_TABLES = ("account_profiles", "checkin_records", "action_records", "point_ledgers",
-                         "point_expiries", "balance_snapshots")
+                         "point_expiries", "balance_snapshots", "balance_samples")
 
 
 def _transfer_data(c, user_id: int, to_user_id: int) -> dict:
@@ -224,7 +224,7 @@ def _purge_data(c, user_id: int) -> dict:
     return summary
 
 
-_ORPHAN_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots",
+_ORPHAN_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
                   "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
                   "settings", "custom_platforms", "gateway_keys", "gateway_usage", "account_profiles")
 
@@ -459,7 +459,7 @@ def initialize(username: str, password: str, ip: str = "") -> dict:
         uid = int(cur.lastrowid)
         c.execute("UPDATE users SET owner_id = ? WHERE id = ?", (uid, uid))
         # 老库里所有业务数据的 owner_id 默认 0 → 归给第一位管理员
-        for table in ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots",
+        for table in ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
                       "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
                       "settings", "custom_platforms", "gateway_keys", "gateway_usage", "account_profiles"):
             if _column_exists(c, table, "owner_id"):

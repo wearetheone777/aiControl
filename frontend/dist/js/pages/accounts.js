@@ -328,7 +328,7 @@ async function openAccountDetail(id) {
   // 平台实时积分要打平台接口、可能很慢：单独发起，不挡首屏——弹窗先用本地数据画出来（含最近签到结果），
   // 实时积分回来后再补摘要和「平台真实积分」那一段
   const realPointsPromise = API.accountPoints(id, 30).catch(() => null);
-  const [accts, recs, actions, catalog, proxies, campaigns, invites] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null)]);
+  const [accts, recs, actions, catalog, proxies, campaigns, invites, community] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null), API.accountCommunity(id).catch(() => null)]);
   const a = accts.find(x => x.id === id);
   if (!a) { realPointsPromise.catch(() => {}); return toast('账号不存在', 'err'); }
   const rows = recs.map(r => {
@@ -370,6 +370,31 @@ async function openAccountDetail(id) {
         <td class="num muted">${v.limit ? Number(v.limit) : '—'}</td>
         <td>${esc(v.status || '—')}</td>
       </tr>`).join('')}</tbody></table></div>` : `<p class="hint">还没有邀请码</p>`}` : '';
+  // F119：小浣熊社区 21 天打卡（xiaohuanxiong）——今日状态 / 累计天数 / 剩余抽奖 / 抽奖记录
+  const communityBox = community && community.ok ? (() => {
+    const draws = community.draws || [];
+    const today = community.today || '';
+    const drawRows = draws.map(d => {
+      const isToday = today && String(d.at || '').slice(0, 10) === today;
+      return `<tr>
+        <td>${esc(d.prize || '—')}</td>
+        <td class="num muted">${esc(fmtDT(d.at))}${isToday ? ' <span class="chip accent">今日</span>' : ''}</td>
+      </tr>`;
+    }).join('');
+    return `
+    <div class="section-h"><span>小浣熊社区打卡</span><span class="card-hint">社区 21 天打卡挑战 · 每日打卡需在桌面端用当日案例完成首轮生成</span></div>
+    <div class="summary-grid">
+      <div><span>今日社区打卡</span><b>${community.today_checked_in ? tag('ok', '已打卡') : tag('orange', '待打卡')}</b></div>
+      <div><span>累计打卡</span><b>${Number(community.total_checkin_days) || 0} 天</b></div>
+      <div><span>剩余抽奖</span><b>${community.draw_count == null ? '—' : Number(community.draw_count) + ' 次'}</b></div>
+      <div><span>坚果余额</span><b>${community.nut_balance == null ? '—' : esc(community.nut_balance)}</b></div>
+    </div>
+    ${draws.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>抽奖奖品</th><th>抽奖时间</th></tr></thead>
+      <tbody>${drawRows}</tbody></table></div>` : `<p class="hint">还没有抽奖记录</p>`}`;
+  })() : (community && community.supported && !community.ok
+    ? `<div class="section-h"><span>小浣熊社区打卡</span></div><p class="hint">社区打卡状态读取失败：${esc(community.error || community.message || '')}</p>`
+    : '');
   const info = a.channel_info || {};
   const channelBox = (info.options || []).length > 1 ? `
     <div class="local-import"><label class="field" style="margin:0;min-width:220px">签到通道${channelSelect(a.channel, info.options)}</label>
@@ -407,6 +432,7 @@ async function openAccountDetail(id) {
     ${validity}
     ${campaignBox}
     ${inviteBox}
+    ${communityBox}
     <div data-role="rp-box"></div>
     <div class="section-h"><span>余额趋势</span>
       <span class="trend-days">
@@ -639,14 +665,17 @@ function loginEditionField(p) {
 function loginOptionsBox(p, target) {
   if (!p) return '';
   const canImport = !!p.local_import && capOK('local_import');
-  if (!canUseHost() || (!canImport && !p.login)) return '';
+  const canBrowser = !!p.browser_import;
+  if (!canUseHost() || (!canImport && !canBrowser && !p.login)) return '';
   const t = target ? ` data-target="${target}"` : '';
   const buttons = [
+    canBrowser ? `<button class="btn sm" data-act="scan-browser"${t}>${Icon('search', 13)}从浏览器登录态导入</button>` : '',
     canImport ? `<button class="btn sm" data-act="scan-local"${t}>${Icon('sparkles', 13)}从本机客户端导入</button>` : '',
     p.login && p.login.qr ? `<button class="btn sm" data-act="start-login" data-method="qr"${t}>扫码登录</button>` : '',
     p.login ? `<button class="btn sm primary" data-act="start-login"${t}>${Icon('play', 13)}浏览器登录</button>` : '',
   ].filter(Boolean).join('');
   const hints = [
+    canBrowser && '直接读取本机 Chrome / Edge 里已登录的网页登录态（只读，不需要装扩展；浏览器运行时要先关掉）',
     canImport && '读取这台电脑上已登录客户端的登录态（只读，不改客户端文件）',
     p.login && p.login.qr && p.login.qr_hint,
     p.login && p.login.hint,
@@ -739,6 +768,70 @@ async function importLocal(btn) {
     closeModal();
     await render(current);
   } catch (err) { toast(err.message, 'err'); }
+}
+
+// F131 千问办公：从本机浏览器登录态导入（不装扩展）。只读本机 Chrome / Edge 里的 Cookie，
+// 后端调 account-context 确认是哪个账号；已导入过的按 uid / Cookie 认出并更新凭据。
+async function scanBrowserImport(btn) {
+  const box = btn.closest('.local-import');
+  const out = box.querySelector('.scan-result');
+  out.innerHTML = '<p class="hint">正在扫描本机浏览器…</p>';
+  let r;
+  try { r = await withLoading(btn, () => API.qwenBrowserScan()); }
+  catch (err) { out.innerHTML = ''; return toast(err.message, 'err'); }
+  const list = r.candidates || [];
+  if (!list.length) {
+    out.innerHTML = '<p class="hint">没有在本机浏览器里找到千问办公的登录态：请先在 Chrome / Edge 里登录 qwenwork.cn，再点一次。</p>';
+    return;
+  }
+  const target = btn.dataset.target ? ` data-target="${btn.dataset.target}"` : '';
+  const labels = { browser_running: '浏览器运行中', app_bound: 'App-Bound 加密', invalid: '未登录', error: '读取失败' };
+  out.innerHTML = list.map(c => {
+    const title = `${esc(c.browser)}${c.profile ? ' · ' + esc(c.profile) : ''}${c.edition === 'intl' ? '（国际版）' : ''}`;
+    const who = c.account
+      ? `${esc(c.account.name || '—')}${c.account.uid ? `（uid ${esc(c.account.uid)}）` : ''}${c.account.balance != null ? ` · ${esc(String(c.account.balance))} 积分` : ''}`
+      : '';
+    const base = ` data-id="${esc(c.profile_id || '')}" data-edition="${esc(c.edition || '')}"`;
+    if (c.status === 'ready') {
+      return `<div class="channel"><div class="row-main"><b>${title}</b><small>${esc(who || c.message)}</small></div>
+        ${tag('ok', '可导入')}<button class="btn sm primary" data-act="import-browser"${base}${target}>导入</button></div>`;
+    }
+    if (c.status === 'existing') {
+      return `<div class="channel"><div class="row-main"><b>${title}</b><small>${esc(who || c.message)}</small></div>
+        ${tag('ok', `已导入 #${c.existing_account.id}（${c.existing_account.alias}）`)}
+        <button class="btn sm" data-act="import-browser"${base} data-account="${c.existing_account.id}"${target}>更新凭据</button></div>`;
+    }
+    const tone = c.status === 'invalid' ? 'failed' : 'warn';
+    const again = c.status === 'browser_running'
+      ? `<button class="btn sm" data-act="scan-browser"${target}>重新检测</button>` : '';
+    return `<div class="channel"><div class="row-main"><b>${title}</b><small>${esc(c.message || '')}</small></div>
+      ${tag(tone, labels[c.status] || '不可导入')}${again}</div>`;
+  }).join('');
+}
+
+async function importBrowserAccount(btn) {
+  const target = btn.dataset.target || btn.dataset.account || '';
+  const body = { profile_id: btn.dataset.id, edition: btn.dataset.edition || '' };
+  if (target) body.account_id = +target;
+  try {
+    const r = await withLoading(btn, () => API.qwenBrowserImport(body));
+    toast(r.message || '已从浏览器登录态导入');
+    closeModal();
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+// 千问任务中心页的快捷入口：不经过「添加账号」表单，直接扫描本机浏览器并导入。
+function openQwenBrowserImport() {
+  openModal('从浏览器登录态导入 · 千问办公', `
+    <div class="local-import" data-platform="qwenwork">
+      <button class="btn sm primary" data-act="scan-browser">${Icon('search', 13)}扫描本机浏览器</button>
+      <span class="hint">只读本机 Chrome / Edge 里的 qwenwork.cn 登录态，不需要装扩展；浏览器正在运行时要先关掉它。</span>
+      <div class="scan-result"></div>
+    </div>
+    <p class="hint">识别到账号后点「导入」就会建成千问办公账号；已经导入过的会按账号认出并更新凭据。也可以到「账号」页添加账号时用同一个入口。</p>`);
+  const btn = document.querySelector('#modal-root .local-import [data-act="scan-browser"]');
+  if (btn) scanBrowserImport(btn);
 }
 
 // P1 一键发现本机账号：扫描所有支持导入的客户端，勾选后批量导入（后端自动跳过已导入过的凭据）

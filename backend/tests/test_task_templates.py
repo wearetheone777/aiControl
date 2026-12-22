@@ -93,6 +93,16 @@ def test_keepalive_template_only_reads_balances(client):
     assert db.scalar("SELECT COUNT(*) FROM balance_snapshots WHERE account_id = ?", (account_id,)) == 1
 
 
+def test_community_checkin_template_targets_xiaohuanxiong(client):
+    """小浣熊社区打卡模板：只对 xiaohuanxiong 账号发 community_checkin（每天一次）。"""
+    r = client.post("/api/tasks/templates/community_checkin", json={})
+    assert r.status_code == 200, r.text
+    task = r.json()
+    assert (task["name"], task["cron"], task["enabled"]) == ("小浣熊社区打卡", "10 8 * * *", True)
+    assert task["adapter_actions"] == [{"platform": "xiaohuanxiong", "action": "community_checkin"}]
+    assert r.status_code == 200 and client.get("/api/tasks").json()
+
+
 @pytest.mark.parametrize("key, body, status", [
     ("nope", {}, 404),
     ("morning_checkin", {"cron": "every day"}, 422),

@@ -186,6 +186,20 @@
         if (!header) throw new Error('当前站点还没有可用的 Cookie，请先登录 WPS 灵犀');
         return { credential: { cookie: header }, defaultAlias: 'WPS 灵犀（网页导入）' };
       }
+    },
+    {
+      // 千问办公网页端：登录态是 HttpOnly Cookie，适配器 cookie 模式用它调 qwenwork.cn 的账号上下文 / 任务中心
+      key: 'qwenwork',
+      name: '千问办公 QwenWork',
+      defaultAlias: '千问办公（网页导入）',
+      host: 'qwenwork.cn',
+      cookieUrls: ['https://qwenwork.cn/', 'https://qwenwork.cn/app/'],
+      storageKeys: [],
+      capture: function (cookies) {
+        var header = cookieHeader(cookies);
+        if (!header) throw new Error('当前站点还没有千问办公登录态，请先登录 qwenwork.cn');
+        return { credential: { cookie: header, edition: 'cn' }, defaultAlias: '千问办公（网页导入）' };
+      }
     }
   ];
 

@@ -26,7 +26,7 @@ import re
 import time
 import uuid
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timedelta
 from urllib.parse import parse_qsl, quote, urlsplit
 
 from ..channels import keys
@@ -57,6 +57,8 @@ _RESTRICTED_WORDS = ("request illegal", "account restricted", "account is restri
                      "账户被限制", "账户异常", "已被限制使用")
 
 # ---- 成长中心（88lin/workbuddy-auto-signin 的 run_growth）----
+PACKAGES_PATH = "/v2/billing/meter/get-user-resource"   # F127 逐包积分构成（CN 实测可用）
+PACKAGES_PATH_FALLBACK = "/billing/meter/get-user-resource"
 GROWTH_BASE = "/v2/activity/growth"
 LEVEL_TASKS_PATH = "/activity/growth/tasks"   # 等级任务在旧前缀下，没有 /v2；接口不存在的账号回 400 / 404
 ACCEPT_BATCH = 20                              # 接单接口一批最多带 20 个任务码
@@ -77,6 +79,14 @@ _REDEEM_REWARDS = {"7d": "+2 能量 +1 补登卡 +1 次抽奖", "14d": "+50 积�
                    "28d": "+150 积分 +5 能量 +1 补登卡 +1 次抽奖"}
 _SAFE_CODE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")   # 任务码要拼进请求路径，只放行这类字符
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def config_now_text() -> str:
+    from .. import config
+    try:
+        return config.now().isoformat(timespec="seconds")
+    except Exception:
+        return ""
 
 
 def _task_code(task: dict) -> str:
@@ -1307,6 +1317,214 @@ class WorkBuddyAdapter(HttpAdapter):
         self._done = True
         self._note(f"开盲盒获得：{prize}" + (f"，还剩 {chances - 1} 次机会下次再开" if chances > 1 else ""))
         return self._outcome(AdapterResult(result="ok", message="开盲盒完成"))
+
+
+    # ------------------------------------------------------------------ F127 积分构成（只读）
+    @staticmethod
+    def _credit_unit(unit) -> bool:
+        return str(unit or "").strip().lower() in ("credit", "credits", "point", "points", "积分", "分")
+
+    @staticmethod
+    def _ms_text(value) -> tuple[str, str]:
+        """epoch 毫秒 → (本地墙钟 'YYYY-MM-DD HH:MM:SS', ISO 日期 'YYYY-MM-DD')；0 / 非数值回空串。"""
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            return "", ""
+        try:
+            dt = datetime.fromtimestamp(float(value) / 1000.0)
+        except (OverflowError, OSError, ValueError):
+            return "", ""
+        return dt.strftime("%Y-%m-%d %H:%M:%S"), dt.strftime("%Y-%m-%d")
+
+    def package_detail(self) -> dict:
+        """F127 逐包积分构成（只读）：POST /v2/billing/meter/get-user-resource。
+
+        相对 resource-summary 多了可读包名（PackageName）、到期（DeductionEndTime 优先，其次 ExpiredTime /
+        CycleEndTime）与发放时刻（CreateTime）。真实账号 #33（2026-12-23）返回 48 个包、单位 credits；
+        国际版账号可能被网关 401 HTML 拒绝，这时 ok=False 由调用方降级，不编字段。
+        """
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "code": "no_credential", "error": f"凭据不可用：{e}",
+                    "packages": [], "remain": 0, "size": 0, "active_count": 0}
+        now = datetime.now()
+        fmt = "%Y-%m-%d %H:%M:%S"
+        body = {"PageNumber": 1, "PageSize": 100, "ProductCode": "p_tcaca", "Status": [0, 3],
+                "PackageEndTimeRangeBegin": now.strftime(fmt),
+                "PackageEndTimeRangeEnd": (now + timedelta(days=365 * 101)).strftime(fmt)}
+        reply = None
+        for path in (PACKAGES_PATH, PACKAGES_PATH_FALLBACK):
+            reply = self.send("POST", self.endpoint + path, self._headers(), body)
+            if reply.status == 401:
+                continue
+            break
+        if reply is None or not reply.business_ok():
+            code = str(reply.business_code() or reply.status) if reply is not None else "network"
+            return {"ok": False, "code": code, "packages": [], "remain": 0, "size": 0, "active_count": 0,
+                    "error": (reply.error(120) if reply is not None else "没有响应")}
+        data = reply.dict.get("data") if isinstance(reply.dict.get("data"), dict) else reply.dict
+        inner = data.get("Response") if isinstance(data.get("Response"), dict) else {}
+        rows = ((inner.get("Data") or {}).get("Accounts") if isinstance(inner.get("Data"), dict) else None) or []
+        packages, sum_remain, sum_size = [], 0.0, 0.0
+        for item in rows if isinstance(rows, list) else []:
+            if not isinstance(item, dict) or not self._credit_unit(item.get("CapacityUnit")):
+                continue
+            name = _text(item.get("PackageName"))
+            code = _text(item.get("PackageCode"))
+            cycle = _num(item.get("CycleCapacitySize")) or 0.0
+            if cycle > 0:
+                remain = _num(item.get("CycleCapacityRemain")) or 0.0
+                size = cycle
+                used = max(0.0, size - remain)
+                cyc_used = _num(item.get("CycleCapacityUsed")) or 0.0
+                if cyc_used > used:
+                    used = cyc_used
+                    remain = max(0.0, size - used)
+            else:
+                remain = _num(item.get("CapacityRemain")) or 0.0
+                used = _num(item.get("CapacityUsed")) or 0.0
+                size = _num(item.get("CapacitySize")) or 0.0
+                if used == 0 and size > remain:
+                    used = size - remain
+            remain, used, size = round(max(0.0, remain), 2), round(max(0.0, used), 2), round(max(0.0, size), 2)
+            end_time, end_day, estimated = "", "", False
+            ms_end = item.get("DeductionEndTime")
+            if isinstance(ms_end, (int, float)) and not isinstance(ms_end, bool) and ms_end > 0:
+                end_time, end_day = self._ms_text(ms_end)
+            else:
+                raw = _text(item.get("ExpiredTime")) or _text(item.get("CycleEndTime"))
+                if raw:
+                    end_time, end_day = raw, raw[:10]
+                    estimated = not _text(item.get("ExpiredTime"))
+            created_at, _ = self._ms_text(item.get("CreateTime"))
+            sum_remain += remain
+            sum_size += size
+            packages.append({"name": name, "package_code": code, "remain": remain, "used": used, "size": size,
+                             "unit": _text(item.get("CapacityUnit")), "cycle": bool(cycle > 0),
+                             "end_time": end_time, "end_date": end_day, "expires_at": int(ms_end) if isinstance(ms_end, (int, float)) and not isinstance(ms_end, bool) and ms_end > 0 else 0,
+                             "end_estimated": estimated, "created_at": created_at,
+                             "sub_product": _text(item.get("SubProductName")),
+                             "status": "active" if remain > 0 else "exhausted"})
+        packages.sort(key=lambda p: (p["remain"] <= 0, -p["size"], -p["remain"]))
+        active = [p for p in packages if p["remain"] > 0]
+        return {"ok": True, "packages": packages, "packages_total": len(packages),
+                "active_count": len(active), "remain": round(sum_remain, 2), "size": round(sum_size, 2),
+                "is_subscribed": bool(reply.dig("IsPaidUser")),
+                "fetched_at": config_now_text()}
+
+    # ------------------------------------------------------------------ F125 成长任务清单（只读）
+    def _task_item(self, task: dict, code: str, source: str) -> dict:
+        status = self._status_of(task)
+        progress = task.get("progress") if isinstance(task.get("progress"), dict) else {}
+        target = _int(progress.get("target", task.get("target")))
+        current = _int(progress.get("current", task.get("current")))
+        known = bool(progress) or (task.get("target") is not None and task.get("current") is not None)
+        locked = bool(task.get("locked"))
+        claimed = bool(task.get("claimed")) or status == "claimed"
+        claimable = self._claimable(task)
+        to_accept = (not locked) and (not claimed) and (not claimable) and status == "not_accepted"
+        if claimed:
+            state, guidance = "claimed", ""
+        elif locked:
+            state, guidance = "locked", "上游还没解锁（按任务顺序逐环开放）"
+        elif claimable:
+            state, guidance = "claimable", "已完成，可在「成长任务」一键领奖"
+        elif to_accept:
+            state, guidance = "to_accept", "未接单，可在「成长任务」一键接下"
+        else:
+            state, guidance = "in_progress", "需要在客户端 / 网页真实完成任务条件（aiControl 不伪造进度）"
+        return {"code": code, "title": _text(task.get("title")) or code,
+                "description": _text(task.get("description")) or _text(task.get("task_desc")),
+                "status": status, "state": state, "guidance": guidance,
+                "claimed": claimed, "claimable": claimable, "to_accept": to_accept, "locked": locked,
+                "current": current, "target": target, "progress_known": known,
+                "reward_credit": _int(task.get("reward_credit")), "reward_energy": _int(task.get("reward_energy")),
+                "reward_buddy": bool(task.get("reward_buddy")), "task_type": _text(task.get("task_type")),
+                "tag": _text(task.get("tag")), "source": source}
+
+    def growth_tasks(self) -> dict:
+        """F125 只读任务清单：默认口径 + 小程序口径（去重）+ 等级任务。
+
+        只读，不接单不领奖；需要写操作时走既有「成长中心」子项（tasks / mp_tasks）。
+        口径参考 workbuddy2api-panel 的 taskscenter（ListTasks / ListTasksMP 合并按 task_code 去重）。
+        """
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "code": "no_credential", "error": f"凭据不可用：{e}", "tasks": [], "errors": []}
+        tasks: list[dict] = []
+        seen: set[str] = set()
+        errors: list[str] = []
+
+        def absorb(items, source: str) -> None:
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                code = _task_code(item)
+                if not code or not _SAFE_CODE.match(code) or code in seen:
+                    continue
+                seen.add(code)
+                tasks.append(self._task_item(item, code, source))
+
+        try:
+            reply = self._g_call("GET", GROWTH_BASE + "/tasks")
+            if reply.business_ok():
+                absorb(dig(reply.body, "tasks"), "default")
+            else:
+                errors.append("默认任务列表：" + reply.error(80))
+            mp = self._g_call("GET", GROWTH_BASE + "/tasks", None, benign=(400, 403, 404),
+                              extra_headers=MINIPROGRAM_HEADERS)
+            if mp.status not in (400, 403, 404) and mp.business_ok():
+                absorb(dig(mp.body, "tasks"), "mp")
+            levels = self._g_call("GET", LEVEL_TASKS_PATH, None, benign=(400, 404))
+            if levels.business_ok():
+                absorb(dig(levels.body, "tasks"), "level")
+        except _Stop as stop:
+            return {"ok": False, "code": stop.result.code, "error": stop.result.message, "tasks": [], "errors": errors}
+        summary = {"total": len(tasks), "claimable": sum(1 for x in tasks if x["claimable"]),
+                   "to_accept": sum(1 for x in tasks if x["to_accept"]),
+                   "in_progress": sum(1 for x in tasks if x["state"] == "in_progress"),
+                   "claimed": sum(1 for x in tasks if x["state"] == "claimed"),
+                   "locked": sum(1 for x in tasks if x["state"] == "locked")}
+        return {"ok": True, "tasks": tasks, "summary": summary, "errors": errors,
+                "intl": bool(self.intl), "fetched_at": config_now_text()}
+
+    # ------------------------------------------------------------------ F126 旅行巡检状态（只读）
+    def travel_info(self) -> dict:
+        """F126 猫猫旅行只读状态：Buddy 档案 + 旅行状态（用于「旅行巡检」面板展示）。"""
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "code": "no_credential", "error": f"凭据不可用：{e}"}
+        try:
+            info = self._g_call("GET", GROWTH_BASE + "/buddy/info")
+            if not info.business_ok():
+                return {"ok": False, "code": str(info.business_code() or info.status), "error": info.error(120)}
+            buddy = info.dig("buddy")
+            has_buddy = buddy not in (None, {}, [])
+            name = (buddy.get("name") if isinstance(buddy, dict) else "") or ""
+            out = {"ok": True, "supported": True, "has_buddy": has_buddy, "buddy_name": _text(name),
+                   "state": "", "state_text": "", "daily_limit_reached": False, "record_id": 0,
+                   "reward_credit": 0, "eta": "", "intl": bool(self.intl)}
+            if self.intl:
+                out.update(supported=False, state_text="国际版没有 Buddy 旅行")
+                return out
+            if not has_buddy:
+                out.update(state="no_buddy", state_text="还没有领养 Buddy（成长中心「领养 Buddy」子项先查不做）")
+                return out
+            status = self._g_call("GET", GROWTH_BASE + "/buddy/travel/status")
+            if not status.business_ok():
+                out.update(ok=False, code=str(status.business_code() or status.status), error=status.error(120))
+                return out
+            state = str(status.dig("state") or "")
+            text = {"idle": "空闲，可派出", "traveling": "旅行中", "arrived": "已到达，可领奖"}.get(state, "状态未知")
+            out.update(state=state, state_text=text,
+                       daily_limit_reached=bool(status.dig("daily_limit_reached")),
+                       record_id=_int(status.dig("record_id")), reward_credit=_int(status.dig("reward_credit")),
+                       eta=self._travel_eta(status) if state == "traveling" else "")
+            return out
+        except _Stop as stop:
+            return {"ok": False, "code": stop.result.code, "error": stop.result.message}
 
 
 class _RpcFailure(Exception):

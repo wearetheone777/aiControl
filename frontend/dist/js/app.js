@@ -3,8 +3,11 @@ const PAGES = {
   dashboard: ['总览', '今日签到与积分全景', pageDashboard, true],
   accounts: ['账号详情', '每个 AI 账号的签到与积分情况', pageAccounts],
   credits: ['积分中心', '流水明细与过期预警', pageCredits],
+  expiry: ['积分到期', '快过期积分：平台通道、账号、到期时间与紧急度', pageExpiry, true],
   tasks: ['任务可视化', '自动化任务编排与执行记录', pageTasks],
   lottery: ['抽奖面板', '百度搭子官方抽奖转盘', pageLottery],
+  growth: ['成长任务', 'WorkBuddy 成长任务清单与旅行巡检', pageGrowth],
+  'qwen-tasks': ['千问任务中心', '千问办公任务中心每日任务与积分收支', pageQwenTasks],
   gateway: ['API 网关', '账号池的兼容接口、Key 与用量', pageGateway],
   runlog: ['运行日志', '服务端运行日志（写盘前已脱敏）', pageRunlog],
   switcher: ['客户端账号', '把本机客户端一键切到指定账号的登录态', pageSwitcher],
@@ -314,6 +317,17 @@ const ACT = {
   'credits-rename': el => creditsRename(el),
   'credits-rename-save': el => creditsSaveAlias(el),
   'refresh-credits': () => creditsRefresh(),
+  // 千问办公任务中心：切换天数 / 立即执行（真实发起任务，会消耗少量积分）
+  'qt-days': el => { _qtDays = +el.dataset.arg || 7; render('qwen-tasks'); },
+  'qt-run': el => withLoading(el, async () => {
+    const id = +el.dataset.id;
+    if (!confirm('立即执行千问办公任务中心？会用最便宜的模型档位真实发起今天的任务，每个任务消耗少量积分、完成奖励 30 积分（每日最多 3 个）。')) return;
+    try {
+      const r = await API.qwenTaskCenterRun(id);
+      toast(r.message || '已执行');
+      await render('qwen-tasks');
+    } catch (err) { toast(err.message, 'err'); }
+  }),
   // 自动备份（P14）：立即备份 / 从自动备份还原
   // P14 账号筛选：状态 chip 与搜索框
   'filter-accounts': el => { _acctFilter = el.dataset.arg || 'all'; render(current); },
@@ -502,6 +516,9 @@ const ACT = {
   'rl-clear': el => runlogClear(el),
   'scan-local': el => scanLocal(el),
   'import-local': el => importLocal(el),
+  'scan-browser': el => scanBrowserImport(el),
+  'import-browser': el => importBrowserAccount(el),
+  'qwen-browser-import': () => openQwenBrowserImport(),
   'scan-all': el => openDiscover(el),
   'discover-import': el => discoverImport(el),
   'start-login': el => startLogin(el),
@@ -671,8 +688,26 @@ const ACT = {
   'save-gateway': el => saveGateway(el),
   // F71 全局搜索结果：打开账号详情 / 跳任务 / 跳通知 / 网关请求按池+模型筛 / 任务执行日志
   'gsearch-open': el => openSearchResult(el.dataset),
+  // F125 / F126 成长任务中心与旅行巡检
+  'growth-refresh': () => render(current),
+  'growth-run-all': el => growthRun(el, {}),
+  'growth-run-one': el => growthRun(el, { account_ids: [+el.dataset.id] }),
+  'growth-travel-all': el => growthTravelRun(el, {}),
+  'growth-travel-one': el => growthTravelRun(el, { account_ids: [+el.dataset.id] }),
+  // F127 积分构成：按账号展开逐包明细
+  'credits-composition-detail': el => openCompositionDetail(+el.dataset.id),
+  'credits-composition-refresh': el => loadComposition(true, el),
   'gw-new-key': () => openNewKey(),
   'gw-create-key': el => createKey(el),
+  // F122 账号级模型规则
+  'gw-rule-new': () => openRuleModal(0),
+  'gw-rule-edit': el => openRuleModal(+el.dataset.id),
+  'gw-rule-save': el => saveRule(el),
+  'gw-rule-del': el => {
+    if (!confirm(`删除模型规则「${el.dataset.name}」？挂在它上面的账号立即恢复可用。`)) return;
+    API.deleteGatewayModelRule(el.dataset.id).then(() => { toast('规则已删除'); return render(current); })
+      .catch(err => toast(err.message, 'err'));
+  },
   'gw-add-route': () => {
     const box = document.getElementById('gw-routes');
     box.insertAdjacentHTML('beforeend', '<div class="field-row" data-route-row><input data-rm placeholder="公开模型名" maxlength="60">'
@@ -1088,6 +1123,21 @@ content.addEventListener('input', e => {
     const pos = e.target.selectionStart;
     await render(current);
     const input = document.getElementById('gw-req-q');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 250);
+});
+// F123 请求日志按来源 IP / User-Agent 筛选（输入即筛，防抖，保留焦点与光标）
+let _gwSrcTimer = null;
+content.addEventListener('input', e => {
+  if (e.target.id !== 'gw-req-ip' && e.target.id !== 'gw-req-ua') return;
+  const id = e.target.id;
+  _reqFilter = { ..._reqFilter, [id === 'gw-req-ip' ? 'ip' : 'ua']: (e.target.value || '').trim() };
+  clearTimeout(_gwSrcTimer);
+  _gwSrcTimer = setTimeout(async () => {
+    _reqOffset = 0;
+    const pos = e.target.selectionStart;
+    await render(current);
+    const input = document.getElementById(id);
     if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
   }, 250);
 });

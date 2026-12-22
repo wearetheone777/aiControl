@@ -44,6 +44,10 @@ a = Analysis(
         "app.services.sync_service",
         # F98 配额卡 / 入站回调：面板的配额卡接口与 /api/inbound/event 用到
         "app.services.quota_card", "app.services.inbound",
+        # F121 千问办公任务中心：api 由 main 导入，services 由 runner 的 qwen_tasks 动作按需 import
+        "app.api.qwen_tasks", "app.services.qwen_tasks",
+        # F131 千问办公：从本机浏览器登录态导入（不装扩展）——浏览器 Cookie 只读 + 扫描/导入服务
+        "app.api.qwen_browser", "app.services.qwen_browser_import", "app.adapters.browser_cookies",
         # 通道层（P7）：宿主能力矩阵、通道选择、CDP 接管、界面点击、进程密钥、本机 RPC、截图留证
         "app.services.host", "app.services.channel_service", "app.services.health",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",

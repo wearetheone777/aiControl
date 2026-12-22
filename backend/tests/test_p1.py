@@ -102,6 +102,25 @@ def test_cross_origin_unsafe_requests_rejected(client):
     assert client.get("/api/accounts", headers={"Origin": "http://evil.example"}).status_code == 200
 
 
+def test_extension_origin_allowed_on_loopback_only(client):
+    """aiControl 扩展弹窗的「读取并导入」带的是 chrome-extension://<扩展 id> 来源：环回地址上放行，
+    且只认合法的扩展 scheme + 扩展 id 形状；网页跨站来源照旧 403。"""
+    from app.web import extension_origin, origin_matches_host
+    ext = "chrome-extension://lgldpllbffedgdpjfpmjdnljlifojfob"
+    assert extension_origin(ext) and extension_origin("moz-extension://0b9b1c2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d")
+    assert not extension_origin("chrome-extension://evil")                  # 不是 32 位 a–p 的扩展 id
+    assert not extension_origin("chrome-extension://" + "a" * 31 + "z")
+    assert not extension_origin("https://evil.example") and not extension_origin("null")
+    assert origin_matches_host(ext, "127.0.0.1:8000", ()) and origin_matches_host(ext, "localhost:8123", ())
+    # 面板对外监听（非环回 Host）时不放行扩展来源
+    assert not origin_matches_host(ext, "panel.example.com", ("panel.example.com",))
+    # 扩展弹窗的写请求进到处理函数（空 body → 422 而不是 403）
+    r = client.post("/api/accounts", json={}, headers={"Origin": ext, "Host": "127.0.0.1:8000"})
+    assert r.status_code == 422
+    r = client.post("/api/accounts", json={}, headers={"Origin": "https://evil.example", "Host": "127.0.0.1:8000"})
+    assert r.status_code == 403
+
+
 # ---------------------------------------------------------------- /healthz
 def test_healthz_reports_pool_health_without_secrets(client):
     d = client.get("/healthz").json()
@@ -460,6 +479,25 @@ def test_account_invites_api_delegates_and_reports_unsupported(client, monkeypat
     data = client.get(f"/api/accounts/{aid}/invites").json()
     assert data["ok"] is True and data["invites"][0]["code"] == "ABC"
     assert client.get("/api/accounts/99999/invites").status_code == 404
+
+
+def test_account_community_api_delegates_and_reports_unsupported(client, monkeypatch):
+    """F119：小浣熊社区打卡只读状态接口——其它平台 supported=false；有就原样转出去；账号不存在 404。"""
+    from app.services import channel_service
+    aid = add_account(client, platform="doubao", alias="没有社区打卡")
+    data = client.get(f"/api/accounts/{aid}/community").json()
+    assert data["supported"] is False and "社区打卡" in data["message"]
+
+    class FakeAdapter:
+        def community_status(self):
+            return {"ok": True, "supported": True, "today_checked_in": True, "total_checkin_days": 5,
+                    "draw_count": 0, "nut_balance": 52,
+                    "draws": [{"prize": "坚果 ×8", "at": "2026-12-23T02:42:38+08:00"}]}
+
+    monkeypatch.setattr(channel_service, "http_adapter", lambda row, **kw: FakeAdapter())
+    data = client.get(f"/api/accounts/{aid}/community").json()
+    assert data["ok"] is True and data["total_checkin_days"] == 5 and data["draws"][0]["prize"] == "坚果 ×8"
+    assert client.get("/api/accounts/99999/community").status_code == 404
 
 
 def test_http_adapter_ignores_account_channel_and_demo_is_not_real(client):

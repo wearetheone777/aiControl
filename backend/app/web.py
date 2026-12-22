@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 from urllib.parse import urlsplit
 
 from starlette.concurrency import run_in_threadpool
@@ -48,6 +49,10 @@ OFFICIAL_APP_CSP = (
 _UNSAFE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _HOST_CHECK_EXEMPT = {"/healthz", "/api/health"}
+# 浏览器扩展页面的 Origin：Chrome / Edge 是 chrome-extension://<32 位 a–p 扩展 id>，
+# Firefox 是 moz-extension://<uuid>，Safari 是 safari-web-extension://<id>
+_EXTENSION_SCHEMES = {"chrome-extension", "moz-extension", "safari-web-extension"}
+_EXTENSION_ID = re.compile(r"^[a-p]{32}$")
 
 
 class SecurityHeadersMiddleware:
@@ -112,8 +117,32 @@ def host_allowed(host_header: str, allowed_hosts) -> bool:
     return False
 
 
+def extension_origin(origin: str) -> bool:
+    """Origin 是不是浏览器扩展页面的（chrome-extension://<扩展 id> / moz-extension://<uuid> / safari-web-extension://…）。
+
+    扩展弹窗把当前站点的 Cookie 导入本机面板时（fetch 到 127.0.0.1），浏览器带的是扩展自己的 Origin，
+    它不可能与面板 Host 同源。扩展是用户本机已安装的代码，和网页跨站请求不是一回事，所以单列出来；
+    仍然只认合法的扩展 scheme 与扩展 id 形状，其它 scheme / 随便编的 netloc 一律不认。
+    """
+    text = str(origin or "").strip()
+    if "://" not in text:
+        return False
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return False
+    scheme = (parts.scheme or "").lower()
+    if scheme not in _EXTENSION_SCHEMES:
+        return False
+    host = (parts.netloc or "").lower()
+    if scheme == "moz-extension":
+        return bool(host) and ":" not in host and "/" not in host
+    return bool(_EXTENSION_ID.match(host))
+
+
 def origin_matches_host(origin: str, host_header: str, allowed_hosts) -> bool:
-    """浏览器的 Origin 是否与请求 Host 同源；另外放行允许列表里的域名（反向代理改写 Host 时）。"""
+    """浏览器的 Origin 是否与请求 Host 同源；另外放行允许列表里的域名（反向代理改写 Host 时），
+    以及面板跑在环回地址时放行浏览器扩展页面的 Origin（aiControl 扩展的「读取并导入」）。"""
     text = str(origin or "").strip()
     if "://" not in text:
         return False
@@ -129,6 +158,8 @@ def origin_matches_host(origin: str, host_header: str, allowed_hosts) -> bool:
     request_name, request_port = _split_host(request_host)
     if origin_name and origin_name == request_name and origin_port == request_port:
         return True
+    if extension_origin(text) and host_allowed(request_host, ()):
+        return True
     origin_netloc = f"{origin_name}:{origin_port}" if origin_port and origin_name else origin_name
     return bool(origin_name and host_allowed(origin_netloc, allowed_hosts))
 
@@ -138,6 +169,7 @@ class HostOriginMiddleware:
 
     Origin 校验只针对会改变状态的 API / 网关请求（POST / PUT / DELETE / PATCH），浏览器跨站表单和
     fetch 带上的 Origin 与 Host 不一致就拒绝；没有 Origin 头的命令行 / 脚本调用不受影响。
+    例外：面板跑在环回地址时放行浏览器扩展页面的 Origin（chrome-extension://<id> 等，「读取并导入」）。
     """
 
     def __init__(self, app):

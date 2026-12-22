@@ -72,7 +72,7 @@ def sent(fake, method, path):
 
 # ====================================================================== 豆包
 D_DETAIL, D_RECORDS = "/alice/ug/campaign/v3/detail/", "/alice/ug/campaign/quota/records/"
-D_REPORT, D_CHECKIN = "/alice/ug/campaign/landing/report", "/alice/ug/campaign/landing/checkin"
+D_CHECKIN = "/alice/ug/campaign/landing/checkin/"      # 与活动页前端一致，带结尾斜杠
 D_CLAIM = "/alice/ug/campaign/item/reward/claim/"
 D_COOKIE = {"cookie": "sessionid=sess-1; sid_guard=guard-1; ttwid=other"}
 D_OK = (200, {"code": 0, "data": {"checked_in": True, "reward_amount": 20}})
@@ -119,27 +119,38 @@ def test_doubao_rejects_credentials_without_a_session_cookie(cred, why):
 def test_doubao_checkin_success_reads_back_balance_and_streak(replay):
     fake = replay({("POST", D_RECORDS): [d_records({"task_code": "share", "amount": 5, "create_time_ms": 1})],
                    ("POST", D_DETAIL): [d_detail(total=120, checked=True, streak=4)],
-                   ("POST", D_REPORT): [(200, {"code": 0, "data": {}})], ("POST", D_CHECKIN): [D_OK]})
+                   ("POST", D_CHECKIN): [D_OK]})
     res = Doubao().checkin()
     assert (res.result, res.gained_points, res.points_after, res.streak_days, res.writes) == ("ok", 20, 120, 4, 1)
     assert res.detail["points"] == 120 and "签到成功 +20" in res.message
-    assert [row[2] for row in fake.requests] == [D_RECORDS, D_REPORT, D_CHECKIN, D_DETAIL]
-    report, checkin = sent(fake, "POST", D_REPORT)[0], sent(fake, "POST", D_CHECKIN)[0]
-    assert json.loads(report[4]) == {"event_type": "click", "biz_event_name": "daily_signin",
-                                     "biz_params": {"campaign_code": "daily_signin",
-                                                    "campaign_group_code": "pc_incentive_task_mvp_v3"},
-                                     "card_event": {"card_group_id": "", "campaign_code": "daily_signin"}}
+    # 只发一次签到写请求：不再发合成的 landing/report 点击事件（社区排查：合成的上报无益）
+    assert [row[2] for row in fake.requests] == [D_RECORDS, D_CHECKIN, D_DETAIL]
+    records, checkin = sent(fake, "POST", D_RECORDS)[0], sent(fake, "POST", D_CHECKIN)[0]
     assert json.loads(checkin[4]) == {"scene": "pc_incentive_task_mvp_v3"}
     assert checkin[1] == "www.doubao.com" and "SamanthaDoubao/" in checkin[3]["user-agent"]
     assert "sessionid=sess-1" in checkin[3]["cookie"]                # 手填的 Cookie 串原样发出去
-    # 缺了客户端信封参数接口会回 invalid param；web_tab_id 每个请求现生成
+    # 缺了客户端信封参数接口会回 invalid param；web_tab_id 每个请求现生成，web_id / tea_uuid 按账号固定
     assert "aid=497858" in checkin[5] and "web_tab_id=" in checkin[5]
-    assert report[5].split("web_tab_id=")[1] != checkin[5].split("web_tab_id=")[1]
+    assert "web_id=76" in checkin[5] and "tea_uuid=" in checkin[5]
+    assert records[5].split("web_tab_id=")[1] != checkin[5].split("web_tab_id=")[1]
+    assert ("web_id=76" in records[5]) and (records[5].split("web_id=")[1].split("&")[0]
+                                           == checkin[5].split("web_id=")[1].split("&")[0])
+    assert (records[5].split("tea_uuid=")[1].split("&")[0]
+            == checkin[5].split("tea_uuid=")[1].split("&")[0])
+
+
+def test_doubao_device_ids_are_derived_from_the_credential():
+    """web_id / tea_uuid 按账号凭据确定性派生：同一账号每次一致，换会话就换一份。"""
+    first = dbapi.device_ids("sessionid=sess-1; sid_guard=guard-1")
+    assert first == dbapi.device_ids("sessionid=sess-1; sid_guard=guard-1")
+    assert len(first["web_id"]) == 19 and first["web_id"].startswith("76") and first["web_id"].isdigit()
+    assert len(first["tea_uuid"]) == 16 and first["tea_uuid"].isdigit()
+    assert first != dbapi.device_ids("sessionid=sess-2; sid_guard=guard-1")
 
 
 def test_doubao_today_record_in_ledger_means_already(replay):
     fake = replay({("POST", D_RECORDS): [d_records(today_record())], ("POST", D_DETAIL): [d_detail(total=120, checked=True)],
-                   ("POST", D_REPORT): [(200, {"code": 0})], ("POST", D_CHECKIN): [D_OK]})
+                   ("POST", D_CHECKIN): [D_OK]})
     res = Doubao().checkin()
     assert (res.result, res.points_after) == ("already", 120)
     assert [row[2] for row in fake.requests] == [D_RECORDS, D_DETAIL]      # 已签就不再上报、不再提交
@@ -150,7 +161,7 @@ def test_doubao_today_record_in_ledger_means_already(replay):
 
 
 def test_doubao_idempotent_reply_is_already(replay):
-    fake = replay({("POST", D_RECORDS): [d_records()], ("POST", D_REPORT): [(200, {"code": 0})],
+    fake = replay({("POST", D_RECORDS): [d_records()],
                    ("POST", D_CHECKIN): [(200, {"code": 0, "data": {"idempotent": True, "reward_amount": 20}})],
                    ("POST", D_DETAIL): [d_detail(checked=True)]})
     res = Doubao().checkin()
@@ -159,7 +170,7 @@ def test_doubao_idempotent_reply_is_already(replay):
 
 def test_doubao_reply_without_confirmation_is_verified_against_the_ledger(replay):
     fake = replay({("POST", D_RECORDS): [d_records(), d_records(today_record())],
-                   ("POST", D_REPORT): [(200, {"code": 0})], ("POST", D_CHECKIN): [(200, {"code": 0, "data": {}})],
+                   ("POST", D_CHECKIN): [(200, {"code": 0, "data": {}})],
                    ("POST", D_DETAIL): [d_detail(total=120, checked=True)]})
     res = Doubao().checkin()
     assert (res.result, res.gained_points) == ("ok", 20) and "额度流水" in res.message
@@ -175,29 +186,31 @@ def test_doubao_reply_without_confirmation_is_verified_against_the_ledger(replay
 
 def test_doubao_temporary_rejection_is_verified_before_failing(replay):
     closed = (200, {"code": 710010702, "msg": "not allowed"})
-    # 两种载荷都被拒，但活动详情显示今天已签：按已签处理
-    fake = replay({("POST", D_RECORDS): [d_records()], ("POST", D_REPORT): [(200, {"code": 0})],
-                   ("POST", D_CHECKIN): [closed], ("POST", D_DETAIL): [d_detail(checked=True, total=120)]})
+    # 被拒后活动详情显示今天已签：按已签处理；只发一次写请求（不再换载荷重试）
+    fake = replay({("POST", D_RECORDS): [d_records()],
+                   ("POST", D_CHECKIN): [closed, closed, closed],
+                   ("POST", D_DETAIL): [d_detail(checked=True, total=120)]})
     res = Doubao().checkin()
     assert (res.result, res.code, res.points_after) == ("already", "710010702", 120)
-    assert len(sent(fake, "POST", D_CHECKIN)) == 2           # 新载荷被拒后用带 biz_params 的旧载荷再试一次
-    assert "biz_params" in json.loads(sent(fake, "POST", D_CHECKIN)[1][4])
+    assert len(sent(fake, "POST", D_CHECKIN)) == 1 and json.loads(sent(fake, "POST", D_CHECKIN)[0][4]) == {
+        "scene": "pc_incentive_task_mvp_v3"}
     # 流水里出现记录也算
     fake.requests.clear()
     fake.routes[("POST", D_DETAIL)] = [d_detail(checked=False)]
     fake.routes[("POST", D_RECORDS)] = [d_records(), d_records(today_record())]
     assert Doubao().checkin().result == "already"
-    # 详情说没签、流水里也没有：才是失败；710010702 不自动重试（反复裸请求会被风控降权），
+    # 详情说没签、流水里也没有：才是失败；710010702 不自动重试（反复裸请求会拖垮会话），
     # 并标记 needs_browser，让通道链改走「浏览器点击」通道
     fake.requests.clear()
     fake.routes[("POST", D_RECORDS)] = [d_records()]
     res = Doubao().checkin()
     assert (res.result, res.code) == ("failed", "710010702") and "710010702" in res.message
-    assert res.needs_browser is True and retryable(res.result, res.code) is False
+    assert "a_bogus" in res.message and "重新登录" in res.message
+    assert res.needs_browser is True and retryable(res.result, res.code) is False and res.writes == 1
 
 
 def test_doubao_business_failures_are_reported(replay):
-    fake = replay({("POST", D_RECORDS): [d_records()], ("POST", D_REPORT): [(200, {"code": 0})],
+    fake = replay({("POST", D_RECORDS): [d_records()],
                    ("POST", D_CHECKIN): [(200, {"code": 710010701, "msg": "活动未开始"})]})
     res = Doubao().checkin()
     assert (res.result, res.code) == ("failed", "710010701") and "活动未开始" in res.message
@@ -219,7 +232,7 @@ def test_doubao_lost_session(replay):
 
 
 def test_doubao_dry_run_sends_no_write_request(replay):
-    fake = replay({("POST", D_RECORDS): [d_records()], ("POST", D_REPORT): [(200, {"code": 0})],
+    fake = replay({("POST", D_RECORDS): [d_records()],
                    ("POST", D_CHECKIN): [D_OK]})
     res = Doubao(dry_run=True).checkin()
     assert res.result == "dry_run" and [row[2] for row in fake.requests] == [D_RECORDS]
@@ -265,9 +278,11 @@ def test_doubao_claim_with_nothing_to_take(replay):
     assert (res.result, res.code) == ("failed", "claim_failed")
 
 
-def test_doubao_checkin_through_the_service(replay):
+def test_doubao_checkin_through_the_service(replay, monkeypatch):
+    from app.channels import browser as browser_channel
+    monkeypatch.setattr(browser_channel, "installed", lambda: False)   # 单测不拉真浏览器，这份用例走 HTTP 适配器
     # 探测、签到前余额、签到后余额各查一次详情：前两次还没签，第三次已签
-    replay({("POST", D_RECORDS): [d_records()], ("POST", D_REPORT): [(200, {"code": 0})],
+    replay({("POST", D_RECORDS): [d_records()],
             ("POST", D_CHECKIN): [D_OK],
             ("POST", D_DETAIL): [d_detail(total=100, checked=False, streak=2), d_detail(total=100, checked=False, streak=2),
                                  d_detail(total=120, checked=True, streak=3)]})
@@ -278,6 +293,46 @@ def test_doubao_checkin_through_the_service(replay):
     assert db.scalar("SELECT change FROM point_ledgers WHERE account_id = ? AND reason = 'signin'", (account_id,)) == 20
     assert db.scalar("SELECT balance FROM balance_snapshots WHERE account_id = ?", (account_id,)) == 120
     assert "claim" in runner._supported_actions()["doubao"]
+
+
+def test_doubao_auto_channel_checks_in_through_the_official_page_first(replay, monkeypatch):
+    """自动通道：豆包签到先用官方活动页点击（页面自带签名），不再先打一次裸 HTTP 写接口。"""
+    from app.adapters.base import AdapterResult
+    from app.adapters import doubao_browser as dbb
+    from app.channels import browser as browser_channel
+    from app.services import channel_service as ch, host
+
+    monkeypatch.setattr(host, "capable", lambda name: True)
+    monkeypatch.setattr(browser_channel, "installed", lambda: True)
+    clicked = []
+
+    class FakeClick:
+        channel = "browser"
+        platform_key, platform_name = "doubao", "豆包"
+        capabilities = ("probe", "checkin", "balance")
+
+        def __init__(self, **kw):
+            self.kw = kw
+
+        def checkin(self):
+            clicked.append("browser")
+            return AdapterResult(result="ok", message="签到成功（假页面点击）", detail={"channel": "browser"})
+
+        def probe(self):
+            return AdapterResult(result="ok")
+
+        balance = probe
+
+    monkeypatch.setattr(dbb, "DoubaoClickAdapter", FakeClick)
+    fake = replay({("POST", D_DETAIL): [d_detail(total=120, checked=False)]})
+    account_id = account("doubao", D_COOKIE)
+    adapter = ch.build(db.one("SELECT * FROM accounts WHERE id = ?", (account_id,)))
+    res = adapter.checkin()
+    assert res.result == "ok" and clicked == ["browser"]
+    assert res.detail["preferred_channel"] == "browser" and res.detail["channel"] == "browser"
+    assert not sent(fake, "POST", D_CHECKIN)               # 没有先打裸 HTTP 写接口
+    # 只读动作照旧走 HTTP（不拉浏览器）
+    assert adapter.probe().result == "ok" and clicked == ["browser"]
 
 
 def test_doubao_points_detail_returns_grants_and_marks_usage_unsupported(replay):

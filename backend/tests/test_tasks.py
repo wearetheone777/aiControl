@@ -355,6 +355,63 @@ def test_lottery_action_draws_once_a_day_per_lottery(client):
     assert db.scalar("SELECT COUNT(*) FROM lottery_records") == 1 and ledger() == [(10, "signin", 110), (-5, "lottery", 105)]
 
 
+def test_lottery_action_managed_platform_records_no_chances_as_already(client, monkeypatch):
+    """平台真实抽奖（百度搭子）：次数用完记 already 终态，当天不再请求，也不动本地积分流水。"""
+    from app.adapters.base import AdapterResult
+    account_id = add("badazi", {"cookie": "c=1", "csrf": "x"})
+    db.insert("lotteries", {"platform": "badazi", "name": "百度搭子积分抽奖", "cost_points": 0, "enabled": 1,
+                            "prizes": "[]", "created_at": db.now()})
+    calls = []
+
+    class Stub:
+        capabilities = ("probe", "checkin", "balance", "lottery")
+        platform_name = "百度搭子"
+
+        def lottery_status(self):
+            return {"ok": True, "supported": True, "remaining_draws": 0}
+
+        def lottery(self, lottery=None):
+            calls.append(lottery)
+            return AdapterResult(result="already", code="no_draws", message="今日没有抽奖次数了",
+                                 detail={"remaining_draws": 0})
+
+    monkeypatch.setattr(channel_service, "build", lambda a, dry_run=False: Stub())
+    first = runner.run_action(account_id, "lottery")[0]
+    assert (first["result"], first["code"], first["message"]) == ("already", "no_draws", "今日没有抽奖次数了")
+    again = runner.run_action(account_id, "lottery")[0]
+    assert again["skipped"] is True and len(calls) == 1
+    assert ledger() == []
+
+
+def test_ensure_daily_lottery_backfills_only_pristine_default_task(client):
+    from app import seed
+    assert seed.ensure_daily_lottery() == []          # 没有启用中的平台抽奖活动：不动任何任务
+    add("badazi", {"cookie": "c=1", "csrf": "x"})
+    assert seed.ensure_platform_lotteries()           # 有百度搭子账号 → 建「百度搭子积分抽奖」
+    default_id = db.insert("tasks", {"name": "每日全平台签到", "cron": "0 8 * * *", "enabled": 1,
+                                     "adapter_actions": json.dumps(seed.DEFAULT_CHECKIN_ACTIONS),
+                                     "created_at": db.now()})
+    edited_id = db.insert("tasks", {"name": "我自己改的", "cron": "0 9 * * *", "enabled": 1,
+                                    "adapter_actions": json.dumps([{"platform": "all", "action": "checkin"},
+                                                                   {"platform": "all", "action": "expire_check"}]),
+                                    "created_at": db.now()})
+    assert seed.ensure_daily_lottery() == [default_id]
+    assert seed.ensure_daily_lottery() == []          # 幂等
+    actions = db.loads(db.one("SELECT adapter_actions FROM tasks WHERE id = ?", (default_id,))["adapter_actions"], [])
+    assert actions == [{"platform": "all", "action": "checkin"}, {"platform": "all", "action": "lottery"}]
+    untouched = db.loads(db.one("SELECT adapter_actions FROM tasks WHERE id = ?", (edited_id,))["adapter_actions"], [])
+    assert untouched == [{"platform": "all", "action": "checkin"}, {"platform": "all", "action": "expire_check"}]
+
+
+def test_seed_default_checkin_task_includes_daily_lottery(client):
+    from app import seed
+    reset_data()
+    seed.seed()
+    assert seed.DEFAULT_CHECKIN_ACTIONS == [{"platform": "all", "action": "checkin"}]
+    actions = db.loads(db.scalar("SELECT adapter_actions FROM tasks WHERE name = '每日全平台签到'"), [])
+    assert actions == [{"platform": "all", "action": "checkin"}, {"platform": "all", "action": "lottery"}]
+
+
 def test_restricted_and_channel_blocked_are_final_for_the_day(client, monkeypatch):
     for reply, result in (((403, {"code": 11140, "msg": "account restricted"}), "restricted"),
                           ((200, {"code": "11-128"}), "channel_blocked")):
@@ -431,18 +488,59 @@ def test_growth_policy_api_validates_input(client):
     assert client.get("/api/actions").json()["growth"]["daily_write_cap"] == 20
 
 
+def test_community_checkin_action_persists_draw_records(client, monkeypatch):
+    """F119：社区打卡动作走 runner——每次抽奖结果落进 action_records.detail_json，社区奖励不进积分流水；
+    当天已了结后再跑不重复请求（幂等）。"""
+    from app.adapters import session_quota
+    monkeypatch.setattr(session_quota.XiaoHuanXiongAdapter, "_winter_today", staticmethod(lambda: "2026-12-23"))
+    c = "/api/web/community/v1"
+    cal = {"biz_code": "success", "data": {"activity_status": "active", "cycles": [{
+        "cycle_index": 2, "cycle_start": "2026-12-21", "cycle_end": "2026-12-27", "makeup_used": 0,
+        "makeup_limit": 2, "days": [{"date": "2026-12-22", "status": "missed"},
+                                    {"date": "2026-12-23", "status": "checked_auto"}]}]}}
+    fake = Fake({
+        ("GET", c + "/winter/consent"): [(200, {"biz_code": "success", "data": {"accepted": True}})],
+        ("GET", c + "/activities/2026-winter/checkin/calendar"): [(200, cal)],
+        ("GET", c + "/activities/2026-winter/me/assets"): [
+            (200, {"biz_code": "success", "data": {"draw_count": 1, "nut_balance": 44, "remaining_makeup_quota": 0}}),
+            (200, {"biz_code": "success", "data": {"draw_count": 0, "nut_balance": 52, "remaining_makeup_quota": 0}})],
+        ("GET", c + "/winter/checkin/rewards"): [(200, {"biz_code": "success", "data": []})],
+        ("POST", c + "/activities/2026-winter/lottery/draw"): [(200, {"biz_code": "success", "data": {
+            "prize_name": "坚果 ×8", "prize_type": "nut", "sector_code": "nut_8",
+            "draw_count": 0, "nut_balance": 52}})],
+    })
+    route_all(monkeypatch, fake)
+    aid = add("xiaohuanxiong", {"cookie": "raccoon_token=x"}, "社区打卡")
+    units = runner.run_action(aid, "community_checkin", force=True)
+    assert units[0]["result"] == "already" and units[0]["action"] == "community_checkin"
+    row = db.one("SELECT * FROM action_records WHERE account_id = ? AND action = 'community_checkin'", (aid,))
+    assert row and row["result"] == "already" and row["writes"] == 1
+    detail = db.loads(row["detail_json"], {})
+    assert detail["today_checked_in"] is True and detail["draw_count"] == 0 and detail["nut_balance"] == 52
+    assert [d["prize"] for d in detail["draws"]] == ["坚果 ×8"]
+    assert detail["draws"][0]["prize_type"] == "nut" and detail["draws"][0]["at"]
+    assert db.scalar("SELECT COUNT(*) FROM point_ledgers WHERE account_id = ?", (aid,)) == 0   # 社区奖励不进积分流水
+    seen = len(fake.requests)
+    again = runner.run_action(aid, "community_checkin")
+    assert again[0]["skipped"] is True and len(fake.requests) == seen
+
+
 # ---------------------------------------------------------------- 接口
 def test_action_catalog(client):
     cat = client.get("/api/actions").json()
     actions = {a["key"]: a for a in cat["actions"]}
-    assert list(actions) == ["checkin", "reconcile", "balance_sync", "claim", "growth", "lottery", "expire_check"]
+    assert list(actions) == ["checkin", "reconcile", "balance_sync", "claim", "community_checkin", "growth",
+                             "lottery", "qwen_tasks", "expire_check"]
     assert actions["growth"]["platforms"] == ["workbuddy"]
     assert actions["claim"]["platforms"] == ["doubao", "workbuddy"]
+    assert actions["community_checkin"]["platforms"] == ["xiaohuanxiong"]
+    assert actions["community_checkin"]["scope"] == "account"
     assert actions["checkin"]["platforms"] == ["badazi", "codearts", "doubao", "lingxi", "loomy", "minimax", "qoder",
                                                 "trae", "workbuddy", "xiaohuanxiong", "youdao", "zhipu"]
     # 补签走的就是签到；抽奖看有没有启用的活动、过期检查是全局的：这两个不看适配器
     assert actions["reconcile"]["platforms"] == actions["checkin"]["platforms"]
     assert actions["lottery"]["platforms"] is None and actions["expire_check"]["platforms"] is None
+    assert actions["qwen_tasks"]["platforms"] is None and actions["qwen_tasks"]["scope"] == "account"
     assert actions["expire_check"]["scope"] == "global" and actions["checkin"]["scope"] == "account"
     items = {i["key"]: i for i in cat["growth"]["items"]}
     assert {k: i["mode"] for k, i in items.items()} == {

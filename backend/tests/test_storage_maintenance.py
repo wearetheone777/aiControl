@@ -116,4 +116,5 @@ def test_storage_and_cleanup_endpoints(client):
     assert r2.status_code == 200
     body = r2.json()
     assert body["ok"] is True and "清理完成" in body["message"]
-    assert set(body["data"]["removed"]) == {"trash", "screenshots", "gateway_usage", "auto_backups"}
+    # F128 补 balance_samples（余额采样原始点保留 30 天）
+    assert set(body["data"]["removed"]) == {"trash", "screenshots", "gateway_usage", "balance_samples", "auto_backups"}

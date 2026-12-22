@@ -426,6 +426,25 @@ def account_invites(request, body: dict):
         raise ApiError(502, f"读取邀请码失败：{type(e).__name__}: {e}") from None
 
 
+@endpoint("/api/accounts/{account_id}/community")
+def account_community(request, body: dict):
+    """小浣熊社区 21 天打卡只读状态（目前只有 xiaohuanxiong 有）：今日 / 累计打卡、剩余抽奖次数、
+    坚果余额与官方抽奖记录。只读，不消耗抽奖次数；其它平台 supported=false。"""
+    account_id = path_int(request, "account_id")
+    row = db.one(f"SELECT * FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (account_id,))
+    if not row:
+        raise ApiError(404, "账号不存在")
+    adapter = channel_service.http_adapter(row)
+    method = getattr(adapter, "community_status", None)
+    if not callable(method):
+        return {"ok": False, "supported": False,
+                "message": f"{registry.platform_name(row['platform'])} 暂无社区打卡接口"}
+    try:
+        return method()
+    except Exception as e:
+        raise ApiError(502, f"读取社区打卡状态失败：{type(e).__name__}: {e}") from None
+
+
 @endpoint("/api/accounts/{account_id}/credential")
 def credential(request, body: dict):
     """只返回凭据的状态（是否已设置、版本、距过期天数），永不返回凭据本身。"""

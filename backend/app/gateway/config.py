@@ -22,7 +22,7 @@ KNOWN_POOLS = ("workbuddy", "trae", "qoder", "codearts", "badazi")
 KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_pool_order",
         "gateway_account_concurrency", "gateway_max_switches", "gateway_sticky_minutes",
         "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds",
-        "gateway_ip_allowlist", "gateway_probe_minutes", "gateway_extra_headers",
+        "gateway_ip_allowlist", "gateway_ip_blacklist", "gateway_probe_minutes", "gateway_extra_headers",
         # F05 / F54：同一平台国内 / 国际双域的合池策略
         "gateway_cross_domain")
 DEFAULTS = {
@@ -37,6 +37,9 @@ DEFAULTS = {
     "gateway_model_routes": {},          # 模型名 → 池（覆盖默认顺序）
     "gateway_timeout_seconds": 180,      # 上游整体超时
     "gateway_ip_allowlist": [],          # 允许访问网关的来源 IP / CIDR，空表示不限
+    # F124 入站 IP 黑名单（参考 wb2api-panel security.ip_blacklist）：单个 IP 或 CIDR，命中即 403 ip_blocked，
+    # 不选号、不写请求日志（扫描流量不再刷面板）。黑名单优先于白名单。
+    "gateway_ip_blacklist": [],
     # F46 冷却自动测活：每 N 分钟对冷却中的账号做一次只读探测，登录态恢复了就提前放回池子；0 = 关闭
     "gateway_probe_minutes": 30,
     # F51 对话隐私头：随每个上游请求带上的自定义头（头名 → 值），如 X-Private-Data；上游已设置的同名头不覆盖
@@ -214,9 +217,12 @@ def update(body: dict) -> dict:
             if value not in CROSS_DOMAIN:
                 raise ValueError("gateway_cross_domain 只能是：" + " / ".join(CROSS_DOMAIN))
             changes[key] = value
-        elif key == "gateway_ip_allowlist":
+        elif key in ("gateway_ip_allowlist", "gateway_ip_blacklist"):
+            label = "白名单" if key == "gateway_ip_allowlist" else "黑名单"
             if not isinstance(value, list):
-                raise ValueError("gateway_ip_allowlist 要是 IP / CIDR 字符串数组")
+                if key == "gateway_ip_allowlist":
+                    raise ValueError("gateway_ip_allowlist 要是 IP / CIDR 字符串数组")
+                raise ValueError("gateway_ip_blacklist 要是 IP / CIDR 字符串数组")
             networks = []
             for item in value:
                 text = str(item).strip()
@@ -228,7 +234,7 @@ def update(body: dict) -> dict:
                     else:
                         network = str(ipaddress.ip_address(text))
                 except ValueError:
-                    raise ValueError(f"IP 白名单项不合法：{text}") from None
+                    raise ValueError(f"IP {label}项不合法：{text}") from None
                 if network not in networks:
                     networks.append(network)
             changes[key] = networks
@@ -285,18 +291,14 @@ def listen_is_loopback() -> bool:
     return str(getattr(config, "LISTEN_HOST", "127.0.0.1") or "127.0.0.1").strip() in ("127.0.0.1", "localhost", "::1")
 
 
-def ip_allowed(client_ip: str) -> bool:
-    """来源 IP 是否在网关白名单里（空名单放行所有来源）。"""
-    allowed = get("gateway_ip_allowlist") or []
-    if not allowed:
-        return True
+def _ip_in(client_ip: str, networks) -> bool:
     try:
         addr = ipaddress.ip_address(str(client_ip or "").split("%", 1)[0])
     except ValueError:
         return False
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
         addr = addr.ipv4_mapped
-    for item in allowed:
+    for item in networks or []:
         try:
             network = ipaddress.ip_network(str(item), strict=False)
         except ValueError:
@@ -304,6 +306,21 @@ def ip_allowed(client_ip: str) -> bool:
         if addr.version == network.version and addr in network:
             return True
     return False
+
+
+def ip_blocked(client_ip: str) -> bool:
+    """来源 IP 是否命中入站黑名单（F124）。命中即 403 ip_blocked：不选号、不写请求日志。"""
+    return _ip_in(client_ip, get("gateway_ip_blacklist") or [])
+
+
+def ip_allowed(client_ip: str) -> bool:
+    """来源 IP 是否能访问网关：黑名单优先，白名单为空放行其余所有来源。"""
+    if ip_blocked(client_ip):
+        return False
+    allowed = get("gateway_ip_allowlist") or []
+    if not allowed:
+        return True
+    return _ip_in(client_ip, allowed)
 
 
 def extra_headers() -> dict:

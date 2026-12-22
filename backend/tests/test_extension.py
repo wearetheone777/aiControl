@@ -19,7 +19,7 @@ def test_manifest_and_popup_are_self_contained():
     hosts = " ".join(manifest["host_permissions"])
     for needle in ("127.0.0.1", "localhost", "doubao.com", "baidu.com", "modelscope.cn", "chatglm.cn",
                      "xiaomimimo.com", "longcat.chat", "meoo.com", "tokenharbor.ai", "river.ai",
-                     "xiaohuanxiong.com", "kdocs.cn"):
+                     "xiaohuanxiong.com", "kdocs.cn", "qwenwork.cn"):
         assert needle in hosts
     html = (EXT / "popup.html").read_text(encoding="utf-8")
     assert html.index('src="core.js"') < html.index('src="popup.js"')
@@ -78,14 +78,20 @@ assert.strictEqual(c.platformForUrl('https://office.xiaohuanxiong.com/home').key
 assert.strictEqual(c.platformForUrl('https://lingxi.kdocs.cn/').key, 'lingxi');
 assert.deepStrictEqual(c.capture('xiaohuanxiong', [{name: 'raccoon_token', value: 'jwt1'}]).credential, {cookie: 'raccoon_token=jwt1'});
 assert.deepStrictEqual(c.capture('lingxi', [{name: 'wps_sid', value: 's1'}, {name: 'uid', value: '9'}]).credential, {cookie: 'wps_sid=s1; uid=9'});
+// 千问办公：网页登录态是 HttpOnly Cookie，扩展整串导入 + edition=cn
+assert.strictEqual(c.platformForUrl('https://qwenwork.cn/app/').key, 'qwenwork');
+assert.strictEqual(c.platformForUrl('https://www.qwenwork.cn/').key, 'qwenwork');
+const qwenwork = c.capture('qwenwork', [{name: 'sid', value: 'q1'}, {name: 'cna', value: 'c1'}]);
+assert.deepStrictEqual(qwenwork.credential, {cookie: 'sid=q1; cna=c1', edition: 'cn'});
 console.log(JSON.stringify({ok: true, aliases: [doubao.defaultAlias, badazi.defaultAlias, zhipu.defaultAlias, scope.defaultAlias,
   c.capture('mimo', [{name: 'a', value: '1'}]).defaultAlias, c.capture('longcat', [{name: 'a', value: '1'}]).defaultAlias,
   c.capture('meoo', [{name: 'a', value: '1'}]).defaultAlias, c.capture('tokenharbor', [{name: 'a', value: '1'}]).defaultAlias,
   c.capture('river', [{name: 'a', value: '1'}]).defaultAlias, c.capture('xiaohuanxiong', [{name: 'a', value: '1'}]).defaultAlias,
-  c.capture('lingxi', [{name: 'a', value: '1'}]).defaultAlias]}));
+  c.capture('lingxi', [{name: 'a', value: '1'}]).defaultAlias,
+  qwenwork.defaultAlias]}));
 """
     result = json.loads(run_node(script))
-    assert result["ok"] is True and len(result["aliases"]) == 11
+    assert result["ok"] is True and len(result["aliases"]) == 12
 
 
 @pytest.mark.skipif(NODE is None, reason="没装 node：core.js 是 JS，跑不了")
@@ -105,6 +111,7 @@ assert.throws(() => c.capture('tokenharbor', []), /Cookie/);
 assert.throws(() => c.capture('river', []), /Cookie/);
 assert.throws(() => c.capture('xiaohuanxiong', []), /Cookie/);
 assert.throws(() => c.capture('lingxi', []), /Cookie/);
+assert.throws(() => c.capture('qwenwork', []), /登录/);
 assert.throws(() => c.capture('unknown', []), /不支持/);
 assert.strictEqual(c.cookieValue([{name: 'x', value: " 'v' "}], 'x'), 'v');
 console.log('rejected');

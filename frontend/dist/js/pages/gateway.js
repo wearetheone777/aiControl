@@ -3,7 +3,7 @@ const POOL_LABEL = { workbuddy: 'WorkBuddy', trae: 'Trae', qoder: 'Qoder', codea
 const PROTOCOL_LABEL = { openai: 'OpenAI', anthropic: 'Anthropic', codex: 'Codex' };
 let _usageDays = 7;
 let _usageMetric = 'calls';                 // 每日趋势图指标：calls 请求数 / tokens 出词 tokens / cost 估算成本
-let _reqFilter = { status: '', pool: '', q: '', days: 0 };
+let _reqFilter = { status: '', pool: '', q: '', days: 0, ip: '', ua: '' };
 let _reqOffset = 0;
 let _failFilter = { key_id: '', account_id: '', trace: '' };   // P0-1 失败诊断筛选
 const REQ_PAGE = 25;
@@ -89,6 +89,8 @@ function gatewaySettings(state) {
         <span class="card-hint">留空表示允许所有来源；填 IP 或 CIDR（逗号分隔，如 192.168.1.0/24），只放行列表里的来源</span></div>
       <label class="field">网关来源 IP 白名单
         <input data-gw="gateway_ip_allowlist" value="${esc((s.gateway_ip_allowlist || []).join(', '))}" placeholder="留空不限，例如 127.0.0.1, 192.168.1.0/24"></label>
+      <label class="field">网关来源 IP 黑名单
+        <input data-gw="gateway_ip_blacklist" value="${esc((s.gateway_ip_blacklist || []).join(', '))}" placeholder="命中即 403 ip_blocked：不选号、不写请求日志。黑名单优先于白名单"></label>
       <div class="section-h" style="margin-top:18px"><span>自定义出站请求头</span>
         <span class="card-hint">随每个上游请求额外带上的 HTTP 头；上游适配器已经设置的同名头不会被覆盖</span></div>
       <label class="field">出站请求头（一行一个「Name: value」，也可以写 JSON 对象；典型用法是 X-Private-Data 这类"不要拿我的对话去训练"的隐私头）
@@ -112,6 +114,73 @@ function gatewaySettings(state) {
         <button class="btn primary" type="button" data-act="save-gateway">${Icon('check', 14)}保存网关设置</button></div>
     </div>
   </div>`;
+}
+
+
+// F122 账号级模型规则：哪些账号能用 / 不能用哪些模型（参考 workbuddy2api-panel 的「模型规则」视图）
+function gatewayModelRules(state) {
+  const data = state.modelRules || { rules: [], accounts: [] };
+  const rows = data.rules.map(rule => `<tr>
+      <td><b>${esc(rule.name)}</b>${rule.enabled ? '' : ' ' + tag('gray', '已停用')}${rule.note
+        ? `<small class="muted" style="display:block">${esc(rule.note)}</small>` : ''}</td>
+      <td>${tag(rule.mode === 'allow' ? 'ok' : 'orange', rule.mode === 'allow' ? '白名单' : '黑名单')}</td>
+      <td class="wrap">${(rule.models || []).map(m => `<span class="chip" data-i18n-skip>${esc(m)}</span>`).join(' ')}</td>
+      <td class="num muted">${rule.min_credits ? rule.min_credits : '—'}</td>
+      <td>${rule.accounts.length} 个账号</td>
+      <td class="wrap"><button class="btn sm" type="button" data-act="gw-rule-edit" data-id="${rule.id}">编辑</button>
+        <button class="btn sm ghost" type="button" data-act="gw-rule-del" data-id="${rule.id}" data-name="${esc(rule.name)}">删除</button></td>
+    </tr>`).join('');
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">模型规则</span>
+      <span class="card-hint">按账号限制可用模型：黑名单里的模型这些号不能用；白名单则是这些号只能用规则里的模型。deny 优先，保存即生效</span>
+      <span class="card-h-actions"><button class="btn sm" type="button" data-act="gw-rule-new">${Icon('zap', 13)}新建规则</button></span></div>
+    <div class="card-b">
+      <p class="hint">模型名支持 * 通配，写 <code data-i18n-skip>workbuddy/*pro*</code> 或裸模型名都认。黑名单可填「积分线」：只在账号积分低于这个数时生效，余额涨回来自动恢复（余额未知按 0 算，照拦）。全池候选都被规则挡住时网关回 400 model_not_allowed，不像 503 那样让客户端误以为上游抖动。</p>
+      <div class="table-wrap"><table><thead><tr><th>规则</th><th>模式</th><th>模型</th><th>积分线</th><th>账号</th><th>操作</th></tr></thead>
+        <tbody>${rows || emptyRow(6, '还没有模型规则')}</tbody></table></div>
+    </div>
+  </div>`;
+}
+
+async function openRuleModal(ruleId) {
+  let data;
+  try { data = await API.gatewayModelRules(); } catch (err) { return toast(err.message, 'err'); }
+  const rule = ruleId ? (data.rules || []).find(r => r.id === ruleId) : null;
+  const attached = new Set(rule ? rule.accounts : []);
+  const accounts = (data.accounts || []).map(a => `<label class="check"><input type="checkbox" name="rule-acct" value="${a.id}"${attached.has(a.id) ? ' checked' : ''}>
+      <span>${esc(a.alias)} <small class="muted">${esc(POOL_LABEL[a.platform] || a.platform)} · ${a.balance}</small></span></label>`).join('');
+  openModal(rule ? '编辑模型规则' : '新建模型规则', `
+    <label class="field">规则名<input id="rule-name" maxlength="60" value="${esc(rule ? rule.name : '')}" placeholder="例如：贵模型只给高积分号"></label>
+    <div class="form-grid">
+      <label class="field">模式<select id="rule-mode">
+        <option value="deny"${!rule || rule.mode === 'deny' ? ' selected' : ''}>黑名单：这些模型这些号不能用</option>
+        <option value="allow"${rule && rule.mode === 'allow' ? ' selected' : ''}>白名单：这些号只能用这些模型</option></select></label>
+      <label class="field">积分线（只对黑名单）<input id="rule-min" type="number" min="0" value="${rule ? rule.min_credits : 0}"><small class="hint">0 = 不看积分；填 N 表示只在账号积分低于 N 时生效</small></label>
+    </div>
+    <label class="field">模型（逗号或空格分隔，支持 * 通配）<textarea id="rule-models" rows="2" placeholder="hy4, workbuddy/*pro*">${esc(rule ? rule.models.join(', ') : '')}</textarea></label>
+    <label class="field">备注（可选）<input id="rule-note" maxlength="200" value="${esc(rule ? rule.note : '')}"></label>
+    <div class="field"><span class="field-label">挂到这些账号（可多选，留空表示先不挂）</span>
+      <div class="check-grid">${accounts || '<p class="hint">网关池里还没有账号。</p>'}</div></div>
+    <div class="form-foot stick"><span class="hint">规则改动对所有挂着它的账号立即生效。</span>
+      <button class="btn primary" type="button" data-act="gw-rule-save" data-id="${rule ? rule.id : ''}">${Icon('check', 14)}保存规则</button></div>`);
+}
+
+async function saveRule(btn) {
+  const body = {
+    name: document.getElementById('rule-name').value.trim(),
+    mode: document.getElementById('rule-mode').value,
+    min_credits: Number(document.getElementById('rule-min').value || 0),
+    models: (document.getElementById('rule-models').value || '').trim(),
+    accounts: [...document.querySelectorAll('#modal-root input[name="rule-acct"]:checked')].map(cb => +cb.value),
+    note: document.getElementById('rule-note').value.trim(),
+  };
+  const id = btn.dataset.id;
+  try {
+    await withLoading(btn, () => id ? API.updateGatewayModelRule(id, body) : API.createGatewayModelRule(body));
+    closeModal();
+    toast('模型规则已保存');
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
 }
 
 function gatewayPools(state) {
@@ -299,6 +368,7 @@ function gatewayRequests(state) {
       <td>${keyCell}</td>
       <td class="muted">${esc(proto)}</td>
       <td>${tag(ok ? 'ok' : 'failed', ok ? '成功' : (x.code || '失败'))}</td>
+      <td class="wrap">${x.client_ip || x.user_agent ? `<span data-i18n-skip>${esc(x.client_ip || '—')}</span>${x.user_agent ? `<small class="muted" style="display:block" title="${esc(x.user_agent)}">${esc(x.user_agent.slice(0, 48))}${x.user_agent.length > 48 ? '…' : ''}</small>` : ''}` : '<span class="muted">未记录</span>'}</td>
       <td class="num muted">${x.ttft_ms ? x.ttft_ms + ' ms' : '—'}</td>
       <td class="num muted">${x.ms ? x.ms + ' ms' : '—'}</td>
       <td class="num muted">↑${x.input_tokens} ↓${x.output_tokens}</td>
@@ -325,11 +395,13 @@ function gatewayRequests(state) {
           ${pools.map(p => `<option value="${esc(p)}"${f.pool === p ? ' selected' : ''}>${esc(POOL_LABEL[p] || p)}</option>`).join('')}
         </select>
         <input id="gw-req-q" value="${esc(f.q || '')}" placeholder="搜模型 / 错误码 / 错误信息" maxlength="80" style="min-width:200px;flex:1">
+        <input id="gw-req-ip" value="${esc(f.ip || '')}" placeholder="来源 IP（输入即筛）" maxlength="64" style="min-width:140px">
+        <input id="gw-req-ua" value="${esc(f.ua || '')}" placeholder="User-Agent 片段（输入即筛）" maxlength="80" style="min-width:170px">
       </div>
       <div class="table-wrap"><table><thead><tr>
         <th>时间</th><th>池 / 模型</th><th>账号</th><th>Key</th><th>协议</th><th>状态</th>
-        <th>TTFT</th><th>耗时</th><th>入 / 出 tokens</th><th>速率</th><th>错误</th>
-      </tr></thead><tbody>${rows || emptyRow(11, '没有符合条件的请求')}</tbody></table></div>
+        <th>来源</th><th>TTFT</th><th>耗时</th><th>入 / 出 tokens</th><th>速率</th><th>错误</th>
+      </tr></thead><tbody>${rows || emptyRow(12, '没有符合条件的请求')}</tbody></table></div>
       <div class="form-foot">
         <span class="hint">速率按首字之后的解码时间算（没有 TTFT 记录时按总耗时算）。</span>
         <button class="btn sm" type="button" data-act="gw-req-page" data-arg="-1"${r.offset <= 0 ? ' disabled' : ''}>上一页</button>
@@ -492,7 +564,7 @@ function gatewayFailures(state) {
 }
 
 async function pageGateway() {
-  const [state, usage, requests, health, failures, pricing, clients] = await Promise.all([
+  const [state, usage, requests, health, failures, pricing, clients, modelRules] = await Promise.all([
     API.gateway(), API.gatewayUsage(_usageDays),
     API.gatewayRequests({ limit: REQ_PAGE, offset: _reqOffset, ..._reqFilter }),
     API.gatewayPoolHealth(),
@@ -500,10 +572,11 @@ async function pageGateway() {
       account_id: _failFilter.account_id, trace: _failFilter.trace }),
     API.gatewayPricing(),
     canUseAdminApi() ? API.gatewayClients() : Promise.resolve(null),
+    API.gatewayModelRules().catch(() => ({ rules: [], accounts: [] })),
   ]);
-  const merged = { ...state, ...usage, requests, health, failures, pricing, clients };
+  const merged = { ...state, ...usage, requests, health, failures, pricing, clients, modelRules };
   return { html: gatewayHead(state) + (canUseAdminApi() ? gatewayClientsCard(merged) : '') + (canUseAdminApi() ? gatewaySettings(state) : '')
-    + gatewayPools(state) + gatewayPoolHealth(merged) + gatewayKeys(state.keys) + gatewayUsage(merged)
+    + gatewayModelRules(merged) + gatewayPools(state) + gatewayPoolHealth(merged) + gatewayKeys(state.keys) + gatewayUsage(merged)
     + gatewayFailures(merged) + gatewayRequests(merged), after: () => {
       const root = document.querySelector('#content [data-chart="gw"]');
       if (root && merged.daily.length) {
@@ -572,7 +645,7 @@ async function saveGateway(btn) {
   const body = { gateway_enabled: !!document.getElementById('gw-enabled').checked };
   document.querySelectorAll('#content [data-gw]').forEach(input => {
     const key = input.dataset.gw;
-    if (key === 'gateway_pool_order' || key === 'gateway_ip_allowlist') {
+    if (key === 'gateway_pool_order' || key === 'gateway_ip_allowlist' || key === 'gateway_ip_blacklist') {
       body[key] = input.value.split(/[,，\s]+/).filter(Boolean);
     } else if (key === 'gateway_extra_headers') {
       try { body[key] = parseHeaderLines(input.value); } catch (err) { return toast(err.message, 'err'); }

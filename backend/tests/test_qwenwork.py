@@ -148,7 +148,7 @@ def test_missing_quota_or_all_null_is_failed():
 def test_checkin_is_unsupported_and_sends_nothing():
     fake = Fake({})
     adapter = qw(fake)
-    assert adapter.capabilities == ("probe", "balance")
+    assert adapter.capabilities == ("probe", "balance", "task_center")
     res = adapter.checkin()
     assert (res.result, res.code) == ("unsupported", "unsupported")
     assert fake.requests == []
@@ -170,6 +170,7 @@ def test_qwenwork_is_registered_readonly_platform():
     catalog = {action["key"]: action for action in runner.catalog()["actions"]}
     assert "qwenwork" in catalog["balance_sync"]["platforms"]
     assert "qwenwork" not in catalog["checkin"]["platforms"]
+    assert "qwen_tasks" in catalog and catalog["qwen_tasks"]["platforms"] is None
 
 
 def test_local_import_reads_qwenwork_auth_v2(tmp_path, monkeypatch):
@@ -209,3 +210,59 @@ def test_local_import_reads_qwenwork_auth_v2(tmp_path, monkeypatch):
     (tmp_path / "QwenWork" / "auth-v2.dat").write_bytes(b"broken")
     intl = {it["edition"]: it for it in local.scan("qwenwork")}["intl"]
     assert intl["ready"] is False and "格式" in intl["error"]
+
+
+# ---------------------------------------------------------------- 浏览器登录态（Cookie 凭据）
+WEB_CTX = ("GET", "/user/v2/account-context")
+COOKIE_CRED = {"cookie": "sid=q1; cna=c1", "edition": "cn"}
+
+
+def qwc(fake, **cred):
+    return get_adapter("qwenwork", credential=json.dumps({**COOKIE_CRED, **cred}), transport=fake)
+
+
+def test_cookie_credential_probes_web_account_context():
+    """浏览器导入的 Cookie 凭据：只带 Cookie 调 qwenwork.cn 的 /user/v2/account-context。"""
+    fake = Fake({WEB_CTX: [(200, ctx())]})
+    res = qwc(fake).probe()
+    assert res.result == "ok" and res.detail == {"username": "张三", "uid": "u-9"}
+    headers = fake.headers(0)
+    assert headers["cookie"] == "sid=q1; cna=c1" and "authorization" not in headers
+    assert headers["origin"] == "https://qwenwork.cn" and headers["referer"] == "https://qwenwork.cn/app/"
+    assert headers["user-agent"].startswith("Mozilla/5.0") and "x-qwenwork-version" not in headers
+    assert fake.requests[0][1] == "qwenwork.cn"
+    assert fake.query(0) == {"include": "user,plan,quota", "allow_partial": "true"}
+
+
+def test_cookie_credential_balance_and_task_center_carry_cookie():
+    fake = Fake({WEB_CTX: [(200, ctx(quota={"total": None, "used": None, "remaining": 415.84, "exceeded": False}))],
+                 ("POST", "/api/marketing/v1/campaigns/task-center/tasks/T1/pending"): [(200, {"sold_out": False})]})
+    adapter = qwc(fake)
+    res = adapter.balance()
+    assert res.result == "ok" and res.points_before == 416
+    assert res.detail["points_exact"] == 415.84 and res.detail["plan"] == "个人基础版"
+    pending = adapter.task_center_pending("T1")
+    assert pending.status == 200
+    headers = fake.headers(1)
+    assert headers["cookie"] == "sid=q1; cna=c1" and "authorization" not in headers
+    assert headers["x-marketing-csrf"] == "1" and headers["content-type"] == "application/json"
+
+
+def test_cookie_mode_401_is_no_session_and_never_reads_client(monkeypatch):
+    from app.adapters import local
+
+    def boom(*a, **k):
+        raise AssertionError("Cookie 模式不该去读本机客户端文件")
+
+    monkeypatch.setattr(local, "read_qwenwork", boom)
+    fake = Fake({WEB_CTX: [(401, {"code": "unauthorized"})]})
+    res = qwc(fake, authFile="C:/none/QwenWorkCN/auth-v2.dat").probe()
+    assert (res.result, res.session_valid, res.code) == ("no_session", False, "401")
+    assert "浏览器" in res.message and len(fake.requests) == 1
+
+
+def test_token_wins_when_token_and_cookie_both_present():
+    fake = Fake({CTX: [(200, ctx())]})
+    res = qw(fake, cookie="sid=q1").probe()
+    assert res.result == "ok" and fake.requests[0][1] == "gateway.qwenwork.cn"
+    assert fake.headers(0)["authorization"] == "Bearer qw-token-1" and "cookie" not in fake.headers(0)

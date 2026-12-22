@@ -16,7 +16,7 @@ from . import doctor, health
 from . import settings as settings_service
 
 APP_TABLES = (
-    "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots",
+    "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
     "action_records", "account_profiles", "tasks", "task_runs", "notifications",
     "lotteries", "lottery_records", "gateway_usage", "gateway_keys", "custom_platforms",
 )

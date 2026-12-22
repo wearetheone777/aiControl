@@ -27,6 +27,9 @@ _DEMO_LOTTERY = [{"name": "谢谢参与", "weight": 60}, {"name": "+5 积分", "
 _PLATFORM_LOTTERIES = (
     ("badazi", "百度搭子积分抽奖", 0),
 )
+# 出厂默认任务「每日全平台签到」的动作：签到完紧接着把平台给的每日免费抽奖抽掉（每个活动每天一次，幂等靠 action_records）
+DEFAULT_CHECKIN_ACTIONS = [{"platform": "all", "action": "checkin"}]
+DAILY_LOTTERY_ACTION = {"platform": "all", "action": "lottery"}
 
 
 def ensure_platform_lotteries() -> list[int]:
@@ -42,6 +45,28 @@ def ensure_platform_lotteries() -> list[int]:
             "platform": platform, "name": name, "cost_points": cost, "enabled": 1,
             "prizes": "[]", "created_at": now}))
     return created
+
+
+def ensure_daily_lottery() -> list[int]:
+    """给仍保持出厂形状的「每日全平台签到」任务补上抽奖动作（幂等，只补缺失的）。
+
+    抽奖（runner 的 lottery 动作）只消耗平台的免费次数、不扣本地积分，靠 action_records 保证一天一次；
+    已有库在 2026-12-23 之前建的默认任务只有 checkin，升级后不重启面板也要能自动抽，所以启动时在这里补。
+    只在真的有可用的平台抽奖活动（enabled=1 且该平台还有未删除账号）时才补，没有活动的库不凭空多一个动作；
+    用户改过动作列表的任务（删了 / 加了别的动作）保持原样，不动。
+    """
+    if not db.one("SELECT 1 FROM lotteries l JOIN accounts a ON a.platform = l.platform "
+                  "AND a.deleted_at IS NULL WHERE l.enabled = 1 LIMIT 1"):
+        return []
+    changed = []
+    for row in db.all("SELECT id, adapter_actions FROM tasks WHERE enabled = 1 ORDER BY id"):
+        actions = db.loads(row["adapter_actions"], [])
+        if actions != DEFAULT_CHECKIN_ACTIONS or DAILY_LOTTERY_ACTION in actions:
+            continue
+        db.update("tasks", row["id"], {"adapter_actions": json.dumps(
+            [*actions, DAILY_LOTTERY_ACTION], ensure_ascii=False)})
+        changed.append(row["id"])
+    return changed
 
 
 def retire_demos() -> int:
@@ -81,7 +106,8 @@ def seed() -> None:
                       " VALUES (?,?,?,?,?,?)",
                       (platform, alias, "active", json.dumps(cred, ensure_ascii=False), now, now))
         for name, cron, actions in (
-            ("每日全平台签到", config.DEFAULT_MORNING_CRON, [{"platform": "all", "action": "checkin"}]),
+            ("每日全平台签到", config.DEFAULT_MORNING_CRON,
+             [*DEFAULT_CHECKIN_ACTIONS, DAILY_LOTTERY_ACTION]),
             ("午间补跑 + 过期检查", config.DEFAULT_MAKEUP_CRON,
              [{"platform": "all", "action": "checkin"}, {"platform": "all", "action": "expire_check"}]),
         ):

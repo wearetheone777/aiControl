@@ -9,9 +9,15 @@
         quota: {total, used, remaining, exceeded}}}；也认 data 外层缺省（payload 直接就是 data）。
   个人版是积分余额制：quota.total / used 常为 null，remaining 是剩余积分（参考实现实测 899.99）；
   remaining 为 null 的团队账号按 total - used 兜底（别把 800 积分算成 0）。
-鉴权：Authorization: Bearer <token>，另带官方客户端身份头 X-QwenWork-* / User-Agent qoderwork/2.1.0。
+鉴权两种凭据（2026-12-23 补第二种）：
+  {"token": "…"}                    客户端 / 网关的 Bearer 令牌（auth-v2.dat 导入）：调用 gateway.qwenwork.*；
+  {"cookie": "…", "edition": "cn"}  浏览器网页登录态（Chrome 扩展一键导入）：只带 Cookie 头调用
+                                    qwenwork.cn 网页端接口（/user/v2/account-context、任务中心、会话），
+                                    网关 account-context 与网页端同结构（2026-12-23 实测：user / plan / quota 一致）。
+token 模式另带官方客户端身份头 X-QwenWork-* / User-Agent qoderwork/2.1.0；Cookie 模式用浏览器 UA + Origin / Referer。
 **无签到**：参考实现里 qwenwork 只有资料 / 套餐 / 配额，没有签到函数 → checkin() 如实 unsupported。
-refresh_token 是单次轮换、官方客户端独占刷新，本适配器不续期：401 / 403 → no_session，请重新登录后更新 token。
+refresh_token 是单次轮换、官方客户端独占刷新，本适配器不续期：401 / 403 → no_session，请重新登录后更新 token
+（Cookie 模式则是重新在浏览器登录 qwenwork.cn 后再导入一次）。
 2026-12-21 匿名实测：国内 gateway.qwenwork.cn 同路径带假 Bearer → HTTP 401
 {"errorCode":"INVALID_TOKEN","errorMessage":"token is invalid"}；国际 gateway.qwenwork.ai 本机 TLS 握手失败（网络原因，未核对）。
 """
@@ -20,13 +26,25 @@ from __future__ import annotations
 import math
 import platform
 import sys
+from urllib.parse import urlencode
 
 from .base import UNSUPPORTED, AdapterResult
 from .credentials import CredentialError, pick
 from .http import HttpAdapter
 
 BASES = {"cn": "https://gateway.qwenwork.cn", "intl": "https://gateway.qwenwork.ai"}
+# 网页端（任务中心 / 会话 / 积分账单）与网关同一个 Bearer 令牌也能用（2026-12-23 实测国内版）
+WEB_BASES = {"cn": "https://qwenwork.cn", "intl": "https://qwenwork.ai"}
+TASK_CENTER = "/api/marketing/v1/campaigns/task-center"
+# 网页端新建会话默认 agent（app-bootstrap 里的常量；会话列表里的 agent_id 也是它）
+AGENT_ID = "7270e986-63e5-3c79-aeca-ffbd92bdef83"
+DEFAULT_MODE = "flash"
 CONTEXT_PATH = "/api/v1/adapter/user/account-context?include=user,plan,quota,page,data_sharing"
+# 网页端账号上下文：与网关 account-context 同结构（user / plan / quota），区别是只认 Cookie 会话
+CONTEXT_WEB_PATH = "/user/v2/account-context"
+CONTEXT_WEB_QUERY = {"include": "user,plan,quota", "allow_partial": "true"}
+WEB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+          "Chrome/140.0.0.0 Safari/537.36")
 CLIENT_VERSION = "2.1.0"
 RELEASE_VERSION = "2.1.0-26111906"
 BUILD = "26111906"
@@ -77,21 +95,30 @@ def quota_of(data) -> dict:
 class QwenWorkAdapter(HttpAdapter):
     platform_key = "qwenwork"
     platform_name = "千问办公 QwenWork"
-    capabilities = ("probe", "balance")
+    capabilities = ("probe", "balance", "task_center")
 
     def prepare(self) -> None:
         super().prepare()
-        self.token = pick(self.cred, "token", "accessToken", "access_token")
-        if not self.token or not str(self.token).strip():
-            raise CredentialError("缺少 token（千问办公 account-context 的 Bearer 令牌）")
-        self.token = str(self.token).strip()
+        token = pick(self.cred, "token", "accessToken", "access_token")
+        cookie = pick(self.cred, "cookie", "Cookie")
+        self.token = str(token).strip() if token else ""
+        self.cookie = str(cookie).strip() if cookie else ""
+        if not self.token and not self.cookie:
+            raise CredentialError("缺少登录凭据：千问办公客户端导入的 token，或浏览器导入的 Cookie")
+        # 两种通道：有 token 先走官方客户端通道（gateway.qwenwork.*）；只有 Cookie 时走网页端（qwenwork.cn）
+        self.auth_mode = "token" if self.token else "cookie"
         self.edition = (pick(self.cred, "edition") or "cn").lower()
         if self.edition not in BASES:
             raise CredentialError("edition 只能是 cn（国内版）或 intl（国际版）")
         self.base = BASES[self.edition]
+        self.web_base = WEB_BASES[self.edition]
         self.auth_file = pick(self.cred, "authFile")
 
     def _headers(self) -> dict:
+        if self.auth_mode == "cookie":
+            # 浏览器登录态：只带 Cookie（HttpOnly 会话由扩展从 Chrome 读出），请求头对齐 qwenwork.cn 网页端
+            return {"Accept": "application/json", "User-Agent": WEB_UA, "Cookie": self.cookie,
+                    "Origin": self.web_base, "Referer": self.web_base + "/app/"}
         return {"Accept": "application/json", "User-Agent": UA,
                 "X-QwenWork-Version": CLIENT_VERSION, "X-QwenWork-Release-Version": RELEASE_VERSION,
                 "X-QwenWork-Build": BUILD, "X-QwenWork-Platform": _platform_name(),
@@ -99,11 +126,13 @@ class QwenWorkAdapter(HttpAdapter):
                 "Authorization": f"Bearer {self.token}"}
 
     def _context(self):
+        if self.auth_mode == "cookie":
+            return self.send("GET", self._web_url(CONTEXT_WEB_PATH, CONTEXT_WEB_QUERY), self._headers())
         return self.send("GET", self.base + CONTEXT_PATH, self._headers())
 
     def _sync_from_client(self) -> bool:
         """官方客户端自己续期了：从它落盘的 auth-v2.dat 重读同一账号的 token（只读文件，不刷新网络）。"""
-        if not self.auth_file:
+        if getattr(self, "auth_mode", "token") != "token" or not self.auth_file:
             return False
         try:
             from pathlib import Path
@@ -128,11 +157,14 @@ class QwenWorkAdapter(HttpAdapter):
             reply = self._context()
         return reply
 
-    @staticmethod
-    def _lost(reply) -> AdapterResult:
+    def _lost(self, reply) -> AdapterResult:
+        if getattr(self, "auth_mode", "token") == "cookie":
+            message = "千问办公网页登录态已失效（Cookie 过期或已登出），请在浏览器重新登录 qwenwork.cn 后再导入一次"
+        else:
+            message = ("千问办公登录凭据已过期或无效（token 由官方客户端续期，本版本不自动续期），"
+                       "请重新登录后更新 token")
         return AdapterResult(result="no_session", session_valid=False, code=str(reply.status or 401),
-                             message="千问办公登录凭据已过期或无效（token 由官方客户端续期，本版本不自动续期），"
-                                     "请重新登录后更新 token")
+                             message=message)
 
     def _probe(self) -> AdapterResult:
         reply = self._context_checked()
@@ -187,6 +219,76 @@ class QwenWorkAdapter(HttpAdapter):
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message=f"余额查询成功：{balance:g} 积分" + (f"（{plan_name}）" if plan_name else ""),
                              detail=detail)
+
+    # ---------------------------------------------------------------- 任务中心（网页端接口，Bearer 令牌同网关）
+    # 证据（2026-12-23 抓包 /api 与 g.alicdn.com/qwenwork-growth/marketing-pages/0.0.10/assets/index.js）：
+    #   GET  /api/marketing/v1/campaigns/task-center/tasks?include=task-center-presentation&defer_repeat_rewards=true&include_reward_claims=true
+    #   GET  /api/marketing/v1/campaigns/task-center/task-rules            → OFFICE_DAILY_PER_USER，params.limit = 3
+    #   GET  /api/marketing/v1/campaigns/task-center/task-rules/{rule_id}  → {params: {limit}, progress: {used}}
+    #   POST /api/marketing/v1/campaigns/task-center/tasks/{id}/pending   （X-Marketing-CSRF: 1，返回 {sold_out}）
+    #   POST /api/chat-sessions   {agent_id, task_id, initial_prompt:{text}, mode, extra_data:{user_language}}
+    #   GET  /api/chat-sessions/{id} / …/events / GET /user/billings/sessions/{sid}/turns/{turn}/details
+    #   积分余额：GET /user/v2/quota → {remaining}
+    def _web_headers(self, json_body: bool = False, csrf: bool = False) -> dict:
+        headers = self._headers()
+        if json_body:
+            headers["Content-Type"] = "application/json"
+        if csrf:
+            headers["X-Marketing-CSRF"] = "1"
+        return headers
+
+    def _web_url(self, path: str, params: dict | None = None) -> str:
+        url = self.web_base + path
+        pairs = [(k, v) for k, v in (params or {}).items() if v is not None]
+        return url + ("?" + urlencode(pairs) if pairs else "")
+
+    def _web_call(self, method: str, path: str, params: dict | None = None, json_body=None,
+                  csrf: bool = False):
+        """网页端接口：token 模式 401/403 时从本机客户端重读新 token 再试一次；Cookie 模式只有 Cookie 一条路。"""
+        url = self._web_url(path, params)
+        def once():
+            headers = self._web_headers(json_body is not None, csrf)
+            if json_body is None:
+                return self.send(method, url, headers)
+            return self.send(method, url, headers, json_body)
+        reply = once()
+        if reply.status in (401, 403) and self._sync_from_client():
+            reply = once()
+        return reply
+
+    def task_center_tasks(self):
+        return self._web_call("GET", TASK_CENTER + "/tasks",
+                              {"include": "task-center-presentation", "defer_repeat_rewards": "true",
+                               "include_reward_claims": "true"})
+
+    def task_center_rules(self):
+        return self._web_call("GET", TASK_CENTER + "/task-rules")
+
+    def task_center_rule(self, rule_id: str):
+        return self._web_call("GET", f"{TASK_CENTER}/task-rules/{rule_id}")
+
+    def task_center_pending(self, task_id: str):
+        return self._web_call("POST", f"{TASK_CENTER}/tasks/{task_id}/pending", json_body={}, csrf=True)
+
+    def task_center_modes(self):
+        return self._web_call("GET", "/api/chat-modes")
+
+    def task_center_start(self, task_id: str, prompt: str, mode: str = DEFAULT_MODE):
+        return self._web_call("POST", "/api/chat-sessions", json_body={
+            "agent_id": AGENT_ID, "task_id": task_id, "initial_prompt": {"text": prompt},
+            "mode": mode or DEFAULT_MODE, "extra_data": {"user_language": "zh-CN"}})
+
+    def task_center_session(self, session_id: str):
+        return self._web_call("GET", f"/api/chat-sessions/{session_id}")
+
+    def task_center_events(self, session_id: str, limit: int = 200):
+        return self._web_call("GET", f"/api/chat-sessions/{session_id}/events", {"offset": 0, "limit": limit})
+
+    def task_center_billing(self, session_id: str, turn_id: str):
+        return self._web_call("GET", f"/user/billings/sessions/{session_id}/turns/{turn_id}/details")
+
+    def task_center_quota(self):
+        return self._web_call("GET", "/user/v2/quota")
 
     def checkin(self) -> AdapterResult:
         """千问办公的积分按套餐发放，没有每日签到接口：如实说，不发写请求。"""

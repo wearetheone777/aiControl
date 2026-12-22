@@ -1038,6 +1038,9 @@ def test_dumate_lottery_draw_posts_request_id_and_reads_real_balance():
     assert len(posted) == 1 and posted[0][2] == DM_LOTTERY_DRAW[1]
     body = json.loads(posted[0][4])
     assert body.get("request_id") and len(body["request_id"]) == 36
+    # 幂等键同时放请求头 X-Bce-Request-Id 与 body（dumate2api draw() / DuMate-Daily draw_once 的请求形状）
+    assert posted[0][3].get("x-bce-request-id") == body["request_id"]
+    assert body.get("x-bce-request-id") == body["request_id"] and body.get("source") == "pc"
 
 
 def test_dumate_lottery_without_chances_does_not_draw():
@@ -1047,6 +1050,41 @@ def test_dumate_lottery_without_chances_does_not_draw():
     res = dumate_adapter(fake).lottery()
     assert res.result == "already" and res.code == "no_draws" and "没有抽奖次数" in res.message
     assert [row[2] for row in fake.requests] == [DM_LOTTERY_STATUS[1]]      # 没发抽奖写请求
+
+
+def test_dumate_lottery_blank_remaining_is_unknown_not_zero():
+    """上游没报剩余次数（空串 / 缺字段）不能读成 0 次：照样发一次抽奖，别被「抽完了」误判提前停抽。"""
+    blank = {"code": 0, "success": True, "result": {"remaining_draws": "", "prizes": [], "my_prizes": [],
+                                                     "winning_records": []}}
+    draw_reply = {"code": 0, "success": True, "result": {"prize_name": "谢谢参与", "prize_type": "NONE",
+                                                          "draw_record_id": "dr-1", "remaining_draws": ""}}
+    fake = Fake({DM_LOTTERY_STATUS: [(200, blank)], DM_LOTTERY_DRAW: [(200, draw_reply)]})
+    adapter = dumate_adapter(fake)
+    status = adapter.lottery_status()
+    assert status["ok"] is True and status["remaining_draws"] is None
+    res = adapter.lottery()
+    assert res.result == "ok" and res.detail["remaining_draws"] is None
+    assert fake.paths()[-1] == DM_LOTTERY_DRAW[1] and fake.paths().count(DM_LOTTERY_DRAW[1]) == 1
+
+
+def test_dumate_lottery_draw_without_chances_reply_is_already():
+    # 状态没报次数 → 发了一次抽奖 → 平台回「次数已用完」：归类 already（不是 failed）
+    status = {"code": 0, "success": True, "result": {"remaining_draws": None, "prizes": [], "my_prizes": [],
+                                                     "winning_records": []}}
+    reply = {"success": False, "message": "今日抽奖次数已用完"}
+    fake = Fake({DM_LOTTERY_STATUS: [(200, status)], DM_LOTTERY_DRAW: [(200, reply)]})
+    res = dumate_adapter(fake).lottery()
+    assert res.result == "already" and "没有抽奖次数" in res.message and "次数已用完" in res.message
+
+
+def test_dumate_lottery_physical_prize_tells_user_to_claim_in_client():
+    draw_reply = {"code": 0, "success": True, "result": {
+        "prize_name": "MacBook Air", "prize_type": "PHYSICAL", "prize_value": 9999, "draw_record_id": "dr-7",
+        "need_contact": True, "status": "PENDING", "remaining_draws": 0}}
+    fake = Fake({DM_LOTTERY_STATUS: [(200, DM_DRAW_STATUS_BODY)], DM_LOTTERY_DRAW: [(200, draw_reply)]})
+    res = dumate_adapter(fake).lottery()
+    assert res.result == "ok" and res.gained_points == 0 and res.detail["need_contact"] is True
+    assert "客户端填写联系方式" in res.message
 
 
 def test_dumate_lottery_dry_run_only_reads_status():

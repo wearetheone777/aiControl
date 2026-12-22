@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from .. import config
 from ..gateway import keys as gw_keys
-from ..gateway import pool, pricing, quota_probe, usage
+from ..gateway import model_rules, pool, pricing, quota_probe, usage
 from ..gateway import config as gw
 from ..gateway.upstreams import base as upstreams
+from ..services import checkin_service as cs
 from ..services import client_config, export_service
 from ..web import ApiError, endpoint, host_allowed, path_int, query_int
 from starlette.responses import Response
@@ -167,6 +168,85 @@ def gateway_pool_probe_models(request, body: dict):
         raise ApiError(422, str(e)) from None
 
 
+def _admin_only(request, message: str) -> None:
+    """多用户下模型规则是全局设置：只有管理员能改。"""
+    if config.AUTH_MODE == "multi":
+        user = getattr(request.state, "user", None)
+        if not user or user["role"] != "admin":
+            raise ApiError(403, message)
+
+
+def _model_rules_view() -> dict:
+    """面板「模型规则」卡片的全貌：规则列表 + 网关池账号（含当前积分与已挂规则）。"""
+    rules = model_rules.list_rules()
+    pools = tuple(upstreams.available_pools())
+    accounts = []
+    if pools:
+        marks = ",".join("?" * len(pools))
+        rows = db_all_accounts(pools, marks)
+        for row in rows:
+            _known, balance = cs.last_known_points(row["id"])
+            accounts.append({
+                "id": row["id"], "alias": row["alias"] or f"#{row['id']}", "platform": row["platform"],
+                "status": row["status"], "balance": int(balance or 0),
+                "rules": [{"id": rule["id"], "name": rule["name"], "mode": rule["mode"]}
+                          for rule in rules if int(row["id"]) in [int(a) for a in rule["accounts"]]],
+            })
+    return {"rules": rules, "accounts": accounts}
+
+
+def db_all_accounts(pools, marks):
+    from .. import db
+    return db.all("SELECT id, alias, platform, status FROM accounts WHERE platform IN (" + marks + ")"
+                  " AND status != 'deleted' ORDER BY platform, id", pools)
+
+
+@endpoint("/api/gateway/model-rules", methods=("GET", "POST"))
+def gateway_model_rules(request, body: dict):
+    """F122 账号级模型规则：deny（这些模型这个号不能用）/ allow（这个号只能用这些模型）。"""
+    if request.method == "GET":
+        return _model_rules_view()
+    _admin_only(request, "只有管理员可以修改模型规则")
+    try:
+        rule = model_rules.create(body or {})
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    return {"ok": True, "rule": rule, "rules": model_rules.list_rules()}
+
+
+@endpoint("/api/gateway/model-rules/{rule_id}", methods=("PUT", "DELETE"))
+def gateway_model_rule(request, body: dict):
+    _admin_only(request, "只有管理员可以修改模型规则")
+    rule_id = path_int(request, "rule_id")
+    if request.method == "DELETE":
+        try:
+            model_rules.remove(rule_id)
+        except LookupError:
+            raise ApiError(404, "规则不存在") from None
+        return {"ok": True, "rules": model_rules.list_rules()}
+    try:
+        rule = model_rules.update(rule_id, body or {})
+    except LookupError:
+        raise ApiError(404, "规则不存在") from None
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    return {"ok": True, "rule": rule, "rules": model_rules.list_rules()}
+
+
+@endpoint("/api/gateway/model-rules/{rule_id}/apply", methods=("POST",))
+def gateway_model_rule_apply(request, body: dict):
+    """把规则挂到一批账号上 / 摘下来（body: {account_ids: [...], action: attach|detach}）。"""
+    _admin_only(request, "只有管理员可以修改模型规则")
+    body = body or {}
+    try:
+        rule = model_rules.apply(path_int(request, "rule_id"), body.get("account_ids"), body.get("action") or "attach")
+    except LookupError:
+        raise ApiError(404, "规则不存在") from None
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    return {"ok": True, "rule": rule, "rules": model_rules.list_rules()}
+
+
 @endpoint("/api/gateway/requests")
 def gateway_requests(request, body: dict):
     """F52 请求日志：每请求一行（TTFT / 耗时 / token 速率 / 账号 / Key），支持筛选与分页。"""
@@ -184,6 +264,8 @@ def gateway_requests(request, body: dict):
         key_id=query_int(request, "key_id"),
         q=str(params.get("q") or "").strip()[:80],
         trace=str(params.get("trace") or "").strip()[:40],
+        ip=str(params.get("ip") or "").strip()[:64],
+        ua=str(params.get("ua") or "").strip()[:80],
         days=min(max(query_int(request, "days") or 0, 0), 90))
 
 

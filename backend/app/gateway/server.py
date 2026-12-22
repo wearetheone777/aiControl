@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import secrets
 import time
@@ -60,8 +61,10 @@ def routes() -> list[Route]:
 def authorize(request) -> dict | None:
     if not gw.enabled():
         raise Refused(404, "API 网关未开启：在面板「API 网关」页打开后再用", "gateway_disabled")
-    client = getattr(request, "client", None)
-    if not gw.ip_allowed(getattr(client, "host", "") or ""):
+    peer = getattr(getattr(request, "client", None), "host", "") or ""
+    if gw.ip_blocked(peer):
+        raise Refused(403, "来源 IP 在网关 IP 黑名单里", "ip_blocked")
+    if not gw.ip_allowed(peer):
         raise Refused(403, "来源 IP 不在网关 IP 白名单里", "ip_not_allowed")
     token = request.headers.get("authorization") or request.query_params.get("api_key") or ""
     if not str(token).strip():
@@ -70,6 +73,26 @@ def authorize(request) -> dict | None:
             return None                      # 只监听本机且没建过 Key：零门槛
         raise keys.KeyAuthError(401, "缺少网关 Key：在 Authorization: Bearer 里带上面板生成的 Key")
     return keys.verify(token)
+
+
+def client_ip_of(request) -> str:
+    """调用方来源 IP：直连对端是回环 / 私网时采信 X-Forwarded-For 首段，否则用 TCP 对端地址。
+
+    与 wb2api-panel 的 security.ip_blacklist 判定口径一致：只在本机反代（Caddy / nginx 同机）后面
+    才认转发头，否则一行 header 就能伪造来源。只用于请求日志记录，不改变白名单 / 黑名单的判定。
+    """
+    peer = getattr(getattr(request, "client", None), "host", "") or ""
+    forwarded = str(request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if not forwarded:
+        return peer
+    try:
+        addr = ipaddress.ip_address(peer.split("%", 1)[0])
+    except ValueError:
+        return peer
+    if addr.is_loopback or addr.is_private:
+        return forwarded[:64]
+    return peer
+
 
 
 def _owner_of(key) -> int | None:
@@ -193,6 +216,8 @@ async def _dispatch_traced(request, protocol: str, trace_id: str) -> Response:
         body = await _json(request)
         req = internal.normalize(body, protocol, request.headers)
         req.trace_id = trace_id
+        req.client_ip = client_ip_of(request)
+        req.user_agent = str(request.headers.get("user-agent") or "")[:200]
     except internal.BadRequest as e:
         return _error(protocol, str(e), "invalid_request", 400)
     except keys.KeyAuthError as e:
@@ -214,6 +239,7 @@ async def _dispatch_traced(request, protocol: str, trace_id: str) -> Response:
     attempts = max(1, int(gw.get("gateway_max_switches") or 0) + 1)
     tried: list[int] = []
     last = {"message": "没有可用的账号", "status": 503}
+    rule_hit: dict = {}
     for name in pool_order(req, key):
         upstream = upstreams.get(name)
         ready, wait = pool.pool_ready(name)
@@ -224,6 +250,12 @@ async def _dispatch_traced(request, protocol: str, trace_id: str) -> Response:
             # 模型级冷却按发往上游的规范模型记；公开模型名可能只是指向同一上游模型的别名
             picked = pool.pick(name, key, req.model_for_upstream, req.session_key)
             if not picked or int(picked["id"]) in tried:
+                # F122：候选全被账号级模型规则挡住 → 记下来，整串池都走不通时回 400 model_not_allowed
+                # （规则不会自愈，503 会被客户端当成上游抖动反复重试）
+                if not picked:
+                    info = pool.rule_block(name, key, req.model_for_upstream)
+                    if info and not rule_hit:
+                        rule_hit = info
                 break
             account_id = int(picked["id"])
             if not pool.acquire(account_id):
@@ -243,6 +275,9 @@ async def _dispatch_traced(request, protocol: str, trace_id: str) -> Response:
                 return _error(protocol, outcome.get("message", ""), outcome.get("code", "upstream_error"),
                               outcome.get("status", 502))
             last = {"message": outcome.get("message", ""), "status": outcome.get("status", 502)}
+    if rule_hit:
+        return _error(protocol, f"模型 {req.model} 被账号级模型规则挡住（{rule_hit.get('hint', '')}）："
+                                f"换一个模型，或在面板「API 网关 → 模型规则」里调整", "model_not_allowed", 400)
     return _error(protocol, f"网关没有可用账号：{last['message']}", "no_available_account", 503)
 
 
@@ -419,7 +454,8 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
         pool.note_success(account_id, pool_name, req.model_for_upstream)
         usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, False, "ok",
                      usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key),
-                     trace_id=getattr(req, "trace_id", ""))
+                     trace_id=getattr(req, "trace_id", ""), client_ip=getattr(req, "client_ip", ""),
+                     user_agent=getattr(req, "user_agent", ""))
         return {"response": _complete(protocol, req, acc)}
 
     generator = _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, parser, queue, task,
@@ -435,7 +471,8 @@ async def _fail(upstream, pool_name, account_id, req, protocol, key, acc, error)
                                       model=req.model_for_upstream)
     usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, req.stream, "failed",
                  getattr(error, "code", ""), str(error), ms=acc.elapsed_ms, owner_id=_owner_of(key),
-                 trace_id=getattr(req, "trace_id", ""))
+                 trace_id=getattr(req, "trace_id", ""), client_ip=getattr(req, "client_ip", ""),
+                 user_agent=getattr(req, "user_agent", ""))
     return {"message": str(error), "status": error.status, "code": getattr(error, "code", ""),
             "switch": bool(decision.get("switch")), "disable": bool(decision.get("disable")),
             "alert": decision.get("alert") or "", "fatal": not decision.get("switch")}
@@ -673,12 +710,14 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "failed",
                          "stream", failed or "上游返回了空内容", ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms,
                          trace_id=getattr(req, "trace_id", ""),
-                         owner_id=_owner_of(key))
+                         owner_id=_owner_of(key), client_ip=getattr(req, "client_ip", ""),
+                         user_agent=getattr(req, "user_agent", ""))
         else:
             pool.note_success(account_id, pool_name, req.model_for_upstream)
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "ok",
                          usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key),
-                         trace_id=getattr(req, "trace_id", ""))
+                         trace_id=getattr(req, "trace_id", ""), client_ip=getattr(req, "client_ip", ""),
+                         user_agent=getattr(req, "user_agent", ""))
 
 
 def _emit_reasoning(protocol: str, text: str, req, created: int, response_id: str) -> str:

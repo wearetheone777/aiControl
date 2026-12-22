@@ -520,6 +520,7 @@ BACKEND_ORIGIN = {
     "开机晚了把日报补上": "services/task_service.py",
     "顺手做做": "services/task_service.py",
     "内容对不对": "services/task_templates.py",
+    "每天做千问办公任务中心的积分任务（每日最多 3 个，每个 +30 积分），用最便宜的模型档位、只做净赚任务": "services/task_templates.py",
     "晚间补签": "services/task_templates.py",
     "WorkBuddy 成长中心": "services/task_templates.py",
     "保活巡游": "services/task_templates.py",
@@ -770,6 +771,7 @@ BACKEND_ORIGIN = {
     "对还没签成的账号再走一遍签到，适合放在晚上兜底（签到本身幂等）": "services/runner.py",
     "只读：回读平台余额、校准本地流水，并登记即将过期的积分": "services/runner.py",
     "扫描即将过期的积分并按阈值去重通知（对全部账号生效，不看账号范围）": "services/runner.py",
+    "千问办公任务中心：用最便宜的模型档位做今天的任务（每日上限 3 个，只做净赚任务）": "services/runner.py",
     "飞书 Webhook 必须是 https:// 地址": "services/settings.py",
     "企业微信机器人填 Webhook 地址（https://）或 key": "services/settings.py",
     "钉钉机器人的 access_token 只含字母和数字": "services/settings.py",
@@ -1088,7 +1090,8 @@ BACKEND_ORIGIN = {
     "Credits，未发起领取": "adapters/qoder.py",
     "千问办公 QwenWork": "adapters/qwenwork.py",
     "千问办公积分": "adapters/qwenwork.py",
-    "缺少 token（千问办公 account-context 的 Bearer 令牌）": "adapters/qwenwork.py",
+    "缺少登录凭据：千问办公客户端导入的 token，或浏览器导入的 Cookie": "adapters/qwenwork.py",
+    "千问办公网页登录态已失效（Cookie 过期或已登出），请在浏览器重新登录 qwenwork.cn 后再导入一次": "adapters/qwenwork.py",
     "edition 只能是 cn（国内版）或 intl（国际版）": "adapters/qwenwork.py",
     "千问办公（QwenWork）的积分按套餐发放，没有每日签到接口": "adapters/qwenwork.py",
     "千问办公 account-context 响应缺 user（上游结构可能变化）": "adapters/qwenwork.py",
@@ -1145,6 +1148,7 @@ BACKEND_ORIGIN = {
     "Cookie（modelscope.cn 的 havana 登录会话）": "adapters/registry.py",
     "X-Auth-Token（妙手桌面客户端的访问令牌）": "adapters/registry.py",
     "token（千问办公 account-context 的 Bearer 令牌）": "adapters/registry.py",
+    "cookie（浏览器登录 qwenwork.cn 的 Cookie，可用「从浏览器登录态导入」或扩展一键导入）": "adapters/registry.py",
     "token（mirasim 登录凭据）": "adapters/registry.py",
     "token（Loomy 客户端会话 token）": "adapters/registry.py",
     "token（ZCode 凭据：coding-plan API key 或 zcodejwttoken）": "adapters/registry.py",
@@ -1532,6 +1536,15 @@ assert.strictEqual(t('近 30 天共 12 笔，合计消耗 456.7 积分 · 显示
 assert.strictEqual(t('3 成功 / 1 失败'), '3 succeeded / 1 failed');
 assert.strictEqual(t('账号 #12 主号'), 'Account #12 主号');                      // 账号名是用户起的，原样留着
 assert.strictEqual(t('积分 · 1 个账号余额未知'), 'points · 1 account(s) with unknown balance');
+// F129 积分到期面板（pages/expiry.js）：概览卡副标题、剩余时间、筛选汇总与平台占比
+assert.strictEqual(t('3 笔 · 2 个账号'), '3 entries · 2 account(s)');
+assert.strictEqual(t('50 积分'), '50 points');
+assert.strictEqual(t('还剩 5 天'), '5 day(s) left');
+assert.strictEqual(t('已过期 1 天'), 'expired 1 day(s) ago');
+assert.strictEqual(t('筛选结果：7 笔 · 合计 660 积分 · 涉及 4 个账号'), 'Filtered: 7 entries · 660 points · 4 accounts');
+assert.strictEqual(t('占比 45.5%'), '45.5% share');
+assert.strictEqual(t('最近到期 2026-12-31'), 'Next expiry 2026-12-31');
+assert.strictEqual(t('积分 · 占比 45.5%'), 'points · 45.5% share');
 assert.strictEqual(t('2026-12-25：1,234 积分过期 · 主号（500）、工作号（734） 等'), '2026-12-25: 1,234 points expire · 主号（500）、工作号（734） etc.');
 // F79 补：顿号接成的列表每段都翻出来才算，否则保持原样（后端长句里恰好有一段认得时不会只翻半句）
 assert.strictEqual(t('登录态检查、签到、余额'), 'Session check, Check in, Balance');

@@ -28,6 +28,7 @@ from datetime import datetime, timedelta
 
 from .. import config, db, security
 from ..adapters.credentials import timestamp
+from . import model_rules
 from . import config as gw
 
 STATE_KEY = "gateway_state"
@@ -400,7 +401,7 @@ def _key_owner(key_row) -> int | None:
     return int(value) if value is not None else None
 
 
-def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[dict]:
+def candidates(pool: str, key_row: dict | None = None, model: str = "", ignore_rules: bool = False) -> list[dict]:
     """这个池现在能用的账号，按选号策略排好序。
 
     多用户模式下按网关 Key 的 owner 过滤：一个用户的 Key 只能用自己库里的账号，
@@ -437,6 +438,10 @@ def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[
         if not cs.REAL_ADAPTERS.get(pool) or not _has_token(a):
             continue
         has_ledger, balance = cs.last_known_points(a["id"])
+        # F122 账号级模型规则：deny 命中 / allow 规则没放行这个模型 → 该账号不进候选。
+        # 规则不会自愈，和冷却不是一回事（调用方要分清 400 model_not_allowed 与 503）。
+        if model and not ignore_rules and model_rules.blocked_rule(a["id"], pool, model, balance, has_ledger):
+            continue
         if has_ledger and balance < keep:
             continue
         busy = _inflight.get(a["id"], 0) >= int(gw.get("gateway_account_concurrency") or 1)
@@ -455,6 +460,24 @@ def candidates(pool: str, key_row: dict | None = None, model: str = "") -> list[
     if strategy in ("weighted", "p2c") and out:
         _decorate_quality(out, pool, owner)
     return out
+
+
+def rule_block(pool: str, key_row: dict | None, model: str) -> dict:
+    """模型被账号级模型规则挡住时的说明；没有「全被规则挡住」返回 {}。
+
+    只有「不看规则时有候选、看了规则一个不剩」才算规则挡的：池里本来就没候选（冷却 / 没凭据 /
+    并发占满）不归因给规则，调用方仍按 503 处理。
+    """
+    if not model:
+        return {}
+    available = candidates(pool, key_row, model, ignore_rules=True)
+    if not available:
+        return {}
+    if candidates(pool, key_row, model):
+        return {}
+    total = len(available)
+    return {"pool": pool, "blocked": total, "total": total,
+            "hint": f"model_rules: {total}/{total} account(s) blocked by model rules"}
 
 
 def _decorate_quality(items: list[dict], pool: str, owner: int | None) -> None:
@@ -597,7 +620,19 @@ def _usable(sticky, pool: str, key_row, model: str = "") -> bool:
     if not ready:
         return False
     ready, _wait = model_ready(account_id, model)
-    return bool(ready and _allowed_by_key(key_row, account_id))
+    if not ready or not _allowed_by_key(key_row, account_id):
+        return False
+    if model:
+        # F122：粘住的账号也要过账号级模型规则——否则规则刚挂上，旧会话还能继续用被禁的模型
+        _known, balance = _last_points(account_id)
+        if model_rules.blocked_rule(account_id, pool, model, balance, _known):
+            return False
+    return True
+
+
+def _last_points(account_id: int) -> tuple[bool, int]:
+    from ..services import checkin_service as cs
+    return cs.last_known_points(account_id)
 
 
 def _trim_sticky() -> None:

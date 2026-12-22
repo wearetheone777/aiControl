@@ -7,7 +7,7 @@ from .. import db
 from ..adapters.base import OK_RESULTS
 from ..serialize import checkin as checkin_json, ledger as ledger_json
 from ..services import checkin_service as cs
-from ..services import credit_service as credit_service
+from ..services import credit_composition, credit_service as credit_service
 from starlette.responses import Response, StreamingResponse
 
 from ..services import export_service
@@ -157,6 +157,28 @@ def credits_trend(request, body: dict):
     account_id = query_int(request, "account_id")
     days = query_int(request, "days") or 30
     return credit_service.trend(account_id, days)
+
+
+@endpoint("/api/credits/composition")
+def credits_composition(request, body: dict):
+    """F127 积分构成：每个账号余额由哪些积分包组成 + 套餐类型（只读；?platform= 过滤，?refresh=1 绕过 60 秒缓存）。"""
+    platform = str(request.query_params.get("platform") or "").strip().lower()
+    refresh = request.query_params.get("refresh") == "1"
+    return credit_composition.overview(platform, refresh)
+
+
+@endpoint("/api/credits/balance-history")
+def credits_balance_history(request, body: dict):
+    """F128 余额采样序列（30 分钟一个桶，最多近 30 天）：?days=1..30&account_id=。"""
+    days = min(max(query_int(request, "days") or 1, 1), 30)
+    account_id = query_int(request, "account_id")
+    return credit_service.balance_history(days, account_id)
+
+
+@endpoint("/api/credits/expiry-board")
+def credits_expiry_board(request, body: dict):
+    """积分到期面板（F129）：今日 / 24 小时 / 3 天 / 7 天 / 30 天概览 + 逐笔清单（平台通道、账号、紧急度、提醒状态）。"""
+    return credit_service.expiry_board()
 
 
 @endpoint("/api/credits/by-platform")

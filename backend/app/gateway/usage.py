@@ -26,7 +26,7 @@ def percentile(values, p: float) -> int:
 
 def record(pool: str, model: str, account_id, key_id, protocol: str, stream: bool, status: str,
            code: str = "", error: str = "", usage: dict | None = None, ms: int = 0, ttft_ms: int = 0,
-           owner_id: int | None = None, trace_id: str = "") -> None:
+           owner_id: int | None = None, trace_id: str = "", client_ip: str = "", user_agent: str = "") -> None:
     usage = usage or {}
     data = {
         "ts": db.now(), "pool": pool, "model": model, "account_id": account_id, "key_id": key_id,
@@ -35,7 +35,9 @@ def record(pool: str, model: str, account_id, key_id, protocol: str, stream: boo
         "input_tokens": int(usage.get("input") or 0), "output_tokens": int(usage.get("output") or 0),
         "cached_tokens": int(usage.get("cached") or 0), "credits": float(usage.get("credits") or 0),
         "ms": int(ms or 0), "ttft_ms": int(ttft_ms or 0),
-        "trace_id": str(trace_id or "").strip()[:40]}
+        "trace_id": str(trace_id or "").strip()[:40],
+        # F123：请求来源（客户端 IP 与 User-Agent），按 logging.request_client_info 的口径只记元数据、不记正文
+        "client_ip": str(client_ip or "").strip()[:64], "user_agent": str(user_agent or "").strip()[:200]}
     if owner_id is not None:
         data["owner_id"] = owner_id
     db.insert("gateway_usage", data)
@@ -214,8 +216,12 @@ def _log_item(r, accounts: dict, keys: dict) -> dict:
     key_id = r["key_id"]
     one = pricing.cost(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"])
     trace = r["trace_id"] if "trace_id" in r.keys() else ""
+    keys_of_row = r.keys()
     return {"id": r["id"], "ts": db.iso(r["ts"]), "pool": r["pool"], "model": r["model"],
             "trace": trace,
+            # F123 请求来源：老库补列前写入的行读出来是空串（面板显示「未记录」，不倒推）
+            "client_ip": r["client_ip"] if "client_ip" in keys_of_row else "",
+            "user_agent": r["user_agent"] if "user_agent" in keys_of_row else "",
             "account_id": account_id,
             "account": (accounts.get(int(account_id)) or f"#{account_id}") if account_id is not None else "",
             "key_id": key_id,
@@ -244,7 +250,8 @@ def _escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _log_where(status: str, pool: str, model: str, account_id, key_id, q: str, days: int, trace: str = ""):
+def _log_where(status: str, pool: str, model: str, account_id, key_id, q: str, days: int, trace: str = "",
+               ip: str = "", ua: str = ""):
     clauses: list[str] = []
     params: list = []
     if status == "ok":
@@ -269,6 +276,12 @@ def _log_where(status: str, pool: str, model: str, account_id, key_id, q: str, d
     if trace:
         clauses.append("trace_id = ?")
         params.append(trace)
+    if ip:
+        clauses.append("client_ip LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(ip)}%")
+    if ua:
+        clauses.append("user_agent LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(ua)}%")
     if q:
         like = f"%{_escape_like(q)}%"
         clauses.append("(pool LIKE ? ESCAPE '\\' OR model LIKE ? ESCAPE '\\' "
@@ -279,14 +292,15 @@ def _log_where(status: str, pool: str, model: str, account_id, key_id, q: str, d
 
 
 def logs(limit: int = 50, offset: int = 0, status: str = "", pool: str = "", model: str = "",
-         account_id=None, key_id=None, q: str = "", days: int = 0, trace: str = "") -> dict:
+         account_id=None, key_id=None, q: str = "", days: int = 0, trace: str = "", ip: str = "",
+         ua: str = "") -> dict:
     """F52 网关请求日志：每请求一行，支持状态 / 池 / 模型 / 账号 / Key / 时间窗 / trace / 关键字筛选与分页。
 
     时间倒序（最新在前）；total 是符合筛选条件的总条数，给面板分页用。
     """
     limit = max(1, min(int(limit or 50), 200))
     offset = max(0, int(offset or 0))
-    clauses, params = _log_where(status, pool, model, account_id, key_id, q, days, trace)
+    clauses, params = _log_where(status, pool, model, account_id, key_id, q, days, trace, ip, ua)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     total = int(db.scalar(f"SELECT COUNT(*) FROM gateway_usage{where}", tuple(params)) or 0)
     rows = db.all(f"SELECT * FROM gateway_usage{where} ORDER BY id DESC LIMIT ? OFFSET ?",

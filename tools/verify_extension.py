@@ -45,6 +45,7 @@ STUB = r"""
     badazi: {id: 2, url: 'https://console.bce.baidu.com/dumate/channel'},
     modelscope: {id: 3, url: 'https://www.modelscope.cn/home'},
     zhipu: {id: 4, url: 'https://chatglm.cn/main'},
+    qwenwork: {id: 6, url: 'https://qwenwork.cn/app/'},
     none: {id: 5, url: 'https://example.com/'}
   };
   var COOKIES = {
@@ -57,6 +58,7 @@ STUB = r"""
     },
     modelscope: {all: [{name: 'm_session', value: 'ms-smoke'}]},
     zhipu: {all: [{name: 'chatglm_token', value: 'tok-smoke'}]},
+    qwenwork: {all: [{name: 'qwenwork_session', value: 'qw-smoke'}, {name: 'cna', value: 'c1'}]},
     none: {all: []}
   };
   window.__saved = [];
@@ -244,6 +246,18 @@ def main() -> int:
         (ok if good and sent.get("body", {}).get("platform") == "zhipu"
          and cred == {"token": "tok-smoke", "device_id": "deid-smoke"} else bad)(
             "智谱清言：token + localStorage 设备号", json.dumps(cred)[:120])
+
+        # 4b) 千问办公：网页登录态是 HttpOnly Cookie，整串 + edition=cn 进凭据
+        open_site("qwenwork")
+        (ok if site_text() == "千问办公 QwenWork" and alias_value() == "千问办公（网页导入）" else bad)(
+            "千问办公：识别站点并填默认别名", f"{site_text()} / {alias_value()}")
+        n = len(posted)
+        good = capture_and_wait(n)
+        sent = posted[-1] if len(posted) > n else {}
+        cred = json.loads(sent.get("body", {}).get("credential_ref") or "{}")
+        (ok if good and sent.get("body", {}).get("platform") == "qwenwork"
+         and cred == {"cookie": "qwenwork_session=qw-smoke; cna=c1", "edition": "cn"} else bad)(
+            "千问办公：Cookie + edition=cn 导入", json.dumps(cred, ensure_ascii=False)[:120])
 
         # 5) 不支持的站点
         open_site("none")

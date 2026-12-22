@@ -28,7 +28,7 @@ class StubPage:
             return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
         return json.dumps({**self.state, "toasts": self.toasts})
 
-    def call(self, method, params=None):
+    def call(self, method, params=None, timeout=None):
         self.calls.append((method, params or {}))
         if method == "Input.dispatchMouseEvent":
             p = params or {}
@@ -67,6 +67,42 @@ def test_probe_reads_signed_state():
     assert {c["name"] for c in cookies} == {"sessionid", "sid_guard"}
     assert page.calls[0][0] == "Emulation.setUserAgentOverride" or any(
         m == "Emulation.setUserAgentOverride" for m, _ in page.calls)
+
+
+def test_probe_retries_with_a_fresh_page_when_identity_setup_times_out(monkeypatch):
+    """12-23 实测：活动页上 Emulation.setUserAgentOverride 30 秒无回应 → 丢掉这页重来一次。"""
+    from app.channels import browser as browser_channel
+    from app.channels import cdp as cdp_channel
+
+    class TimeoutOnce(StubPage):
+        def call(self, method, params=None, timeout=None):
+            if method == "Emulation.setUserAgentOverride":
+                raise cdp_channel.CdpError("Emulation.setUserAgentOverride 超时（15 秒内没有回应）")
+            return super().call(method, params, timeout)
+
+    bad = TimeoutOnce({**CARD_READY, "signed": True, "canSign": False, "btn": None})
+    good = StubPage({**CARD_READY, "signed": True, "canSign": False, "btn": None})
+
+    class Session:
+        def __init__(self, page):
+            self.page = page
+
+    pages = iter([Session(bad), Session(good)])
+    opened, closed = [], []
+    monkeypatch.setattr(browser_channel, "close_session", lambda aid: closed.append(aid) or True)
+    out = DoubaoClickAdapter(credential=CRED, account_id=7, page=None, owned_page=True,
+                             opener=lambda *a, **k: (opened.append(k) or next(pages)),
+                             sleep=lambda s: None).probe()
+    assert out.result == "ok" and out.detail["today_checked_in"] is True
+    assert len(opened) == 2 and 7 in closed                  # 第一页身份设置失败 → 关掉会话换新的一页
+    assert not any(m == "Page.navigate" for m in dir(bad)) or getattr(bad, "navigated", None) is None
+
+
+def test_probe_reports_client_version_too_low():
+    page = StubPage({"hasCard": False, "loginWall": False, "clientOnly": False, "regionBan": False,
+                     "versionTooLow": True})
+    res = adapter(page).probe()
+    assert res.result == "failed" and res.code == "client_too_old" and "版本过低" in res.message
 
 
 def test_probe_reports_login_wall():
@@ -124,6 +160,53 @@ def test_browser_option_available_for_doubao(monkeypatch):
     items = {o["key"]: o for o in ch.options("doubao")}
     assert "browser" in items and items["browser"]["available"]
     assert "原生" in items["browser"]["hint"] or "活动页" in items["browser"]["hint"]
+
+
+def test_checkin_first_clicks_official_page_and_skips_the_bare_http_write():
+    """豆包自动通道：签到先走官方活动页点击；页面点击被拒就不再补发裸 HTTP 写请求。"""
+    from app.adapters.base import AdapterResult, BaseAdapter
+    from app.services import channel_service as ch
+
+    class FakeHttp(BaseAdapter):
+        channel = "http"
+
+        def __init__(self):
+            self.checkin_calls = 0
+
+        def probe(self):
+            return AdapterResult(result="ok")
+
+        balance = probe
+
+        def checkin(self):
+            self.checkin_calls += 1
+            return AdapterResult(result="failed", code="710010702", needs_browser=True, message="裸接口被拒")
+
+    class FakeBrowser(BaseAdapter):
+        channel = "browser"
+
+        def checkin(self):
+            return AdapterResult(result="ok", message="签到成功", detail={"channel": "browser"})
+
+        probe = balance = checkin
+
+    http = FakeHttp()
+    chain = ch.ChainedAdapter(http, [], allow=True, browser_backups=[lambda: FakeBrowser()],
+                              checkin_first=lambda: FakeBrowser(), allow_browser=False)
+    res = chain.checkin()
+    assert res.result == "ok" and res.detail["preferred_channel"] == "browser" and http.checkin_calls == 0
+
+    # 浏览器通道用不了（身份设置失败）：退回 HTTP，并把原因记在 fallback_failed 里
+    class Broken(FakeBrowser):
+        def checkin(self):
+            return AdapterResult(result="failed", code="browser_setup_failed", message="身份设置失败")
+
+    http = FakeHttp()
+    chain = ch.ChainedAdapter(http, [], allow=True, browser_backups=[lambda: FakeBrowser()],
+                              checkin_first=lambda: Broken(), allow_browser=False)
+    res = chain.checkin()
+    assert res.result == "failed" and res.code == "710010702" and http.checkin_calls == 1
+    assert res.detail["fallback_failed"][0]["code"] == "browser_setup_failed"
 
 
 def test_chained_adapter_switches_to_doubao_browser_on_710010702():

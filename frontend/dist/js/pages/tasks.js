@@ -1,5 +1,5 @@
 // 任务可视化：任务列表、新建 / 编辑、执行日志（每个账号每个动作的结果）
-const ACTION_NAME = { checkin: '签到', reconcile: '巡检补签', balance_sync: '刷新余额', claim: '领任务奖励', growth: '成长中心', lottery: '抽奖', expire_check: '过期检查' };
+const ACTION_NAME = { checkin: '签到', reconcile: '巡检补签', balance_sync: '刷新余额', claim: '领任务奖励', community_checkin: '社区打卡', growth: '成长中心', lottery: '抽奖', qwen_tasks: '千问任务中心', expire_check: '过期检查' };
 const RESULT_NAME = {
   ok: '已完成', already: '无需处理', inactive: '不可用', unsupported: '不支持', cooldown: '稍后重试', failed: '失败',
   no_session: '登录失效', device_rejected: '设备号已用', restricted: '账号受限', channel_blocked: '渠道拦截', no_entry: '未实装', dry_run: '演练',

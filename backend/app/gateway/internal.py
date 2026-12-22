@@ -67,6 +67,9 @@ class ChatRequest:
     raw: dict = field(default_factory=dict)
     upstream_model: str = ""                        # 模型路由改写后的上游真实模型名（空则用 model）
     effort: str = ""                                # F48 补：归一后的推理档位（"" / none / low / medium / high），见 effort_of
+    client_ip: str = ""                             # F123：调用方来源 IP（只记日志，不参与选号）
+    user_agent: str = ""                            # F123：调用方 User-Agent（只记日志，截断到 200 字）
+
 
     @property
     def model_for_upstream(self) -> str:

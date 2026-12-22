@@ -124,6 +124,16 @@ def _packages(result: dict) -> list[dict]:
     return [p for p in _all_packages(result) if (p.get("left") or 0) > 0]
 
 
+def _remaining_count(data: dict) -> int | None:
+    """剩余抽奖次数。空串 / 非数值当作「平台没报」（None）——读成 0 会被当成已经抽完而提前停抽
+    （dumate2api 的 strictCount 与社区 R9-15 同款误判）。"""
+    raw = data.get("remaining_draws")
+    if raw is None:
+        raw = data.get("remainingDraws")
+    value = _num(raw)
+    return int(value) if value is not None else None
+
+
 def _prize_item(raw) -> dict:
     """DuMate 抽奖奖品 / 中奖记录条目的统一形状。"""
     if not isinstance(raw, dict):
@@ -490,9 +500,7 @@ class DumateAdapter(HttpAdapter):
                         "error": f"抽奖状态查询失败：{self._relogin_hint(reply)}",
                         "remaining_draws": None, "prizes": [], "my_prizes": [], "winning_records": []}
             result = self._result_of(reply)
-            raw_remaining = result.get("remaining_draws")
-            if raw_remaining is None:
-                raw_remaining = result.get("remainingDraws")
+            remaining = _remaining_count(result)
             prizes = [_prize_item(item) for item in (result.get("prizes") or []) if isinstance(item, dict)]
             mine = [_prize_item(item) for item in (result.get("my_prizes") or []) if isinstance(item, dict)]
             winners = []
@@ -503,7 +511,7 @@ class DumateAdapter(HttpAdapter):
                 entry["user"] = str(item.get("user_display_name") or "").strip()[:40]
                 winners.append(entry)
             return {"ok": True, "supported": True,
-                    "remaining_draws": _int(raw_remaining) if raw_remaining is not None else None,
+                    "remaining_draws": remaining,
                     "prizes": prizes, "my_prizes": mine[:100], "winning_records": winners,
                     "fetched_at": config.now().isoformat(timespec="seconds")}
         except NetworkError as e:
@@ -517,7 +525,11 @@ class DumateAdapter(HttpAdapter):
     def lottery(self, lottery: dict | None = None) -> AdapterResult:
         """平台真实抽奖：先查剩余次数，有次数才 POST draw（每次请求生成新的 request_id 幂等键）。
 
-        平台积分/会员类奖品抽到即到账，不需要额外领奖；实物奖在中奖记录里标 status，不会自动提交任何地址。
+        抽奖请求形状对齐两个社区实现（wearetheone777/dumate2api 的 src/dumate-web.js draw()、
+        L0NE-6/DuMate-Daily 的 draw_once）：body 是 {} / request_id + source=pc，幂等键同时放
+        请求头 X-Bce-Request-Id（服务端据此防重复扣次数）；每次必须是新的 uuid，复用会被当成重复请求。
+        平台积分/会员类奖品抽到即到账，不需要额外领奖；实物奖在中奖记录里标 status、要联系方式，
+        本工具不会自动提交任何地址，只在结果里提示去客户端手领。
         奖品如果是积分，返回前回读一次真实余额（points_after），本地流水/快照才能和平台一致。
         """
         status = self.lottery_status()
@@ -535,9 +547,12 @@ class DumateAdapter(HttpAdapter):
         if remaining is not None and int(remaining) <= 0:
             return AdapterResult(result="already", code="no_draws", message="今日没有抽奖次数了",
                                  detail={"remaining_draws": 0})
+        request_id = str(uuid.uuid4())
+        headers = self._headers()
+        headers["X-Bce-Request-Id"] = request_id
         try:
-            reply = self.send("POST", API_BASE + LOTTERY_DRAW_PATH, self._headers(),
-                              {"request_id": str(uuid.uuid4())})
+            reply = self.send("POST", API_BASE + LOTTERY_DRAW_PATH, headers,
+                              {"x-bce-request-id": request_id, "request_id": request_id, "source": "pc"})
         except NetworkError as e:
             return AdapterResult(result="cooldown", code="network", retry_after=300, writes=1,
                                  message=f"网络不可达，稍后自动重试（{e}）")
@@ -574,11 +589,9 @@ class DumateAdapter(HttpAdapter):
         value = prize.get("value")
         points = int(value) if ptype == "POINTS" and value is not None else (
             int(value) if (value is not None and "积分" in name) else 0)
-        raw_remaining = data.get("remaining_draws")
-        if raw_remaining is None:
-            raw_remaining = data.get("remainingDraws")
-        remaining_after = _int(raw_remaining) if raw_remaining is not None else (
-            int(remaining) - 1 if remaining is not None else None)
+        remaining_after = _remaining_count(data)
+        if remaining_after is None and remaining is not None:
+            remaining_after = int(remaining) - 1
         points_after = 0
         if points > 0:
             try:
@@ -592,9 +605,15 @@ class DumateAdapter(HttpAdapter):
                   "remaining_draws": remaining_after, "platform_managed": True}
         if prize.get("status"):
             detail["prize_status"] = prize["status"]
+        # 实物奖需要填联系方式才发货：本工具不代提交地址，只在结果里说清怎么办
+        need_contact = bool(data.get("need_contact") or data.get("needContact")) or ptype == "PHYSICAL"
+        if need_contact:
+            detail["need_contact"] = True
         message = f"抽奖成功：{name}" + (f"（+{points} 积分）" if points > 0 else "")
         if remaining_after is not None:
             message += f"，剩余 {remaining_after} 次抽奖机会"
+        if need_contact:
+            message += "；实物奖需到百度搭子客户端填写联系方式领取（本工具不代提交）"
         return AdapterResult(result="ok", gained_points=points, points_after=points_after, writes=1,
                              message=message, detail=detail)
 

@@ -23,7 +23,7 @@ from ..adapters.base import AdapterResult, BaseAdapter
 from ..adapters import browser as browser_adapters
 from ..adapters import client as client_adapters
 from ..adapters import doubao_browser as doubao_browser_adapter
-from ..adapters.factory import REAL_ADAPTERS, custom_template
+from ..adapters.factory import REAL_ADAPTERS, custom_template, is_mock_credential
 from ..adapters.factory import get_adapter
 from ..adapters.registry import custom_keys
 from ..adapters import registry
@@ -42,8 +42,12 @@ FALLBACK_RESULTS = ("channel_blocked", "no_session", "no_credential")
 # 备用通道"现在用不了"的结果码：换下一条备用通道，都不行就回到 HTTP 的结论
 UNUSABLE_CODES = ("rpc_unavailable", "client_missing", "unsupported_host", "running_no_port", "launch_failed",
                   "port_timeout", "no_page", "not_ready", "channel_unsupported",
-                  "browser_not_installed", "browser_launch_failed", "browser_fetch_failed", "browser_closed",
-                  "browser_login_required")
+                  "browser_not_installed", "browser_launch_failed", "browser_setup_failed", "browser_fetch_failed",
+                  "browser_closed", "browser_login_required")
+# 这些平台的签到写接口缺前端签名，裸 HTTP 会被网关按 710010702 拒，反复裸写还会把整个会话拖成「受限」
+# （社区排查见 THIRD-PARTY-NOTICES 的 NOTE-04）。签到先用官方活动页点击（页面自己带签名），
+# 浏览器通道用不了才退回 HTTP；只读动作（probe / balance）照旧走 HTTP。
+CLICK_FIRST = ("doubao",)
 AUTO_HINT = ("有 HTTP 适配器的平台先走 HTTP；只有客户端通道的平台直接用客户端。"
              "账号没填凭据时自动改走本机客户端，其余情况在「桌面能力」里打开回退开关才回退。")
 # 写进签到记录 channel 列的通道 key（'' 表示这次没记出来，面板显示"未记录"）
@@ -95,22 +99,56 @@ class ChainedAdapter:
     """
 
     def __init__(self, primary: BaseAdapter, backups: list, allow: bool = True,
-                 browser_backups: list | None = None, allow_browser: bool = True):
+                 browser_backups: list | None = None, allow_browser: bool = True, checkin_first=None):
         self.primary = self.active = primary
         self._backups = list(backups)
         self._browser_backups = list(browser_backups or [])
         self.allow = allow
         self.allow_browser = allow_browser
+        self._checkin_first = checkin_first
         self.history: list[dict] = []
 
     def __getattr__(self, name):
         return getattr(self.active, name)          # channel、platform_name、capabilities…… 都跟着当前通道走
 
+    def _try_checkin_first(self) -> AdapterResult | None:
+        """签到先走官方页面点击（签名由页面自己生成）；这条通道用不了时返回 None，交回默认链。
+
+        用不了 = 抛错，或结果是 UNUSABLE_CODES（浏览器没装 / 起不来 / 身份设置失败 / 页面停在登录页）。
+        平台明确拒绝（710010702）、已签、成功都直接作为结论返回，不再补发裸 HTTP 写请求。
+        """
+        candidate = None
+        try:
+            candidate = self._checkin_first()
+            out = candidate.checkin()
+        except Exception as e:                 # 备用通道自己出错：记下来换默认链，不掩盖 HTTP 的结论
+            self.history.append({"channel": getattr(candidate, "channel", "?"),
+                                 "code": getattr(e, "code", type(e).__name__), "message": str(e)[:160]})
+            release = getattr(candidate, "_release", None)
+            if release is not None:
+                release()
+            return None
+        if out.result == "failed" and out.code in UNUSABLE_CODES:
+            self.history.append({"channel": candidate.channel, "code": out.code, "message": out.message[:160]})
+            return None
+        self.active = candidate
+        out.detail.setdefault("channel", candidate.channel)
+        out.detail["preferred_channel"] = candidate.channel
+        if self.history:
+            out.detail["fallback_failed"] = list(self.history)
+        return out
+
     def _chain(self, method: str) -> AdapterResult:
+        if method == "checkin" and self._checkin_first is not None:
+            out = self._try_checkin_first()
+            if out is not None:
+                return out
         first = getattr(self.active, method)()
         client_ok = first.result in FALLBACK_RESULTS and self.allow
         browser_ok = first.needs_browser and self.allow_browser
         if not client_ok and not browser_ok:
+            if self.history:                      # 先试过的那条通道为什么没用，如实记在结论里
+                first.detail.setdefault("fallback_failed", list(self.history))
             return first
         candidates = (self._backups + self._browser_backups) if client_ok else list(self._browser_backups)
         while candidates:
@@ -332,7 +370,12 @@ def build(a, dry_run: bool = False):
     if not backups and not browser_backups:
         return http()
     allow = not has_credential or host.flag("channel_fallback")
-    return ChainedAdapter(http(), backups, allow=allow, browser_backups=browser_backups)
+    # 演示凭据（{"mock": true}）走的是演示适配器，没有真实签到可点，别去开浏览器
+    checkin_first = (browser_backups[0] if platform in CLICK_FIRST and has_credential and browser_backups
+                     and not is_mock_credential(credential, strict=True) else None)
+    # checkin_first 已经试过浏览器点击：默认链就不必在 HTTP 被拒后再点一次（allow_browser=False）
+    return ChainedAdapter(http(), backups, allow=allow, browser_backups=browser_backups, checkin_first=checkin_first,
+                          allow_browser=checkin_first is None)
 
 
 def http_adapter(a, dry_run: bool = False, transport=None):

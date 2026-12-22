@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 from .. import config, db
 from ..adapters import registry
@@ -37,9 +37,39 @@ def _upsert(c, account_id: int, day: str, value: int, source: str, now: str) -> 
                   (account_id, day, value, source, now))
 
 
+SAMPLE_MINUTES = 30          # 一个采样桶的长度（与 workbuddy2api-panel 的 internal/balance 同一口径）
+SAMPLE_KEEP_DAYS = 30        # 原始采样点保留天数；更早的看 balance_snapshots 的日粒度
+
+
+def _sample_upsert(c, account_id: int, value: int, source: str, ts: str) -> None:
+    """F128 余额采样：同一个账号同一个 30 分钟桶只留最后一个值（签到 / 领奖后余额会跳变，取最新水位）。"""
+    try:
+        now = config.now()
+        bucket_dt = now.replace(minute=0 if now.minute < SAMPLE_MINUTES else SAMPLE_MINUTES, second=0, microsecond=0)
+        bucket = bucket_dt.isoformat(timespec="seconds")
+    except Exception:
+        bucket = str(ts)[:16]
+    row = c.execute("SELECT id FROM balance_samples WHERE account_id = ? AND bucket = ?", (account_id, bucket)).fetchone()
+    if row:
+        c.execute("UPDATE balance_samples SET balance = ?, source = ?, ts = ? WHERE id = ?",
+                  (value, source, ts, row["id"]))
+    else:
+        c.execute("INSERT INTO balance_samples (account_id, ts, bucket, balance, source) VALUES (?,?,?,?,?)",
+                  (account_id, ts, bucket, value, source))
+
+
+def prune_samples(days: int = SAMPLE_KEEP_DAYS) -> int:
+    """删掉超过保留期的原始采样点（日粒度余额在 balance_snapshots 里仍然保留）。"""
+    cutoff = (config.now() - timedelta(days=max(1, int(days)))).isoformat(timespec="seconds")
+    with db.tx() as c:
+        cur = c.execute("DELETE FROM balance_samples WHERE ts < ?", (cutoff,))
+    return max(cur.rowcount or 0, 0)
+
+
 def snapshot(account_id: int, balance, source: str = "checkin", c=None) -> bool:
     """记当天余额（一天一条，重复取到就覆盖）。余额拿不到时返回 False，不记 0 冒充余额。
 
+    同时往 balance_samples 记一笔 30 分钟桶的采样（F128，余额趋势的日内走势与采样估算读它）。
     c 传已有连接时在其中一条语句里写，调用方负责提交（签到 / 动作落库的事务里用）。
     """
     if balance is None or isinstance(balance, bool):
@@ -51,9 +81,11 @@ def snapshot(account_id: int, balance, source: str = "checkin", c=None) -> bool:
     day, now = _today(), db.now()
     if c is not None:
         _upsert(c, account_id, day, value, source, now)
+        _sample_upsert(c, account_id, value, source, now)
         return True
     with db.tx() as own:
         _upsert(own, account_id, day, value, source, now)
+        _sample_upsert(own, account_id, value, source, now)
     return True
 
 
@@ -124,7 +156,109 @@ def trend(account_id: int | None = None, days: int = 30) -> dict:
         "coverage": {"days": days, "observed": observed},
         "current": last, "change": None if last is None or first is None else last - first,
         "empty": observed == 0,
+        # F128 按账号明细（当前 / 最低 / 最高 / 净变化 / 今日·本月进出 / 采样点数），
+        # 口径参考 workbuddy2api-panel 的余额趋势：ledger 是记账进出的下界；采样估算按相邻采样差值累加
+        "accounts": account_stats(accounts, window, by_account),
     }
+
+
+def account_stats(accounts: list[int], window: list[str], by_account: dict[int, dict[str, int]]) -> list[dict]:
+    """余额趋势的按账号明细（只读）：窗口内每账号一个条目。"""
+    if not accounts:
+        return []
+    marks = ",".join("?" * len(accounts))
+    meta = {int(r["id"]): r for r in db.all(
+        f"SELECT id, alias, platform FROM accounts WHERE id IN ({marks})", tuple(accounts))}
+    today = window[-1]
+    month = today[:7]
+    month_start = month + "-01"
+    ledger_today = {int(r["account_id"]): r for r in db.all(
+        f"SELECT account_id, COALESCE(SUM(CASE WHEN change > 0 THEN change ELSE 0 END), 0) AS gained, "
+        f"COALESCE(SUM(CASE WHEN change < 0 THEN -change ELSE 0 END), 0) AS spent "
+        f"FROM point_ledgers WHERE account_id IN ({marks}) AND substr(ts, 1, 10) = ? GROUP BY account_id",
+        (*accounts, today))}
+    ledger_month = {int(r["account_id"]): r for r in db.all(
+        f"SELECT account_id, COALESCE(SUM(CASE WHEN change > 0 THEN change ELSE 0 END), 0) AS gained, "
+        f"COALESCE(SUM(CASE WHEN change < 0 THEN -change ELSE 0 END), 0) AS spent "
+        f"FROM point_ledgers WHERE account_id IN ({marks}) AND substr(ts, 1, 10) >= ? GROUP BY account_id",
+        (*accounts, month_start))}
+    samples: dict[int, list[tuple[str, int]]] = {}
+    for r in db.all(
+            f"SELECT account_id, bucket, balance FROM balance_samples WHERE account_id IN ({marks}) "
+            f"AND bucket >= ? ORDER BY account_id, bucket", (*accounts, window[0] + "T00:00:00")):
+        samples.setdefault(int(r["account_id"]), []).append((str(r["bucket"]), int(r["balance"])))
+
+    out = []
+    for acc in accounts:
+        known = by_account.get(int(acc), {})
+        values = [known[day] for day in window if day in known]
+        current = _last_known(known, today)
+        first = values[0] if values else None
+        last = values[-1] if values else None
+        row = meta.get(int(acc))
+        lt, lm = ledger_today.get(int(acc)), ledger_month.get(int(acc))
+        points = samples.get(int(acc), [])
+        est_today = _sample_delta(points, today)
+        est_month = _sample_delta(points, month, prefix=True)
+        out.append({
+            "account_id": int(acc), "alias": (row["alias"] if row else "") or f"#{acc}",
+            "platform": (row["platform"] if row else ""), "current": current,
+            "min": min(values) if values else None, "max": max(values) if values else None,
+            "net_change": None if first is None or last is None else last - first,
+            "observed": len(values), "samples": len(points),
+            "today_gained": int(lt["gained"] or 0) if lt else 0, "today_spent": int(lt["spent"] or 0) if lt else 0,
+            "month_gained": int(lm["gained"] or 0) if lm else 0, "month_spent": int(lm["spent"] or 0) if lm else 0,
+            "est_today_gained": est_today[0], "est_today_spent": est_today[1],
+            "est_month_gained": est_month[0], "est_month_spent": est_month[1],
+        })
+    return out
+
+
+def _sample_delta(points: list[tuple[str, int]], day: str, prefix: bool = False) -> tuple[int, int]:
+    """按相邻采样差值估算「到账 / 消耗」（下界估计）：只有余额上升才算到账、下降才算消耗。
+
+    采样稀疏时同一窗口内的消耗与到账会被合并成净差，面板会标注是估算值。
+    """
+    picked = [(ts, bal) for ts, bal in points if ts[:7] == day[:7]] if prefix else [(ts, bal) for ts, bal in points if ts[:10] == day]
+    gained = spent = 0
+    for (_, prev), (_, cur) in zip(picked, picked[1:]):
+        if cur > prev:
+            gained += cur - prev
+        elif cur < prev:
+            spent += prev - cur
+    return gained, spent
+
+
+def balance_history(days: int = 1, account_id: int | None = None) -> dict:
+    """F128 余额采样序列（30 分钟一个桶，最多取近 30 天）：给「余额趋势」画日内走势。
+
+    account_id 为空时把每个账号最近一次采样相加（合计口径，与 trend 的合计一致）。
+    """
+    days = max(1, min(int(days or 1), 30))
+    start = (config.today() - timedelta(days=days - 1)).isoformat()
+    rows = db.all("SELECT account_id, bucket, balance, source FROM balance_samples WHERE bucket >= ? "
+                  "AND (? IS NULL OR account_id = ?) ORDER BY bucket, account_id",
+                  (start + "T00:00:00", account_id, account_id))
+    ids = sorted({int(r["account_id"]) for r in rows})
+    meta = {int(r["id"]): r for r in db.all(
+        "SELECT id, alias, platform FROM accounts WHERE id IN (" + ",".join("?" * len(ids)) + ")", tuple(ids))} if ids else {}
+    per: dict[int, list[tuple[str, int]]] = {}
+    for r in rows:
+        per.setdefault(int(r["account_id"]), []).append((str(r["bucket"]), int(r["balance"])))
+    series = [{"account_id": acc, "alias": (meta.get(acc)["alias"] if meta.get(acc) else "") or f"#{acc}",
+               "platform": (meta.get(acc)["platform"] if meta.get(acc) else ""),
+               "points": [{"bucket": b, "balance": v} for b, v in pts]} for acc, pts in per.items()]
+    buckets = sorted({b for pts in per.values() for b, _ in pts})
+    total = []
+    last: dict[int, int] = {}
+    for bucket in buckets:
+        for acc, pts in per.items():
+            for b, v in pts:
+                if b == bucket:
+                    last[acc] = v
+        total.append({"bucket": bucket, "balance": sum(last.values()), "accounts": len(last)})
+    return {"days": days, "account_id": account_id, "series": series, "total": total,
+            "sampled": len(rows), "empty": not rows}
 
 
 def _last_known(known: dict[str, int], day: str) -> int | None:
@@ -191,6 +325,119 @@ def by_platform(days: int = 30) -> dict:
     total = {key: sum(row[key] for row in listing)
              for key in ("accounts", "active", "balance", "unknown", "gained", "spent", "expiring", "expiring_7d")}
     return {"days": days, "platforms": listing, "total": total}
+
+
+# ---------------------------------------------------------------- 积分到期面板（F129）
+def _expiry_bucket(days_left: int) -> str:
+    """到期日相对今天的天数差 → 紧急度分组（互斥，给分布图 / 标签用）。"""
+    if days_left < 0:
+        return "overdue"
+    if days_left == 0:
+        return "today"
+    if days_left <= 3:
+        return "d3"
+    if days_left <= 7:
+        return "d7"
+    if days_left <= 30:
+        return "d30"
+    return "later"
+
+
+def _notify_kind(flags) -> str:
+    """提醒状态里最严重的一档：critical > warn > 空串（未提醒）。"""
+    if not isinstance(flags, dict):
+        return ""
+    if flags.get("critical"):
+        return "critical"
+    if flags.get("warn"):
+        return "warn"
+    return ""
+
+
+def expiry_items(include_demo: bool = False) -> list[dict]:
+    """到期清单（逐笔），带面板要的平台通道、账号、紧急度、剩余时间与提醒状态。
+
+    expire_at 是日期（平台只报日期、没有时分秒）：剩余时间按到期日当天 23:59:59 结束算，
+    end_at / seconds_left 是「估算到当天结束」的倒计时口径，界面要如实写出来。
+    默认口径与积分中心 / 分平台汇总一致：回收站与演示账号（mock 凭据）不计。
+    """
+    from . import checkin_service as cs      # 过期清单在那边（见 _expiry_items 的说明）
+    from . import maintenance
+    now = config.now()
+    rows = {int(a["id"]): a for a in db.all(
+        "SELECT id, platform, alias, status, channel, group_name, tags, credential_ref "
+        "FROM accounts WHERE status != 'deleted'")}
+    demo = {aid for aid, a in rows.items() if maintenance.is_demo_account(a)}
+    out = []
+    for e in cs.expiry_list():
+        aid = int(e["account_id"])
+        a = rows.get(aid)
+        if a is None or (aid in demo and not include_demo):
+            continue
+        day = date.fromisoformat(e["expire_at"])
+        end = datetime.combine(day, time(23, 59, 59))
+        days_left = int(e["days_left"])
+        flags = e.get("notified_flags") or {}
+        out.append({
+            "id": e["id"], "account_id": aid, "alias": e["alias"],
+            # platform 沿用 /api/credits/expiries 的口径（平台显示名），platform_key 才是平台 key
+            "platform": e["platform_name"], "platform_key": e["platform"], "platform_name": e["platform_name"],
+            "points": int(e["points"]), "expire_at": e["expire_at"],
+            "end_at": end.isoformat(timespec="seconds"),
+            "seconds_left": int((end - now).total_seconds()),
+            "days_left": days_left, "level": e["level"],
+            "bucket": _expiry_bucket(days_left),
+            "source": "rule" if e["estimated"] else "reported",
+            "estimated": bool(e["estimated"]),
+            "notified_flags": flags, "notified": bool(flags), "notify_kind": _notify_kind(flags),
+            "status": e["status"], "account_status": a["status"],
+            "channel": a["channel"] or "", "group_name": a["group_name"] or "",
+            "tags": db.loads(a["tags"], []) or [],
+        })
+    return out
+
+
+def _bucket_stat(items: list[dict]) -> dict:
+    return {"count": len(items), "points": sum(i["points"] for i in items),
+            "accounts": len({i["account_id"] for i in items})}
+
+
+def expiry_board() -> dict:
+    """积分到期面板（F129）：概览口径 + 逐笔清单。
+
+    口径（平台只报到期日，没有时分秒）：
+      · 今天到期 = days_left == 0；24 小时内 = 到期日当天 23:59:59 落在未来 24 小时内；
+      · N 天内 = 0 <= days_left <= N（含今天）；已过期未标记 = days_left < 0（status != 'expired'）；
+      · 演示账号与回收站账号不计（与积分中心 / 分平台汇总同一口径）。
+    """
+    now = config.now()
+    items = expiry_items()
+    upcoming = [x for x in items if x["days_left"] >= 0]
+
+    def within(days: int) -> list[dict]:
+        return [x for x in upcoming if x["days_left"] <= days]
+
+    buckets = {
+        "overdue": _bucket_stat([x for x in items if x["days_left"] < 0]),
+        "today": _bucket_stat([x for x in upcoming if x["days_left"] == 0]),
+        "within_24h": _bucket_stat([x for x in upcoming if 0 <= x["seconds_left"] <= 86400]),
+        "within_3d": _bucket_stat(within(3)),
+        "within_7d": _bucket_stat(within(7)),
+        "within_30d": _bucket_stat(within(30)),
+        "later": _bucket_stat([x for x in upcoming if x["days_left"] > 30]),
+    }
+    levels = [{"key": key, **_bucket_stat([x for x in items if x["bucket"] == key])}
+              for key in ("overdue", "today", "d3", "d7", "d30", "later")]
+    ordered = sorted(upcoming, key=lambda x: (x["expire_at"], -x["points"], x["account_id"]))
+    nxt = ordered[0] if ordered else None
+    if nxt:
+        nxt = {k: nxt[k] for k in ("id", "account_id", "alias", "platform", "platform_key",
+                                   "points", "expire_at", "days_left", "end_at", "seconds_left")}
+    return {
+        "generated_at": now.isoformat(timespec="seconds"), "today": now.date().isoformat(),
+        "total": _bucket_stat(items), "buckets": buckets, "levels": levels,
+        "next": nxt, "items": items,
+    }
 
 
 def rule_for(platform: str) -> dict | None:

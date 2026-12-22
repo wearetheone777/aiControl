@@ -60,3 +60,7 @@ backend/tests/.testdata-caps/
 backend/pytest-of-*/
 .worktrees/
 _gen/
+
+# 验证脚本拉起的临时 Chromium 用户目录（含 Cookie / 缓存，绝不入库）
+aic-evidence*/
+aic-doubao-*/

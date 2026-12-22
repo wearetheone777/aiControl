@@ -25,9 +25,9 @@ _write_owner_var: contextvars.ContextVar[int | None] = contextvars.ContextVar("a
 
 # 需要按 owner 隔离的业务表（认证三张表除外）
 OWNED_TABLES = frozenset((
-    "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "action_records",
+    "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples", "action_records",
     "tasks", "task_runs", "lotteries", "lottery_records", "notifications", "settings", "custom_platforms",
-    "gateway_keys", "gateway_usage", "account_profiles", "proxies",
+    "gateway_keys", "gateway_usage", "account_profiles", "proxies", "qwen_task_records", "gateway_model_rules",
 ))
 
 
@@ -68,9 +68,9 @@ def _scope_active() -> bool:
 # 业务表，清空顺序为子表在前（settings 是面板保存的配置，测试间同样要清）
 # P11：认证三张表放在最前（无外键依赖），其余业务表都带 owner_id（默认 0 = single 模式的唯一归属）
 TABLES = ("audit_logs", "sessions", "users",
-          "account_profiles", "gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries",
-          "action_records", "point_expiries", "balance_snapshots", "point_ledgers", "task_runs", "checkin_records",
-          "tasks", "accounts", "proxies", "custom_platforms", "settings")
+          "account_profiles", "gateway_model_rules", "gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries",
+          "qwen_task_records", "action_records", "point_expiries", "balance_samples", "balance_snapshots", "point_ledgers", "task_runs",
+          "checkin_records", "tasks", "accounts", "proxies", "custom_platforms", "settings")
 
 SCHEMA = """
 -- P11 认证：用户 / 会话 / 审计。密码用 scrypt + 每用户随机盐；会话只存令牌哈希。
@@ -188,6 +188,19 @@ CREATE TABLE IF NOT EXISTS balance_snapshots (
     ts DATETIME,
     UNIQUE (account_id, day)
 );
+-- F128 余额采样（参考 workbuddy2api-panel 的 internal/balance）：每次观测到余额都记一笔，
+-- 同一账号同一个 30 分钟桶只留最后一个值（bucket = 本地时间按 30 分钟取整）；保留 30 天原始点，
+-- 更早的看 balance_snapshots 的日粒度。余额趋势的日内走势与「按采样差值估算的进出」读这张表
+CREATE TABLE IF NOT EXISTS balance_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    ts DATETIME NOT NULL,
+    bucket TEXT NOT NULL,
+    balance INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'checkin',
+    UNIQUE (account_id, bucket)
+);
+CREATE INDEX IF NOT EXISTS ix_balance_samples_acc_ts ON balance_samples(account_id, ts);
 -- 签到之外的动作（领任务奖励、成长中心、抽奖、刷新余额）：与 checkin_records 分开记。
 -- 账号 + 日期 + 动作 + 目标 唯一，所以每个账号每天每个动作目标只有一条，补跑时原地更新
 CREATE TABLE IF NOT EXISTS action_records (
@@ -326,6 +339,20 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
 );
 CREATE INDEX IF NOT EXISTS ix_gateway_usage_ts ON gateway_usage(ts);
 CREATE INDEX IF NOT EXISTS ix_gateway_usage_pool_ts ON gateway_usage(pool, ts);
+-- F122 账号级模型规则：一条规则 = 一批模型（支持 * 通配）+ deny/allow 模式 + 一批账号（JSON id 数组）。
+-- min_credits 只对 deny 有效：余额低于它的账号才被这条黑名单挡住（余额未知按 0 算）
+CREATE TABLE IF NOT EXISTS gateway_model_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'deny',
+    models TEXT NOT NULL DEFAULT '[]',
+    accounts TEXT NOT NULL DEFAULT '[]',
+    min_credits INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    note TEXT NOT NULL DEFAULT '',
+    created_at DATETIME,
+    updated_at DATETIME
+);
 -- 客户端登录态绑定：账号库里的账号 ↔ 某个客户端的某个快照 uid（P9 登录态切换）。
 -- 一个账号在一个客户端下只能绑一个快照；换绑更新 uid
 CREATE TABLE IF NOT EXISTS account_profiles (
@@ -339,6 +366,30 @@ CREATE TABLE IF NOT EXISTS account_profiles (
     updated_at DATETIME,
     UNIQUE (account_id, client_key)
 );
+-- 千问办公任务中心：每个账号每天每个任务一条（任务名 / 状态 / 获得积分 / 消耗积分 / 模型 / 会话）
+CREATE TABLE IF NOT EXISTS qwen_task_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    run_date DATE NOT NULL,
+    task_id TEXT NOT NULL,
+    task_name TEXT NOT NULL DEFAULT '',
+    task_desc TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    reward_points INTEGER NOT NULL DEFAULT 0,
+    consumed_points REAL NOT NULL DEFAULT 0,
+    net_points REAL NOT NULL DEFAULT 0,
+    model TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    turn_id TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    started_at DATETIME,
+    finished_at DATETIME,
+    created_at DATETIME,
+    updated_at DATETIME,
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, run_date, task_id)
+);
+CREATE INDEX IF NOT EXISTS ix_qwen_task_records_date ON qwen_task_records(run_date);
 """
 
 
@@ -395,11 +446,14 @@ _MIGRATIONS = (
     ("gateway_keys", "total_limit", "INTEGER NOT NULL DEFAULT 0"),
     # P0-1 失败诊断：请求 trace（老库自动补列，历史行空串）
     ("gateway_usage", "trace_id", "TEXT NOT NULL DEFAULT ''"),
+    # F123 请求来源：调用方 IP 与 User-Agent（老库自动补列，历史行为空串）
+    ("gateway_usage", "client_ip", "TEXT NOT NULL DEFAULT ''"),
+    ("gateway_usage", "user_agent", "TEXT NOT NULL DEFAULT ''"),
     # P11 数据归属：所有业务表都加可空 owner_id，老库回填给第一位管理员的 owner_id（见 migrate 末尾）
     *((table, "owner_id", "INTEGER NOT NULL DEFAULT 0") for table in (
-        "users", "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "action_records",
+        "users", "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples", "action_records",
         "tasks", "task_runs", "lotteries", "lottery_records", "notifications", "settings", "custom_platforms",
-        "gateway_keys", "gateway_usage", "account_profiles")),
+        "gateway_keys", "gateway_usage", "account_profiles", "gateway_model_rules")),
 )
 
 
@@ -454,6 +508,8 @@ def migrate() -> list[str]:
         c.execute("CREATE INDEX IF NOT EXISTS ix_notifications_dedup ON notifications(dedup_key)")
     if "balance_snapshots" in tables:
         c.execute("CREATE INDEX IF NOT EXISTS ix_balance_snapshots_day ON balance_snapshots(day)")
+    if "balance_samples" in tables:
+        c.execute("CREATE INDEX IF NOT EXISTS ix_balance_samples_acc_ts ON balance_samples(account_id, ts)")
     if "point_expiries" in tables:
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ix_point_expiries_ref ON point_expiries(account_id, ref_id) "
                   "WHERE ref_id != ''")

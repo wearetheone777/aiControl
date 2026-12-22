@@ -8,7 +8,7 @@ from ..adapters import registry
 from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 
 ACCOUNT_ROW_TABLES = ("checkin_records", "action_records", "point_ledgers", "point_expiries",
-                      "balance_snapshots", "account_profiles")
+                      "balance_snapshots", "balance_samples", "account_profiles", "qwen_task_records")
 
 # F61 回收站：软删除的账号停在这个状态，超过保留天数由 purge_expired_trash() 彻底删除
 DELETED_STATUS = "deleted"
@@ -194,13 +194,14 @@ def cleanup() -> dict:
     """
     from ..channels import evidence
     from ..gateway import usage
-    from . import backup_service
+    from . import backup_service, credit_service
 
     before = storage()["total_bytes"]
     removed = {
         "trash": int(purge_expired_trash().get("purged") or 0),
         "screenshots": int(evidence.prune() or 0),
         "gateway_usage": int(usage.prune() or 0),
+        "balance_samples": int(credit_service.prune_samples() or 0),
         "auto_backups": len(backup_service.prune_backups(backup_service.auto_keep())),
     }
     after = storage()["total_bytes"]

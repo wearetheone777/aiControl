@@ -27,7 +27,7 @@ import math
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import unquote
+from urllib.parse import quote, unquote, urlencode
 from zoneinfo import ZoneInfo
 
 from .. import config
@@ -665,7 +665,7 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
 
     platform_key = "xiaohuanxiong"
     platform_name = "办公小浣熊"
-    capabilities = ("probe", "checkin", "balance")
+    capabilities = ("probe", "checkin", "balance", "community_checkin")
     cookie_label = "office.xiaohuanxiong.com 的登录会话（含 raccoon_token）"
     login_hint = "请重新登录 office.xiaohuanxiong.com 后更新 Cookie"
     checkin_message = "办公小浣熊每日积分走登录发放（desktop/v1/login/points/grant），需要账号会话"
@@ -677,6 +677,12 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
     CLIENT_VERSION = "v1.3.3"          # 桌面客户端版本头（官方带 v 前缀）
     DAILY_POINTS_FALLBACK = 300        # 免费版每日额度；只在响应没带积分数时兜底
     _AUTH_CODES = ("200001", "200003")
+    # 社区 21 天打卡挑战（2026-winter，2026-12-14 至 2027-01-10）
+    COMMUNITY = "https://community.xiaohuanxiong.com"
+    COMMUNITY_API = "/api/web/community/v1"
+    WINTER_CODE = "2026-winter"
+    WINTER_CASE_PATH = "/api/web/office/v3/activity_cases"
+    COMMUNITY_MAX_WRITES = 20          # 单次运行默认写请求上限（同意 1 + 补签 2 + 奖励 4 + 转盘 10）
 
     def prepare(self) -> None:
         super().prepare()
@@ -887,6 +893,406 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
             return self._with_balance(AdapterResult(result="already", message="今日每日积分已领取（幂等）", detail=detail))
         return self._with_balance(AdapterResult(result="ok", gained_points=int(round(points or 0)),
                                                 message=f"签到成功（每日积分 +{(points or 0):g}）", detail=detail))
+
+
+    # ---- 社区 21 天打卡挑战（community.xiaohuanxiong.com / 2026-winter）
+    def community_checkin(self, max_writes: int | None = None) -> AdapterResult:
+        """小浣熊社区「21 天打卡挑战」每日同步（活动 2026-winter）。
+
+        接口事实（community-web 前端 chunk 05v.y3t3wmh38.js + 本机桌面端 app.asar，2026-12-23 读取）：
+          GET  {COMMUNITY}/api/web/community/v1/winter/consent                          → data.accepted
+          POST {COMMUNITY}/api/web/community/v1/winter/consent  {"accepted": true}      → data.accepted（首次参与前同意规则）
+          GET  .../api/web/community/v1/activities/2026-winter/checkin/calendar         → data.cycles[].days[].status
+          POST .../activities/2026-winter/checkin/makeup {"target_date": "YYYY-MM-DD"}  → 用补卡卡补签
+          GET  .../api/web/community/v1/winter/checkin/rewards                          → 累计打卡奖励
+          POST .../winter/checkin/rewards/{id}/claim
+          GET  .../activities/2026-winter/me/assets  → draw_count / nut_balance / remaining_makeup_quota
+          POST .../activities/2026-winter/lottery/draw {"request_id": uuid}             → 每周转盘
+          活动案例（公开）：GET xiaohuanxiong.com/api/web/office/v3/activity_cases?activity_code=2026-winter
+          鉴权 = Bearer <IAM 令牌>（社区页面 Cookie xhx_token / 桌面端 auth.json 的 access_token，同一个值）；
+          匿名 401 {"biz_code":"authorization_empty"}，假令牌 500 "invalid token"（2026-12-23 实测）。
+          每日有效打卡只由「桌面端用当日案例完成首轮生成」触发：桌面端在成功回合后调
+            POST /api/web/office/v3/activity_cases/local_turns {"activity_code","session_id","turn_id"}
+          服务端核验该回合再记账。本方法不调用 local_turns（那会伪造任务进度），只做能自动的部分：
+          同意规则 → 读日历 → 当前周期内用剩余补卡额度补签 → 领已达标的累计奖励 → 用抽奖次数转盘 → 回读日历；
+          今日未打卡时把桌面端唤起链接（office-raccoon://scenario?exampleId=…&source=checkin）写进 message。
+        """
+        return self._guard(lambda: self._community_checkin(max_writes))
+
+    @staticmethod
+    def _winter_today() -> str:
+        """活动按北京时间切日（日历里的日期就是 Asia/Shanghai 的日期）。"""
+        return datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+
+    @staticmethod
+    def _winter_now() -> str:
+        """抽奖结果记录时间（北京时间 ISO 秒精度）。"""
+        return datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
+
+    def _community_headers(self) -> dict:
+        return {"Accept": "application/json", "Authorization": f"Bearer {self.token}",
+                "Referer": f"{self.COMMUNITY}/{self.WINTER_CODE}", "Origin": self.COMMUNITY, "User-Agent": UA}
+
+    def _community_call(self, method: str, path: str, body=None):
+        """调社区接口，返回 (data | None, 错误文案 | None, 是否会话失效, 业务码 / HTTP 码)。"""
+        url = self.COMMUNITY + self.COMMUNITY_API + path
+        headers = self._community_headers()
+        reply = self.send(method, url, headers) if body is None else self.send(method, url, headers, body)
+        payload = reply.dict
+        biz = str(payload.get("biz_code") or "").strip()
+        message = str(payload.get("message") or payload.get("details") or "").strip()
+        low = f"{message} {str(reply.text or '')[:200]}".lower()
+        if (reply.status in (401, 403) or biz.startswith("AUTH_") or biz == "authorization_empty"
+                or "invalid token" in low or "code(200003)" in low):
+            out = str(reply.status) if reply.status in (401, 403) else (biz or str(reply.status))
+            return None, f"小浣熊社区会话已失效（{biz or reply.status}：{message or 'authorization failed'}）", True, out
+        if not reply.ok:
+            return None, f"小浣熊社区接口失败（HTTP {reply.status}：{message or reply.error()}）", False, str(reply.status)
+        if not payload:
+            return None, "小浣熊社区接口返回的不是 JSON 对象", False, ""
+        if biz not in ("", "success"):
+            return None, f"小浣熊社区接口返回错误（{biz}：{message or '未知错误'}）", False, biz
+        return payload.get("data"), None, False, biz
+
+    def _community(self, method: str, path: str, body=None):
+        """社区请求；会话失效时先试桌面端落盘的新令牌（和办公接口同一套同步逻辑），再判定。"""
+        data, error, lost, code = self._community_call(method, path, body)
+        if lost and self._sync_from_client():
+            data, error, lost, code = self._community_call(method, path, body)
+        return data, error, lost, code
+
+    def _winter_case(self, today: str) -> dict:
+        """今日活动案例（公开接口，读不到返回空对象，不阻塞打卡同步）。"""
+        query = urlencode({"activity_code": self.WINTER_CODE, "date": today})
+        try:
+            reply = self.send("GET", self.BASE + self.WINTER_CASE_PATH + "?" + query, self._headers())
+        except Exception:
+            return {}
+        data = reply.dict.get("data")
+        cases = data.get("cases") if isinstance(data, dict) and isinstance(data.get("cases"), list) else []
+        return next((c for c in cases if isinstance(c, dict) and c.get("date") == today
+                     and c.get("available") is True), {})
+
+    def _community_checkin(self, max_writes: int | None) -> AdapterResult:
+        budget = self.COMMUNITY_MAX_WRITES if max_writes is None else max(0, int(max_writes))
+        writes = 0
+        would_write = False
+        notes: list[str] = []
+        detail: dict = {}
+
+        def day_checked(day) -> bool:
+            return str((day or {}).get("status") or "").lower().startswith("checked")
+
+        # 1) 活动规则：未同意先同意（首次参与前提；写请求）
+        consent, error, lost, code = self._community("GET", "/winter/consent")
+        if lost:
+            return self._lost(error, code or "401")
+        if error:
+            return AdapterResult(result="failed", code=code or "failed", message=error)
+        accepted = isinstance(consent, dict) and consent.get("accepted") is True
+        if not accepted:
+            if self.dry_run or budget <= 0:
+                would_write = True
+                notes.append("尚未同意活动规则（未发起 POST winter/consent）")
+            else:
+                data, error, lost, code = self._community("POST", "/winter/consent", {"accepted": True})
+                writes += 1
+                if lost:
+                    return self._lost(error, code or "401")
+                if error:
+                    return AdapterResult(result="failed", code=code or "failed", message=error, writes=writes)
+                accepted = isinstance(data, dict) and data.get("accepted") is True
+                if not accepted:
+                    return AdapterResult(result="failed", code="consent_failed", writes=writes,
+                                         message="活动规则同意未生效（winter/consent 未返回 accepted=true）")
+                notes.append("已同意活动规则")
+
+        # 2) 打卡日历：判今天状态与当前周期
+        calendar, error, lost, code = self._community("GET", f"/activities/{self.WINTER_CODE}/checkin/calendar")
+        if lost:
+            return self._lost(error, code or "401")
+        if error:
+            return AdapterResult(result="failed", code=code or "failed", message=error, writes=writes)
+        if not isinstance(calendar, dict):
+            return AdapterResult(result="failed", code="no_calendar", writes=writes, detail={"notes": notes},
+                                 message="小浣熊社区打卡日历响应格式异常（上游结构可能变化）")
+        status = str(calendar.get("activity_status") or "").strip().lower()
+        if status and status != "active":
+            return AdapterResult(result="inactive", code="event_inactive", writes=writes, detail={"notes": notes},
+                                 message=f"小浣熊社区 {self.WINTER_CODE} 活动不在进行中（activity_status={status}）")
+
+        today = self._winter_today()
+        cycles = [c for c in (calendar.get("cycles") or []) if isinstance(c, dict)]
+        days = [d for c in cycles for d in (c.get("days") or []) if isinstance(d, dict)]
+        dates = [str(d.get("date")) for d in days if d.get("date")]
+        today_day = next((d for d in days if d.get("date") == today), None)
+        if today_day is None:
+            if dates and today > max(dates):
+                return AdapterResult(result="inactive", code="event_ended", writes=writes, detail={"notes": notes},
+                                     message=f"小浣熊社区 {self.WINTER_CODE} 打卡周期已结束（最后一天 {max(dates)}）")
+            if dates and today < min(dates):
+                return AdapterResult(result="inactive", code="event_upcoming", writes=writes, detail={"notes": notes},
+                                     message=f"小浣熊社区 {self.WINTER_CODE} 打卡尚未开始（第一天 {min(dates)}）")
+            return AdapterResult(result="failed", code="no_today", writes=writes, detail={"notes": notes},
+                                 message="打卡日历里没有今天的日期（上游结构可能变化）")
+
+        checked_today = day_checked(today_day)
+        checked_days = sum(1 for d in days if day_checked(d))
+        today_status = str(today_day.get("status") or "").lower()
+        detail.update(today=today, today_checked_in=checked_today, total_checkin_days=checked_days)
+        if not checked_today and today_status not in ("today", "missed"):
+            return AdapterResult(result="failed", code="today_unavailable", writes=writes,
+                                 detail={**detail, "notes": notes},
+                                 message=f"今日（{today}）案例未开放或日历状态异常（status={today_status or '空'}）")
+
+        # 3) 资产：补卡额度、抽奖次数
+        assets, aerr, alost, acode = self._community("GET", f"/activities/{self.WINTER_CODE}/me/assets")
+        if alost:
+            return self._lost(aerr, acode or "401")
+        assets = assets if isinstance(assets, dict) else {}
+        if aerr:
+            notes.append(f"资产状态读不到：{aerr}")
+        try:
+            draw_count = int(assets.get("draw_count") or 0)
+        except (TypeError, ValueError):
+            draw_count = 0
+        nut_balance = assets.get("nut_balance")
+        raw_quota = assets.get("remaining_makeup_quota")
+        try:
+            quota = int(raw_quota) if raw_quota is not None else None
+        except (TypeError, ValueError):
+            quota = None
+
+        # 4) 补签：只补当前周期里 missed 的日期（有剩余补卡额度才发写请求）
+        current = next((c for c in cycles
+                        if str(c.get("cycle_start") or "") <= today <= str(c.get("cycle_end") or "")), None)
+        if current:
+            if quota is None:
+                try:
+                    quota = max(0, min(2, int(current.get("makeup_limit") or 0))
+                                - int(current.get("makeup_used") or 0))
+                except (TypeError, ValueError):
+                    quota = 0
+            missed = [str(d.get("date")) for d in (current.get("days") or [])
+                      if isinstance(d, dict) and d.get("status") == "missed" and d.get("date")]
+            for date in missed:
+                if quota <= 0:
+                    break
+                if self.dry_run or writes >= budget:
+                    would_write = True
+                    notes.append(f"补签 {date} 未执行（{'dry_run' if self.dry_run else '写请求额度用完'}）")
+                    continue
+                data, error, lost, code = self._community(
+                    "POST", f"/activities/{self.WINTER_CODE}/checkin/makeup", {"target_date": date})
+                writes += 1
+                if lost:
+                    return self._lost(error, code or "401")
+                if error:
+                    notes.append(f"补签 {date} 失败：{error}")
+                    if str(code or "") in ("makeup_quota_empty", "makeup_cycle_limit"):
+                        break
+                    continue
+                outcome = str((data or {}).get("result") or "").upper() if isinstance(data, dict) else ""
+                if outcome in ("SUCCESS", "ALREADY_DONE"):
+                    notes.append(f"补签 {date} 成功")
+                    quota -= 1
+                else:
+                    notes.append(f"补签 {date} 未生效（result={outcome or '空'}）")
+
+        # 5) 累计打卡奖励：只领 available 且未 claimed 的（回读确认，不盲打）
+        rewards, rerr, rlost, rcode = self._community("GET", "/winter/checkin/rewards")
+        if rlost:
+            return self._lost(rerr, rcode or "401")
+        if rerr:
+            notes.append(f"累计奖励列表读不到：{rerr}")
+        elif isinstance(rewards, list):
+            for reward in rewards:
+                if not isinstance(reward, dict):
+                    continue
+                if reward.get("available") is not True or reward.get("claimed") is True:
+                    continue
+                rid = reward.get("id")
+                if rid is None:
+                    continue
+                name = str(reward.get("prize_name") or rid)
+                if self.dry_run or writes >= budget:
+                    would_write = True
+                    notes.append(f"累计奖励「{name}」未领取（{'dry_run' if self.dry_run else '写请求额度用完'}）")
+                    continue
+                data, error, lost, code = self._community("POST", f"/winter/checkin/rewards/{rid}/claim")
+                writes += 1
+                if lost:
+                    return self._lost(error, code or "401")
+                if error:
+                    notes.append(f"领取累计奖励「{name}」失败：{error}")
+                    continue
+                notes.append(f"已领取累计奖励「{name}」")
+
+        # 6) 每周转盘：用已有抽奖次数，每次运行最多抽 10 次；每次结果记进 detail["draws"]
+        draws: list[dict] = []
+        draw_error = ""
+        remaining_draws = draw_count
+        drew = False
+        if draw_count > 0:
+            if self.dry_run:
+                would_write = True
+                notes.append(f"待转盘抽奖 {draw_count} 次（dry_run 未抽）")
+            else:
+                for _ in range(min(draw_count, 10)):
+                    if writes >= budget:
+                        draw_error = f"写请求额度用完（剩余 {max(draw_count - len(draws), 0)} 次抽奖下次再抽）"
+                        notes.append(draw_error)
+                        break
+                    drew = True
+                    drawn, error, lost, code = self._community(
+                        "POST", f"/activities/{self.WINTER_CODE}/lottery/draw", {"request_id": str(uuid.uuid4())})
+                    writes += 1
+                    if lost:
+                        return self._lost(error, code or "401")
+                    if error:
+                        draw_error = error
+                        notes.append(f"转盘抽奖失败：{error}")
+                        break
+                    info = drawn if isinstance(drawn, dict) else {}
+                    prize = str(info.get("prize_name") or info.get("prize") or info.get("name") or "").strip()
+                    draws.append({"prize": prize or "已抽 1 次", "prize_type": str(info.get("prize_type") or ""),
+                                  "sector": str(info.get("sector_code") or info.get("wheel_sector") or ""),
+                                  "at": self._winter_now()})
+                    if info.get("draw_count") is not None:
+                        try:
+                            remaining_draws = int(info.get("draw_count"))
+                        except (TypeError, ValueError):
+                            pass
+                    if info.get("nut_balance") is not None:
+                        nut_balance = info.get("nut_balance")
+                    notes.append(f"转盘抽奖：{prize or '已抽 1 次'}")
+        # 6b) 抽过奖就回读资产确认剩余次数 / 坚果余额（以平台回读为准）
+        if drew:
+            fa, faerr, falost, facode = self._community("GET", f"/activities/{self.WINTER_CODE}/me/assets")
+            if falost:
+                return self._lost(faerr, facode or "401")
+            if not faerr and isinstance(fa, dict):
+                try:
+                    remaining_draws = int(fa.get("draw_count") or 0)
+                except (TypeError, ValueError):
+                    pass
+                if fa.get("nut_balance") is not None:
+                    nut_balance = fa.get("nut_balance")
+        # 剩余抽奖次数还没抽完（单次上限 10 次 / 写请求额度用完）：不让当天停在终态，留 failed 等补跑继续
+        if not draw_error and remaining_draws > 0 and not self.dry_run:
+            draw_error = f"还剩 {remaining_draws} 次抽奖未抽（单次运行最多 10 次，稍后补跑继续）"
+            notes.append(draw_error)
+
+        # 7) 回读确认：以日历为准，不以 HTTP 200 为准
+        final, ferr, flost, fcode = self._community("GET", f"/activities/{self.WINTER_CODE}/checkin/calendar")
+        if flost:
+            return self._lost(ferr, fcode or "401")
+        if not ferr and isinstance(final, dict):
+            fdays = [d for c in (final.get("cycles") or []) if isinstance(c, dict)
+                     for d in (c.get("days") or []) if isinstance(d, dict)]
+            checked_today = day_checked(next((d for d in fdays if d.get("date") == today), None))
+            checked_days = sum(1 for d in fdays if day_checked(d))
+        detail.update(today_checked_in=checked_today, total_checkin_days=checked_days, draws=draws,
+                      draw_count=remaining_draws, nut_balance=nut_balance)
+
+        if checked_today:
+            if draw_error:
+                message = (f"今日已打卡（累计 {checked_days} 天），但转盘抽奖未完成：{draw_error}"
+                           f"（剩余抽奖 {remaining_draws} 次，稍后自动重试）")
+                if notes:
+                    message += "；" + "；".join(notes)
+                return AdapterResult(result="failed", code="draw_failed", writes=writes,
+                                     detail={**detail, "notes": notes, "actionable": True}, message=message)
+            message = f"小浣熊社区 21 天打卡：今日已打卡（累计 {checked_days} 天"
+            if remaining_draws > 0:
+                message += f"，剩余抽奖 {remaining_draws} 次"
+            message += "）"
+            if notes:
+                message += "；" + "；".join(notes)
+            return AdapterResult(result="already", message=message, writes=writes,
+                                 detail={**detail, "notes": notes})
+
+        case = self._winter_case(today)
+        case_name = str(case.get("name") or "").strip()
+        example_id = str(case.get("example_id") or "").strip()
+        link = (f"office-raccoon://scenario?exampleId={quote(example_id, safe='')}&source=checkin"
+                if example_id else "")
+        notes.append("每日打卡需在桌面端用今日案例完成首轮生成（aiControl 不伪造生成进度）")
+        message = f"今日（{today}）社区打卡待完成（累计 {checked_days} 天）：需在小浣熊桌面端发送今日案例首轮生成"
+        if case_name:
+            message += f"「{case_name}」"
+        if link:
+            message += f"；桌面端唤起链接：{link}"
+        if notes:
+            message += "；" + "；".join(notes)
+        detail.update(actionable=True, launch_url=link, today_case=case_name)
+        if self.dry_run and would_write:
+            return AdapterResult(result="dry_run", writes=writes, detail={**detail, "notes": notes},
+                                 message="dry_run：" + message + "（未发起写请求）")
+        return AdapterResult(result="failed", code="desktop_required", writes=writes, detail={**detail, "notes": notes},
+                             message=message)
+
+
+    def community_status(self) -> dict:
+        """面板只读展示：今日 / 累计打卡、剩余抽奖次数、坚果余额、官方抽奖记录（最近 20 条）。
+
+        只发 GET（calendar + me/assets + me/lottery-records），不消耗抽奖次数、不发写请求。
+        """
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "supported": True, "error": f"凭据不可用：{e}"}
+        calendar, error, lost, code = self._community("GET", f"/activities/{self.WINTER_CODE}/checkin/calendar")
+        if lost:
+            return {"ok": False, "supported": True, "code": code or "401", "session_valid": False,
+                    "error": error or "小浣熊社区会话已失效"}
+        if error:
+            return {"ok": False, "supported": True, "code": code or "", "error": error}
+        if not isinstance(calendar, dict):
+            return {"ok": False, "supported": True, "error": "小浣熊社区打卡日历响应格式异常（上游结构可能变化）"}
+        status = str(calendar.get("activity_status") or "").strip().lower()
+        today = self._winter_today()
+        days = [d for c in (calendar.get("cycles") or []) if isinstance(c, dict)
+                for d in (c.get("days") or []) if isinstance(d, dict)]
+        today_day = next((d for d in days if d.get("date") == today), None)
+        checked = str((today_day or {}).get("status") or "").lower().startswith("checked")
+        checked_days = sum(1 for d in days if str(d.get("status") or "").lower().startswith("checked"))
+
+        assets, aerr, alost, acode = self._community("GET", f"/activities/{self.WINTER_CODE}/me/assets")
+        if alost:
+            return {"ok": False, "supported": True, "code": acode or "401", "session_valid": False,
+                    "error": aerr or "小浣熊社区会话已失效"}
+        if aerr:
+            return {"ok": False, "supported": True, "code": acode or "", "error": aerr}
+        assets = assets if isinstance(assets, dict) else {}
+        total_days = checked_days
+        try:
+            if assets.get("total_checkin_days") is not None:
+                total_days = int(assets.get("total_checkin_days") or 0)
+        except (TypeError, ValueError):
+            pass
+        try:
+            draw_count = int(assets.get("draw_count") or 0)
+        except (TypeError, ValueError):
+            draw_count = None
+
+        records, rerr, rlost, rcode = self._community("GET", f"/activities/{self.WINTER_CODE}/me/lottery-records")
+        if rlost:
+            return {"ok": False, "supported": True, "code": rcode or "401", "session_valid": False,
+                    "error": rerr or "小浣熊社区会话已失效"}
+        draws: list[dict] = []
+        if not rerr and isinstance(records, dict):
+            for item in records.get("items") or []:
+                if isinstance(item, dict) and item.get("prize_name"):
+                    draws.append({"prize": str(item.get("prize_name")), "at": str(item.get("created_at") or "")})
+        return {"ok": True, "supported": True, "activity": self.WINTER_CODE,
+                "activity_status": status, "today": today, "today_checked_in": checked,
+                "total_checkin_days": total_days, "draw_count": draw_count,
+                "nut_balance": assets.get("nut_balance"),
+                "remaining_makeup_quota": assets.get("remaining_makeup_quota"),
+                "draws": draws,
+                "note": f"社区 21 天打卡挑战（{self.WINTER_CODE}）：今日与累计打卡、剩余抽奖次数实时读取；"
+                        f"抽奖记录取官方「我的抽奖记录」最近 20 条；每日打卡需在桌面端用当日案例完成首轮生成"}
 
 
 # ---------------------------------------------------------------- WPS 灵犀（签到 + 余额）

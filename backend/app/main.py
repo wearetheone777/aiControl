@@ -19,7 +19,7 @@ from starlette.staticfiles import StaticFiles
 
 from . import config
 from .db import init_db
-from .seed import retire_demos, seed
+from .seed import ensure_daily_lottery, ensure_platform_lotteries, retire_demos, seed
 from .services import auth as auth_service
 from .services import custom_service, official_lottery, runlog
 from .services.task_service import scheduler
@@ -29,8 +29,9 @@ from .web import routes as api_routes
 
 # 路由在导入各 API 模块时注册，必须先导入再取
 from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, capture, checkins,
-                  dashboard, doctor as doctor_api, gateway, host as host_api, inbound, login, lottery, notify,
-                  platforms, search, tasks, proxies, sync, switcher as switcher_api, runlog as runlog_api)  # noqa: F401
+                  dashboard, doctor as doctor_api, gateway, growth as growth_api, host as host_api, inbound, login, lottery, notify,
+                  platforms, qwen_browser as qwen_browser_api, qwen_tasks as qwen_tasks_api, search, tasks, proxies, sync,
+                  switcher as switcher_api, runlog as runlog_api)  # noqa: F401
 
 
 def static_dir() -> Path | None:
@@ -54,9 +55,14 @@ async def lifespan(app):
     maintenance.purge_expired_trash()   # F61：回收站里超过保留期的账号彻底删除
     from .gateway import usage as gateway_usage
     gateway_usage.prune()               # F87：网关用量保留 90 天，启动时清理一次（面板也能手动清理）
+    from .services import credit_service as credit_svc
+    credit_svc.prune_samples()          # F128：余额采样原始点保留 30 天（日粒度在 balance_snapshots 里）
     if config.SEED_ON_START:
         seed()
     retire_demos()                # 老库里早期种子的演示账号：平台有了真实适配器后补上显式的演示标记
+    # 平台抽奖配置 + 默认签到任务里的抽奖动作：不开抽奖面板也要能每天自动抽（两者都幂等，只补缺失的）
+    ensure_platform_lotteries()
+    ensure_daily_lottery()
     scheduler.start()
     scheduler.reload()
     scheduler.catch_up()  # 设备休眠 / 关机期间错过的任务，启动时补跑

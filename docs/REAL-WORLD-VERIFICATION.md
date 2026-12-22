@@ -708,7 +708,62 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 测试：`tests/test_adapters.py`（百度搭子 6 项改写 + 4 项新增、Trae +3 项）、`tests/test_session_quota.py`（小浣熊 +5 项、new_two_registrations 改写）、`tests/test_tasks.py` 签到平台清单加 `xiaohuanxiong`；全量数字见 ITERATION.md 第 3 节。
     - 没做 / 遗留：豆包 #37 的 710010702 仍是平台侧拒绝，没有可用的官方客户端身份头（现有浏览器点击通道保留）；`badazi.py` 的网页端那端单独领取仍会被平台以 410105 拒绝（不影响当天 500 到账）；Trae #30 需用户在 Trae 客户端重新登录该账号后再跑。
 
+134. **百度搭子每日免费抽奖接入每日自动任务（第五十九轮，2026-12-23）**：
+    - 调研（GitHub 读源码确认协议与许可证）：L0NE-6/DuMate-Daily（MIT）的 `dumate_daily.py`——`GET /api/dumate/activity/growth-plan/draw/status` 读剩余次数 → `POST /api/dumate/activity/growth-plan/draw`，body `{}` + 请求头 `X-Bce-Request-Id: <uuid4>`，按服务端剩余次数抽；实物奖另调 `POST /api/dumate/activity/growth-plan/prize/claim {draw_record_id, contact}`。wearetheone777/dumate2api（MIT）`src/dumate-web.js` 的 draw()（2026-12-17 P1-6）：body `{x-bce-request-id, request_id, source:"pc"}` + 头 `X-Bce-Request-Id`，并要求 draw 保持 web 形状头（只有签到换成整套桌面头，draw 未做对照、不顺手扩）；drawStatus 严格解析 remaining_draws，空串 / 缺字段当 null 而不是 0（否则会提前停抽）；其 `draw-all` 另有本地每日 3 次上限防失控。AIcivilization/dsh-checkin-all（MIT）的 dumate provider 只做签到、没有抽奖。声明见 THIRD-PARTY-NOTICES.md。
+    - 改动：`adapters/badazi.py` 的 lottery() 抽奖请求对齐两个社区实现（每次新 uuid 的 `X-Bce-Request-Id` 头 + body `x-bce-request-id` / `request_id` / `source: "pc"`）；新增 `_remaining_count()` 把空串 / 非数值当「平台没报」（不读成 0 次）；实物奖（need_contact / PHYSICAL）在结果里提示到客户端填联系方式，本工具不代提交地址。`seed.py`：出厂「每日全平台签到」任务动作 = checkin + lottery；新增 `ensure_daily_lottery()`（只在有启用中的平台抽奖活动且该平台有账号时，给仍保持出厂形状 `[{"platform":"all","action":"checkin"}]` 的启用任务补上 lottery，用户改过动作的任务不动，幂等）；`main.py` 启动时调 `ensure_platform_lotteries()` + `ensure_daily_lottery()`，已有库不打开抽奖面板也会自动带上（真实库任务 #27 就属这种）。
+    - 真机 #36（本机客户端凭据，只读库导出、不写库）：抽奖前 `remaining_draws=1`；用工作树代码 `adapter.lottery()` 抽一次 → **ok，抽中 10积分（+10），余额回读 6108，剩余 0 次**，`draw_record_id dr_32e7a9fe-2808-43ac-40dc-2e657b49d8c1`；在线面板 `/api/lottery/15/status?account_id=36` 复核 `remaining_draws=0`、`my_prizes` 最新一条 10积分 SUCCESS（`draw_time 2026-12-22T18:20:37Z`），余额 / 剩余次数 / 中奖记录三处一致。再跑一次 `lottery()` → 先查状态见 `remaining_draws=0` 直接 `already / no_draws`，没有发写请求。**未验证**：免费次数已用完时直接 POST draw 的平台返回码（适配器发写请求前先查剩余次数，正常不会走到；回放覆盖了按文案归 already）；实物奖 `need_contact` 的真实响应（今次抽中的是 10积分）。
+    - 测试：`tests/test_adapters.py` +3（空串剩余次数照样抽 / 服务端「次数已用完」归 already / 实物奖提示）、`tests/test_tasks.py` +3（平台抽奖 already 当天不重复请求 / ensure_daily_lottery 只补出厂任务且幂等 / seed 默认任务带 lottery）；全量见 ITERATION.md 第 3 节。
+    - 遗留：面板在线实例（127.0.0.1:8123）仍跑主目录旧代码，且真实库任务 #27 要等合并后重启后端（启动时 `ensure_daily_lottery` 自动补动作）才会每天自动抽；补上后任务 #27 每次 08:00 先签到、紧接着对启用中的平台抽奖活动各抽一次（当天已有终态由 action_records 跳过）。
+
+135. **小浣熊社区「21 天打卡挑战」（community 2026-winter）接口与凭据核对（第五十九轮，2026-12-23）**：（合并回主目录时编号由 134 顺延为 135，三个并行任务同用 134；下一条顺延为 136）
+    - 活动：商汤小浣熊社区「百业千企 AI 实战季 · 21 天打卡挑战」，活动代码 `2026-winter`，打卡周期 2026-12-14 至 2027-01-10（28 天，累计 21 天拿满奖励），活动页 `https://community.xiaohuanxiong.com/2026-winter#checkin`；每日有效打卡 = 用当日案例完成首轮发送并成功生成结果（每天 1 次，首轮免积分，+1 次转盘抽奖），漏签可用补卡卡补签（每自然周 2 次）。
+    - 接口证据（community-web 前端 chunk + 桌面端 app.asar，见 THIRD-PARTY-NOTICES）：社区 API 根 `https://community.xiaohuanxiong.com/api/web/community/v1`；`GET /winter/consent`、`POST /winter/consent {"accepted":true}`、`GET /activities/2026-winter/checkin/calendar`、`POST /activities/2026-winter/checkin/makeup {"target_date":"YYYY-MM-DD"}`、`GET /winter/checkin/rewards`、`POST /winter/checkin/rewards/{id}/claim`、`GET /activities/2026-winter/me/assets`、`POST /activities/2026-winter/lottery/draw {"request_id":uuid}`；打卡触发：桌面端成功回合后 `POST /api/web/office/v3/activity_cases/local_turns {"activity_code":"2026-winter","session_id","turn_id"}`，服务端核验后记账（没有纯 HTTP 打卡接口）；案例公开接口 `GET https://xiaohuanxiong.com/api/web/office/v3/activity_cases?activity_code=2026-winter&date=YYYY-MM-DD`；桌面端唤起 `office-raccoon://scenario?exampleId=<example_id>&source=checkin`。
+    - 凭据：社区接口认 IAM Bearer——社区页面 Cookie `xhx_token` / 桌面端 `~/.office-raccoon/agent/config/auth.json` 的 `access_token`（同一个值，iss=xiaohuanxiong.com/iam）；账号 #41 从该 auth.json 导入（cookie 形式 `raccoon_token=<token>`）可直接复用；适配器会话失效时会先 `_sync_from_client` 重读 auth.json 再判定。匿名实测 401 `{"biz_code":"authorization_empty"}`；假 Bearer 实测 HTTP 500 `rpc error: code = Code(200003) desc = invalid token` → 都按 no_session。
+    - 真实只读核对（只发 GET，不写库、不消耗任何次数）：`GET /winter/consent` → `{accepted:true}`；`checkin/calendar` → `activity_status=active`，已打卡 12/16、12/17、12/21、12/22（`checked_auto`），今日 12/23 为 `today`（未打卡），12/15 等为 `missed`；`me/assets` → `draw_count=1, nut_balance=44, remaining_makeup_quota=0, total_checkin_days=4`；`winter/checkin/rewards` → 3 天档（id 34，10 元券）已 claimed，7/14/21 天档 unavailable；活动详情 `stage=in_progress`、`end_time=2027-02-28`。
+    - 未验证：真实写请求（consent POST / makeup / claim / lottery draw）与真实「桌面端首轮生成 → local_turns → 日历变 checked_auto」链路没有在本次消耗用户次数去跑（回放覆盖）；今日剩余补卡额度 0、3 天奖励已领，唯一可写项是已有 1 次抽奖（未替用户消耗）。
+
+136. **小浣熊社区转盘抽奖真实执行 + 面板社区打卡卡片（第五十九轮补充，2026-12-23）**：
+    - 背景：今日（12-23）社区打卡已由客户端完成（日历 checked_auto、累计 5/28）；活动页显示剩余抽奖 2 次，用户要求把抽奖也自动化并展示结果。
+    - 真实抽奖（用 `~/.office-raccoon/agent/config/auth.json` 的 access_token，每次新 uuid）：
+      - 抽前 assets：`draw_count=2, nut_balance=44, total_checkin_days=5`。
+      - 第 1 次 2026-12-23T02:42:39+08:00（request_id 1dde9808-…）→ HTTP 200 `sector_code=nut_8, prize_name=坚果 ×8, prize_type=nut, reward_order_id=798632`，返回 `draw_count=1, nut_balance=52`。
+      - 第 2 次 2026-12-23T02:42:40+08:00（request_id e24a79ee-…）→ HTTP 200 `sector_code=member_coupon, prize_name=会员 8 折优惠券, prize_type=virtual, reward_order_id=798633`（带 redeem_code，未写入日志 / 详情），返回 `draw_count=0, nut_balance=52`。
+      - 抽后 assets：`draw_count=0, nut_balance=52, total_checkin_days=5`；日历 2026-12-23 仍 `checked_auto`。官方 `GET /api/web/community/v1/activities/2026-winter/me/lottery-records` 返回 `paging.total=6`：今日 2 条（会员 8 折优惠券 02:42:40 / 坚果 ×8 02:42:38）+ 历史 4 条（12-21 坚果 ×8、12-17 坚果 ×28、12-16 坚果 ×8 / 会员 8 折优惠券）。
+    - 面板验证：新增只读 `GET /api/accounts/{id}/community`（calendar + me/assets + me/lottery-records，只发 GET，不消耗次数）；账号详情新增「小浣熊社区打卡」卡片。用真实库副本（临时数据目录 + 临时端口，未动 8123 与真实库）与无头 Edge 打开账号 #41：卡片显示 今日社区打卡「已打卡」、累计打卡 5 天、剩余抽奖 0 次、坚果余额 52、抽奖记录 6 条（今日两条带「今日」标记与 02:42 时间）；英文界面显示 Raccoon community check-in / Checked in / Total check-ins 5 days / Draws left 0 draws / Nuts balance 52 / Prize / Draw time / Today。截图：`artifacts/community-checkin-panel-zh.png`、`artifacts/community-checkin-panel-en.png`（工作树内）。
+    - 自动化回归：`tools/verify_community.py` 11/11（临时数据目录 + 本机假社区端点 + 无头浏览器：接口字段、其他平台 supported=false、未知账号 404、中文 / 英文卡片、假端点零写请求、截图）。
+    - 未验证：真实 day-side 后续抽奖由定时任务自动执行（本次 2 次是手工用同一接口 / 凭据执行；动作回放测试覆盖 `draws` 落 action_records 与幂等）。
+
+137. **千问办公「浏览器登录态导入」：Chrome 扩展读 HttpOnly Cookie + 适配器 Cookie 鉴权 + 扩展来源 Origin 放行（第六十三轮，2026-12-23）**：
+    - 场景：用户在 Chrome 登录了第二个千问办公账号，要求把网页登录态导入 aiControl。Chrome 会话页 `https://qwenwork.cn/app/` 读到昵称 157qianwenWork（uid `f74ec609-c0d7-4f6e-a279-f07e57581e14`，套餐 个人免费版，`/user/v2/quota` remaining 415.842）——与 #39 150qianwenwork 不是同一账号。
+    - 凭据怎么拿到：Chrome 158 的 `Default/Network/Cookies` 被运行中的 Chrome 独占锁定（复制 / 只读 sqlite 连接都 PermissionError），改为用扩展 `chrome.cookies.getAll`（能读 HttpOnly）。真实 Chrome 里加载仓库 `extension/`（未打包扩展 id `lgldpllbffedgdpjfpmjmdnljlifojfob` 一类 32 位 a–p）→ 在 qwenwork.cn 页点「读取并导入」→ `POST /api/accounts` 建号 **#46**「千问办公 157qianwenWork」。
+    - 第一次导入失败：面板返回 403「跨站请求被拒绝（Origin 与 Host 不一致）」——扩展弹窗 fetch 带的是 `Origin: chrome-extension://<扩展 id>`，`HostOriginMiddleware` 当跨站拒了。修法：`web.py` 新增 `extension_origin()`，只认 `chrome-extension://<32 位 a–p id>` / `moz-extension://<uuid>` / `safari-web-extension://<id>`，且仅当请求 Host 是环回地址（127.0.0.1 / localhost / ::1）时放行；网页跨站 Origin、非环回 Host 的扩展 Origin 照旧 403。修复后扩展再点一次导入成功（另用自带 `Origin: chrome-extension://…` 的请求直接打接口验证 200）。
+    - 适配器：`backend/app/adapters/qwenwork.py` 增加 Cookie 鉴权通道——凭据 `{"cookie": "...", "edition": "cn"}`（token 同时存在时仍优先 token 走 gateway）：只带 `Cookie`（浏览器 UA + Origin/Referer）调 `https://qwenwork.cn/user/v2/account-context?include=user,plan,quota&allow_partial=true`（与网关 account-context 同结构，实测 user / plan / quota 一致），任务中心 / 会话 / 账单 / quota 全走网页端接口；Cookie 模式不读本机客户端、不重试同步；401/403 文案提示「在浏览器重新登录 qwenwork.cn 后再导入」；缺凭据文案改为「缺少登录凭据：千问办公客户端导入的 token，或浏览器导入的 Cookie」。`registry.py` qwenwork token 字段改非必填 + 新增 cookie 字段（secret，可手填）。
+    - 真实联调：#46 `POST /api/accounts/46/probe` → ok「登录态正常（157qianwenWork）」，uid `f74ec609-…`，积分 416（415.842）。今日任务中心 `task-rules`：OFFICE_DAILY_PER_USER limit 3 / used 0（剩 3 个名额）；`POST /api/qwenwork/task-center/run {"account_id":46,"mode":"flash"}` 89 秒 3/3 完成：
+      | 任务 | 状态 | 获得 | 消耗 | 净得 | 模型 | 完成时间 |
+      |---|---|---|---|---|---|---|
+      | 整理好数据，找出关键发现 | done | +30 | 0.0938 | 29.9062 | flash | 04:02 |
+      | 把你关心的问题查清楚 | done | +30 | 0.1608 | 29.8392 | flash | 04:02 |
+      | 把一次工作经历复盘明白 | done | +30 | 0 | 30 | flash | 04:03 |
+      合计 +90 获得 / -0.2546 消耗 / 净 +89.7454；余额 415.842 → 505.4985（+89.6565，与账面净得差 0.0889 为平台尾差）；进度 used 3/3。面板「千问任务中心」筛选 157qianwenWork 截图：`artifacts/fd26b4e9-千问浏览器登录态导入并跑任务/shots/panel-qwen-tasks-46-done.png`。
+    - 回归：`tests/test_qwenwork.py` 28 项（+5 Cookie 通道回放）、`tests/test_extension.py` 12 站点映射、`tests/test_p1.py` +1（扩展 Origin 环回放行 / 非环回与外站仍拒）、`tools/verify_extension.py` 11/11（存根 chrome + headless，含千问办公）；全量 1792 passed / 2 failed（两项均为已知环境项）。
+    - 未验证：扩展只在用户本机 Chrome 158 以「加载已解压」方式实测过（商店安装未验证）；Firefox `moz-extension://` 只单测；面板设 `AICTRL_TOKEN` 时扩展需在弹窗里填令牌（未实测）；QwenWork 的 Cookie 登录流程（面板内「浏览器登录」）未做，只走扩展 + `POST /api/accounts` 导入。
+
+138. **千问办公「从浏览器登录态导入」：不开扩展、直接读本机 Chrome / Edge 的登录态（F130，2026-12-23）**：
+    - 场景：用户反馈上一轮的 Chrome 扩展方案「不友好——我的浏览器都已经登录了，为什么要装插件」，要求不依赖扩展自动识别并导入。
+    - 调研结论：Chrome 159 / Edge 159 运行期间 `Default/Network/Cookies` 被独占锁定（`CreateFile` 任意共享模式都 ERROR_SHARING_VIOLATION 32，只读 URI / 复制都失败）；浏览器关闭后可读，但本机 Chrome / Edge 的 qwenwork Cookie 全是 `v20`（App-Bound，Chrome 127+；Local State 里 `app_bound_encrypted_key` 存在，`encrypted_key` 只能解旧 v10），第三方解不开。试过复制少量配置文件到临时目录 + 无头调试端口让浏览器自解，无效且用户明确要求不要复制其浏览器配置，弃用；最终改为 **不复制配置**：用浏览器自己的配置目录无头启动一次目标站点（`--log-net-log --net-log-capture-mode=Everything --dump-dom`），从 NetLog 里取它自己发出的 `Cookie` 请求头（按 DB 里同域名的 Cookie 名过滤），临时 NetLog 读完即删、不落日志。
+    - 真实联调（用户关闭 Chrome / Edge 后）：`GET /api/qwenwork/browser-scan` → Chrome 配置识别出 157qianwenWork（uid `f74ec609-c0d7-4f6e-a279-f07e57581e14`，505.5 积分，已导入为 #46）；Edge 配置识别出 150qianwenwork（#39）；`POST /api/qwenwork/browser-import` → `created=false, updated=true`「已更新账号 #46（千问办公 157qianwenWork）的浏览器登录态」；随后 `probe_account(46)` → ok「登录态正常（157qianwenWork）」余额 506 分。响应与日志均不含 Cookie 明文，临时 NetLog 目录零残留。
+    - 前端：无头 Chrome 打临时副本数据的 8124 面板——「千问任务中心」页「从浏览器登录态导入」按钮 → 弹窗自动扫描并列出 Chrome / Edge 两个候选（已导入 #46 / #39 + 更新凭据）→ 点「更新凭据」toast「已更新账号 #46（千问办公 157qianwenWork）的浏览器登录态」、弹窗关闭；「账号详情 → 添加账号 → 千问办公」也出现同一个入口按钮（`从浏览器登录态导入`、`从本机客户端导入`）。截图 `artifacts/qwen-tasks-entry.png`、`qwen-browser-import-modal.png`、`accounts-add-browser-import.png`。
+    - 回归：`tests/test_qwen_browser_import.py` 10 项；相关 5 个测试文件 54 passed；全量 1812 passed / 1 failed（`test_deploy_template` 已知 WSL bash 环境项）。
+    - 未验证：Firefox 真机（本机未装）；浏览器运行中需要用户先关闭（UI 有明确提示，未做自动关闭）；面板内「浏览器登录」独立 profile 流程未做（扩展仍兜底）。
+
 ## 还没验证
+
+> 2026-12-23（第六十二轮，F125–F128）：真实库副本 + `AICTRL_DRY_RUN=1` 只读实测（#32 / #33）：面板「成长任务」页读到 #33 的 8 个任务（3 已领 / 5 进行中）与 #32 的 5 个任务；旅行状态 #33 Buddy「雷达喵」idle、#32 国际版不支持；积分构成逐包读取 #33 体验版 3,677/3,838（44/48 包，7 天 554、30 天 2,860）、#32 免费版 601/815（19 包）。
+> 无头浏览器 `tools/verify_growth_composition.py` 23/23（成长任务页、积分构成卡与明细弹窗、按账号明细表、今日采样曲线、英文界面）。**未验证**：真实账号当天的「待接单 / 可领奖」样本（#33 当日没有）；真实写入（接单 / 领奖 / 旅行派出 / arrived 领奖）只在本地回放与单位测试覆盖，本次 DRY_RUN 没有写；领养 Buddy 遵循成长中心设置（默认只查不做），未做 wb2api 的行为上报前置；跨天 30 天采样老化只单测过。
+
+
+> 2026-12-23（第六十一轮，F122–F124）：本机 headless Chrome 冒烟验证了模型规则的新建 / 编辑 / 全池被挡 400、IP 黑名单保存与清空、请求日志来源列与筛选框、英文界面（`tools/verify_wb2api_panel.py`，临时数据目录 + 空闲端口，不碰 8123 和真实库）。**未验证**：真实 WorkBuddy 账号经过模型规则放行后的正常转发（只用本地回放覆盖）；反代后面的真实客户端 IP 口径；workbuddy2api-panel 的媒体 / 嵌入 / 音频 / 3D / MCP / 联网检索端点未接入（上游未验证）。
+
 
 - 自动任务按点触发：2026-12-22 20:47 的启动补跑已实测（第 128 条，task_runs #14 / #15，run.log 两条摘要）；每天 08:00 / 12:30 的按点触发与 21:47 的补跑要等应用常驻运行时核对。通知渠道未配置，no_session / 过期预警通知均为 skipped。
 - OfficeAce 客户端会话自动同步只做了回放：本机本地服务 127.0.0.1:3004 当前未运行，无法实测 401 → 从 session.cookie 重读 oc_sid 与凭据回写；千问办公国际版 #40 也只回填了 authFile 指针，未像 #39 那样注入失效 token 实测。
@@ -786,6 +841,9 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 - 2026-12-22 F104 补 S3 兼容对象存储同步（第四十八轮）：只在内存假 S3 与冒烟的本机假 S3 HTTP 服务上验证（SigV4 对齐 AWS 文档示例向量）；真实 S3 服务（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS）没联调，单份备份 ≤ 64 MB 一次 PUT（无分片上传）。
 - 2026-12-22 F07 补 办公小浣熊只读 + WPS 灵犀签到（第四十九轮）：两个站点只做了假凭据匿名端点核对（失败形态见第 112 条）与本地回放；没有真实 Cookie，200 路径的字段形状只来自参考实现；灵犀 claim 幂等性未验证；小浣熊签到不做；扩展对新站点的 Cookie 读取没在真实 Chrome 里试过。
 - 2026-12-22 用本机真实账号 / 真实浏览器只读实测（第五十轮）：本机客户端账号只做了只读 probe / balance（去掉刷新令牌，未跑真实签到），WorkBuddy CN 登录态 401 需重登，Trae 国际版余额接口未实装；抓包代理真实浏览器实测用 `--ignore-certificate-errors`（CA 装系统受信任根未实测）；本机浏览器的小浣熊是访客会话（200512），没有已登录账号，灵犀浏览器里没有 Cookie。
+
+- 2026-12-23 千问办公任务中心真实执行（第五十九轮，#39 150qianwenwork）：用真实库副本 + 桌面端同一枚 Bearer 令牌直连 `qwenwork.cn` 网页端接口。读：任务列表 33 条、规则 `OFFICE_DAILY_PER_USER` `limit=3` / `progress.used=0`、今日可做 24 个；真实执行 1 个任务「把你关心的问题查清楚」（`mode=flash`，最便宜档位 `price_factor=0.1`）：建会话 `POST /api/chat-sessions` 带 `task_id`，34 秒后事件 `result/prompt_response`，平台任务标 `COMPLETED` 发 30 积分，账单 `/user/billings/...` `transaction_amount=-0.098`，余额 287 → 317（净得 +29.902）。截图（真实库副本临时实例 8137）：`artifacts/qwen-task-center-zh.png`、`qwen-task-center-en.png`。未验证：国际版 #40 任务中心（返回 unsupported 未发请求）；今日剩余 2 个额度未跑；平台规则写明禁止「使用脚本 / 自动化工具伪造任务完成记录」，这里是真实发起会话完成任务，不伪造记录；面板 8123 尚未重启，新页面待合并后生效。
+- 2026-12-23 豆包签到 710010702 修复（第五十九轮）：GitHub 社区（L0NE-6/DoubaoWork-Daily v1.4.0 MIT、AIcivilization/dsh-checkin-all MIT、hiclaw168-163/auto-signin-kit `NOTE-04` MIT、wangmingdong/workbuddy-signin MIT、Johhny-Xu/multi-agent-hub Apache-2.0）一致指向「裸 HTTP 缺活动页前端签名与设备标识，反复裸写会把会话拖成 710010702 受限；签到应走官方活动页点击」。改动：HTTP 只发一次 `{"scene": ...}`、签到路径带结尾斜杠、按凭据确定性派生 `web_id`/`tea_uuid`、去掉合成 `landing/report` 事件；浏览器通道身份设置超时换新页重试并识别「版本过低」；豆包自动通道签到改为「浏览器点击优先」。真实验证（#37 豆包工作 Default，2026-12-23 04:11）：`python -m app.cli checkin 37` → **ok +200**（3500 → 3700，连签 3 天，`channel=browser`，页面回读 today_checked_in=true）；`probe 37` 复核「登录态正常，今日已签到 / points 3700 / last_checkin_date 2026-12-23」。未验证：豆包电脑版客户端接管通道（本机未装豆包客户端）、HTTP 协议对齐后能否直接成功（当日已签，不能再写）、面板 8123 在线实例待合并重启。
 
 ## 记录模板
 

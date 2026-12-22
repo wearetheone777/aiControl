@@ -105,6 +105,7 @@ const API = {
   accountPoints: (id, days) => API.get(`/api/accounts/${id}/points` + csvQuery({ days })),
   accountCampaigns: id => API.get(`/api/accounts/${id}/campaigns`),
   accountInvites: id => API.get(`/api/accounts/${id}/invites`),
+  accountCommunity: id => API.get(`/api/accounts/${id}/community`),
   refreshAccount: id => API.post(`/api/accounts/${id}/refresh`),
   scanLocal: platform => API.get('/api/import/scan?platform=' + encodeURIComponent(platform)),
   scanAllLocal: () => API.get('/api/import/scan-all'),
@@ -120,6 +121,12 @@ const API = {
   openLogin: id => API.post('/api/login/open', { session_id: id }),
   checkins: id => API.get('/api/checkins' + (id ? '?account_id=' + id : '')),
   runCheckin: id => API.post('/api/checkins/run' + (id ? '?account_id=' + id : '')),
+  // 千问办公任务中心：每日任务完成与积分收支记录 / 立即执行
+  qwenTaskCenter: (days, accountId) => API.get('/api/qwenwork/task-center' + csvQuery({ days, account_id: accountId })),
+  qwenTaskCenterRun: accountId => API.post('/api/qwenwork/task-center/run', { account_id: accountId }),
+  // F131 千问办公：从本机浏览器登录态导入（扫描本机 Chrome / Edge，不需要扩展）
+  qwenBrowserScan: () => API.get('/api/qwenwork/browser-scan'),
+  qwenBrowserImport: body => API.post('/api/qwenwork/browser-import', body),
   ledger: () => API.get('/api/credits/ledger'),
   ledgerCsv: (id, days) => API.get('/api/credits/ledger.csv' + csvQuery({ account_id: id, days })),
   checkinsCsv: (id, days) => API.get('/api/checkins.csv' + csvQuery({ account_id: id, days })),
@@ -128,6 +135,8 @@ const API = {
   runAutoBackup: () => API.post('/api/backup/auto'),
   restoreAutoBackup: (filename, mode) => API.post('/api/backup/auto/restore', { filename, mode }),
   expiries: () => API.get('/api/credits/expiries'),
+  // F129 积分到期面板：概览口径 + 逐笔清单（平台通道、账号、紧急度、提醒状态）
+  expiryBoard: () => API.get('/api/credits/expiry-board'),
   // 余额趋势：accountId 传空是全部账号合计，days 是 7 / 14 / 30
   creditTrend: (accountId, days) => API.get('/api/credits/trend?' + new URLSearchParams(
     { ...(accountId ? { account_id: accountId } : {}), days: days || 30 })),
@@ -209,6 +218,20 @@ const API = {
   gatewayPoolHealth: () => API.get('/api/gateway/pool-health'),
   gatewayPoolRevive: id => API.post('/api/gateway/pool-health/' + id + '/revive'),
   gatewayPoolProbe: id => API.post('/api/gateway/pool-health/' + id + '/probe'),
+  // F125 / F126 成长任务中心与旅行巡检（WorkBuddy）
+  growthTasks: (params = {}) => API.get('/api/growth/tasks' + csvQuery(params)),
+  runGrowthTasks: body => API.post('/api/growth/tasks/run', body || {}),
+  growthTravel: (params = {}) => API.get('/api/growth/travel' + csvQuery(params)),
+  runGrowthTravel: body => API.post('/api/growth/travel/run', body || {}),
+  // F127 / F128 积分构成与余额采样
+  creditsComposition: (params = {}) => API.get('/api/credits/composition' + csvQuery(params)),
+  creditsBalanceHistory: (params = {}) => API.get('/api/credits/balance-history' + csvQuery(params)),
+  // F122 账号级模型规则
+  gatewayModelRules: () => API.get('/api/gateway/model-rules'),
+  createGatewayModelRule: body => API.post('/api/gateway/model-rules', body),
+  updateGatewayModelRule: (id, body) => API.put('/api/gateway/model-rules/' + id, body),
+  deleteGatewayModelRule: id => API.del('/api/gateway/model-rules/' + id),
+  applyGatewayModelRule: (id, body) => API.post('/api/gateway/model-rules/' + id + '/apply', body),
   // F53 补：主动模型配额探测（手动；会花 1 token 级的真实额度）
   gatewayPoolProbeModels: id => API.post('/api/gateway/pool-health/' + id + '/probe-models'),
   // P0-1 价格目录（内置 + 本地覆盖）
