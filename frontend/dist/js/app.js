@@ -296,9 +296,20 @@ const ACT = {
   }),
   // 真实积分详情：切换最近 N 天 / 重新读取平台数据
   'credits-days': el => { _creditsDays = +el.dataset.arg || 30; render(current); },
-  'credits-select': el => { _creditsSel = +el.dataset.arg; render(current); },
+  'credits-select': el => { _creditsSel = +el.dataset.arg; _creditsLedgerLimit = CREDITS_LEDGER_PAGE; render(current); },
   'credits-channel-tab': el => { _creditsChannel = el.dataset.arg || 'all'; render(current); },
-  'credits-ledger-scope': el => { _creditsLedgerAll = el.dataset.arg === 'all'; render(current); },
+  'credits-ledger-scope': el => { _creditsLedgerAll = el.dataset.arg === 'all'; _creditsLedgerLimit = CREDITS_LEDGER_PAGE; render(current); },
+  // 积分中心改版：余额趋势窗口 / 范围、到期日历展开、本地流水筛选与分页
+  'credits-trend-days': el => { _creditsTrendDays = +el.dataset.arg || 30; render(current); },
+  'credits-trend-scope': el => { _creditsTrendScope = el.dataset.arg === 'one' ? 'one' : 'all'; render(current); },
+  'credits-ecal-day': el => {
+    const off = +el.dataset.arg;
+    _creditsEcalDay = _creditsEcalDay === off ? null : off;
+    render(current);
+  },
+  'credits-ledger-type': el => { _creditsLedgerType = el.dataset.arg || 'all'; _creditsLedgerLimit = CREDITS_LEDGER_PAGE; render(current); },
+  'credits-ledger-time': el => { _creditsLedgerTime = el.dataset.arg || 'all'; _creditsLedgerLimit = CREDITS_LEDGER_PAGE; render(current); },
+  'credits-ledger-more': () => { _creditsLedgerLimit += CREDITS_LEDGER_PAGE; render(current); },
   'credits-set-channel': el => creditsSetChannel(el),
   'credits-rename': el => creditsRename(el),
   'credits-rename-save': el => creditsSaveAlias(el),
@@ -1036,6 +1047,20 @@ content.addEventListener('input', e => {
     const pos = e.target.selectionStart;
     await render('credits');
     const input = document.getElementById('credits-search');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 220);
+});
+// 积分中心流水搜索：输入即筛（总览接口有 20 秒缓存，不会重复打接口）；保留焦点与光标
+let _creditsLedgerTimer = null;
+content.addEventListener('input', e => {
+  if (e.target.id !== 'credits-ledger-q') return;
+  _creditsLedgerQ = e.target.value || '';
+  _creditsLedgerLimit = CREDITS_LEDGER_PAGE;
+  clearTimeout(_creditsLedgerTimer);
+  _creditsLedgerTimer = setTimeout(async () => {
+    const pos = e.target.selectionStart;
+    await render('credits');
+    const input = document.getElementById('credits-ledger-q');
     if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
   }, 220);
 });

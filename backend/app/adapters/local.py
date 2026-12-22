@@ -122,6 +122,11 @@ def _decrypt_icube(value: str) -> str:
     return plaintext.decode("utf-8")
 
 
+def trae_storage_files() -> list[Path]:
+    """本机 Trae 客户端（国内版 / SOLO / 国际版）的 storage.json 候选路径（存在才列出）。"""
+    return _trae_storage_files()
+
+
 def _trae_storage_files() -> list[Path]:
     base = _env_dir("APPDATA", "AppData", "Roaming")
     return [p for p in (base.joinpath(name, "User", "globalStorage", "storage.json") for name in _TRAE_APP_DIRS)
@@ -548,6 +553,33 @@ def read_dumate_cookies(auth_dir: str | None = None, *, confined: bool = False) 
     """
     info = read_dumate_auth(auth_dir, confined=confined)
     return info["cookie"], info["csrf"]
+
+
+def read_dumate_extras(auth_dir: str | None = None, *, confined: bool = False) -> dict:
+    """百度搭子桌面端的设备标识与分发渠道（只读现成文件；读不到就当空，不影响签到）。
+
+    桌面端把设备号写在 {数据目录}/qianfan_desk_xdg/data/sts/device_id.json（device_id），
+    分发渠道写在 {数据目录}/channel_distributor。服务端把它们视为可选：手动 Cookie / 没有客户端
+    的宿主不带这两个头也能领；这里不生成、不派生任何设备标识。
+    """
+    try:
+        base = confined_dumate_dir(auth_dir) if confined else dumate_dir(auth_dir)
+    except LocalImportError:
+        return {}
+    out: dict[str, str] = {}
+    try:
+        device = _read_json(base / "qianfan_desk_xdg" / "data" / "sts" / "device_id.json")
+        if isinstance(device, dict) and str(device.get("device_id") or "").strip():
+            out["device_id"] = str(device["device_id"]).strip()
+    except LocalImportError:
+        pass
+    try:
+        channel = (base / "channel_distributor").read_text(encoding="utf-8", errors="ignore").strip()
+        if channel:
+            out["channel"] = channel[:64]
+    except OSError:
+        pass
+    return out
 
 
 def read_dumate_profiles(auth_dir: str | None = None) -> list[dict]:

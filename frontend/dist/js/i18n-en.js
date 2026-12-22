@@ -529,6 +529,8 @@ window.AIC_I18N_EN = {
     "仅本地记录": "Local records only",
     "平台真实数据": "Live platform data",
     "平台读取失败": "Platform read failed",
+    "读取中…": "Loading…",
+    "正在读取平台实时积分，读完会自动刷新。": "Reading live points from the platform; this page refreshes automatically when done.",
     "这个平台暂未提供平台真实积分明细，下面显示本地记录。": "This platform doesn't offer a real points breakdown yet; local records are shown below.",
     "改名": "Rename",
     "签到明细": "Check-in details",
@@ -557,7 +559,6 @@ window.AIC_I18N_EN = {
     "7 天内": "Within 7 days",
     "8–30 天": "8–30 days",
     "31–60 天": "31–60 days",
-    "悬停看当天有哪些账号的积分过期": "Hover to see whose points expire that day",
     "全部通道": "All channels",
     "过期": "Expiry",
     "调整": "Adjustment",
@@ -568,7 +569,6 @@ window.AIC_I18N_EN = {
     "未提醒": "Not reminded",
     "本地记账流水": "Local ledger",
     "30 天内将过期": "Expiring within 30 days",
-    "7 天内将过期": "Expiring within 7 days",
     "24 小时内即将到期": "Expiring within 24 hours",
     "平台只返回到期日（无时分秒），倒计时按到期日当天结束估算": "Platforms report the expiry date only (no time); the countdown assumes the end of that day",
     "未来 24 小时内没有即将过期的积分": "Nothing expires within the next 24 hours",
@@ -589,7 +589,6 @@ window.AIC_I18N_EN = {
     "账号列表": "Accounts",
     "搜索账号名称 / 平台 / #ID…": "Search account name / platform / #ID…",
     "还没有真实账号：先在「账号详情」页添加或从本机客户端导入": "No real accounts yet: add one on the “Accounts” page or import from the local client",
-    "签到 / 抽奖 / 余额校准的本地记录（不是平台逐笔流水）": "Local records of check-ins / lotteries / balance adjustments (not the platform's per-transaction records)",
     "余额": "Balance",
     "暂无流水": "No ledger entries yet",
     "过期清单（全部账号）": "Expiry list (all accounts)",
@@ -2662,7 +2661,50 @@ window.AIC_I18N_EN = {
     "S3 前缀只能含字母、数字、点、下划线、斜杠和短横线": "S3 prefix may only contain letters, digits, dots, underscores, slashes and hyphens",
     "S3 前缀不能带空白或 ..，字符只能用字母、数字、点、下划线、斜杠和短横线": "S3 prefix cannot contain whitespace or ..; only letters, digits, dots, underscores, slashes and hyphens",
     "S3 Access Key 不能带空格": "S3 Access Key cannot contain spaces",
-    "S3 Secret Key 不能带空格": "S3 Secret Key cannot contain spaces"
+    "S3 Secret Key 不能带空格": "S3 Secret Key cannot contain spaces",
+    "已知余额合计": "Known balance",
+    "近 30 天净增": "Net change (last 30 days)",
+    "余额取最近快照": "Latest local snapshot",
+    "趋势加载失败": "Failed to load trend",
+    "30 天内没有即将过期的积分": "Nothing expiring within 30 days",
+    "最近到期": "Next expiry",
+    "查看明细": "View details",
+    "全站": "All accounts",
+    "当前账号": "Current account",
+    "先在下面选中一个账号": "Select an account below first",
+    "余额取本地快照，虚线表示当天没有新快照": "Local snapshots; the dashed line means no new snapshot that day",
+    "记账净额": "Ledger net",
+    "首末快照差": "First-to-last snapshot difference",
+    "实线 / 圆点：当天有余额快照；虚线：当天没有快照，沿用上一次快照。": "Solid line / dots: a balance snapshot exists for the day; dashed: no snapshot that day, carrying over the previous one.",
+    "这段时间还没有余额快照：签到或刷新余额后每天会记录一次": "No balance snapshots in this period yet: one is recorded each day after a check-in or balance refresh",
+    "去刷新余额": "Refresh balance",
+    "即将过期排行 · 按平台": "Expiring soon · by platform",
+    "30 天内将过期 · 点一行只看该平台账号": "Expiring within 30 days · click a row to show only that platform's accounts",
+    "将过期积分 · 剩余时间": "Expiring points · time left",
+    "进度条按 60 天窗口示意剩余时间，不是平台承诺的总有效期": "Bars show time left on a 60-day window, not the platform's guaranteed validity period",
+    "规则估算": "Estimated by rule",
+    "到期未知": "Expiry unknown",
+    "按 60 天窗口示意": "on a 60-day window",
+    "按 60 天窗口示意剩余时间：条越长表示离到期越远，不是平台承诺的总有效期。": "Time left is shown on a 60-day window: a longer bar means further from expiry, not the platform's guaranteed validity period.",
+    "点某一天在下面展开当天到期的积分": "Click a day to expand the points expiring that day below",
+    "点日历里任意一天，查看当天到期的积分条目": "Click any day in the calendar to see the points expiring that day",
+    "没有到期积分": "No expiring points",
+    "这一天没有到期的积分": "Nothing expires on this day",
+    "已过期但尚未标记：": "Expired but not marked:",
+    "这些积分已过到期日但状态仍未标记为已过期，不在 24 小时倒计时里；下次「过期检查」会把它们标为已过期。": "These points are past their expiry date but not yet marked expired, so they are not in the 24-hour countdown; the next “Expiry check” marks them expired.",
+    "过期口径拆分": "Expiry sources",
+    "计划到期不代表平台已确认 · 余额未知账号不计入占比": "Planned expiry isn't confirmed by the platform · accounts with unknown balance are excluded from shares",
+    "平台余额构成": "Balance by platform",
+    "按已知余额合计占比 · 点一段只看该平台账号 · 余额未知的账号不参与占比": "Share of total known balance · click a segment to show only that platform's accounts · unknown balances are excluded",
+    "其他": "Other",
+    "余额未知": "Unknown balance",
+    "不计入占比": "not counted in shares",
+    "还没有各平台的余额快照": "No per-platform balance snapshots yet",
+    "按已知余额合计占比；余额未知的账号不计入分母，灰段仅为示意。": "Share of total known balance; accounts with unknown balance are excluded from the denominator, and the gray segment is illustrative only.",
+    "搜索账号 / 说明…": "Search account / note…",
+    "搜索流水": "Search ledger",
+    "没有符合筛选条件的流水": "No ledger entries match the filters",
+    "签到 / 成长 / 任务奖励 / 抽奖 / 余额校准的本地记录（不是平台逐笔流水；最多取最近 500 条）": "Local records of check-ins / growth / task rewards / lotteries / balance calibration (not the platform's per-transaction records; latest 500 entries only)"
   },
   "pattern": [
     [
@@ -3184,6 +3226,10 @@ window.AIC_I18N_EN = {
       [
         1
       ]
+    ],
+    [
+      "^正在向平台读取 (\\d+) 个账号的实时积分.*$",
+      "Reading live points for $1 accounts from the platform (some may take ten-plus seconds). Local snapshots are shown first; the page refreshes automatically when done."
     ],
     [
       "^(-?\\d+) 天$",
@@ -3812,6 +3858,94 @@ window.AIC_I18N_EN = {
       [
         1
       ]
+    ],
+    [
+      "^(\\d+) 个真实账号$",
+      "$1 real account(s)"
+    ],
+    [
+      "^有快照 (\\d+)/(\\d+) 天$",
+      "Snapshots on $1/$2 days"
+    ],
+    [
+      "^占已知余额 ([\\d.]+)%$",
+      "$1% of known balance"
+    ],
+    [
+      "^7 天内 ([\\d,]+)$",
+      "$1 within 7 days"
+    ],
+    [
+      "^近 (\\d+) 天获得$",
+      "Gained in the last $1 days"
+    ],
+    [
+      "^趋势数据加载失败：(.+)$",
+      "Failed to load trend: $1"
+    ],
+    [
+      "^(\\d+) 笔 · 最近 (.+)$",
+      "$1 entries · next $2"
+    ],
+    [
+      "^占平台余额 (.+)$",
+      "$1 of platform balance"
+    ],
+    [
+      "^只看 (.+) 的账号$",
+      "Only $1 accounts"
+    ],
+    [
+      "^剩余 (\\d+) 天$",
+      "$1 days left"
+    ],
+    [
+      "^(\\d+) 笔 · ([\\d,]+) 积分$",
+      "$1 entries · $2 points"
+    ],
+    [
+      "^已过 (\\d+) 天$",
+      "$1 days ago"
+    ],
+    [
+      "^(\\d+) 笔 · 平台确认的到期日$",
+      "$1 entries · expiry confirmed by the platform"
+    ],
+    [
+      "^(\\d+) 笔 · 按平台积分时效规则估算$",
+      "$1 entries · estimated from the platform's validity rule"
+    ],
+    [
+      "^(\\d+) 个积分包 · 平台未提供到期日$",
+      "$1 package(s) · no expiry date from the platform"
+    ],
+    [
+      "^已发送提醒 (\\d+) 笔（同一笔积分只提醒一次）$",
+      "$1 alert(s) sent (each points entry is alerted only once)"
+    ],
+    [
+      "^另有 (\\d+) 笔已过期未标记$",
+      "$1 more expired but not marked"
+    ],
+    [
+      "^余额未知 (\\d+) 个账号（仅示意，不参与占比）$",
+      "$1 account(s) with unknown balance (illustrative only, not counted in shares)"
+    ],
+    [
+      "^已知余额合计为 0 或全部未知；(\\d+) 个账号余额未知。$",
+      "Known balance totals 0 or is all unknown; $1 account(s) with unknown balance."
+    ],
+    [
+      "^共 (\\d+) 条 · 已显示 (\\d+) 条（基于最近 500 条本地流水）$",
+      "$1 rows in total · showing $2 (latest 500 local ledger entries only)"
+    ],
+    [
+      "^显示更多（还有 (\\d+) 条）$",
+      "Show more ($1 left)"
+    ],
+    [
+      "^(\\d+) 天$",
+      "$1 days"
     ]
   ]
 };

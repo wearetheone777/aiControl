@@ -18,16 +18,17 @@
 
 ## 3. 当前基线（每轮更新）
 
-- 日期：2026-12-22
-- 分支：`dev`，最新提交 `01190e7`（第五十一轮）；**第五十二、五十三轮改动在工作区未提交**（真实签到与自动任务补跑 + WorkBuddy / 小浣熊 / 千问办公 / OfficeAce 凭据自动跟随 + 缺签到任务待办 + MiniMax 客户端托管修复，详见第 5 节）
-- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1683 项**
-- 本机复跑（2026-12-22 第五十三轮，`backend/.venv/Scripts/python.exe`，`PYTHONPATH=` 去掉宿主 sitecustomize、`NO_PROXY=127.0.0.1,localhost`）：**1676 passed / 2 failed**（退出码 1，0:03:36）。2 条均为环境性：`test_autostart.py::test_windows_registry_run_entry_toggle`（宿主注册表写入受限）与 `test_deploy_template.py::test_install_script_syntax_and_wiring`（PATH 上的 bash 是 WSL bash，不认 `C:\` 路径，见 AGENTS / 第 7 节）；以 pytest 汇总行为准
+- 日期：2026-12-23
+- 分支：`dev`，最新提交 `343b29c`；**第五十七轮改动已从工作树 `.worktrees/checkin-fix`（分支 `fix/checkin-client-paths`）合入主目录、未提交**：百度搭子 / Trae CN / 办公小浣熊 按官方客户端形状签到，详见第 5 节
+- 全量测试：`cd backend; python -m pytest tests -q` → 共 **1718 项**
+- 本机复跑（2026-12-23 第五十七轮，工作树里用 `backend/.venv/Scripts/python.exe`）：**1716 passed / 2 failed**（退出码 1，0:04:47）。2 条均为环境性：`test_autostart.py::test_windows_registry_run_entry_toggle`（宿主注册表写入受限，主目录同用例同样 WinError 5）与 `test_deploy_template.py::test_install_script_syntax_and_wiring`（PATH 上的 bash 是 WSL bash，不认 `C:\` 路径，见 AGENTS / 第 7 节）；以 pytest 汇总行为准
 - 已完成历史：P0–P23（`PLAN-github-fusion.md`）、融合第一轮至第五十三轮（`REAL-WORLD-VERIFICATION.md` 未验证清单同步，每轮记录见第 5 节）
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
 ### 4.1 第一梯队：无需真实凭据即可开工（按顺序）
 
+- [x] **百度搭子 / Trae CN / 办公小浣熊 按官方客户端形状签到** — 第五十七轮（2026-12-23，用户要求「客户端是可以签到的」并优先看 GitHub）：GitHub 调研（dumate2api / dsh-checkin-all / 10router / Trae-AutoCheckin，许可证见 THIRD-PARTY-NOTICES）→ 百度搭子活动头按端改成客户端形状 + 双端查询 / 客户端优先领取（#36 真机 ok +500）；Trae 4014 识别 + 本机客户端同账号令牌同步（客户端当前账号真机 ok +50；#30 令牌被吊销如实 no_session）；小浣熊 checkin 走 setting_info → desktop/v1/login/points/grant（#41 今日已到账 → already，grant 接口幂等实测）；测试 +12 项、action catalog 清单更新，全量见第 3 节。遗留：小浣熊 granted=true 真实路径待未领日验证、#30 需重新登录、豆包 710010702 未变、面板需重启才生效。
 - [x] **本机客户端凭据自动跟随扩面（千问办公 / OfficeAce）+ 缺签到任务待办** — 第五十三轮（2026-12-22）：千问办公 / OfficeAce 本地导入凭据带 `authFile`；`QwenWorkAdapter._context_checked()` 与 `OfficeAceAdapter._call()` 在 401/403 时从客户端登录态文件重读凭据并重试一次，`credential_update` 写回账号库；`tests/test_qwenwork.py` +2、`tests/test_officeace.py` +2。真实验证：#39 注入失效 token → `probe_account` 从 `auth-v2.dat` 同步回原 token（指纹 053384c621）、ok、余额 287、active；#32 / #40 / #42 补 `authFile` 指针（令牌一致才补）。`credit_service.todos()` 新增 `no_checkin_task`（有启用账号但没有启用中的签到 / 巡检任务时 warn，page=tasks），i18n 中英，`tests/test_credits.py` 调整 + 新增 1 项。验收：全量 1676 passed / 2 failed（2 条环境性），共 1678 项。未验证：OfficeAce 真实同步（本地服务 3004 未运行，仅回放）、新待办浏览器冒烟。补充：修复 MiniMax 适配器与客户端争用一次性 refreshToken 把客户端挤下线的问题（F117，客户端托管不代刷），用户 21:15 重登后重导 #38 → probe ok、余额 9023、签到 already。
 - [x] **真实账号签到闭环验收（#30 Trae CN / #32 WorkBuddy 国际版 / #33 WorkBuddy 国内版；Qoder #34 / #35）+ WorkBuddy 客户端令牌自动同步** — 第五十二轮（2026-12-22，用户同意真实签到写操作）：先备份 `backend/data` 到 `.workbuddy/tmp/db-backup-20261222-200849/`（integrity ok）；走面板同一入口 `checkin_service.run_checkin`：#30 ok +50（2803→2853）、#32 ok +25（余额回读 602 未动，待明日核对）、#33 首次 no_session/401（客户端 03:35 轮换令牌）→ 修 `WorkBuddyAdapter._sync_from_client` + 导入凭据带 `authFile` 指针 → `probe_account` 自动同步（指纹 be198b200d）恢复 active、余额 3760、今日已签到 → `run_checkin` `already`；重复签到幂等（`already`，0.00–0.01s，无新流水）；Qoder #34 / #35 `cooldown/not_delivered`；真实库 tasks=0 → 按 seed 补两条启用任务（#27 08:00 全平台签到、#28 12:30 补跑 + 过期检查）。验收：`tests/test_adapters.py` +3、`tests/test_session_quota.py` +2、全量 1671 passed / 2 failed（2 条环境性），共 1673 项。后续：20:47 调度器真实补跑（task_runs #14/#15 partial；#38 MiniMax 过期 → expired、#41 小浣熊 200003 → 修客户端令牌自动同步后恢复 active；Qoder attempts 5、补跑排 21:47）；未验证：按点触发与 21:47 补跑（需应用运行）、#32 余额变化、通知真实发送、MiniMax 领取成功路径。
 - [x] **导入本机桌面客户端账号 + 客户端登录切换 / 通道切换实测** — 第五十一轮（2026-12-22）：9 个本机客户端账号导入账号库（#30–#38）并落余额快照 / 流水（7 个 ok：2803 / 577 / 0 / 1185 / 5661 / 3500；Trae 国际版 failed；WorkBuddy CN 401 → expired）；修正 Trae（JWT data.id）/ Qoder（会话 user.id + 真实目录名）身份探测与槽位列表 sidecar 过滤；百度搭子真实文件拷贝上跑通建档→切换→校验→回滚（字节一致）→绑定 #36；workbuddy / doubao 通道切换与非法值 422 实测。验收：`tests/test_switcher.py` +3、全量 1650 passed / 8 failed（共 1658）。
@@ -129,6 +130,19 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+
+### 第五十七轮（2026-12-23 00:30 起，百度搭子 / Trae CN / 办公小浣熊 按官方客户端形状签到）
+
+- 背景：用户要求修百度搭子、Trae CN、办公小浣熊签到（“客户端是可以签到的”），优先上 GitHub 看别人的实现。12-23 00:24 真实签到结果：#36 百度搭子 failed（HTTP 200 文案「您当前版本无法参加此活动，请更新成最新版本」）、#30 Trae CN inactive（enable=false）、#41 小浣熊 unsupported（滑块验证码）；#37 豆包 710010702 保留。
+- 调研（读源码核对协议 / 许可证，见 THIRD-PARTY-NOTICES.md）：wearetheone777/dumate2api（MIT，issue #30：网页头领 loginBonus 回 410105，换整套桌面头成功，单变量不够）、AIcivilization/dsh-checkin-all（MIT，DuMate 双端 X-Dumate-Client-Type + dumate-version + 桌面 UA；小浣熊 setting_info → desktop/v1/login/points/grant）、techysy/10router（NOASSERTION，小浣熊网页端 points/v2/daily-claim 强制非空 captcha_param，不绕过）、L0NE-6/Trae-AutoCheckin / ChenLun-dev/Trae-Checkin（MIT）。
+- 改动：
+  - `adapters/badazi.py`：活动读写端点按端带客户端形状头（web：dumate-version 1.0.0；desktop：1.0.100 + qianfan-desktop-app/1.0.100 UA + 本机客户端数据目录的 X-Dumate-Device-Id / X-Dumate-Channel，读不到就不带、不生成设备号）；状态双端各读一次，优先客户端那端领取并双端回查 hasIssued，积分取 totalPoints 差值（兜底 200 / 300）。`adapters/local.py` 加 `read_dumate_extras`。
+  - `adapters/trae.py`：`4014` 进 AUTH_FAIL_CODES；鉴权失败先同步本机 Trae 客户端同账号（JWT data.id 一致）令牌（只读 storage.json），再退回 refreshToken 续期；业务码非 0 不再把 enable=false 报成 inactive；probe 明细带 checkin_enabled。`local.py` 加 `trae_storage_files`。
+  - `adapters/session_quota.py`：`XiaoHuanXiongAdapter` capabilities 加 checkin：setting_info（daily_point_claim）→ 未到账才 POST desktop/v1/login/points/grant（desktop-windows 头、空 body、幂等）→ granted true/false → ok/already；设备号按 JWT iss+sub 每账号派生（不读系统设备标识）；团队号走 org 版 setting_info。网页端滑块那条不做、不绕过。`adapters/registry.py` 小浣熊 editions 改 `_CN_ONLY`、note 更新。
+  - 测试：`tests/test_adapters.py`（百度搭子 6 项改写 + 4 项新增；Trae +3）、`tests/test_session_quota.py`（小浣熊 +5、new_two_registrations 改写）、`tests/test_tasks.py` 签到平台清单加 xiaohuanxiong；文档 README / THIRD-PARTY-NOTICES / REAL-WORLD 第 133 条 / FEATURE-BACKLOG F07。
+- 真机验证（2026-12-23，用工作树代码直连适配器，不写库）：#36 百度搭子 **ok +500**（totalPoints 11000→11500、回查双端 issued、余额 5998.78；网页端那端单独领仍 410105）；Trae：用客户端当前账号令牌（内存凭据，不写库）**ok +50**、余额 2844，#30 库内令牌 4014 且 refresh 被拒 → 现在如实 no_session（客户端当前登录的是另一个账号，不能顶替）；#41 小浣熊 **already**（00:00:54 已到账 300，余额 12570），单独直连 grant 接口 HTTP 200 `{granted:false}`（幂等，端点可用）。未验证：小浣熊 granted=true 的真实发放路径（今日已到账）；#30 需在 Trae 客户端重新登录该账号；豆包 710010702 未变。
+- 全量测试：见第 3 节（本轮工作树 `.worktrees/checkin-fix` 分支 `fix/checkin-client-paths`，未提交、未改版本号 / CI）。
+- 遗留：面板在线实例（127.0.0.1:8123）仍在跑主目录旧代码，需重启后新适配器才生效；豆包 #37 710010702 无官方客户端身份头可修；小浣熊网页端滑块仍不做。
 
 ### 第五十六轮（2026-12-22 23:40 起，GitHub 融合第 1 批：P0-1 网关成本核算 + P0-2 客户端配置一键接入）
 

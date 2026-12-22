@@ -34,7 +34,7 @@ APP_VERSION = "1.107.1"
 ALREADY_CODE = 9004        # 本账号今日已签
 DEVICE_USED_CODE = 9095    # 本设备今日已为别的账号签过
 RATE_LIMIT_CODE = 9074     # 参与人太多，服务端按时间窗口限流
-AUTH_FAIL_CODES = (1001, 1002, 401, 403)
+AUTH_FAIL_CODES = (1001, 1002, 4014, 401, 403)   # 4014：令牌被服务端判成未认证（客户端轮换 / 过期）
 RATE_HTTP_CODES = (429, 500, 502, 503, 504)
 COOLDOWN_SECONDS = 55 * 60
 _STATUS_RETRY_AFTER = 300
@@ -225,10 +225,44 @@ class TraeAdapter(HttpAdapter):
         self.credential_update = {"token": self.token, "refresh_token": self.refresh_token}
         return True
 
+    def _sync_from_client(self) -> bool:
+        """本机 Trae 客户端当前登录的就是这个账号时，用它更新过的令牌同步一次（只读文件，不联网）。
+
+        客户端会自己轮换 accessToken / refreshToken，库里留的旧令牌会被服务端判成未认证（code 4014）。
+        uid（JWT data.id）不一致的客户端登录态不碰：不同账号不能互相顶替。
+        """
+        if self.intl or not self.uid:
+            return False
+        from . import local
+        for path in local.trae_storage_files():
+            try:
+                fresh = local.read_trae(path)
+            except local.LocalImportError:
+                continue
+            if fresh.get("edition") != "cn":
+                continue
+            token = str(fresh.get("token") or "").strip()
+            if not token or token == self.token or jwt_uid(token) != self.uid:
+                continue
+            new_did = str(fresh.get("device_id") or "").strip()
+            self.token = token
+            self.refresh_token = fresh.get("refresh_token") or self.refresh_token
+            if new_did:
+                self.device_id = new_did
+            self.expires_at = jwt_exp(token)
+            update = {"token": self.token, "refresh_token": self.refresh_token}
+            if new_did:
+                update["device_id"] = new_did
+            self.credential_update = update
+            return True
+        return False
+
     def _live_status(self) -> _Status:
         status = self._status()
-        if self._auth_failed(status) and self._refresh():
-            status = self._status()
+        if self._auth_failed(status):
+            # 先用本机客户端当前的令牌同步（不消耗轮换链），不行再用 refreshToken 续期
+            if self._sync_from_client() or self._refresh():
+                status = self._status()
         return status
 
     @staticmethod
@@ -251,7 +285,8 @@ class TraeAdapter(HttpAdapter):
             return AdapterResult(result="failed", code=str(status.code or status.http),
                                  message=f"状态查询未成功（HTTP {status.http}），稍后自动重试",
                                  retry_after=_STATUS_RETRY_AFTER)
-        detail.update(today_checked_in=status.checked_in, today_credits=status.credits)
+        detail.update(today_checked_in=status.checked_in, today_credits=status.credits,
+                      checkin_enabled=status.enable)
         return AdapterResult(result="ok", message=f"登录态正常，今日{'已' if status.checked_in else '未'}签到", detail=detail)
 
     def _checkin(self) -> AdapterResult:
@@ -267,6 +302,10 @@ class TraeAdapter(HttpAdapter):
                                  message=f"状态查询未成功（HTTP {before.http}），本轮不发起领取，稍后自动重试")
         if before.checked_in:
             return self._with_balance(AdapterResult(result="already", message="今日已签到", detail={"today_credits": before.credits}))
+        # 业务码不是 0 时 enable 不可信（此前把 4014 未认证误判成「未开放签到」）：如实报失败
+        if before.code not in (0, None):
+            return AdapterResult(result="failed", code=str(before.code),
+                                 message=f"状态接口返回 code={before.code}，本轮不发起领取，稍后自动重试")
         # 服务端明确 enable=false 且鉴权正常：这个账号没有开放签到，再请求只是白烧限流额度
         if before.enable is False:
             return AdapterResult(result="inactive", message="该账号未开放签到（enable=false）")

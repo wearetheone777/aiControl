@@ -3,6 +3,9 @@
 链路来自 baidang201/agent-checkin-automation（MIT）与 Minatoxiaohu/agent-auto-signin（许可证未核实，
 见仓库根目录的 THIRD-PARTY-NOTICES.md）：
 GET 查询签到状态 → 未发才 POST 领取 → 领取没回成功时回查一次（服务端对已领取是幂等的）。
+2026-12-23 起按官方客户端形状调用（见 _headers / _checkin）：活动读写必须带 `X-Dumate-Client-Type` +
+`dumate-version` + 桌面 UA，否则领取回 410105「您当前版本无法参加此活动，请更新成最新版本」；
+服务端按客户端类型区分网页端 / 客户端，两端各读一次状态、优先客户端那端领取（实测一次领满 500 并让两端都变已领）。
 凭据 JSON 二选一：
   {"cookie": "...", "csrf": "..."}         手填：console.bce.baidu.com 的 Cookie 与 csrftoken
   {"local": true, "auth_dir": "可选"}      运行时读取本机桌面端的加密 Cookie 罐（%APPDATA%\\qianfan-desktop-app），
@@ -19,6 +22,7 @@ from .. import config
 from .base import AdapterResult
 from .credentials import CredentialError, pick
 from .http import HttpAdapter, NetworkError
+from . import local
 from .local import LocalImportError, cookie_header, read_dumate_cookies
 
 API_BASE = "https://console.bce.baidu.com"
@@ -29,11 +33,21 @@ USAGE_PATH = "/api/dumate/points/records/usage"
 CHARGE_PATH = "/api/dumate/points/records/charge"
 LOTTERY_STATUS_PATH = "/api/dumate/activity/growth-plan/draw/status"
 LOTTERY_DRAW_PATH = "/api/dumate/activity/growth-plan/draw"
-DAILY_POINTS = 500              # 参考实现 README 标注的每日额度；领取接口偶尔只回 true 不带数额时用它
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36")
 REFERER = "https://console.bce.baidu.com/dumate/enterprise/console"
 _RELOGIN_WORDS = ("过期", "重新登录")
+_ALREADY_WORDS = ("已领取", "已签到", "已领", "already", "重复领取")
+# 签到（points/loginBonus）按客户端形状校验：缺 X-Dumate-Client-Type / dumate-version / 桌面 UA
+# 会回 410105「您当前版本无法参加此活动，请更新成最新版本」（wearetheone777/dumate2api issue #30
+# 真机 A/B 定案；AICivilization/dsh-checkin-all 双端实现）。只加在活动读写上，其余只读接口保持原样。
+DUMATE_VERSION = "1.0.100"
+DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "qianfan-desktop-app/1.0.100 Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36")
+WEB_VERSION = "1.0.0"                       # 网页端那一支带的版本号（dsh-checkin-all 实测可领网页端 200）
+ACTIVITY_ENDS = ("web", "desktop")
+END_LABELS = {"web": "网页端", "desktop": "客户端"}
+END_DAILY_POINTS = {"web": 200, "desktop": 300}   # 双端各一份；只在服务端没回积分差值时兜底
 
 
 def _int(value) -> int:
@@ -164,19 +178,43 @@ class DumateAdapter(HttpAdapter):
             raise CredentialError(str(e)) from None
         if not self.cookie:
             raise CredentialError("缺少 cookie，或本机没有可用的登录态")
+        # 桌面端形状需要设备号 / 分发渠道：只从本机客户端数据目录读现成的文件，读不到就不带（服务端视为可选）
+        self.device_id = str(pick(self.cred, "device_id", "deviceId") or "").strip()
+        self.channel = str(pick(self.cred, "channel", "distributor") or "").strip()
+        if not self.device_id and self.cred.get("local"):
+            try:
+                extras = local.read_dumate_extras(pick(self.cred, "auth_dir") or None, confined=True)
+            except LocalImportError:
+                extras = {}
+            self.device_id = self.device_id or str(extras.get("device_id") or "")
+            self.channel = self.channel or str(extras.get("channel") or "")
 
-    def _headers(self) -> dict:
+    def _headers(self, end: str | None = None) -> dict:
+        """end 为 web / desktop 时带活动接口认的客户端形状头；None 时是只读接口沿用的浏览器形状。"""
         headers = {
-            "Cookie": self.cookie, "User-Agent": BROWSER_UA, "Referer": REFERER,
-            "Accept": "application/json", "X-Requested-With": "XMLHttpRequest",
+            "Cookie": self.cookie, "Referer": REFERER,
+            "Accept": "application/json, text/plain, */*" if end else "application/json",
+            "X-Requested-With": "XMLHttpRequest",
             "Origin": API_BASE, "Content-Type": "application/json",
         }
         if self.csrf:
             headers["csrftoken"] = self.csrf
+        if end == "web":
+            headers.update({"User-Agent": DESKTOP_UA, "dumate-version": WEB_VERSION,
+                            "X-Dumate-Client-Type": "web"})
+        elif end == "desktop":
+            headers.update({"User-Agent": DESKTOP_UA, "dumate-version": DUMATE_VERSION,
+                            "X-Dumate-Client-Type": "desktop"})
+            if self.device_id:
+                headers["X-Dumate-Device-Id"] = self.device_id
+            if self.channel:
+                headers["X-Dumate-Channel"] = self.channel
+        else:
+            headers["User-Agent"] = BROWSER_UA
         return headers
 
-    def _info(self):
-        return self.send("GET", API_BASE + INFO_PATH, self._headers())
+    def _info(self, end: str = "web"):
+        return self.send("GET", API_BASE + INFO_PATH, self._headers(end))
 
     @staticmethod
     def _session_invalid(reply) -> bool:
@@ -202,53 +240,108 @@ class DumateAdapter(HttpAdapter):
             return f"{message}（打开百度搭子桌面端重新登录一次即可恢复）"
         return message or reply.error(120)
 
+    def _load_infos(self):
+        """双端各读一次签到状态：({end: result}, None) 或 (None, 错误结果)。
+
+        服务端按 X-Dumate-Client-Type 区分网页端与客户端，两端每天各能领一次
+        （loginBonusInfo 的 entranceText：「每日签到双端领 500 积分」，网页端 200 + 客户端 300）。
+        """
+        infos = {}
+        for end in ACTIVITY_ENDS:
+            reply = self._info(end)
+            if self._session_invalid(reply):
+                return None, AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
+                                           message="登录态已失效，请重新登录百度搭子桌面端")
+            if not self._succeeded(reply):
+                return None, AdapterResult(result="failed", code=str(reply.status),
+                                           message=f"状态接口异常（HTTP {reply.status}：{self._relogin_hint(reply)}）")
+            infos[end] = self._result_of(reply)
+        return infos, None
+
     def _probe(self) -> AdapterResult:
-        reply = self._info()
-        if self._session_invalid(reply):
-            return AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
-                                 message="登录态已失效，请重新登录百度搭子桌面端")
-        if not self._succeeded(reply):
-            return AdapterResult(result="failed", code=str(reply.status),
-                                 message=f"状态接口异常（HTTP {reply.status}：{self._relogin_hint(reply)}）")
-        result = self._result_of(reply)
-        issued = bool(result.get("hasIssued"))
-        return AdapterResult(result="ok", message=f"登录态正常，今日{'已' if issued else '未'}签到",
-                             detail={"today_checked_in": issued, "login_bonus_total": _int(result.get("totalPoints")),
-                                     "sign_in_days": len(result.get("signInDays") or [])})
+        infos, error = self._load_infos()
+        if error is not None:
+            return error
+        issued = {end: bool(infos[end].get("hasIssued")) for end in ACTIVITY_ENDS}
+        pending = [end for end in ACTIVITY_ENDS if not issued[end]]
+        sample = next((infos[end] for end in ACTIVITY_ENDS if infos[end]), {})
+        if not pending:
+            message = "登录态正常，今日已签到（双端都已领）"
+        elif len(pending) == len(ACTIVITY_ENDS):
+            message = "登录态正常，今日未签到"
+        else:
+            message = f"登录态正常，今日已领一端（{END_LABELS[pending[0]]}还没领）"
+        return AdapterResult(result="ok", message=message,
+                             detail={"today_checked_in": not pending,
+                                     "issued_web": issued["web"], "issued_desktop": issued["desktop"],
+                                     "login_bonus_total": _int(sample.get("totalPoints")),
+                                     "sign_in_days": len(sample.get("signInDays") or [])})
 
     def _checkin(self) -> AdapterResult:
-        reply = self._info()
-        if self._session_invalid(reply):
-            return AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
-                                 message="登录态已失效，请重新登录百度搭子桌面端")
-        if not self._succeeded(reply):
-            return AdapterResult(result="failed", code=str(reply.status),
-                                 message=f"状态接口异常（HTTP {reply.status}：{self._relogin_hint(reply)}）")
-        if self._result_of(reply).get("hasIssued"):
-            return self._with_balance(AdapterResult(result="already", message="今日已签到"))
-
+        infos, error = self._load_infos()
+        if error is not None:
+            return error
+        pending = [end for end in ACTIVITY_ENDS if not infos[end].get("hasIssued")]
+        if not pending:
+            return self._with_balance(AdapterResult(result="already", message="今日已签到（双端都已领）"))
         if self.dry_run:
-            return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起领取")
+            return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起领取",
+                                 detail={"pending_ends": pending})
 
-        claim = self.send("POST", API_BASE + CLAIM_PATH, self._headers())
-        if claim.status in (401, 403):
-            return AdapterResult(result="no_session", session_valid=False, code=str(claim.status),
-                                 message="登录态已失效，请重新登录百度搭子桌面端")
-        if self._succeeded(claim):
-            got = _int(claim.dict.get("result"))
-            detail = {"gained_source": "server"} if got else {"gained_source": "documented_daily_points"}
-            return self._with_balance(AdapterResult(result="ok", gained_points=got or DAILY_POINTS,
-                                                    message=f"签到成功 +{got or DAILY_POINTS} 积分", detail=detail))
+        before_total = max((_num(infos[end].get("totalPoints")) or 0.0) for end in ACTIVITY_ENDS)
+        claimed, failures = [], []
+        after_infos = infos
+        # 优先客户端那一端：2026-12-23 真机实测，带全套桌面形状头的一次领取直接 +500 并让两端都变成已领；
+        # 客户端那端没领成才退回网页端，正常只发一次写请求。
+        for end in sorted(pending, key=lambda item: ACTIVITY_ENDS.index(item), reverse=True):
+            label = END_LABELS[end]
+            claim = self.send("POST", API_BASE + CLAIM_PATH, self._headers(end), {})
+            if self._session_invalid(claim):
+                return AdapterResult(result="no_session", session_valid=False, code=str(claim.status),
+                                     message="登录态已失效，请重新登录百度搭子桌面端")
+            hint = self._relogin_hint(claim)
+            if any(word in hint for word in _RELOGIN_WORDS):
+                return AdapterResult(result="no_session", session_valid=False, code=str(claim.status),
+                                     message=f"领取失败：{hint}")
+            accepted = self._succeeded(claim)
+            # 领取接口对已领过的账号是幂等的：一律回查双端 loginBonusInfo 的 hasIssued 为准
+            again, again_error = self._load_infos()
+            if again_error is not None:
+                again = None
+            else:
+                after_infos = again
+            all_issued = bool(again) and all(bool(again[e].get("hasIssued")) for e in ACTIVITY_ENDS)
+            if all_issued:
+                claimed.append(end)
+                break
+            if again and bool(again[end].get("hasIssued")):
+                claimed.append(end)          # 这一端领到了，另一端留给下一轮
+                continue
+            failures.append(f"{label}：{'领取接口返回成功，但回查未确认到账' if accepted else hint}")
 
-        # 领取没回成功：同一天重复领取是幂等的，回查一次，已发就按已签到处理
-        again = self._info()
-        if self._succeeded(again) and self._result_of(again).get("hasIssued"):
-            return self._with_balance(AdapterResult(result="already", code=str(claim.status), message="今日已签到"))
-        if any(word in self._relogin_hint(claim) for word in _RELOGIN_WORDS):
-            return AdapterResult(result="no_session", session_valid=False, code=str(claim.status),
-                                 message=f"领取失败：{self._relogin_hint(claim)}")
-        return AdapterResult(result="failed", code=str(claim.status),
-                             message=f"领取失败（HTTP {claim.status}）：{self._relogin_hint(claim)}")
+        if not claimed:
+            if failures and all(any(word in item for word in _ALREADY_WORDS) for item in failures):
+                return self._with_balance(AdapterResult(result="already", message="今日已签到"))
+            return AdapterResult(result="failed", code="claim_failed", message="领取失败：" + "；".join(failures))
+
+        detail = {"claimed_ends": claimed}
+        after_total = max((_num(after_infos[e].get("totalPoints")) or 0.0) for e in ACTIVITY_ENDS)
+        gained = int(round(max(0.0, after_total - before_total)))
+        if gained > 0:
+            detail["gained_source"] = "server"
+        else:
+            # 服务端没回总积分（或差值读不出来）：按平台标注的双端额度兜底
+            gained = sum(END_DAILY_POINTS[end] for end in claimed)
+            detail["gained_source"] = "documented_daily_points"
+        detail["ends"] = {end: ("claimed" if end in claimed else
+                                ("already" if after_infos[end].get("hasIssued") else "pending"))
+                          for end in ACTIVITY_ENDS}
+        if failures:
+            detail["failures"] = failures
+        message = f"签到成功 +{gained} 积分（{'、'.join(END_LABELS[e] for e in claimed)}）"
+        if failures:
+            message += f"；{'；'.join(failures)}"
+        return self._with_balance(AdapterResult(result="ok", gained_points=gained, message=message, detail=detail))
 
     def _quota(self) -> tuple[dict | None, AdapterResult | None]:
         """读 quota_overview 并归一化：({total, used, left, packages}, None) 或 (None, 错误结果)。"""

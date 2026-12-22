@@ -223,8 +223,10 @@ PLATFORMS: dict[str, dict] = {
     },
 
     "xiaohuanxiong": {
-        "name": "办公小浣熊", "verified": True, "tier": "A", "channel": "http", "editions": _CN_READONLY,
-        "note": "只读：积分余额与四桶构成（每日 / 每月 / 奖励 / 加油包）；每日签到需要阿里云滑块验证码，本适配器只读、不代领；"
+        "name": "办公小浣熊", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "积分余额与四桶构成（每日 / 每月 / 奖励 / 加油包）+ 每日积分：先读 setting_info 判今日是否到账，"
+                "未到账才 POST desktop/v1/login/points/grant（客户端登录发放那条路，幂等）；"
+                "网页端每日签到（points/v2/daily-claim）要阿里云滑块验证码，不代领、不绕过；"
                 "失效请重新登录 office.xiaohuanxiong.com 后更新 Cookie（含 raccoon_token）；"
                 "可从本机商汤小浣熊桌面客户端导入登录态（~/.office-raccoon/agent/config/auth.json）",
         "local_import": True,

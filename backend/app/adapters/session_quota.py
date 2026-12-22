@@ -13,14 +13,19 @@ detail["expiries"]，由 checkin_service.register_expiry 进过期提醒（没�
   meoo        Meoo 秒悟：entitlement/get 取积分余额与逐笔发放（每日首登 / 邀请 / 订阅，带到期日）
   tokenharbor Token Harbor：dashboard 页面 HTML 里读 Free allowance 已用百分比（余额按剩余百分比记）
   river       River AI：billing/account 取美元余额（WorkOS 会话 Cookie 直连；不做令牌兑换，见类注释）
-  xiaohuanxiong 办公小浣熊：points/v1/balance 取积分余额与四桶构成（只读；签到要阿里云滑块验证码，不代领）
+  xiaohuanxiong 办公小浣熊：points/v1/balance 取积分余额与四桶构成；每日积分走客户端那条路
+              （setting_info 判今日是否已到账 → 未到账才 POST desktop/v1/login/points/grant，幂等）
   lingxi      WPS 灵犀：tasks 判签到状态（claimed / available）+ credits/balance 灵点余额与资源包；
               available 才 POST tasks/daily_check_in/claim?date=YYYY-MM-DD（先查再领，幂等）
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import math
 import re
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
@@ -652,16 +657,25 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
     本机浏览器实测（2026-12-22，Chrome / Edge 的真实会话）：Cookie 里是 `raccoon_token`（JWT，payload owner_type=visitors）；
     只带访客会话调接口 → HTTP 404 {"biz_code":"PERMISSION_VISITOR_NO_PERMIT","code":200512,"message":"visitor_no_permit_error"}，
     按未登录处理；Cookie 名兼容旧名 `xhx_token`。
-    每日签到是两步（daily-claim/prepare → daily-claim），第二步要阿里云滑块 captcha_param；本适配器只读、不代领。
+    每日积分走客户端那条路（2026-12-23，AIcivilization/dsh-checkin-all MIT）：GET office/v3/setting_info 的
+    daily_point_claim 判今日状态 → 未到账才 POST desktop/v1/login/points/grant（空 body，幂等，granted 表示本次领到）。
+    网页端每日签到是两步（points/v2/daily-claim/prepare → daily-claim），第二步强制阿里云滑块 captcha_param，
+    不做也不绕过。
     """
 
     platform_key = "xiaohuanxiong"
     platform_name = "办公小浣熊"
+    capabilities = ("probe", "checkin", "balance")
     cookie_label = "office.xiaohuanxiong.com 的登录会话（含 raccoon_token）"
     login_hint = "请重新登录 office.xiaohuanxiong.com 后更新 Cookie"
-    checkin_message = "办公小浣熊每日签到需要阿里云滑块验证码，本适配器只读、不代领（请到网页端手动领取）"
+    checkin_message = "办公小浣熊每日积分走登录发放（desktop/v1/login/points/grant），需要账号会话"
     BASE = "https://xiaohuanxiong.com"
     HOME = "https://office.xiaohuanxiong.com/home"
+    SETTING_PATH = "/api/web/office/v3/setting_info"
+    SETTING_ORG_PATH = "/api/web/org/user/office/v1/setting_info"
+    GRANT_PATH = "/api/web/desktop/v1/login/points/grant"
+    CLIENT_VERSION = "v1.3.3"          # 桌面客户端版本头（官方带 v 前缀）
+    DAILY_POINTS_FALLBACK = 300        # 免费版每日额度；只在响应没带积分数时兜底
     _AUTH_CODES = ("200001", "200003")
 
     def prepare(self) -> None:
@@ -671,13 +685,46 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
             raise CredentialError("缺少 raccoon_token（office.xiaohuanxiong.com 登录会话的 Cookie 里那一段）")
         self.token = token
         self.auth_file = pick(self.cred, "authFile")
+        identity = str(pick(self.cred, "office_identity") or "").strip()
+        # 团队 / 企业号走 org 版 setting_info；personal 与空值都按个人号处理
+        self.org_code = "" if identity.lower() in ("", "personal") else identity
+        self.device_id = str(pick(self.cred, "device_id", "deviceId") or "").strip() or self._derived_device_id()
+
+    def _derived_device_id(self) -> str:
+        """每账号独立派生的客户端设备号（领取 / 心跳接口要求带一个稳定值）。
+
+        用令牌 JWT 的 iss + sub（同一账号恒定）派生 UUID；读不出 JWT 时按令牌摘要稳定派生。
+        不读取、不修改任何系统设备标识。"""
+        seed = ""
+        parts = str(self.token or "").split(".")
+        if len(parts) == 3:
+            try:
+                raw = parts[1] + "=" * (-len(parts[1]) % 4)
+                claims = json.loads(base64.urlsafe_b64decode(raw))
+                if isinstance(claims, dict):
+                    seed = f"{claims.get('iss', '')}:{claims.get('sub', '')}".strip(":")
+            except Exception:
+                seed = ""
+        if not seed or seed == ":":
+            seed = hashlib.sha256(str(self.token or "").encode("utf-8")).hexdigest()[:24]
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, "aicontrol:xiaohuanxiong:" + seed))
 
     def _headers(self) -> dict:
         return {"Accept": "application/json, text/plain, */*", "Authorization": f"Bearer {self.token}",
                 "X-Raccoon-Language": "zh", "Referer": self.HOME, "User-Agent": UA}
 
-    def _get(self, path: str):
-        return self.send("GET", self.BASE + path, self._headers())
+    def _client_headers(self, platform: str) -> dict:
+        """官方 web / 桌面客户端形状的请求头（X-Client-Platform / X-Client-Version / X-Client-Device-ID）。"""
+        headers = self._headers()
+        headers.update({"X-Client-Platform": platform, "X-Client-Version": self.CLIENT_VERSION,
+                        "X-Client-Device-ID": self.device_id, "Origin": self.BASE,
+                        "X-Raccoon-Language": "zh"})
+        if self.org_code:
+            headers["X-Org-Code"] = self.org_code
+        return headers
+
+    def _get(self, path: str, headers: dict | None = None):
+        return self.send("GET", self.BASE + path, headers or self._headers())
 
     def _sync_from_client(self) -> bool:
         """桌面客户端自己续期了：从它落盘的 auth.json 重读同一账号的 Bearer（只读文件，不刷新网络）。"""
@@ -702,11 +749,14 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         self.credential_update = update
         return True
 
-    def _fetch(self, path: str):
-        """GET + 解包；会话失效时先试客户端落盘的新令牌，再判定失败。"""
-        data, error, lost, code = self._unpack(self._get(path))
+    def _fetch(self, path: str, headers_fn=None):
+        """GET + 解包；会话失效时先试客户端落盘的新令牌，再判定失败。
+
+        headers_fn 是可调用对象（每次重试都重新构造，令牌同步后才能带上新的 Authorization）。"""
+        build = headers_fn or self._headers
+        data, error, lost, code = self._unpack(self._get(path, build()))
         if lost and self._sync_from_client():
-            data, error, lost, code = self._unpack(self._get(path))
+            data, error, lost, code = self._unpack(self._get(path, build()))
         return data, error, lost, code
 
     def _unpack(self, reply):
@@ -771,6 +821,72 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         message = (f"余额查询成功：积分 {value:g}（每日 {buckets['daily']:g} / 每月 {buckets['monthly']:g} / "
                    f"奖励 {buckets['reward']:g} / 加油包 {buckets['topup']:g}）")
         return AdapterResult(result="ok", points_before=points, points_after=points, message=message, detail=detail)
+
+    # ---- 每日积分（客户端那条路）
+    def checkin(self) -> AdapterResult:
+        """每日积分：先读 setting_info 判今日是否已到账，未到账才 POST desktop/v1/login/points/grant。
+
+        事实来源：AIcivilization/dsh-checkin-all（MIT）lib/providers/xiaohuanxiong.js：
+          GET  /api/web/office/v3/setting_info → data.daily_point_claim {enabled, status, points}
+          POST /api/web/desktop/v1/login/points/grant（空 body；X-Client-Platform: desktop-windows /
+               X-Client-Version / X-Client-Device-ID）→ data.granted（true 本次领到 / false 今日已领，幂等）
+        网页端那条 /api/web/points/v2/daily-claim 强制阿里云滑块 captcha_param（10router 对真账号实测），
+        不做、也不绕过；能看到的是客户端登录发放这条路。
+        """
+        return self._guard(self._checkin)
+
+    def _daily_state(self):
+        """返回 (状态 dict, 错误结果 | None)：{enabled, claimed, status, points}。"""
+        path = self.SETTING_ORG_PATH if self.org_code else self.SETTING_PATH
+        data, error, lost, code = self._fetch(path, lambda: self._client_headers("web"))
+        if lost:
+            return None, self._lost(error, code or "401")
+        if error:
+            return None, AdapterResult(result="failed", code="failed", message=error)
+        raw = data.get("daily_point_claim")
+        if not isinstance(raw, dict):
+            return None, AdapterResult(result="failed", code="no_daily_claim",
+                                       message="办公小浣熊 setting_info 里没有 daily_point_claim（上游结构可能变化）")
+        enabled = raw.get("enabled") is not False
+        status = str(raw.get("status") or "").strip().lower()
+        points = _num(raw.get("points")) or 0.0
+        return {"enabled": enabled, "claimed": enabled and status == "claimed",
+                "status": status, "points": points}, None
+
+    def _checkin(self) -> AdapterResult:
+        state, error = self._daily_state()
+        if error is not None:
+            return error
+        detail = {"status": state["status"], "points": state["points"]}
+        if not state["enabled"]:
+            return AdapterResult(result="inactive", code="daily_claim_disabled",
+                                 message="该账号未开放每日积分领取（daily_point_claim.enabled=false）", detail=detail)
+        if state["claimed"]:
+            return self._with_balance(AdapterResult(result="already", message="今日每日积分已到账（已领取）", detail=detail))
+        if self.dry_run:
+            return AdapterResult(result="dry_run", message="dry_run：今日每日积分未到账，未发起领取", detail=detail)
+        reply = self.send("POST", self.BASE + self.GRANT_PATH, self._client_headers("desktop-windows"), {})
+        data, error, lost, code = self._unpack(reply)
+        if lost and self._sync_from_client():
+            reply = self.send("POST", self.BASE + self.GRANT_PATH, self._client_headers("desktop-windows"), {})
+            data, error, lost, code = self._unpack(reply)
+        if lost:
+            return self._lost(error, code or "401")
+        if error:
+            return AdapterResult(result="failed", code=code or "failed", message=error)
+        granted = data.get("granted") is True
+        points = _num(data.get("points"))
+        popup = data.get("popup") if isinstance(data.get("popup"), dict) else {}
+        if points is None:
+            points = _num(popup.get("points"))
+        if points is None and granted:
+            points = state["points"] or float(self.DAILY_POINTS_FALLBACK)
+        detail.update(granted=granted, points=points or 0.0)
+        if not granted:
+            # 幂等：今天已经领过了（比如客户端登录时自己领过），不是失败
+            return self._with_balance(AdapterResult(result="already", message="今日每日积分已领取（幂等）", detail=detail))
+        return self._with_balance(AdapterResult(result="ok", gained_points=int(round(points or 0)),
+                                                message=f"签到成功（每日积分 +{(points or 0):g}）", detail=detail))
 
 
 # ---------------------------------------------------------------- WPS 灵犀（签到 + 余额）

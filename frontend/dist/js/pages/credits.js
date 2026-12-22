@@ -5,8 +5,25 @@ let _creditsSel = null;           // 选中的账号 id
 let _creditsChannel = 'all';      // 平台通道筛选：all / platform key
 let _creditsQuery = '';           // 账号搜索
 let _creditsLedgerAll = false;    // 本地流水：false 只看当前账号，true 看全部账号
+let _creditsTrendDays = 30;       // 余额趋势窗口：7 / 14 / 30 天
+let _creditsTrendScope = 'all';   // 余额趋势范围：all 全站 / one 当前选中账号
+let _creditsEcalDay = null;       // 到期日历展开的日期（距今天数，0 = 今天）
+let _creditsLedgerType = 'all';   // 本地流水类型筛选
+let _creditsLedgerTime = 'all';   // 本地流水时间筛选：all / 7 / 30 / 90
+let _creditsLedgerQ = '';         // 本地流水关键字
+let _creditsLedgerLimit = 50;     // 本地流水显示条数（「显示更多」每次 +50）
 let _creditsDetailCache = { days: null, at: 0, map: null };   // 切换账号不重复打平台接口（点「刷新」清空）
+let _creditsOverviewCache = { at: 0, data: null };            // 5 个总览接口的短时缓存（筛选账号 / 切天数不重复请求）
+let _creditsTrendCache = {};                                   // 余额趋势按 范围|账号|天数 缓存
+let _creditsDetailJob = null;                                  // 正在进行的平台实时积分读取（同一批账号不重复发）
+let _creditsAutoSel = null;                                    // 加载中自动选中的账号：实时数据读完后重新按「优先读取成功」挑
 const CREDITS_CACHE_MS = 15000;
+const CREDITS_OVERVIEW_MS = 20000;
+const CREDITS_TREND_MS = 60000;
+const CREDITS_LEDGER_PAGE = 50;
+// 类型标签对齐后端权威映射：notifier._LEDGER_LABEL + 动作名（runner._save 以动作名为 reason）
+const CREDITS_REASON = { signin: ['accent', '签到'], growth: ['ok', '成长中心'], claim: ['accent', '任务奖励'],
+  lottery: ['orange', '抽奖'], task: ['accent', '任务'], expire: ['red', '过期'], adjust: ['gray', '余额校准'] };
 const RP_PACKAGE_TYPE = { grant_point: '发放积分', event_bonus: '活动奖励', subscription: '订阅',
   user_quota: '套餐额度', addon_quota: '加量包' };   // user_quota / addon_quota：Qoder 的套餐额度与加量包
 const RP_SOURCE = { login_bonus: '每日签到', daily_login_grant: '每日登录赠送',
@@ -14,9 +31,38 @@ const RP_SOURCE = { login_bonus: '每日签到', daily_login_grant: '每日登�
 const RP_CHANGE_TYPE = { reward: '奖励', free_grant: '免费发放' };
 const CR_CHANNEL = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击', browser: '浏览器' };
 
-function creditsRefresh() {
+function creditsClearCaches() {
   _creditsDetailCache = { days: null, at: 0, map: null };
+  _creditsOverviewCache = { at: 0, data: null };
+  _creditsTrendCache = {};
+  _creditsDetailJob = null;
+  _creditsAutoSel = null;
+}
+function creditsRefresh() {
+  creditsClearCaches();
   return render('credits');
+}
+// 平台实时积分读取慢（单账号最慢 10~20 秒）：先渲染页面，读完写缓存并刷新一次
+function creditsRunDetails(accts, days) {
+  if (_creditsDetailJob && _creditsDetailJob.days === days) return _creditsDetailJob.promise;
+  const job = { days, promise: null };
+  job.promise = Promise.all(accts.map(async a => {
+    try { return { a, r: await API.accountPoints(a.id, days) }; }
+    catch (err) { return { a, r: { ok: false, supported: true, error: err.message } }; }
+  })).then(details => {
+    if (_creditsDetailJob !== job) return details;          // 已被新的请求（换天数 / 点刷新）取代
+    _creditsDetailJob = null;
+    _creditsDetailCache = { days, at: Date.now(), map: new Map(details.map(x => [x.a.id, x.r])) };
+    if (_creditsSel === _creditsAutoSel) _creditsSel = null;   // 自动选中的不算数，读完重新挑首选账号
+    _creditsAutoSel = null;
+    if (current === 'credits' && _creditsDays === days) render('credits');
+    return details;
+  }, () => {
+    if (_creditsDetailJob === job) _creditsDetailJob = null;
+    return [];
+  });
+  _creditsDetailJob = job;
+  return job.promise;
 }
 function rpNum(v) { const n = Number(v); return v === null || v === undefined || v === '' || !Number.isFinite(n) ? null : n; }
 function rpFmt(v) { const n = rpNum(v); return n === null ? '—' : String(Math.round(n * 100) / 100); }
@@ -138,7 +184,8 @@ function creditsAccountRow(x, selectedId) {
   const { a, r } = x;
   const real = r && r.supported && r.ok;
   const pts = real ? rpFmt(r.balance.points_exact ?? r.balance.points) : (a.points_after ?? 0);
-  const source = real ? '平台实时' : (a.balance_source === 'snapshot' ? '本地快照' : (a.balance_source === 'ledger' ? '本地记账' : '暂无记录'));
+  const source = real ? '平台实时' : (x.pending && !r ? '读取中…'
+    : (a.balance_source === 'snapshot' ? '本地快照' : (a.balance_source === 'ledger' ? '本地记账' : '暂无记录')));
   const status = a.status === 'expired' ? tag('no_session') : a.status === 'restricted' ? tag('restricted')
     : a.status === 'active' ? '' : tag('none', '已停用');
   return `<button type="button" class="pts-account-row${a.id === selectedId ? ' active' : ''}"
@@ -170,16 +217,20 @@ function creditsChannelSwitch(a) {
 function creditsSelectedCard(x) {
   const { a, r } = x;
   const detailOk = r && r.supported && r.ok;
-  const sourceTag = !r || !r.supported ? tag('gray', '仅本地记录')
+  const pending = !!x.pending && !r;            // 平台实时积分还在读：先给占位，读完自动刷新
+  const sourceTag = pending ? tag('gray', '读取中…')
+    : !r || !r.supported ? tag('gray', '仅本地记录')
     : detailOk ? tag('ok', '平台真实数据') : tag('orange', '平台读取失败');
   const daysCtl = [7, 30, 90].map(d => `<button class="chip chip-btn${d === _creditsDays ? ' active' : ''}" type="button"
       data-act="credits-days" data-arg="${d}">${d} 天</button>`).join('');
-  const realHtml = !r || !r.supported
-    ? `<p class="hint">${Icon('coins', 14)} ${esc((r && r.message) || '这个平台暂未提供平台真实积分明细，下面显示本地记录。')}</p>`
-    : realPointsBody(a, r);
+  const realHtml = pending
+    ? `<p class="hint">${Icon('refresh', 14)} 正在读取平台实时积分，读完会自动刷新。</p>`
+    : !r || !r.supported
+      ? `<p class="hint">${Icon('coins', 14)} ${esc((r && r.message) || '这个平台暂未提供平台真实积分明细，下面显示本地记录。')}</p>`
+      : realPointsBody(a, r);
   const latest = (a.success_list || [])[0];
   return `<div class="card pts-detail">
-    <div class="card-h" style="align-items:flex-start;flex-wrap:wrap;gap:8px">
+    <div class="card-h cr-h" style="align-items:flex-start;flex-wrap:wrap;gap:8px">
       <div class="pts-detail-title">${avatar(a.alias, a.platform)}
         <div><h2><span data-i18n-skip>${esc(a.alias)}</span>${a.status !== 'active' ? ' ' + tag(a.status) : ''}</h2>
           <small class="pts-uname"${a.username ? ' data-i18n-skip' : ''}>${a.username ? '@' + esc(a.username) : '用户名未获取'}</small>
@@ -202,7 +253,7 @@ function creditsSelectedCard(x) {
       </div>
       ${creditsChannelSwitch(a)}
       <div class="section-h" style="margin-top:4px"><span>平台真实积分</span>
-        <span class="card-hint">${detailOk ? '来自平台接口 · 实时' : (!r || !r.supported ? '该平台暂未提供平台明细接口' : '平台读取失败')}</span></div>
+        <span class="card-hint">${detailOk ? '来自平台接口 · 实时' : (pending ? '读取中…' : (!r || !r.supported ? '该平台暂未提供平台明细接口' : '平台读取失败'))}</span></div>
       ${realHtml}
       <div class="section-h" style="margin-top:14px"><span>本地记录概览</span>
         <span class="card-hint">来自本机签到与流水（账号 #${a.id}，不是平台实时值）</span></div>
@@ -218,6 +269,33 @@ function creditsSelectedCard(x) {
 
 // ---------------------------------------------------------------- F30 分平台概览 / 每日进出 / 到期日历
 const pfNum = n => Number(n || 0).toLocaleString('zh-CN');
+function crPctText(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  return n >= 10 ? String(Math.round(n)) : String(Math.round(n * 10) / 10);
+}
+function crSigned(n) { const v = Number(n) || 0; return `${v >= 0 ? '+' : '-'}${pfNum(Math.abs(v))}`; }
+function crIsoDay(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function crDayOffset(off) { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate() + off); }
+
+// 总览 4 接口短时缓存：切换筛选 / 搜索不重复打接口；「刷新」按钮清空
+async function creditsOverview() {
+  const hit = _creditsOverviewCache;
+  if (hit.data && Date.now() - hit.at < CREDITS_OVERVIEW_MS) return hit.data;
+  const [ledgerAll, expAll, acctsAll, pf] = await Promise.all([API.ledger(), API.expiries(), API.accounts(), API.creditPlatforms(30)]);
+  const data = { ledgerAll, expAll, acctsAll, pf };
+  _creditsOverviewCache = { at: Date.now(), data };
+  return data;
+}
+// 余额趋势：范围 all 传 null（全站合计），one 传当前选中账号；按 范围|账号|天数 缓存 60 秒
+async function creditsTrendData(scope, accountId, days) {
+  const key = `${scope}|${accountId || ''}|${days}`;
+  const hit = _creditsTrendCache[key];
+  if (hit && Date.now() - hit.at < CREDITS_TREND_MS) return hit.data;
+  const data = await API.creditTrend(scope === 'one' ? accountId : null, days);
+  _creditsTrendCache[key] = { at: Date.now(), data };
+  return data;
+}
 
 function creditsPlatformCards(pf) {
   if (!pf.platforms.length) return emptyBlock('还没有真实账号的积分数据：添加账号或跑一次「刷新余额」后会出现在这里', 'coins');
@@ -233,7 +311,7 @@ function creditsPlatformCards(pf) {
 
 // 每天两根柱：上半是获得的，下半是消耗的，各自按自己的最大值缩放（两边量级差得多时才都看得见）
 function creditsDailyBars(tr) {
-  const pts = tr.points || [];
+  const pts = (tr && tr.points) || [];
   if (!pts.some(p => p.gained || p.spent)) return emptyBlock('还没有积分流水', 'coins');
   const maxIn = Math.max(1, ...pts.map(p => p.gained)), maxOut = Math.max(1, ...pts.map(p => p.spent));
   const sumIn = pts.reduce((s, p) => s + p.gained, 0), sumOut = pts.reduce((s, p) => s + p.spent, 0);
@@ -245,31 +323,269 @@ function creditsDailyBars(tr) {
       <span class="muted">按本地记账流水，不是平台逐笔流水</span></div>`;
 }
 
-function creditsExpiryCalendar(exp) {
-  const byDay = new Map();
-  for (const x of exp) {
-    const offset = Math.max(0, x.days_left);          // 已过期待标记的并入今天
-    if (offset > 59) continue;
-    const hit = byDay.get(offset) || { points: 0, who: [] };
-    hit.points += x.points;
-    hit.who.push(`${x.alias}（${pfNum(x.points)}）`);
-    byDay.set(offset, hit);
+// ---- 第一批改版：Hero / 快过期专区 / 余额构成 / 流水筛选 ----
+function crExpStats(exp) {
+  const up = exp.filter(x => Number(x.days_left) >= 0);
+  const expired = exp.filter(x => Number(x.days_left) < 0);
+  const sum = arr => arr.reduce((s, x) => s + Number(x.points || 0), 0);
+  const in30 = up.filter(x => x.days_left <= 30), in7 = up.filter(x => x.days_left <= 7);
+  return { up, expired, in30, in7, s30: sum(in30), c30: in30.length, s7: sum(in7), c7: in7.length,
+    notified: exp.filter(x => Object.keys(x.notified_flags || {}).length).length };
+}
+// 到期未知：平台积分包里 expire_at 为空且还有剩余的（来自已拉取的账号详情，不新增请求）
+function crUnknownExpiry(details) {
+  let pkgs = 0, points = 0;
+  for (const x of details) {
+    const r = x.r;
+    if (!r || !r.supported || !r.ok) continue;
+    for (const p of (r.packages || [])) {
+      const left = Number(p.left || 0);
+      if (left > 0 && !p.expire_at) { pkgs += 1; points += left; }
+    }
   }
-  if (!byDay.size) return emptyBlock('未来 60 天没有会过期的积分', 'clock');
-  const max = Math.max(...[...byDay.values()].map(v => v.points));
+  return { pkgs, points };
+}
+function crNoteText(x) {
+  if (!x.note) return '—';
+  if (x.reason === 'signin') return `签到奖励 · ${x.note}`;
+  if (x.reason === 'lottery') return x.note.replace('->', ' · ');
+  return x.note;
+}
+function crHeroCard(label, ico, tone, value, sub, extra = '') {
+  return `<div class="card stat cr-hero-card">
+    <div class="stat-top"><span class="stat-label">${label}</span><span class="stat-ico ${tone}">${Icon(ico, 16)}</span></div>
+    <div class="stat-value">${value}</div>
+    <div class="stat-sub">${sub}</div>
+    ${extra ? `<div class="cr-hero-extra">${extra}</div>` : ''}
+  </div>`;
+}
+
+// 快过期排行（按平台）：横向进度条，点击筛该平台账号
+function crExpRanking(exp, pf, acctMap) {
+  const up = exp.filter(x => Number(x.days_left) >= 0 && Number(x.days_left) <= 30);
+  if (!up.length) return emptyBlock('30 天内没有即将过期的积分', 'clock');
+  const map = new Map();
+  for (const x of up) {
+    // /api/credits/expiries 里的 platform 是显示名（如 Trae CN），筛选要用的平台 key 从账号表取
+    const key = (acctMap && acctMap.get(x.account_id) && acctMap.get(x.account_id).platform) || x.platform || 'unknown';
+    const hit = map.get(key) || { key, name: x.platform || x.platform_name || key, points: 0, count: 0, soonest: x.expire_at };
+    hit.points += Number(x.points || 0);
+    hit.count += 1;
+    if (x.expire_at && (!hit.soonest || x.expire_at < hit.soonest)) hit.soonest = x.expire_at;
+    map.set(key, hit);
+  }
+  const pfMap = new Map((pf.platforms || []).map(p => [p.key, p]));
+  const rows = [...map.values()].sort((a, b) => b.points - a.points);
+  const max = Math.max(...rows.map(r => r.points), 1);
+  return `<div class="cr-rank">${rows.map(r => {
+    const bal = Number((pfMap.get(r.key) || {}).balance || 0);
+    const share = bal > 0 ? `${crPctText(r.points / bal * 100)}%` : '—';
+    const w = Math.max(4, Math.round(r.points / max * 100));
+    const active = _creditsChannel === r.key;
+    return `<button type="button" class="cr-rank-row${active ? ' active' : ''}" data-act="credits-channel-tab"
+        data-arg="${esc(r.key)}" aria-pressed="${active}" title="只看 ${esc(r.name)} 的账号">
+      <span class="cr-rank-head"><b>${esc(r.name)}</b><small>${r.count} 笔 · 最近 ${esc(r.soonest || '—')}</small></span>
+      <span class="cr-rank-bar"><i style="width:${w}%"></i></span>
+      <span class="cr-rank-val"><b>${pfNum(r.points)}</b><small>占平台余额 ${share}</small></span>
+    </button>`;
+  }).join('')}</div>`;
+}
+
+// 每笔过期条目的剩余时间进度条（按 60 天窗口示意）
+function crExpiringList(exp) {
+  const items = exp.filter(x => Number(x.days_left) >= 0 && Number(x.days_left) <= 60)
+    .sort((a, b) => a.days_left - b.days_left || b.points - a.points);
+  if (!items.length) return emptyBlock('未来 60 天没有会过期的积分', 'clock');
+  const rows = items.map(x => {
+    const left = Math.max(0, Math.min(60, Number(x.days_left)));
+    const w = Math.max(3, Math.round(left / 60 * 100));
+    const tone = x.days_left <= 7 ? 'var(--danger)' : x.days_left <= 30 ? 'var(--warn)' : 'var(--accent)';
+    const flags = Object.keys(x.notified_flags || {}).length;
+    return `<div class="cr-exp-row">
+      <div class="cr-exp-main">
+        <div class="cr-exp-title"><b data-i18n-skip>${esc(x.alias)}</b>
+          <span class="muted">${esc(x.platform_name || x.platform)}</span>
+          ${x.estimated ? tag('orange', '规则估算') : tag('accent', '平台上报')}
+          ${flags ? `<span class="chip">${Icon('bell', 12)}已提醒</span>` : ''}</div>
+        <div class="cr-prog" title="剩余 ${x.days_left} 天（按 60 天窗口示意）"><i style="width:${w}%;background:${tone}"></i></div>
+        <div class="cr-exp-meta"><span>到期 ${esc(x.expire_at)}</span><span>剩余 ${x.days_left} 天</span><span class="muted">按 60 天窗口示意</span></div>
+      </div>
+      <div class="cr-exp-pts"><b>${pfNum(x.points)}</b><small>积分</small></div>
+    </div>`;
+  }).join('');
+  return `<div class="cr-exp-list">${rows}</div>
+    <p class="hint">按 60 天窗口示意剩余时间：条越长表示离到期越远，不是平台承诺的总有效期。</p>`;
+}
+
+function crEcalByOff(exp) {
+  const byOff = new Map();
+  for (const x of exp) {
+    const off = Number(x.days_left);
+    if (!(off >= 0) || off > 59) continue;      // 已过期的单独提示，不混进「今天」格
+    const hit = byOff.get(off) || { points: 0, items: [] };
+    hit.points += Number(x.points || 0);
+    hit.items.push(x);
+    byOff.set(off, hit);
+  }
+  return byOff;
+}
+
+function creditsExpiryCalendar(exp, byOff) {
+  if (!byOff.size) return emptyBlock('未来 60 天没有会过期的积分', 'clock');
+  const max = Math.max(1, ...[...byOff.values()].map(v => v.points));
   const now = new Date();
   const cells = Array.from({ length: 60 }, (_, offset) => {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset), hit = byDay.get(offset);
-    const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-    const tone = hit ? (offset <= 7 ? 'red' : offset <= 30 ? 'orange' : 'later') : '', depth = hit ? Math.max(1, Math.ceil(hit.points / max * 3)) : 0;
-    return `<span class="ecal-day${tone ? ` ${tone} d${depth}` : ''}${offset === 0 ? ' today' : ''}${d.getDate() === 1 ? ' month' : ''}"
-      title="${iso}：${hit ? `${pfNum(hit.points)} 积分过期 · ${esc(hit.who.slice(0, 3).join('、'))}${hit.who.length > 3 ? ' 等' : ''}` : '没有过期'}">${d.getDate()}</span>`;
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset), hit = byOff.get(offset);
+    const iso = crIsoDay(d);
+    const tone = hit ? (offset <= 7 ? 'red' : offset <= 30 ? 'orange' : 'later') : '';
+    const depth = hit ? Math.max(1, Math.ceil(hit.points / max * 3)) : 0;
+    const active = _creditsEcalDay === offset;
+    const who = hit ? hit.items.slice(0, 3).map(x => `${x.alias}（${pfNum(x.points)}）`).join('、') + (hit.items.length > 3 ? ' 等' : '') : '';
+    const tip = `${iso}：${hit ? `${pfNum(hit.points)} 积分过期 · ${who}` : '没有过期'}`;
+    return `<button type="button" class="ecal-day${tone ? ` ${tone}` : ''}${depth ? ` d${depth}` : ''}${offset === 0 ? ' today' : ''}${d.getDate() === 1 ? ' month' : ''}${active ? ' active' : ''}"
+      data-act="credits-ecal-day" data-arg="${offset}" aria-pressed="${active}" title="${esc(tip)}">${d.getDate()}</button>`;
   }).join('');
   return `<div class="ecal">${cells}</div>
     <div class="pf-legend"><span>从今天起 60 天，格子里是几号</span>
       <span><i class="sw" style="background:var(--danger)"></i>7 天内</span><span><i class="sw" style="background:var(--warn)"></i>8–30 天</span>
       <span><i class="sw" style="background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)"></i>31–60 天</span>
-      <span class="muted">悬停看当天有哪些账号的积分过期</span></div>`;
+      <span class="muted">点某一天在下面展开当天到期的积分</span></div>`;
+}
+
+function crEcalDetail(byOff) {
+  if (_creditsEcalDay === null || _creditsEcalDay === undefined) {
+    return `<p class="hint cr-ecal-hint">点日历里任意一天，查看当天到期的积分条目</p>`;
+  }
+  const off = _creditsEcalDay;
+  const iso = crIsoDay(crDayOffset(off));
+  const hit = byOff.get(off);
+  const head = `<div class="section-h cr-ecal-detail-h"><span>${iso}</span><span class="card-hint">${hit ? `${hit.items.length} 笔` : '没有到期积分'}</span></div>`;
+  if (!hit) return `<div class="cr-ecal-detail">${head}<p class="hint">这一天没有到期的积分</p></div>`;
+  const rows = hit.items.slice().sort((a, b) => b.points - a.points).map(x => {
+    const flags = Object.keys(x.notified_flags || {}).length;
+    return `<div class="cr-ecal-row">
+      <div class="cell-person">${avatar(x.alias, x.platform)}<div><b data-i18n-skip>${esc(x.alias)}</b><small>${esc(x.platform_name || x.platform)} · 到期 ${esc(x.expire_at)}</small></div></div>
+      <div class="cr-ecal-tags">${x.estimated ? tag('orange', '规则估算') : tag('accent', '平台上报')}${flags ? `<span class="chip">${Icon('bell', 12)}已提醒</span>` : '<span class="chip">未提醒</span>'}</div>
+      <div class="cr-ecal-pts"><b>${pfNum(x.points)}</b><small>积分</small></div>
+    </div>`;
+  }).join('');
+  return `<div class="cr-ecal-detail">${head}<div class="cr-ecal-rows">${rows}</div></div>`;
+}
+
+// 已过期但尚未标记为过期（days_left < 0）：单独提示，不混进今天格子，也不在 24h 倒计时里
+function crExpiredBanner(expired) {
+  if (!expired || !expired.length) return '';
+  const pts = expired.reduce((s, x) => s + Number(x.points || 0), 0);
+  const rows = expired.slice().sort((a, b) => a.days_left - b.days_left).map(x => `<div class="cr-expired-row">
+      <span data-i18n-skip>${esc(x.alias)}</span>
+      <small>${esc(x.platform_name || x.platform)} · ${esc(x.expire_at)}</small>
+      <span class="chip orange">已过 ${Math.abs(x.days_left)} 天</span>
+      <b>${pfNum(x.points)}</b><small>积分</small>
+    </div>`).join('');
+  return `<div class="cr-expired-bar" role="note">${Icon('alert', 14)}
+    <div class="cr-expired-main">
+      <div><b>已过期但尚未标记：</b>${expired.length} 笔 · ${pfNum(pts)} 积分</div>
+      <div class="hint">这些积分已过到期日但状态仍未标记为已过期，不在 24 小时倒计时里；下次「过期检查」会把它们标为已过期。</div>
+      <div class="cr-expired-rows">${rows}</div>
+    </div>
+  </div>`;
+}
+
+// 过期口径拆分：平台上报 / 规则估算 / 到期未知
+function crExpSourceCard(exp, unknown, notified) {
+  const rep = exp.filter(x => !x.estimated && Number(x.days_left) >= 0);
+  const est = exp.filter(x => x.estimated && Number(x.days_left) >= 0);
+  const expiredCount = exp.filter(x => Number(x.days_left) < 0).length;
+  const sum = arr => arr.reduce((s, x) => s + Number(x.points || 0), 0);
+  return `<div class="card">
+    <div class="card-h cr-h"><span class="card-title">过期口径拆分</span>
+      <span class="card-hint">计划到期不代表平台已确认 · 余额未知账号不计入占比</span></div>
+    <div class="card-b">
+      <div class="cr-src-grid">
+        <div class="cr-src"><small>平台上报</small><b>${pfNum(sum(rep))}</b>
+          <span>${rep.length} 笔 · 平台确认的到期日</span></div>
+        <div class="cr-src"><small>规则估算</small><b>${pfNum(sum(est))}</b>
+          <span>${est.length} 笔 · 按平台积分时效规则估算</span></div>
+        <div class="cr-src"><small>到期未知</small><b>${pfNum(unknown.points)}</b>
+          <span>${unknown.pkgs} 个积分包 · 平台未提供到期日</span></div>
+      </div>
+      <p class="hint"><span>已发送提醒 ${notified} 笔（同一笔积分只提醒一次）</span>${expiredCount ? ` · <span>另有 ${expiredCount} 笔已过期未标记</span>` : ''}</p>
+    </div>
+  </div>`;
+}
+
+// 平台余额构成：100% 堆叠条 + 图例；余额未知不参与占比分母，用灰段示意
+function crBalanceMix(pf) {
+  const total = Number(pf.total.balance || 0);
+  const totalAcc = Number(pf.total.accounts || 0);
+  const unknown = Number(pf.total.unknown || 0);
+  if (!(total > 0) && !unknown) return emptyBlock('还没有各平台的余额快照', 'coins');
+  const rows = (pf.platforms || []).filter(p => Number(p.balance || 0) > 0)
+    .sort((a, b) => Number(b.balance) - Number(a.balance));
+  if (total <= 0) {
+    return `<p class="hint">已知余额合计为 0 或全部未知；${unknown} 个账号余额未知。</p>`;
+  }
+  const top = rows.slice(0, 6), rest = rows.slice(6);
+  const segs = top.map((p, i) => ({ key: p.key, name: p.name, balance: Number(p.balance), cls: 'cr-seg-' + (i + 1) }));
+  if (rest.length) {
+    segs.push({ key: '', name: '其他', balance: rest.reduce((s, p) => s + Number(p.balance || 0), 0),
+      cls: 'cr-seg-other', other: true });
+  }
+  const unknownShare = unknown > 0 ? Math.min(25, Math.max(4, Math.round(unknown / Math.max(1, totalAcc) * 100))) : 0;
+  const knownShare = 100 - unknownShare;
+  const bar = segs.map(sg => {
+    const w = (sg.balance / total * knownShare).toFixed(2);
+    const pct = crPctText(sg.balance / total * 100) + '%';
+    const label = `${sg.name} ${pfNum(sg.balance)}（${pct}）`;
+    return sg.key
+      ? `<button type="button" class="cr-mix-seg ${sg.cls}" style="width:${w}%" data-act="credits-channel-tab"
+          data-arg="${esc(sg.key)}" title="${esc(label)}" aria-label="${esc(label)}"></button>`
+      : `<span class="cr-mix-seg ${sg.cls}" style="width:${w}%" title="${esc(label)}"></span>`;
+  }).join('') + (unknownShare
+    ? `<span class="cr-mix-seg cr-seg-unknown" style="width:${unknownShare}%" title="余额未知 ${unknown} 个账号（仅示意，不参与占比）"></span>` : '');
+  const legend = segs.map(sg => {
+    const pct = crPctText(sg.balance / total * 100) + '%';
+    const inner = `<i class="cr-mix-sw ${sg.cls}"></i><span>${esc(sg.name)}</span><b>${pfNum(sg.balance)}</b><small>${pct}</small>`;
+    return sg.key
+      ? `<button type="button" class="cr-mix-leg${_creditsChannel === sg.key ? ' active' : ''}" data-act="credits-channel-tab" data-arg="${esc(sg.key)}">${inner}</button>`
+      : `<span class="cr-mix-leg">${inner}</span>`;
+  }).join('') + (unknownShare
+    ? `<span class="cr-mix-leg cr-mix-leg-unknown"><i class="cr-mix-sw cr-seg-unknown"></i><span>余额未知</span><b>${unknown} 个账号</b><small>不计入占比</small></span>` : '');
+  return `<div class="cr-mix-bar" role="img" aria-label="平台余额构成">${bar}</div>
+    <div class="cr-mix-legend">${legend}</div>
+    <p class="hint">按已知余额合计占比；余额未知的账号不计入分母，灰段仅为示意。</p>`;
+}
+
+// 本地流水筛选：类型 / 时间 / 关键字；返回 { rows, total, shown }
+function crLedgerReasonTypes(ledger) {
+  const fixed = ['signin', 'growth', 'claim', 'lottery', 'adjust'];
+  const keys = [...fixed];
+  for (const x of ledger) {
+    const r = x.reason || '';
+    if (r && !keys.includes(r)) keys.push(r);
+  }
+  return keys.map(key => ({ key, name: (CREDITS_REASON[key] || ['gray', key])[1] }));
+}
+function crLedgerView(ledger, acctMap) {
+  let rows = _creditsLedgerAll ? ledger.slice() : ledger.filter(x => x.account_id === _creditsSel);
+  if (_creditsLedgerType !== 'all') rows = rows.filter(x => (x.reason || '') === _creditsLedgerType);
+  if (_creditsLedgerTime !== 'all') {
+    const days = Number(_creditsLedgerTime) || 30;
+    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (days - 1));
+    const cutoff = crIsoDay(d);
+    rows = rows.filter(x => String(x.ts || '').slice(0, 10) >= cutoff);
+  }
+  const q = (_creditsLedgerQ || '').trim().toLowerCase();
+  if (q) {
+    rows = rows.filter(x => {
+      const a = acctMap.get(x.account_id);
+      const label = (CREDITS_REASON[x.reason] || [null, x.reason || ''])[1];
+      return [a && a.alias, a && a.username, a && (a.platform_name || a.platform), label,
+        x.reason, crNoteText(x), x.ref_id, '#' + x.account_id]
+        .some(v => String(v || '').toLowerCase().includes(q));
+    });
+  }
+  return { rows, total: rows.length, shown: rows.slice(0, _creditsLedgerLimit) };
 }
 
 // 「24 小时内即将到期」：把最紧急的积分单独置顶展示。
@@ -306,13 +622,13 @@ function creditsUrgentCard(exp) {
   } else {
     const next = (exp || []).map(x => ({ ...x, _end: new Date(x.expire_at + 'T23:59:59').getTime() }))
       .filter(x => x._end > Date.now()).sort((a, b) => a._end - b._end)[0];
-    body = `<div class="ue-empty">未来 24 小时内没有即将过期的积分${next ? `；下一笔是 <b data-i18n-skip>${esc(next.alias)}</b>（${esc(next.platform)}）的 <b>${pfNum(next.points)}</b> 积分，${esc(next.expire_at)} 到期（${next.days_left} 天后）` : ''}</div>`;
+    body = `<div class="ue-empty">未来 24 小时内没有即将过期的积分${next ? `；下一笔是 <b data-i18n-skip>${esc(next.alias)}</b>（${esc(next.platform_name || next.platform)}）的 <b>${pfNum(next.points)}</b> 积分，${esc(next.expire_at)} 到期（${next.days_left} 天后）` : ''}</div>`;
   }
   const hint = urgent.length
     ? `${urgent.length} 笔 · 合计 ${pfNum(total)} 积分 · 平台只返回到期日（无时分秒），倒计时按到期日当天结束估算`
     : '平台只返回到期日（无时分秒），倒计时按到期日当天结束估算';
   return `<div class="card ue-card">
-    <div class="card-h"><span class="card-title">24 小时内即将到期</span>
+    <div class="card-h cr-h"><span class="card-title">24 小时内即将到期</span>
       <span class="card-hint">${hint}</span></div>
     <div class="card-b">${body}</div>
   </div>`;
@@ -326,25 +642,26 @@ function crTickCountdowns() {
 setInterval(crTickCountdowns, 1000);
 
 async function pageCredits() {
-  const [ledgerAll, expAll, acctsAll, pf, daily] = await Promise.all([API.ledger(), API.expiries(), API.accounts(),
-    API.creditPlatforms(30), API.creditTrend(null, 30)]);
+  const ov = await creditsOverview();
   // 只要真实账号：演示账号（mock 凭据）及它们的本地记录不进入积分中心
-  const accts = (acctsAll || []).filter(a => !a.demo);
-  const demoIds = new Set((acctsAll || []).filter(a => a.demo).map(a => a.id));
-  const ledger = (ledgerAll || []).filter(x => !demoIds.has(x.account_id));
-  const exp = (expAll || []).filter(x => !demoIds.has(x.account_id));
+  const accts = (ov.acctsAll || []).filter(a => !a.demo);
+  const demoIds = new Set((ov.acctsAll || []).filter(a => a.demo).map(a => a.id));
+  const ledger = (ov.ledgerAll || []).filter(x => !demoIds.has(x.account_id));
+  const exp = (ov.expAll || []).filter(x => !demoIds.has(x.account_id));
+  const pf = ov.pf;
   const cached = _creditsDetailCache;
   const fresh = cached.map && cached.days === _creditsDays && Date.now() - cached.at < CREDITS_CACHE_MS
     && accts.every(a => cached.map.has(a.id)) && cached.map.size === accts.length;
   let details;
+  let pending = false;
   if (fresh) {
     details = accts.map(a => ({ a, r: cached.map.get(a.id) }));
   } else {
-    details = await Promise.all(accts.map(async a => {
-      try { return { a, r: await API.accountPoints(a.id, _creditsDays) }; }
-      catch (err) { return { a, r: { ok: false, supported: true, error: err.message } }; }
-    }));
-    _creditsDetailCache = { days: _creditsDays, at: Date.now(), map: new Map(details.map(x => [x.a.id, x.r])) };
+    // 不等全部平台实时积分：先用上次结果 / 本地快照把页面渲染出来，读完自动刷新
+    const stale = cached.map && cached.days === _creditsDays ? cached.map : null;
+    pending = accts.length > 0;
+    details = accts.map(a => ({ a, r: stale ? (stale.get(a.id) || null) : null, pending }));
+    if (pending) creditsRunDetails(accts, _creditsDays);
   }
   // 平台通道（按账号的平台分组）
   const channels = [];
@@ -366,23 +683,129 @@ async function pageCredits() {
   if (_creditsSel === null || !filtered.some(x => x.a.id === _creditsSel)) {
     const preferred = filtered.find(x => x.r && x.r.ok && x.r.supported) || filtered[0];
     _creditsSel = preferred ? preferred.a.id : null;
+    if (pending && _creditsSel !== null) _creditsAutoSel = _creditsSel;
   }
   const selected = details.find(x => x.a.id === _creditsSel) || null;
   const acctMap = new Map(accts.map(a => [a.id, a]));
+
+  // 余额趋势：范围默认全站，可切当前账号；7 / 14 / 30 天
+  const trendScope = _creditsTrendScope === 'one' && selected ? 'one' : 'all';
+  const trendAcct = trendScope === 'one' ? selected.a.id : null;
+  let trend = null, trend30 = null, trendErr = '';
+  try {
+    trend = await creditsTrendData(trendScope, trendAcct, _creditsTrendDays);
+    trend30 = _creditsTrendDays === 30 ? trend : await creditsTrendData(trendScope, trendAcct, 30);
+  } catch (err) { trendErr = err.message || '加载失败'; }
+
+  const st = crExpStats(exp);
+  const urgent = creditsUrgent(exp);
+  const urgentTotal = urgent.reduce((s, x) => s + Number(x.points || 0), 0);
+  const knownBalance = Number(pf.total.balance || 0);
+  const expirePct = knownBalance > 0 ? st.s30 / knownBalance * 100 : null;
+  const unknownExp = crUnknownExpiry(details);
+  const t30 = trend30 && !trend30.empty ? trend30 : null;
+  const netChange = t30 && t30.change !== null && t30.change !== undefined ? Number(t30.change) : null;
+  const netSub = t30
+    ? `<span>有快照 ${t30.coverage.observed}/${t30.coverage.days} 天</span> · <span>首末快照差</span>`
+    : (trendErr ? '趋势加载失败' : '还没有余额快照');
+  const netValue = netChange === null ? '—'
+    : `<span class="${netChange >= 0 ? 'pos' : 'neg'}">${crSigned(netChange)}</span>`;
+  const netExtra = t30 && t30.points.some(p => p.observed) ? Charts.sparkline(t30.points) : '';
+
+  const hero = `<div class="cr-hero">
+    ${crHeroCard('已知余额合计', 'coins', 'accent', pfNum(knownBalance),
+      `<span>${pf.total.accounts} 个真实账号</span>${pf.total.unknown ? ` · <span>${pf.total.unknown} 个账号余额未知</span>` : ''} · <span>余额取最近快照</span>`)}
+    ${crHeroCard('近 30 天净增', 'dashboard', 'ok', netValue, netSub, netExtra)}
+    ${crHeroCard('30 天内将过期', 'clock', 'warn',
+      `<span class="${st.s7 ? 'danger-text' : ''}">${pfNum(st.s30)}</span>`,
+      `<span>${st.c30} 笔</span>${expirePct === null ? '' : ` · <span>占已知余额 ${crPctText(expirePct)}%</span>`} · <span>7 天内 ${pfNum(st.s7)}</span>`)}
+    ${crHeroCard('24 小时内即将到期', 'bell', 'warn',
+      urgent.length ? `${urgent.length} 笔` : '无',
+      urgent.length
+        ? `<span>${pfNum(urgentTotal)} 积分</span> · <span>最近到期 <b data-ue-end="${urgent[0]._end}">${esc(crFmtLeft(urgent[0].seconds_left))}</b></span>`
+        : '未来 24 小时内没有即将过期的积分',
+      urgent.length ? `<a class="btn sm ghost cr-hero-link" href="#cr-urgent">${Icon('clock', 12)}查看明细</a>` : '')}
+  </div>`;
+
+  const trendDaysCtl = [7, 14, 30].map(d => `<button class="chip chip-btn${d === _creditsTrendDays ? ' active' : ''}" type="button"
+      data-act="credits-trend-days" data-arg="${d}">${d} 天</button>`).join('');
+  const trendScopeCtl = `<button class="chip chip-btn${trendScope === 'all' ? ' active' : ''}" type="button"
+      data-act="credits-trend-scope" data-arg="all">全站</button>
+    <button class="chip chip-btn${trendScope === 'one' ? ' active' : ''}" type="button"
+      data-act="credits-trend-scope" data-arg="one"${selected ? '' : ' disabled title="先在下面选中一个账号"'}>当前账号</button>`;
+  let trendBody;
+  if (trendErr) {
+    trendBody = emptyBlock(`趋势数据加载失败：${trendErr}`, 'alert');
+  } else if (!trend || trend.empty) {
+    trendBody = `${emptyBlock('这段时间还没有余额快照：签到或刷新余额后每天会记录一次', 'coins')}
+      <div class="cr-empty-actions"><button class="btn sm" type="button" data-act="refresh-credits">${Icon('refresh', 12)}去刷新余额</button></div>`;
+  } else {
+    const sums = trend.points.reduce((s, p) => ({ g: s.g + Number(p.gained || 0), o: s.o + Number(p.spent || 0) }), { g: 0, o: 0 });
+    const ledgerNet = sums.g - sums.o;
+    trendBody = `${Charts.line(trend.points, { ariaLabel: '余额趋势' })}
+      <div class="pf-legend cr-trend-meta">
+        <span><span>近 ${trend.days} 天获得</span> <b class="pos">+${pfNum(sums.g)}</b></span>
+        <span>消耗 <b class="neg">-${pfNum(sums.o)}</b></span>
+        <span>记账净额 <b class="${ledgerNet >= 0 ? 'pos' : 'neg'}">${crSigned(ledgerNet)}</b></span>
+        <span class="muted"><span>有快照 ${trend.coverage.observed}/${trend.coverage.days} 天</span></span>
+      </div>
+      <p class="hint cr-trend-note">实线 / 圆点：当天有余额快照；虚线：当天没有快照，沿用上一次快照。${trend.change === null || trend.change === undefined ? '' : `<span class="cr-note-diff">区间首末快照差 ${crSigned(trend.change)}</span>`}</p>`;
+  }
+  const trendCard = `<div class="card cr-trend-card">
+    <div class="card-h cr-h"><span class="card-title">余额趋势</span>
+      <span class="card-hint">余额取本地快照，虚线表示当天没有新快照</span>
+      <span class="card-h-actions cr-ctl">${trendDaysCtl}<span class="cr-ctl-sep"></span>${trendScopeCtl}</span></div>
+    <div class="card-b">${trendBody}
+      <div class="section-h" style="margin-top:14px"><span>近 ${trend ? trend.days : _creditsTrendDays} 天每日积分进出</span>
+        <span class="card-hint">本地记账流水的获得与消耗</span></div>
+      ${creditsDailyBars(trend || { points: [] })}
+    </div>
+  </div>`;
+
+  const riskCol = `<div class="cr-risk-col">
+    <div id="cr-urgent">${creditsUrgentCard(exp)}</div>
+    <div class="card">
+      <div class="card-h cr-h"><span class="card-title">即将过期排行 · 按平台</span>
+        <span class="card-hint">30 天内将过期 · 点一行只看该平台账号</span></div>
+      <div class="card-b">${crExpRanking(exp, pf, acctMap)}</div>
+    </div>
+    ${crExpSourceCard(exp, unknownExp, st.notified)}
+  </div>`;
+
+  const byOff = crEcalByOff(exp);
+  const calendarCard = `<div class="card">
+    <div class="card-h cr-h"><span class="card-title">到期日历 · 未来 60 天</span>
+      <span class="card-hint">颜色越深将过期的积分越多 · 红 ≤ 7 天，橙 ≤ 30 天 · 点格子看当天明细</span></div>
+    <div class="card-b">
+      ${crExpiredBanner(st.expired)}
+      ${creditsExpiryCalendar(exp, byOff)}
+      ${crEcalDetail(byOff)}
+    </div>
+  </div>`;
+  const expiringCard = `<div class="card">
+    <div class="card-h cr-h"><span class="card-title">将过期积分 · 剩余时间</span>
+      <span class="card-hint">进度条按 60 天窗口示意剩余时间，不是平台承诺的总有效期</span></div>
+    <div class="card-b">${crExpiringList(exp)}</div>
+  </div>`;
 
   const tabs = [{ key: 'all', name: '全部通道', count: details.length }, ...channels].map(ch =>
     `<button type="button" class="pts-tab${_creditsChannel === ch.key ? ' active' : ''}" data-act="credits-channel-tab"
       data-arg="${esc(ch.key)}">${esc(ch.name)}<span>${ch.count}</span></button>`).join('');
 
-  const sum = days => exp.filter(x => x.days_left <= days).reduce((s, x) => s + x.points, 0);
-  const notified = exp.filter(x => Object.keys(x.notified_flags || {}).length).length;
-  const REASON = { signin: ['accent', '签到'], lottery: ['orange', '抽奖'], task: ['accent', '任务'], expire: ['red', '过期'], adjust: ['gray', '调整'] };
-  const noteText = x => !x.note ? '—'
-    : x.reason === 'signin' ? `签到奖励 · ${x.note}`
-    : x.reason === 'lottery' ? x.note.replace('->', ' · ')
-    : x.note;
-  const ledgerRows = (_creditsLedgerAll ? ledger : ledger.filter(x => x.account_id === _creditsSel)).map(x => {
-    const [cls, name] = REASON[x.reason] || ['gray', x.reason];
+  const ledgerScopeCtl = selected ? `
+    <button class="chip chip-btn${!_creditsLedgerAll ? ' active' : ''}" type="button" data-act="credits-ledger-scope" data-arg="one">仅 ${esc(selected.a.alias)}</button>
+    <button class="chip chip-btn${_creditsLedgerAll ? ' active' : ''}" type="button" data-act="credits-ledger-scope" data-arg="all">全部账号</button>` : '';
+
+  const reasonTypes = crLedgerReasonTypes(ledger);
+  const lv = crLedgerView(ledger, acctMap);
+  const typeChips = [{ key: 'all', name: '全部' }, ...reasonTypes].map(t =>
+    `<button class="chip chip-btn${_creditsLedgerType === t.key ? ' active' : ''}" type="button"
+      data-act="credits-ledger-type" data-arg="${esc(t.key)}">${esc(t.name)}</button>`).join('');
+  const timeChips = [['7', '近 7 天'], ['30', '近 30 天'], ['90', '近 90 天'], ['all', '全部时间']].map(([v, label]) =>
+    `<button class="chip chip-btn${_creditsLedgerTime === v ? ' active' : ''}" type="button"
+      data-act="credits-ledger-time" data-arg="${v}">${label}</button>`).join('');
+  const ledgerRows = lv.shown.map(x => {
+    const [cls, name] = CREDITS_REASON[x.reason] || ['gray', x.reason];
     const a = acctMap.get(x.account_id);
     const acct = a ? `<div class="cell-person">${avatar(a.alias, a.platform)}<div><b data-i18n-skip>${esc(a.alias)}</b>
         <small>${esc(a.platform_name || a.platform)} · #${a.id}</small></div></div>`
@@ -390,16 +813,18 @@ async function pageCredits() {
     return `<tr>
       <td class="num muted">${fmtDT(x.ts)}</td>
       <td>${acct}</td>
-      <td>${esc(noteText(x))}</td>
+      <td>${esc(crNoteText(x))}</td>
       <td>${tag(cls, name)}</td>
       <td class="${x.change >= 0 ? 'pos' : 'neg'}">${x.change >= 0 ? '+' : ''}${x.change}</td>
       <td class="num">${x.balance_after}</td>
     </tr>`;
   }).join('');
+  const ledgerFiltered = _creditsLedgerType !== 'all' || _creditsLedgerTime !== 'all' || !!(_creditsLedgerQ || '').trim();
+  const ledgerBody = ledgerRows || emptyRow(6, ledgerFiltered ? '没有符合筛选条件的流水' : '暂无流水');
 
-  const tone = lv => (lv === 'red' ? 'var(--danger)' : lv === 'orange' ? 'var(--warn)' : 'var(--text)');
+  const tone = lvl => (lvl === 'red' ? 'var(--danger)' : lvl === 'orange' ? 'var(--warn)' : 'var(--text)');
   const erows = exp.map(x => `<tr>
-      <td><div class="cell-person">${avatar(x.alias, x.platform)}<div><b data-i18n-skip>${esc(x.alias)}</b><small>${esc(x.platform)}</small></div></div></td>
+      <td><div class="cell-person">${avatar(x.alias, x.platform)}<div><b data-i18n-skip>${esc(x.alias)}</b><small>${esc(x.platform_name || x.platform)}</small></div></div></td>
       <td class="num" style="font-weight:600;color:${tone(x.level)}">${x.points}</td>
       <td class="num muted">${x.expire_at}${x.estimated ? `<span class="chip" style="margin-left:6px" title="平台没报过期日，按该平台公开的积分时效规则估算">估算</span>` : ''}</td>
       <td>${tag(x.level, x.days_left + ' 天')}</td>
@@ -407,39 +832,33 @@ async function pageCredits() {
     </tr>`).join('');
   const estimated = exp.filter(x => x.estimated).length;
   const selName = selected ? `账号 #${selected.a.id} ${selected.a.alias}` : '全部账号';
-  const scopeCtl = selected ? `
-    <button class="chip chip-btn${!_creditsLedgerAll ? ' active' : ''}" type="button" data-act="credits-ledger-scope" data-arg="one">仅 ${esc(selected.a.alias)}</button>
-    <button class="chip chip-btn${_creditsLedgerAll ? ' active' : ''}" type="button" data-act="credits-ledger-scope" data-arg="all">全部账号</button>` : '';
-  const urgentCount = creditsUrgent(exp).length;
 
-  return `
-    <div class="stats three">
-      ${statCard('30 天内将过期', 'coins', 'warn', sum(30), `${exp.length} 笔${urgentCount ? ` · 24 小时内 ${urgentCount} 笔` : ''}`, false)}
-      ${statCard('7 天内将过期', 'clock', 'warn', sum(7), `${exp.filter(x => x.days_left <= 7).length} 笔`, sum(7) > 0)}
-      ${statCard('已发送提醒', 'bell', 'accent', notified, '同一笔积分只提醒一次', false)}
-      ${creditsUrgentCard(exp)}
+  const pendingNotice = pending
+    ? `<div class="card cr-pending" role="status"><p class="hint">${Icon('refresh', 14)} 正在向平台读取 ${accts.length} 个账号的实时积分（部分账号可能要十几秒），页面先显示本地快照，读完后会自动刷新。</p></div>`
+    : '';
+
+  const html = `
+    ${pendingNotice}${hero}
+    <div class="cr-main-grid">${trendCard}${riskCol}</div>
+    <div class="cr-two">${calendarCard}${expiringCard}</div>
+    <div class="card">
+      <div class="card-h cr-h"><span class="card-title">平台余额构成</span>
+        <span class="card-hint">按已知余额合计占比 · 点一段只看该平台账号 · 余额未知的账号不参与占比</span></div>
+      <div class="card-b">${crBalanceMix(pf)}</div>
     </div>
     <div class="card">
-      <div class="card-h"><span class="card-title">分平台概览</span>
+      <div class="card-h cr-h"><span class="card-title">分平台概览</span>
         <span class="card-hint">点卡片只看该平台的账号 · ${pf.total.accounts} 个真实账号，已知余额合计 ${pfNum(pf.total.balance)}${pf.total.unknown ? `（${pf.total.unknown} 个账号余额未知）` : ''}</span></div>
       <div class="card-b">${creditsPlatformCards(pf)}</div>
     </div>
-    <div class="cr-two">
-      <div class="card"><div class="card-h"><span class="card-title">近 ${daily.days} 天每日积分进出</span>
-        <span class="card-hint">本地记账流水的获得与消耗</span></div>
-        <div class="card-b">${creditsDailyBars(daily)}</div></div>
-      <div class="card"><div class="card-h"><span class="card-title">到期日历 · 未来 60 天</span>
-        <span class="card-hint">颜色越深将过期的积分越多 · 红 ≤ 7 天，橙 ≤ 30 天</span></div>
-        <div class="card-b">${creditsExpiryCalendar(exp)}</div></div>
-    </div>
     <div class="card">
-      <div class="card-h"><span class="card-title">平台通道</span>
+      <div class="card-h cr-h"><span class="card-title">平台通道</span>
         <span class="card-hint">切换通道筛选账号 · 当前 ${accts.length} 个真实账号（演示数据不显示）</span></div>
       <div class="card-b" style="padding-top:10px"><div class="pts-channel-tabs">${tabs}</div></div>
     </div>
     <div class="pts-workspace">
       <div class="card pts-side">
-        <div class="card-h" style="padding:12px 14px"><span class="card-title">账号列表</span>
+        <div class="card-h cr-h" style="padding:12px 14px"><span class="card-title">账号列表</span>
           <span class="card-hint">${filtered.length}/${details.length}</span></div>
         <div class="card-b pts-side-body">
           <input id="credits-search" class="pts-search" type="search" placeholder="搜索账号名称 / 平台 / #ID…"
@@ -449,24 +868,38 @@ async function pageCredits() {
       </div>
       ${selected ? creditsSelectedCard(selected) : `<div class="card"><div class="card-b">${emptyBlock('还没有真实账号：先在「账号详情」页添加或从本机客户端导入', 'user')}</div></div>`}
     </div>
-    <div class="card">
-      <div class="card-h"><span class="card-title">本地记账流水 · ${esc(selName)}</span>
-        <span class="card-hint">签到 / 抽奖 / 余额校准的本地记录（不是平台逐笔流水）</span>
-        <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">${scopeCtl}
+    <div class="card" id="cr-ledger">
+      <div class="card-h cr-h"><span class="card-title">本地记账流水 · ${esc(selName)}</span>
+        <span class="card-hint">签到 / 成长 / 任务奖励 / 抽奖 / 余额校准的本地记录（不是平台逐笔流水；最多取最近 500 条）</span>
+        <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">${ledgerScopeCtl}
           <button class="btn sm" data-act="export-ledger-csv">${Icon('send', 13)}导出 CSV</button></span></div>
-      <div class="card-b" style="padding-top:8px"><div class="table-wrap"><table>
-        <thead><tr><th>时间</th><th>账号</th><th>说明</th><th>类型</th><th>变动</th><th>余额</th></tr></thead>
-        <tbody>${ledgerRows || emptyRow(6, '暂无流水')}</tbody>
-      </table></div></div>
+      <div class="card-b" style="padding-top:8px">
+        <div class="cr-filters">
+          <div class="cr-filter-row"><span class="cr-filter-label">类型</span>${typeChips}</div>
+          <div class="cr-filter-row"><span class="cr-filter-label">时间</span>${timeChips}</div>
+          <div class="cr-filter-row"><span class="cr-filter-label">搜索</span>
+            <input id="credits-ledger-q" class="pts-search cr-ledger-q" type="search" placeholder="搜索账号 / 说明…"
+              value="${esc(_creditsLedgerQ)}" aria-label="搜索流水"></div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>时间</th><th>账号</th><th>说明</th><th>类型</th><th>变动</th><th>余额</th></tr></thead>
+          <tbody>${ledgerBody}</tbody>
+        </table></div>
+        <div class="cr-ledger-foot">
+          <span class="hint">共 ${lv.total} 条 · 已显示 ${lv.shown.length} 条（基于最近 500 条本地流水）</span>
+          ${lv.total > lv.shown.length ? `<button class="btn sm" type="button" data-act="credits-ledger-more">显示更多（还有 ${lv.total - lv.shown.length} 条）</button>` : ''}
+        </div>
+      </div>
     </div>
     <div class="card">
-      <div class="card-h"><span class="card-title">过期清单（全部账号）</span><span class="card-hint">红色 ≤ 7 天 · 橙色 ≤ 30 天${estimated ? ` · ${estimated} 笔为规则估算` : ''}</span>
+      <div class="card-h cr-h"><span class="card-title">过期清单（全部账号）</span><span class="card-hint">红色 ≤ 7 天 · 橙色 ≤ 30 天${estimated ? ` · ${estimated} 笔为规则估算` : ''}</span>
         <span class="card-h-actions"><button class="btn sm ghost" data-act="export-checkins-csv">${Icon('send', 13)}导出签到记录 CSV</button></span></div>
       <div class="card-b" style="padding-top:8px"><div class="table-wrap"><table>
         <thead><tr><th>账号</th><th>积分</th><th>过期日</th><th>剩余</th><th>通知</th></tr></thead>
         <tbody>${erows || emptyRow(5, '暂无过期积分')}</tbody>
       </table></div></div>
     </div>`;
+  return { html, after: () => Charts.bind() };
 }
 
 async function creditsSetChannel(btn) {
@@ -475,7 +908,7 @@ async function creditsSetChannel(btn) {
   try {
     const r = await withLoading(btn, () => API.updateAccount(id, { channel }));
     toast(`账号「${r.alias}」签到通道已设为「${(r.channel_info && r.channel_info.label) || '自动'}」`);
-    _creditsDetailCache = { days: null, at: 0, map: null };
+    creditsClearCaches();
     await render('credits');
   } catch (err) { toast(err.message, 'err'); }
 }
@@ -490,7 +923,6 @@ function creditsRename(btn) {
       <button class="btn primary" data-act="credits-rename-save" data-id="${id}">${Icon('check', 14)}保存</button></div>`);
   setTimeout(() => { const el = document.getElementById('cr-alias'); if (el) { el.focus(); el.select(); } }, 20);
 }
-
 async function creditsSaveAlias(btn) {
   const id = +btn.dataset.id;
   const alias = (document.getElementById('cr-alias')?.value || '').trim();
@@ -499,6 +931,7 @@ async function creditsSaveAlias(btn) {
     await withLoading(btn, () => API.updateAccount(id, { alias }));
     toast('账号名称已修改');
     closeModal();
+    creditsClearCaches();
     await render('credits');
   } catch (err) { toast(err.message, 'err'); }
 }

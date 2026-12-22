@@ -439,7 +439,7 @@ def test_action_catalog(client):
     assert actions["growth"]["platforms"] == ["workbuddy"]
     assert actions["claim"]["platforms"] == ["doubao", "workbuddy"]
     assert actions["checkin"]["platforms"] == ["badazi", "codearts", "doubao", "lingxi", "loomy", "minimax", "qoder",
-                                                "trae", "workbuddy", "youdao", "zhipu"]
+                                                "trae", "workbuddy", "xiaohuanxiong", "youdao", "zhipu"]
     # 补签走的就是签到；抽奖看有没有启用的活动、过期检查是全局的：这两个不看适配器
     assert actions["reconcile"]["platforms"] == actions["checkin"]["platforms"]
     assert actions["lottery"]["platforms"] is None and actions["expire_check"]["platforms"] is None

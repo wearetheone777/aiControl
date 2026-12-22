@@ -23,7 +23,7 @@ import pytest
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from app.adapters import local, qoder, trae, workbuddy
+from app.adapters import badazi, local, qoder, trae, workbuddy
 from app.adapters.factory import get_adapter
 
 NOW = time.time()
@@ -113,6 +113,47 @@ def test_trae_international_edition_has_no_checkin():
     fake = Fake({})
     assert trae_adapter(fake, edition="intl").checkin().result == "inactive"
     assert fake.requests == []
+
+
+def test_trae_4014_syncs_current_client_account_and_checkins(monkeypatch):
+    """令牌被服务端判未认证（4014）时，先用本机 Trae 客户端同账号（uid 一致）的令牌同步，再正常签到。"""
+    stale = jwt(data={"id": "u1"}, exp=int(time.time()) + 3600)
+    fresh = jwt(data={"id": "u1"}, exp=int(time.time()) + 7200)
+    monkeypatch.setattr(local, "trae_storage_files", lambda: ["storage.json"])
+    monkeypatch.setattr(local, "read_trae", lambda path: {"token": fresh, "device_id": "9999999999999999",
+                                                          "edition": "cn", "refresh_token": "rfresh",
+                                                          "host": "https://api.trae.cn"})
+    fake = Fake({TRAE_STATUS: [(200, {"code": 4014, "enable": False, "checked_in": False}),
+                               (200, UNCHECKED), (200, CHECKED)],
+                 TRAE_CLAIM: [(200, {"code": 0, "data": {"points": 50}})],
+                 TRAE_ENTITLE: [(200, ENTITLE)]})
+    adapter = trae_adapter(fake, token=stale, uid="u1", refresh_token="")
+    res = adapter.checkin()
+    assert res.result == "ok" and res.gained_points == 50
+    assert adapter.credential_update["token"] == fresh
+    assert adapter.credential_update["device_id"] == "9999999999999999"
+    assert fake.headers(1)["authorization"] == f"Cloud-IDE-JWT {fresh}"
+    assert fake.headers(1)["x-device-id"] == "9999999999999999"
+
+
+def test_trae_4014_with_other_account_in_client_is_no_session(monkeypatch):
+    """客户端当前登录的是另一个账号（uid 不一致）时不能顶替；4014 要如实报登录失效，不再说成未开放签到。"""
+    stale = jwt(data={"id": "u1"}, exp=int(time.time()) + 3600)
+    other = jwt(data={"id": "u2"}, exp=int(time.time()) + 7200)
+    monkeypatch.setattr(local, "trae_storage_files", lambda: ["storage.json"])
+    monkeypatch.setattr(local, "read_trae", lambda path: {"token": other, "edition": "cn"})
+    fake = Fake({TRAE_STATUS: [(200, {"code": 4014, "enable": False, "checked_in": False})]})
+    adapter = trae_adapter(fake, token=stale, uid="u1", refresh_token="")
+    res = adapter.checkin()
+    assert (res.result, res.session_valid, res.code) == ("no_session", False, "4014")
+    assert adapter.token == stale and "未开放" not in res.message
+
+
+def test_trae_other_error_code_with_enable_false_is_failed_not_inactive():
+    fake = Fake({TRAE_STATUS: [(200, {"code": 5001, "enable": False, "checked_in": False, "message": "busy"})]})
+    res = trae_adapter(fake).checkin()
+    assert (res.result, res.code) == ("failed", "5001")
+    assert fake.paths() == [TRAE_STATUS[1]]
 
 
 def test_network_failure_is_retryable():
@@ -594,24 +635,63 @@ def dumate_adapter(fake, **cred):
     return get_adapter("badazi", credential=json.dumps({**DM_CRED, **cred}), transport=fake)
 
 
+DM_ISSUED = {"code": 0, "success": True, "result": {"hasIssued": True, "totalPoints": 2000, "signInDays": ["d1"]}}
+DM_OPEN_PAIR = [(200, DM_OPEN), (200, DM_OPEN)]          # 双端各读一次：网页端 + 客户端都未领
+DM_ISSUED_PAIR = [(200, DM_ISSUED), (200, DM_ISSUED)]
+
+
 def test_dumate_claim_reports_server_amount():
-    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})]})
+    # 双端各读一次状态 → 客户端形状头领取（+500，两端都变已领）→ 双端回查确认 → 余额
+    fake = Fake({DM_INFO: [*DM_OPEN_PAIR, *DM_ISSUED_PAIR],
+                 DM_CLAIM: [(200, {"code": 0, "success": True, "result": True})]})
     res = dumate_adapter(fake).checkin()
-    assert (res.result, res.gained_points) == ("ok", 500)
-    assert fake.paths() == [DM_INFO[1], DM_CLAIM[1], DM_QUOTA[1]]
-    assert fake.headers(1)["cookie"] == DM_CRED["cookie"] and fake.headers(1)["csrftoken"] == "csrf1"
+    assert (res.result, res.gained_points, res.detail["gained_source"]) == ("ok", 500, "server")
+    assert fake.paths() == [DM_INFO[1], DM_INFO[1], DM_CLAIM[1], DM_INFO[1], DM_INFO[1], DM_QUOTA[1]]
+    assert fake.headers(0)["x-dumate-client-type"] == "web"
+    assert fake.headers(1)["x-dumate-client-type"] == "desktop"
+    claim_headers = fake.headers(2)
+    assert claim_headers["x-dumate-client-type"] == "desktop"
+    assert claim_headers["dumate-version"] == badazi.DUMATE_VERSION
+    assert "qianfan-desktop-app/" in claim_headers["user-agent"]      # 410105 版本闸门认的桌面 UA
+    assert claim_headers["cookie"] == DM_CRED["cookie"] and claim_headers["csrftoken"] == "csrf1"
+    assert json.loads(fake.requests[2][4]) == {}
 
 
-def test_dumate_claim_without_amount_uses_documented_daily_points():
-    # 服务端有时只回 true：布尔不能当成 1 积分，按参考实现标注的每日 500 记
-    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": True})]})
+def test_dumate_claim_without_totals_uses_documented_daily_points():
+    # 服务端没回总积分（差值读不出来）：按平台标注的客户端那一端额度 300 兜底，布尔 true 不当积分
+    bare_open = {"code": 0, "success": True, "result": {"hasIssued": False}}
+    bare_issued = {"code": 0, "success": True, "result": {"hasIssued": True}}
+    fake = Fake({DM_INFO: [(200, bare_open), (200, bare_open), (200, bare_issued), (200, bare_issued)],
+                 DM_CLAIM: [(200, {"code": 0, "success": True, "result": True})]})
     res = dumate_adapter(fake).checkin()
-    assert (res.result, res.gained_points, res.detail["gained_source"]) == ("ok", 500, "documented_daily_points")
+    assert (res.result, res.gained_points, res.detail["gained_source"]) == ("ok", 300, "documented_daily_points")
+    assert res.detail["claimed_ends"] == ["desktop"]
 
 
-def test_dumate_skips_claim_when_already_issued():
-    fake = Fake({DM_INFO: [(200, {"code": 0, "success": True, "result": {"hasIssued": True}})]})
-    assert dumate_adapter(fake).checkin().result == "already"
+def test_dumate_skips_claim_when_both_ends_already_issued():
+    fake = Fake({DM_INFO: [(200, DM_ISSUED)]})
+    res = dumate_adapter(fake).checkin()
+    assert res.result == "already"
+    assert fake.paths() == [DM_INFO[1], DM_INFO[1], DM_QUOTA[1]]
+
+
+def test_dumate_probe_reports_both_ends():
+    web_issued = {"code": 0, "success": True, "result": {"hasIssued": True, "totalPoints": 11000, "signInDays": ["d1", "d2"]}}
+    fake = Fake({DM_INFO: [(200, web_issued), (200, DM_OPEN)]})
+    res = dumate_adapter(fake).probe()
+    assert res.result == "ok" and res.detail["issued_web"] is True and res.detail["issued_desktop"] is False
+    assert res.detail["today_checked_in"] is False and res.detail["login_bonus_total"] == 11000
+
+
+def test_dumate_claim_prefers_desktop_end_and_only_claims_pending():
+    # 网页端已领、客户端未领：只对客户端发一次写请求，不重复打网页端
+    web_issued = {"code": 0, "success": True, "result": {"hasIssued": True, "totalPoints": 1500}}
+    after = {"code": 0, "success": True, "result": {"hasIssued": True, "totalPoints": 1800}}
+    fake = Fake({DM_INFO: [(200, web_issued), (200, DM_OPEN), (200, after), (200, after)],
+                 DM_CLAIM: [(200, {"code": 0, "success": True, "result": True})]})
+    res = dumate_adapter(fake).checkin()
+    assert (res.result, res.gained_points, res.detail["claimed_ends"]) == ("ok", 300, ["desktop"])
+    assert fake.paths().count(DM_CLAIM[1]) == 1
 
 
 @pytest.mark.parametrize("reply", [(401, {}), (403, {}), (200, {"code": "Unauthorized"})])
@@ -622,9 +702,11 @@ def test_dumate_session_invalid(reply):
 
 
 def test_dumate_rechecks_after_failed_claim():
-    fake = Fake({DM_INFO: [(200, DM_OPEN), (200, {"code": 0, "success": True, "result": {"hasIssued": True}})],
+    # 领取接口报错但回查发现今天已经领到了（服务端幂等 / 并发领取）：按已到账记成功
+    fake = Fake({DM_INFO: [*DM_OPEN_PAIR, *DM_ISSUED_PAIR],
                  DM_CLAIM: [(500, {"success": False, "message": "server error"})]})
-    assert dumate_adapter(fake).checkin().result == "already"
+    res = dumate_adapter(fake).checkin()
+    assert res.result == "ok" and res.gained_points == 500
 
 
 def test_dumate_failed_claim_with_relogin_hint():
@@ -647,10 +729,37 @@ def test_dumate_reads_encrypted_cookie_jar_from_local_client(tmp_path, monkeypat
     (base / "auth.json").write_text(json.dumps({"cookies": b64(iv + sealed[-16:] + sealed[:-16])}), encoding="utf-8")
     cookie, csrf = local.read_dumate_cookies(str(base), confined=True)
     assert cookie == "BDUSS=abc; bce-user-info=\"csrf1\"" and csrf == "csrf1"
-    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})],
+    fake = Fake({DM_INFO: [*DM_OPEN_PAIR, *DM_ISSUED_PAIR],
+                 DM_CLAIM: [(200, {"code": 0, "success": True, "result": True})],
                  DM_QUOTA: [(200, DM_QUOTA_OK)]})
     res = get_adapter("badazi", credential=json.dumps({"local": True, "auth_dir": str(base)}), transport=fake).checkin()
     assert res.result == "ok"
+    # 客户端数据目录里的 device_id.json / channel_distributor 会进桌面形状头
+    claim_headers = fake.headers(fake.paths().index(DM_CLAIM[1]))
+    assert claim_headers["x-dumate-client-type"] == "desktop"
+
+
+def test_dumate_reads_device_id_and_channel_from_client_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    base = tmp_path / "qianfan-desktop-app"
+    (base / "qianfan_desk_xdg" / "data" / "sts").mkdir(parents=True)
+    (base / "qianfan_desk_xdg" / "data" / "sts" / "device_id.json").write_text(
+        json.dumps({"device_id": "1|windows.abc"}), encoding="utf-8")
+    (base / "channel_distributor").write_text("official", encoding="utf-8")
+    assert local.read_dumate_extras(str(base), confined=True) == {"device_id": "1|windows.abc", "channel": "official"}
+    other = tmp_path / "other"
+    other.mkdir()
+    assert local.read_dumate_extras(str(other), confined=True) == {}    # 客户端目录外不读
+
+
+def test_dumate_desktop_headers_carry_device_id_and_channel():
+    fake = Fake({DM_INFO: [*DM_OPEN_PAIR, *DM_ISSUED_PAIR],
+                 DM_CLAIM: [(200, {"code": 0, "success": True, "result": True})]})
+    res = dumate_adapter(fake, device_id="1|windows.abc", channel="official").checkin()
+    assert res.result == "ok"
+    headers = fake.headers(2)
+    assert headers["x-dumate-device-id"] == "1|windows.abc" and headers["x-dumate-channel"] == "official"
+    assert "x-dumate-device-id" not in fake.headers(0)         # 网页端那一支不带设备号
 
 
 def test_dumate_auth_dir_is_confined_to_client_dir(tmp_path, monkeypatch):
@@ -740,12 +849,13 @@ def test_dumate_balance_session_invalid():
 def test_dumate_checkin_refreshes_real_balance():
     quota = {"code": 0, "success": True, "result": {"totalPoints": 1000.0, "usedPoints": 123.45,
                                                     "incremental": [], "subscription": []}}
-    fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})],
+    fake = Fake({DM_INFO: [*DM_OPEN_PAIR, *DM_ISSUED_PAIR],
+                 DM_CLAIM: [(200, {"code": 0, "success": True, "result": True})],
                  DM_QUOTA: [(200, quota)]})
     res = dumate_adapter(fake).checkin()
     assert (res.result, res.gained_points, res.points_after) == ("ok", 500, 876)
     assert res.detail["points"] == 876 and res.detail["points_exact"] == 876.55
-    assert fake.paths() == [DM_INFO[1], DM_CLAIM[1], DM_QUOTA[1]]
+    assert fake.paths() == [DM_INFO[1], DM_INFO[1], DM_CLAIM[1], DM_INFO[1], DM_INFO[1], DM_QUOTA[1]]
 
 
 def test_dumate_already_refreshes_real_balance():
@@ -755,7 +865,7 @@ def test_dumate_already_refreshes_real_balance():
                  DM_QUOTA: [(200, quota)]})
     res = dumate_adapter(fake).checkin()
     assert res.result == "already" and res.points_after == 1500
-    assert fake.paths() == [DM_INFO[1], DM_QUOTA[1]]
+    assert fake.paths() == [DM_INFO[1], DM_INFO[1], DM_QUOTA[1]]
 
 
 DM_USAGE = ("GET", "/api/dumate/points/records/usage")

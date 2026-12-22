@@ -696,6 +696,18 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 恢复：用户 21:15:57 重新登录后，从 auth.json 重新导入 #38（accessToken fp a8ac0af0c6 与客户端一致、authFile 保留、状态 active）→ `probe_account(38)` ok「登录态正常，今日已签到」、余额 9023（1.49s）→ 签到 `already`（attempts 2）→ 客户端 auth.json mtime / 指纹均未变（后台未写客户端文件）。重启后端加载修复（health ok）。
     - 后续 / 未验证：MiniMax accessToken 有效 12h（本次到 2026-12-23 09:15:57）；到点前若客户端未续期，aiControl 将按设计报登录态失效（需打开 MiniMax Code 续期 / 重登后点「测试连接」恢复）。客户端托管续期只有回放验证，需观察下一个过期周期「客户端续期 → auth.json 同步」是否生效；真实领取成功路径（`claim_result=1`）仍未验证（今日已签）。
 
+133. **百度搭子 / Trae CN / 办公小浣熊 按官方客户端形状签到（第五十七轮，2026-12-23）**：
+    - 调研（GitHub 读源码确认协议与许可证）：wearetheone777/dumate2api（MIT，issue #30 真机 A/B：网页头 POST points/loginBonus 回 HTTP 200 + code 410105「您当前版本无法参加此活动」，换整套桌面头成功；单变量隔离全失败，必须成套）、AIcivilization/dsh-checkin-all（MIT，lib/providers/dumate.js 双端 X-Dumate-Client-Type + dumate-version + 桌面 UA；lib/providers/xiaohuanxiong.js 的 setting_info + desktop/v1/login/points/grant）、techysy/10router（NOASSERTION，只取事实：小浣熊网页端 points/v2/daily-claim 强制非空 captcha_param，空串/缺字段一律 HTTP 400 code 100000）、L0NE-6/Trae-AutoCheckin 与 ChenLun-dev/Trae-Checkin（MIT，4014 未认证 / enable 语义）。声明见 THIRD-PARTY-NOTICES.md。
+    - 百度搭子（`badazi.py`）：loginBonusInfo / loginBonus 改为按端带客户端形状头——web 带 `dumate-version: 1.0.0` + 桌面 UA；desktop 带 `dumate-version: 1.0.100` + `qianfan-desktop-app/1.0.100` UA，并从本机百度搭子数据目录读 `qianfan_desk_xdg/data/sts/device_id.json`（X-Dumate-Device-Id）与 `channel_distributor`（X-Dumate-Channel），读不到就不带、不生成设备号。状态双端各读一次，优先客户端那端领取并双端回查 `hasIssued`（领取接口对已领过的账号幂等），积分取 `totalPoints` 前后差值（读不到差值时兜底 200 / 300）。
+      - 真机 #36：客户端那端一次领取 **ok，+500**（totalPoints 11000 → 11500，login_bonus 累计 23 天），回查 web / desktop `hasIssued` 都为 true，余额 5998.78（total 18160，used 12161.22）。网页端那端单独领取回 410105（平台对网页端也加了版本闸门），所以客户端确认成功后不再补打网页端。
+    - Trae CN（`trae.py`）：`4014` 加入 AUTH_FAIL_CODES；鉴权失败先同步本机 Trae 客户端**同账号**（JWT `data.id` 一致，只读 storage.json）的令牌，再退回 refreshToken 续期；业务码非 0 时不再把 `enable=false` 说成「未开放签到」；`_probe` 明细带 `checkin_enabled`。
+      - 真机 #30（最好的权威157）：库内令牌被判 4014、refreshToken 也被拒 → 现在如实 `no_session / 4014` 提示重新登录（本机 Trae CN 客户端 12-22 起登录的是另一个账号「测飞的企鹅150」，uid 不一致不能顶替，同步逻辑拒绝换用）。
+      - 用本机 Trae CN 客户端当前账号的令牌（内存凭据，不写库、不轮换 refreshToken）实测 sync 路径 + 真实签到：**ok +50**（回查 checked_in 翻转，余额 2844）。该账号不在账号库里，未写进库。
+    - 办公小浣熊（`session_quota.py` `XiaoHuanXiongAdapter`）：capabilities 加 `checkin`；checkin = GET setting_info（`x-client-platform: web`、`X-Client-Version: v1.3.3`、`X-Client-Device-ID` 按 JWT iss+sub 派生的固定 UUID）→ `daily_point_claim` 已 claimed 直接 already → 未到账才 POST `/api/web/desktop/v1/login/points/grant`（`desktop-windows` 头，空 body）→ `data.granted=true` 记 ok、`false` 记 already（幂等）。网页端 `points/v2/daily-claim`（要阿里云滑块）不做、不绕过。
+      - 真机 #41（150手机）：setting_info `daily_point_claim={enabled:true,status:claimed,points:300}`（当天 00:00:54 的 300 每日积分已到账，bills 里 `daily_grant` 可查）→ checkin **already**、余额 12570；单独直连验证 grant 接口：HTTP 200 `{granted:false,popup:null}`（端点与头可用，幂等）。**未验证**：`granted=true` 的真实发放路径（今天已到账，需未领日再跑一次）。
+    - 测试：`tests/test_adapters.py`（百度搭子 6 项改写 + 4 项新增、Trae +3 项）、`tests/test_session_quota.py`（小浣熊 +5 项、new_two_registrations 改写）、`tests/test_tasks.py` 签到平台清单加 `xiaohuanxiong`；全量数字见 ITERATION.md 第 3 节。
+    - 没做 / 遗留：豆包 #37 的 710010702 仍是平台侧拒绝，没有可用的官方客户端身份头（现有浏览器点击通道保留）；`badazi.py` 的网页端那端单独领取仍会被平台以 410105 拒绝（不影响当天 500 到账）；Trae #30 需用户在 Trae 客户端重新登录该账号后再跑。
+
 ## 还没验证
 
 - 自动任务按点触发：2026-12-22 20:47 的启动补跑已实测（第 128 条，task_runs #14 / #15，run.log 两条摘要）；每天 08:00 / 12:30 的按点触发与 21:47 的补跑要等应用常驻运行时核对。通知渠道未配置，no_session / 过期预警通知均为 skipped。

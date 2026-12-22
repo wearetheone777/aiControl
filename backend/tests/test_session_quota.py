@@ -362,10 +362,79 @@ def test_xiaohuanxiong_auth_errors_and_missing_fields():
     # Cookie 里没有 raccoon_token 也不是 JWT → 凭据不可用
     res = make("xiaohuanxiong", Fake({}), cookie="theme=dark; foo=bar").probe()
     assert res.result == "failed" and res.code == "no_credential" and "raccoon_token" in res.message
-    # 只读：签到如实 unsupported 且不发请求
-    fake = Fake({})
+XHX_SET = ("GET", "/api/web/office/v3/setting_info")
+XHX_GRANT = ("POST", "/api/web/desktop/v1/login/points/grant")
+XHX_BAL_OK = {"code": 0, "data": {"available_points": 1300, "daily_points": 300, "monthly_points": 0,
+                                  "reward_points": 1000, "topup_points": 0}}
+
+
+def _xhx_setting(status="available", enabled=True, points=300):
+    return {"code": 0, "data": {"daily_point_claim": {"enabled": enabled, "status": status, "points": points}}}
+
+
+def test_xiaohuanxiong_checkin_already_when_daily_points_arrived():
+    """setting_info 的 daily_point_claim 已是 claimed：直接已签，不发领取写请求。"""
+    fake = Fake({XHX_SET: [(200, _xhx_setting("claimed"))], XHX_BAL: [(200, XHX_BAL_OK)]})
     res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").checkin()
-    assert res.result == "unsupported" and "验证码" in res.message and fake.requests == []
+    assert res.result == "already" and XHX_GRANT[1] not in fake.paths()
+    headers = fake.headers(0)
+    assert headers["x-client-platform"] == "web" and headers["x-client-version"] == "v1.3.3"
+    assert headers["x-client-device-id"] and headers["x-raccoon-language"] == "zh"
+
+
+def test_xiaohuanxiong_checkin_grants_daily_points_via_desktop_endpoint():
+    """未到账 → POST desktop/v1/login/points/grant（空 body，desktop-windows 形状）→ granted=true 记成功。"""
+    fake = Fake({XHX_SET: [(200, _xhx_setting())],
+                 XHX_GRANT: [(200, {"code": 0, "data": {"granted": True, "popup": {"points": 300}}})],
+                 XHX_BAL: [(200, XHX_BAL_OK)]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").checkin()
+    assert (res.result, res.gained_points, res.points_after) == ("ok", 300, 1300)
+    grant = fake.headers(1)
+    assert grant["x-client-platform"] == "desktop-windows" and grant["x-client-version"] == "v1.3.3"
+    assert grant["x-client-device-id"] == fake.headers(0)["x-client-device-id"]   # 同一账号设备号稳定
+    assert json.loads(fake.requests[1][4]) == {}
+    assert fake.paths() == [XHX_SET[1], XHX_GRANT[1], XHX_BAL[1]]
+
+
+def test_xiaohuanxiong_checkin_grant_is_idempotent_when_already_granted():
+    """grant 回 granted=false：今天已经发过了（客户端登录时自己领的），按已签到处理，不算失败。"""
+    fake = Fake({XHX_SET: [(200, _xhx_setting())],
+                 XHX_GRANT: [(200, {"code": 0, "data": {"granted": False, "popup": None}})],
+                 XHX_BAL: [(200, XHX_BAL_OK)]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").checkin()
+    assert res.result == "already" and res.detail["granted"] is False
+
+
+def test_xiaohuanxiong_checkin_disabled_and_dry_run_and_auth_lost():
+    fake = Fake({XHX_SET: [(200, _xhx_setting("available", enabled=False))]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").checkin()
+    assert res.result == "inactive" and XHX_GRANT[1] not in fake.paths()
+    fake = Fake({XHX_SET: [(200, _xhx_setting())]})
+    dry = get_adapter("xiaohuanxiong", credential=json.dumps({"cookie": "raccoon_token=x"}),
+                      transport=fake, dry_run=True).checkin()
+    assert dry.result == "dry_run" and XHX_GRANT[1] not in fake.paths()
+    lost = {"biz_code": "AUTH_AUTHORIZATION_VERIFY_FAILED", "code": 200003, "message": "authorization_verify_error"}
+    fake = Fake({XHX_SET: [(200, lost)]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").checkin()
+    assert (res.result, res.session_valid) == ("no_session", False)
+
+
+def test_xiaohuanxiong_device_id_is_derived_per_account_and_org_uses_org_endpoint():
+    tok_a = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJ4aWFvaHVhbnhpb25nLmNvbS9pYW0iLCJzdWIiOiJwdS0xIn0.sig"
+    tok_b = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJ4aWFvaHVhbnhpb25nLmNvbS9pYW0iLCJzdWIiOiJwdS0yIn0.sig"
+    seen = []
+    for token in (tok_a, tok_a, tok_b):
+        fake = Fake({XHX_SET: [(200, _xhx_setting("claimed"))], XHX_BAL: [(200, XHX_BAL_OK)]})
+        make("xiaohuanxiong", fake, cookie=f"raccoon_token={token}").checkin()
+        seen.append(fake.headers(0)["x-client-device-id"])
+    assert seen[0] == seen[1] and seen[0] != seen[2] and len(seen[0]) == 36
+    # 团队 / 企业号（office_identity 非 personal）走 org 版 setting_info，并带 X-Org-Code
+    fake = Fake({("GET", "/api/web/org/user/office/v1/setting_info"): [(200, _xhx_setting("claimed"))],
+                 XHX_BAL: [(200, XHX_BAL_OK)]})
+    adapter = get_adapter("xiaohuanxiong", transport=fake,
+                          credential=json.dumps({"cookie": f"raccoon_token={tok_a}", "office_identity": "org-77"}))
+    assert adapter.checkin().result == "already"
+    assert fake.headers(0)["x-org-code"] == "org-77"
 
 
 def test_xiaohuanxiong_resyncs_desktop_client_token_on_session_lost(tmp_path, monkeypatch):
@@ -523,13 +592,13 @@ def test_lingxi_checkin_dry_run_inactive_and_claim_failures():
 
 def test_new_two_registrations():
     assert "xiaohuanxiong" in REAL_ADAPTERS and "lingxi" in REAL_ADAPTERS
-    assert registry.PLATFORMS["xiaohuanxiong"]["editions"]["cn"]["checkin"] is False
+    assert registry.PLATFORMS["xiaohuanxiong"]["editions"]["cn"]["checkin"] is True
     assert registry.PLATFORMS["lingxi"]["editions"]["cn"]["checkin"] is True
-    assert registry.has_checkin("lingxi") is True and registry.has_checkin("xiaohuanxiong") is False
+    assert registry.has_checkin("lingxi") is True and registry.has_checkin("xiaohuanxiong") is True
     assert get_adapter("lingxi", credential=json.dumps({"cookie": LX_COOKIE}), transport=Fake({})).capabilities == (
         "probe", "checkin", "balance")
     assert get_adapter("xiaohuanxiong", credential=json.dumps({"cookie": "raccoon_token=x"}),
-                       transport=Fake({})).capabilities == ("probe", "balance")
+                       transport=Fake({})).capabilities == ("probe", "checkin", "balance")
 
 
 def test_xiaohuanxiong_local_import_reads_desktop_client_auth(tmp_path, monkeypatch):
