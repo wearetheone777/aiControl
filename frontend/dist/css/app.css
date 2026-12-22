@@ -284,6 +284,22 @@ td.muted b{color:var(--text)}
 .all-clear{display:flex;align-items:center;justify-content:center;gap:8px;padding:28px 0;color:var(--ok);font-size:13px}
 /* 账号详情：余额趋势的天数切换贴在分节标题右侧 */
 .trend-days{display:inline-flex;gap:6px;margin-left:auto}
+/* 账号详情：最近签到结果（顶部结论 + 最近 14 天小表） */
+.ck-latest{border:1px solid var(--line);border-radius:10px;background:var(--surface-2);padding:12px 14px}
+.ck-latest .empty{padding:18px 10px}
+.ck-latest-top{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.ck-tags{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ck-when{font-size:12px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.ck-when em{font-style:normal;color:var(--text-3);margin-right:6px}
+.ck-grid{display:flex;gap:26px;flex-wrap:wrap;margin-top:10px}
+.ck-grid>div>span{display:block;font-size:12px;color:var(--text-3);margin-bottom:2px}
+.ck-grid b{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.ck-delta{font-size:12px;font-weight:500;margin-left:4px}
+.ck-msg{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:12.5px;line-height:1.6}
+.ck-msg .ck-label{color:var(--text-3);display:block;margin-bottom:2px}
+.ck-msg p{margin:0;color:var(--text-2);word-break:break-word}
+.ck-reason{max-width:320px;font-size:12px}
+.ck-unknown{color:var(--text-3)}
 .channel{display:flex;align-items:center;gap:12px;padding:13px 0;border-top:1px solid var(--line)}
 .card-b>.channel:first-child{border-top:0}
 .card-b>.channel:last-of-type{border-bottom:1px solid var(--line);margin-bottom:14px}

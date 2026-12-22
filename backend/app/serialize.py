@@ -19,12 +19,17 @@ def account(a) -> dict:
 
 
 def checkin(r) -> dict:
+    keys = r.keys()
+    detail = db.loads(r["detail_json"], {})
+    # channel 列是后加的：老记录为空时回落到 detail 里的 channel（客户端通道早就写在那里），都没有就是空串
+    channel = (r["channel"] if "channel" in keys else "") or (
+        detail.get("channel") if isinstance(detail, dict) else "") or ""
     return {
         "id": r["id"], "account_id": r["account_id"], "checkin_date": r["checkin_date"],
         "result": r["result"], "gained_points": r["gained_points"],
         "points_before": r["points_before"], "points_after": r["points_after"],
-        "streak_days": r["streak_days"], "detail_json": db.loads(r["detail_json"], {}),
-        "attempts": r["attempts"], "code": r["code"],
+        "streak_days": r["streak_days"], "detail_json": detail,
+        "attempts": r["attempts"], "code": r["code"], "channel": channel,
         "started_at": db.iso(r["started_at"]), "finished_at": db.iso(r["finished_at"]),
     }
 

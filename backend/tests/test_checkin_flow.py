@@ -253,12 +253,42 @@ def test_migrate_adds_new_columns_to_old_database():
             created_at DATETIME, updated_at DATETIME)""")
         c.execute("INSERT INTO custom_platforms (key, name) VALUES ('old', '老平台')")
     applied = db.migrate()
-    assert {"checkin_records.attempts", "checkin_records.code", "checkin_records.owner_id",
-            "custom_platforms.composite_pk"} <= set(applied)
+    assert {"checkin_records.attempts", "checkin_records.code", "checkin_records.channel",
+            "checkin_records.owner_id", "custom_platforms.composite_pk"} <= set(applied)
     assert db.migrate() == []            # 幂等
-    assert {r["name"] for r in db.conn().execute("PRAGMA table_info(checkin_records)")} >= {"attempts", "code", "owner_id"}
+    assert {r["name"] for r in db.conn().execute("PRAGMA table_info(checkin_records)")} >= \
+        {"attempts", "code", "channel", "owner_id"}
     platform = db.conn().execute("SELECT owner_id, name FROM custom_platforms WHERE key = 'old'").fetchone()
     assert platform["owner_id"] == 0 and platform["name"] == "老平台"
+
+
+# ---------------------------------------------------------------- 签到通道落库
+def test_checkin_records_the_channel_used_and_api_returns_it(monkeypatch, client):
+    """签到记录写"这次实际走的通道"：HTTP 适配器记 http，/api/checkins 原样带出来。"""
+    fake = Fake({WB_STATUS: [(200, {"code": 0, "data": {"active": False, "today_checked_in": False}})],
+                 WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": 5}})]})
+    route_all(monkeypatch, fake)
+    account_id = add("workbuddy", WB)
+    r = cs.run_checkin(account_id)
+    assert r["result"] == "inactive" and r["channel"] == "http"
+    row = db.one("SELECT channel, detail_json FROM checkin_records WHERE account_id = ?", (account_id,))
+    assert row["channel"] == "http"
+    assert json.loads(row["detail_json"])["channel"] == "http"
+    recs = client.get(f"/api/checkins?account_id={account_id}").json()
+    assert recs[0]["result"] == "inactive" and recs[0]["channel"] == "http"
+    assert cs.account_overview(account_id)["today_channel"] == "http"
+
+
+def test_legacy_records_without_channel_stay_unknown_instead_of_guessing(client):
+    """加列之前写入的老记录没有通道：接口给空串，不拿账号现在的设置去冒充当时的通道。"""
+    account_id = add("workbuddy", WB)
+    db.insert("checkin_records", {
+        "account_id": account_id, "checkin_date": "2026-12-20", "result": "ok", "gained_points": 100,
+        "points_before": 1000, "points_after": 1100, "streak_days": 3,
+        "detail_json": json.dumps({"message": "签到成功", "failed": []}, ensure_ascii=False),
+        "attempts": 1, "code": "", "started_at": db.now(), "finished_at": db.now()})
+    rec = client.get(f"/api/checkins?account_id={account_id}").json()[0]
+    assert rec["channel"] == "" and rec["detail_json"]["message"] == "签到成功"
 
 
 # ---------------------------------------------------------------- 接口

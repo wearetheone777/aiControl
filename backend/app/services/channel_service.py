@@ -46,12 +46,32 @@ UNUSABLE_CODES = ("rpc_unavailable", "client_missing", "unsupported_host", "runn
                   "browser_login_required")
 AUTO_HINT = ("有 HTTP 适配器的平台先走 HTTP；只有客户端通道的平台直接用客户端。"
              "账号没填凭据时自动改走本机客户端，其余情况在「桌面能力」里打开回退开关才回退。")
+# 写进签到记录 channel 列的通道 key（'' 表示这次没记出来，面板显示"未记录"）
+CHANNEL_KEYS = ("http", "rpc", "cdp", "gui", "browser", "mock", "none")
+
+
+def actual_channel(adapter) -> str:
+    """这次动作实际走的通道 key。
+
+    ChainedAdapter 回退后 active 已经指向切过去的那条，所以顺着 active 取。
+    不直接信 adapter.channel：百度搭子把 self.channel 用作凭据里的分发渠道（请求头要带），
+    跟"走哪条通道"不是一回事。adapter 在 build() 里打上 channel_key；测试替身没有就按
+    channel 属性回落，只认已知通道白名单，认不出来返回空串（面板显示"未记录"）。
+    """
+    if isinstance(adapter, ChainedAdapter):
+        return actual_channel(adapter.active)
+    key = str(getattr(adapter, "channel_key", "") or "")
+    if key in CHANNEL_KEYS:
+        return key
+    legacy = str(getattr(adapter, "channel", "") or "")
+    return legacy if legacy in CHANNEL_KEYS else ""
 
 
 class BlockedAdapter(BaseAdapter):
     """账号指定的通道在这台宿主上用不了：每个动作都如实说明原因。配置问题，补跑不再重试。"""
 
     channel = "none"
+    channel_key = "none"
     verified = False
     capabilities = ()
 
@@ -244,29 +264,38 @@ def build(a, dry_run: bool = False):
         # 模块级的 get_adapter：服务层测试在这里换成带回放器的工厂
         adapter = get_adapter(platform, credential=credential, dry_run=dry_run)
         adapter.allow_refresh = refresh_allowed()
+        adapter.channel_key = "http"      # 签到记录里记"实际走的通道"，不信 adapter.channel（见 actual_channel）
         _apply_account_proxy(adapter, a)
         return adapter
 
     def browser_adapter():
         if _has_browser_click(platform):
-            return doubao_browser_adapter.DoubaoClickAdapter(
+            out = doubao_browser_adapter.DoubaoClickAdapter(
                 credential=credential, dry_run=dry_run, account_id=a["id"],
                 evidence=lambda png, action: evidence.save(png, f"{label}-{action}"))
+            out.channel_key = "browser"
+            return out
         template = custom_template(platform)
         if template is None:
             return BlockedAdapter(platform, "channel_unsupported",
                                   f"{platform} 没有可复用的请求模板，浏览器通道暂不可用")
-        return browser_adapters.BrowserSiteAdapter(
+        out = browser_adapters.BrowserSiteAdapter(
             credential=credential, dry_run=dry_run, template=template, platform_key=platform,
             platform_name=registry.platform_name(platform), account_id=a["id"])
+        out.channel_key = "browser"
+        return out
 
     def cdp_adapter(spec: dict):
-        return client_adapters.build(spec, credential=credential, dry_run=dry_run,
+        out = client_adapters.build(spec, credential=credential, dry_run=dry_run,
                              evidence=lambda png, action: evidence.save(png, f"{label}-{action}"),
                              takeover_factory=lambda s: takeover.Takeover(s, restart_running=host.flag("channel_restart")))
+        out.channel_key = spec.get("channel") or "cdp"
+        return out
 
     def rpc_adapter():
-        return WorkBuddyRpcAdapter(rpc=_LazyRpc(), dry_run=dry_run)
+        out = WorkBuddyRpcAdapter(rpc=_LazyRpc(), dry_run=dry_run)
+        out.channel_key = "rpc"
+        return out
 
     if preferred == "http":
         return http()
@@ -318,6 +347,7 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     has_credential = bool(credential and credential.strip())
     adapter = get_adapter(platform, credential=credential, dry_run=dry_run, transport=transport)
     adapter.allow_refresh = not has_credential or not switcher_sync.account_is_client_managed(a)
+    adapter.channel_key = "http"
     if transport is None:
         _apply_account_proxy(adapter, a)
     return adapter

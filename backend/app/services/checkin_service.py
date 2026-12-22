@@ -117,7 +117,7 @@ def mark_restricted(account_id: int) -> None:
         mark_status(a, "restricted")
 
 
-def _record_detail(res, platform_name: str) -> dict:
+def _record_detail(res, platform_name: str, channel: str = "") -> dict:
     """落库的 detail：成功 / 失败清单（面板沿用）加原始 message，补跑和排错都要用。
 
     续期产生的新凭据不能进来：这张表经 /api/checkins 原样返回，也会进备份。
@@ -128,6 +128,8 @@ def _record_detail(res, platform_name: str) -> dict:
     detail.setdefault("succeeded", [platform_name] if ok else [])
     detail.setdefault("failed", [problem] if problem else [])
     detail["message"] = res.message
+    if channel:
+        detail.setdefault("channel", channel)     # 这次实际走的通道，面板写着"经 HTTP 接口 / 经客户端接管"
     if res.retry_after:
         detail["retry_after"] = res.retry_after
     if res.checkin_after:
@@ -135,10 +137,11 @@ def _record_detail(res, platform_name: str) -> dict:
     return runlog.redact_deep(detail)      # F95 补：这张表经 /api/checkins 原样返回、也进备份，整包脱敏
 
 
-def _outcome(base: dict, res, gained: int = 0, before: int = 0, after: int = 0, attempts: int = 1) -> dict:
+def _outcome(base: dict, res, gained: int = 0, before: int = 0, after: int = 0, attempts: int = 1,
+             channel: str = "") -> dict:
     return {**base, "result": res.result, "gained_points": gained, "points_before": before,
             "points_after": after, "message": runlog.redact(res.message), "code": res.code, "attempts": attempts,
-            "retry_after": res.retry_after, "checkin_after": res.checkin_after}
+            "retry_after": res.retry_after, "checkin_after": res.checkin_after, "channel": channel}
 
 
 def run_checkin(account_id: int) -> dict:
@@ -164,10 +167,13 @@ def _run_checkin(account_id: int) -> dict:
     if existing and existing["result"] in TERMINAL_RESULTS:
         # 签上了按"已签到"返回；没有活动 / 设备被占则原样返回当时的结论，不包装成成功
         done = existing["result"] == "ok"
+        existing_detail = db.loads(existing["detail_json"], {}) or {}
         return {**base, "result": "already" if done else existing["result"], "gained_points": 0,
                 "points_before": existing["points_before"], "points_after": existing["points_after"],
-                "message": "今日已签到（幂等跳过）" if done else db.loads(existing["detail_json"], {}).get("message", ""),
-                "attempts": existing["attempts"]}
+                "message": "今日已签到（幂等跳过）" if done else existing_detail.get("message", ""),
+                "attempts": existing["attempts"],
+                "channel": (existing["channel"] if "channel" in existing.keys() else "")
+                           or existing_detail.get("channel", "")}
     attempts = (existing["attempts"] or 1) + 1 if existing else 1
 
     adapter = channel_service.build(a, dry_run=config.DRY_RUN)
@@ -179,12 +185,17 @@ def _run_checkin(account_id: int) -> dict:
             if notes:
                 res.detail["snapshot"] = notes
 
+    def channel_now() -> str:
+        """这次实际走的通道；链路回退后 adapter.active 已经指向切过去的那条"""
+        return channel_service.actual_channel(adapter)
+
     def no_session(res) -> dict:
         keep_credential(res)
-        detail = _record_detail(res, adapter.platform_name)
-        _write_record(a, existing, todays, started, res, detail, 0, 0, 0, 0, attempts)
+        channel = channel_now()
+        detail = _record_detail(res, adapter.platform_name, channel)
+        _write_record(a, existing, todays, started, res, detail, 0, 0, 0, 0, attempts, channel)
         mark_status(a, "expired", res.message)
-        return _outcome(base, res, attempts=attempts)
+        return _outcome(base, res, attempts=attempts, channel=channel)
 
     # probe：登录态检查；失效则只记账并标记账号，不触发签到
     probe = adapter.probe()
@@ -219,12 +230,13 @@ def _run_checkin(account_id: int) -> dict:
     reported_streak = int(res.streak_days or 0)
     local_streak = _calc_streak(account_id) + (1 if res.result in OK_RESULTS else 0)
     streak = reported_streak or local_streak
-    detail = _record_detail(res, adapter.platform_name)
+    channel = channel_now()
+    detail = _record_detail(res, adapter.platform_name, channel)
     detail["streak_source"] = "reported" if reported_streak else "local"
 
     with db.tx() as c:
         rec_id = _write_record(a, existing, todays, started, res, detail, gained, points_before, points_after,
-                               streak, attempts)
+                               streak, attempts, channel)
         if not config.DRY_RUN:
             now = db.now()
             # 余额校准：平台余额与本地记录不一致（例如在别处消费过），先补一条 adjust 流水，
@@ -252,7 +264,7 @@ def _run_checkin(account_id: int) -> dict:
         credits.snapshot(account_id, points_after, "reported" if res.points_after or bal.detail.get("points") else "local")
         credits.apply_expiry_rules(account_id)
 
-    return {**_outcome(base, res, gained, points_before, points_after, attempts), "streak_days": streak,
+    return {**_outcome(base, res, gained, points_before, points_after, attempts, channel), "streak_days": streak,
             "streak_source": detail["streak_source"]}
 
 
@@ -310,11 +322,13 @@ def register_expiry(c, account_id: int, detail: dict) -> None:
 
 
 def _write_record(a, existing, todays: str, started: str, res, detail: dict,
-                  gained: int, before: int, after: int, streak: int, attempts: int) -> int:
+                  gained: int, before: int, after: int, streak: int, attempts: int,
+                  channel: str = "") -> int:
     """插入当天记录；当天已有非终态记录则原地更新。账号 + 日期唯一，所以每个账号每天只有一条。"""
     values = {"result": res.result, "gained_points": gained, "points_before": before, "points_after": after,
               "streak_days": streak, "detail_json": json.dumps(detail, ensure_ascii=False),
-              "code": str(res.code or ""), "attempts": attempts, "finished_at": db.now()}
+              "code": str(res.code or ""), "attempts": attempts, "finished_at": db.now(),
+              "channel": str(channel or "")}
     if existing:
         sets = ", ".join(f"{k} = ?" for k in values)
         db.execute(f"UPDATE checkin_records SET {sets} WHERE id = ?", (*values.values(), existing["id"]))
@@ -451,7 +465,7 @@ def account_overview(account_id: int) -> dict | None:
     todays = config.today()
     recs = db.all(
         "SELECT checkin_date, result, gained_points, points_before, points_after, streak_days, code, detail_json, "
-        "finished_at "
+        "finished_at, channel "
         "FROM checkin_records WHERE account_id = ? ORDER BY checkin_date DESC", (account_id,))
     today_rec = next((r for r in recs if r["checkin_date"] == todays.isoformat()), None)
     # F13 七态：今天这条记录（没有就是"今日未签"）换成面板要的状态 + 限流倒计时
@@ -503,6 +517,8 @@ def account_overview(account_id: int) -> dict | None:
         "has_credential": bool(a["credential_ref"]),
         "today_result": today_rec["result"] if today_rec else None,
         "today_gained": today_rec["gained_points"] if today_rec else 0,
+        # 今天这次实际走的通道（老记录为空串，前端显示"未记录"）
+        "today_channel": ((today_rec["channel"] if today_rec else "") or today_detail.get("channel", "")),
         # F13：七态结果机（ok / todo / none / limited / unconfirmed / failed / no_session）
         "today_state": today_state["state"],
         "today_state_kind": today_state["kind"],          # window = 还没到平台开窗时间

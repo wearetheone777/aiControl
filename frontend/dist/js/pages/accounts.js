@@ -22,7 +22,65 @@ async function openTrash() {
 }
 const TIER_SHORT = { B: '待实装', C: '需浏览器 / GUI', D: '待验证', none: '无签到机制' };
 // 签到通道：账号可以指定走哪条；'' 是自动（HTTP 优先，必要时按开关回退到本机客户端）
-const CHANNEL_NAME = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击' };
+const CHANNEL_NAME = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击', browser: '浏览器', mock: '演示', none: '通道不可用' };
+
+// 签到记录的通道标签：老记录（加列之前写入的）没有通道信息，如实写"未记录"，
+// 不拿账号现在的通道设置去冒充当时的通道
+function channelChip(channel, detail) {
+  const key = channel || (detail && detail.channel) || '';
+  if (!key) return '<span class="chip ck-unknown" title="这条记录写入时还没有采集通道">未记录</span>';
+  return `<span class="chip" title="这次签到走的通道">${esc(CHANNEL_NAME[key] || key)}</span>`;
+}
+
+// 账号详情顶部的"最近签到结果"：最近一次的结果徽标 / 签到时间 / 获得积分 / 积分变化 / 原因 / 通道，
+// 下面附最近 14 天小表看趋势；底部的「签到记录」保留完整历史。
+function checkinResultSection(recs) {
+  const latest = (recs || [])[0];
+  if (!latest) {
+    return `<div class="section-h"><span>最近签到结果</span></div>
+      <div class="ck-latest">${emptyBlock('还没有签到记录', 'inbox')}</div>`;
+  }
+  const detail = latest.detail_json || {};
+  const before = Number(latest.points_before) || 0, after = Number(latest.points_after) || 0;
+  const delta = after - before;
+  const deltaText = delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : '±0';
+  const gained = Number(latest.gained_points) || 0;
+  const reason = detail.message || '';
+  const recent = recs.slice(0, 14);
+  const hasLegacy = recent.some(r => !(r.channel || (r.detail_json || {}).channel));
+  const rows = recent.map(r => {
+    const d = r.detail_json || {};
+    const b = Number(r.points_before) || 0, a = Number(r.points_after) || 0, diff = a - b;
+    const diffText = diff > 0 ? `+${diff}` : diff < 0 ? `${diff}` : '±0';
+    const g = Number(r.gained_points) || 0;
+    return `<tr>
+      <td class="num muted">${esc(r.checkin_date)}</td>
+      <td>${tag(r.result)}${r.attempts > 1 ? `<span class="muted" title="当天第 ${r.attempts} 次运行"> ×${r.attempts}</span>` : ''}</td>
+      <td class="${g > 0 ? 'pos' : 'muted'}">${g > 0 ? '+' + g : '—'}</td>
+      <td class="num muted">${r.points_before}<span class="arrow">${Icon('arrow', 12)}</span><b class="after">${r.points_after}</b><span class="ck-delta ${diff > 0 ? 'pos' : diff < 0 ? 'neg' : 'muted'}">${diffText}</span></td>
+      <td class="wrap ck-reason" data-i18n-skip>${esc(d.message || '—')}</td>
+      <td>${channelChip(r.channel, d)}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="section-h"><span>最近签到结果</span><span class="card-hint">最近 14 天</span></div>
+    <div class="ck-latest">
+      <div class="ck-latest-top">
+        <span class="ck-tags">${tag(latest.result)}${latest.attempts > 1 ? `<span class="muted" title="当天第 ${latest.attempts} 次运行"> ×${latest.attempts}</span>` : ''}</span>
+        <span class="ck-when"><em>签到时间</em>${esc(fmtDT(latest.finished_at || latest.started_at))}</span>
+      </div>
+      <div class="ck-grid">
+        <div><span>获得积分</span><b class="${gained > 0 ? 'pos' : 'muted'}">${gained > 0 ? '+' + gained : '0'}</b></div>
+        <div><span>积分变化</span><b>${esc(before)}<span class="arrow">${Icon('arrow', 12)}</span>${esc(after)}<span class="ck-delta ${delta > 0 ? 'pos' : delta < 0 ? 'neg' : 'muted'}">（${deltaText}）</span></b></div>
+        <div><span>通道</span><b>${channelChip(latest.channel, detail)}</b></div>
+      </div>
+      ${reason ? `<div class="ck-msg"><span class="ck-label">失败 / 提示原因</span><p data-i18n-skip>${esc(reason)}</p></div>` : ''}
+    </div>
+    <div class="table-wrap" style="margin-top:8px"><table>
+      <thead><tr><th>日期</th><th>结果</th><th>获得</th><th>积分变化</th><th>原因</th><th>通道</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    ${hasLegacy ? '<p class="hint">标为「未记录」的是这次改动之前写入的老记录：当时没有采集通道，不按账号现在的设置倒推。</p>' : ''}`;
+}
 
 // 通道下拉：不可选项留在列表里但标出原因，免得用户以为"没这个功能"。
 // 选项原样挂在容器上，切换时据此更新说明（弹窗里可能没有平台目录可查）
@@ -267,9 +325,12 @@ function streakText(a) {
 }
 
 async function openAccountDetail(id) {
-  const [accts, recs, actions, catalog, realPoints, proxies, campaigns, invites] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.accountPoints(id, 30).catch(() => null), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null)]);
+  // 平台实时积分要打平台接口、可能很慢：单独发起，不挡首屏——弹窗先用本地数据画出来（含最近签到结果），
+  // 实时积分回来后再补摘要和「平台真实积分」那一段
+  const realPointsPromise = API.accountPoints(id, 30).catch(() => null);
+  const [accts, recs, actions, catalog, proxies, campaigns, invites] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null)]);
   const a = accts.find(x => x.id === id);
-  if (!a) return toast('账号不存在', 'err');
+  if (!a) { realPointsPromise.catch(() => {}); return toast('账号不存在', 'err'); }
   const rows = recs.map(r => {
     const detail = r.detail_json || {};
     // 经客户端通道的日子标出通道，并给一个看留证截图的入口
@@ -329,15 +390,16 @@ async function openAccountDetail(id) {
       <button class="btn sm ghost" data-act="browser-close" data-id="${a.id}">关闭窗口</button></div>`
     : (browserOpt ? `<p class="hint">${esc(browserOpt.reason || '浏览器通道不可用')}</p>` : '');
   openModal(`${a.alias}${a.username ? '（@' + a.username + '）' : ''} · 签到明细`, `
-    <div class="summary">
+    <div class="summary" data-role="acct-detail" data-id="${a.id}">
       ${avatar(a.alias, a.platform)}
       <div class="summary-grid">
-        <div><span>当前积分${realPoints && realPoints.ok ? '（平台实时）' : ''}</span><b>${realPoints && realPoints.ok ? esc(rpFmt(realPoints.balance.points_exact ?? realPoints.balance.points)) : (a.points_after ?? 0)}</b></div>
+        <div><span data-role="rp-label">当前积分</span><b data-role="rp-value">${a.points_after ?? 0}</b></div>
         <div><span>${a.streak_source === 'local' ? '本期累计' : '连续签到'}</span><b>${a.streak_days} 天</b></div>
         <div><span>累计签到</span><b>${a.total_days} 天</b></div>
         <div><span>成功 / 失败</span><b>${(a.success_list || []).length} / ${(a.fail_list || []).length}</b></div>
       </div>
     </div>
+    ${checkinResultSection(recs)}
     ${channelBox}
     ${proxyBox}
     ${browserBox}
@@ -345,7 +407,7 @@ async function openAccountDetail(id) {
     ${validity}
     ${campaignBox}
     ${inviteBox}
-    ${realPoints && realPoints.supported ? `<div class="section-h"><span>平台真实积分</span><span class="card-hint">${realPoints.ok ? '实时读取 · ' + esc(realPoints.fetched_at || '') : ''}</span></div>${realPointsBody(a, realPoints, { compact: true })}` : ''}
+    <div data-role="rp-box"></div>
     <div class="section-h"><span>余额趋势</span>
       <span class="trend-days">
         ${[7, 14, 30].map(d => `<button class="chip chip-btn${d === 14 ? ' active' : ''}" type="button"
@@ -360,6 +422,20 @@ async function openAccountDetail(id) {
       <tbody>${rows || emptyRow(5, '暂无签到记录')}</tbody>
     </table></div>`, true);
   drawBalanceTrend(a.id, 14);
+  realPointsPromise.then(realPoints => {
+    const box = document.querySelector('#modal-root [data-role="acct-detail"]');
+    if (!box || Number(box.dataset.id) !== id) return;      // 弹窗关了或换了账号：别写串
+    const label = box.querySelector('[data-role="rp-label"]');
+    const value = box.querySelector('[data-role="rp-value"]');
+    if (label) label.textContent = '当前积分' + (realPoints && realPoints.ok ? '（平台实时）' : '');
+    if (value && realPoints && realPoints.ok) value.textContent = rpFmt(realPoints.balance.points_exact ?? realPoints.balance.points);
+    const slot = document.querySelector('#modal-root [data-role="rp-box"]');
+    if (slot) {
+      slot.innerHTML = realPoints && realPoints.supported
+        ? `<div class="section-h"><span>平台真实积分</span><span class="card-hint">${realPoints.ok ? '实时读取 · ' + esc(realPoints.fetched_at || '') : ''}</span></div>${realPointsBody(a, realPoints, { compact: true })}`
+        : '';
+    }
+  }).catch(() => {});
 }
 
 // 留证截图：接口回的是 data URL（图片标签带不上访问令牌），所以取回来再塞进 img

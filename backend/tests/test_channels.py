@@ -1092,6 +1092,31 @@ def test_chained_adapter_switches_once_and_records_origin():
     assert primary.calls == ["checkin"]                        # 只在这条通道上试过一次
 
 
+def test_fallback_chain_records_the_channel_actually_used(monkeypatch):
+    """HTTP 被渠道拦截 → 回退到客户端代发成功：签到记录写的是实际生效的那条通道 rpc。"""
+    from app.services import checkin_service as cs
+    primary, backup = FakeAdapter("http", "channel_blocked"), FakeAdapter("rpc", "ok")
+    chain = ch.ChainedAdapter(primary, [lambda: backup])
+    monkeypatch.setattr(ch, "build", lambda a, dry_run=False: chain)
+    account_id = account("workbuddy", json.dumps({"accessToken": "t"}))
+    res = cs.run_checkin(account_id)
+    assert res["result"] == "ok" and res["channel"] == "rpc"
+    row = db.one("SELECT channel FROM checkin_records WHERE account_id = ?", (account_id,))
+    assert row["channel"] == "rpc"
+
+
+def test_actual_channel_ignores_dumate_distributor_attribute():
+    """百度搭子的 self.channel 是凭据里的分发渠道，不是走哪条通道：不能被当成通道记下来。"""
+    class DumateLike:
+        channel = "official"
+        channel_key = "http"
+    assert ch.actual_channel(DumateLike()) == "http"
+
+    class Shadowed:
+        channel = "official"       # 没有 channel_key 时也只认白名单，不认识就不猜
+    assert ch.actual_channel(Shadowed()) == ""
+
+
 def test_chained_adapter_skips_unusable_backups():
     primary, dead, good = FakeAdapter("http", "no_session"), FakeAdapter("cdp", "failed", "client_missing"), FakeAdapter("rpc", "ok")
     chain = ch.ChainedAdapter(primary, [lambda: dead, lambda: good])

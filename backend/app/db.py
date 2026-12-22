@@ -149,6 +149,8 @@ CREATE TABLE IF NOT EXISTS checkin_records (
     finished_at DATETIME,
     attempts INTEGER NOT NULL DEFAULT 1,
     code TEXT NOT NULL DEFAULT '',
+    -- 这次签到实际走的通道（http / rpc / cdp / gui / browser / mock / none）；老记录为空串
+    channel TEXT NOT NULL DEFAULT '',
     UNIQUE (account_id, checkin_date)
 );
 CREATE INDEX IF NOT EXISTS ix_checkin_records_date ON checkin_records(checkin_date);
@@ -362,6 +364,8 @@ def init_db() -> None:
 _MIGRATIONS = (
     ("checkin_records", "attempts", "INTEGER NOT NULL DEFAULT 1"),
     ("checkin_records", "code", "TEXT NOT NULL DEFAULT ''"),
+    # 签到记录补"这次实际走的通道"（老库自动补列，历史记录为空串，面板显示"未记录"）
+    ("checkin_records", "channel", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "options_json", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "retry_at", "DATETIME"),
     ("tasks", "retry_step", "INTEGER NOT NULL DEFAULT 0"),
