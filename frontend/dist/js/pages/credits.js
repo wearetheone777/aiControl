@@ -53,12 +53,22 @@ function realPointsBody(a, r, opts = {}) {
   const showPkgs = opts.compact ? active.slice(0, 10) : active;
   const pkgRows = showPkgs.map(p => {
     const d = rpDaysLeft(p.expire_at);
+    const unit = p.unit ? ` <small class="muted">${esc(p.unit)}</small>` : '';
+    // package_type 只有部分平台给（只认已知枚举，其余照原样显示）；平台没标类型时仍然叫作「积分包」，不让类型列空着
+    const typeLabel = RP_PACKAGE_TYPE[p.package_type] || p.package_type || '积分包';
+    // product 有的是可读名称（如 Trae 的「签到奖励」），有的是平台包号（如 WorkBuddy 的 TCACA_code_…）；包号才加「包号」前缀
+    const prodCode = p.product && /^[A-Za-z0-9_-]+$/.test(p.product) && /[0-9_]/.test(p.product);
+    const prod = p.product && p.product !== 'dumate'
+      ? `<small class="muted"> · ${prodCode ? '包号 ' : ''}${esc(p.product)}</small>` : '';
+    const expire = p.expire_at
+      ? `${esc(p.expire_at)}${d === null ? '' : ` <span class="chip">${d} 天</span>`}`
+      : '<span title="平台接口没有返回这个积分包的到期日">未提供</span>';
     return `<tr>
-      <td class="num muted">${esc(p.expire_at || '—')}${d === null ? '' : ` <span class="chip">${d} 天</span>`}</td>
-      <td>${esc(RP_PACKAGE_TYPE[p.package_type] || p.package_type || '—')}${p.product && p.product !== 'dumate' ? `<small class="muted"> · ${esc(p.product)}</small>` : ''}</td>
-      <td class="num"><b>${rpFmt(p.left)}</b></td>
-      <td class="num muted">${rpFmt(p.total)}</td>
-      <td class="num muted">${rpFmt(p.used)}</td>
+      <td class="num muted">${expire}</td>
+      <td>${esc(typeLabel)}${prod}</td>
+      <td class="num"><b>${rpFmt(p.left)}</b>${unit}</td>
+      <td class="num muted">${rpFmt(p.total)}${unit}</td>
+      <td class="num muted">${rpFmt(p.used)}${unit}</td>
       <td>${tag(p.status === 'active' ? 'ok' : 'gray', p.status || '—')}</td>
     </tr>`;
   }).join('');
@@ -262,6 +272,59 @@ function creditsExpiryCalendar(exp) {
       <span class="muted">悬停看当天有哪些账号的积分过期</span></div>`;
 }
 
+// 「24 小时内即将到期」：把最紧急的积分单独置顶展示。
+// 平台只返回到期日（YYYY-MM-DD，没有时分秒），倒计时按到期日当天 23:59:59 结束估算，界面上如实说明，不编造具体时刻。
+function crFmtLeft(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  if (h > 0) return `${h} 小时 ${m} 分 ${r} 秒`;
+  if (m > 0) return `${m} 分 ${r} 秒`;
+  return `${r} 秒`;
+}
+function creditsUrgent(exp) {
+  const now = Date.now();
+  return (exp || []).map(x => {
+    const end = new Date(x.expire_at + 'T23:59:59').getTime();
+    return { ...x, _end: end, seconds_left: Math.floor((end - now) / 1000) };
+  }).filter(x => x.seconds_left > 0 && x.seconds_left <= 86400)
+    .sort((a, b) => a.seconds_left - b.seconds_left || b.points - a.points);
+}
+function creditsUrgentCard(exp) {
+  const urgent = creditsUrgent(exp);
+  const total = urgent.reduce((s, x) => s + Number(x.points || 0), 0);
+  const rows = urgent.map(x => `<div class="ue-row">
+      <span class="ue-dot"></span>
+      <div class="ue-main">
+        <div class="ue-title"><b data-i18n-skip>${esc(x.alias)}</b>${tag('accent', x.platform)}${x.estimated ? `<span class="chip orange" title="平台没报过期日，按该平台公开的积分时效规则估算">估算</span>` : ''}</div>
+        <div class="ue-meta">到期日 <b>${esc(x.expire_at)}</b>${x.days_left === 0 ? '（今天）' : x.days_left === 1 ? '（明天）' : ''} · 倒计时约 <b data-ue-end="${x._end}">${esc(crFmtLeft(x.seconds_left))}</b></div>
+      </div>
+      <div class="ue-pts"><b>${pfNum(x.points)}</b><small>积分</small></div>
+    </div>`).join('');
+  let body;
+  if (urgent.length) {
+    body = `<div class="ue-list">${rows}</div>`;
+  } else {
+    const next = (exp || []).map(x => ({ ...x, _end: new Date(x.expire_at + 'T23:59:59').getTime() }))
+      .filter(x => x._end > Date.now()).sort((a, b) => a._end - b._end)[0];
+    body = `<div class="ue-empty">未来 24 小时内没有即将过期的积分${next ? `；下一笔是 <b data-i18n-skip>${esc(next.alias)}</b>（${esc(next.platform)}）的 <b>${pfNum(next.points)}</b> 积分，${esc(next.expire_at)} 到期（${next.days_left} 天后）` : ''}</div>`;
+  }
+  const hint = urgent.length
+    ? `${urgent.length} 笔 · 合计 ${pfNum(total)} 积分 · 平台只返回到期日（无时分秒），倒计时按到期日当天结束估算`
+    : '平台只返回到期日（无时分秒），倒计时按到期日当天结束估算';
+  return `<div class="card ue-card">
+    <div class="card-h"><span class="card-title">24 小时内即将到期</span>
+      <span class="card-hint">${hint}</span></div>
+    <div class="card-b">${body}</div>
+  </div>`;
+}
+function crTickCountdowns() {
+  document.querySelectorAll('[data-ue-end]').forEach(el => {
+    const left = Math.floor((Number(el.dataset.ueEnd) - Date.now()) / 1000);
+    el.textContent = left > 0 ? crFmtLeft(left) : '即将到期';
+  });
+}
+setInterval(crTickCountdowns, 1000);
+
 async function pageCredits() {
   const [ledgerAll, expAll, acctsAll, pf, daily] = await Promise.all([API.ledger(), API.expiries(), API.accounts(),
     API.creditPlatforms(30), API.creditTrend(null, 30)]);
@@ -347,12 +410,14 @@ async function pageCredits() {
   const scopeCtl = selected ? `
     <button class="chip chip-btn${!_creditsLedgerAll ? ' active' : ''}" type="button" data-act="credits-ledger-scope" data-arg="one">仅 ${esc(selected.a.alias)}</button>
     <button class="chip chip-btn${_creditsLedgerAll ? ' active' : ''}" type="button" data-act="credits-ledger-scope" data-arg="all">全部账号</button>` : '';
+  const urgentCount = creditsUrgent(exp).length;
 
   return `
     <div class="stats three">
-      ${statCard('30 天内将过期', 'coins', 'warn', sum(30), `${exp.length} 笔`, false)}
+      ${statCard('30 天内将过期', 'coins', 'warn', sum(30), `${exp.length} 笔${urgentCount ? ` · 24 小时内 ${urgentCount} 笔` : ''}`, false)}
       ${statCard('7 天内将过期', 'clock', 'warn', sum(7), `${exp.filter(x => x.days_left <= 7).length} 笔`, sum(7) > 0)}
       ${statCard('已发送提醒', 'bell', 'accent', notified, '同一笔积分只提醒一次', false)}
+      ${creditsUrgentCard(exp)}
     </div>
     <div class="card">
       <div class="card-h"><span class="card-title">分平台概览</span>

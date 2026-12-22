@@ -128,6 +128,18 @@
 
 ## 5. 每轮记录（最近在上，保留全部）
 
+### 第五十四轮（2026-12-22 22:10 起，积分中心：24 小时内到期置顶 + 积分包空列兜底）
+
+- 背景：用户在积分中心用页面「✎ 批注」（bsk 注入的临时批注层）标了 3 处，随后「看批注」：① 顶部「30 天内将过期」卡希望优先展示 24 小时内快到期的积分明细（通道 / 账号名 / 到期时间 / 积分数）；② WorkBuddy 的积分包表「到期日」显示「—」；③ 同一行「类型」显示「— · TCACA_code_…」。
+- 完成：
+  - `frontend/dist/js/pages/credits.js`：新增 `crFmtLeft / creditsUrgent / creditsUrgentCard / crTickCountdowns`。`creditsUrgent` 按到期日当天 23:59:59 估算剩余秒数，取 `(0, 86400]` 按剩余时间升序（同刻按积分降序）；在 `.stats.three` 网格里插入跨列卡片「24 小时内即将到期」：每条显示通道（platform 标签）、账号名、到期日 + 今天/明天、秒级实时倒计时、过期积分；为空时显示「未来 24 小时内没有即将过期的积分」并提示下一笔到期。第一张统计卡副标题追加「· 24 小时内 N 笔」。平台只返回到期日（无时分秒），界面与注释都如实写明倒计时按当天结束估算，不编造具体时刻。本轮实时数据：OfficeAce（桌面客户端）50 分、2026-12-22 当天到期（days_left 0）。
+  - `credits.js` 积分包表 `pkgRows`：到期日缺失时显示「未提供」并带 title 说明（不再只显示「—」）；`package_type` 缺失时类型显示「积分包」；`product` 为编码（WorkBuddy 的 `TCACA_code_…`）时显示成「包号 …」，可读名称（Trae 的「签到奖励」）不加前缀；`unit`（credits 等）跟在剩余 / 总额 / 已用数字后。
+  - `frontend/dist/css/app.css`：新增 `.ue-card / .ue-list / .ue-row / .ue-dot / .ue-main / .ue-title / .ue-meta / .ue-pts / .ue-empty` 样式（跨列、琥珀色左边线、随 `.stats` 栅格自适应）。
+  - `frontend/dist/js/i18n-en.js`：新增 7 条新文案的英文条目（24 小时内即将到期、倒计时口径说明、空态、即将到期、未提供、包号、title 说明）。
+- 验证证据：`tests/test_i18n.py` → 6 passed。bsk（会话 baxb，Agent Window）硬刷新 127.0.0.1:8123 后实测：积分中心顶部出现「24 小时内即将到期」卡片 → OfficeAce（桌面客户端）· OfficeAce · 到期日 2026-12-22（今天）· 倒计时约 1 小时 42 分… · 50 积分，倒计时每秒在变；切到账号 #33 WorkBuddy（Alonely...）积分包表两行显示「未提供 | 积分包 · 包号 TCACA_code_007_nzdH5h4Nl0 | 3077.68 credits | 3338 credits | 260.32 credits | active」等；切到 #30 Trae CN 行保持「每日签到 · 签到奖励」不误标包号。修改仅前端零构建文件，未重启后端。
+- 全量测试：本轮在本机跑了多次均未复现基线全绿——第一次 `tests -q` 因宿主注入的代理环境变量（`NO_PROXY` 含 `[::1]`）触发 `httpx.InvalidURL`，50 failed；在 Python 进程内清掉代理环境后两次全量分别 50 failed / 7 errors、42 failed / 9 errors，失败集合每次不同且全在无关后端模块（notify / sync / task_stream / multiuser 等），抽查 `test_notify.py` 单文件 63 passed、`test_p1` / `test_sync` / `test_runlog` / `test_task_stream` 相关 4 例单跑全过，`test_i18n.py` 6 passed。判断为测试环境 / 顺序相关的波动，未定位根因；本次改动只涉及前端静态文件与 i18n 字典，不涉及后端。改动未提交。
+- 未验证：平台只返回到期日、无时分秒，精确到「几时几分几秒过期」无法从现有接口得到（界面已注明按当天结束估算）；其它页面未做浏览器回归。
+
 ### 第五十一轮（2026-12-22 02:50 起，导入本机桌面客户端账号 + 客户端切换 / 通道切换实测）
 
 - 背景：用户要求「用桌面客户端跑…把本机客户端登录的账号导入到里面，显示积分信息…能不能切换登录的客户端这些功能都测试一遍」。

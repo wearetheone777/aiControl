@@ -194,6 +194,21 @@ body{
 .stat-value{font-size:30px;font-weight:600;letter-spacing:-.03em;line-height:1.15;margin-top:12px;font-variant-numeric:tabular-nums}
 .stat-value.danger{color:var(--danger)}
 .stat-sub{font-size:12.5px;color:var(--text-3);margin-top:6px}
+/* 积分中心：24 小时内即将到期（最紧急的积分置顶，逐笔列出通道 / 账号 / 到期日 / 剩余倒计时 / 积分数） */
+.ue-card{grid-column:1/-1;border-color:var(--warn);box-shadow:inset 3px 0 0 var(--warn)}
+.ue-list{display:flex;flex-direction:column;gap:8px}
+.ue-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
+.ue-dot{width:8px;height:8px;border-radius:50%;background:var(--warn);flex:none;box-shadow:0 0 0 3px var(--warn-soft)}
+.ue-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.ue-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13.5px}
+.ue-title b{font-weight:600}
+.ue-meta{font-size:12.5px;color:var(--text-3)}
+.ue-meta b{color:var(--text-2);font-variant-numeric:tabular-nums}
+.ue-pts{flex:none;display:flex;align-items:baseline;gap:4px;color:var(--warn)}
+.ue-pts b{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.ue-pts small{font-size:12px;color:var(--text-3)}
+.ue-empty{font-size:13px;color:var(--text-3)}
+.ue-empty b{color:var(--text-2)}
 .strip{display:flex;align-items:center;gap:28px;padding:14px 20px;flex-wrap:wrap}
 .strip-item{font-size:13px;color:var(--text-3);white-space:nowrap}
 .strip-item b{margin-left:8px;color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
