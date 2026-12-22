@@ -55,3 +55,8 @@ desktop.ini
 *.iml
 backend/tests/.testdata-panel/
 backend/tests/.testdata-caps/
+
+# 本地临时 / 生成产物（不入库）
+backend/pytest-of-*/
+.worktrees/
+_gen/
