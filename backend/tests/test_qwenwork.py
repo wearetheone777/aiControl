@@ -71,6 +71,36 @@ def test_probe_auth_and_errors():
     assert qw(fake).probe().result == "failed"
 
 
+def test_probe_resyncs_client_token_on_401(tmp_path, monkeypatch):
+    """官方客户端自己续期后，库里的旧 token 会 401：从 auth-v2.dat 重读新 token 重试一次并挂回写。"""
+    from app.adapters import local
+    path = tmp_path / "QwenWorkCN" / "auth-v2.dat"
+    fresh = {"token": "qw-new-token", "refreshToken": "r2", "uid": "u-9", "username": "张三",
+             "email": "z@example.com", "planName": "个人基础版", "tier": "个人基础版",
+             "expiresAt": "2027-01-21T00:00:00Z", "authFile": str(path)}
+    monkeypatch.setattr(local, "read_qwenwork", lambda root, edition=None: dict(fresh))
+    fake = Fake({CTX: [(401, {"errorCode": "INVALID_TOKEN"}), (200, ctx())]})
+    res = qw(fake, authFile=str(path)).probe()
+    assert res.result == "ok"
+    upd = res.detail["credential_update"]
+    assert upd["token"] == "qw-new-token" and upd["refreshToken"] == "r2" and upd["authFile"] == str(path)
+    assert fake.paths() == [CTX[1], CTX[1]]
+    assert fake.headers(0)["authorization"] == "Bearer qw-token-1"
+    assert fake.headers(1)["authorization"] == "Bearer qw-new-token"
+
+
+def test_without_auth_file_never_reads_local_client(monkeypatch):
+    from app.adapters import local
+
+    def boom(*a, **k):
+        raise AssertionError("没有 authFile 指针不该读本机客户端文件")
+
+    monkeypatch.setattr(local, "read_qwenwork", boom)
+    fake = Fake({CTX: [(401, {"errorCode": "INVALID_TOKEN"})]})
+    res = qw(fake).probe()
+    assert res.result == "no_session" and len(fake.requests) == 1
+
+
 def test_personal_quota_uses_remaining_when_total_used_null():
     fake = Fake({CTX: [(200, ctx())]})
     res = qw(fake).balance()
@@ -171,6 +201,7 @@ def test_local_import_reads_qwenwork_auth_v2(tmp_path, monkeypatch):
     assert (cred["token"], cred["edition"], cred["uid"], cred["username"]) == (
         "qw-access-1", "cn", "u-1", "150qianwenwork")
     assert cred["planName"] == "个人免费版" and cred["expiresAt"] == "2026-12-28T18:05:21.150Z"
+    assert cred["authFile"] == str(tmp_path / "QwenWorkCN" / "auth-v2.dat")
     assert edition == "cn" and label == "千问办公 150qianwenwork"
     assert registry.get_platform("qwenwork")["local_import"] is True
 

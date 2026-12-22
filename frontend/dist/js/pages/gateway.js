@@ -2,10 +2,13 @@
 const POOL_LABEL = { workbuddy: 'WorkBuddy', trae: 'Trae', qoder: 'Qoder', codearts: 'CodeArts', badazi: '百度搭子' };
 const PROTOCOL_LABEL = { openai: 'OpenAI', anthropic: 'Anthropic', codex: 'Codex' };
 let _usageDays = 7;
-let _usageMetric = 'calls';                 // 每日趋势图指标：calls 请求数 / tokens 出词 tokens
+let _usageMetric = 'calls';                 // 每日趋势图指标：calls 请求数 / tokens 出词 tokens / cost 估算成本
 let _reqFilter = { status: '', pool: '', q: '', days: 0 };
 let _reqOffset = 0;
+let _failFilter = { key_id: '', account_id: '', trace: '' };   // P0-1 失败诊断筛选
 const REQ_PAGE = 25;
+// P0-1 估算成本：金额很小（一次几分之一美分），小金额多留两位小数
+const fmtCost = v => { const n = Number(v || 0); return '$' + (Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4)); };
 
 function gatewayHead(state) {
   const tone = state.enabled ? 'ok' : 'gray';
@@ -225,17 +228,21 @@ function gatewayKeys(keys) {
 
 function gatewayUsage(state) {
   const t = state.totals;
+  const currency = state.currency || 'USD';
   const latency = (r, key) => (r[key] ? r[key] + ' ms' : '—');
+  const unpriced = r => r.unpriced_calls ? ` <small class="muted" title="未定价模型的调用次数">未定价 ${r.unpriced_calls}</small>` : '';
   const table = (title, rows, nameKey) => `<div><div class="section-h"><span>${title}</span></div>
-    <div class="table-wrap"><table><thead><tr><th></th><th>次数</th><th>入词</th><th>出词</th><th>P50</th><th>P95</th><th>失败</th></tr></thead><tbody>
+    <div class="table-wrap"><table><thead><tr><th></th><th>次数</th><th>入词</th><th>出词</th><th>P50</th><th>P95</th><th>成本</th><th>失败</th></tr></thead><tbody>
       ${rows.length ? rows.map(r => `<tr><td><b${nameKey === 'account' ? '' : ' data-i18n-skip'}>${esc(nameKey === 'account' ? (r.name ? '账号 #' + r.name : '未记账号') : r.name)}</b></td>
         <td class="num muted">${r.calls}</td><td class="num muted">${r.input_tokens || 0}</td>
         <td class="num muted">${r.output_tokens}</td>
         <td class="num muted">${latency(r, 'p50_ms')}</td><td class="num muted">${latency(r, 'p95_ms')}</td>
-        <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(7, '还没有请求')}</tbody></table></div></div>`;
+        <td class="num muted" title="${esc(currency)}">${fmtCost(r.cost)}${unpriced(r)}</td>
+        <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(8, '还没有请求')}</tbody></table></div></div>`;
+  const pz = state.pricing || { overrides: {} };
   return `<div class="card">
     <div class="card-h"><span class="card-title">用量</span>
-      <span class="card-hint">近 ${state.days} 天 · 记录保留 90 天</span>
+      <span class="card-hint">近 ${state.days} 天 · 记录保留 90 天 · 成本按下方价格目录估算（${esc(currency)}）</span>
       <span class="card-h-actions">${[7, 14, 30].map(d => `<button class="chip chip-btn${d === state.days ? ' active' : ''}"
         type="button" data-act="gw-days" data-arg="${d}">${d} 天</button>`).join('')}</span></div>
     <div class="card-b">
@@ -243,15 +250,23 @@ function gatewayUsage(state) {
         <span>请求<b>${t.calls}</b><small>失败 ${t.failed}</small></span>
         <span>入词<b>${t.input_tokens}</b><small>缓存命中 ${t.cached_tokens}</small></span>
         <span>出词<b>${t.output_tokens}</b><small>credits ${t.credits}</small></span>
+        <span>估算成本<b>${fmtCost(t.cost)}</b><small>${esc(currency)} · 按价格目录${t.unpriced_calls ? ` · 未定价 ${t.unpriced_calls} 次` : ''}</small></span>
         <span>P50 / P95<b>${t.p50_ms} / ${t.p95_ms} ms</b><small>首字 ${t.p50_ttft_ms} / ${t.p95_ttft_ms} ms</small></span>
       </div>
       <div class="grid-2" style="margin-top:14px">${table('按池', state.by_pool, 'pool')}${table('按模型', state.by_model, 'model')}</div>
       <div class="grid-2">${table('按账号', state.by_account, 'account')}${table('按 Key', state.by_key, 'key')}</div>
       <div class="section-h" style="margin-top:16px"><span>每日</span>
-        <span class="card-hint">${[['calls', '请求数'], ['tokens', '出词 tokens']].map(([k, label]) =>
+        <span class="card-hint">${[['calls', '请求数'], ['tokens', '出词 tokens'], ['cost', '成本']].map(([k, label]) =>
           `<button class="chip chip-btn${_usageMetric === k ? ' active' : ''}" type="button"
             data-act="gw-metric" data-arg="${k}">${label}</button>`).join(' ')}</span></div>
       <div class="chart" data-chart="gw"></div>
+      <details style="margin-top:16px">
+        <summary class="hint">价格目录（内置 ${pz.builtin_count || 0} 个模型，本地覆盖 ${pz.override_count || 0} 个）— 点击编辑本地覆盖</summary>
+        <label class="field">本地覆盖（JSON 对象：模型名 → {input, output, cached, reasoning}，单位 ${esc(currency)} / 百万 tokens；键支持 * 通配，带「池/」前缀的模型名也能匹配）
+          <textarea id="gw-price-json" rows="6" spellcheck="false">${esc(JSON.stringify(pz.overrides || {}, null, 2))}</textarea></label>
+        <div class="form-foot"><span class="hint">${esc(pz.note || '')}</span>
+          <button class="btn" type="button" data-act="gw-price-save">${Icon('check', 14)}保存价格覆盖</button></div>
+      </details>
     </div>
   </div>`;
 }
@@ -278,7 +293,7 @@ function gatewayRequests(state) {
       : '<span class="muted">—</span>';
     const keyCell = x.key_id ? `<span data-i18n-skip>${esc(x.key || ('#' + x.key_id))}</span>` : '<span class="muted">本机</span>';
     return `<tr>
-      <td class="muted" title="${esc(x.ts)}">${esc((x.ts || '').slice(11, 19))}</td>
+      <td class="muted" title="${esc(x.ts)}">${esc((x.ts || '').slice(11, 19))}${x.trace ? `<small class="muted" style="display:block" data-i18n-skip>${esc(x.trace)}</small>` : ''}</td>
       <td><b>${esc(POOL_LABEL[x.pool] || x.pool)}</b><small class="muted" style="display:block">${esc(x.model)}</small></td>
       <td class="wrap">${who}</td>
       <td>${keyCell}</td>
@@ -324,22 +339,182 @@ function gatewayRequests(state) {
   </div>`;
 }
 
+// P0-2 客户端接入：预览每个客户端将改写的字段（密钥只显示脱敏后的值）
+function clientsPreviewHtml(data) {
+  const rows = (data.clients || []).map(c => {
+    const tone = c.status === 'ok' ? 'ok' : (c.status === 'unknown' ? 'failed' : 'gray');
+    const label = c.status === 'ok' ? '已存在' : (c.status === 'unknown' ? '格式不认识' : '未创建');
+    const fields = c.fields || [];
+    const table = fields.length ? `<div class="table-wrap"><table><thead><tr><th>字段</th><th>当前值</th><th>将改为</th></tr></thead><tbody>
+      ${fields.map(x => `<tr><td><code data-i18n-skip>${esc(x.field)}</code></td>
+        <td class="wrap">${x.current ? `<span data-i18n-skip>${esc(x.current)}</span>` : '<span class="muted">—</span>'}</td>
+        <td class="wrap">${x.changed ? `<b data-i18n-skip>${esc(x.next)}</b>` : `<span class="muted" data-i18n-skip>${esc(x.next)}</span>`}</td></tr>`).join('')}
+    </tbody></table></div>` : '';
+    return `<div class="channel">
+      <div class="row-main"><b>${esc(c.name)}</b> ${tag(tone, label)}
+        <small><code>${esc(c.path)}</code>${c.reason ? ' · ' + esc(c.reason) : ''}</small></div>
+      <div style="margin-top:8px">${table}
+        ${(c.notes || []).map(n => `<p class="hint">${esc(n)}</p>`).join('')}
+        ${c.status !== 'unknown' ? `<p class="hint">${c.changed ? '高亮字段将被改写；其它设置原样保留' : '连接字段已是目标值（或未填写要改的值），不会改动文件'}</p>` : ''}
+      </div>
+      ${c.backup && c.backup.available ? `<div class="form-foot"><span class="hint">已备份接入前的原配置（${esc(c.backup.created_at || '')}${c.backup.existed ? '' : ' · 原来没有这个文件'}）</span>
+        <button class="btn sm ghost" type="button" data-act="gw-clients-restore" data-client="${c.key}" data-name="${esc(c.name)}">${Icon('refresh', 12)}恢复原配置</button></div>` : ''}
+    </div>`;
+  }).join('');
+  return rows || emptyBlock('没有检出可接入的客户端', 'link');
+}
+
+function gatewayClientsCard(state) {
+  const data = state.clients;
+  if (!data) return '';
+  const routes = Object.keys((state.settings && state.settings.gateway_model_routes) || {});
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">接入客户端</span>
+      <span class="card-hint">把本机 Claude Code / Codex 的连接字段指向这个网关 · 写前备份 · 可一键恢复 · 只改连接字段</span></div>
+    <div class="card-b">
+      <div class="form-grid">
+        <label class="field">网关地址（Base URL）<input id="gw-cli-base" value="${esc(data.base_url || state.base_url || '')}" maxlength="300"></label>
+        <label class="field">API Key（可空）<input id="gw-cli-key" type="password" autocomplete="off" placeholder="网关里生成的 Key；仅本机监听可留空"></label>
+        <label class="field">模型名（可空）<input id="gw-cli-model" value="${esc(routes[0] || '')}" maxlength="80" placeholder="例如 workbuddy/glm-5"></label>
+      </div>
+      <div class="check-grid">
+        ${(data.clients || []).map(c => `<label class="check"><input type="checkbox" name="gw-cli-client" value="${c.key}" data-name="${esc(c.name)}" checked><span>${esc(c.name)}</span></label>`).join('')}
+      </div>
+      <div class="form-foot"><span class="hint">本机主目录：<code>${esc(data.home || '')}</code>；Codex 只写密钥的环境变量名（AICONTROL_API_KEY），不写明文。</span>
+        <button class="btn" type="button" data-act="gw-clients-preview">${Icon('refresh', 13)}预览改写</button>
+        <button class="btn primary" type="button" data-act="gw-clients-apply">${Icon('check', 14)}一键接入</button></div>
+      <div id="gw-clients-preview" style="margin-top:12px">${clientsPreviewHtml(data)}</div>
+    </div>
+  </div>`;
+}
+
+function clientsPayload() {
+  const base_url = (document.getElementById('gw-cli-base')?.value || '').trim();
+  const api_key = document.getElementById('gw-cli-key')?.value || '';
+  const model = (document.getElementById('gw-cli-model')?.value || '').trim();
+  const clients = [...document.querySelectorAll('input[name="gw-cli-client"]:checked')].map(cb => cb.value);
+  if (!clients.length) throw new Error('先勾选要接入的客户端');
+  if (!base_url) throw new Error('先填网关地址（Base URL）');
+  return { clients, base_url, api_key, model };
+}
+
+async function previewClients(btn) {
+  let payload;
+  try { payload = clientsPayload(); } catch (err) { return toast(err.message, 'err'); }
+  try {
+    const data = await withLoading(btn, () => API.gatewayClientsPreview(payload));
+    const box = document.getElementById('gw-clients-preview');
+    if (box) box.innerHTML = clientsPreviewHtml(data);
+    toast('已按当前输入刷新改写预览');
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+async function applyClients(btn) {
+  let payload;
+  try { payload = clientsPayload(); } catch (err) { return toast(err.message, 'err'); }
+  const names = [...document.querySelectorAll('input[name="gw-cli-client"]:checked')].map(cb => cb.dataset.name || cb.value);
+  if (!confirm(`将备份并改写这些本机客户端配置文件的连接字段：${names.join('、')}。\n原文件会先备份到数据目录，之后可以一键恢复。继续？`)) return;
+  await withLoading(btn, async () => {
+    try {
+      const r = await API.gatewayClientsApply(payload);
+      const lines = (r.results || []).map(x => `<li><b>${esc(x.name)}</b>：${esc(x.message)}${(x.notes || []).length ? `<br><small class="hint">${x.notes.map(esc).join('；')}</small>` : ''}</li>`).join('');
+      toast(r.ok ? '已接入所选客户端' : '部分客户端未处理，请看结果', r.ok ? 'ok' : 'err');
+      await render(current);
+      openModal('客户端接入结果', `<ul class="report-lines">${lines}</ul>`);
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+async function restoreClientConfig(btn) {
+  const key = btn.dataset.client, name = btn.dataset.name || key;
+  if (!confirm(`把「${name}」恢复成接入前的原配置？接入后改的连接字段会被覆盖回去。`)) return;
+  await withLoading(btn, async () => {
+    try {
+      const r = await API.gatewayClientsRestore({ clients: [key] });
+      toast(r.ok ? '已恢复原配置' : '没有恢复成功，看看提示', r.ok ? 'ok' : 'err');
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+// P0-1 价格目录：保存本地覆盖（数据目录 gateway_pricing.json）
+async function savePriceOverrides(btn) {
+  const raw = (document.getElementById('gw-price-json')?.value || '').trim();
+  let prices;
+  try { prices = raw ? JSON.parse(raw) : {}; } catch (err) { return toast('价格覆盖不是合法 JSON：' + err.message, 'err'); }
+  if (!prices || typeof prices !== 'object' || Array.isArray(prices)) return toast('价格覆盖要是一个 JSON 对象（模型名 → 单价）', 'err');
+  await withLoading(btn, async () => {
+    try { await API.saveGatewayPricing({ prices }); toast('价格目录已保存'); await render(current); }
+    catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+// P0-1 失败诊断：按 Key / 账号 / trace 过滤，只看失败请求（错误码 / 上游原话 / 耗时 / TTFT，已脱敏）
+function gatewayFailures(state) {
+  const f = _failFilter;
+  const data = state.failures || { items: [], total: 0 };
+  const keys = state.keys || [];
+  const accounts = (state.health && state.health.accounts) || [];
+  const rows = (data.items || []).map(x => `<tr>
+      <td class="muted" title="${esc(x.ts)}">${esc((x.ts || '').slice(5, 19).replace('T', ' '))}</td>
+      <td><code data-i18n-skip>${esc(x.trace || '—')}</code></td>
+      <td><b>${esc(POOL_LABEL[x.pool] || x.pool)}</b><small class="muted" style="display:block">${esc(x.model)}</small></td>
+      <td class="wrap">${x.account_id ? `<b data-i18n-skip>${esc(x.account || ('#' + x.account_id))}</b>` : '<span class="muted">—</span>'}</td>
+      <td>${x.key_id ? `<span data-i18n-skip>${esc(x.key || ('#' + x.key_id))}</span>` : '<span class="muted">本机</span>'}</td>
+      <td>${tag('failed', x.code || '失败')}</td>
+      <td class="wrap">${x.error ? `<span class="neg">${esc(x.error)}</span>` : '<span class="muted">—</span>'}</td>
+      <td class="num muted">${x.ttft_ms ? x.ttft_ms + ' ms' : '—'}</td>
+      <td class="num muted">${x.ms ? x.ms + ' ms' : '—'}</td>
+    </tr>`).join('');
+  return `<div class="card">
+    <div class="card-h"><span class="card-title">失败诊断</span>
+      <span class="card-hint">仅失败请求（最新在前，最多 30 条）· 错误信息落库前已脱敏 · 按 Key / 账号 / trace 过滤</span>
+      <span class="card-h-actions"><button class="btn sm" type="button" data-act="gw-fail-refresh">${Icon('refresh', 13)}刷新</button></span></div>
+    <div class="card-b">
+      <div class="toolbar" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px">
+        <select id="gw-fail-key" aria-label="按 Key 筛选失败" style="min-width:140px">
+          <option value="">全部 Key</option>
+          ${keys.map(k => `<option value="${k.id}"${String(f.key_id) === String(k.id) ? ' selected' : ''}>${esc(k.label)}</option>`).join('')}
+        </select>
+        <select id="gw-fail-account" aria-label="按账号筛选失败" style="min-width:150px">
+          <option value="">全部账号</option>
+          ${accounts.map(a => `<option value="${a.id}"${String(f.account_id) === String(a.id) ? ' selected' : ''}>${esc(a.alias)} #${a.id}</option>`).join('')}
+        </select>
+        <input id="gw-fail-trace" value="${esc(f.trace || '')}" placeholder="trace（8 位十六进制，响应头 X-AIC-Trace）" maxlength="40" style="min-width:200px;flex:1">
+        <button class="btn sm ghost" type="button" data-act="gw-fail-clear">清空筛选</button>
+      </div>
+      <div class="table-wrap"><table><thead><tr>
+        <th>时间</th><th>trace</th><th>池 / 模型</th><th>账号</th><th>Key</th><th>错误码</th><th>上游原话</th><th>TTFT</th><th>耗时</th>
+      </tr></thead><tbody>${rows || emptyRow(9, '没有符合条件的失败请求')}</tbody></table></div>
+      <p class="hint">共 ${data.total || 0} 条失败${f.trace ? ' · 当前 trace：' + esc(f.trace) : ''}。一条请求换号重试时，多次上游尝试共用同一个 trace，在「请求日志」也能按 trace 搜到成功的尝试。</p>
+    </div>
+  </div>`;
+}
+
 async function pageGateway() {
-  const [state, usage, requests, health] = await Promise.all([
+  const [state, usage, requests, health, failures, pricing, clients] = await Promise.all([
     API.gateway(), API.gatewayUsage(_usageDays),
     API.gatewayRequests({ limit: REQ_PAGE, offset: _reqOffset, ..._reqFilter }),
     API.gatewayPoolHealth(),
+    API.gatewayRequests({ status: 'failed', limit: 30, key_id: _failFilter.key_id,
+      account_id: _failFilter.account_id, trace: _failFilter.trace }),
+    API.gatewayPricing(),
+    canUseAdminApi() ? API.gatewayClients() : Promise.resolve(null),
   ]);
-  const merged = { ...state, ...usage, requests, health };
-  return { html: gatewayHead(state) + (canUseAdminApi() ? gatewaySettings(state) : '') + gatewayPools(state) + gatewayPoolHealth(merged)
-    + gatewayKeys(state.keys) + gatewayUsage(merged) + gatewayRequests(merged), after: () => {
+  const merged = { ...state, ...usage, requests, health, failures, pricing, clients };
+  return { html: gatewayHead(state) + (canUseAdminApi() ? gatewayClientsCard(merged) : '') + (canUseAdminApi() ? gatewaySettings(state) : '')
+    + gatewayPools(state) + gatewayPoolHealth(merged) + gatewayKeys(state.keys) + gatewayUsage(merged)
+    + gatewayFailures(merged) + gatewayRequests(merged), after: () => {
       const root = document.querySelector('#content [data-chart="gw"]');
       if (root && merged.daily.length) {
-        const tokens = _usageMetric === 'tokens';
-        const key = tokens ? 'output_tokens' : 'calls';
-        renderChart(root, merged.daily.map(d => ({ label: d.date.slice(5), value: d[key] })),
-          { unit: tokens ? '出词 tokens' : '次请求',
-            tip: p => `<b>${p.value}</b> ${tokens ? 'tokens' : '次'} · ${esc(p.label)}` });
+        const metric = _usageMetric;
+        const key = metric === 'tokens' ? 'output_tokens' : (metric === 'cost' ? 'cost' : 'calls');
+        const cost = metric === 'cost';
+        renderChart(root, merged.daily.map(d => ({ label: d.date.slice(5), value: Number(d[key] || 0) })),
+          { unit: cost ? (merged.currency || 'USD') + ' 估算成本' : (metric === 'tokens' ? '出词 tokens' : '次请求'),
+            tip: p => cost
+              ? `<b>${fmtCost(p.value)}</b> ${esc(merged.currency || 'USD')} · ${esc(p.label)}`
+              : `<b>${p.value}</b> ${metric === 'tokens' ? 'tokens' : '次'} · ${esc(p.label)}` });
       } else if (root) {
         root.innerHTML = '';
       }

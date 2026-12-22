@@ -28,7 +28,7 @@ from ..adapters.factory import get_adapter
 from ..adapters.registry import custom_keys
 from ..adapters import registry
 from ..adapters.workbuddy import WorkBuddyRpcAdapter
-from ..channels import ChannelError, clients, evidence, keys, takeover
+from ..channels import ChannelError, clients, evidence, keys, procs, takeover
 from ..channels import browser as browser_channel
 from ..channels import gui as gui_channel
 from ..switcher import sync as switcher_sync
@@ -347,11 +347,26 @@ def save_choice(account_id: int, channel: str) -> dict:
     return describe(db.one("SELECT * FROM accounts WHERE id = ?", (account_id,)))
 
 
+def gui_client_pids() -> set[int]:
+    """已登记桌面客户端的进程 PID：界面点击只能作用在它们自己的窗口上。"""
+    names = [name for spec in clients.all().values() for name in (spec.get("process") or [])]
+    return {int(pid) for pid in procs.pids_for(names) if pid}
+
+
+def gui_window_owned(hwnd: int) -> bool:
+    """这个窗口是不是已登记客户端进程自己的窗口（GetWindowThreadProcessId 校验归属）。"""
+    pid = gui_channel.process_id(hwnd)
+    return bool(pid) and pid in gui_client_pids()
+
+
 def gui_windows(title: str = "") -> list[dict]:
-    """面板的"界面点击"校准用：列窗口。这台宿主不支持时如实返回空。"""
+    """面板的"界面点击"校准用：只列已登记客户端自己的顶层窗口。这台宿主不支持时如实返回空。"""
     if not host.capable("gui"):
         return []
-    return gui_channel.windows(title=title)
+    allowed = gui_client_pids()
+    if not allowed:
+        return []
+    return [item for item in gui_channel.windows(title=title) if int(item.get("pid") or 0) in allowed]
 
 
 def gui_test(hwnd: int, x: float, y: float, activate: bool) -> dict:
@@ -362,6 +377,8 @@ def gui_test(hwnd: int, x: float, y: float, activate: bool) -> dict:
     """
     if not host.capable("gui"):
         raise ValueError("这台设备不支持界面点击")
+    if not gui_window_owned(hwnd):
+        raise ValueError("这个窗口不属于已登记的桌面客户端：界面点击只允许作用在客户端自己的窗口上")
     if activate:
         if not gui_channel.interactive():
             raise ValueError("当前不在已解锁的桌面会话里，点不了；锁屏或后台服务里不能用界面点击")

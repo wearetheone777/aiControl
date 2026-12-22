@@ -314,6 +314,61 @@ class WorkBuddyAdapter(HttpAdapter):
             self.credential_update["uid"] = self.uid
         return True
 
+    def _sync_from_client(self) -> bool:
+        """客户端自己续过期了：从本机 WorkBuddy 登录态文件重读当前账号的令牌（只读文件，不刷新、不轮换）。
+
+        桌面端会持续续期并轮换 refreshToken，账号库里的快照很快就会落后（401，拿旧 refreshToken 续期也会被拒）。
+        只认 uid、版本一致且 expiresAt 比手头更晚的一份；客户端文件更旧时不回退，免得顶掉 aiControl 自己续出的令牌。
+        """
+        auth_file = pick(self.cred, "authFile")
+        if not self.uid or not auth_file:
+            return False
+        want_edition = "intl" if self.intl else "cn"
+        best = None
+        try:
+            from pathlib import Path
+            from . import local
+            paths = [Path(auth_file)]
+            try:
+                for path in local.workbuddy_auth_files():
+                    if path not in paths:
+                        paths.append(path)
+            except Exception:
+                pass
+            for path in paths:
+                try:
+                    fresh = local.read_workbuddy(path)
+                except Exception:
+                    continue
+                if str(fresh.get("uid") or "") != self.uid:
+                    continue
+                if (fresh.get("edition") or "") != want_edition:
+                    continue
+                access = str(fresh.get("accessToken") or "").strip()
+                expires = timestamp(fresh.get("expiresAt")) if fresh.get("expiresAt") else 0.0
+                if not access or access == self.access:
+                    continue
+                if expires <= (self.expires_at or 0) + 30:
+                    continue
+                if best is None or expires > best[0]:
+                    best = (expires, access, fresh, path)
+        except Exception:
+            return False
+        if best is None:
+            return False
+        expires, access, fresh, path = best
+        self.access = access
+        refresh = str(fresh.get("refreshToken") or "").strip()
+        if refresh:
+            self.refresh_token = refresh
+        self.domain = str(fresh.get("domain") or "").lower() or self.domain
+        self.expires_at = expires
+        self._session_dead = False
+        self.credential_update = {"accessToken": self.access, "refreshToken": self.refresh_token,
+                                  "domain": self.domain, "expiresAt": self.expires_at,
+                                  "uid": self.uid, "authFile": str(path)}
+        return True
+
     def _token_due(self) -> bool:
         return bool(self.expires_at) and time.time() + REFRESH_MARGIN > self.expires_at
 
@@ -369,6 +424,8 @@ class WorkBuddyAdapter(HttpAdapter):
     def _status(self):
         """查状态；鉴权失败且有 refreshToken 时续期一次再查。"""
         status, error, reply = self._status_once()
+        if error == "auth" and self._sync_from_client():
+            status, error, reply = self._status_once()
         if error == "auth" and self.refresh_token and self._refresh():
             status, error, reply = self._status_once()
         return status, error, reply
@@ -388,6 +445,8 @@ class WorkBuddyAdapter(HttpAdapter):
                              message=f"签到状态查询失败（{reply.error() if reply else '无响应'}），稍后自动重试")
 
     def _probe(self) -> AdapterResult:
+        if self._token_due():
+            self._sync_from_client()
         if self._token_due() and not self._refresh() and self._session_dead:
             return self._status_error("dead", None)
         status, error, reply = self._status()
@@ -403,7 +462,9 @@ class WorkBuddyAdapter(HttpAdapter):
         # 国际版（www.workbuddy.ai）同一组接口也有每日签到活动（2026-12-17 实测 active=true、daily_credit=25）；
         # 活动是否开启以状态接口的 active 为准，不再按版本一刀切。
         if self._token_due():
-            self._refresh()
+            self._sync_from_client()
+            if self._token_due():
+                self._refresh()
         status, error, reply = self._status()
         failed = self._status_error(error, reply)
         if failed:
@@ -418,6 +479,9 @@ class WorkBuddyAdapter(HttpAdapter):
 
         reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
         blocked = refusal_kind(reply)
+        if not blocked and reply.status in (401, 403) and self._sync_from_client():
+            reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
+            blocked = refusal_kind(reply)
         if not blocked and reply.status in (401, 403) and self.refresh_token and self._refresh():
             reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
             blocked = refusal_kind(reply)
@@ -566,12 +630,16 @@ class WorkBuddyAdapter(HttpAdapter):
         extra_headers 给小程序通道这类只多一个请求头的场景（参与签名/鉴权的头由 _headers 统一给）。
         """
         url = self.endpoint + path
-        for _attempt in range(2):
+        for _attempt in range(3):
             headers = self._headers()      # 续期后 accessToken 变了，每次都要重新拼请求头
             if extra_headers:
                 headers.update(extra_headers)
             reply = self.send(method, url, headers, body) if body is not None else self.send(method, url, headers)
-            if reply.status != 401 or not self.refresh_token or not self._refresh():
+            if reply.status != 401:
+                break
+            if self._sync_from_client():
+                continue
+            if not self.refresh_token or not self._refresh():
                 break
         if reply.status not in benign:
             self._g_check(reply)

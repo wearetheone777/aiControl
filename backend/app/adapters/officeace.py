@@ -73,9 +73,13 @@ class OfficeAceAdapter(BaseAdapter):
         self.credential_update: dict = {}
         self.sid = ""
         self.base = DEFAULT_BASE
+        self.auth_file = ""
 
     def prepare(self) -> None:
-        self.cred = load(self.credential)
+        cred = load(self.credential)
+        if self.credential_update:
+            cred = {**cred, **self.credential_update}
+        self.cred = cred
         raw = pick(self.cred, "cookie", "session", "oc_sid")
         if not raw or not str(raw).strip():
             raise CredentialError("缺少 oc_sid 会话（先从本机 OfficeAce 客户端导入登录态）")
@@ -83,6 +87,7 @@ class OfficeAceAdapter(BaseAdapter):
         match = re.search(r"(?:^|;\s*)oc_sid=([^;]+)", raw)
         self.sid = (match.group(1) if match else raw).strip()
         self.base = str(pick(self.cred, "base", "baseUrl") or self.base_url).rstrip("/")
+        self.auth_file = pick(self.cred, "authFile")
 
     def _client(self) -> httpx.Client:
         transport = self._transport
@@ -105,8 +110,38 @@ class OfficeAceAdapter(BaseAdapter):
             body = None
         return resp.status_code, body if isinstance(body, dict) else None, resp.text, None
 
+    def _sync_from_client(self) -> bool:
+        """桌面客户端换了会话：从 session.cookie 重读 oc_sid（只读文件，不刷新）。"""
+        if not self.auth_file:
+            return False
+        try:
+            from pathlib import Path
+            from . import local
+            fresh = local.read_officeace_session(Path(self.auth_file))
+        except Exception:
+            return False
+        cookie = str(fresh.get("cookie") or "").strip()
+        match = re.search(r"(?:^|;\s*)oc_sid=([^;]+)", cookie)
+        sid = (match.group(1) if match else cookie).strip()
+        if not sid or sid == self.sid:
+            return False
+        self.sid = sid
+        self.cred = {**self.cred, "cookie": cookie}
+        update = {"cookie": cookie, "authFile": self.auth_file}
+        if fresh.get("expiresAt") is not None:
+            update["expiresAt"] = fresh["expiresAt"]
+        self.credential_update = update
+        return True
+
+    def _with_update(self, result: AdapterResult) -> AdapterResult:
+        if self.credential_update:
+            result.detail.setdefault("credential_update", dict(self.credential_update))
+        return result
+
     def _call(self):
         status, body, text, err = self._get(CURRENT_PATH)
+        if err is None and status in (401, 403) and self._sync_from_client():
+            status, body, text, err = self._get(CURRENT_PATH)
         if err is not None:
             return None, AdapterResult(
                 result="failed", code="service_down",
@@ -150,12 +185,13 @@ class OfficeAceAdapter(BaseAdapter):
             return AdapterResult(result="failed", code="no_credential", message=str(e))
         data, failed = self._call()
         if failed:
-            return failed
+            return self._with_update(failed)
         info = self._summary(data)
         plan = info["plan"]
-        return AdapterResult(result="ok", message=f"登录态正常{('（' + plan + '）') if plan else ''}",
-                             detail={"plan": plan, "tier": info["tier"], "edition": "cn",
-                                     "status": info["status"], "expires_at": info["expires_at"]})
+        return self._with_update(AdapterResult(
+            result="ok", message=f"登录态正常{('（' + plan + '）') if plan else ''}",
+            detail={"plan": plan, "tier": info["tier"], "edition": "cn",
+                    "status": info["status"], "expires_at": info["expires_at"]}))
 
     def balance(self) -> AdapterResult:
         try:
@@ -164,7 +200,7 @@ class OfficeAceAdapter(BaseAdapter):
             return AdapterResult(result="failed", code="no_credential", message=str(e))
         data, failed = self._call()
         if failed:
-            return failed
+            return self._with_update(failed)
         info = self._summary(data)
         packages = info["packages"]
         remaining = info["remaining"]
@@ -186,8 +222,8 @@ class OfficeAceAdapter(BaseAdapter):
         active = [p for p in packages if p["left"] > 0]
         if active:
             message += f"，{len(active)} 笔赠送积分未用完"
-        return AdapterResult(result="ok", points_before=points, points_after=points,
-                             message=message, detail=detail)
+        return self._with_update(AdapterResult(result="ok", points_before=points, points_after=points,
+                                               message=message, detail=detail))
 
     def checkin(self) -> AdapterResult:
         return AdapterResult(result=UNSUPPORTED, code="unsupported",

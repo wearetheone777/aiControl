@@ -167,6 +167,15 @@ def find(title: str = "", class_name: str = "", visible_only: bool = False) -> d
     return hits[0] if hits else None
 
 
+def process_id(hwnd: int) -> int:
+    """窗口所属进程的 PID（GetWindowThreadProcessId）；窗口不在了或不是 Windows 返回 0。"""
+    if not supported() or not hwnd or not _user32.IsWindow(hwnd):
+        return 0
+    pid = wintypes.DWORD(0)
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
 def client_rect(hwnd: int) -> tuple[int, int, int, int]:
     """客户区在屏幕上的位置：(左, 上, 宽, 高)，物理像素。"""
     if not supported():

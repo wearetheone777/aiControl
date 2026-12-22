@@ -619,6 +619,18 @@ def test_non_stream_round_trip_returns_an_openai_completion(gateway_on):
     assert row["stream"] == 0 and row["pool"] == "workbuddy"
 
 
+def test_request_trace_is_returned_and_recorded(gateway_on):
+    """P0-1：响应头 X-AIC-Trace 与用量行 trace_id 一致，失败诊断按它串起同一请求的多次尝试。"""
+    account()
+    FakeClient.responses = [FakeStream(sse(["你", "好"], usage_payload={"prompt_tokens": 3, "completion_tokens": 2}))]
+    out = gateway_on.post("/gateway/v1/chat/completions", json=body())
+    assert out.status_code == 200
+    trace = out.headers.get("X-AIC-Trace")
+    assert trace and len(trace) == 8
+    row = db.one("SELECT trace_id FROM gateway_usage ORDER BY id DESC LIMIT 1")
+    assert row["trace_id"] == trace
+
+
 def test_gateway_uses_the_accounts_bound_proxy(gateway_on, monkeypatch):
     proxy_id = db.insert("proxies", {
         "label": "出口", "url_ref": security.encrypt("http://user:pw@127.0.0.1:8888"),

@@ -10,6 +10,7 @@ import math
 
 from .. import config, db
 from ..services import runlog
+from . import pricing
 
 RETENTION_DAYS = 90
 
@@ -25,7 +26,7 @@ def percentile(values, p: float) -> int:
 
 def record(pool: str, model: str, account_id, key_id, protocol: str, stream: bool, status: str,
            code: str = "", error: str = "", usage: dict | None = None, ms: int = 0, ttft_ms: int = 0,
-           owner_id: int | None = None) -> None:
+           owner_id: int | None = None, trace_id: str = "") -> None:
     usage = usage or {}
     data = {
         "ts": db.now(), "pool": pool, "model": model, "account_id": account_id, "key_id": key_id,
@@ -33,7 +34,8 @@ def record(pool: str, model: str, account_id, key_id, protocol: str, stream: boo
         "error": runlog.redact(str(error or ""))[:300],      # F95 补：上游回的错误文字可能带着请求地址
         "input_tokens": int(usage.get("input") or 0), "output_tokens": int(usage.get("output") or 0),
         "cached_tokens": int(usage.get("cached") or 0), "credits": float(usage.get("credits") or 0),
-        "ms": int(ms or 0), "ttft_ms": int(ttft_ms or 0)}
+        "ms": int(ms or 0), "ttft_ms": int(ttft_ms or 0),
+        "trace_id": str(trace_id or "").strip()[:40]}
     if owner_id is not None:
         data["owner_id"] = owner_id
     db.insert("gateway_usage", data)
@@ -61,13 +63,15 @@ def totals(days: int = 7) -> dict:
     spans = db.all("SELECT ms, ttft_ms FROM gateway_usage WHERE ts >= ? AND status = 'ok' AND ms > 0", (since,))
     lat = [r["ms"] for r in spans]
     ttft = [r["ttft_ms"] for r in spans]
+    cost, unpriced = _summary_cost("FROM gateway_usage WHERE ts >= ?", (since,))
     return {"calls": int(row.get("calls") or 0), "input_tokens": int(row["input_tokens"] or 0),
             "output_tokens": int(row["output_tokens"] or 0), "cached_tokens": int(row["cached_tokens"] or 0),
             "credits": round(float(row["credits"] or 0), 2), "avg_ms": int(row["avg_ms"] or 0),
             "avg_ttft_ms": int(row["avg_ttft"] or 0), "p50_ms": percentile(lat, 50),
             "p95_ms": percentile(lat, 95), "p50_ttft_ms": percentile(ttft, 50),
             "p95_ttft_ms": percentile(ttft, 95),
-            "ok": int(row["ok"] or 0), "failed": int(row["failed"] or 0)}
+            "ok": int(row["ok"] or 0), "failed": int(row["failed"] or 0),
+            "cost": cost, "unpriced_calls": unpriced}
 
 
 def by(days: int = 7, dimension: str = "pool") -> list[dict]:
@@ -81,12 +85,46 @@ def by(days: int = 7, dimension: str = "pool") -> list[dict]:
                   "SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS failed "
                   "FROM gateway_usage WHERE ts >= ? GROUP BY name ORDER BY calls DESC LIMIT 50", (_since(days),))
     spans = _spans_by(column, days)
+    costs = _costs_by(column, days)
     return [{"name": r["name"], "calls": int(r["calls"]), "input_tokens": int(r["input_tokens"] or 0),
              "output_tokens": int(r["output_tokens"] or 0), "cached_tokens": int(r["cached_tokens"] or 0),
              "credits": round(float(r["credits"] or 0), 2),
              "avg_ms": int(r["avg_ms"] or 0), "p50_ms": percentile(spans.get(r["name"], []), 50),
              "p95_ms": percentile(spans.get(r["name"], []), 95),
-             "failed": int(r["failed"] or 0)} for r in rows]
+             "failed": int(r["failed"] or 0),
+             **(costs.get(r["name"]) or {"cost": 0.0, "unpriced_calls": 0})} for r in rows]
+
+
+def _summary_cost(where_sql: str, params: tuple) -> tuple[float, int]:
+    """按模型分组算总费用与「未定价模型的调用次数」；模型名是公开模型名（路由改写前的那个）。"""
+    table = pricing.catalog()["prices"]
+    total, unpriced = 0.0, 0
+    for r in db.all(f"SELECT model, COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS input_tokens, "
+                    f"COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cached_tokens),0) AS cached_tokens "
+                    f"{where_sql} GROUP BY model", params):
+        one = pricing.cost(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"], table=table)
+        total += one["cost"]
+        if not one["priced"]:
+            unpriced += int(r["calls"] or 0)
+    return round(total, 6), unpriced
+
+
+def _costs_by(key_expr: str, days: int) -> dict:
+    """每个分组（池 / 模型 / 账号 / Key / 日期）的估算费用，调用方 SQL 的表达式走白名单。"""
+    table = pricing.catalog()["prices"]
+    out: dict = {}
+    for r in db.all(f"SELECT {key_expr} AS name, model, COUNT(*) AS calls, "
+                    "COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, "
+                    "COALESCE(SUM(cached_tokens),0) AS cached_tokens "
+                    "FROM gateway_usage WHERE ts >= ? GROUP BY name, model", (_since(days),)):
+        bucket = out.setdefault(r["name"], {"cost": 0.0, "unpriced_calls": 0})
+        one = pricing.cost(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"], table=table)
+        bucket["cost"] += one["cost"]
+        if not one["priced"]:
+            bucket["unpriced_calls"] += int(r["calls"] or 0)
+    for bucket in out.values():
+        bucket["cost"] = round(bucket["cost"], 6)
+    return out
 
 
 def _spans_by(column: str, days: int) -> dict:
@@ -132,10 +170,12 @@ def daily(days: int = 14) -> list[dict]:
                   "COALESCE(SUM(cached_tokens),0) AS cached_tokens, COALESCE(SUM(credits),0) AS credits, "
                   "SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS failed "
                   "FROM gateway_usage WHERE ts >= ? GROUP BY day ORDER BY day", (_since(days),))
+    costs = _costs_by("substr(ts, 1, 10)", days)
     return [{"date": r["day"], "calls": int(r["calls"]), "input_tokens": int(r["input_tokens"] or 0),
              "output_tokens": int(r["output_tokens"] or 0), "cached_tokens": int(r["cached_tokens"] or 0),
              "credits": round(float(r["credits"] or 0), 2),
-             "failed": int(r["failed"] or 0)} for r in rows]
+             "failed": int(r["failed"] or 0),
+             **(costs.get(r["day"]) or {"cost": 0.0, "unpriced_calls": 0})} for r in rows]
 
 
 def token_speed(output_tokens, ms, ttft_ms: int = 0) -> float:
@@ -172,7 +212,10 @@ def _labels(rows) -> tuple[dict, dict]:
 def _log_item(r, accounts: dict, keys: dict) -> dict:
     account_id = r["account_id"]
     key_id = r["key_id"]
+    one = pricing.cost(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"])
+    trace = r["trace_id"] if "trace_id" in r.keys() else ""
     return {"id": r["id"], "ts": db.iso(r["ts"]), "pool": r["pool"], "model": r["model"],
+            "trace": trace,
             "account_id": account_id,
             "account": (accounts.get(int(account_id)) or f"#{account_id}") if account_id is not None else "",
             "key_id": key_id,
@@ -182,7 +225,8 @@ def _log_item(r, accounts: dict, keys: dict) -> dict:
             "input_tokens": int(r["input_tokens"] or 0), "output_tokens": int(r["output_tokens"] or 0),
             "cached_tokens": int(r["cached_tokens"] or 0), "credits": round(float(r["credits"] or 0), 2),
             "ms": int(r["ms"] or 0), "ttft_ms": int(r["ttft_ms"] or 0),
-            "tps": token_speed(r["output_tokens"], r["ms"], r["ttft_ms"])}
+            "tps": token_speed(r["output_tokens"], r["ms"], r["ttft_ms"]),
+            "cost": one["cost"], "priced": one["priced"]}
 
 
 def recent(limit: int = 50, status: str = "") -> list[dict]:
@@ -200,7 +244,7 @@ def _escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _log_where(status: str, pool: str, model: str, account_id, key_id, q: str, days: int):
+def _log_where(status: str, pool: str, model: str, account_id, key_id, q: str, days: int, trace: str = ""):
     clauses: list[str] = []
     params: list = []
     if status == "ok":
@@ -222,23 +266,27 @@ def _log_where(status: str, pool: str, model: str, account_id, key_id, q: str, d
     if days:
         clauses.append("ts >= ?")
         params.append(_since(days))
+    if trace:
+        clauses.append("trace_id = ?")
+        params.append(trace)
     if q:
         like = f"%{_escape_like(q)}%"
         clauses.append("(pool LIKE ? ESCAPE '\\' OR model LIKE ? ESCAPE '\\' "
-                       "OR code LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\')")
-        params.extend([like, like, like, like])
+                       "OR code LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\' "
+                       "OR trace_id LIKE ? ESCAPE '\\')")
+        params.extend([like, like, like, like, like])
     return clauses, params
 
 
 def logs(limit: int = 50, offset: int = 0, status: str = "", pool: str = "", model: str = "",
-         account_id=None, key_id=None, q: str = "", days: int = 0) -> dict:
-    """F52 网关请求日志：每请求一行，支持状态 / 池 / 模型 / 账号 / Key / 时间窗 / 关键字筛选与分页。
+         account_id=None, key_id=None, q: str = "", days: int = 0, trace: str = "") -> dict:
+    """F52 网关请求日志：每请求一行，支持状态 / 池 / 模型 / 账号 / Key / 时间窗 / trace / 关键字筛选与分页。
 
     时间倒序（最新在前）；total 是符合筛选条件的总条数，给面板分页用。
     """
     limit = max(1, min(int(limit or 50), 200))
     offset = max(0, int(offset or 0))
-    clauses, params = _log_where(status, pool, model, account_id, key_id, q, days)
+    clauses, params = _log_where(status, pool, model, account_id, key_id, q, days, trace)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     total = int(db.scalar(f"SELECT COUNT(*) FROM gateway_usage{where}", tuple(params)) or 0)
     rows = db.all(f"SELECT * FROM gateway_usage{where} ORDER BY id DESC LIMIT ? OFFSET ?",

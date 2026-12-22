@@ -280,11 +280,11 @@ def test_todos_lists_what_needs_attention(clock):
 
     out = credits.todos()
     keys = {i["key"]: i for i in out["items"]}
-    assert set(keys) == {"no_session", "restricted", "expire", "no_channel"}
+    assert set(keys) == {"no_session", "restricted", "expire", "no_channel", "no_checkin_task"}
     assert keys["no_session"]["level"] == "critical" and keys["no_session"]["count"] == 1
     assert "失效号" in keys["no_session"]["detail"]
     assert keys["expire"]["level"] == "warn" and keys["expire"]["count"] == 1
-    assert out["count"] == 3 and out["issues"] == 3      # 提示类（没配渠道）不计入
+    assert out["count"] == 4 and out["issues"] == 4      # 提示类（没配渠道）不计入
     assert out["items"][0]["level"] == "critical"        # 严重程度排序
 
 
@@ -313,6 +313,20 @@ def test_todos_checkin_gaps_need_a_scheduled_task(clock):
 
     cs.run_checkin(account_id)
     assert "not_run" not in {i["key"] for i in credits.todos()["items"]}
+
+
+def test_todos_warns_when_no_enabled_checkin_task(clock):
+    """有启用账号却没有任何启用中的签到 / 补跑任务 → 提示自动签到不会执行。"""
+    add(alias="甲", status="active")
+    item = next(i for i in credits.todos()["items"] if i["key"] == "no_checkin_task")
+    assert (item["level"], item["page"], item["count"]) == ("warn", "tasks", 1)
+    assert "不会被自动签到" in item["detail"]
+    task_id = db.insert("tasks", {"name": "停用的签到", "cron": "0 8 * * *", "enabled": 0,
+                                  "adapter_actions": json.dumps([{"platform": "all", "action": "checkin"}]),
+                                  "created_at": db.now(), "options_json": "{}"})
+    assert "no_checkin_task" in {i["key"] for i in credits.todos()["items"]}
+    db.update("tasks", task_id, {"enabled": 1})
+    assert "no_checkin_task" not in {i["key"] for i in credits.todos()["items"]}
 
 
 def test_todos_counts_failed_and_pending_retries(clock):
@@ -358,6 +372,9 @@ def test_todos_says_so_when_everything_is_fine(clock):
     st.update({"webhook_url": "https://hooks.example.com/aic"})
     account_id = add(alias="正常号")
     cs.run_checkin(account_id)
+    db.insert("tasks", {"name": "每日签到", "cron": "0 8 * * *", "enabled": 1,
+                        "adapter_actions": json.dumps([{"platform": "all", "action": "checkin"}]),
+                        "created_at": db.now(), "options_json": "{}"})
     out = credits.todos()
     assert out["items"] == [] and out["count"] == 0 and out["issues"] == 0
 
@@ -365,6 +382,9 @@ def test_todos_says_so_when_everything_is_fine(clock):
 # ---------------------------------------------------------------- 接口
 def test_credit_trend_and_todo_endpoints(client, clock):
     account_id = add(alias="甲")
+    db.insert("tasks", {"name": "每日签到", "cron": "0 8 * * *", "enabled": 1,
+                        "adapter_actions": json.dumps([{"platform": "all", "action": "checkin"}]),
+                        "created_at": db.now(), "options_json": "{}"})
     snap(account_id, day(-1), 100)
     snap(account_id, day(0), 120)
     t = client.get(f"/api/credits/trend?account_id={account_id}&days=7").json()

@@ -19,7 +19,7 @@ def _include_credentials(body: dict) -> bool:
     return raw
 
 
-@endpoint("/api/backup/plan", methods=("GET", "POST"))
+@endpoint("/api/backup/plan", methods=("GET", "POST"), admin=True)
 def backup_plan(request, body: dict):
     """F81 导出预览：这次会导出多少账号 / 设置 / 自定义平台、是否带凭据。只读，不加密不落盘。"""
     if request.method == "POST":
@@ -30,7 +30,7 @@ def backup_plan(request, body: dict):
     return {"ok": True, "data": backup_service.plan(include)}
 
 
-@endpoint("/api/backup/export", methods=("POST",))
+@endpoint("/api/backup/export", methods=("POST",), admin=True)
 def export_backup(request, body: dict):
     """{"passphrase": "...", "include_credentials": true} → 备份信封（面板存成 .json 文件下载）。"""
     passphrase = str(body.get("passphrase") or "")
@@ -56,7 +56,7 @@ def export_backup(request, body: dict):
             "data": {"file": envelope, "filename": backup_service.filename()}}
 
 
-@endpoint("/api/backup/preview", methods=("POST",))
+@endpoint("/api/backup/preview", methods=("POST",), admin=True)
 def preview_backup(request, body: dict):
     """导入前先看这份备份里有什么、和当前库差多少，不写任何表。"""
     try:
@@ -67,7 +67,7 @@ def preview_backup(request, body: dict):
     return {"ok": True, "message": message, "data": info}
 
 
-@endpoint("/api/backup/import", methods=("POST",))
+@endpoint("/api/backup/import", methods=("POST",), admin=True)
 def import_backup(request, body: dict):
     """{"file": 备份信封, "passphrase": "...", "mode": "merge|replace"} → 还原结果。"""
     mode = str(body.get("mode") or "merge")

@@ -600,7 +600,8 @@ const ACT = {
     if (log) log.innerHTML = '<p class="hint">正在获取，内存扫描最长约 75 秒，--inspect 要等客户端起来…</p>';
     let keep = '';
     try {
-      const r = await API.getWorkbuddyKey({ confirm: true, channel });
+      const ticket = await API.hostStepUp('workbuddy_key');
+      const r = await API.getWorkbuddyKey({ confirm: true, channel, stepup: ticket.data.nonce });
       const steps = (r.data.steps || []).map(step => `<li>${esc(step)}</li>`).join('');
       keep = `<p class="hint">${r.ok ? '' : Icon('alert', 14) + ' '}${esc(r.message)}${r.data.elapsed ? ` · 用了 ${r.data.elapsed} 秒` : ''}</p>`
         + (steps ? `<ul class="report-lines">${steps}</ul>` : '');
@@ -644,7 +645,8 @@ const ACT = {
     const x = Number(document.getElementById('gui-x').value), y = Number(document.getElementById('gui-y').value);
     if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return toast('X / Y 是 0 到 1 之间的比例', 'err');
     try {
-      const r = await API.guiTest({ hwnd: Number(select.value), x, y, activate: document.getElementById('gui-activate').checked });
+      const ticket = await API.hostStepUp('gui_test');
+      const r = await API.guiTest({ hwnd: Number(select.value), x, y, activate: document.getElementById('gui-activate').checked, stepup: ticket.data.nonce });
       const box = document.getElementById('gui-shot');
       if (box) box.innerHTML = (r.data.screenshot
         ? `<img alt="点击后的窗口截图" style="max-width:100%;border:1px solid var(--line);border-radius:8px;margin-top:6px" src="${r.data.screenshot}">`
@@ -681,7 +683,16 @@ const ACT = {
       .catch(err => toast(err.message, 'err'));
   },
   'gw-days': el => { _usageDays = +el.dataset.arg; render(current); },
-  'gw-metric': el => { _usageMetric = el.dataset.arg === 'tokens' ? 'tokens' : 'calls'; render(current); },
+  'gw-metric': el => { _usageMetric = ['tokens', 'cost'].includes(el.dataset.arg) ? el.dataset.arg : 'calls'; render(current); },
+  // P0-1 失败诊断：清空筛选
+  'gw-fail-clear': () => { _failFilter = { key_id: '', account_id: '', trace: '' }; render(current); },
+  'gw-fail-refresh': () => render(current),
+  // P0-1 价格目录本地覆盖
+  'gw-price-save': el => savePriceOverrides(el),
+  // P0-2 客户端接入：预览 / 一键写入 / 恢复原配置
+  'gw-clients-preview': el => previewClients(el),
+  'gw-clients-apply': el => applyClients(el),
+  'gw-clients-restore': el => restoreClientConfig(el),
   'gw-req-status': el => { _reqFilter = { ..._reqFilter, status: el.dataset.arg || '' }; _reqOffset = 0; render(current); },
   'gw-req-days': el => { _reqFilter = { ..._reqFilter, days: +el.dataset.arg || 0 }; _reqOffset = 0; render(current); },
   'gw-req-page': el => { _reqOffset = Math.max(0, _reqOffset + (+el.dataset.arg || 0) * REQ_PAGE); render(current); },
@@ -991,6 +1002,8 @@ content.addEventListener('change', async e => {
   if (ch === 'acct-tag') { _acctTag = e.target.value || ''; await render(current); return; }
   if (ch === 'acct-edition') { _acctEdition = e.target.value || ''; await render(current); return; }
   if (e.target.id === 'gw-req-pool') { _reqFilter = { ..._reqFilter, pool: e.target.value || '' }; _reqOffset = 0; await render(current); return; }
+  if (e.target.id === 'gw-fail-key') { _failFilter = { ..._failFilter, key_id: e.target.value || '' }; await render(current); return; }
+  if (e.target.id === 'gw-fail-account') { _failFilter = { ..._failFilter, account_id: e.target.value || '' }; await render(current); return; }
   if (e.target.id === 'acct-select-all') {
     const checked = e.target.checked;
     document.querySelectorAll('[data-acct-check]').forEach(cb => {
@@ -1052,6 +1065,19 @@ content.addEventListener('input', e => {
     const input = document.getElementById('gw-req-q');
     if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
   }, 250);
+});
+// P0-1 失败诊断：按 trace 搜索（输入即筛，防抖，保留焦点与光标）
+let _gwFailTimer = null;
+content.addEventListener('input', e => {
+  if (e.target.id !== 'gw-fail-trace') return;
+  _failFilter = { ..._failFilter, trace: (e.target.value || '').trim() };
+  clearTimeout(_gwFailTimer);
+  _gwFailTimer = setTimeout(async () => {
+    const pos = e.target.selectionStart;
+    await render(current);
+    const input = document.getElementById('gw-fail-trace');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 300);
 });
 // 通知设置是个真正的表单：在输入框里按回车等于点保存
 content.addEventListener('submit', e => {

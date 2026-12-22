@@ -15,12 +15,25 @@ import time
 from ..adapters import local
 from ..adapters.workbuddy import STATUS_PATHS
 from ..channels import evidence, keys
-from ..services import autostart, channel_service, host
+from ..services import auth, autostart, channel_service, host
 from ..web import ApiError, endpoint
 
 KEY_CHANNELS = ("auto", "memory", "inspect")
 # 代发自检只回这几个结论字段，响应体其余部分不外传
 _STATUS_FIELDS = ("today_checked_in", "streak_days", "total_credits", "daily_credit", "active", "end_time")
+
+
+def _user_key(request) -> str:
+    """票据绑定的发起人：多用户模式下是管理员用户名，single 模式为空。（token 审计用）"""
+    user = getattr(request.state, "user", None)
+    return str(user.get("username") or "") if isinstance(user, dict) else ""
+
+
+def _require_stepup(request, action: str, body: dict) -> None:
+    """危险操作的二次确认：必须带服务端签发的一次性票据（短 TTL、只能给这个动作用、用一次即废）。"""
+    nonce = str(body.get("stepup") or body.get("step_up") or "")
+    if not host.consume_stepup(action, nonce, _user_key(request)):
+        raise ApiError(403, "缺少或已失效的一次性确认票据：请先调用 /api/host/step-up 获取（60 秒内有效，只能用一次）")
 
 
 @endpoint("/api/capabilities", methods=("GET", "PUT"), admin=True)
@@ -49,6 +62,16 @@ def capabilities(request, body: dict):
     return host.snapshot()
 
 
+@endpoint("/api/host/step-up", methods=("POST",), admin=True)
+def step_up(request, body: dict):
+    """危险操作（取 WorkBuddy 密钥 / 界面点击）的二次确认票据：服务端签发、60 秒内有效、只能用一次。"""
+    action = str(body.get("action") or "")
+    if action not in host.STEPUP_ACTIONS:
+        raise ApiError(422, f"action 必须是：{' / '.join(host.STEPUP_ACTIONS)}")
+    ticket = host.issue_stepup(action, _user_key(request))
+    return {"ok": True, "message": "确认票据已签发：60 秒内有效，只能用于本次操作且只能用一次", "data": ticket}
+
+
 @endpoint("/api/host/workbuddy-key", methods=("POST", "DELETE"), admin=True)
 def workbuddy_key(request, body: dict):
     """取 WorkBuddy 客户端内嵌的密钥并加密缓存（POST），或清掉缓存（DELETE）。"""
@@ -70,7 +93,12 @@ def workbuddy_key(request, body: dict):
                        for info in [local.workbuddy_envelope_info(path)] if info and info["key_id"]), "")
     if not key_id:
         raise ApiError(422, "本机没有 WorkBuddy 的加密登录态：请先在客户端里登录一次（要有信封里的 keyId 才能校验密钥）")
+    _require_stepup(request, "workbuddy_key", body)
     result = keys.acquire(key_id, channel)
+    auth.audit("host.workbuddy_key",
+               f"获取 WorkBuddy 密钥：channel={channel} key_id={key_id[:12]} → "
+               + ("成功" if result["ok"] else f"失败（{result.get('code') or ''}）"),
+               user=getattr(request.state, "user", None), ip=auth.ip_of(request))
     return {"ok": result["ok"], "message": result["message"], "data": {**result, "state": host.key_state()}}
 
 
@@ -128,7 +156,17 @@ def gui_test(request, body: dict):
         raise ApiError(422, "hwnd 要是整数，x / y 要是 0 到 1 之间的数") from None
     if not 0 <= x <= 1 or not 0 <= y <= 1:
         raise ApiError(422, "x / y 要是 0 到 1 之间的比例")
+    if not host.capable("gui"):
+        raise ApiError(422, "这台设备不支持界面点击")
+    if not channel_service.gui_window_owned(hwnd):
+        raise ApiError(422, "这个窗口不属于已登记的桌面客户端：界面点击只允许作用在客户端自己的窗口上")
+    _require_stepup(request, "gui_test", body)
     try:
-        return {"ok": True, "message": f"已在 ({x:.2f}, {y:.2f}) 处点击", "data": channel_service.gui_test(hwnd, x, y, activate)}
+        data = channel_service.gui_test(hwnd, x, y, activate)
     except ValueError as e:
+        auth.audit("host.gui_test", f"界面点击校准 hwnd={hwnd} activate={activate}：失败（{e}）",
+                   user=getattr(request.state, "user", None), ip=auth.ip_of(request))
         raise ApiError(422, str(e))
+    auth.audit("host.gui_test", f"界面点击校准 hwnd={hwnd}（{x:.2f}, {y:.2f}）activate={activate}：成功",
+               user=getattr(request.state, "user", None), ip=auth.ip_of(request))
+    return {"ok": True, "message": f"已在 ({x:.2f}, {y:.2f}) 处点击", "data": data}

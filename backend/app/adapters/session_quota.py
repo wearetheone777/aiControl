@@ -670,6 +670,7 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         if not token:
             raise CredentialError("缺少 raccoon_token（office.xiaohuanxiong.com 登录会话的 Cookie 里那一段）")
         self.token = token
+        self.auth_file = pick(self.cred, "authFile")
 
     def _headers(self) -> dict:
         return {"Accept": "application/json, text/plain, */*", "Authorization": f"Bearer {self.token}",
@@ -677,6 +678,36 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
 
     def _get(self, path: str):
         return self.send("GET", self.BASE + path, self._headers())
+
+    def _sync_from_client(self) -> bool:
+        """桌面客户端自己续期了：从它落盘的 auth.json 重读同一账号的 Bearer（只读文件，不刷新网络）。"""
+        if not self.auth_file:
+            return False
+        try:
+            from pathlib import Path
+            from . import local
+            fresh = local.read_raccoon_desktop(Path(self.auth_file))
+        except Exception:
+            return False
+        cookie = str(fresh.get("cookie") or "").strip()
+        token = _raccoon_token_of(cookie)
+        if not token or token == self.token:
+            return False
+        self.token = token
+        self.cookie = cookie
+        update = {"cookie": cookie, "authFile": self.auth_file}
+        identity = pick(fresh, "office_identity")
+        if identity:
+            update["office_identity"] = identity
+        self.credential_update = update
+        return True
+
+    def _fetch(self, path: str):
+        """GET + 解包；会话失效时先试客户端落盘的新令牌，再判定失败。"""
+        data, error, lost, code = self._unpack(self._get(path))
+        if lost and self._sync_from_client():
+            data, error, lost, code = self._unpack(self._get(path))
+        return data, error, lost, code
 
     def _unpack(self, reply):
         """返回 (data | None, 错误文案 | None, 是否会话失效, 业务码)。"""
@@ -701,7 +732,7 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         return (data if isinstance(data, dict) else {}), None, False, code
 
     def _probe(self) -> AdapterResult:
-        data, error, lost, code = self._unpack(self._get("/api/web/auth/v1/user_info"))
+        data, error, lost, code = self._fetch("/api/web/auth/v1/user_info")
         if lost:
             return self._lost(error, code or "401")
         if error:
@@ -714,7 +745,7 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
                              detail={"uid": str(uid), "username": name})
 
     def _balance(self) -> AdapterResult:
-        data, error, lost, code = self._unpack(self._get("/api/web/points/v1/balance"))
+        data, error, lost, code = self._fetch("/api/web/points/v1/balance")
         if lost:
             return self._lost(error, code or "401")
         if error:
@@ -952,4 +983,3 @@ class LingxiAdapter(SessionQuotaAdapter):
         message = str(body.get("message") or body.get("error") or body.get("msg") or result_text or code).strip()
         return AdapterResult(result="failed", code=code or result_text or "rejected",
                              message=f"WPS 灵犀签到被拒：{message[:120]}")
-

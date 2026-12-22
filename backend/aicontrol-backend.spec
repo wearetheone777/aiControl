@@ -14,7 +14,9 @@ a = Analysis(
            # 客户端定位配置（可接管哪些客户端、怎么操作它们的界面）随包分发，运行时按 __file__ 找
            (os.path.join("app", "channels", "specs"), os.path.join("app", "channels", "specs")),
            # 切换用客户端定位配置（登录态文件清单、残留文件、探测与校验方式）同样随包分发
-           (os.path.join("app", "switcher", "clients"), os.path.join("app", "switcher", "clients"))],
+           (os.path.join("app", "switcher", "clients"), os.path.join("app", "switcher", "clients")),
+           # 网关成本核算的内置价格目录（静态 JSON，离线可用）
+           (os.path.join("app", "gateway", "pricing.json"), os.path.join("app", "gateway"))],
     hiddenimports=[
         "app.main",
         "app.api.accounts", "app.api.actions", "app.api.backup", "app.api.checkins", "app.api.dashboard",
@@ -48,7 +50,9 @@ a = Analysis(
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
         # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到
         "app.gateway.server", "app.gateway.pool", "app.gateway.keys", "app.gateway.usage",
-        "app.gateway.internal", "app.gateway.config", "app.gateway.quota_probe",
+        "app.gateway.internal", "app.gateway.config", "app.gateway.quota_probe", "app.gateway.pricing",
+        # P0-2 本机客户端配置一键接入（Claude Code / Codex）与备份恢复
+        "app.services.client_config",
         "app.gateway.upstreams.workbuddy", "app.gateway.upstreams.trae",
         "app.gateway.upstreams.qoder", "app.gateway.upstreams.codearts", "app.gateway.upstreams.badazi",
         # 登录态切换（P9）：快照库、六步流程、定位配置加载与身份探测按需 import

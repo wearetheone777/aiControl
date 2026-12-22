@@ -89,6 +89,7 @@ class QwenWorkAdapter(HttpAdapter):
         if self.edition not in BASES:
             raise CredentialError("edition 只能是 cn（国内版）或 intl（国际版）")
         self.base = BASES[self.edition]
+        self.auth_file = pick(self.cred, "authFile")
 
     def _headers(self) -> dict:
         return {"Accept": "application/json", "User-Agent": UA,
@@ -100,6 +101,33 @@ class QwenWorkAdapter(HttpAdapter):
     def _context(self):
         return self.send("GET", self.base + CONTEXT_PATH, self._headers())
 
+    def _sync_from_client(self) -> bool:
+        """官方客户端自己续期了：从它落盘的 auth-v2.dat 重读同一账号的 token（只读文件，不刷新网络）。"""
+        if not self.auth_file:
+            return False
+        try:
+            from pathlib import Path
+            from . import local
+            fresh = local.read_qwenwork(Path(self.auth_file).parent, self.edition)
+        except Exception:
+            return False
+        token = str(fresh.get("token") or "").strip()
+        if not token or token == self.token:
+            return False
+        self.token = token
+        update = {"token": token, "authFile": self.auth_file}
+        for key in ("refreshToken", "expiresAt", "uid", "username", "email", "planName", "tier"):
+            if fresh.get(key) not in (None, ""):
+                update[key] = fresh[key]
+        self.credential_update = update
+        return True
+
+    def _context_checked(self):
+        reply = self._context()
+        if reply.status in (401, 403) and self._sync_from_client():
+            reply = self._context()
+        return reply
+
     @staticmethod
     def _lost(reply) -> AdapterResult:
         return AdapterResult(result="no_session", session_valid=False, code=str(reply.status or 401),
@@ -107,7 +135,7 @@ class QwenWorkAdapter(HttpAdapter):
                                      "请重新登录后更新 token")
 
     def _probe(self) -> AdapterResult:
-        reply = self._context()
+        reply = self._context_checked()
         if reply.status in (401, 403):
             return self._lost(reply)
         if not reply.ok:
@@ -128,7 +156,7 @@ class QwenWorkAdapter(HttpAdapter):
                              detail=detail)
 
     def _balance(self) -> AdapterResult:
-        reply = self._context()
+        reply = self._context_checked()
         if reply.status in (401, 403):
             return self._lost(reply)
         if not reply.ok:

@@ -67,6 +67,7 @@ _PROCESS_QUERY_INFORMATION, _PROCESS_VM_READ, _PROCESS_QUERY_LIMITED_INFORMATION
 
 # ---- inspect ----
 INSPECT_FLAG = "--inspect="
+INSPECT_HOST = "127.0.0.1"      # 调试口只绑回环：显式写死，不留给 Node 的默认值
 INSPECT_EXPR = "JSON.stringify(process._linkedBinding('electron_browser_workbuddy_storage').loggerGet())"
 INSPECT_FIELD = "atRestSecretKey"
 INSPECT_TIMEOUT = 90
@@ -471,9 +472,9 @@ def from_inspect(key_id: str | None, exe: str | None = None, port: int | None = 
     env = {key: value for key, value in os.environ.items() if key not in ("ELECTRON_RUN_AS_NODE", "NODE_OPTIONS")}
     options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": env,
                **procs.hidden_options()}
-    say(f"带 --inspect={port} 启动 {Path(exe).name}")
+    say(f"带 --inspect={INSPECT_HOST}:{port} 启动 {Path(exe).name}")
     try:
-        proc = (launcher or subprocess.Popen)([exe, f"{INSPECT_FLAG}{port}"], **options)
+        proc = (launcher or subprocess.Popen)([exe, f"{INSPECT_FLAG}{INSPECT_HOST}:{port}"], **options)
     except OSError as e:
         raise SourceError("launch_failed", f"客户端启动失败（{type(e).__name__}）") from None
     try:
@@ -489,8 +490,8 @@ def from_inspect(key_id: str | None, exe: str | None = None, port: int | None = 
 def _ask_inspector(proc, port: int, timeout: float, pause, say):
     """等 inspector 就绪并读出 payload。进程提前退出、调试口一直不起各给一个明确的原因。
 
-    主进程的上下文可能还没建好（这时调用会抛异常或连接被拒），所以每秒重试一次，每次重连：
-    调试连接读超时后状态就不可信了，不复用。
+    主进程的上下文可能还没建好（这时调用会抛异常或连接被拒），所以每 0.25 秒重试一次，每次重连：
+    调试连接读超时后状态就不可信了，不复用。轮询间隔短一点，读到就立刻结束进程，调试口开放窗口更短。
     """
     deadline = time.monotonic() + timeout
     said = False
@@ -512,7 +513,7 @@ def _ask_inspector(proc, port: int, timeout: float, pause, say):
                 value = None
             if value:
                 return value
-        pause(1.0)
+        pause(0.25)
     raise SourceError("inspector_timeout", f"{int(timeout)} 秒内没能从客户端读到密钥（调试口没起来，或存储接口一直不可用）")
 
 

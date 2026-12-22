@@ -451,6 +451,7 @@ window.AIC_I18N_EN = {
     "服务启动": "Service started",
     "服务停止": "Service stopped",
     "还没配置通知渠道": "No notification channel configured",
+    "没有启用的签到任务": "No enabled check-in task",
     "告警和日报现在只留在面板里，发不出去": "Alerts and the daily report stay in the panel for now and can't be sent",
     "停用任务": "Disable task",
     "启用任务": "Enable task",
@@ -2270,6 +2271,7 @@ window.AIC_I18N_EN = {
     "凭据里没有 refreshToken，无法续期": "No refreshToken in the credentials; cannot renew",
     "MiniMax 续期被拒，请在 MiniMax Code 里重新登录后再导入": "MiniMax renewal rejected. Log in again in MiniMax Code, then re-import",
     "MiniMax 登录态失效，请在 MiniMax Code 里重新登录后再导入": "MiniMax session expired. Log in again in MiniMax Code, then re-import",
+    "MiniMax Code 客户端登录态已过期或尚未续期：请打开 MiniMax Code 让客户端自动续期（必要时重新登录），再点「测试连接」；aiControl 不会代客户端刷新令牌": "MiniMax Code session expired or not renewed yet. Open MiniMax Code so the client can renew it (log in again if needed), then click Test connection; aiControl won't refresh the client's token",
     "MiniMax 登录态已过期且续期被拒，请在 MiniMax Code 里重新登录后再导入": "MiniMax session expired and renewal was rejected. Log in again in MiniMax Code, then re-import",
     "原有余额": "Original balance",
     "Token 包": "Token package",
@@ -3078,6 +3080,10 @@ window.AIC_I18N_EN = {
     [
       "^(.+)：可以手动跑一次签到$",
       "$1: you can run a check-in manually"
+    ],
+    [
+      "^(\\d+) 个启用账号不会被自动签到；到「任务」页新建或启用一个签到任务$",
+      "$1 active account(s) will not be checked in automatically; create or enable a check-in task on the Tasks page"
     ],
     [
       "^最近一次 (.+?)；(.+)$",

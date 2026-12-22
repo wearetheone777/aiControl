@@ -702,12 +702,14 @@ def test_badazi_identity_username_reads_browser_login_display_name():
     assert account_identity.username_of("badazi", cred) == "测试号"
 
 
-def test_badazi_identity_username_reads_active_profile_display_name(tmp_path):
+def test_badazi_identity_username_reads_active_profile_display_name(tmp_path, monkeypatch):
     from app.services import account_identity
-    _write_dumate_auth(tmp_path, "a")
-    cred = json.dumps({"local": True, "auth_dir": str(tmp_path)})
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    live = tmp_path / "qianfan-desktop-app"          # 凭据里的 auth_dir 只允许指向客户端数据目录
+    _write_dumate_auth(live, "a")
+    cred = json.dumps({"local": True, "auth_dir": str(live)})
     assert account_identity.username_of("badazi", cred) == "账号甲"
-    _write_dumate_auth(tmp_path, "b", keep_key=(tmp_path / ".cookie-key").read_bytes())
+    _write_dumate_auth(live, "b", keep_key=(live / ".cookie-key").read_bytes())
     assert account_identity.username_of("badazi", cred) == "账号乙"
 
 

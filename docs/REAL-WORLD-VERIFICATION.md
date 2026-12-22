@@ -630,17 +630,18 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 |---|---|---|---|---|
 | Trae | CN | ✅ | ✅ | ✅ |
 | Trae | 国际版 | ✅（识别 `intl`，无签到活动） | 未跑 | — |
-| Qoder | CN | ✅ | ✅ 返回 `cooldown/not_open`（窗口未开） | — |
-| Qoder | 国际版 | ✅ | ✅ 返回 `cooldown/not_open` | — |
+| Qoder | CN | ✅ | ✅ `cooldown/not_open`（窗口未开）；2026-12-22 20:15 复测 `cooldown/not_delivered`（活动未下发），无写请求 | — |
+| Qoder | 国际版 | ✅ | ✅ 同上（`not_open` → `not_delivered`） | — |
 | 百度搭子 | CN | ✅ | ✅ | ✅ |
 | 豆包 | CN | ✅（本机导入豆包工作；浏览器点击通道探测也通过） | HTTP 与浏览器点击均被平台 710010702 拒绝（登录态与读接口正常，当前为账号风控期） | — |
-| WorkBuddy | 国际版 | ✅（余额/签到/成长中心只读） | ✅ +75，回查确认 | ✅ `already` |
-| WorkBuddy | CN | ❌ no_session（401，续期被拒，需重新登录） | 未跑 | — |
-| MiniMax | Code（CN） | ✅ probe ok：已签到、连登 3、今日 400；续期写回客户端授权文件 | POST `/signin/claim` 真实返回 `claim_result=2`（今日已由客户端领取，幂等）；待明日未签到时验证领取成功路径 | — |
+| WorkBuddy | 国际版 | ✅（余额/签到/成长中心只读） | ✅ 2026-12-22 #32 +25 回查确认（余额回读 602 待次日核对；历史账号 +75） | ✅ `already` |
+| WorkBuddy | CN | ✅（#33 同步客户端令牌后 probe ok、余额 3760） | 今日已签（客户端已先签，适配器回查 `already`）；真实领取写路径未跑 | ✅ `already` |
+| MiniMax | Code（CN） | ✅ 12-22 早 probe ok；20:34 后台误用共享 refreshToken 续期导致客户端 21:15 清登录态（invalid_grant）；用户 21:15:57 重新登录（gen 27）→ 重导 #38：probe ok、余额 9023、今日已签到；适配器已改客户端托管不代刷 | POST `/signin/claim` 真实返回 `claim_result=2`（今日已由客户端领取，幂等）；真实领取成功路径未验证 | — |
 | CodeArts | CN | 适配器已接入（签名向量与参考实现一致）；无真实 AK/SK 账号，未联调 | 未跑 | — |
 | ModelScope 魔搭 | CN | ❌ 未验证（无真实 Cookie；匿名带假 cookie 只确认端点返回 401） | 无签到接口（只读余额 / 流水） | — |
 | 妙手 CatPaw | CN | ❌ 未验证（无真实 token；匿名带假 token 只确认两个网关接口返回 401 / code 4011） | 无签到接口（只读额度 / 套餐） | — |
-| 千问办公 QwenWork | CN / 国际版 | ❌ 未验证（无真实 token；国内端点匿名只确认 401 INVALID_TOKEN；国际网关本机 TLS 握手失败） | 无签到接口（只读余额 / 套餐） | — |
+| 千问办公 QwenWork | CN / 国际版 | ✅ #39 CN 287 / #40 国际 0，probe / balance ok；2026-12-22 注入失效 token 后 401 → 从 auth-v2.dat 自动同步恢复（#39） | 无签到接口（只读余额 / 套餐） | — |
+| OfficeAce | CN | ✅ #42 本地服务实测 330（订阅 350 − 已用 19.765）；本地服务未开时 service_down；客户端会话自动同步仅回放（服务 3004 当前未运行） | 无签到接口（只读订阅积分） | — |
 | mirasim | CN | ❌ 未验证（无真实 token；本机到 auth / relay 两个域名都 TLS 握手失败 / 超时） | 无签到接口（只读额度） | — |
 | 讯飞 Loomy | CN | ❌ 未验证（无真实 token；假 token 匿名只确认汇总接口返回 401 / code 100002 会话失效） | 未跑（参考实现：`POST points/daily-check-in` +每日积分，回放覆盖） | — |
 | ZCode 智谱 CLI | CN | ❌ 未验证（无真实 token；匿名只核对到 bigmodel 业务 401 与 z.ai HTTP 401） | 无签到接口（只读窗口额度 / 余额） | — |
@@ -649,7 +650,7 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 | Meoo 秒悟（F07） | CN | ❌ 未验证（无真实 Cookie；匿名 entitlement/get 401 `NEED_LOGIN`、user/me 200+`data:null`） | 无签到接口（只读积分；首登积分不代领） | — |
 | Token Harbor（F07） | 国际站 | ❌ 未验证（无真实 Cookie；匿名 dashboard 307 重定向 /login） | 无签到接口（只读免费额度 %） | — |
 | River AI（F07） | 国际站 | ❌ 未验证（无真实 Cookie；匿名 billing 401） | 无签到接口（只读 Billing 余额） | — |
-| 办公小浣熊（F07） | CN | ❌ 未验证（无真实 Cookie；假 Bearer 匿名核对到 401 `code:200003`） | 无（签到要阿里云滑块验证码，只读余额） | — |
+| 办公小浣熊（F07） | CN | ✅ #41 桌面客户端令牌导入（04:05）后 20:47 因客户端 05:01 续期返回 200003 → 自动同步新令牌后 probe ok、余额 12270 | 无（只读余额；签到现在需阿里云滑块验证码，`checkin` 返回 `unsupported`） | — |
 | WPS 灵犀（F07） | CN | ❌ 未验证（无真实 Cookie；假 Cookie 匿名核对到 401 `UserUnauthorized`） | 未跑（先查 tasks 再 POST claim，回放覆盖） | — |
 
 116. **本机桌面客户端账号导入账号库（第五十一轮，2026-12-22）**：备份 `backend/data/aicontrol.db*` 后，用 `import_batch` 导入 9 个 ready 项（#30–#38），`balance_sync` 落快照与流水，`probe_account` 复核：7 个 ok（#30 Trae CN 2803、#32 WorkBuddy 国际版 577、#34 Qoder CN 0、#35 Qoder 国际版 1185、#36 百度搭子 5661、#37 豆包工作 3500、#38 MiniMax 无余额接口）、1 个 failed（#31 Trae 国际版，无签到活动 / 余额接口未实装）、1 个 no_session 401（#33 WorkBuddy CN → expired；随后查明是读了迁移前旧 auth 文件，已改读 `~/.workbuddy/auth` 重导成功，见第 119 条，余额 3687）。初次导入时有余额合计 13726 积分（修正后 #33 为 3687，合计 17413）。未验证：未跑真实签到。
@@ -670,16 +671,45 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 
 124. **Marvis（腾讯 Marvis 1.60.3800.92）评估：未接入（第五十一轮补充，2026-12-22）**：`C://Program Files\Tencent\Marvis\Application\1.60.3800.92\resources\app.asar` 中「积分 / 签到 / 额度 / credits」出现 0 次（「剩余 / 次数 / 订阅」仅磁盘空间 / 事件订阅 / 弹窗次数等无关文案），登录态 `%APPDATA%\Tencent\Marvis\electron_data\marvis-login-state.json` 为二进制加密；没有积分、余额或签到可接，按非积分平台处理。
 
+125. **本机真实账号签到闭环（第五十二轮，2026-12-22）**：备份真实库到 `.workbuddy/tmp/db-backup-20261222-200849/`（integrity ok；13 账号 / 0 签到记录 / 10 流水）。用面板同一入口 `checkin_service.run_checkin`：`#30 Trae CN` → `ok` +50（2803→2853，`签到成功（已回查确认）`，streak 1；signin 流水 +50、快照 2853）；`#32 WorkBuddy 国际版` → `ok` +25（streak 8，平台上报；`points_before=602`、`points_after=602`）。两号重复调用均 `already`（0.01s / 0.00s，无新流水）；probe 复查 #32「今日已签到」、余额 602（包合计 815 / 已用 213.09）。异常待核：#32 在 02:53 的余额快照是 577，签到前平台余额已回读 602（写 adjust +25 后 602），签到写入 signin +25 后仍 602；次日看平台是否变 627 与流水口径。`#34 Qoder CN` / `#35 Qoder 国际版` 20:15 实测均 `cooldown/not_delivered`「活动列表里还没有可领取的 Credits（可能尚未下发）」（10:00 窗口已过），没有写请求；#34 余额 0、#35 1100（02:53 为 1185）。
+
+126. **WorkBuddy 客户端轮换令牌 → 401；客户端令牌自动同步（第五十二轮，2026-12-22）**：20:09 `run_checkin(33)` 首次返回 `no_session/401`「登录态失效且续期失败」，账号被标 `expired`、签到记录 attempts=1、通知落库 `skipped`（未配置通知渠道）。定位：库内凭据为 03:17 导入，而本机客户端文件 `~/.workbuddy/auth/workbuddy-desktop.info` 于 03:35 被客户端续期轮换（accessToken 指纹 6b5517c55c→be198b200d、expiresAt 00:50→03:35、refreshToken 已换），旧 refreshToken 被服务端拒绝。修复：`local.read_workbuddy` 给凭据补 `authFile` 指针；`WorkBuddyAdapter._sync_from_client()` 在状态 / 签到 / 领取 / 成长中心遇 401 或令牌临期时，从 uid 与版本一致且 expiresAt 更晚的客户端登录态文件重读令牌（只读文件，不网络刷新、不轮换；客户端文件更旧不回退），并挂 `credential_update` 写回账号库；`tests/test_adapters.py` 新增 3 项。真机验证：#33 只补 `authFile` 指针（旧令牌不动）→ `credential_service.probe_account(33)` 命中 401 后自动同步（库内令牌指纹 be198b200d，与客户端文件一致；expiresAt 2027-01-19 03:35）→ probe ok「今日已签到」、余额 3760（较 3687 有 +73 平台变化）、状态恢复 `active`；再 `run_checkin(33)` → `already`（attempts 2、streak 84）。
+
+127. **默认自动签到任务补齐（第五十二轮，2026-12-22）**：真机核对发现真实库 `tasks=0`、`settings=0`（账号由导入写入，未走过首次启动 seed），因此没有会自动执行的签到任务。按 `seed.py` 默认补两条启用任务：#27「每日全平台签到」`0 8 * * *`（checkin）、#28「午间补跑 + 过期检查」`30 12 * * *`（checkin + expire_check）；`MISFIRE_GRACE=20h`，下次启动后端会把当天已过点的任务补跑一次，`next_run` 由调度器启动回写。后续：20:47 的启动补跑实测与 run.log 见第 128 条；每天按点 08:00 / 12:30 与 21:47 的补跑仍待应用运行时核对；通知渠道仍未配置。
+
+128. **自动任务真实启动补跑（第五十二轮补充，2026-12-22 20:47）**：真实库 20:33 按 `seed.py` 补上任务 #27「每日全平台签到」`0 8 * * *` 与 #28「午间补跑 + 过期检查」`30 12 * * *` 后，用 `Scheduler.start()` + `reload()` + `catch_up()`（`missed_tasks()` 与 `catch_up()` 均返回 `[27, 28]`）在真实库跑补跑并等待任务自然结束（12.0s）：`task_runs` #14（任务 27）`partial` 成功 9 / 失败 3 / 共 12（另 6 项当天已有结论跳过）；#15（任务 28）`partial` 成功 10 / 失败 3 / 共 13（另 6 项跳过），含过期检查（紧急 4 / 预警 4 → 通知 #19 `skipped`）。当日补齐记录：#31 Trae intl `inactive`；#36 百度搭子 `already`（5681）；#37 豆包 `already`（3500）；#39 / #40 千问办公 `unsupported`（287 / 0）；#42 OfficeAce `unsupported`（330）；Qoder #34 / #35 仍 `cooldown/not_delivered`（attempts 5）；#41 小浣熊 `no_session 200003`（修复见第 129 条）；#38 MiniMax 已在直接调用中判 `expired`，因此补跑 `_account_ids`（只取 active）未再包含它。`tasks` 回写：`last_run` 20:47:09 / 20:47:13，`next_run` 2026-12-23 08:00 / 12:30，`retry_at` 2026-12-22 21:47（`retry_step=1`）；21:47 的补跑与每天按点触发都需要应用在运行（若 21:47 后启动则按 `max(retry_at, now)` 立即补跑）。`backend/data/logs/run.log` 新增两条 WARNING 摘要（20:47:09、20:47:13，仅成功/失败/总数，无凭据）；通知表 #17（#38 失效）、#18（#41 失效）、#19（过期预警）均 `skipped`（未配置通知渠道）。#32 在 20:49 复查余额一次返回 `cooldown`（约 10s），仍未确认是否变 627。
+
+129. **办公小浣熊客户端令牌自动同步（第五十二轮补充，2026-12-22）**：20:47 自动任务 #41 返回 `no_session / 200003`（AUTH_AUTHORIZATION_VERIFY_FAILED）。定位：库内 `cookie: raccoon_token=...` 为 04:05 从桌面客户端导入（JWT iat 12-21 23:09 / exp 2027-01-20 23:09，指纹 c59234acc0），而客户端 `~/.office-raccoon/agent/config/auth.json` 在 05:01 被续期（iat 12-22 05:01 / exp 2027-01-21 05:01，指纹 341efb59ff）。修复同 WorkBuddy：`local.read_raccoon_desktop` 在凭据里带 `authFile` 指针；`XiaoHuanXiongAdapter._fetch()` 在 probe / balance 会话失效（200003 / HTTP 401）时由 `_sync_from_client()` 从 auth.json 重读 Bearer 并重试一次，成功后挂 `credential_update`（cookie / office_identity / authFile）；`tests/test_session_quota.py` 新增 2 项。真机验证：只给 #41 补 `authFile` 指针（旧 cookie 不动）→ `credential_service.probe_account(41)` 命中 200003 → 自动同步（新指纹 341efb59ff，与客户端一致）→ probe ok「登录态正常（150手机）」、余额 12270、状态恢复 `active`；`runner.run_action(41, "checkin")` → `unsupported`（只读，签到要阿里云滑块），当天记录由 no_session 更新为 unsupported（attempts 3）。
+
+130. **调试记录：提前关调度器后任务线程在 #38 停住（第五十二轮补充，2026-12-22）**：20:34 首次调度器补跑测试在 `catch_up()` 后立即调用 `scheduler.shutdown()`；两条任务（task_runs #12 / #13）运行到 #38 MiniMax 前停住，进程持续占约 1 个 CPU 核约 9 分钟、日志不再增长。20:44 手动终止，并把两条 task_runs 标 `failed`、在日志末尾追加中止说明。未复现：① 直接 `runner.run_action(38, "checkin")`（faulthandler 监控）1.0s 返回 `no_session / invalid_grant`；② 临时库里两线程并发同一账号 1.1s 完成；③ 等待任务自然结束的第二次调度补跑 12.0s 完成（第 128 条）。当时未取到线程栈；结合第 132 条（同一时段的 MiniMax 续期使客户端 refreshToken 失效），卡住可能与 MiniMax 续期请求有关，原「提前关调度器」推断不再作为结论；正常启动路径未再出现。
+
+131. **千问办公 / OfficeAce 客户端凭据自动跟随（第五十三轮，2026-12-22）**：延续第五十二轮真机发现的「客户端续期后库内凭据过期」。
+    - 千问办公：`local.read_qwenwork` 带 `authFile`（`auth-v2.dat` 路径）；`QwenWorkAdapter` 在 probe / balance 的 HTTP 401/403 时先调 `_sync_from_client()`（按 authFile 目录 + edition 重读 `auth-v2.dat`，只读文件，不联网刷新），有变化则更新 token 并重试一次，`credential_update` 带 token / refreshToken / expiresAt / uid / username / email / planName / tier / authFile。真机验证：#39（国内版）把库内 token 改成 `stale-token-for-sync-test`（保留 `authFile` 指针）→ `credential_service.probe_account(39)` 返回 ok「登录态正常（150qianwenwork）」、余额 287（1.08s），库内 token 指纹 053384c621 与客户端 `auth-v2.dat` 一致、状态 active、authFile 保留。
+    - OfficeAce：`local.read_officeace_session` 带 `authFile`；`OfficeAceAdapter._call()` 在 401/403 时由 `_sync_from_client()` 从 `session.cookie` 重读 oc_sid 并重试一次，`probe` / `balance` 结果挂 `credential_update`。**本机 OfficeAce 本地服务 127.0.0.1:3004 当前未运行，真实 401 同步未实测**，只有回放测试（`tests/test_officeace.py` 2 项）。
+    - 指针回填：#32 WorkBuddy 国际版、#40 千问办公国际版、#42 OfficeAce 的存量凭据在「客户端凭据与库内一致」的前提下补了 `authFile`（令牌 / cookie 未换）；#39 在测试后保留 authFile。
+    - 测试：`tests/test_qwenwork.py` +2、`tests/test_officeace.py` +2（各含 401 同步重试 + 回写、无 authFile 不读本机文件）；全量 1676 passed / 2 failed（2 条环境性），共 1678 项。
+
+132. **MiniMax Code 被后台代刷 refreshToken 挤掉登录态 → 改客户端托管（第五十三轮补充，2026-12-22）**：
+    - 现象：用户指出 MiniMax Code（国内版）客户端明明登录着；20:45 后台 #38 probe 得到 `invalid_grant`、账号标 `expired`。查 `%APPDATA%\MiniMax\logs\main-12-22.log`：05:55:11 客户端 OAuth 续期成功（generation 25，auth.json expiresAt 17:55:11）；17:13:41 退出；21:15:20 启动时 refresh（generation 25）收到 HTTP 400 `invalid_grant`（`error_source=grant_validation`），随后 invalidate_state / delete_credentials（state_after=anonymous）并打开登录页；21:15:57 用户重新登录成功（generation 27，accessToken fp a8ac0af0c6、refreshToken fp e66aa000ae、到期 2026-12-23 09:15:57）。
+    - 时间线 / 原因：20:34 首轮自动补跑在 #38 使用与客户端共享的 refreshToken 尝试 OAuth 续期（请求/处理异常后未把新令牌写回文件；当时文件内 accessToken 已于 17:55 过期、客户端未在运行）；refreshToken 一次性轮换，20:42 / 20:45 与本机 21:15 官方客户端的续期均 `invalid_grant`，客户端因此清空登录态。归因：`MiniMaxAdapter` 在凭据带 `authFile` 时仍主动调 `/oauth2/token`，与客户端争用同一枚 refreshToken，违反「续期只能有一方」。
+    - 修复：`MiniMaxAdapter.prepare` 对 authFile 凭据置 `allow_refresh=False`；`_refresh()` 直接拒绝并移除写回客户端 auth 文件的代码；只经 `_sync_from_client()` 从 auth.json 同步客户端续好的令牌；会话失效文案改为提示打开 MiniMax Code 自动续期后再点「测试连接」（新增英文翻译与 BACKEND_ORIGIN 登记）。`tests/test_minimax.py` 改为断言带 authFile 的同令牌过期场景不请求 `/oauth2/token`、不改客户端文件；手填凭据仍走原 refresh 用例（22 passed）。
+    - 恢复：用户 21:15:57 重新登录后，从 auth.json 重新导入 #38（accessToken fp a8ac0af0c6 与客户端一致、authFile 保留、状态 active）→ `probe_account(38)` ok「登录态正常，今日已签到」、余额 9023（1.49s）→ 签到 `already`（attempts 2）→ 客户端 auth.json mtime / 指纹均未变（后台未写客户端文件）。重启后端加载修复（health ok）。
+    - 后续 / 未验证：MiniMax accessToken 有效 12h（本次到 2026-12-23 09:15:57）；到点前若客户端未续期，aiControl 将按设计报登录态失效（需打开 MiniMax Code 续期 / 重登后点「测试连接」恢复）。客户端托管续期只有回放验证，需观察下一个过期周期「客户端续期 → auth.json 同步」是否生效；真实领取成功路径（`claim_result=1`）仍未验证（今日已签）。
+
 ## 还没验证
 
+- 自动任务按点触发：2026-12-22 20:47 的启动补跑已实测（第 128 条，task_runs #14 / #15，run.log 两条摘要）；每天 08:00 / 12:30 的按点触发与 21:47 的补跑要等应用常驻运行时核对。通知渠道未配置，no_session / 过期预警通知均为 skipped。
+- OfficeAce 客户端会话自动同步只做了回放：本机本地服务 127.0.0.1:3004 当前未运行，无法实测 401 → 从 session.cookie 重读 oc_sid 与凭据回写；千问办公国际版 #40 也只回填了 authFile 指针，未像 #39 那样注入失效 token 实测。
+- #32 WorkBuddy 国际版签到 +25 后余额回读仍为 602（库内写了 adjust +25 与 signin +25）；平台余额是否次日变 627 及流水口径待核；20:49 复查余额一次返回 cooldown（约 10s），未确认。
+- MiniMax Code 客户端托管续期（F117）：修复后只有回放验证；#38 已于 21:15:57 重新登录后重导（gen 27，accessToken 至 2026-12-23 09:15:57、余额 9023）、probe 与签到通过；待下一个过期点观察「打开客户端续期 → aiControl 从 auth.json 同步」是否生效。真实领取成功路径（`claim_result=1`）仍未验证（今日已签）。
 - 本机已装但尚未接入 aiControl 的客户端：ZCode（适配器已有，本机凭据 `enc:v2:os:` 由 OS 密钥环加密，未解）、Kimi Code（客户端包里没有额度接口事实，registry 仅占位）；ChatGPT / Claude 桌面端、飞书、VS Code、Orca、CloudCLI、DSH NEXT、Motty、CreditDaddy、Magpie 不是已支持平台或非积分平台；OfficeAce 需本地服务在运行（且本机安装缺 distributions/default.json）；Marvis 无积分体系（第 124 条）；商汤小浣熊桌面客户端已接（第 122 条，浏览器访客态不再相关）。
 - 豆包的签到成功路径：本机豆包工作导入、只读探测通过，浏览器点击通道也能打开活动页并点到原生「立即签到」按钮，但平台返回「签到失败，请稍后重试」/ `710010702`；需要等风控解除或换个账号再验证一次成功回执。
 - WorkBuddy 成长中心的真实写路径（已完成任务奖励领取 / 能量开 Buddy 盲盒 / 连登兑换）：账号 #5 国际版当前没有可领项与能量/机会；国际版没有接单接口。国内版账号 #6 登录态 401，需重新登录后联调。
 - 通知渠道真实发送（邮件 / 飞书 / 企业微信等）：本机 `settings` 里 `feishu_webhook` / SMTP 均为空，没有真实渠道凭据；只能验证到本地接收端与格式回放。
-- MiniMax Code 的**真实领取成功路径**（`claim_result=1`，+积分到账）：验证当天客户端已先签过，接口返回的是已领过（`claim_result=2`）；明天 10 点前后未在客户端签到时跑一次 `checkin 14` 即可确认。
+- MiniMax Code 的**真实领取成功路径**（`claim_result=1`，+积分到账）：此前客户端已先签过，接口返回的是已领过（`claim_result=2`）；2026-12-22 21:15:57 重新登录并重导 #38 后仍为「今日已签到」，需在下一个未签日补验。
 - 浏览器兜底扩面：AgentRouter（需 GitHub OAuth 登录）没有可用账号；豆包工作网页已由浏览器点击通道覆盖。
 - 豆包工作客户端里两个配置（Default / Profile 2）解出的是同一个账号；如果有第二个账号需要另配一个客户端登录。
-- Qoder 两个版本在 10:00（UTC+8）开窗后的真实领取（当前只能验证到 `not_open` 分支）。
+- Qoder 两个版本在 10:00（UTC+8）开窗后的真实领取（目前只验证到 `not_open` 与 2026-12-22 的 `not_delivered`；自动任务 attempts 5，补跑排到 21:47）。
 - Trae 国际版只验证到"识别为 intl、按设计返回无签到活动"；余额接口未做（按计划国际版没有签到活动）。
 - Qoder 国际版"每设备每日一个账号"、Trae 一设备一账号等平台限制：需要多个账号。
 - 网关 Trae / Qoder / CodeArts 三个池对真实服务发对话请求（需先有真实账号并开启网关）；百度搭子池已对真实服务做过非流式与流式各一次（见上第 15 条），401 刷新重试走的是本地回放。

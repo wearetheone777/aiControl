@@ -95,6 +95,8 @@ SOFTWARE.
 | `backend/app/services/backup_service.py` | [Ginkgoooo/newapi-auto-checkin](https://github.com/Ginkgoooo/newapi-auto-checkin) | 配置导入导出分“覆盖 / 合并”两种模式的设计 |
 | `backend/app/services/notifier.py`、`backend/app/adapters/workbuddy.py`（成长中心的开关） | [Sitoi/dailycheckin](https://github.com/Sitoi/dailycheckin)、[qingzhu-ai-public/workbuddy-account-manager-public](https://github.com/qingzhu-ai-public/workbuddy-account-manager-public) | 多通知渠道的统一抽象；“不可逆动作只查不做”、写请求日上限的设计 |
 | `backend/app/adapters/base.py` 的结果状态机 | [3338320742zh-collab/wb-trae-checkin](https://github.com/3338320742zh-collab/wb-trae-checkin)、[l-da-da/credit-board](https://github.com/l-da-da/credit-board) | probe → checkin → balance 的分层、结果码与“失败不盲目重试”的约定 |
+| `backend/app/gateway/pricing.py`、`pricing.json`、`usage.py`（成本核算与失败诊断，P0-1） | [cpamp-hq/cpamp](https://github.com/cpamp-hq/cpamp)、[Willxup/cpa-usage-keeper](https://github.com/Willxup/cpa-usage-keeper)（均 MIT） | 产品设计：按输入 / 输出 / 缓存 / 推理分项计价的本地价格目录（离线、可覆盖）、用量聚合派生货币成本、按 trace / Key / 账号检索的脱敏失败诊断与「不存 prompt 正文」口径；价格为公开参考值自行整理，代码为独立 Python 实现，未复制 Go 源码、价格数据或文案 |
+| `backend/app/services/client_config.py`（客户端配置一键接入，P0-2） | [farion1231/cc-switch](https://github.com/farion1231/cc-switch)（MIT） | 产品设计：只替换连接字段（base_url / api key / model）不动插件、hooks 与其它设置；改写前自动备份、可一键恢复；写前展示将改写的文件与字段；未复制其预设数据与源码，配置格式取自各客户端公开文档，代码为独立 Python 实现 |
 
 这些仓库里有的许可证不是标准的商业友好许可证，或没有许可证文件，所以**只采用事实与设计思路，不复制代码**；
 完整的调研记录见 `docs/PLAN-github-fusion.md` §2。

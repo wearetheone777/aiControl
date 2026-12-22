@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 import time
 
 import httpx
@@ -175,10 +176,23 @@ def _model_list(key=None) -> list[dict]:
 
 # ---------------------------------------------------------------- 主流程
 async def _dispatch(request, protocol: str) -> Response:
+    """每个调用方请求一个 trace：换号重试的多次上游尝试共用它，响应头 X-AIC-Trace 也带同一个值，
+    面板「失败诊断」和请求日志按 trace 就能把一条请求的多次尝试串起来（P0-1）。"""
+    trace_id = secrets.token_hex(4)
+    response = await _dispatch_traced(request, protocol, trace_id)
+    try:
+        response.headers["X-AIC-Trace"] = trace_id
+    except (AttributeError, TypeError):
+        pass
+    return response
+
+
+async def _dispatch_traced(request, protocol: str, trace_id: str) -> Response:
     try:
         key = authorize(request)
         body = await _json(request)
         req = internal.normalize(body, protocol, request.headers)
+        req.trace_id = trace_id
     except internal.BadRequest as e:
         return _error(protocol, str(e), "invalid_request", 400)
     except keys.KeyAuthError as e:
@@ -404,7 +418,8 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
                                upstreams.UpstreamError("上游返回了空内容", status=599, code="empty"))
         pool.note_success(account_id, pool_name, req.model_for_upstream)
         usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, False, "ok",
-                     usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key))
+                     usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key),
+                     trace_id=getattr(req, "trace_id", ""))
         return {"response": _complete(protocol, req, acc)}
 
     generator = _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, parser, queue, task,
@@ -419,7 +434,8 @@ async def _fail(upstream, pool_name, account_id, req, protocol, key, acc, error)
                                       str(error), bool(getattr(error, "balance_exhausted", False)),
                                       model=req.model_for_upstream)
     usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, req.stream, "failed",
-                 getattr(error, "code", ""), str(error), ms=acc.elapsed_ms, owner_id=_owner_of(key))
+                 getattr(error, "code", ""), str(error), ms=acc.elapsed_ms, owner_id=_owner_of(key),
+                 trace_id=getattr(req, "trace_id", ""))
     return {"message": str(error), "status": error.status, "code": getattr(error, "code", ""),
             "switch": bool(decision.get("switch")), "disable": bool(decision.get("disable")),
             "alert": decision.get("alert") or "", "fatal": not decision.get("switch")}
@@ -656,11 +672,13 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
         if failed or not acc.saw_frame:
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "failed",
                          "stream", failed or "上游返回了空内容", ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms,
+                         trace_id=getattr(req, "trace_id", ""),
                          owner_id=_owner_of(key))
         else:
             pool.note_success(account_id, pool_name, req.model_for_upstream)
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "ok",
-                         usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key))
+                         usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key),
+                         trace_id=getattr(req, "trace_id", ""))
 
 
 def _emit_reasoning(protocol: str, text: str, req, created: int, response_id: str) -> str:

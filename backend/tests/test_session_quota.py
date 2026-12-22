@@ -368,6 +368,41 @@ def test_xiaohuanxiong_auth_errors_and_missing_fields():
     assert res.result == "unsupported" and "验证码" in res.message and fake.requests == []
 
 
+def test_xiaohuanxiong_resyncs_desktop_client_token_on_session_lost(tmp_path, monkeypatch):
+    """桌面客户端自己续期后，库里的旧 Bearer 会 200003：从 auth.json 重读新令牌重试一次并挂回写。"""
+    from app.adapters import local
+    path = tmp_path / "auth.json"
+    path.write_text("{}", encoding="utf-8")
+    fresh = {"cookie": "raccoon_token=fresh.tok", "edition": "cn", "office_identity": "personal",
+             "authFile": str(path)}
+    monkeypatch.setattr(local, "read_raccoon_desktop", lambda p=None: dict(fresh))
+    lost = {"biz_code": "AUTH_AUTHORIZATION_VERIFY_FAILED", "code": 200003, "message": "authorization_verify_error"}
+    fake = Fake({XHX_ME: [(200, lost), (200, {"code": 0, "data": {"id": 42, "name": "浣熊"}})]})
+    adapter = get_adapter("xiaohuanxiong", transport=fake, credential=json.dumps(
+        {"cookie": "raccoon_token=stale.tok", "authFile": str(path)}))
+    res = adapter.probe()
+    assert res.result == "ok" and res.detail["uid"] == "42"
+    upd = res.detail["credential_update"]
+    assert upd["cookie"] == "raccoon_token=fresh.tok" and upd["office_identity"] == "personal"
+    assert upd["authFile"] == str(path)
+    assert fake.paths() == [XHX_ME[1], XHX_ME[1]]
+    assert fake.headers(0)["authorization"] == "Bearer stale.tok"
+    assert fake.headers(1)["authorization"] == "Bearer fresh.tok"
+
+
+def test_xiaohuanxiong_without_auth_file_never_reads_local_client(monkeypatch):
+    from app.adapters import local
+
+    def boom(*a, **k):
+        raise AssertionError("没有 authFile 指针不该读本机客户端文件")
+
+    monkeypatch.setattr(local, "read_raccoon_desktop", boom)
+    lost = {"biz_code": "AUTH_AUTHORIZATION_VERIFY_FAILED", "code": 200003, "message": "authorization_verify_error"}
+    fake = Fake({XHX_ME: [(200, lost)]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").probe()
+    assert res.result == "no_session" and len(fake.requests) == 1
+
+
 # ---------------------------------------------------------------- WPS 灵犀（签到 + 余额）
 
 LX_TASKS = ("GET", "/api/public/v1/tasks")
@@ -510,6 +545,7 @@ def test_xiaohuanxiong_local_import_reads_desktop_client_auth(tmp_path, monkeypa
     cred_json, edition, label = local.credential_for("xiaohuanxiong", str(auth))
     cred = json.loads(cred_json)
     assert cred["cookie"] == "raccoon_token=eyJ.a.b" and cred["edition"] == "cn" and edition == "cn"
+    assert cred["authFile"] == str(auth)
     assert registry.PLATFORMS["xiaohuanxiong"]["local_import"] is True
     auth.write_text(json.dumps({"office_identity": "personal"}), encoding="utf-8")
     bad = local.scan("xiaohuanxiong")[0]

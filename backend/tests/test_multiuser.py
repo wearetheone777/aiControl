@@ -409,10 +409,17 @@ def test_host_level_endpoints_are_admin_only(client):
         ("get", "/api/import/scan?platform=doubao", None),
         ("post", "/api/host/rpc-test", {}),
         ("post", "/api/accounts/import", {}),
+        # U11：备份四条端点都是整机数据，普通用户不能碰
+        ("get", "/api/backup/plan", None),
+        ("post", "/api/backup/plan", {}),
+        ("post", "/api/backup/export", {"passphrase": "Passw0rd!1234"}),
+        ("post", "/api/backup/preview", {"file": {}, "passphrase": "pw123"}),
+        ("post", "/api/backup/import", {"file": {}, "passphrase": "pw123"}),
     ]
     for method, path, body in probes:
         r = client.request(method, path, headers=_hdr(ta), json=body)
         assert r.status_code == 403, (path, r.status_code, r.text)
+    assert client.get("/api/backup/plan", headers=_hdr(admin)).status_code == 200
     assert client.get("/api/capabilities", headers=_hdr(admin)).status_code == 200
     assert client.get("/api/switcher/clients", headers=_hdr(admin)).status_code != 403
     assert client.put("/api/capabilities", json={"cdp": True}, headers=_hdr(admin)).status_code != 403

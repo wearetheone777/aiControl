@@ -202,6 +202,11 @@ class MiniMaxAdapter(HttpAdapter):
         self.endpoint = pick(self.cred, "apiBase", "endpoint") or API_BASE[self.edition]
         self.account_origin = pick(self.cred, "accountBase") or ACCOUNT_BASE[self.edition]
         self._session_dead = False
+        self.auth_file = pick(self.cred, "authFile")
+        if self.auth_file:
+            # 本机 MiniMax Code 导入的凭据由客户端续期：共享 refreshToken 是一次性的，
+            # 两边都能续会互相作废（2026-12-22：后台代刷后客户端被清登录态）。这里只同步文件，不主动刷新。
+            self.allow_refresh = False
 
     def _token_due(self) -> bool:
         return bool(self.expires_at) and time.time() + REFRESH_MARGIN > self.expires_at
@@ -221,6 +226,8 @@ class MiniMaxAdapter(HttpAdapter):
 
     def _refresh(self) -> bool:
         """用 refreshToken 换新令牌（OAuth2，令牌会轮换）。失败区分会话失效与暂时性错误。"""
+        if pick(self.cred, "authFile"):
+            return False
         if not self.allow_refresh or not self.refresh_token:
             return False
         form = {"grant_type": "refresh_token", "refresh_token": self.refresh_token,
@@ -239,7 +246,6 @@ class MiniMaxAdapter(HttpAdapter):
         refresh = str(reply.dict.get("refresh_token") or "").strip()
         if not access:
             return False
-        old_refresh = self.refresh_token
         self.access = access
         self.refresh_token = refresh or self.refresh_token
         expires_in = _int(reply.dict.get("expires_in"))
@@ -249,15 +255,6 @@ class MiniMaxAdapter(HttpAdapter):
         self.credential_update = {"accessToken": self.access, "refreshToken": self.refresh_token}
         if expires_ms:
             self.credential_update["expiresAtMs"] = expires_ms
-        # refreshToken 是轮换的：本机 MiniMax Code 客户端也读同一份授权文件，写完账号库还要写回文件，否则客户端下次续期失败
-        auth_file = pick(self.cred, "authFile")
-        if auth_file and expires_ms:
-            try:
-                from . import local
-                from pathlib import Path
-                local.save_minimax_auth(Path(auth_file), old_refresh, self.access, self.refresh_token, expires_ms)
-            except Exception:
-                pass
         return True
 
     def _sync_from_client(self) -> bool:
@@ -303,14 +300,14 @@ class MiniMaxAdapter(HttpAdapter):
             reply = self._signed(method, path, body, params)
         if reply.status == 401:
             return reply, AdapterResult(result="no_session", session_valid=False, code="401",
-                                        message="MiniMax 登录态失效，请在 MiniMax Code 里重新登录后再导入")
+                                        message=self._lost_message("MiniMax 登录态失效"))
         code = _base_code(reply)
         if code is not None and code != 0 and not _data(reply):
             message = _base_message(reply) or f"业务码 {code}"
             low = message.lower()
             if code in (1004, 1008, 1100) or "unauthorized" in low or "token" in low or "登录" in low:
                 return reply, AdapterResult(result="no_session", session_valid=False, code=str(code),
-                                            message=f"MiniMax 登录态失效（{message}），请在 MiniMax Code 里重新登录后再导入")
+                                            message=self._lost_message(f"MiniMax 登录态失效（{message}）"))
             return reply, AdapterResult(result="failed", code=str(code), message=f"MiniMax 接口拒绝：{message}")
         if reply.status >= 500 or reply.status == 429:
             return reply, AdapterResult(result="cooldown", code=str(reply.status), retry_after=300,
@@ -319,6 +316,14 @@ class MiniMaxAdapter(HttpAdapter):
             return reply, AdapterResult(result="failed", code=str(reply.status),
                                         message=f"MiniMax 接口失败（HTTP {reply.status}）")
         return reply, None
+
+    def _lost_message(self, base: str) -> str:
+        """客户端导入的账号丢了会话时，提示去客户端续期，不鼓励重新导入（续期后测试连接即可）。"""
+        if pick(self.cred, "authFile"):
+            return "MiniMax Code 客户端登录态已过期或尚未续期：请打开 MiniMax Code 让客户端自动续期（必要时重新登录），再点「测试连接」；aiControl 不会代客户端刷新令牌"
+        if base == "MiniMax 登录态失效":
+            return "MiniMax 登录态失效，请在 MiniMax Code 里重新登录后再导入"
+        return f"{base}，请在 MiniMax Code 里重新登录后再导入"
 
     def _status(self) -> tuple[dict | None, AdapterResult | None]:
         reply, failed = self._request_checked("GET", SIGNIN_PATH + "/status")
@@ -330,7 +335,7 @@ class MiniMaxAdapter(HttpAdapter):
         """令牌快到（或已过）有效期：先从客户端文件同步，必要时续期；会话真死了返回失败结果。"""
         if self._token_due():
             self._sync_from_client()
-            if self._token_due() and self._refresh() is False and self._session_dead:
+            if self._token_due() and not pick(self.cred, "authFile") and self._refresh() is False and self._session_dead:
                 return AdapterResult(result="no_session", session_valid=False, code="invalid_grant",
                                      message="MiniMax 登录态已过期且续期被拒，请在 MiniMax Code 里重新登录后再导入")
         return None

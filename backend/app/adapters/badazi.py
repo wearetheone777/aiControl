@@ -6,7 +6,7 @@ GET 查询签到状态 → 未发才 POST 领取 → 领取没回成功时回查
 凭据 JSON 二选一：
   {"cookie": "...", "csrf": "..."}         手填：console.bce.baidu.com 的 Cookie 与 csrftoken
   {"local": true, "auth_dir": "可选"}      运行时读取本机桌面端的加密 Cookie 罐（%APPDATA%\\qianfan-desktop-app），
-                                            默认目录可被 auth_dir 覆盖。只读，不改客户端文件；Cookie 在客户端刷新后自动跟上。
+                                            auth_dir 只能指向这个目录本身（解析符号链接后仍须在其中）。只读，不改客户端文件；Cookie 在客户端刷新后自动跟上。
 csrftoken 取自名为 bce-user-info 的 Cookie 值（去掉引号）。
 """
 from __future__ import annotations
@@ -144,7 +144,7 @@ def resolve_cookie(cred: dict) -> tuple[str, str]:
     {"cookie", "csrf"}、以及 Electron Cookie 数组 {"cookies": [...]}。
     """
     if cred.get("local"):
-        return read_dumate_cookies(pick(cred, "auth_dir") or None)
+        return read_dumate_cookies(pick(cred, "auth_dir") or None, confined=True)
     if isinstance(cred.get("cookies"), list):
         # 手填时也接受 Electron Cookie 数组（和客户端解密出来的形状一致）
         return cookie_header(cred["cookies"])

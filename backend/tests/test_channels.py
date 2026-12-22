@@ -65,6 +65,13 @@ def desktop(monkeypatch):
     return "desktop"
 
 
+def _stepup(client, action):
+    """取一张一次性确认票据（step-up）：workbuddy-key POST / gui/test 都要带。"""
+    out = client.post("/api/host/step-up", json={"action": action})
+    assert out.status_code == 200, out.text
+    return out.json()["data"]["nonce"]
+
+
 # ---------------------------------------------------------------- cdp：页面级客户端
 class FakeWs:
     """按 (方法, 参数) → 回复 回放的调试连接。回复带上请求的 id（CDP 靠它对号入座）。"""
@@ -468,6 +475,32 @@ def test_inspect_reports_a_client_that_exits_immediately(monkeypatch):
         keys.from_inspect(KEY_ID, exe="/apps/WorkBuddy/WorkBuddy.exe", port=1, timeout=0.2,
                           launcher=lambda args, **kw: Dead(), sleeper=lambda s: None)
     assert err.value.code == "client_exited"
+
+
+def test_inspect_launches_with_explicit_loopback_bind(monkeypatch):
+    """U2：--inspect 显式写死 127.0.0.1，调试口不会听在别的网卡上。"""
+    launched = {}
+
+    class Dead:
+        def poll(self):
+            return 0
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    def launch(args, **kw):
+        launched["args"] = args
+        return Dead()
+
+    monkeypatch.setattr(procs, "running", lambda names: [])
+    with pytest.raises(keys.SourceError) as err:
+        keys.from_inspect(KEY_ID, exe="/apps/WorkBuddy/WorkBuddy.exe", port=9333, timeout=0.2,
+                          launcher=launch, sleeper=lambda s: None)
+    assert err.value.code == "client_exited"
+    assert launched["args"][1] == "--inspect=127.0.0.1:9333"
 
 
 def test_secret_from_payload_handles_double_encoding_and_shape():
@@ -1205,7 +1238,8 @@ def test_workbuddy_key_requires_confirmation_and_a_local_envelope(client, deskto
     monkeypatch.setattr(local, "workbuddy_envelope_info", lambda path: {"encrypted": True, "key_id": KEY_ID})
     monkeypatch.setattr(keys, "client_running", lambda names=keys.PROCS: True)
     monkeypatch.setattr(keys, "from_memory", lambda key_id, **kw: None)
-    result = client.post("/api/host/workbuddy-key", json={"confirm": True, "channel": "memory"}).json()
+    result = client.post("/api/host/workbuddy-key",
+                        json={"confirm": True, "channel": "memory", "stepup": _stepup(client, "workbuddy_key")}).json()
     assert result["ok"] is False and result["data"]["code"] == "not_found"
     assert client.post("/api/host/workbuddy-key", json={"confirm": True, "channel": "bogus"}).status_code == 422
     assert client.delete("/api/host/workbuddy-key").json()["ok"] is True
@@ -1223,9 +1257,39 @@ def test_workbuddy_key_success_writes_cache_and_reports_source(client, desktop, 
 
     monkeypatch.setattr(keys, "cache_save", fake_save)
     monkeypatch.setattr(keys, "from_memory", lambda key_id, **kw: SECRET)
-    out = client.post("/api/host/workbuddy-key", json={"confirm": True}).json()
+    out = client.post("/api/host/workbuddy-key",
+                     json={"confirm": True, "stepup": _stepup(client, "workbuddy_key")}).json()
     assert out["ok"] and out["data"]["source"] == "内存扫描" and saved["source"] == "内存扫描"
     assert SECRET not in json.dumps(out, ensure_ascii=False)
+
+
+def test_stepup_nonce_is_required_single_use_and_action_bound(client, desktop, monkeypatch, tmp_path):
+    """U3：取密钥除了 confirm 还要服务端一次性票据；错动作 / 重用 / 过期都不行，并落审计。"""
+    monkeypatch.setattr(local, "workbuddy_auth_files", lambda: [tmp_path / "x.info"])
+    monkeypatch.setattr(local, "workbuddy_envelope_info", lambda path: {"encrypted": True, "key_id": KEY_ID})
+    monkeypatch.setattr(keys, "client_running", lambda names=keys.PROCS: True)
+    monkeypatch.setattr(keys, "from_memory", lambda key_id, **kw: None)
+    assert client.post("/api/host/step-up", json={"action": "bogus"}).status_code == 422
+    # 没带票据：403，不执行获取
+    assert client.post("/api/host/workbuddy-key", json={"confirm": True, "channel": "memory"}).status_code == 403
+    # 给别的动作签的票据不能用
+    other = _stepup(client, "gui_test")
+    assert client.post("/api/host/workbuddy-key",
+                      json={"confirm": True, "channel": "memory", "stepup": other}).status_code == 403
+    # 同一张票据第二次提交被拒
+    nonce = _stepup(client, "workbuddy_key")
+    body = {"confirm": True, "channel": "memory", "stepup": nonce}
+    first = client.post("/api/host/workbuddy-key", json=body)
+    assert first.status_code == 200 and first.json()["data"]["code"] == "not_found"
+    assert client.post("/api/host/workbuddy-key", json=body).status_code == 403
+    # 过期票据也不行
+    expired = host.issue_stepup("workbuddy_key", ttl=-1)["nonce"]
+    assert client.post("/api/host/workbuddy-key",
+                      json={"confirm": True, "channel": "memory", "stepup": expired}).status_code == 403
+    # 审计落库：记动作与渠道，不记密钥
+    rows = db.all("SELECT action, detail FROM audit_logs WHERE action = ?", ("host.workbuddy_key",))
+    assert rows and any("channel=memory" in row["detail"] for row in rows)
+    assert all(SECRET not in row["detail"] for row in rows)
 
 
 def test_rpc_test_endpoint_reports_unavailable_client(client, desktop, monkeypatch, tmp_path):
@@ -1343,6 +1407,7 @@ def test_gui_window_lookup_and_posted_click():
     try:
         found = gui_channel.windows(title=title, visible_only=False)
         assert [w["hwnd"] for w in found] == [hwnd] and found[0]["pid"] == os.getpid()
+        assert gui_channel.process_id(hwnd) == os.getpid()
         left, top, width, height = gui_channel.client_rect(hwnd)
         assert width >= 400 and height >= 200                       # 物理像素：高缩放下比逻辑尺寸大
         origin = gui_channel._to_logical(hwnd, left, top)
@@ -1371,6 +1436,37 @@ def test_gui_endpoints_validate_input(client, desktop, monkeypatch):
     assert client.get("/api/host/gui/windows?title=x").json() == []
     assert client.post("/api/host/gui/test", json={"hwnd": "abc", "x": 0.5, "y": 0.5}).status_code == 422
     assert client.post("/api/host/gui/test", json={"hwnd": 1, "x": 2, "y": 0.5}).status_code == 422
+
+
+def test_gui_test_rejects_foreign_window_and_requires_stepup(client, desktop, monkeypatch):
+    """U5：hwnd 必须属于已登记客户端进程自己的窗口；且要带一次性票据。"""
+    monkeypatch.setattr(gui_channel, "process_id", lambda hwnd: 4242)
+    body = {"hwnd": 77, "x": 0.5, "y": 0.5}
+    # 不属于已登记客户端：422（先校验归属，票据不被消耗）
+    monkeypatch.setattr(ch, "gui_client_pids", lambda: {1001})
+    r = client.post("/api/host/gui/test", json={**body, "stepup": _stepup(client, "gui_test")})
+    assert r.status_code == 422 and "客户端" in r.json()["detail"]
+    # 属于客户端但没带票据：403
+    monkeypatch.setattr(ch, "gui_client_pids", lambda: {4242})
+    assert client.post("/api/host/gui/test", json=body).status_code == 403
+    # 归属与票据都过了才真正点击（这里把执行层换成桩）
+    seen = {}
+    monkeypatch.setattr(ch, "gui_test", lambda hwnd, x, y, activate:
+                        seen.update(hwnd=hwnd, x=x, y=y) or {"point": [1, 2], "screenshot": ""})
+    out = client.post("/api/host/gui/test", json={**body, "stepup": _stepup(client, "gui_test")})
+    assert out.status_code == 200 and out.json()["ok"] is True and seen == {"hwnd": 77, "x": 0.5, "y": 0.5}
+    rows = db.all("SELECT action, detail FROM audit_logs WHERE action = ?", ("host.gui_test",))
+    assert rows and any("hwnd=77" in row["detail"] for row in rows)
+
+
+def test_gui_window_owned_checks_process_pid(monkeypatch):
+    monkeypatch.setattr(gui_channel, "process_id", lambda hwnd: 555)
+    monkeypatch.setattr(ch, "gui_client_pids", lambda: {555, 777})
+    assert ch.gui_window_owned(1) is True
+    monkeypatch.setattr(gui_channel, "process_id", lambda hwnd: 999)
+    assert ch.gui_window_owned(1) is False
+    monkeypatch.setattr(gui_channel, "process_id", lambda hwnd: 0)
+    assert ch.gui_window_owned(1) is False
 
 
 # ---------------------------------------------------------------- 进程枚举与配置

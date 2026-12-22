@@ -9,18 +9,18 @@ from __future__ import annotations
 
 from .. import config
 from ..gateway import keys as gw_keys
-from ..gateway import pool, quota_probe, usage
+from ..gateway import pool, pricing, quota_probe, usage
 from ..gateway import config as gw
 from ..gateway.upstreams import base as upstreams
-from ..services import export_service
-from ..web import ApiError, endpoint, path_int, query_int
+from ..services import client_config, export_service
+from ..web import ApiError, endpoint, host_allowed, path_int, query_int
 from starlette.responses import Response
 
 
 @endpoint("/api/gateway", methods=("GET", "PUT"))
 def gateway(request, body: dict):
     if request.method == "GET":
-        return status()
+        return status(request)
     if config.AUTH_MODE == "multi":
         # 网关开关、选号策略和池状态是全局的，多用户下只允许管理员改
         user = getattr(request.state, "user", None)
@@ -30,7 +30,7 @@ def gateway(request, body: dict):
         gw.update(body or {})
     except ValueError as e:
         raise ApiError(422, str(e)) from None
-    return status()
+    return status(request)
 
 
 # F51 预设：部分上游认这个"别拿我的对话去训练"的头；值没有公开标准，取最直白的 true
@@ -48,7 +48,7 @@ def gateway_privacy_headers(request, body: dict):
         gw.update({"gateway_extra_headers": gw.extra_headers() | PRIVACY_HEADERS})
     except ValueError as e:
         raise ApiError(422, str(e)) from None
-    return status()
+    return status(request)
 
 
 @endpoint("/api/gateway/keys", methods=("GET", "POST"))
@@ -93,9 +93,10 @@ def gateway_key(request, body: dict):
 def gateway_usage(request, body: dict):
     days = min(max(query_int(request, "days") or 7, 1), 90)
     dimension = str(request.query_params.get("dimension") or "pool")
-    return {"days": days, "totals": usage.totals(days), "by_pool": usage.by(days, "pool"),
-            "by_model": usage.by(days, "model"), "by_account": usage.by(days, "account"),
-            "by_key": usage.by(days, "key"), "daily": usage.daily(days), "recent": usage.recent(30)}
+    return {"days": days, "currency": pricing.currency(), "totals": usage.totals(days),
+            "by_pool": usage.by(days, "pool"), "by_model": usage.by(days, "model"),
+            "by_account": usage.by(days, "account"), "by_key": usage.by(days, "key"),
+            "daily": usage.daily(days), "recent": usage.recent(30)}
 
 
 @endpoint("/api/gateway/errors")
@@ -117,6 +118,7 @@ def gateway_requests_csv(request, body: dict):
         model=str(params.get("model") or "").strip(),
         account_id=query_int(request, "account_id"), key_id=query_int(request, "key_id"),
         q=str(params.get("q") or "").strip()[:80],
+        trace=str(params.get("trace") or "").strip()[:40],
         days=min(max(query_int(request, "days") or 0, 0), 90))
     return Response(text, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition":
@@ -181,17 +183,73 @@ def gateway_requests(request, body: dict):
         account_id=query_int(request, "account_id"),
         key_id=query_int(request, "key_id"),
         q=str(params.get("q") or "").strip()[:80],
+        trace=str(params.get("trace") or "").strip()[:40],
         days=min(max(query_int(request, "days") or 0, 0), 90))
 
 
-def status() -> dict:
+# P0-1 价格目录：GET 看生效价（内置 + 本地覆盖），PUT 保存本地覆盖（整体替换数据目录里的 gateway_pricing.json）
+@endpoint("/api/gateway/pricing", methods=("GET", "PUT"))
+def gateway_pricing(request, body: dict):
+    if request.method == "GET":
+        return pricing.catalog()
+    if config.AUTH_MODE == "multi":
+        user = getattr(request.state, "user", None)
+        if not user or user["role"] != "admin":
+            raise ApiError(403, "只有管理员可以修改价格目录")
+    try:
+        return pricing.save_overrides(body or {})
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+
+
+# P0-2 本机客户端接入：检出 Claude Code / Codex 配置，预览将要改写的字段，一键写入与一键恢复
+@endpoint("/api/gateway/clients", admin=True)
+def gateway_clients(request, body: dict):
+    params = request.query_params
+    base_url = str(params.get("base_url") or "").strip() or f"http://{_host(request)}/gateway"
+    model = str(params.get("model") or "").strip()[:80]
+    try:
+        data = client_config.inspect(base_url=base_url, model=model)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    data["base_url"] = base_url
+    return data
+
+
+@endpoint("/api/gateway/clients/preview", methods=("POST",), admin=True)
+def gateway_clients_preview(request, body: dict):
+    try:
+        data = client_config.preview(body or {})
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    data["base_url"] = str((body or {}).get("base_url") or "").strip().rstrip("/")
+    return data
+
+
+@endpoint("/api/gateway/clients/apply", methods=("POST",), admin=True)
+def gateway_clients_apply(request, body: dict):
+    try:
+        return client_config.apply(body or {})
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+
+
+@endpoint("/api/gateway/clients/restore", methods=("POST",), admin=True)
+def gateway_clients_restore(request, body: dict):
+    try:
+        return client_config.restore(body or {})
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+
+
+def status(request=None) -> dict:
     """面板要看的网关全貌。"""
     settings = gw.public()
     state = pool.status()
     return {"enabled": gw.enabled(), "settings": settings["settings"], "strategies": settings["strategies"],
             "cross_domain": settings["cross_domain"],
             "defaults": settings["defaults"], "ranges": settings["ranges"],
-            "base_url": f"http://{_host()}/gateway", "loopback": settings["loopback"],
+            "base_url": f"http://{_host(request)}/gateway", "loopback": settings["loopback"],
             "pools": state["pools"], "cooling": state["cooling"], "inflight": state["inflight"],
             "strategy": state["strategy"], "keep_balance": state["keep_balance"],
             "registered": upstreams.available_pools(),
@@ -199,8 +257,19 @@ def status() -> dict:
             "needs_key": (not settings["loopback"]) and not gw_keys.has_any()}
 
 
-def _host() -> str:
+def _host(request=None) -> str:
+    """网关自己的地址（给面板与客户端接入用）。
+
+    config.LISTEN_PORT 由 server.start() 写入；run.py 直接起 uvicorn 时它是 0，这时退回请求的 Host 头
+    （用户实际访问的 127.0.0.1:端口），Host 必须通过白名单校验（环回始终放行）。
+    """
     from .. import config
     host = str(getattr(config, "LISTEN_HOST", "127.0.0.1") or "127.0.0.1")
     port = int(getattr(config, "LISTEN_PORT", 0) or 0)
-    return f"{host}:{port}" if port else host
+    if port:
+        return f"{host}:{port}"
+    if request is not None:
+        header = str(request.headers.get("host") or "").strip()
+        if header and host_allowed(header, getattr(config, "ALLOWED_HOSTS", ()) or ()):
+            return header
+    return host

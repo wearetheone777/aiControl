@@ -81,6 +81,35 @@ def test_service_down_and_session_expired():
     assert adapter.checkin().result == "unsupported"
 
 
+def test_session_expired_resyncs_client_cookie_on_401(tmp_path, monkeypatch):
+    """OfficeAce 客户端换会话后库里旧 oc_sid 会 401：从 session.cookie 重读新值重试一次并挂回写。"""
+    from app.adapters import local
+    path = tmp_path / "session.cookie"
+    fresh = {"cookie": "oc_sid=sess-2", "edition": "cn", "expiresAt": 1800222222.5, "authFile": str(path)}
+    monkeypatch.setattr(local, "read_officeace_session", lambda p=None: dict(fresh))
+    fake = Fake({CURRENT: [(401, {"detail": "unauthorized"}), (200, body())]})
+    res = oa(fake, authFile=str(path)).probe()
+    assert res.result == "ok"
+    upd = res.detail["credential_update"]
+    assert upd["cookie"] == "oc_sid=sess-2" and upd["authFile"] == str(path)
+    assert upd["expiresAt"] == 1800222222.5
+    assert fake.paths() == [CURRENT[1], CURRENT[1]]
+    assert fake.headers(0)["cookie"] == "oc_sid=sess-1"
+    assert fake.headers(1)["cookie"] == "oc_sid=sess-2"
+
+
+def test_without_auth_file_never_reads_local_session(monkeypatch):
+    from app.adapters import local
+
+    def boom(*a, **k):
+        raise AssertionError("没有 authFile 指针不该读本机客户端文件")
+
+    monkeypatch.setattr(local, "read_officeace_session", boom)
+    fake = Fake({CURRENT: [(401, {"detail": "unauthorized"})]})
+    res = oa(fake).probe()
+    assert res.result == "no_session" and len(fake.requests) == 1
+
+
 def test_local_import_reads_dpapi_session_cookie(tmp_path, monkeypatch):
     from app.adapters import local
     session = tmp_path / "session.cookie"
@@ -95,6 +124,7 @@ def test_local_import_reads_dpapi_session_cookie(tmp_path, monkeypatch):
     cred_json, edition, label = local.credential_for("officeace", str(session))
     cred = json.loads(cred_json)
     assert cred["cookie"] == "oc_sid=sess-9" and cred["edition"] == "cn" and cred["expiresAt"] == 1800112170.5
+    assert cred["authFile"] == str(session)
     assert edition == "cn" and label == "OfficeAce（桌面客户端）"
     session.write_text("OC-DPAPI-1\n" + base64.b64encode(blob).decode(), encoding="utf-8")
     monkeypatch.setattr(local, "_dpapi_unprotect", lambda data: json.dumps({"value": ""}).encode())

@@ -38,7 +38,8 @@ BACKEND_ORIGIN = {
     "服务停止": "main.py",
     # F19：Loomy 邀请码接口返回的只读说明（adapters/loomy.py 的 invites() note）
     "邀请码只读展示；邀请与绑定请到 Loomy 客户端里自己操作": "adapters/loomy.py",
-    "还没配置通知渠道": "services/credit_service.py",
+        "还没配置通知渠道": "services/credit_service.py",
+        "没有启用的签到任务": "services/credit_service.py",
     "告警和日报现在只留在面板里，发不出去": "services/credit_service.py",
     "任务正在运行，等上一次跑完再试": "api/tasks.py",
     # 网关「调度设置」里选号策略 / 合池方式的下拉选项（F79 补：这些是界面上固定出现的选项，不是长句）
@@ -1042,7 +1043,8 @@ BACKEND_ORIGIN = {
     "今天没有可领取的签到奖励": "adapters/minimax.py",
     "凭据里没有 refreshToken，无法续期": "adapters/minimax.py",
     "MiniMax 续期被拒，请在 MiniMax Code 里重新登录后再导入": "adapters/minimax.py",
-    "MiniMax 登录态失效，请在 MiniMax Code 里重新登录后再导入": "adapters/minimax.py",
+        "MiniMax 登录态失效，请在 MiniMax Code 里重新登录后再导入": "adapters/minimax.py",
+        "MiniMax Code 客户端登录态已过期或尚未续期：请打开 MiniMax Code 让客户端自动续期（必要时重新登录），再点「测试连接」；aiControl 不会代客户端刷新令牌": "adapters/minimax.py",
     "MiniMax 登录态已过期且续期被拒，请在 MiniMax Code 里重新登录后再导入": "adapters/minimax.py",
     "原有余额": "adapters/mirasim.py",
     "Token 包": "adapters/mirasim.py",

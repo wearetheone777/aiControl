@@ -114,10 +114,19 @@ def run_gradle(task: str, build_python: str, abis: str) -> None:
     gradle = tc.GRADLE_DIR / "bin" / ("gradle.bat" if tc.is_windows() else "gradle")
     (ANDROID / "local.properties").write_text(f"sdk.dir={tc.SDK_DIR.as_posix()}\n", encoding="utf-8")
     env = dict(os.environ, JAVA_HOME=str(jdk), GRADLE_USER_HOME=str(tc.GRADLE_HOME))
+    # 受限环境（沙箱 / CI）里系统临时目录、~/.android 可能不可写：构建期统一落到项目内
+    # android/app/build 下（已被 git 忽略），不动系统设置，也不依赖外部环境变量。
+    build_tmp = ANDROID / "app" / "build" / "tmp"
+    build_tmp.mkdir(parents=True, exist_ok=True)
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        env[key] = str(build_tmp)
+    # 已有 ANDROID_USER_HOME 的用户保留自己的设置；没设才用项目内的
+    env.setdefault("ANDROID_USER_HOME", str(ANDROID / "app" / "build" / ".android-home"))
     env["PATH"] = str(jdk / "bin") + os.pathsep + env.get("PATH", "")
     log(f"$ gradle {task}（abis={abis}）")
     proc = subprocess.run(
         [str(gradle), task, "--no-daemon", "--console=plain",
+         f"-Djava.io.tmpdir={build_tmp}",
          f"-PbuildPython={build_python}", f"-Pabis={abis}"],
         cwd=ANDROID, env=env)
     if proc.returncode != 0:
@@ -138,7 +147,11 @@ def verify(apk: Path, abis: list[str]) -> None:
         for name in ("bootstrap.pyc", "app/main.pyc", "app/server.pyc", "app/services/checkin_service.pyc"):
             if name not in app:
                 raise RuntimeError(f"APK 内的后端包不完整，缺少 {name}")
-        crypto = zipfile.ZipFile(io.BytesIO(z.read(f"assets/chaquopy/requirements-{abis[0]}.imy"))).namelist()
+        # 单 ABI 构建时 Chaquopy 会把 ABI 目录里的文件并入 requirements-common.imy，
+        # 多 ABI 时才留在各自的 requirements-<abi>.imy，所以全部 requirements-*.imy 都要看
+        crypto: set[str] = set()
+        for imy in (n for n in names if n.startswith("assets/chaquopy/requirements-") and n.endswith(".imy")):
+            crypto.update(zipfile.ZipFile(io.BytesIO(z.read(imy))).namelist())
         if not any(n.endswith("cryptography/hazmat/bindings/_rust.so") for n in crypto):
             raise RuntimeError("APK 内没有 cryptography 的原生扩展，凭据加密将不可用")
         www = sum(1 for n in names if n.startswith("assets/www/"))

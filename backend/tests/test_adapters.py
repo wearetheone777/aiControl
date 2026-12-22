@@ -278,6 +278,62 @@ def test_workbuddy_accepts_nested_credential_shape():
     assert fake.headers()["x-enterprise-id"] == "e1" and fake.headers()["x-tenant-id"] == "e1"
 
 
+def _wb_client_fixture(tmp_path, monkeypatch, **overrides):
+    path = tmp_path / "workbuddy-desktop.info"
+    path.write_text("{}", encoding="utf-8")
+    fresh = {"accessToken": jwt(exp=int(NOW) + 11 * 86400), "refreshToken": "r2", "uid": "u1",
+             "edition": "cn", "domain": "www.workbuddy.cn",
+             "expiresAt": int((NOW + 11 * 86400) * 1000)}
+    fresh.update(overrides)
+    monkeypatch.setattr(local, "workbuddy_auth_files", lambda: [path])
+    monkeypatch.setattr(local, "read_workbuddy", lambda p, secret=None: dict(fresh))
+    return path, fresh
+
+
+def test_workbuddy_resyncs_client_token_on_401(tmp_path, monkeypatch):
+    """客户端自己续期轮换后，账号库里的旧刷新令牌会 401：从本机登录态文件读同一账号更新的那份，不白发续期请求。"""
+    path, fresh = _wb_client_fixture(tmp_path, monkeypatch)
+    old = jwt(exp=int(NOW) + 10 * 86400)
+    fake = Fake({WB_STATUS: [(401, {"code": 401}), (200, WB_OPEN), (200, WB_DONE)],
+                 WB_CLAIM: [(200, {"code": 0})], WB_RESOURCE: [(200, WB_TOTAL)]})
+    adapter = wb_adapter(fake, accessToken=old, expiresAt=int((NOW + 10 * 86400) * 1000), authFile=str(path))
+    res = adapter.checkin()
+    assert res.result == "ok"
+    upd = res.detail["credential_update"]
+    assert (upd["accessToken"], upd["refreshToken"], upd["uid"]) == (fresh["accessToken"], "r2", "u1")
+    assert upd["authFile"] == str(path)
+    assert fake.paths()[:2] == [WB_STATUS[1], WB_STATUS[1]]
+    assert WB_REFRESH[1] not in fake.paths()
+    assert fake.headers(1)["authorization"] == "Bearer " + fresh["accessToken"]
+
+
+def test_workbuddy_client_sync_ignores_other_account_or_older_token(tmp_path, monkeypatch):
+    old_token = jwt(exp=int(NOW) + 10 * 86400)
+    cred = {**WB_CRED, "accessToken": old_token, "expiresAt": int((NOW + 10 * 86400) * 1000),
+            "authFile": str(tmp_path / "workbuddy-desktop.info")}
+    path, _ = _wb_client_fixture(tmp_path, monkeypatch, uid="someone-else")
+    adapter = get_adapter("workbuddy", credential=json.dumps(cred), transport=Fake({}))
+    adapter.prepare()
+    assert adapter._sync_from_client() is False
+    _wb_client_fixture(tmp_path, monkeypatch, expiresAt=int((NOW + 9 * 86400) * 1000))
+    adapter = get_adapter("workbuddy", credential=json.dumps(cred), transport=Fake({}))
+    adapter.prepare()
+    assert adapter._sync_from_client() is False
+
+
+def test_workbuddy_without_client_pointer_never_reads_local_files(monkeypatch):
+    """手填凭据没有 authFile 指针：不读本机客户端文件，仍按原来的刷新令牌续期。"""
+    def boom(*a, **k):
+        raise AssertionError("不该读本机客户端文件")
+    monkeypatch.setattr(local, "read_workbuddy", boom)
+    monkeypatch.setattr(local, "workbuddy_auth_files", boom)
+    fake = Fake({WB_STATUS: [(401, {"code": 401}), (200, WB_OPEN), (200, WB_DONE)],
+                 WB_CLAIM: [(200, {"code": 0})], WB_RESOURCE: [(200, WB_TOTAL)],
+                 WB_REFRESH: [(200, WB_REFRESHED)]})
+    res = wb_adapter(fake).checkin()
+    assert res.result == "ok" and fake.paths()[1] == WB_REFRESH[1]
+
+
 # ---------------------------------------------------------------- Qoder
 QD_CAMPAIGNS = ("GET", "/sash/api/v1/me/campaigns")
 QD_CLAIM = ("POST", "/sash/api/v1/me/campaigns/c-1/claim")
@@ -578,20 +634,57 @@ def test_dumate_failed_claim_with_relogin_hint():
     assert res.result == "no_session" and "重新登录" in res.message
 
 
-def test_dumate_reads_encrypted_cookie_jar_from_local_client(tmp_path):
+def test_dumate_reads_encrypted_cookie_jar_from_local_client(tmp_path, monkeypatch):
     key, iv = os.urandom(32), os.urandom(12)
     cookies = [{"name": "BDUSS", "value": "abc", "domain": ".baidu.com"},
                {"name": "bce-user-info", "value": "\"csrf1\"", "domain": "console.bce.baidu.com"},
                {"name": "other", "value": "x", "domain": "example.com"}]
     sealed = AESGCM(key).encrypt(iv, json.dumps(cookies).encode(), None)
-    (tmp_path / ".cookie-key").write_bytes(key)
-    (tmp_path / "auth.json").write_text(json.dumps({"cookies": b64(iv + sealed[-16:] + sealed[:-16])}), encoding="utf-8")
-    cookie, csrf = local.read_dumate_cookies(str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))          # 客户端数据目录：auth_dir 只允许指向它
+    base = tmp_path / "qianfan-desktop-app"
+    base.mkdir()
+    (base / ".cookie-key").write_bytes(key)
+    (base / "auth.json").write_text(json.dumps({"cookies": b64(iv + sealed[-16:] + sealed[:-16])}), encoding="utf-8")
+    cookie, csrf = local.read_dumate_cookies(str(base), confined=True)
     assert cookie == "BDUSS=abc; bce-user-info=\"csrf1\"" and csrf == "csrf1"
     fake = Fake({DM_INFO: [(200, DM_OPEN)], DM_CLAIM: [(200, {"code": 0, "success": True, "result": 500})],
                  DM_QUOTA: [(200, DM_QUOTA_OK)]})
-    res = get_adapter("badazi", credential=json.dumps({"local": True, "auth_dir": str(tmp_path)}), transport=fake).checkin()
+    res = get_adapter("badazi", credential=json.dumps({"local": True, "auth_dir": str(base)}), transport=fake).checkin()
     assert res.result == "ok"
+
+
+def test_dumate_auth_dir_is_confined_to_client_dir(tmp_path, monkeypatch):
+    """U41：凭据里的 auth_dir 只能指向客户端数据目录；任意目录 / UNC / 符号链接外逃都拒绝。"""
+    from app.adapters.credentials import CredentialError
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    default = tmp_path / "roaming" / "qianfan-desktop-app"
+    default.mkdir(parents=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / ".cookie-key").write_bytes(os.urandom(32))
+    with pytest.raises(local.LocalImportError, match="只能指向"):
+        local.read_dumate_cookies(str(other), confined=True)
+    for bad in ("\\\\attacker\\share\\qianfan-desktop-app", "//attacker/share", "relative/dir",
+                "\\\\?\\C:\\Windows"):
+        with pytest.raises(local.LocalImportError):
+            local.read_dumate_cookies(bad, confined=True)
+    # 客户端目录本身放行（里面没有 auth.json 时报「未找到」，不是被拦截）
+    with pytest.raises(local.LocalImportError) as err:
+        local.read_dumate_cookies(str(default), confined=True)
+    assert "未找到百度搭子登录凭据" in str(err.value)
+    # 凭据走适配器：目录外直接是凭据错误，不会去读那个目录
+    adapter = get_adapter("badazi", credential=json.dumps({"local": True, "auth_dir": str(other)}), transport=Fake({}))
+    with pytest.raises(CredentialError):
+        adapter.prepare()
+    # 符号链接（能建的话）指到目录外也要拒绝
+    link = default / "link"
+    try:
+        link.symlink_to(other, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        link = None
+    if link is not None:
+        with pytest.raises(local.LocalImportError, match="只能指向"):
+            local.read_dumate_cookies(str(link), confined=True)
 
 
 
@@ -908,6 +1001,7 @@ def test_import_workbuddy_reads_plain_credentials(tmp_path):
                                 "account": {"uid": "u1", "nickname": "小明"}}), encoding="utf-8")
     cred = local.read_workbuddy(path)
     assert cred["accessToken"] == "wb" and cred["edition"] == "cn" and cred["_label"] == "小明"
+    assert cred["authFile"] == str(path)
 
 
 def test_import_workbuddy_reports_encrypted_envelope(tmp_path):

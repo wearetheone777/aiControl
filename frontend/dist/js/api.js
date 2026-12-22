@@ -189,6 +189,7 @@ const API = {
   // 桌面能力：宿主能力矩阵与通道开关、WorkBuddy 密钥、客户端代发自检、留证截图、界面点击校准
   capabilities: () => API.get('/api/capabilities'),
   saveCapabilities: body => API.put('/api/capabilities', body),
+  hostStepUp: action => API.post('/api/host/step-up', { action }),
   getWorkbuddyKey: body => API.post('/api/host/workbuddy-key', body),
   clearWorkbuddyKey: () => API.del('/api/host/workbuddy-key'),
   rpcTest: () => API.post('/api/host/rpc-test'),
@@ -210,6 +211,14 @@ const API = {
   gatewayPoolProbe: id => API.post('/api/gateway/pool-health/' + id + '/probe'),
   // F53 补：主动模型配额探测（手动；会花 1 token 级的真实额度）
   gatewayPoolProbeModels: id => API.post('/api/gateway/pool-health/' + id + '/probe-models'),
+  // P0-1 价格目录（内置 + 本地覆盖）
+  gatewayPricing: () => API.get('/api/gateway/pricing'),
+  saveGatewayPricing: body => API.put('/api/gateway/pricing', body),
+  // P0-2 本机客户端接入：检出、预览、写入（写前备份）、恢复
+  gatewayClients: (params = {}) => API.get('/api/gateway/clients' + csvQuery(params)),
+  gatewayClientsPreview: body => API.post('/api/gateway/clients/preview', body),
+  gatewayClientsApply: body => API.post('/api/gateway/clients/apply', body),
+  gatewayClientsRestore: body => API.post('/api/gateway/clients/restore', body),
   // 登录态切换：客户端检出、建档、切换、回滚、绑定账号
   switcherClients: () => API.get('/api/switcher/clients'),
   switcherSnapshot: body => API.post('/api/switcher/snapshot', body),

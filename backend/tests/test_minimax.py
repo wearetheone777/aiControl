@@ -227,14 +227,17 @@ def test_token_due_syncs_from_client_before_refreshing(tmp_path):
     assert res.detail["credential_update"]["accessToken"] == "client-access-2"
 
 
-def test_sync_from_client_skips_same_token_and_missing_file(tmp_path):
-    """文件里就是同一个令牌（或没有 authFile）时不当作同步成功，照旧走原来的 refresh 流程。"""
+def test_client_auth_file_never_refreshes_shared_token(tmp_path):
+    """客户端 authFile 与库内是同一枚过期令牌时：不打 OAuth 续期、不改客户端文件；手填凭据才走 refresh。"""
     auth = _write_auth(tmp_path, access="mm-access-1", refresh="mm-refresh-1")
     fake = Fake({STATUS: [(401, {"error": "unauthorized"})],
-                 TOKEN: [(400, {"error": "invalid_grant"})]})
-    res = mm(fake, authFile=str(auth)).probe()
+                 TOKEN: [(200, {"access_token": "mm-access-X", "refresh_token": "mm-refresh-X", "expires_in": 43200})]})
+    res = mm(fake, authFile=str(auth), expiresAtMs=int((time.time() - 60) * 1000)).probe()
     assert (res.result, res.session_valid) == ("no_session", False)
-    assert TOKEN[1] in fake.paths()
+    assert TOKEN[1] not in fake.paths() and fake.paths() == [STATUS_PATH]
+    assert "MiniMax Code" in res.message and "测试连接" in res.message
+    rec = json.loads(auth.read_text(encoding="utf-8"))["records"]["k"]
+    assert (rec["accessToken"], rec["refreshToken"]) == ("mm-access-1", "mm-refresh-1")
 
     fake2 = Fake({STATUS: [(401, {"error": "unauthorized"})],
                   TOKEN: [(400, {"error": "invalid_grant"})]})

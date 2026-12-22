@@ -298,6 +298,11 @@ def todos() -> dict:
     # 今天已经跑过（或到点该跑）的签到任务里，没有结论的账号
     checkin_tasks = [t for t in db.all("SELECT * FROM tasks WHERE enabled = 1 ORDER BY id")
                      if {"checkin", "reconcile"} & _task_actions(t)]
+    active_accounts = db.scalar("SELECT COUNT(*) FROM accounts WHERE status = 'active'") or 0
+    if active_accounts and not checkin_tasks:
+        add("no_checkin_task", "warn", "没有启用的签到任务",
+            f"{active_accounts} 个启用账号不会被自动签到；到「任务」页新建或启用一个签到任务",
+            active_accounts, "tasks")
     ran = any((t["last_run"] or "")[:10] == today for t in checkin_tasks)
     due = any((t["next_run"] or "") <= now for t in checkin_tasks if t["next_run"])
     if checkin_tasks and (ran or due):

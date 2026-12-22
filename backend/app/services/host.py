@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sys
+import threading
+import time
 
 from .. import db
 from ..adapters import local
@@ -47,6 +50,42 @@ CAPABILITIES = {
                                      "桌面端和浏览器模式改用系统浏览器登录"),
 }
 LATER = ()      # 后续期才做的能力：宿主再强也不可用（当前没有）
+
+# ---- 危险操作的二次确认票据（step-up） ----
+# 读客户端进程内存取密钥、界面点击这类操作除了请求体里的 confirm 布尔，还要带服务端签发的一次性票据：
+# 绑定动作与当前登录用户、60 秒内有效、用一次即作废；进程内存储，重启即清空。
+STEPUP_TTL = 60.0
+STEPUP_ACTIONS = ("workbuddy_key", "gui_test")
+_stepup_lock = threading.Lock()
+_stepups: dict[str, tuple[str, str, float]] = {}
+
+
+def issue_stepup(action: str, user_key: str = "", ttl: float | None = None) -> dict:
+    """签发一张一次性确认票据：只能给指定动作用、短时有效。"""
+    if action not in STEPUP_ACTIONS:
+        raise KeyError(action)
+    seconds = STEPUP_TTL if ttl is None else float(ttl)
+    now = time.monotonic()
+    nonce = secrets.token_urlsafe(24)
+    with _stepup_lock:
+        for key in [k for k, item in _stepups.items() if item[2] <= now]:
+            _stepups.pop(key, None)
+        if len(_stepups) >= 256:                   # 只留最近的一批，防止内存被刷爆
+            for key in sorted(_stepups, key=lambda k: _stepups[k][2])[:len(_stepups) - 128]:
+                _stepups.pop(key, None)
+        _stepups[nonce] = (action, user_key, now + seconds)
+    return {"nonce": nonce, "action": action, "expires_in": int(seconds)}
+
+
+def consume_stepup(action: str, nonce: str, user_key: str = "", now: float | None = None) -> bool:
+    """校验并作废票据：动作、发起人对得上且没过期才算数；取出即删除，只能成功用一次。"""
+    stamp = time.monotonic() if now is None else float(now)
+    with _stepup_lock:
+        item = _stepups.pop(str(nonce or ""), None)
+    if not item:
+        return False
+    act, who, expires = item
+    return expires > stamp and act == action and who == user_key
 
 
 def form() -> str:

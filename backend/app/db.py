@@ -318,7 +318,9 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
     cached_tokens INTEGER NOT NULL DEFAULT 0,
     credits REAL NOT NULL DEFAULT 0,
     ms INTEGER NOT NULL DEFAULT 0,
-    ttft_ms INTEGER NOT NULL DEFAULT 0
+    ttft_ms INTEGER NOT NULL DEFAULT 0,
+    -- P0-1 失败诊断：同一次调用方请求（可能换过号）的多次上游尝试共用一个 trace，面板按它检索
+    trace_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_gateway_usage_ts ON gateway_usage(ts);
 CREATE INDEX IF NOT EXISTS ix_gateway_usage_pool_ts ON gateway_usage(pool, ts);
@@ -387,6 +389,8 @@ _MIGRATIONS = (
     ("gateway_keys", "pool_scope", "TEXT NOT NULL DEFAULT '[]'"),
     ("gateway_keys", "expires_at", "TEXT"),
     ("gateway_keys", "total_limit", "INTEGER NOT NULL DEFAULT 0"),
+    # P0-1 失败诊断：请求 trace（老库自动补列，历史行空串）
+    ("gateway_usage", "trace_id", "TEXT NOT NULL DEFAULT ''"),
     # P11 数据归属：所有业务表都加可空 owner_id，老库回填给第一位管理员的 owner_id（见 migrate 末尾）
     *((table, "owner_id", "INTEGER NOT NULL DEFAULT 0") for table in (
         "users", "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "action_records",

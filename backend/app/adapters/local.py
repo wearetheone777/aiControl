@@ -281,6 +281,8 @@ def read_workbuddy(path: Path, secret: str | None = None) -> dict:
     cred = {"accessToken": token, "refreshToken": _wb_open(auth.get("refreshToken", auth.get("refresh_token")), secret),
             "domain": domain, "uid": uid, "enterpriseId": pick(account, "enterpriseId"),
             "nickname": nickname, "edition": "intl" if intl else "cn"}
+    # 客户端自己续期并轮换令牌后，适配器据此回读同一份文件（只读，不刷新、不轮换）
+    cred["authFile"] = str(path)
     expires = auth.get("expiresAt")
     if isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires > 0:
         cred["expiresAt"] = expires
@@ -434,7 +436,38 @@ def _umid_identity(edition: str) -> dict:
 
 # ---------------------------------------------------------------- 百度搭子
 def dumate_dir(auth_dir: str | None = None) -> Path:
-    return Path(auth_dir) if auth_dir else _env_dir("APPDATA", "AppData", "Roaming") / "qianfan-desktop-app"
+    """百度搭子客户端数据目录；给了 auth_dir 时只接受本机绝对路径，挡掉 UNC / 设备路径 / 相对路径。"""
+    root = _env_dir("APPDATA", "AppData", "Roaming") / "qianfan-desktop-app"
+    if auth_dir is None or auth_dir == "":
+        return root
+    if not isinstance(auth_dir, str):
+        raise LocalImportError("auth_dir 必须是目录路径字符串")
+    text = auth_dir.strip()
+    if text.startswith(("\\", "//")):
+        raise LocalImportError("auth_dir 只能是本机目录，不能是网络共享（UNC）或设备路径")
+    candidate = Path(text)
+    if not candidate.is_absolute():
+        raise LocalImportError("auth_dir 必须是绝对路径")
+    return candidate
+
+
+def confined_dumate_dir(auth_dir: str | None = None) -> Path:
+    """账号凭据里的 auth_dir：解析符号链接后必须仍在百度搭子客户端数据目录内。
+
+    凭据是用户可以填的：不限制的话能按当前用户身份读任意目录里的 auth.json / .cookie-key，
+    或者用 UNC 路径触发对外 SMB 连接。默认客户端目录本身放行，目录外的、重解析点外逃的一律拒绝。
+    """
+    root = dumate_dir()
+    if auth_dir is None or auth_dir == "":
+        return root
+    candidate = dumate_dir(auth_dir)
+    try:
+        resolved, base = candidate.resolve(), root.resolve()
+    except OSError:
+        raise LocalImportError("auth_dir 路径无法解析") from None
+    if resolved != base and base not in resolved.parents:
+        raise LocalImportError("auth_dir 只能指向百度搭子客户端的数据目录（%APPDATA%\\qianfan-desktop-app）")
+    return resolved
 
 
 def cookie_header(cookies: list, host: str = DUMATE_COOKIE_HOST, csrf_name: str = DUMATE_CSRF_COOKIE) -> tuple[str, str]:
@@ -462,7 +495,7 @@ def cookie_header(cookies: list, host: str = DUMATE_COOKIE_HOST, csrf_name: str 
     return "; ".join(parts), csrf
 
 
-def read_dumate_auth(auth_dir: str | None = None) -> dict:
+def read_dumate_auth(auth_dir: str | None = None, *, confined: bool = False) -> dict:
     """读取桌面端登录态：解密当前账号的 Cookie 罐，并从账号档案里取当前登录身份。
 
     auth.json 结构（2026-12-17 本机客户端核对）：
@@ -472,7 +505,7 @@ def read_dumate_auth(auth_dir: str | None = None) -> dict:
     密钥在同目录 .cookie-key。uid 取账号档案的 bceAccountId（它同时也是 qianfan_desk_xdg 下的账号目录名），
     缺失时回落 bceUserId / profileId；display_name 是客户端里显示的昵称，只用于提示，不作为标识。
     """
-    base = dumate_dir(auth_dir)
+    base = confined_dumate_dir(auth_dir) if confined else dumate_dir(auth_dir)
     auth_file, key_file = base / "auth.json", base / ".cookie-key"
     if not (auth_file.is_file() and key_file.is_file()):
         raise LocalImportError(f"未找到百度搭子登录凭据（查找目录：{base}）。请先登录桌面端，或用 auth_dir 指定数据目录")
@@ -508,9 +541,12 @@ def read_dumate_auth(auth_dir: str | None = None) -> dict:
             "cookie": cookie, "csrf": csrf}
 
 
-def read_dumate_cookies(auth_dir: str | None = None) -> tuple[str, str]:
-    """解密桌面端的 Cookie 罐：auth.json 里是 base64(iv12 + tag16 + 密文)，密钥在同目录的 .cookie-key。"""
-    info = read_dumate_auth(auth_dir)
+def read_dumate_cookies(auth_dir: str | None = None, *, confined: bool = False) -> tuple[str, str]:
+    """解密桌面端的 Cookie 罐：auth.json 里是 base64(iv12 + tag16 + 密文)，密钥在同目录的 .cookie-key。
+
+    confined=True 时按凭据来源处理 auth_dir：只允许客户端数据目录本身，见 confined_dumate_dir。
+    """
+    info = read_dumate_auth(auth_dir, confined=confined)
     return info["cookie"], info["csrf"]
 
 
@@ -907,6 +943,7 @@ def read_qwenwork(root: Path, edition: str | None = None) -> dict:
             cred[key_name] = pick(user, key_name)
     if expires := pick(session, "expiresAt"):
         cred["expiresAt"] = expires
+    cred["authFile"] = str(root / used)
     cred["_label"] = f"千问办公{'（国际版）' if edition == 'intl' else ''} {username or root.name}".strip()
     return cred
 
@@ -935,6 +972,7 @@ def read_raccoon_desktop(path: Path | None = None) -> dict:
     cred = {"cookie": f"raccoon_token={token}", "edition": "cn"}
     if identity := pick(data, "office_identity"):
         cred["office_identity"] = identity
+    cred["authFile"] = str(source)
     cred["_label"] = "商汤小浣熊（桌面客户端）"
     return cred
 
@@ -985,6 +1023,7 @@ def read_officeace_session(path: Path | None = None) -> dict:
     cred = {"cookie": f"oc_sid={sid}", "edition": "cn"}
     if isinstance(obj.get("expires"), (int, float)) and not isinstance(obj.get("expires"), bool):
         cred["expiresAt"] = obj["expires"]
+    cred["authFile"] = str(source)
     cred["_label"] = "OfficeAce（桌面客户端）"
     return cred
 
