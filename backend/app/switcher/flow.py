@@ -100,11 +100,17 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
     info = profiles.probe(key, uid)
     has_profile = identity.has_profile(spec, uid)
     if not info["exists"] and not has_profile:
-        built = auto.ensure_slot(key, uid, spec, live_dir=live_dir)
-        if not built["ok"]:
-            _emit(steps, "precheck", "error", f"账号 {uid} 没有快照：{built['message']}")
-            return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "没有快照"}
-        _emit(steps, "precheck", "ok", f"自动建档：{built['message']}")
+        if renew.enabled(spec):
+            # 独立会话原则（2026-12-24）：WorkBuddy 的客户端快照不能用账号库凭据合成——
+            # 那等于把同一条一次性 refreshToken 交给两个消费者，两边各续一次就互相吊销。
+            # 交给下面的 recover_snapshot 走浏览器授权新建一条独立会话。
+            _emit(steps, "precheck", "info", "账号没有客户端快照：改用浏览器授权新建一条独立登录会话")
+        else:
+            built = auto.ensure_slot(key, uid, spec, live_dir=live_dir)
+            if not built["ok"]:
+                _emit(steps, "precheck", "error", f"账号 {uid} 没有快照：{built['message']}")
+                return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "没有快照"}
+            _emit(steps, "precheck", "ok", f"自动建档：{built['message']}")
         info = profiles.probe(key, uid)
     marker = profiles.get_current(key)
     live = probe_fn(spec)
@@ -238,6 +244,11 @@ def rollback(key: str, spec: dict, *, start_fn=_default_start, stop_fn=_default_
         _emit(steps, "stop", "ok" if stopped else "error", msg)
         if not stopped:
             return {"ok": False, "steps": steps, "message": f"{msg}：请手动退出客户端后重试"}
+    # 残留必须一起清掉：上次掉线时客户端写的登出标记（workbuddy-desktop.info.logged-out）还在，
+    # 只还原 auth 文件而不清它，客户端启动会直接命中「logoutMarkerHit」又自行登出。
+    removed = clean_residue(spec, live_dir)
+    if removed:
+        _emit(steps, "restore", "info", f"已清理残留文件：{'、'.join(removed)}")
     try:
         result = profiles.restore_last(key, live_dir)
         _emit(steps, "restore", "ok", f"已从 last 快照回滚（{result['files']} 个文件）")

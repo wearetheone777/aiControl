@@ -296,3 +296,4 @@ F04 新平台、F07 会话额度站点、F08 HAR 模板、F21 更多通知渠道
 | 运维 | doctor、定时备份、Docker、APK、运行日志与脱敏、诊断包、systemd 安装模板、存储占用与清理、日志轮转 | 一键更新、诊断包、HTTPDNS、日志轮转、systemd |
 
 > 本清单作为后续迭代依据；新增条目请直接在此文件追加编号（F107 起）。
+| F137 | WorkBuddy 登录态独立会话（修复切换后一会儿就掉线） | ✅ 2026-12-24 第七十四轮（分支 fix/workbuddy-independent-session）：外部工具/账号库的会话不再写客户端快照（adopt 只写账号库，recover_from_account/recover_from_external 拒写快照）；共享快照（recovered_from=external / external_shared）不续期，切换时走浏览器 OAuth 独立授权新建会话（无快照时按客户端 auth 格式新建，且不写账号库）；`sync.account_shares_client_session` 同 sid 凭据禁止 aiControl 续期/手动续期；rollback 清 logged-out 残留；adapter `_sync_from_client` 只借 accessToken 不接管 refreshToken/不写 credential_update。验收：tests/test_switcher.py + test_credential_patrol.py 91 passed（新增共享快照拒绝续期 / 外部会话不进快照 / 同 sid 禁续期 / rollback 清残留 / 只借 token 不回写等用例）；真机证据与恢复见 REAL-WORLD-VERIFICATION 第七十四轮。未验证：真机浏览器 OAuth 切换（等用户重登后） | 参考 7863 wb2api 会话管理（会话各自独立） | P0 | M | 2026-12-24；#49 需用户重登一次 |

@@ -451,8 +451,9 @@ def _wb_client_fixture(tmp_path, monkeypatch, **overrides):
     return path, fresh
 
 
-def test_workbuddy_resyncs_client_token_on_401(tmp_path, monkeypatch):
-    """客户端自己续期轮换后，账号库里的旧刷新令牌会 401：从本机登录态文件读同一账号更新的那份，不白发续期请求。"""
+def test_workbuddy_borrows_client_token_on_401_without_persisting(tmp_path, monkeypatch):
+    """客户端自己续期轮换后账号库旧令牌 401：借客户端当前 accessToken 重试一次，但**不**接管它的 refreshToken、
+    也不回写 credential_update（独立会话：两边共用同一条一次性 refreshToken 会互相吊销）。"""
     path, fresh = _wb_client_fixture(tmp_path, monkeypatch)
     old = jwt(exp=int(NOW) + 10 * 86400)
     fake = Fake({WB_STATUS: [(401, {"code": 401}), (200, WB_OPEN), (200, WB_DONE)],
@@ -460,9 +461,8 @@ def test_workbuddy_resyncs_client_token_on_401(tmp_path, monkeypatch):
     adapter = wb_adapter(fake, accessToken=old, expiresAt=int((NOW + 10 * 86400) * 1000), authFile=str(path))
     res = adapter.checkin()
     assert res.result == "ok"
-    upd = res.detail["credential_update"]
-    assert (upd["accessToken"], upd["refreshToken"], upd["uid"]) == (fresh["accessToken"], "r2", "u1")
-    assert upd["authFile"] == str(path)
+    assert not res.detail.get("credential_update")          # 不写回账号库
+    assert adapter.refresh_token != "r2"                   # 不接管客户端的 refreshToken
     assert fake.paths()[:2] == [WB_STATUS[1], WB_STATUS[1]]
     assert WB_REFRESH[1] not in fake.paths()
     assert fake.headers(1)["authorization"] == "Bearer " + fresh["accessToken"]

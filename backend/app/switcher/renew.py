@@ -23,6 +23,14 @@
 
 纪律：优先用已有令牌续期，不新造登录态；续期/恢复结果只写快照库与账号库，不动客户端现场
 （客户端现场只由 flow 在客户端已关闭后还原）；日志与消息里不带令牌。
+
+独立会话（2026-12-24 01:28 事故后的硬规则）：WorkBuddy 的 refreshToken 是一次性轮换的，同一份
+会话被两个消费者（桌面客户端 / wb2api / aiControl）同时拿着，谁先续期另一边的令牌就作废，
+服务端还会把整条会话吊销。所以：
+- 客户端快照里只放「客户端自己的独立会话」：由客户端 OAuth 授权新建，或客户端现场回写；
+- 账号库凭据、外部工具（wb2api 等）的会话都**不**写进客户端快照，也不拿来切前续期；
+- 快照 meta 标了 recovered_from=external / external_shared 的，视为共享会话：不续期、不还原，
+  切到它就直接走浏览器授权新建一条独立会话。
 """
 from __future__ import annotations
 
@@ -65,6 +73,22 @@ def externally_managed(credential) -> bool:
         except ValueError:
             return False
     return isinstance(credential, dict) and bool(credential.get("externalSession"))
+
+
+SHARED_SNAPSHOT_SOURCES = ("external",)
+
+
+def snapshot_is_shared(key: str, uid: str) -> bool:
+    """目标快照里装的是不是外部工具（wb2api 等）收编来的共享会话。
+
+    共享会话的 refreshToken 还被原持有方拿着：aiControl 不续期、也不还原给客户端；客户端
+    要切过去就走浏览器授权新建一条独立会话。"""
+    try:
+        meta = profiles.read_meta(key, uid) or {}
+    except Exception:
+        return False
+    return (str(meta.get("recovered_from") or "") in SHARED_SNAPSHOT_SOURCES
+            or bool(meta.get("external_shared")))
 
 
 def auth_rel(spec: dict) -> str:
@@ -204,7 +228,11 @@ def refresh_snapshot(key: str, uid: str, spec: dict, *, post=None) -> dict:
     """用快照里的 refreshToken 向服务端续期一次，并把新令牌对封回快照。
 
     返回 {"ok", "dead", "message", "expires_at"}：dead=True 表示服务端明确拒绝（快照已作废）。
+    共享会话（外部工具收编来的）不续期：续期权归原持有方，两边轮换会互相作废。
     """
+    if snapshot_is_shared(key, uid):
+        return {"ok": False, "dead": False,
+                "message": "目标快照里的会话来自外部工具（共享 refreshToken），续期归原持有方；不在这里续期"}
     try:
         files = profiles.read(key, uid)
     except profiles.ProfileError as e:
@@ -280,52 +308,13 @@ def _save_account_tokens(key: str, uid: str, access: str, refresh_token: str, do
 
 
 def recover_from_account(key: str, uid: str, spec: dict, *, post=None) -> dict:
-    """快照里的 refreshToken 失效后，用账号库里同 uid 的凭据再续期一次。"""
-    try:
-        from . import auto
-    except Exception:
-        return {"ok": False, "dead": True, "message": "读不到账号库凭据"}
-    item = auto.credential_for(key, uid)
-    if not item:
-        return {"ok": False, "dead": True, "message": "账号库里没有这个账号的凭据"}
-    cred = item.get("credential") or {}
-    inner = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
-    refresh_token = str(pick(inner, "refreshToken", "refresh_token") or "").strip()
-    if not refresh_token:
-        return {"ok": False, "dead": True,
-                "message": f"账号库里的账号 #{item['account_id']} 没有 refreshToken"}
-    if keys.looks_encrypted(refresh_token):
-        try:
-            key_id = str((keys.peek(refresh_token) or {}).get("key_id") or "")
-            secret = keys.available_secret(key_id)[0] or ""
-            refresh_token = keys.open_field(refresh_token, secret).strip()
-        except (keys.EnvelopeError, TypeError, keys.SourceError) as e:
-            return {"ok": False, "dead": True,
-                    "message": f"账号库里的凭据解不开：{getattr(e, 'message', str(e))}"}
-    domain = str(cred.get("domain") or inner.get("domain") or DEFAULT_DOMAIN).strip().lower() or DEFAULT_DOMAIN
-    enterprise = str(cred.get("enterpriseId") or inner.get("enterpriseId") or "").strip()
-    send = post or _post_refresh
-    try:
-        reply = send(domain, refresh_token, enterprise)
-    except Exception as e:
-        return {"ok": False, "dead": False,
-                "message": f"账号库凭据续期请求没发出去（{type(e).__name__}）：{e}"}
-    parsed = _parse_refresh(reply)
-    if not parsed["ok"]:
-        return {"ok": False, "dead": parsed["dead"],
-                "message": f"账号库里的凭据也被服务端拒绝了（{parsed['detail']}）"}
-    new_refresh = parsed["refresh"] or refresh_token
-    new_domain = parsed["domain"] or domain
-    applied = _apply_to_snapshot(key, uid, spec, parsed["access"], new_refresh, new_domain,
-                                 expires_in=parsed["expires_in"], expect_uid=uid,
-                                 meta_extra={"recovered_from": "account", "renewed_at": db.now(),
-                                             "refresh_id": _jwt_id(new_refresh)})
-    if not applied["ok"]:
-        return {"ok": False, "dead": False, "message": applied["message"]}
-    _save_account_tokens(key, uid, parsed["access"], new_refresh, new_domain, applied.get("expires_at"))
-    applied["message"] = (f"账号库里账号 #{item['account_id']} 的凭据仍然有效，已续期并写回目标快照"
-                          f"（新令牌有效至 {applied['until']}）")
-    return applied
+    """账号库凭据属于 aiControl 自己，不能再写进客户端快照（独立会话原则）。
+
+    WorkBuddy 的 refreshToken 一次性轮换：同一份会话写进快照后，客户端与 aiControl 两边谁先续期
+    都会让另一边的令牌作废。客户端要切过去只能走浏览器授权新建一条独立会话。
+    """
+    return {"ok": False, "dead": False,
+            "message": "账号库里的会话属于 aiControl 自己，不能再写进客户端快照（同一份 refreshToken 只能一个消费者持有）"}
 
 
 def _snapshot_domain(key: str, uid: str, spec: dict) -> str:
@@ -373,6 +362,7 @@ def recover_from_browser(key: str, uid: str, spec: dict, *, wait: float | None =
     """用浏览器里现有的 WorkBuddy 登录态走一遍客户端授权流程，把新令牌写回快照与账号库。"""
     edition = "intl" if str((spec or {}).get("edition") or "") == "intl" else "cn"
     host = _snapshot_domain(key, uid, spec)
+    live_dir = Path(locator.live_dir(spec))
     wait = RECOVER_BROWSER_WAIT if wait is None else float(wait)
     try:
         result = _browser_login(edition, host, wait, flow_factory)
@@ -391,15 +381,29 @@ def recover_from_browser(key: str, uid: str, spec: dict, *, wait: float | None =
         return {"ok": False, "dead": True,
                 "message": f"浏览器里登录的是账号 {got_uid}，不是目标账号 {uid}，不覆盖"}
     domain = str(cred.get("domain") or host).strip().lower() or host
+    expires_at = _num(cred.get("expiresAt")) or jwt_exp(access) or None
+    meta = {"recovered_from": "browser", "renewed_at": db.now(), "refresh_id": _jwt_id(refresh),
+            "independent": True}
     applied = _apply_to_snapshot(key, uid, spec, access, refresh, domain,
-                                 expires_at=_num(cred.get("expiresAt")) or None, expect_uid=uid,
-                                 meta_extra={"recovered_from": "browser", "renewed_at": db.now(),
-                                             "refresh_id": _jwt_id(refresh)})
+                                 expires_at=expires_at, expect_uid=uid, meta_extra=meta)
+    if not applied["ok"] and not profiles.probe(key, uid).get("exists"):
+        # 目标账号还没有快照（首次切换它）：按客户端现有 auth 文件格式新建一份，里面只放这次
+        # 独立授权的令牌——不从账号库凭据、也不从外部工具复制会话。
+        from . import auto
+        try:
+            files = auto._synth_workbuddy(key, uid, spec,
+                                          {"accessToken": access, "refreshToken": refresh,
+                                           "domain": domain, "expiresAt": expires_at or 0}, live_dir)
+            profiles.write_files(key, uid, files, meta={"probed_uid": uid, "auto": False, **meta})
+        except profiles.ProfileError as e:
+            return {"ok": False, "dead": False, "message": f"浏览器授权完成，但新建目标快照失败：{e.message}"}
+        exp = float(expires_at or time.time())
+        applied = {"ok": True, "dead": False, "expires_at": exp,
+                   "until": time.strftime("%m-%d %H:%M", time.localtime(exp))}
     if not applied["ok"]:
         return {"ok": False, "dead": False, "message": applied["message"]}
-    _save_account_tokens(key, uid, access, refresh, domain, applied.get("expires_at"))
-    applied["message"] = (f"浏览器里还登录着账号 {uid}，已自动完成客户端授权并恢复目标快照"
-                          f"（新令牌有效至 {applied['until']}）")
+    applied["message"] = (f"浏览器里还登录着账号 {uid}，已自动完成客户端授权，为客户端新建一条独立登录会话"
+                          f"并写入目标快照（新令牌有效至 {applied['until']}）；不写账号库")
     return applied
 
 
@@ -507,25 +511,15 @@ def _probe_external(cred: dict, post=None) -> bool:
 
 
 def recover_from_external(key: str, uid: str, spec: dict, *, dirs=None, probe=None) -> dict:
-    """快照与账号库都失效时，复用外部工具（如 wb2api auths 目录）里同 uid 的有效登录态。"""
-    found = find_external_auth(uid, dirs)
-    if not found:
-        return {"ok": False, "dead": True, "message": "没有找到可复用的外部 WorkBuddy 登录态"}
-    check = probe or _probe_external
-    if not check(found):
-        return {"ok": False, "dead": True,
-                "message": f"外部登录态（{Path(found['path']).name}）已被服务端拒绝"}
-    domain = found["domain"] or _snapshot_domain(key, uid, spec)
-    applied = _apply_to_snapshot(key, uid, spec, found["accessToken"], found["refreshToken"], domain,
-                                 expires_at=found["expiresAt"] or None, expect_uid=uid,
-                                 meta_extra={"recovered_from": "external", "renewed_at": db.now(),
-                                             "refresh_id": _jwt_id(found["refreshToken"])})
-    if not applied["ok"]:
-        return {"ok": False, "dead": False, "message": applied["message"]}
-    _save_account_tokens(key, uid, found["accessToken"], found["refreshToken"], domain, applied.get("expires_at"))
-    applied["message"] = (f"复用外部工具保存的登录态（{Path(found['path']).name}），已写回目标快照与账号库"
-                          f"（令牌有效至 {applied['until']}）")
-    return applied
+    """外部工具（wb2api 等）的会话不能写进客户端快照：共享 refreshToken 会被两边轮换互杀。
+
+    2026-12-24 01:28 事故：把 wb2api 的会话收编进快照并还原给客户端，客户端启动续期后 15 秒
+    整条会话就被服务端吊销（客户端弹「登录已失效」、wb2api 也一起掉）。客户端要独立会话，
+    只走浏览器授权（recover_from_browser）新建；外部会话最多只读收编进账号库（adopt_account）。
+    """
+    return {"ok": False, "dead": False,
+            "message": "外部工具（wb2api 等）的会话是共享 refreshToken，不能写进客户端快照；"
+                       "客户端要用独立登录会话（走浏览器授权新建）"}
 
 
 def adopt_account(account_id: int, *, source: str | None = None, uid: str | None = None,
@@ -573,54 +567,49 @@ def adopt_account(account_id: int, *, source: str | None = None, uid: str | None
     if found["expiresAt"]:
         patch["expiresAt"] = int(found["expiresAt"])
     cs.save_credential(row, patch)
+    # 独立会话：外部工具的会话只写账号库（只读复用、不续期），**不**写客户端快照——
+    # 写进快照后客户端启动就会用同一条一次性 refreshToken 续期，把整条会话吊销。
     notes = []
-    for prof in db.all("SELECT client_key, uid FROM account_profiles WHERE account_id = ?", (int(account_id),)):
-        spec = locator.get(prof["client_key"]) or {}
-        if not enabled(spec):
-            continue
-        applied = _apply_to_snapshot(prof["client_key"], prof["uid"], spec, found["accessToken"],
-                                     found["refreshToken"], domain,
-                                     expires_at=found["expiresAt"] or None, expect_uid=prof["uid"],
-                                     meta_extra={"recovered_from": "external", "renewed_at": db.now(),
-                                                 "refresh_id": _jwt_id(found["refreshToken"])})
-        notes.append({"client_key": prof["client_key"], "ok": applied["ok"],
-                      "message": applied.get("message", "")})
     db.update("accounts", int(account_id), {"status": "active"})
     until = time.strftime("%m-%d %H:%M", time.localtime(found["expiresAt"])) if found["expiresAt"] else ""
     return {"ok": True, "account_id": int(account_id), "uid": found["uid"] or want,
             "source": Path(found["path"]).name, "expires_at": int(found["expiresAt"] or 0), "until": until,
-            "message": f"已导入外部登录态（{Path(found['path']).name}），账号 #{account_id} 恢复为 active",
-            "snapshots": notes}
+            "message": f"已导入外部登录态（{Path(found['path']).name}）到账号 #{account_id}（只读复用、不续期、不写客户端快照）",
+            "snapshots": []}
 
 def recover_snapshot(key: str, uid: str, spec: dict, *, post=None, browser: bool = True,
                      browser_wait: float | None = None, flow_factory=None) -> dict:
-    """切换/签到发现 target 快照失效时的自动恢复链：快照续期 → 账号库凭据 → 浏览器登录态。
+    """切换/签到发现目标快照失效时的自动恢复链（独立会话原则）。
 
-    返回 {"ok", "dead", "message"}；ok=True 时新令牌已写进目标快照（账号库里的凭据也同步更新）。
-    全部失败时 message 写明每一步的失败原因，调用方据此明确告诉用户「需要登录一次」。
+    返回 {"ok", "dead", "message"}；ok=True 时新令牌已写进目标快照。
+
+    客户端快照只接受「客户端自己的独立会话」：
+      1. 快照自带的会话（不是外部工具收编的共享会话）→ 用它的 refreshToken 续期一次（归客户端这一方）；
+      2. 共享会话 / 已失效 / 没有快照 → 走浏览器 OAuth 授权新建一条独立会话（不碰 wb2api 等别人那条）。
+    账号库凭据属于 aiControl、外部工具会话属于 wb2api 等，都**不**写进客户端快照。
     """
-    first = refresh_snapshot(key, uid, spec, post=post)
-    if first["ok"]:
-        return first
-    notes = [first["message"]]
-    by_account = recover_from_account(key, uid, spec, post=post)
-    if by_account["ok"]:
-        return by_account
-    notes.append(by_account["message"])
-    # 快照和账号库都失效：先看外部工具（wb2api 等）存着的同 uid 登录态还在不在
-    by_external = recover_from_external(key, uid, spec)
-    if by_external["ok"]:
-        return by_external
-    notes.append(by_external["message"])
-    if browser and (first.get("dead") or by_account.get("dead")):
+    notes = []
+    shared = snapshot_is_shared(key, uid)
+    exists = bool(profiles.probe(key, uid).get("exists"))
+    if shared:
+        notes.append("目标快照里的会话来自外部工具（共享 refreshToken），不续期也不还原")
+    elif exists:
+        first = refresh_snapshot(key, uid, spec, post=post)
+        if first["ok"]:
+            return first
+        notes.append(first["message"])
+        if not first.get("dead"):
+            return {"ok": False, "dead": False, "message": "；".join(n for n in notes if n)}
+    else:
+        notes.append("目标账号还没有客户端快照，需要独立登录一次")
+    if browser:
         wait = RECOVER_BROWSER_WAIT if browser_wait is None else float(browser_wait)
         if wait > 0:
             by_browser = recover_from_browser(key, uid, spec, wait=wait, flow_factory=flow_factory)
             if by_browser["ok"]:
                 return by_browser
             notes.append(by_browser["message"])
-    return {"ok": False, "dead": bool(first.get("dead") or by_account.get("dead")),
-            "message": "；".join(n for n in notes if n)}
+    return {"ok": False, "dead": True, "message": "；".join(n for n in notes if n)}
 
 
 def capture_after_start(key: str, uid: str, spec: dict, live_dir: Path, before: bytes = b"",
@@ -645,7 +634,8 @@ def capture_after_start(key: str, uid: str, spec: dict, live_dir: Path, before: 
         if changed:
             try:
                 profiles.save(key, uid, Path(live_dir),
-                              meta={"probed_uid": uid, "auto": False, "captured_at": db.now()},
+                              meta={"probed_uid": uid, "auto": False, "captured_at": db.now(),
+                                    "recovered_from": "client", "independent": True},
                               snapshot_files=spec.get("snapshot_files"))
             except profiles.ProfileError as e:
                 return {"ok": False, "message": f"客户端续期后的登录态回写快照失败：{e.message}"}

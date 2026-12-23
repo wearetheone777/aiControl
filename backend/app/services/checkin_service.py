@@ -71,27 +71,12 @@ def _calc_streak(account_id: int) -> int:
 
 
 def _recover_bound_session(a) -> bool:
-    """账号登录态失效时先自动恢复一次：客户端快照续期 → 账号库凭据 → 浏览器登录态授权。
+    """独立会话原则下，签到这边不再拿客户端快照/浏览器会话去恢复账号库凭据。
 
-    只处理配了自动恢复（renew 启用）且账号绑定了客户端快照的平台（目前是 WorkBuddy）；
-    恢复成功会把新令牌写回快照与账号库，调用方重新建适配器再试一次就行。
+    WorkBuddy 的 refreshToken 一次性轮换：把客户端快照里的会话写进账号库，两个消费者各续一次
+    就会互相吊销（2026-12-24 01:28 事故）。账号库凭据失效就如实标待重登；客户端那条会话由客户端
+    自己续期，互不干扰。保留函数名给旧调用方，固定返回 False。
     """
-    try:
-        from ..switcher import locator, renew
-    except Exception:
-        return False
-    rows = db.all("SELECT client_key, uid FROM account_profiles WHERE account_id = ?", (a["id"],))
-    for row in rows:
-        key = row["client_key"]
-        spec = locator.get(key) or {}
-        if not renew.enabled(spec):
-            continue
-        try:
-            result = renew.recover_snapshot(key, row["uid"], spec)
-        except Exception:
-            continue
-        if result.get("ok"):
-            return True
     return False
 
 

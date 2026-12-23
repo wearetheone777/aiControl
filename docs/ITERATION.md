@@ -151,6 +151,8 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+- **第七十四轮（2026-12-24 凌晨）WorkBuddy 独立会话修复**：切到 #49 后 35 秒掉线，根因为 01:19 `adopt` 把 wb2api 同一条一次性 refreshToken 写进客户端快照（同 sid 20d09698），客户端启动续期与 wb2api 互顶 → 服务端吊销会话。分支 `fix/workbuddy-independent-session`（worktree `.worktrees/wb-independent-session`，基于 feat/workbuddy-session-persist）：外部/账号库会话不再写客户端快照；共享快照不续期，切换改用浏览器 OAuth 独立授权新建会话；`account_shares_client_session` 拦住同 sid 账号库续期；rollback 清 logged-out 残留；`_sync_from_client` 只借 accessToken 不回写。测试：全量 1868 passed / 1 failed（`test_deploy_template` WSL bash 环境项，已知项）；现场已用 last 快照恢复 #33 在线（独立会话、>14 分钟稳定），#49 会话被吊销需重新登录。详见 REAL-WORLD-VERIFICATION。
+
 
 ### 第七十三轮（2026-12-24，WorkBuddy 登录态保活 + 外部会话复用，参考 7863 wb2api）
 

@@ -290,7 +290,8 @@ def refresh_allowed_for(a) -> bool:
     has_credential = bool(credential)
     if has_credential and _externally_managed(credential):
         return False
-    return not has_credential or not switcher_sync.account_is_client_managed(a)
+    return not has_credential or (not switcher_sync.account_is_client_managed(a)
+                                  and not switcher_sync.account_shares_client_session(a))
 
 
 # ---------------------------------------------------------------- 构造
@@ -308,7 +309,8 @@ def build(a, dry_run: bool = False):
         nonlocal allow_refresh
         if allow_refresh is None:
             allow_refresh = (not has_credential or (not switcher_sync.account_is_client_managed(a)
-                                                    and not _externally_managed(credential)))
+                                                    and not _externally_managed(credential)
+                                                    and not switcher_sync.account_shares_client_session(a)))
         return allow_refresh
 
     def http():
@@ -403,7 +405,8 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     has_credential = bool(credential and credential.strip())
     adapter = get_adapter(platform, credential=credential, dry_run=dry_run, transport=transport)
     adapter.allow_refresh = (not has_credential or (not switcher_sync.account_is_client_managed(a)
-                                                    and not _externally_managed(credential)))
+                                                    and not _externally_managed(credential)
+                                                    and not switcher_sync.account_shares_client_session(a)))
     adapter.channel_key = "http"
     if transport is None:
         _apply_account_proxy(adapter, a)

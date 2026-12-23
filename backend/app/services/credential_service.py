@@ -67,10 +67,17 @@ def probe_account(account_id: int) -> dict:
 
 
 def refresh_account(account_id: int) -> dict:
-    """手动续期：用 refreshToken 换新 accessToken，新凭据写回账号。"""
+    """手动续期：用 refreshToken 换新 accessToken，新凭据写回账号。
+
+    续期归属不在 aiControl 时直接拒绝：客户端正登录着同一份会话 / 凭据与客户端快照同一条会话 /
+    从外部工具收编的共享会话，轮换都会把另一边的会话顶掉。
+    """
     a = cs.get_account(account_id)
     if not a:
         raise LookupError(account_id)
+    if a["credential_ref"] and not channel_service.refresh_allowed_for(a):
+        return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
+                                     message="这份登录会话不归 aiControl 续期（客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话），已跳过"))
     adapter = _adapter(a)
     action = getattr(adapter, "refresh", None)
     res = action() if action else AdapterResult(

@@ -26,7 +26,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .. import db
+from .. import db, security
 from ..adapters import local
 from ..adapters.credentials import pick
 from . import identity, locator, profiles
@@ -74,6 +74,68 @@ def account_is_client_managed(account) -> bool:
         except Exception:          # 客户端文件读不出来时不要连带把签到打断：按 aiControl 续期处理
             continue
     return False
+
+
+def _jwt_sid(token) -> str:
+    """令牌里的会话 sid（登录会话标识，同一份会话的 access/refresh 共享同一个 sid）。"""
+    try:
+        seg = str(token or "").split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))
+    except (IndexError, ValueError, TypeError):
+        return ""
+    return str(claims.get("sid") or claims.get("session_state") or "").strip()
+
+
+def snapshot_session_ids(account_id: int) -> set[str]:
+    """这个账号绑定的 WorkBuddy 客户端快照里记录的会话 sid（auth.sessionState，明文）。"""
+    out: set[str] = set()
+    try:
+        rows = db.all("SELECT client_key, uid FROM account_profiles WHERE account_id = ?", (int(account_id),))
+    except Exception:
+        return out
+    for row in rows:
+        spec = locator.get(row["client_key"]) or {}
+        if _family(spec) != "workbuddy":
+            continue
+        try:
+            files = profiles.read(row["client_key"], row["uid"])
+        except Exception:
+            continue
+        for item in files:
+            try:
+                data = json.loads(item["data"].decode("utf-8"))
+            except Exception:
+                continue
+            auth = data.get("auth") if isinstance(data.get("auth"), dict) else {}
+            sid = str(auth.get("sessionState") or "").strip()
+            if sid:
+                out.add(sid)
+    return out
+
+
+def account_shares_client_session(account) -> bool:
+    """账号库凭据和已绑定的 WorkBuddy 客户端快照是不是同一份会话（sid 相同）。
+
+    是的话续期归客户端那一方：aiControl 只用 access token、不轮换 refreshToken
+    （同一份一次性 refreshToken 被两边各续一次，服务端会把整条会话吊销）。
+    """
+    try:
+        account_id = int(account["id"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    sids = snapshot_session_ids(account_id)
+    if not sids:
+        return False
+    try:
+        cred = json.loads(security.decrypt(account["credential_ref"] or "") or "{}")
+    except Exception:
+        return False
+    if not isinstance(cred, dict):
+        return False
+    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
+    token = pick(auth, "accessToken", "access_token", "token") or pick(cred, "accessToken", "access_token", "token")
+    sid = _jwt_sid(token)
+    return bool(sid) and sid in sids
 
 
 def write_back(account, credential: dict) -> list[dict]:

@@ -1074,7 +1074,7 @@ def _wb_no_client_capture(monkeypatch):
 
 
 def test_switch_workbuddy_auto_builds_and_switches_back(tmp_path, monkeypatch):
-    """WorkBuddy 零建档起手：自动合成目标账号快照 → 切前续期 → 切换 → 再切回当前账号的快照。"""
+    """WorkBuddy 零建档起手（独立会话）：没有快照也不从账号库凭据合成，走浏览器授权为客户端新建一条独立会话 → 切换 → 再切回。"""
     monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
     key = "workbuddy_cn"
     shutil.rmtree(profiles.root_for(key), ignore_errors=True)
@@ -1084,10 +1084,22 @@ def test_switch_workbuddy_auto_builds_and_switches_back(tmp_path, monkeypatch):
     _wb_account(uid_b)
     spec = _wb_spec(live)
     _wb_no_client_capture(monkeypatch)
+    access = _jwt_token({"sub": uid_b, "sid": "sess-oauth", "session_state": "sess-oauth", "exp": 1900000011})
+    refresh = _jwt_token({"sub": uid_b, "jti": "refresh-oauth", "exp": 1910000011})
+    seen = []
+
+    def fake_browser(edition, host, wait, flow_factory=None):
+        seen.append((edition, host))
+        return {"status": "ok", "credential": {"accessToken": access, "refreshToken": refresh,
+                                               "domain": host, "uid": uid_b, "expiresAt": 1900000011}}
+
+    monkeypatch.setattr(renew, "_browser_login", fake_browser)
     monkeypatch.setattr(renew, "_post_refresh", lambda domain, rt, ent="": _wb_refresh_reply(uid_b, 1))
     result = flow.switch(key, uid_b, spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
     assert result["ok"] is True and identity.probe(spec).uid == uid_b, result
-    assert any(step["stage"] == "precheck" and "续期" in step["message"] for step in result["steps"])
+    assert seen == [("cn", "www.workbuddy.cn")]
+    assert any(step["stage"] == "precheck" and "独立" in step["message"] for step in result["steps"])
+    assert profiles.read_meta(key, uid_b).get("recovered_from") == "browser"
     back = flow.switch(key, uid_a, spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
     assert back["ok"] is True and identity.probe(spec).uid == uid_a, back
 
@@ -1164,8 +1176,8 @@ def test_switch_workbuddy_capture_after_start_writes_refreshed_live_into_slot(tm
     assert profiles.read_meta(key, uid).get("captured_at")
 
 
-def test_switch_workbuddy_recovers_dead_snapshot_from_account_credential(tmp_path, monkeypatch):
-    """快照 refreshToken 失效但账号库凭据还能续期：自动恢复快照并继续切换，不让用户重登。"""
+def test_switch_workbuddy_does_not_copy_account_credential_into_snapshot(tmp_path, monkeypatch):
+    """快照失效时不再拿账号库凭据补进客户端快照（同一份 refreshToken 两个消费者会互杀）：改走浏览器独立授权。"""
     from app import security
     from app.channels import keys
     monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
@@ -1180,31 +1192,27 @@ def test_switch_workbuddy_recovers_dead_snapshot_from_account_credential(tmp_pat
     account_id, _ = _wb_account(uid_b)
     spec = _wb_spec(live)
     _wb_no_client_capture(monkeypatch)
-    fresh = _wb_refresh_reply(uid_b, 9)
-    calls = []
-
-    def fake_post(domain, rt, ent=""):
-        calls.append(rt)
-        return _Reply(401) if len(calls) == 1 else fresh     # 第一次（快照）被拒，第二次（账号库凭据）成功
-
-    monkeypatch.setattr(renew, "_post_refresh", fake_post)
+    access = _jwt_token({"sub": uid_b, "sid": "sess-oauth2", "session_state": "sess-oauth2", "exp": 1900000021})
+    refresh = _jwt_token({"sub": uid_b, "jti": "refresh-oauth2", "exp": 1910000021})
+    posts = []
+    monkeypatch.setattr(renew, "_post_refresh", lambda domain, rt, ent="": posts.append(rt) or _Reply(401))
     monkeypatch.setattr(renew, "_browser_login",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("账号库凭据已恢复，不应再开浏览器")))
+                        lambda edition, host, wait, flow_factory=None: {"status": "ok", "credential": {
+                            "accessToken": access, "refreshToken": refresh, "domain": host,
+                            "uid": uid_b, "expiresAt": 1900000021}})
     result = flow.switch(key, uid_b, spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
     assert result["ok"] is True and identity.probe(spec).uid == uid_b, result
-    assert len(calls) == 2
+    assert len(posts) == 1                                   # 只续过快照自己的 refreshToken（被拒），没续账号库的
     out = json.loads({f["path"]: f["data"] for f in profiles.read(key, uid_b)}["workbuddy-desktop.info"])
-    assert keys.open_field(out["auth"]["accessToken"], _WB_SECRET) == fresh.json()["accessToken"]
-    assert keys.open_field(out["auth"]["refreshToken"], _WB_SECRET) == fresh.json()["refreshToken"]
-    assert profiles.read_meta(key, uid_b).get("recovered_from") == "account"
+    assert keys.open_field(out["auth"]["accessToken"], _WB_SECRET) == access
+    assert profiles.read_meta(key, uid_b).get("recovered_from") == "browser"
     row = db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))
     db_cred = json.loads(security.decrypt(row["credential_ref"]))
-    assert db_cred["refreshToken"] == fresh.json()["refreshToken"]
-    assert any(step["stage"] == "precheck" and "账号库" in step["message"] for step in result["steps"])
+    assert db_cred["accessToken"] != access                  # 账号库没被写成客户端那条会话
 
 
 def test_switch_workbuddy_recovers_dead_snapshot_from_browser(tmp_path, monkeypatch):
-    """快照和账号库凭据都失效，但浏览器里还登录着该账号：走客户端同一套授权页自动拿新令牌。"""
+    """快照失效但浏览器里还登录着该账号：走客户端同一套授权页新建一条独立会话，只写快照、不写账号库。"""
     from app import security
     from app.channels import keys
     monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
@@ -1239,7 +1247,7 @@ def test_switch_workbuddy_recovers_dead_snapshot_from_browser(tmp_path, monkeypa
     assert profiles.read_meta(key, uid_b).get("recovered_from") == "browser"
     row = db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))
     db_cred = json.loads(security.decrypt(row["credential_ref"]))
-    assert db_cred["accessToken"] == access and db_cred["refreshToken"] == refresh
+    assert db_cred["accessToken"] != access and db_cred["refreshToken"] != refresh   # 独立会话：不写账号库
     assert any(step["stage"] == "precheck" and "浏览器" in step["message"] for step in result["steps"])
 
 
@@ -1298,8 +1306,8 @@ def _wb2api_file(folder: Path, uid: str, access: str, refresh: str) -> Path:
     return path
 
 
-def test_recover_snapshot_reuses_live_external_auth_file(tmp_path, monkeypatch):
-    """快照与账号库凭据都被服务端拒：改用外部工具（wb2api）同 uid 还活着的登录态，写回快照与账号库。"""
+def test_recover_snapshot_never_copies_external_shared_session_into_client(tmp_path, monkeypatch):
+    """外部工具（wb2api）的会话是共享 refreshToken：不写进客户端快照；客户端要独立会话就走浏览器授权新建。"""
     from app import security
     from app.channels import keys
     monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
@@ -1313,51 +1321,61 @@ def test_recover_snapshot_reuses_live_external_auth_file(tmp_path, monkeypatch):
     account_id, _ = _wb_account(uid)
     spec = _wb_spec(live)
     ext = tmp_path / "wb2api-auths"
-    access = _jwt_token({"sub": uid, "sid": "sess-ext", "session_state": "sess-ext", "exp": 1900000400})
-    refresh = _jwt_token({"sub": uid, "jti": "r-ext", "exp": 1910000400})
-    _wb2api_file(ext, uid, access, refresh)
+    ext_access = _jwt_token({"sub": uid, "sid": "sess-ext", "session_state": "sess-ext", "exp": 1900000400})
+    ext_refresh = _jwt_token({"sub": uid, "jti": "r-ext", "exp": 1910000400})
+    _wb2api_file(ext, uid, ext_access, ext_refresh)
     monkeypatch.setattr(renew, "external_auth_dirs", lambda extra=None: [ext])
     monkeypatch.setattr(renew, "_probe_external", lambda cred, post=None: True)
     monkeypatch.setattr(renew, "_post_refresh", lambda domain, rt, ent="": _Reply(401))
+    refused = renew.recover_from_external(key, uid, spec)
+    assert refused["ok"] is False and "共享" in refused["message"], refused
+    access = _jwt_token({"sub": uid, "sid": "sess-indep", "session_state": "sess-indep", "exp": 1900000410})
+    refresh = _jwt_token({"sub": uid, "jti": "r-indep", "exp": 1910000410})
     monkeypatch.setattr(renew, "_browser_login",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("外部登录态有效时不该去开浏览器")))
+                        lambda edition, host, wait, flow_factory=None: {"status": "ok", "credential": {
+                            "accessToken": access, "refreshToken": refresh, "domain": host,
+                            "uid": uid, "expiresAt": 1900000410}})
     got = renew.recover_snapshot(key, uid, spec)
-    assert got["ok"] is True and "外部" in got["message"], got
+    assert got["ok"] is True and "独立" in got["message"], got
     out = json.loads({f["path"]: f["data"] for f in profiles.read(key, uid)}["workbuddy-desktop.info"])
     assert keys.open_field(out["auth"]["accessToken"], _WB_SECRET) == access
     assert keys.open_field(out["auth"]["refreshToken"], _WB_SECRET) == refresh
-    assert profiles.read_meta(key, uid).get("recovered_from") == "external"
+    assert out["auth"]["sessionState"] == "sess-indep"
+    assert profiles.read_meta(key, uid).get("recovered_from") == "browser"
     row = db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))
     db_cred = json.loads(security.decrypt(row["credential_ref"]))
-    assert db_cred["accessToken"] == access and db_cred["refreshToken"] == refresh
+    assert db_cred["accessToken"] not in (ext_access, access)
 
 
-def test_recover_snapshot_ignores_revoked_external_auth(tmp_path, monkeypatch):
-    """外部登录态也被服务端拒：跳过它，继续走浏览器授权兜底，不拿死令牌覆盖。"""
+def test_refresh_snapshot_refuses_shared_external_snapshot(tmp_path, monkeypatch):
+    """标了从外部工具收编的共享会话快照：不续期、不还原，直接要求独立授权（否则两边轮换互杀）。"""
     monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
     key = "workbuddy_cn"
     shutil.rmtree(profiles.root_for(key), ignore_errors=True)
-    init_db()
     live = tmp_path / "auth"
     uid = "b1439e8b-6940-426f-8c55-2a43dd0f9461"
-    _wb_live(live, uid, "token-dead", _WB_SECRET)
-    profiles.save(key, uid, live, meta={"probed_uid": uid}, snapshot_files=["workbuddy-desktop.info"])
+    _wb_live(live, uid, "token-shared", _WB_SECRET)
+    profiles.save(key, uid, live, snapshot_files=["workbuddy-desktop.info"],
+                  meta={"probed_uid": uid, "recovered_from": "external", "external_shared": True})
     before = {f["path"]: f["data"] for f in profiles.read(key, uid)}
-    ext = tmp_path / "wb2api-auths"
-    _wb2api_file(ext, uid, _jwt_token({"sub": uid, "exp": 1900000400}), _jwt_token({"sub": uid, "exp": 1910000400}))
-    monkeypatch.setattr(renew, "external_auth_dirs", lambda extra=None: [ext])
-    monkeypatch.setattr(renew, "_probe_external", lambda cred, post=None: False)
+    calls = []
+    monkeypatch.setattr(renew, "_post_refresh", lambda domain, rt, ent="": calls.append(rt) or _Reply(200, {}))
+    assert renew.snapshot_is_shared(key, uid) is True
+    got = renew.refresh_snapshot(key, uid, _wb_spec(live))
+    assert got["ok"] is False and "共享" in got["message"], got
+    assert calls == []                                  # 一次续期请求都没发
+    assert {f["path"]: f["data"] for f in profiles.read(key, uid)} == before
     browser_calls = []
     monkeypatch.setattr(renew, "_browser_login",
                         lambda edition, host, wait, flow_factory=None: browser_calls.append(1)
                         or {"status": "failed", "message": "假浏览器没有该账号的登录态"})
-    got = renew.recover_from_external(key, uid, _wb_spec(live))
-    assert got["ok"] is False and "拒绝" in got["message"], got
-    assert {f["path"]: f["data"] for f in profiles.read(key, uid)} == before
+    out = renew.recover_snapshot(key, uid, _wb_spec(live))
+    assert out["ok"] is False and browser_calls == [1]  # 共享快照只能走浏览器独立授权
+    assert "共享" in out["message"]
 
 
-def test_adopt_account_imports_external_session_into_db_and_snapshot(tmp_path, monkeypatch):
-    """cli adopt：把 wb2api 的有效登录态收编进账号库与目标快照（只改 aiControl 自己的数据）。"""
+def test_adopt_account_imports_external_session_into_db_only_not_snapshot(tmp_path, monkeypatch):
+    """cli adopt：外部会话只收编进账号库（只读复用、不续期），不写客户端快照（写了就会被客户端续期顶掉）。"""
     from app import security
     from app.channels import keys
     monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
@@ -1368,6 +1386,7 @@ def test_adopt_account_imports_external_session_into_db_and_snapshot(tmp_path, m
     uid = "b1439e8b-6940-426f-8c55-2a43dd0f9461"
     _wb_live(live, uid, "token-dead", _WB_SECRET)
     profiles.save(key, uid, live, meta={"probed_uid": uid}, snapshot_files=["workbuddy-desktop.info"])
+    before = {f["path"]: f["data"] for f in profiles.read(key, uid)}
     account_id, _ = _wb_account(uid)
     sync.bind_account(account_id, key, uid)   # 快照与账号 #id 绑定（面板里是同一个账号）
     db.update("accounts", account_id, {"status": "expired"})
@@ -1379,6 +1398,7 @@ def test_adopt_account_imports_external_session_into_db_and_snapshot(tmp_path, m
     monkeypatch.setattr(renew, "_probe_external", lambda cred, post=None: True)
     got = renew.adopt_account(account_id, source=str(source))
     assert got["ok"] is True and got["uid"] == uid, got
+    assert got["snapshots"] == [] and "不写客户端快照" in got["message"]
     assert "accessToken" not in json.dumps(got) and access not in json.dumps(got)   # 摘要里不带令牌
     row = db.one("SELECT status, credential_ref FROM accounts WHERE id = ?", (account_id,))
     assert row["status"] == "active"
@@ -1386,8 +1406,10 @@ def test_adopt_account_imports_external_session_into_db_and_snapshot(tmp_path, m
     assert cred["accessToken"] == access and cred["refreshToken"] == refresh
     assert cred["externalSession"]["source"] == "export.json"      # 标记为外部工具托管的会话
     assert renew.externally_managed(cred) is True
-    out = json.loads({f["path"]: f["data"] for f in profiles.read(key, uid)}["workbuddy-desktop.info"])
-    assert keys.open_field(out["auth"]["accessToken"], _WB_SECRET) == access
+    after = {f["path"]: f["data"] for f in profiles.read(key, uid)}
+    assert after == before                                             # 客户端快照一个字节都没动
+    out = json.loads(after["workbuddy-desktop.info"])
+    assert keys.open_field(out["auth"]["accessToken"], _WB_SECRET) == "token-dead"
 
 
 def test_adopt_account_refuses_dead_session_and_other_uid(tmp_path, monkeypatch):
@@ -1416,3 +1438,55 @@ def test_adopt_account_refuses_dead_session_and_other_uid(tmp_path, monkeypatch)
     assert got["ok"] is False and "不是目标账号" in got["message"], got
     assert db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))["credential_ref"] == before
 
+
+
+def test_account_shares_client_session_blocks_aiControl_refresh(tmp_path, monkeypatch):
+    """账号库凭据与客户端快照 sid 相同时：续期归客户端，aiControl 不续期；sid 不同才允许。"""
+    from app import security, db as _db
+    from app.services import channel_service
+    monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
+    monkeypatch.setattr(sync, "account_is_client_managed", lambda a: False)
+    key = "workbuddy_cn"
+    shutil.rmtree(profiles.root_for(key), ignore_errors=True)
+    init_db()
+    live = tmp_path / "auth"
+    uid = "b1439e8b-6940-426f-8c55-2a43dd0f9461"
+    _wb_live(live, uid, "token-x", _WB_SECRET)
+    data = json.loads((live / "workbuddy-desktop.info").read_text(encoding="utf-8"))
+    data["auth"]["sessionState"] = "sess-shared"
+    (live / "workbuddy-desktop.info").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    profiles.save(key, uid, live, meta={"probed_uid": uid}, snapshot_files=["workbuddy-desktop.info"])
+    token = _jwt_token({"sub": uid, "sid": "sess-shared", "session_state": "sess-shared", "exp": 1900000000})
+    refresh = _jwt_token({"sub": uid, "jti": "r-shared", "exp": 1910000000})
+    cred = {"accessToken": token, "refreshToken": refresh, "domain": "www.workbuddy.cn", "uid": uid, "edition": "cn"}
+    account_id = _db.insert("accounts", {"platform": "workbuddy", "alias": "shared", "status": "active",
+                                         "credential_ref": security.encrypt(json.dumps(cred)), "created_at": _db.now()})
+    sync.bind_account(account_id, key, uid)
+    a = _db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    assert sync.account_shares_client_session(a) is True
+    assert channel_service.refresh_allowed_for(a) is False
+    # 换成另一条独立会话（sid 不同）：允许 aiControl 续期
+    token2 = _jwt_token({"sub": uid, "sid": "sess-own", "session_state": "sess-own", "exp": 1900000000})
+    cred2 = dict(cred, accessToken=token2)
+    _db.update("accounts", account_id, {"credential_ref": security.encrypt(json.dumps(cred2))})
+    a2 = _db.one("SELECT * FROM accounts WHERE id = ?", (account_id,))
+    assert sync.account_shares_client_session(a2) is False
+    assert channel_service.refresh_allowed_for(a2) is True
+
+
+def test_rollback_cleans_stale_logout_marker(tmp_path, monkeypatch):
+    """回滚也必须清残留：上次掉线留下的 logged-out 标记不删，客户端启动会命中 logoutMarkerHit 又登出。"""
+    monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
+    key = "workbuddy_cn"
+    shutil.rmtree(profiles.root_for(key), ignore_errors=True)
+    live = tmp_path / "auth"
+    uid = "2d0e117c-2cf5-46a8-a4c7-3cc190b7c08b"
+    _wb_live(live, uid, "token-live", _WB_SECRET)
+    profiles.backup_last(key, live, probed_uid=uid, snapshot_files=["workbuddy-desktop.info"])
+    (live / "workbuddy-desktop.info").write_text("{}", encoding="utf-8")
+    (live / "workbuddy-desktop.info.logged-out").write_text("marker", encoding="utf-8")
+    spec = _wb_spec(live)
+    out = flow.rollback(key, spec, stop_fn=stop_ok, start_fn=start_ok)
+    assert out["ok"] is True, out
+    assert not (live / "workbuddy-desktop.info.logged-out").exists()
+    assert identity.probe(spec).uid == uid

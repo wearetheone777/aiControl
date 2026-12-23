@@ -325,10 +325,11 @@ class WorkBuddyAdapter(HttpAdapter):
         return True
 
     def _sync_from_client(self) -> bool:
-        """客户端自己续过期了：从本机 WorkBuddy 登录态文件重读当前账号的令牌（只读文件，不刷新、不轮换）。
+        """借用本机 WorkBuddy 客户端当前账号的 accessToken（只读文件，不刷新、不轮换、不回写账号库）。
 
-        桌面端会持续续期并轮换 refreshToken，账号库里的快照很快就会落后（401，拿旧 refreshToken 续期也会被拒）。
-        只认 uid、版本一致且 expiresAt 比手头更晚的一份；客户端文件更旧时不回退，免得顶掉 aiControl 自己续出的令牌。
+        独立会话原则：客户端持有并续期它自己那条会话；aiControl 只借用它的 access token 完成一次
+        读/签到请求，不接管 refreshToken、不写 credential_update——否则账号库与客户端快照会共用
+        同一条一次性 refreshToken，两边各续一次就会互相作废。
         """
         auth_file = pick(self.cred, "authFile")
         if not self.uid or not auth_file:
@@ -367,16 +368,12 @@ class WorkBuddyAdapter(HttpAdapter):
         if best is None:
             return False
         expires, access, fresh, path = best
+        # 独立会话原则：只借用客户端当前的 accessToken 完成这一次请求，不拿它的 refreshToken、
+        # 也不写 credential_update（否则账号库与客户端快照共用同一条一次性 refreshToken，
+        # 两边各续一次就会互相吊销）。账号库自己的 refreshToken 保持原样。
         self.access = access
-        refresh = str(fresh.get("refreshToken") or "").strip()
-        if refresh:
-            self.refresh_token = refresh
         self.domain = str(fresh.get("domain") or "").lower() or self.domain
         self.expires_at = expires
-        self._session_dead = False
-        self.credential_update = {"accessToken": self.access, "refreshToken": self.refresh_token,
-                                  "domain": self.domain, "expiresAt": self.expires_at,
-                                  "uid": self.uid, "authFile": str(path)}
         return True
 
     def _token_due(self) -> bool:
