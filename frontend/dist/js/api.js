@@ -120,6 +120,8 @@ const API = {
   // F100 应用内登录页（安卓）：登录页被关掉、或当初没能打开时，让宿主再开一次
   openLogin: id => API.post('/api/login/open', { session_id: id }),
   checkins: id => API.get('/api/checkins' + (id ? '?account_id=' + id : '')),
+  // F132 每日签到状态面板：按日期（YYYY-MM-DD，缺省今天）取概览 + 逐账号明细
+  checkinsDaily: date => API.get('/api/checkins/daily' + csvQuery({ date })),
   runCheckin: id => API.post('/api/checkins/run' + (id ? '?account_id=' + id : '')),
   // 千问办公任务中心：每日任务完成与积分收支记录 / 立即执行
   qwenTaskCenter: (days, accountId) => API.get('/api/qwenwork/task-center' + csvQuery({ days, account_id: accountId })),
@@ -140,6 +142,8 @@ const API = {
   // 余额趋势：accountId 传空是全部账号合计，days 是 7 / 14 / 30
   creditTrend: (accountId, days) => API.get('/api/credits/trend?' + new URLSearchParams(
     { ...(accountId ? { account_id: accountId } : {}), days: days || 30 })),
+  // F133 积分中心「一天以内」：该日 0–23 时每小时一个桶（签到得分 / 获得 / 消耗 / 笔数）
+  creditsHourly: (accountId, date) => API.get('/api/credits/hourly' + csvQuery({ account_id: accountId, date })),
   creditPlatforms: days => API.get('/api/credits/by-platform' + (days ? '?days=' + days : '')),
   todos: () => API.get('/api/dashboard/todos'),
   expireCheck: notify => API.post('/api/credits/expire-check?notify=' + (notify ? 'true' : 'false')),

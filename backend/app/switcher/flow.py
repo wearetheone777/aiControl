@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 from ..channels import procs
-from . import identity, profiles
+from . import auto, identity, profiles
 from .profiles import ProfileError
 
 STAGES = ("precheck", "stop", "backup", "restore", "start", "verify", "rollback")
@@ -96,13 +96,16 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
         _emit(steps, "precheck", "error", "切换会关闭并重启客户端，请在面板确认后再提交")
         return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "未确认"}
 
-    # ── 1 预检：目标快照存在（或客户端里已保存该账号档案）；确认客户端当前登录的是谁 ────────
+    # ── 1 预检：目标快照存在（或客户端里已保存该账号档案）；没有就自动建档 / 合成（P9 补） ──
     info = profiles.probe(key, uid)
     has_profile = identity.has_profile(spec, uid)
     if not info["exists"] and not has_profile:
-        _emit(steps, "precheck", "error",
-              f"账号 {uid} 没有快照，且客户端里也没有这个账号档案：请先在客户端登录该账号并点「为当前账号建档」")
-        return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "没有快照"}
+        built = auto.ensure_slot(key, uid, spec, live_dir=live_dir)
+        if not built["ok"]:
+            _emit(steps, "precheck", "error", f"账号 {uid} 没有快照：{built['message']}")
+            return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "没有快照"}
+        _emit(steps, "precheck", "ok", f"自动建档：{built['message']}")
+        info = profiles.probe(key, uid)
     marker = profiles.get_current(key)
     live = probe_fn(spec)
     _emit(steps, "precheck", "info" if live.logged_in else "warn",
@@ -122,11 +125,15 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
     profiles.backup_last(key, live_dir, probed_uid=live.uid if live.logged_in else marker,
                          snapshot_files=spec.get("snapshot_files"))
     _emit(steps, "backup", "ok", "切换前的现场已备份到 last 快照")
-    if live.logged_in and live.uid == marker:
+    if live.logged_in and (live.uid == marker or not marker):
+        # 标记为空（从没手工建过档）时按探测到的登录 uid 自动建档：写的是这个 uid 自己的槽，
+        # 不会拿别的账号的现场覆盖谁；有了这条，"登录过就能切"不再依赖用户先手点建档。
         try:
-            profiles.save(key, live.uid, live_dir, meta={"probed_uid": live.uid},
+            profiles.save(key, live.uid, live_dir, meta={"probed_uid": live.uid, "auto": live.uid != marker},
                           snapshot_files=spec.get("snapshot_files"))
-            _emit(steps, "backup", "ok", f"客户端当前登录的账号 {live.uid} 的登录态已回写其快照")
+            auto.auto_bind(key, live.uid)
+            _emit(steps, "backup", "ok", f"客户端当前登录的账号 {live.uid} 的登录态已"
+                  + ("回写其快照" if live.uid == marker else "自动建档为它的快照"))
         except ProfileError as e:
             _emit(steps, "backup", "warn", f"回写账号 {live.uid} 的快照失败（不影响切换）：{e.message}")
     elif live.logged_in and live.uid != marker:

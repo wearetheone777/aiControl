@@ -7,6 +7,7 @@
   dumate_auth     解 auth.json + .cookie-key 的桌面端 Cookie 罐，取当前账号档案的 bceAccountId
   codebuddy_vscdb 登录真源在客户端加密 vscdb 里，工具侧读不出 → 未登录态（fail-open 返回空）
   doubao_cookies  Chromium Cookie 解密链路没做，只确认登录态文件在 → 未登录态
+  raccoon_auth    读 auth.json 的 access_token（JWT），取 sub 作为 uid（小浣熊桌面客户端）
 
 切换后校验与探测同源：客户端启动后会重写登录态文件，重读比对目标 uid；
 豆包没有切换后校验，只确认进程存活（§3.9 第 5 步）。
@@ -18,7 +19,7 @@ import time
 from pathlib import Path
 
 from ..adapters import local
-from ..adapters.credentials import jwt_uid
+from ..adapters.credentials import jwt_claim, jwt_uid
 
 
 class ProbeResult:
@@ -48,6 +49,8 @@ def probe(spec: dict, timeout: float | None = None) -> ProbeResult:
             return _codebuddy(root)
         if method == "doubao_cookies":
             return _doubao(root)
+        if method == "raccoon_auth":
+            return _raccoon(root, spec)
     except Exception as e:  # 探测失败一律按未登录处理，切换流程按"没有登录会话"走
         return ProbeResult("", False, f"探测失败（按未登录处理）：{e}")
     return ProbeResult("", False, f"这台客户端的登录态探测方式没有实现：{method}")
@@ -163,6 +166,25 @@ def _dumate(root: Path) -> ProbeResult:
         return ProbeResult("", False, "auth.json 里没有当前账号档案的标识（activeProfileId 对不上 accountProfiles）")
     name = info.get("display_name") or ""
     return ProbeResult(uid, True, f"已读取登录态{('（' + name + '）') if name else ''}")
+
+
+def _raccoon(root: Path, spec: dict) -> ProbeResult:
+    """商汤小浣熊桌面客户端：auth.json 的 access_token 是 JWT，sub 即账号 uid（pu-…）。"""
+    path = root / "auth.json"
+    if not path.is_file():
+        return ProbeResult("", False, "没有 auth.json")
+    try:
+        cred = local.read_raccoon_desktop(path)
+    except local.LocalImportError as e:
+        return ProbeResult("", False, str(e))
+    cookie = str(cred.get("cookie") or "")
+    token = cookie.split("=", 1)[-1].strip() if cookie else ""
+    uid = jwt_claim(token, "sub") or jwt_uid(token)
+    if not uid:
+        return ProbeResult("", False, "auth.json 的 access_token 里没有可识别的 sub（不是 JWT 或格式变了）")
+    identity = str(cred.get("office_identity") or "").strip()
+    message = "已读取 auth.json" + (f"（office_identity={identity}）" if identity else "")
+    return ProbeResult(uid, True, message)
 
 
 def _doubao(root: Path) -> ProbeResult:

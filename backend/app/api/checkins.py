@@ -10,6 +10,7 @@ from ..services import checkin_service as cs
 from ..services import credit_composition, credit_service as credit_service
 from starlette.responses import Response, StreamingResponse
 
+from ..services import checkin_board
 from ..services import export_service
 from ..services import result_state
 from ..web import ApiError, endpoint, query_int, request_owner
@@ -18,9 +19,33 @@ from ..web import ApiError, endpoint, query_int, request_owner
 @endpoint("/api/checkins")
 def list_checkins(request, body: dict):
     account_id = query_int(request, "account_id")
-    rows = db.all("SELECT * FROM checkin_records WHERE (? IS NULL OR account_id = ?) "
-                  "ORDER BY checkin_date DESC, id DESC LIMIT 500", (account_id, account_id))
+    # F132 补：可选 ?date=YYYY-MM-DD 只取某天；不带 date 时行为与原来完全一致（最近 500 条）
+    date_value = (request.query_params.get("date") or "").strip()
+    if date_value:
+        try:
+            checkin_board.parse_day(date_value)
+        except ValueError as e:
+            raise ApiError(422, str(e)) from None
+    only_date = date_value or None
+    rows = db.all("SELECT * FROM checkin_records WHERE (? IS NULL OR checkin_date = ?) "
+                  "AND (? IS NULL OR account_id = ?) "
+                  "ORDER BY checkin_date DESC, id DESC LIMIT 500",
+                  (only_date, only_date, account_id, account_id))
     return [checkin_json(r) for r in rows]
+
+
+@endpoint("/api/checkins/daily")
+def checkins_daily(request, body: dict):
+    """F132 每日签到状态面板：?date=YYYY-MM-DD（缺省今天）→ 概览 + 逐账号明细 + 最近 7 天日期条。
+
+    只读聚合 checkin_records / accounts / point_ledgers，不改写任何记录；逐账号带账号名、平台、
+    状态（成功 / 已签 / 未成功 / 无活动 / 未参与）、通道、积分变化、失败原因与错误码、尝试次数、连签与时间。
+    """
+    day = (request.query_params.get("date") or "").strip() or None
+    try:
+        return checkin_board.board(day)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
 
 
 @endpoint("/api/checkins/run", methods=("POST",))
@@ -157,6 +182,23 @@ def credits_trend(request, body: dict):
     account_id = query_int(request, "account_id")
     days = query_int(request, "days") or 30
     return credit_service.trend(account_id, days)
+
+
+@endpoint("/api/credits/hourly")
+def credits_hourly(request, body: dict):
+    """积分中心「一天以内」按小时分桶（F133）：?date=YYYY-MM-DD（缺省今天）&account_id=。
+
+    返回该日 0–23 时每小时一个桶（获得 / 消耗 / 笔数 / 签到得分与笔数），空的时段补 0；
+    7 天 / 30 天等更长的范围仍走 /api/credits/trend 的按天口径，两者互不影响。
+    """
+    account_id = query_int(request, "account_id")
+    day = (request.query_params.get("date") or "").strip() or None
+    if day:
+        try:
+            day = checkin_board.parse_day(day).isoformat()
+        except ValueError as e:
+            raise ApiError(422, str(e)) from None
+    return credit_service.hourly(day, account_id)
 
 
 @endpoint("/api/credits/composition")

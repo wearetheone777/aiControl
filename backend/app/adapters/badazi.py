@@ -166,9 +166,11 @@ def resolve_cookie(cred: dict) -> tuple[str, str]:
 
     支持三种形状：本机桌面端（local，运行时读加密 Cookie 罐）、浏览器登录 / 手填的
     {"cookie", "csrf"}、以及 Electron Cookie 数组 {"cookies": [...]}。
+    local 凭据带 profile_uid 时按账号档案读（客户端 auth.json 里保存的第二个账号），不带读当前登录账号。
     """
     if cred.get("local"):
-        return read_dumate_cookies(pick(cred, "auth_dir") or None, confined=True)
+        return read_dumate_cookies(pick(cred, "auth_dir") or None, confined=True,
+                                   profile_uid=pick(cred, "profile_uid") or None)
     if isinstance(cred.get("cookies"), list):
         # 手填时也接受 Electron Cookie 数组（和客户端解密出来的形状一致）
         return cookie_header(cred["cookies"])

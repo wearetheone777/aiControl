@@ -18,7 +18,7 @@ from app import config, db
 from app.db import init_db, reset_data
 from app.services import host
 from app.main import app
-from app.switcher import flow, identity, locator, profiles, sync
+from app.switcher import auto, flow, identity, locator, profiles, sync
 from app.switcher.profiles import ProfileError
 
 KEY = "trae_cn"
@@ -765,3 +765,299 @@ def test_list_slots_hides_current_marker_sidecars(env):
     profiles.set_current(KEY, "uidA")
     assert [item["uid"] for item in profiles.list_slots(KEY)] == ["uidA"]
     assert profiles.get_current(KEY) == "uidA"
+
+# ---------------------------------------------------------------- 商汤小浣熊（桌面客户端）
+
+def _raccoon_jwt(sub: str) -> str:
+    import base64
+
+    def part(data: dict) -> str:
+        raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    payload = {"iss": "xiaohuanxiong.com/iam", "ver": 0}
+    if sub:
+        payload["sub"] = sub
+    return part({"alg": "HS256", "typ": "JWT"}) + "." + part(payload) + ".sig"
+
+
+def _write_raccoon_auth(root: Path, token: str | None, office_identity: str = "personal") -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    data = {"office_identity": office_identity}
+    if token is not None:
+        data["access_token"] = token
+    (root / "auth.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def _raccoon_spec(root: Path) -> dict:
+    return {"key": "xiaohuanxiong_cn", "data_dir": str(root), "process": [],
+            "snapshot_files": ["auth.json"],
+            "probe": {"method": "raccoon_auth", "timeout": 1},
+            "verify": {"method": "raccoon_auth", "timeout": 0.05}}
+
+
+def test_raccoon_probe_reads_jwt_sub_from_auth_json(tmp_path):
+    uid_a = "pu-01a27ee5-98e2-73db-bf70-35f4543cc30e"
+    uid_b = "pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6"
+    _write_raccoon_auth(tmp_path, _raccoon_jwt(uid_a))
+    spec = _raccoon_spec(tmp_path)
+    result = identity.probe(spec)
+    assert result.logged_in is True and result.uid == uid_a
+    assert "auth.json" in result.message and "personal" in result.message
+    _write_raccoon_auth(tmp_path, _raccoon_jwt(uid_b))
+    result = identity.probe(spec)
+    assert result.logged_in is True and result.uid == uid_b
+
+
+def test_raccoon_probe_missing_or_bad_auth_is_logged_out(tmp_path):
+    spec = _raccoon_spec(tmp_path)
+    missing = identity.probe(spec)
+    assert missing.logged_in is False and missing.uid == "" and "auth.json" in missing.message
+
+    _write_raccoon_auth(tmp_path, None)                  # auth.json 里没有 access_token
+    no_token = identity.probe(spec)
+    assert no_token.logged_in is False and no_token.uid == "" and "access_token" in no_token.message
+
+    _write_raccoon_auth(tmp_path, "opaque-not-a-jwt")    # 不是 JWT
+    bad = identity.probe(spec)
+    assert bad.logged_in is False and bad.uid == "" and "sub" in bad.message
+
+    _write_raccoon_auth(tmp_path, _raccoon_jwt(""))      # JWT 里没有 sub
+    no_sub = identity.probe(spec)
+    assert no_sub.logged_in is False and no_sub.uid == ""
+
+    (tmp_path / "auth.json").write_text("{broken", encoding="utf-8")
+    broken = identity.probe(spec)
+    assert broken.logged_in is False and broken.uid == ""
+
+
+def test_raccoon_verify_matches_target_uid(tmp_path):
+    token_sub = "pu-01a27ee5-98e2-73db-bf70-35f4543cc30e"
+    other_uid = "pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6"
+    _write_raccoon_auth(tmp_path, _raccoon_jwt(token_sub))
+    spec = _raccoon_spec(tmp_path)
+    ok = identity.verify(spec, token_sub)
+    assert ok.uid == token_sub and ok.logged_in is True
+
+    mismatch = identity.verify(spec, other_uid)
+    assert mismatch.uid == token_sub and mismatch.logged_in is True
+    assert "未确认登录身份" in mismatch.message and token_sub in mismatch.message
+
+
+def test_raccoon_switch_flow_verifies_and_writes_back_account_slot(env):
+    """小浣熊六步切换：probe 认出当前 uid → 备份回写账号槽；verify 认出还原后的 uid → ok。"""
+    uid_a = "pu-01a27ee5-98e2-73db-bf70-35f4543cc30e"
+    uid_b = "pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6"
+    key = "xiaohuanxiong_cn"
+    _write_raccoon_auth(env, _raccoon_jwt(uid_b))
+    profiles.save(key, uid_b, env, meta={"probed_uid": uid_b}, snapshot_files=["auth.json"])
+    _write_raccoon_auth(env, _raccoon_jwt(uid_a))         # 现场当前登录 A
+    profiles.set_current(key, uid_a)
+    spec = _raccoon_spec(env)
+
+    result = flow.switch(key, uid_b, spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert result["ok"] is True
+    assert any(step["stage"] == "backup" and step["status"] == "ok" and "已回写其快照" in step["message"]
+               for step in result["steps"])
+    verify_steps = [step for step in result["steps"] if step["stage"] == "verify"]
+    assert verify_steps and verify_steps[-1]["status"] == "ok" and uid_b in verify_steps[-1]["message"]
+    assert uid_a in [slot["uid"] for slot in profiles.list_slots(key)]
+    assert identity.probe(spec).uid == uid_b
+    assert profiles.get_current(key) == uid_b
+
+# ---------------------------------------------------------------- 自动建档（Trae / WorkBuddy 不再要求手工点）
+
+def _jwt_token(payload: dict) -> str:
+    import base64
+
+    def part(data: dict) -> str:
+        raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    return part({"alg": "none"}) + "." + part(payload) + ".sig"
+
+
+def _trae_live(env: Path, uid: str, device_id: str = "1111111111111111") -> None:
+    """把假客户端目录写成「当前登录 uid」的 Trae 现场（storage.json 的形状与真客户端一致）。"""
+    token = _jwt_token({"data": {"id": uid}, "exp": 1900000000})
+    blob = {"token": token, "refreshToken": "ref-" + uid,
+            "expiredAt": "2027-01-05T00:00:00.000Z", "refreshExpiredAt": "2027-06-20T00:00:00.000Z",
+            "userId": uid, "host": "https://api.trae.cn",
+            "account": {"username": "用户" + uid, "avatar_url": "https://x/old.jpg", "cloudIdeTenantId": "old-tenant"}}
+    storage = {"iCubeAuthInfo://icube.cloudide": _tc(blob),
+               ("iCubeAuthInfo://icube-dc:" + device_id): _tc({"privateKeyPEM": "P", "publicKeyPEM": "U"}),
+               "iCubeAuthInfo://usertag": _tc({uid: "cn"}),
+               "icube_gtm": {"users": {uid: {}}}, "telemetry.machineId": "m"}
+    env.joinpath("User", "globalStorage", "storage.json").write_text(json.dumps(storage), encoding="utf-8")
+
+
+def _trae_account(uid: str, device_id: str = "2222222222222222", alias: str = "") -> int:
+    from app import security
+    cred = {"token": _jwt_token({"data": {"id": uid}, "exp": 1900000000}), "refresh_token": "ref-" + uid,
+            "device_id": device_id, "edition": "cn", "username": "用户" + uid, "uid": uid,
+            "host": "https://api.trae.cn", "device_private_key": "PRIV-" + uid, "device_public_key": "PUB-" + uid}
+    return db.insert("accounts", {"platform": "trae", "alias": alias or ("测试号" + uid), "status": "active",
+                                  "credential_ref": security.encrypt(json.dumps(cred)), "created_at": db.now()})
+
+
+def test_auto_ensure_slot_saves_live_login_as_snapshot(env):
+    """目标就是客户端当前登录的账号：不用手工建档，直接存成它的快照。"""
+    _trae_live(env, "3675042082466132")
+    spec = spec_of(env)
+    built = auto.ensure_slot(KEY, "3675042082466132", spec)
+    assert built["ok"] is True and built["source"] == "live", built
+    assert profiles.probe(KEY, "3675042082466132")["exists"] is True
+    assert profiles.read_meta(KEY, "3675042082466132").get("auto") is True
+
+
+def test_auto_ensure_slot_synthesizes_trae_snapshot_from_credential(env):
+    """目标账号此刻没登录在客户端、但账号库里有凭据：按 Trae 自己的 storage.json 格式合成快照。"""
+    from app.adapters import local
+    _trae_live(env, "3675042082466132", device_id="1111111111111111")
+    account_id = _trae_account("2328120646465818", device_id="2222222222222222")
+    spec = spec_of(env)
+    built = auto.ensure_slot(KEY, "2328120646465818", spec)
+    assert built["ok"] is True and built["source"] == "synthesized", built
+    files = {item["path"]: item["data"] for item in profiles.read(KEY, "2328120646465818")}
+    storage = json.loads(files["User\\globalStorage\\storage.json"].decode("utf-8"))
+    data = json.loads(local._decrypt_icube(storage["iCubeAuthInfo://icube.cloudide"]))
+    assert data["userId"] == "2328120646465818" and data["token"].count(".") == 2
+    assert data["account"]["username"] == "用户2328120646465818"
+    assert data["account"]["avatar_url"] == "" and data["account"]["cloudIdeTenantId"] == ""
+    assert "uidFusionInfo" not in data and "tokenReleaseAt" not in data
+    devices = [name for name in storage if name.startswith("iCubeAuthInfo://icube-dc:")]
+    assert devices == ["iCubeAuthInfo://icube-dc:2222222222222222"]
+    device = json.loads(local._decrypt_icube(storage[devices[0]]))
+    assert device["privateKeyPEM"] == "PRIV-2328120646465818"
+    assert profiles.read_meta(KEY, "2328120646465818").get("synthesized") is True
+    assert sync.slots(KEY)[0]["account"]["account_id"] == account_id      # 自动绑到账号库里的账号
+    assert identity.probe(spec).uid == "3675042082466132"                 # 客户端现场没被动过
+
+
+def test_switch_auto_builds_both_trae_snapshots_without_manual_step(env):
+    """零建档起手：切到没登录过的账号 → 预检自动合成；当前登录账号在关闭后自动存快照；再切回来。"""
+    _trae_live(env, "3675042082466132", device_id="1111111111111111")
+    _trae_account("2328120646465818", device_id="2222222222222222")
+    spec = spec_of(env)
+    result = flow.switch(KEY, "2328120646465818", spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert result["ok"] is True and not result["rolled_back"], result
+    assert any(step["stage"] == "precheck" and "自动建档" in step["message"] for step in result["steps"])
+    assert identity.probe(spec).uid == "2328120646465818"
+    assert {slot["uid"] for slot in profiles.list_slots(KEY)} == {"3675042082466132", "2328120646465818"}
+
+    back = flow.switch(KEY, "3675042082466132", spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert back["ok"] is True, back
+    assert identity.probe(spec).uid == "3675042082466132"
+
+
+def test_auto_discover_lists_client_accounts_that_can_switch(env):
+    """客户端里认出的账号：只列出真能切的（当前登录 / 有快照 / 账号库有凭据），其余不凑数。"""
+    _trae_live(env, "3675042082466132")
+    storage_path = env / "User" / "globalStorage" / "storage.json"
+    storage = json.loads(storage_path.read_text(encoding="utf-8"))
+    storage["iCubeAuthInfo://usertag"] = _tc({"3675042082466132": "cn", "2328120646465818": "cn",
+                                              "9999999999999999": "cn"})
+    storage_path.write_text(json.dumps(storage), encoding="utf-8")
+    spec = spec_of(env)
+    rows = auto.discover(KEY, spec)
+    assert [row["uid"] for row in rows] == ["3675042082466132"]
+    assert rows[0]["active"] is True and rows[0]["has_cookies"] is True
+    _trae_account("2328120646465818", alias="最好157")
+    rows = auto.discover(KEY, spec)
+    assert {row["uid"] for row in rows} == {"3675042082466132", "2328120646465818"}
+    target = next(row for row in rows if row["uid"] == "2328120646465818")
+    assert target["active"] is False and target["has_credential"] is True and target["has_snapshot"] is False
+    assert target["name"] == "最好157"
+
+
+_WB_SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="     # 32 字节 base64（44 位），WorkBuddy 信封密钥
+
+
+def _wb_live(root: Path, uid: str, token: str, secret: str) -> None:
+    from app.channels import keys
+    data = {"auth": {"accessToken": keys.seal(token, secret), "refreshToken": keys.seal("r-" + token, secret),
+                     "expiresIn": 2419200, "refreshExpiresIn": 2592000, "tokenType": "Bearer",
+                     "sessionState": "sess-old", "domain": "www.workbuddy.cn", "lastRefreshTime": 1,
+                     "expiresAt": 1000, "refreshExpiresAt": 2000},
+            "account": {"uid": uid, "nickname": keys.seal("旧账号", secret), "avatarUrl": "https://x/old.jpg",
+                        "uin": "330103968205", "type": "personal", "uniqueUserId": "personal_" + uid,
+                        "wechatOpenId": "wx-old", "mpOpenId": "mp-old", "lastLogin": True},
+            "accounts": [{"uid": uid}], "allAccounts": [{"uid": uid}]}
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "workbuddy-desktop.info").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def _wb_account(uid: str, nickname: str = "如约而至"):
+    from app import security
+    token = _jwt_token({"sub": uid, "nickname": nickname, "preferred_username": "15091559294",
+                        "sid": "sess-new", "session_state": "sess-new", "exp": 1900000000})
+    refresh = _jwt_token({"sub": uid, "exp": 1900000000})
+    cred = {"accessToken": token, "refreshToken": refresh, "domain": "www.workbuddy.cn", "uid": uid,
+            "nickname": nickname, "edition": "cn", "expiresAt": 1900000000}
+    account_id = db.insert("accounts", {"platform": "workbuddy", "alias": nickname, "status": "active",
+                                        "credential_ref": security.encrypt(json.dumps(cred)), "created_at": db.now()})
+    return account_id, token
+
+
+def _wb_spec(root: Path) -> dict:
+    spec = dict(locator.get("workbuddy_cn"))
+    spec.update({"data_dir": str(root), "process": []})
+    return spec
+
+
+def test_auto_ensure_slot_synthesizes_workbuddy_snapshot(tmp_path, monkeypatch):
+    """WorkBuddy 目标账号：用账号库凭据按 $wbEncrypted 信封格式重新封装成 auth 文件快照。"""
+    from app.channels import keys
+    monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
+    key = "workbuddy_cn"
+    shutil.rmtree(profiles.root_for(key), ignore_errors=True)
+    live = tmp_path / "auth"
+    uid_a, uid_b = "2d0e117c-2cf5-46a8-a4c7-3cc190b7c08b", "b1439e8b-6940-426f-8c55-2a43dd0f9461"
+    _wb_live(live, uid_a, "token-old", _WB_SECRET)
+    account_id, token = _wb_account(uid_b)
+    spec = _wb_spec(live)
+    built = auto.ensure_slot(key, uid_b, spec)
+    assert built["ok"] is True and built["source"] == "synthesized", built
+    files = {item["path"]: item["data"] for item in profiles.read(key, uid_b)}
+    out = json.loads(files["workbuddy-desktop.info"].decode("utf-8"))
+    assert out["account"]["uid"] == uid_b and out["accounts"][0]["uid"] == uid_b and out["allAccounts"][0]["uid"] == uid_b
+    assert keys.open_field(out["auth"]["accessToken"], _WB_SECRET) == token
+    assert keys.open_field(out["account"]["nickname"], _WB_SECRET) == "如约而至"
+    assert keys.open_field(out["account"]["phoneNumber"], _WB_SECRET) == "15091559294"
+    assert out["auth"]["sessionState"] == "sess-new" and out["auth"]["domain"] == "www.workbuddy.cn"
+    assert out["auth"]["expiresAt"] == 1900000000 * 1000
+    assert "uin" not in out["account"] and out["account"]["avatarUrl"] == "" and "wechatOpenId" not in out["account"]
+    assert sync.slots(key)[0]["account"]["account_id"] == account_id
+    assert identity.probe(spec).uid == uid_a                               # 客户端现场没被动过
+
+
+def test_auto_synth_workbuddy_needs_atrest_key(tmp_path, monkeypatch):
+    """本机没有 WorkBuddy 的信封密钥时如实说缺密钥，不去造解不开的假信封。"""
+    from app.channels import keys
+    monkeypatch.delenv("AICTRL_WB_ATREST_KEY", raising=False)
+    monkeypatch.setattr(keys, "cache_load", lambda: None)
+    key = "workbuddy_cn"
+    shutil.rmtree(profiles.root_for(key), ignore_errors=True)
+    live = tmp_path / "auth"
+    _wb_live(live, "2d0e117c-2cf5-46a8-a4c7-3cc190b7c08b", "token-old", _WB_SECRET)
+    uid_b = "b1439e8b-6940-426f-8c55-2a43dd0f9461"
+    _wb_account(uid_b)
+    built = auto.ensure_slot(key, uid_b, _wb_spec(live))
+    assert built["ok"] is False and "密钥" in built["message"], built
+    assert profiles.probe(key, uid_b)["exists"] is False
+
+
+def test_switch_workbuddy_auto_builds_and_switches_back(tmp_path, monkeypatch):
+    """WorkBuddy 零建档起手：自动合成目标账号快照 → 切换 → 再切回当前账号的快照。"""
+    monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
+    key = "workbuddy_cn"
+    shutil.rmtree(profiles.root_for(key), ignore_errors=True)
+    live = tmp_path / "auth"
+    uid_a, uid_b = "2d0e117c-2cf5-46a8-a4c7-3cc190b7c08b", "b1439e8b-6940-426f-8c55-2a43dd0f9461"
+    _wb_live(live, uid_a, "token-old", _WB_SECRET)
+    _wb_account(uid_b)
+    spec = _wb_spec(live)
+    result = flow.switch(key, uid_b, spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert result["ok"] is True and identity.probe(spec).uid == uid_b, result
+    back = flow.switch(key, uid_a, spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
+    assert back["ok"] is True and identity.probe(spec).uid == uid_a, back

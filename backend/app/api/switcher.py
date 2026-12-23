@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from .. import db
 from ..services import host, runlog
-from ..switcher import flow, identity, locator, profiles, sync
+from ..switcher import auto, flow, identity, locator, profiles, sync
 from ..web import ApiError, endpoint, require_str
 
 _ACTIONS = {"snapshot": "建档", "switch": "切换", "rollback": "回滚"}
@@ -41,7 +41,9 @@ def clients(request, body: dict):
         if item["installed"]:
             live = identity.probe(spec)
             item["current"] = live.as_dict()
-            item["profiles"] = identity.profiles_of(spec)
+            # 客户端内可切的账号：百度搭子读它自己的账号档案；Trae / WorkBuddy 读客户端里的
+            # 登录记录与多账号数据（自动识别，不用手工建档也能直接点「切换」）
+            item["profiles"] = identity.profiles_of(spec) or auto.discover(key, spec)
         else:
             item["current"] = {"uid": "", "logged_in": False, "message": "客户端未安装"}
             item["profiles"] = []

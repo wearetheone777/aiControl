@@ -96,7 +96,9 @@ def _badazi(cred: dict) -> str:
         return pick(cred, "username")
     if cred.get("local"):
         try:
-            return local.read_dumate_auth(pick(cred, "auth_dir") or None, confined=True).get("display_name", "")
+            # 带 profile_uid 的凭据要读那个档案的 displayName，不能拿当前登录账号的昵称冒充
+            return local.read_dumate_auth(pick(cred, "auth_dir") or None, confined=True,
+                                          profile_uid=pick(cred, "profile_uid") or None).get("display_name", "")
         except Exception:
             return ""
     # 浏览器登录拿到的 Cookie 里带了 `bce-login-display-name`（URL 编码的账号显示名）

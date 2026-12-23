@@ -144,6 +144,19 @@ def _outcome(base: dict, res, gained: int = 0, before: int = 0, after: int = 0, 
             "retry_after": res.retry_after, "checkin_after": res.checkin_after, "channel": channel}
 
 
+def _stale_terminal(a, existing) -> bool:
+    """当天结论比当前凭据更早：说明中途换过凭据（重新登录 / 重新导入），旧结论不再可信。
+
+    失败 / 未开放 / 设备被占这类终态允许当天重跑一次（结果原地更新同一条记录）；
+    ok / already 不算过期，照旧幂等跳过。
+    """
+    if existing["result"] in ("ok", "already"):
+        return False
+    issued = str((a["credential_issued_at"] if "credential_issued_at" in a.keys() else "") or "")
+    finished = str(existing["finished_at"] or "")
+    return bool(issued and finished and issued > finished)
+
+
 def run_checkin(account_id: int) -> dict:
     """对单个账号执行签到。当天已有终态结果直接返回；否则执行并写入 / 更新当天那一条记录。
 
@@ -164,7 +177,7 @@ def _run_checkin(account_id: int) -> dict:
     todays = config.today().isoformat()
     existing = db.one("SELECT * FROM checkin_records WHERE account_id = ? AND checkin_date = ?",
                       (account_id, todays))
-    if existing and existing["result"] in TERMINAL_RESULTS:
+    if existing and existing["result"] in TERMINAL_RESULTS and not _stale_terminal(a, existing):
         # 签上了按"已签到"返回；没有活动 / 设备被占则原样返回当时的结论，不包装成成功
         done = existing["result"] == "ok"
         existing_detail = db.loads(existing["detail_json"], {}) or {}

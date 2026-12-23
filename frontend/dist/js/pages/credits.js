@@ -6,6 +6,7 @@ let _creditsChannel = 'all';      // 平台通道筛选：all / platform key
 let _creditsQuery = '';           // 账号搜索
 let _creditsLedgerAll = false;    // 本地流水：false 只看当前账号，true 看全部账号
 let _creditsTrendDays = 30;       // 余额趋势窗口：7 / 14 / 30 天
+let _creditsFlowDays = 'today';   // 积分进出窗口：today 一天以内按小时 / 7·14·30 按天
 let _creditsTrendScope = 'all';   // 余额趋势范围：all 全站 / one 当前选中账号
 let _creditsEcalDay = null;       // 到期日历展开的日期（距今天数，0 = 今天）
 let _creditsLedgerType = 'all';   // 本地流水类型筛选
@@ -307,6 +308,27 @@ function creditsPlatformCards(pf) {
       <span class="pf-flow"><span>近 ${pf.days} 天 <b class="pos">+${pfNum(p.gained)}</b>${p.spent ? ` <b class="neg">−${pfNum(p.spent)}</b>` : ''}</span>
         ${p.expiring ? tag(p.expiring_7d ? 'red' : 'orange', `${pfNum(p.expiring)} 将过期`) : `<span class="muted">${pf.days} 天内无过期</span>`}</span>
     </button>`).join('')}</div>`;
+}
+
+// F133 一天以内：按小时画的签到积分柱（上方该小时获得、下方消耗；悬停标题写清签到得分与笔数）。
+// 24 个桶永远齐（后端补 0），所以没有流水的日子也照样画出坐标轴与 0。
+function creditsHourlyBars(hr) {
+  const buckets = hr && Array.isArray(hr.hours) ? hr.hours : [];
+  if (buckets.length !== 24) return emptyBlock('按小时数据读取失败，稍后重试', 'alert');
+  const tw = hr.total || {};
+  const maxIn = Math.max(1, ...buckets.map(b => Number(b.gained) || 0));
+  const maxOut = Math.max(1, ...buckets.map(b => Number(b.spent) || 0));
+  const bars = buckets.map(b => {
+    const tip = `${b.label}：签到 +${pfNum(b.signin_gained)}（${pfNum(b.signin_count)} 笔）· 获得 +${pfNum(b.gained)} · 消耗 -${pfNum(b.spent)} · 流水 ${pfNum(b.count)} 笔`;
+    return `<div class="dbar" title="${esc(tip)}">
+      <i style="height:${Math.round((Number(b.gained) || 0) / maxIn * 100)}%"></i><em style="height:${Math.round((Number(b.spent) || 0) / maxOut * 100)}%"></em>
+      <span>${Number(b.hour) % 3 === 0 ? String(b.hour).padStart(2, '0') : ''}</span></div>`;
+  }).join('');
+  return `<div class="dbars hbars">${bars}</div>
+    <div class="pf-legend"><span><i class="sw in"></i>获得 ${pfNum(tw.gained || 0)}</span><span><i class="sw out"></i>消耗 ${pfNum(tw.spent || 0)}</span>
+      <span>其中签到 ${pfNum(tw.signin_count || 0)} 笔 · +${pfNum(tw.signin_gained || 0)}</span>
+      <span class="muted">按小时分桶（每小时一桶）</span></div>
+    <p class="hint"><b data-i18n-skip>${esc(hr.date)}</b> <span>按本地记账流水的小时位分桶：签到得分只取 reason 为 signin / checkin 的正向流水；没有流水的时段补 0；7 / 14 / 30 天仍是按天。</span></p>`;
 }
 
 // 每天两根柱：上半是获得的，下半是消耗的，各自按自己的最大值缩放（两边量级差得多时才都看得见）
@@ -701,6 +723,18 @@ async function pageCredits() {
   try {
     intraday = await API.creditsBalanceHistory({ days: 1, ...(trendAcct ? { account_id: trendAcct } : {}) });
   } catch (err) { intraday = { empty: true, total: [] }; }
+  // F133 一天以内按小时：该日 0–23 时每小时的签到得分 / 获得 / 消耗 / 笔数（只读，失败只影响这一块）
+  let hourly = null;
+  try {
+    hourly = await API.creditsHourly(trendAcct);
+  } catch (err) { hourly = null; }
+  // 积分进出窗口：today = 一天以内按小时；7 / 14 / 30 天按天（沿用趋势接口，窗口不同才多取一次）
+  const flowDays = _creditsFlowDays === 'today' ? null : (+_creditsFlowDays || 30);
+  let flow = trend;
+  if (flowDays && flowDays !== Number(_creditsTrendDays)) {
+    try { flow = await creditsTrendData(trendScope, trendAcct, flowDays); }
+    catch (err) { flow = null; }
+  }
 
   const st = crExpStats(exp);
   const urgent = creditsUrgent(exp);
@@ -756,14 +790,23 @@ async function pageCredits() {
       </div>
       <p class="hint cr-trend-note">实线 / 圆点：当天有余额快照；虚线：当天没有快照，沿用上一次快照。${trend.change === null || trend.change === undefined ? '' : `<span class="cr-note-diff">区间首末快照差 ${crSigned(trend.change)}</span>`}</p>`;
   }
+  // 积分进出：一天以内按小时分桶（签到得分 / 获得 / 消耗 / 笔数），7 / 14 / 30 天仍是按天
+  const flowCtl = [['today', '一天以内 · 按小时'], ['7', '7 天'], ['14', '14 天'], ['30', '30 天']].map(([v, label]) =>
+    `<button class="chip chip-btn${_creditsFlowDays === v ? ' active' : ''}" type="button"
+      data-act="credits-flow-days" data-arg="${v}">${label}</button>`).join('');
+  const flowHourly = _creditsFlowDays === 'today';
+  const flowTitle = flowHourly ? '今日签到积分 · 按小时' : `近 ${flowDays || _creditsTrendDays} 天每日积分进出`;
+  const flowHint = flowHourly ? '一天以内按小时分桶（0–23 时，没流水的时段补 0）' : '本地记账流水的获得与消耗（按天）';
+  const flowBody = flowHourly ? creditsHourlyBars(hourly) : creditsDailyBars(flow || { points: [] });
   const trendCard = `<div class="card cr-trend-card">
     <div class="card-h cr-h"><span class="card-title">余额趋势</span>
       <span class="card-hint">余额取本地快照，虚线表示当天没有新快照</span>
       <span class="card-h-actions cr-ctl">${trendDaysCtl}<span class="cr-ctl-sep"></span>${trendScopeCtl}</span></div>
     <div class="card-b">${trendBody}
-      <div class="section-h" style="margin-top:14px"><span>近 ${trend ? trend.days : _creditsTrendDays} 天每日积分进出</span>
-        <span class="card-hint">本地记账流水的获得与消耗</span></div>
-      ${creditsDailyBars(trend || { points: [] })}
+      <div class="section-h" style="margin-top:14px"><span>${flowTitle}</span>
+        <span class="card-hint">${flowHint}</span>
+        <span class="card-h-actions cr-ctl">${flowCtl}</span></div>
+      ${flowBody}
       ${!trendErr && trend ? creditsTrendAccounts(trend.accounts) : ''}
       ${creditsIntraday(intraday, trendScope === 'one' && selected ? selected.a.alias : '全站')}
     </div>

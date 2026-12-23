@@ -60,6 +60,8 @@ backend/tests/.testdata-caps/
 backend/pytest-of-*/
 .worktrees/
 _gen/
+# 本机验证产物：脚本、备份、日志、临时数据库（不入库）
+/runs/
 
 # 验证脚本拉起的临时 Chromium 用户目录（含 Cookie / 缓存，绝不入库）
 aic-evidence*/

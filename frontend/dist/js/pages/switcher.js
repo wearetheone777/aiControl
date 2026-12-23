@@ -24,7 +24,7 @@ function swClientCard(c) {
         <span>登录态目录<b class="sm">${esc(c.live_dir)}</b><small>${c.installed ? '只在本机生效' : '这台机器没装这个客户端'}</small></span>
       </div>
       ${swProfileRows(c)}
-      ${slots || emptyBlock('还没有建档的账号：先在客户端登录账号，再点「为当前账号建档」', 'user')}
+      ${slots || emptyBlock('还没有建档的账号：先在客户端登录账号，回来后账号会自动出现在上面的「客户端已保存的账号」里，直接点「切换到此账号」即可自动建档', 'user')}
       <div class="form-foot"><span class="hint">${esc(c.note || '')}</span>
         ${c.marker ? `<button class="btn ghost" data-act="sw-rollback" data-key="${esc(c.key)}">${Icon('refresh', 14)}回滚到上一个账号</button>` : ''}
         <button class="btn primary" data-act="sw-snapshot" data-key="${esc(c.key)}">${Icon('user', 14)}为当前账号建档</button></div>
@@ -38,7 +38,7 @@ function swProfileRows(client) {
   if (!profiles.length) return '';
   const rows = profiles.map(p => `<div class="channel">
     <div class="row-main"><b><span data-i18n-skip>${esc(p.name || p.uid)}</span>${p.active ? ' ' + tag('accent', '当前登录') : ''}</b>
-      <small>${esc(p.uid)} · ${p.has_cookies ? '已保存登录态' : '没有保存 Cookie'}</small></div>
+      <small>${esc(p.uid)}${p.source ? ' · ' + esc(p.source) : ''} · ${p.has_cookies ? (p.has_snapshot ? '已有快照' : p.has_credential ? '可用账号库凭据自动建档' : '已保存登录态') : '没有保存 Cookie'}</small></div>
     ${p.active ? '' : (p.has_cookies
       ? `<button class="btn sm primary" data-act="sw-switch" data-key="${esc(client.key)}" data-uid="${esc(p.uid)}"
           data-name="${esc(client.name)}">${Icon('play', 12)}切换到此账号</button>`
@@ -77,9 +77,10 @@ async function pageSwitcher() {
       <div class="card-h"><span class="card-title">怎么用</span>
         <span class="card-hint">整文件快照还原，不解密、不改写客户端登录态</span></div>
       <div class="card-b"><p class="hint" style="margin:0">
-        第一次用：在客户端里登录账号 A → 回到这里点「为当前账号建档」；再换 B 登录 → 再建档。
-        之后每个已建档账号都能一键切换：流程是「关闭客户端 → 备份当前 → 清残留 → 还原目标快照 → 重启 → 校验身份」，
-        失败自动回滚。切换会关闭并重启客户端，里面的未保存内容可能丢失。
+        在客户端里登录过的账号会自动出现在下面的列表里，直接点「切换到此账号」即可，不用手工建档：
+        切换时当前登录的现场会自动存成它自己的快照，目标账号没有快照时用账号库里的凭据按客户端格式自动合成。
+        流程是「关闭客户端 → 备份当前 → 清残留 → 还原目标快照 → 重启 → 校验身份」，失败自动回滚；
+        想手动给当前登录账号留一份快照，也可以点「为当前账号建档」。切换会关闭并重启客户端，里面的未保存内容可能丢失。
         快照可能有绑定本机与 Windows 用户的内容（DPAPI / safeStorage），换机器后无法还原。</p></div>
     </div>
     ${installed.map(swClientCard).join('') || `<div class="card">${emptyBlock('没有检出可切换的客户端（Trae / WorkBuddy / CodeBuddy / Qoder / 豆包 / 百度搭子）', 'inbox')}</div>`}

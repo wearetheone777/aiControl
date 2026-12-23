@@ -16,6 +16,7 @@
     "aha",
     "Partitions\\trae-webview"
   ],
+  "snapshot_files": ["User/globalStorage/storage.json"],
   "residue": ["code.lock", "state.vscdb-wal", "state.vscdb-shm"],
   "probe": {"method": "trae_storage", "timeout": 10},
   "verify": {"method": "trae_uid_log", "timeout": 20},

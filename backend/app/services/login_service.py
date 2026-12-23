@@ -15,7 +15,7 @@ import time
 import urllib.parse
 
 from .. import config, db, security
-from ..adapters import local, registry
+from ..adapters import local, registry, trae
 from ..adapters.doubao import COOKIE_HOST as DOUBAO_COOKIE_HOST
 from ..adapters.doubao import SESSION_COOKIES as DOUBAO_SESSION_COOKIES
 from ..adapters.local import cookie_header
@@ -26,6 +26,7 @@ from ..logins.dumate_qr import DumateQrFlow
 from ..logins.host import HostedCookieFlow, HostedLogin, normalize_cookies
 from ..logins.qoder import QoderLoginFlow
 from ..logins.trae import TraeLoginFlow
+from ..logins.installation import install_id
 from ..logins.workbuddy import WorkBuddyLoginFlow
 from . import checkin_service as cs, credential_service as creds, device, runlog
 from . import host as host_service
@@ -70,6 +71,37 @@ def _profile_dir(platform: str, alias: str, account_id: int | None):
     return config.DATA_DIR / "browser-profiles" / platform / name
 
 
+def _trae_taken_devices(account_id: int | None = None) -> set[str]:
+    """其它 Trae 账号已经占用的设备号：一个设备号一天只能签一个账号，新登录要避开。"""
+    taken: set[str] = set()
+    for row in db.all("SELECT id, credential_ref FROM accounts WHERE platform = 'trae' AND status != 'deleted'"):
+        if account_id is not None and str(row["id"]) == str(account_id):
+            continue
+        try:
+            cred = json.loads(security.decrypt(row["credential_ref"]) or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(cred, dict) and cred.get("device_id"):
+            taken.add(str(cred["device_id"]).strip())
+    return taken
+
+
+def _trae_device_identity(device_id: str, account_id: int | None = None) -> tuple[str, dict]:
+    """Trae 浏览器登录的设备身份：撞号就同源衍生，衍生号配一套自己的设备密钥。
+
+    本机客户端真机码被别的账号占用时，沿用同一个号当天必得 9095；改用同源衍生号（前缀不变、
+    末 4 位递增）——不能退化成随机号（会被拒成 9074）。本机没有该号的客户端密钥时生成一套
+    ECDSA P-256 密钥对随账号保存，新版 v3 续期签 DeviceProof 要用。
+    """
+    base = str(device_id or "").strip()
+    taken = _trae_taken_devices(account_id)
+    chosen = (trae.sibling_device_id(base, taken) or base) if base in taken else base
+    material = local.trae_device_keys(chosen) if trae.is_device_id(chosen) else {}
+    if not material and trae.is_device_id(chosen):
+        material = {**trae.new_device_keypair(), "machine_id": install_id().replace("-", "")}
+    return chosen, dict(material or {})
+
+
 def build_flow(platform: str, options: dict | None = None, account_id: int | None = None, alias: str = "",
                in_app: bool = False):
     """造登录流程。in_app=True 走应用内登录页：不拉系统浏览器、不开浏览器窗口，登录页和 Cookie 都由宿主负责。"""
@@ -87,8 +119,13 @@ def build_flow(platform: str, options: dict | None = None, account_id: int | Non
         flow.alias = alias
         return flow
     if platform == "trae":
-        flow = TraeLoginFlow(device_id=options.get("device_id", ""), open_browser=open_in_app) if in_app \
-            else TraeLoginFlow(device_id=options.get("device_id", ""))
+        asked = str(options.get("device_id") or "").strip()
+        device_id, material = _trae_device_identity(asked, account_id)
+        flow = TraeLoginFlow(device_id=device_id, device_material=material, open_browser=open_in_app) if in_app \
+            else TraeLoginFlow(device_id=device_id, device_material=material)
+        if device_id != asked:
+            flow.hint = (f"设备号 {asked} 已被其它 Trae 账号占用，本次改用同源衍生设备号 {device_id}；"
+                         "在浏览器里登录 Trae，登录完成后页面会自动跳回本机")
     elif platform == "badazi":
         dumate = dict(settle_urls=DUMATE_SETTLE_URLS, settle_cookie=("BDUSS", "baidu.com"))
         flow = HostedCookieFlow(DUMATE_URL, DUMATE_WANT, _dumate_credential, **dumate) if in_app else \
@@ -213,14 +250,15 @@ def status(session_id: str) -> dict:
 def _write_account(flow, result: dict) -> dict:
     """拿到凭据的结论写进账号（新建，或覆盖 flow.account_id 指定的账号），带上一次测试连接的结果。
     响应里不带回凭据：它只进加密存储。"""
-    credential = security.encrypt(json.dumps(result.pop("credential"), ensure_ascii=False))
+    credential = creds.credential_fields(json.dumps(result.pop("credential"), ensure_ascii=False))
     name = flow.alias or result.get("label") or registry.platform_name(flow.platform)
     if flow.account_id:
-        db.update("accounts", flow.account_id, {"credential_ref": credential, "status": "active"})
+        # 换过凭据要刷新 credential_issued_at：当天旧终态（inactive / failed 等）靠它判断可重跑
+        db.update("accounts", flow.account_id, {**credential, "status": "active"})
     else:
         flow.account_id = db.insert("accounts", {
             "platform": flow.platform, "alias": name, "status": "active",
-            "credential_ref": credential, "created_at": db.now()})
+            **credential, "created_at": db.now()})
     result["account"] = cs.account_overview(flow.account_id)
     try:
         result["probe"] = creds.probe_account(flow.account_id)

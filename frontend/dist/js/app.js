@@ -1,6 +1,7 @@
 // 应用入口：路由、渲染、事件委托
 const PAGES = {
   dashboard: ['总览', '今日签到与积分全景', pageDashboard, true],
+  checkins: ['每日签到', '每天每个账号的签到状态、积分、通道与失败原因', pageCheckins, true],
   accounts: ['账号详情', '每个 AI 账号的签到与积分情况', pageAccounts],
   credits: ['积分中心', '流水明细与过期预警', pageCredits],
   expiry: ['积分到期', '快过期积分：平台通道、账号、到期时间与紧急度', pageExpiry, true],
@@ -305,6 +306,8 @@ const ACT = {
   // 积分中心改版：余额趋势窗口 / 范围、到期日历展开、本地流水筛选与分页
   'credits-trend-days': el => { _creditsTrendDays = +el.dataset.arg || 30; render(current); },
   'credits-trend-scope': el => { _creditsTrendScope = el.dataset.arg === 'one' ? 'one' : 'all'; render(current); },
+  // F133 积分进出窗口：一天以内按小时 / 7·14·30 天按天
+  'credits-flow-days': el => { _creditsFlowDays = el.dataset.arg || 'today'; render(current); },
   'credits-ecal-day': el => {
     const off = +el.dataset.arg;
     _creditsEcalDay = _creditsEcalDay === off ? null : off;

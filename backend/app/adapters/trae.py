@@ -1,21 +1,33 @@
 """Trae（国内版）每日签到适配器。
 
-链路与判定来自 L0NE-6/Trae-AutoCheckin 与 ChenLun-dev/Trae-Checkin（均为 MIT）：
+链路与判定来自 L0NE-6/Trae-AutoCheckin、ChenLun-dev/Trae-Checkin、qilimixingkong/trae-checkin、
+smart-open/TraeWorkAssistant（均为 MIT）：
 POST 查状态 → 未签才 POST 领取 → 用同一个设备号回查确认。领取接口对"今日已签"的账号
 同样返回 code=0，所以只认回查结果。
-设备号只用凭据里带来的、客户端在服务端注册过的那一个：不生成，也不拿给别的账号用
-（一个设备号一天只能签一个账号，第二个账号会得到 9095）。
+设备号只用凭据里带来的那一个（一个设备号一天只能签一个账号，第二个账号会得到 9095）。
+浏览器登录时若用户填的本机真机码已被另一个 Trae 账号占用，由 login_service 用 sibling_device_id
+同源衍生一个独立设备号并配一套独立设备密钥（做法参考 xiaoyinge/trae-signin-gui，无许可证，仅借鉴设计）。
 
-凭据 JSON：{"token": "<accessToken>", "device_id": "<设备号>", "refresh_token": "可选"}
-续期只对"浏览器登录"拿到的 refreshToken 有效（SOLO 谱系的旧端点）；从桌面客户端导入的
-token 属于另一支客户端，续期要带设备签名，这里做不了，过期后重新导入。
+凭据 JSON：{"token": "<accessToken>", "device_id": "<设备号>", "refresh_token": "可选",
+            "device_private_key": "可选", "device_public_key": "可选", "machine_id": "可选"}
+续期走新版 POST /trae/api/v3/oauth/ExchangeToken：用设备私钥签 DeviceProof（凭据里带的优先，
+没有就按 device_id 从本机 Trae 客户端 storage.json 的 iCubeAuthInfo://icube-dc:<id> 读），
+没有设备私钥时退回旧 api.trae.com.cn/cloudide 端点。refreshToken 已失效（20101）只能重新
+登录（浏览器登录）或从客户端重新导入；status 的 4014 / enable=false 是鉴权失败，不是未开放签到。
 """
 from __future__ import annotations
 
+import base64
 import platform
+import re
+import secrets
+import time
 from collections import namedtuple
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from .. import config
 from . import entries
@@ -30,6 +42,11 @@ ENTITLE_PATH = "/trae/api/v2/pay/user_current_entitlement_list"
 OAUTH_HOST = "https://api.trae.com.cn"
 EXCHANGE_PATH = "/cloudide/api/v3/trae/oauth/ExchangeToken"
 CLIENT_ID = "en1oxy7wnw8j9n"      # SOLO 谱系的客户端号：浏览器登录拿到的 refreshToken 属于这一支
+CLIENT_ID_TRAE = "ono9krqynydwx5"  # Trae CN 桌面端（IDE 线）客户端号：新版 v3 续期优先试它
+PLATFORM_CODE_IDE = "IDE_PC"
+PLATFORM_CODE_SOLO = "SOLO_PC"
+SOLO_APP_VERSION = "0.1.43"
+PROOF_PATH = "/trae/api/v3/oauth/ExchangeToken"   # 新版续期端点（必须带 DeviceProof）
 APP_VERSION = "1.107.1"
 ALREADY_CODE = 9004        # 本账号今日已签
 DEVICE_USED_CODE = 9095    # 本设备今日已为别的账号签过
@@ -45,21 +62,139 @@ class TokenRejected(Exception):
     """服务端拒绝了 refreshToken（已失效、被轮换掉，或不属于这一支客户端）。"""
 
 
-def exchange_token(client, refresh_token: str, uid: str = "") -> dict:
-    """用 refreshToken 换 accessToken。Trae 会同时轮换 refreshToken，返回的新 refresh 必须回写。"""
+def _norm_pem(value: str) -> str:
+    value = (value or "").strip()
+    return value.replace("\\n", "\n") if "\\n" in value and "\n" not in value else value
+
+
+_DEVICE_ID = re.compile(r"^\d{12,20}$")
+
+
+def is_device_id(value) -> bool:
+    """官方客户端设备号（Aha 号）形态：12~20 位纯数字，15/16 位都见过（社区实测）。"""
+    return bool(_DEVICE_ID.match(str(value or "").strip()))
+
+
+def sibling_device_id(base: str, taken=()) -> str:
+    """同源衍生的另一位设备号：前缀不动、末 4 位递增，跳过已占用与 base 本身。
+
+    一个真机码一天只能签一个账号，另一个账号用同一个号会得到 9095（该设备今天已为别的账号签过）。
+    社区 trae-signin-gui 的做法是给多账号各分配一位同源号，而不是随机号（随机号会被拒成 9074）。
+    返回空串 = base 不合法或 10000 个候选都被占用。
+    """
+    base = str(base or "").strip()
+    if not is_device_id(base):
+        return ""
+    used = {str(x).strip() for x in taken} | {base}
+    head, start = base[:-4], int(base[-4:])
+    for step in range(1, 10000):
+        cand = f"{head}{(start + step) % 10000:04d}"
+        if is_device_id(cand) and cand not in used:
+            return cand
+    return ""
+
+
+def new_device_keypair() -> dict:
+    """给账号单独生成一套设备密钥（ECDSA P-256 PEM）：新版 v3 ExchangeToken 签 DeviceProof 用。
+
+    设备号被同源衍生后本机客户端里没有它的密钥，配套生成一对随账号保存，续期时才有据可签。
+    """
+    key = ec.generate_private_key(ec.SECP256R1())
+    private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption()).decode("ascii")
+    public = key.public_key().public_bytes(serialization.Encoding.PEM,
+                                           serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+    return {"device_private_key": private, "device_public_key": public}
+
+
+def _device_proof(private_key_pem: str, path: str, client_id: str, refresh_token: str,
+                  public_key_pem: str, device_id: str, machine_id: str,
+                  platform_code: str, client_version: str) -> tuple[dict, dict]:
+    """新版 v3 ExchangeToken 的设备证明：ECDSA P-256 / SHA-256 签 canonical 文本。
+
+    参考 L0NE-6/Trae-AutoCheckin、qilimixingkong/trae-checkin（均 MIT）：签名原文是
+    POST\n<path>\n<ClientID>\n<RefreshToken>\n<ts>\n<nonce>，缺 DeviceProof 会被拒成 20405。
+    """
+    key = serialization.load_pem_private_key(_norm_pem(private_key_pem).encode("utf-8"), password=None)
+    timestamp = int(time.time())
+    nonce = secrets.token_hex(16)
+    canonical = "\n".join(["POST", path, client_id, refresh_token, str(timestamp), nonce])
+    signature = base64.b64encode(key.sign(canonical.encode("utf-8"), ec.ECDSA(hashes.SHA256()))).decode("ascii")
+    proof = {"Signature": signature, "Timestamp": timestamp, "Nonce": nonce}
+    info = {
+        "DeviceID": device_id, "MachineID": machine_id, "PlatformCode": platform_code,
+        "DeviceType": "PC", "DeviceName": platform.node() or "PC", "DeviceModel": "",
+        "ClientVersion": client_version, "DevicePublicKey": _norm_pem(public_key_pem),
+        "DeviceBrand": "", "DeviceCPU": "", "OSInfo": platform.system() or "Windows",
+        "OSVersion": platform.release() or "",
+    }
+    return proof, info
+
+
+def _exchange_values(reply) -> tuple[str, str]:
+    """从 ExchangeToken 响应里取 (accessToken, refreshToken)；大写 Result 或小写信封都认。"""
+    result = reply.dict.get("Result") if isinstance(reply.dict.get("Result"), dict) else {}
+    if not result and isinstance(reply.dict.get("data"), dict):
+        result = reply.dict["data"]
+    token = result.get("Token") or result.get("AccessToken") or reply.dig("Token") or reply.dig("AccessToken")
+    refresh = result.get("RefreshToken") or reply.dig("RefreshToken") or ""
+    return (token if isinstance(token, str) else ""), (refresh if isinstance(refresh, str) else "")
+
+
+def _exchange_error(reply) -> tuple[str, str]:
+    error = (reply.dict.get("ResponseMetadata") or {}).get("Error") or {}
+    code = str(error.get("Code") or reply.dict.get("code") or "")
+    data = error.get("Data") if isinstance(error.get("Data"), dict) else {}
+    message = (error.get("Message") or data.get("__Message.error") or reply.dict.get("message") or reply.error(100))
+    return code, str(message).strip()
+
+
+def exchange_token(client, refresh_token: str, uid: str = "", device: dict | None = None,
+                   host: str = HOST) -> dict:
+    """用 refreshToken 换 accessToken。Trae 会同时轮换 refreshToken，返回的新 refresh 必须回写。
+
+    新版协议（2026-12 起）：POST <host>/trae/api/v3/oauth/ExchangeToken，必须带 DeviceProof
+    （设备私钥 ECDSA 签名）+ DeviceInfo，否则被拒成 20405；没有设备私钥时退回旧版
+    api.trae.com.cn/cloudide 端点（服务端仍可能要求设备证明，此时把两边的错误都带回来）。
+    """
+    rejected = ""
+    device = device or {}
+    private, public = device.get("private_key"), device.get("public_key")
+    device_id = str(device.get("device_id") or "")
+    machine_id = str(device.get("machine_id") or "")
+    if private and public and device_id:
+        combos = ((CLIENT_ID_TRAE, PLATFORM_CODE_IDE, APP_VERSION),
+                  (CLIENT_ID, PLATFORM_CODE_IDE, APP_VERSION),
+                  (CLIENT_ID, PLATFORM_CODE_SOLO, SOLO_APP_VERSION))
+        headers = {"Content-Type": "application/json", "Accept": "application/json",
+                   "User-Agent": f"Trae/{APP_VERSION}", "x-cloudide-token": "", "x-device-id": device_id}
+        for client_id, platform_code, app_version in combos:
+            proof, info = _device_proof(private, PROOF_PATH, client_id, refresh_token, public,
+                                        device_id, machine_id, platform_code, app_version)
+            body = {"ClientID": client_id, "ClientSecret": "", "RefreshToken": refresh_token,
+                    "DeviceInfo": info, "DeviceProof": proof, "IDEVersion": app_version}
+            reply = client.post(host + PROOF_PATH, headers, body)
+            token, fresh = _exchange_values(reply)
+            if reply.ok and token:
+                return {"token": token, "refresh_token": fresh or refresh_token}
+            code, message = _exchange_error(reply)
+            rejected = f"code={code} {message}".strip()
+            # 10101 客户端不匹配 / 20403 设备不匹配：换下一组「钥匙 × 产品线」再试；其余码直接停
+            if code not in ("10101", "20403"):
+                break
     reply = client.post(OAUTH_HOST + EXCHANGE_PATH,
                         {"Content-Type": "application/json", "Accept": "application/json",
                          "User-Agent": f"Trae/{APP_VERSION}"},
                         {"ClientID": CLIENT_ID, "RefreshToken": refresh_token,
                          "ClientSecret": "-", "UserID": uid or ""})
-    # 令牌在大写的 Result 里（不在 dig 认识的那几个信封名里）；个别版本平铺在顶层
-    result = reply.dict.get("Result") if isinstance(reply.dict.get("Result"), dict) else {}
-    token = result.get("Token") or result.get("AccessToken") or reply.dig("Token") or reply.dig("AccessToken")
-    if not (reply.ok and isinstance(token, str) and token):
-        error = (reply.dict.get("ResponseMetadata") or {}).get("Error") or {}
-        detail = f"code={error.get('Code', '')} {error.get('Message') or reply.error(100)}"
-        raise TokenRejected(detail.strip())
-    return {"token": token, "refresh_token": result.get("RefreshToken") or reply.dig("RefreshToken") or refresh_token}
+    token, fresh = _exchange_values(reply)
+    if reply.ok and token:
+        return {"token": token, "refresh_token": fresh or refresh_token}
+    code, message = _exchange_error(reply)
+    detail = f"code={code} {message}".strip()
+    if rejected and rejected != detail:
+        detail = f"{detail}；设备证明续期：{rejected}"
+    raise TokenRejected(detail)
 
 
 def _int(value) -> int:
@@ -73,6 +208,15 @@ def _reward(payload: dict) -> int:
     """本次签到的积分数：credits 优先，否则 extra_credits；两者不相加。"""
     credits = _int(payload.get("credits"))
     return credits or _int(payload.get("extra_credits"))
+
+
+def _claim_reward(reply) -> int:
+    """领取接口返回的本次奖励：真实响应是 credits（也兼容 points / reward 等字段名）。"""
+    for key in ("points", "credits", "reward", "reward_credits", "claim_credits", "checkin_credits", "extra_credits"):
+        amount = _int(reply.dig(key))
+        if amount > 0:
+            return amount
+    return 0
 
 
 def _day(value) -> str:
@@ -168,6 +312,9 @@ class TraeAdapter(HttpAdapter):
         self.token = pick(self.cred, "token", "accessToken", "access_token")
         self.device_id = pick(self.cred, "device_id", "deviceId", "realDeviceId")
         self.refresh_token = pick(self.cred, "refresh_token", "refreshToken")
+        self.device_private_key = pick(self.cred, "device_private_key", "deviceKeyPem", "devicePrivateKey")
+        self.device_public_key = pick(self.cred, "device_public_key", "devicePublicKey", "devicePubPem")
+        self.machine_id = pick(self.cred, "machine_id", "machineId", "machineID")
         self.uid = pick(self.cred, "uid", "userId") or jwt_uid(self.token)
         if not self.token:
             raise CredentialError("缺少 token（accessToken）")
@@ -207,22 +354,44 @@ class TraeAdapter(HttpAdapter):
         return _Status(bool(reply.dict.get("checked_in", False)), _reward(reply.dict),
                        reply.dict.get("enable"), code, reply.status)
 
+    def _device_material(self) -> dict | None:
+        """续期签名材料：凭据里带的设备私钥对优先；旧凭据没有时按 device_id 从本机客户端找。"""
+        if not (self.device_private_key and self.device_public_key) and self.device_id and not self.intl:
+            from . import local
+            found = local.trae_device_keys(self.device_id)
+            if found:
+                self.device_private_key = str(found.get("device_private_key") or "").strip()
+                self.device_public_key = str(found.get("device_public_key") or "").strip()
+                self.machine_id = str(found.get("machine_id") or "").strip() or self.machine_id
+        if not (self.device_id and self.device_private_key and self.device_public_key):
+            return None
+        return {"device_id": self.device_id, "private_key": self.device_private_key,
+                "public_key": self.device_public_key, "machine_id": self.machine_id}
+
     def _refresh(self) -> bool:
         """鉴权失败时用 refreshToken 续期一次；新凭据通过 credential_update 带回 runner。
 
-        客户端正在登录这个账号时不做续期：Trae 的 refreshToken 是轮换链，两边同时续期会互相作废。
+        走新版 v3 端点，带设备私钥签的 DeviceProof；客户端正在登录这个账号时不做续期：
+        Trae 的 refreshToken 是轮换链，两边同时续期会互相作废。
         """
         if not self.allow_refresh or not self.refresh_token or self._refresh_rejected:
             return False
+        material = self._device_material()
         try:
             self._requests += 1
-            tokens = exchange_token(self.http, self.refresh_token, self.uid)
+            tokens = exchange_token(self.http, self.refresh_token, self.uid, device=material, host=self.host)
         except TokenRejected:
             self._refresh_rejected = True
             return False
         self.token, self.refresh_token = tokens["token"], tokens["refresh_token"]
         self.expires_at = jwt_exp(self.token)
-        self.credential_update = {"token": self.token, "refresh_token": self.refresh_token}
+        update = {"token": self.token, "refresh_token": self.refresh_token}
+        if material:
+            update.update({"device_private_key": self.device_private_key,
+                           "device_public_key": self.device_public_key})
+            if self.machine_id:
+                update["machine_id"] = self.machine_id
+        self.credential_update = update
         return True
 
     def _sync_from_client(self) -> bool:
@@ -253,6 +422,11 @@ class TraeAdapter(HttpAdapter):
             update = {"token": self.token, "refresh_token": self.refresh_token}
             if new_did:
                 update["device_id"] = new_did
+            for key in ("device_private_key", "device_public_key", "machine_id"):
+                value = str(fresh.get(key) or "").strip()
+                if value:
+                    setattr(self, key, value)
+                    update[key] = value
             self.credential_update = update
             return True
         return False
@@ -270,7 +444,7 @@ class TraeAdapter(HttpAdapter):
         return status.code in AUTH_FAIL_CODES or status.http in (401, 403)
 
     def _no_session(self, code="") -> AdapterResult:
-        hint = "；自动续期被拒绝，请重新登录" if self._refresh_rejected else ""
+        hint = "；自动续期被拒绝" if self._refresh_rejected else ""
         return AdapterResult(result="no_session", session_valid=False, code=str(code or ""),
                              message=f"登录态失效或 token 无效{hint}，请在 Trae 客户端重新登录后更新凭据，或用浏览器登录")
 
@@ -284,6 +458,11 @@ class TraeAdapter(HttpAdapter):
         if status.checked_in is None:
             return AdapterResult(result="failed", code=str(status.code or status.http),
                                  message=f"状态查询未成功（HTTP {status.http}），稍后自动重试",
+                                 retry_after=_STATUS_RETRY_AFTER)
+        if status.code not in (0, None):
+            # HTTP 200 但业务码非 0（限流 / 未签发等）：不能当"登录态正常、今日未签到"
+            return AdapterResult(result="failed", code=str(status.code),
+                                 message=f"状态接口返回 code={status.code}，稍后自动重试",
                                  retry_after=_STATUS_RETRY_AFTER)
         detail.update(today_checked_in=status.checked_in, today_credits=status.credits,
                       checkin_enabled=status.enable)
@@ -325,7 +504,7 @@ class TraeAdapter(HttpAdapter):
             # 真领到以同一个设备号回查 checked_in 是否翻转为准。
             after = self._status()
             if after.checked_in is True:
-                gained = _int(reply.dig("points")) or before.credits
+                gained = _claim_reward(reply) or before.credits
                 result = AdapterResult(result="ok", gained_points=gained, code="0",
                                        message="签到成功（已回查确认）", detail={"today_credits": gained})
                 return self._with_balance(result)

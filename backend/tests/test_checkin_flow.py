@@ -127,6 +127,27 @@ def test_device_already_used_is_terminal_and_not_counted_as_signed(monkeypatch):
     assert ledger() == []
 
 
+def test_relogin_after_inactive_allows_same_day_rerun(monkeypatch):
+    """当天被误判成 inactive 后换了凭据（重新登录 / 导入），旧结论作废，当天可以重跑并记成 ok。"""
+    fake = Fake({STATUS: [(200, {"code": 0, "checked_in": False, "credits": 0, "enable": False})],
+                 ENTITLE: [(200, balance(1000))]})
+    route_all(monkeypatch, fake)
+    account_id = add("trae", TRA)
+    assert cs.run_checkin(account_id)["result"] == "inactive"
+    db.update("accounts", account_id, {
+        "credential_ref": security.encrypt(json.dumps({**TRA, "token": "t2"})),
+        "credential_issued_at": "2099-01-01T00:00:00"})
+    fake2 = Fake({STATUS: [(200, UNCHECKED), (200, UNCHECKED), (200, CHECKED)],
+                  CLAIM: [(200, {"code": 0, "credits": 50})],
+                  ENTITLE: [(200, balance(1000)), (200, balance(1050))]})
+    route_all(monkeypatch, fake2)
+    second = cs.run_checkin(account_id)
+    assert (second["result"], second["gained_points"], second["points_after"]) == ("ok", 50, 1050)
+    rows = db.all("SELECT result, attempts FROM checkin_records WHERE account_id = ?", (account_id,))
+    assert [tuple(r) for r in rows] == [("ok", 2)]
+    assert ledger() == [(50, "signin", 1050)]
+
+
 def test_task_treats_no_activity_as_done_and_cooldown_as_pending(monkeypatch):
     monkeypatch.setattr(qoder, "_now_cn", lambda: datetime(2026, 12, 13, 9, 0, tzinfo=qoder.TZ_CN))
     fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})],

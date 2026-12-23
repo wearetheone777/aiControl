@@ -133,6 +133,53 @@ def _trae_storage_files() -> list[Path]:
             if p.is_file()]
 
 
+def _trae_device_entry(storage: dict, device_id: str) -> dict:
+    """设备私钥对（键名 iCubeAuthInfo://icube-dc:<device_id> 的值）：新版 v3 续期要用它签 DeviceProof。
+
+    客户端把设备密钥和设备号绑在一起；解不开就当没有（旧格式 / 非本机设备），不影响导入与签到。
+    """
+    if not device_id:
+        return {}
+    raw = str(storage.get(_TRAE_DEVICE_KEY + device_id) or "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw) if raw.startswith("{") else json.loads(_decrypt_icube(raw))
+    except (ValueError, LocalImportError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    private = str(data.get("privateKeyPEM") or "").strip()
+    public = str(data.get("publicKeyPEM") or "").strip()
+    if not (private and public):
+        return {}
+    out = {"device_private_key": private, "device_public_key": public}
+    machine = str(storage.get("telemetry.machineId") or "").strip()
+    if machine:
+        out["machine_id"] = machine
+    return out
+
+
+def trae_device_keys(device_id: str) -> dict:
+    """按设备号在本机 Trae 客户端的 storage.json 里找设备私钥对（只读，不联网）。
+
+    给旧导入凭据没有随账号存私钥时续期兜底；找不到返回 {}。
+    """
+    device_id = (device_id or "").strip()
+    if not _DEVICE_ID.match(device_id):
+        return {}
+    for path in _trae_storage_files():
+        try:
+            storage = _read_json(path)
+        except LocalImportError:
+            continue
+        found = _trae_device_entry(storage, device_id)
+        if found:
+            found["device_id"] = device_id
+            return found
+    return {}
+
+
 def read_trae(path: Path) -> dict:
     storage = _read_json(path)
     value = str(storage.get(_TRAE_STORAGE_KEY) or "").strip()
@@ -159,6 +206,8 @@ def read_trae(path: Path) -> dict:
     edition = "intl" if hostname and hostname not in ("api.trae.cn", "api.trae.com.cn") else "cn"
     cred = {"token": token, "device_id": device_id, "edition": edition,
             "refresh_token": pick(data, "refreshToken", "refresh_token")}
+    # 设备私钥对随账号一起存进加密凭据：以后 accessToken 被拒时能用它签 DeviceProof 走 v3 续期
+    cred.update(_trae_device_entry(storage, device_id))
     account = data.get("account") if isinstance(data.get("account"), dict) else {}
     username = pick(account, "username", "userName", "email") or pick(data, "username", "userName", "email")
     if username:
@@ -500,8 +549,9 @@ def cookie_header(cookies: list, host: str = DUMATE_COOKIE_HOST, csrf_name: str 
     return "; ".join(parts), csrf
 
 
-def read_dumate_auth(auth_dir: str | None = None, *, confined: bool = False) -> dict:
-    """读取桌面端登录态：解密当前账号的 Cookie 罐，并从账号档案里取当前登录身份。
+def read_dumate_auth(auth_dir: str | None = None, *, confined: bool = False,
+                     profile_uid: str | None = None) -> dict:
+    """读取桌面端登录态：解密账号的 Cookie 罐，并从账号档案里取登录身份。
 
     auth.json 结构（2026-12-17 本机客户端核对）：
       {"cookies": "<base64(iv12 + tag16 + AES-GCM 密文)>",   # 当前登录账号的 Cookie（与 activeProfileId 对应）
@@ -509,6 +559,9 @@ def read_dumate_auth(auth_dir: str | None = None, *, confined: bool = False) -> 
        "accountProfiles": [{"profileId","bceAccountId","bceUserId","displayName","encryptedCookies",...}]}
     密钥在同目录 .cookie-key。uid 取账号档案的 bceAccountId（它同时也是 qianfan_desk_xdg 下的账号目录名），
     缺失时回落 bceUserId / profileId；display_name 是客户端里显示的昵称，只用于提示，不作为标识。
+
+    profile_uid 指定客户端里保存的某个账号档案（accountProfiles 里的 uid）：不传时读当前登录账号，
+    传了就解密那个档案自己的 encryptedCookies —— 同一份 auth.json 里保存的第二个账号也能单独导入。
     """
     base = confined_dumate_dir(auth_dir) if confined else dumate_dir(auth_dir)
     auth_file, key_file = base / "auth.json", base / ".cookie-key"
@@ -522,9 +575,19 @@ def read_dumate_auth(auth_dir: str | None = None, *, confined: bool = False) -> 
     active = next((p for p in profiles if str(p.get("profileId") or "") == active_id), None)
     if active is None and len(profiles) == 1:
         active = profiles[0]
-    # 顶层 cookies 是当前账号；没有就取当前档案的 encryptedCookies，再回落第一个档案
-    encrypted = auth.get("cookies") or (active or {}).get("encryptedCookies") or next(
-        (p.get("encryptedCookies") for p in profiles if p.get("encryptedCookies")), None)
+    if profile_uid:
+        def _uid_of(profile: dict) -> str:
+            return str(profile.get("bceAccountId") or profile.get("bceUserId")
+                       or profile.get("profileId") or "").strip()
+        active = next((p for p in profiles if _uid_of(p) == str(profile_uid).strip()), None)
+        if active is None:
+            raise LocalImportError(f"百度搭子客户端的账号档案里没有 {profile_uid}，请先在客户端登录该账号")
+        # 指定档案时只认它自己的 encryptedCookies（顶层 cookies 是当前登录账号的，可能是别人）
+        encrypted = active.get("encryptedCookies")
+    else:
+        # 顶层 cookies 是当前账号；没有就取当前档案的 encryptedCookies，再回落第一个档案
+        encrypted = auth.get("cookies") or (active or {}).get("encryptedCookies") or next(
+            (p.get("encryptedCookies") for p in profiles if p.get("encryptedCookies")), None)
     if not encrypted:
         raise LocalImportError("auth.json 里没有加密的 Cookie，请重新登录百度搭子桌面端")
     try:
@@ -546,12 +609,14 @@ def read_dumate_auth(auth_dir: str | None = None, *, confined: bool = False) -> 
             "cookie": cookie, "csrf": csrf}
 
 
-def read_dumate_cookies(auth_dir: str | None = None, *, confined: bool = False) -> tuple[str, str]:
+def read_dumate_cookies(auth_dir: str | None = None, *, confined: bool = False,
+                      profile_uid: str | None = None) -> tuple[str, str]:
     """解密桌面端的 Cookie 罐：auth.json 里是 base64(iv12 + tag16 + 密文)，密钥在同目录的 .cookie-key。
 
     confined=True 时按凭据来源处理 auth_dir：只允许客户端数据目录本身，见 confined_dumate_dir。
+    profile_uid 指定客户端保存的某个账号档案（不传＝当前登录账号），见 read_dumate_auth。
     """
-    info = read_dumate_auth(auth_dir, confined=confined)
+    info = read_dumate_auth(auth_dir, confined=confined, profile_uid=profile_uid)
     return info["cookie"], info["csrf"]
 
 
@@ -664,17 +729,112 @@ _DOUBAO_SESSION_COOKIES = ("sessionid", "sessionid_ss", "sid_tt", "sid_guard", "
 _CHROMIUM_EPOCH_OFFSET = 11644473600000000      # Chromium expires_utc 是 1601 年起的微秒数
 
 
-def doubao_work_profiles() -> list[Path]:
-    """本机豆包工作客户端的 Chromium 配置目录（Default / Profile 2 …），每个目录下 Network/Cookies。"""
+def _doubao_work_roots() -> list[Path]:
+    """本机豆包工作客户端的 User Data 目录（Local State 在里面）。"""
     base = _env_dir("LOCALAPPDATA", "AppData", "Local")
-    out: list[Path] = []
+    roots: list[Path] = []
     for name in _DOUBAO_WORK_DIRS:
         user_data = base / name / "User Data"
-        if not (user_data / "Local State").is_file():
+        if (user_data / "Local State").is_file():
+            roots.append(user_data)
+    return roots
+
+
+def _doubao_work_user_data(profile_dir: Path) -> Path | None:
+    """profile_dir 所属的 User Data：往上找带 Local State 的那一层（aha\\users\\… 的嵌套配置也能找到）。"""
+    for parent in Path(profile_dir).parents:
+        if (parent / "Local State").is_file():
+            return parent
+    return None
+
+
+def _doubao_work_rel(profile_dir: Path) -> str:
+    """配置目录相对 User Data 的路径（info_cache 的键就是这个形式）；找不到返回空串。"""
+    user_data = _doubao_work_user_data(profile_dir)
+    if user_data is None:
+        return ""
+    try:
+        return Path(profile_dir).relative_to(user_data).as_posix()
+    except ValueError:
+        return ""
+
+
+def _doubao_work_cookie_stores(user_data: Path) -> dict[str, Path]:
+    """User Data 下所有带 Cookies 库的配置：顶层 Default / Profile 2…，以及内嵌浏览器的
+    aha\\users\\<hash>\\profile_*（同一个账号在这些配置里也有自己的一份 Cookie 库）。"""
+    stores: dict[str, Path] = {}
+    for pattern in ("*/Network/Cookies", "aha/users/*/*/Network/Cookies"):
+        for cookies in sorted(user_data.glob(pattern)):
+            if cookies.is_file():
+                stores[cookies.parent.parent.relative_to(user_data).as_posix()] = cookies.parent.parent
+    return stores
+
+
+def _doubao_work_info_cache(user_data: Path) -> dict[str, dict]:
+    """Local State 的 profile.info_cache：每个配置对应的客户端账号（显示名 / 登录名 / uid）。"""
+    try:
+        state = _read_json(user_data / "Local State")
+    except LocalImportError:
+        return {}
+    cache = state.get("profile", {}).get("info_cache") if isinstance(state, dict) else None
+    if not isinstance(cache, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for key, info in cache.items():
+        if not isinstance(info, dict):
             continue
+        saman = info.get("saman") if isinstance(info.get("saman"), dict) else {}
+        out[str(key).replace("\\", "/")] = {
+            "name": str(info.get("name") or "").strip(),
+            "display_name": str(saman.get("display_name") or "").strip(),
+            "user_name": str(saman.get("user_name") or "").strip(),
+            "user_id": str(saman.get("user_id") or "").strip(),
+        }
+    return out
+
+
+def doubao_work_profiles() -> list[Path]:
+    """本机豆包工作客户端的账号配置目录（Default / Profile 2 …），每个目录下 Network/Cookies。"""
+    out: list[Path] = []
+    for user_data in _doubao_work_roots():
         for profile in sorted(p for p in user_data.iterdir() if p.is_dir() and (p / "Network" / "Cookies").is_file()):
             out.append(profile)
     return out
+
+
+def doubao_work_active_profile() -> Path | None:
+    """客户端当前激活的配置（Local State → profile.last_used）。客户端只对它的 Cookie 库独占。"""
+    for user_data in _doubao_work_roots():
+        try:
+            state = _read_json(user_data / "Local State")
+        except LocalImportError:
+            continue
+        last = state.get("profile", {}).get("last_used") if isinstance(state, dict) else ""
+        if last:
+            profile = user_data / str(last)
+            if (profile / "Network" / "Cookies").is_file():
+                return profile
+    return None
+
+
+def doubao_work_account(profile_dir: Path) -> dict:
+    """配置目录对应的账号：Local State 的 info_cache 为准，缺了用配置里的 Preferences → saman.last_user。"""
+    info: dict = {}
+    user_data = _doubao_work_user_data(profile_dir)
+    if user_data is not None:
+        info = _doubao_work_info_cache(user_data).get(_doubao_work_rel(profile_dir), {})
+    try:
+        pref = _read_json(Path(profile_dir) / "Preferences")
+    except LocalImportError:
+        pref = {}
+    saman = pref.get("saman") if isinstance(pref, dict) else None
+    last = saman.get("last_user") if isinstance(saman, dict) else None
+    user = last if isinstance(last, dict) else {}
+    return {
+        "display_name": info.get("display_name") or str(pick(user, "name", "display_name") or "").strip(),
+        "user_name": info.get("user_name") or str(user.get("user_name") or "").strip(),
+        "user_id": info.get("user_id") or str(user.get("user_id") or "").strip(),
+    }
 
 
 def _doubao_work_key(user_data: Path) -> bytes:
@@ -705,28 +865,28 @@ def _decrypt_chromium_v10(blob: bytes, key: bytes, host_key: str) -> str:
     return plain.decode("utf-8", "replace")
 
 
-def _doubao_work_cookies(profile_dir: Path) -> list[dict]:
-    """从客户端 Cookie 库里读出 .doubao.com 的会话 Cookie。库可能被客户端锁着，复制到临时目录再读。"""
-    # profile_dir = <User Data>/<Profile>，Local State 在 <User Data>/Local State
-    key = _doubao_work_key(profile_dir.parent)
-    src = profile_dir / "Network" / "Cookies"
+def _doubao_work_store_rows(store: Path) -> list[tuple]:
+    """把一个配置的 Cookies 库复制到临时目录再读（客户端正在写时最新数据在 WAL 里）。只读，不碰原文件。"""
+    src = Path(store) / "Network" / "Cookies"
     tmp = Path(tempfile.mkdtemp(prefix="aic-doubao-"))
     try:
         copy = tmp / "Cookies"
         shutil.copy2(src, copy)
-        for suffix in ("-wal", "-shm"):            # 客户端正在写时，最新数据在 WAL 里
+        for suffix in ("-wal", "-shm"):
             side = src.with_name(src.name + suffix)
             if side.is_file():
                 shutil.copy2(side, tmp / ("Cookies" + suffix))
         conn = sqlite3.connect(str(copy))
         try:
-            rows = conn.execute("SELECT host_key, name, value, encrypted_value, expires_utc FROM cookies").fetchall()
+            return conn.execute("SELECT host_key, name, value, encrypted_value, expires_utc FROM cookies").fetchall()
         finally:
             conn.close()
-    except (OSError, sqlite3.Error) as e:
-        raise LocalImportError(f"读不到豆包工作的 Cookie 库（{type(e).__name__}）") from None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _doubao_work_session_cookies(rows: list[tuple], key: bytes) -> list[dict]:
+    """从 cookies 表里只取 .doubao.com 的会话类 Cookie（解 v10 密文，跳过过期的）。"""
     now = time.time()
     out = []
     for host_key, name, value, encrypted, expires_utc in rows:
@@ -753,32 +913,114 @@ def _doubao_work_cookies(profile_dir: Path) -> list[dict]:
     return out
 
 
-def read_doubao_work(profile_dir: Path) -> dict:
-    """读豆包工作客户端当前登录的会话 Cookie（只取会话类，不导出整罐）。只读：复制库后读取，不碰客户端文件。"""
+def _doubao_work_stores_for(profile_dir: Path) -> list[Path]:
+    """读这个账号登录态时可用的 Cookie 库：先它自己的配置，再同账号的其它配置（最近写过的在前）。
+
+    客户端只对自己当前激活的配置独占 Cookies 库（别的进程连只读打开都不行，报 PermissionError），
+    同一账号在 aha\\users\\<hash>\\profile_* 的内嵌浏览器配置里通常还有一份同账号的会话，可读。
+    """
     profile_dir = Path(profile_dir)
-    cookies = _doubao_work_cookies(profile_dir)
+    stores = [profile_dir]
+    user_data = _doubao_work_user_data(profile_dir)
+    if user_data is None:
+        return stores
+    account = doubao_work_account(profile_dir)
+    ident = account["user_id"] or account["user_name"]
+    if not ident:
+        return stores
+    cache = _doubao_work_info_cache(user_data)
+    linked: list[tuple[float, Path]] = []
+    for rel, store in _doubao_work_cookie_stores(user_data).items():
+        if store == profile_dir:
+            continue
+        info = cache.get(rel, {})
+        if (info.get("user_id") or info.get("user_name")) != ident:
+            continue
+        try:
+            linked.append(((store / "Network" / "Cookies").stat().st_mtime, store))
+        except OSError:
+            continue
+    linked.sort(key=lambda item: item[0], reverse=True)
+    return stores + [store for _mtime, store in linked]
+
+
+def _doubao_work_cookies_with_source(profile_dir: Path) -> tuple[list[dict], Path]:
+    """按账号找一份能读的 Cookie 库，返回 (会话 Cookie, 实际读到的配置目录)。
+
+    当前激活的配置被客户端独占时跳过它、换同账号的下一份；全被占用才报错（说明怎么解）。
+    """
+    profile_dir = Path(profile_dir)
+    locked: list[Path] = []
+    errors: list[str] = []
+    for store in _doubao_work_stores_for(profile_dir):
+        user_data = _doubao_work_user_data(store)
+        if user_data is None:
+            continue
+        try:
+            key = _doubao_work_key(user_data)
+        except LocalImportError as e:
+            errors.append(str(e))
+            continue
+        try:
+            rows = _doubao_work_store_rows(store)
+        except PermissionError:
+            locked.append(store)            # 客户端独占持有（当前激活的配置）
+            continue
+        except (OSError, sqlite3.Error) as e:
+            errors.append(f"读不到豆包工作的 Cookie 库（{type(e).__name__}）")
+            continue
+        cookies = _doubao_work_session_cookies(rows, key)
+        if cookies:
+            return cookies, store
+    if locked:
+        names = "、".join(p.name for p in locked)
+        raise LocalImportError(f"豆包工作客户端正独占使用配置 {names} 的 Cookie 库（只对当前激活的账号保持独占），"
+                               "这个账号没有其它可读的登录态副本：请在客户端里切到另一个账号，或退出客户端后再读取")
+    if errors:
+        raise LocalImportError(errors[0])
+    return [], profile_dir
+
+
+def _doubao_work_cookies(profile_dir: Path) -> list[dict]:
+    """从客户端 Cookie 库里读出 .doubao.com 的会话 Cookie（自身配置读不到时用同账号的其它配置）。"""
+    return _doubao_work_cookies_with_source(profile_dir)[0]
+
+
+def read_doubao_work(profile_dir: Path) -> dict:
+    """读豆包工作客户端这个账号配置的会话 Cookie（只取会话类，不导出整罐）。只读：复制库后读取，不碰客户端文件。
+
+    客户端对当前激活配置的 Cookies 库是独占的（PermissionError）；这种配置改用同账号在
+    aha\\users\\<hash>\\profile_* 内嵌配置里的那一份同账号会话（校验过 info_cache 的 user_id）。
+    """
+    profile_dir = Path(profile_dir)
+    cookies, used = _doubao_work_cookies_with_source(profile_dir)
     if not cookies:
         raise LocalImportError("豆包工作客户端里没有找到登录后的会话 Cookie，请先在客户端里登录")
     header, _ = cookie_header(cookies, _DOUBAO_WORK_HOST, "")
     if not header:
         raise LocalImportError("豆包工作客户端的 Cookie 无法用于 www.doubao.com，请重新登录客户端")
-    cred = {"cookie": header, "edition": "cn", "_label": f"豆包工作（{profile_dir.name}）"}
-    username = doubao_work_username(profile_dir)
+    account = doubao_work_account(profile_dir)
+    label = account["display_name"] or profile_dir.name
+    cred = {"cookie": header, "edition": "cn", "_label": f"豆包工作（{label}）"}
+    username = account["display_name"] or account["user_name"]
     if username:
         cred["username"] = username
+    note = [f"配置 {profile_dir.name}"]
+    if account["user_id"]:
+        note.append(f"uid {account['user_id']}")
+    if doubao_work_active_profile() == profile_dir:
+        note.append("客户端当前激活配置")
+    if used != profile_dir:
+        rel = _doubao_work_rel(used) or used.name
+        note.append(f"该配置被客户端占用，登录态取自同账号的 {rel}")
+    cred["_note"] = " · ".join(note)
     return cred
 
 
 def doubao_work_username(profile_dir: Path) -> str:
-    """豆包工作客户端配置里的用户名（Preferences → saman.last_user.user_name），只读。"""
-    try:
-        pref = _read_json(Path(profile_dir) / "Preferences")
-        saman = pref.get("saman") if isinstance(pref, dict) else None
-        last = saman.get("last_user") if isinstance(saman, dict) else None
-        user = last if isinstance(last, dict) else {}
-        return str(user.get("user_name") or "").strip()
-    except (OSError, ValueError, LocalImportError):
-        return ""
+    """豆包工作客户端这个配置的账号名（显示名优先，其次登录名），只读。"""
+    account = doubao_work_account(profile_dir)
+    return account["display_name"] or account["user_name"]
 
 
 # ---------------------------------------------------------------- 有道 LobsterAI
@@ -1073,9 +1315,25 @@ def _candidates(platform: str) -> list[tuple]:
                 for edition in ("cn", "intl") for root in _qoder_auth_dirs(edition)]
     if platform == "badazi":
         base = dumate_dir()
+        if not base.is_dir():
+            return []
         # 运行时才解密 Cookie（客户端刷新后自动跟上），所以这里只验证能不能读
-        return [("cn", "百度搭子", str(base), lambda: (read_dumate_cookies(), {"local": True, "edition": "cn"})[1])
-                ] if base.is_dir() else []
+        out = [("cn", "百度搭子", str(base), lambda: (read_dumate_cookies(), {"local": True, "edition": "cn"})[1])]
+        # 客户端在同一份 auth.json 里能保存多个账号档案（accountProfiles）：当前登录的那个就是上面这条，
+        # 其余档案各自一行候选（来源带 #uid），凭据里记 profile_uid，运行时按档案解密它自己的 Cookie。
+        try:
+            profiles = read_dumate_profiles(str(base))
+        except LocalImportError:
+            profiles = []
+        for item in profiles:
+            uid = str(item.get("uid") or "").strip()
+            if not uid or item.get("active") or not item.get("has_cookies"):
+                continue
+            name = str(item.get("name") or "").strip() or uid[:8]
+            out.append(("cn", f"百度搭子（{name}）", f"{base}#{uid}",
+                        (lambda uid=uid: (read_dumate_cookies(profile_uid=uid),
+                                          {"local": True, "edition": "cn", "profile_uid": uid})[1])))
+        return out
     if platform == "youdao":
         return [("cn", "有道 LobsterAI", str(p), (lambda p=p: read_lobsterai(p)))
                 for p in _lobsterai_db_files() if p.is_file()]

@@ -25,7 +25,7 @@ from helpers import Fake, jwt
 from starlette.testclient import TestClient
 
 from app import config, db, security
-from app.adapters import http as http_adapter
+from app.adapters import http as http_adapter, local
 from app.adapters.credentials import timestamp
 from app.adapters.factory import get_adapter
 from app.adapters.http import JsonClient
@@ -138,6 +138,7 @@ def test_trae_login_receives_callback_and_exchanges_token():
     assert (result["status"], result["label"]) == (OK, "小明")
     assert {k: result["credential"][k] for k in ("token", "refresh_token", "device_id", "edition")} == {
         "token": "at1", "refresh_token": "rt2", "device_id": DEVICE, "edition": "cn"}
+    assert (result["credential"]["username"], result["credential"]["uid"]) == ("小明", "u1")   # 面板认账号用
     assert fake.requests[0][1] == "api.trae.com.cn"
     body = json.loads(fake.requests[0][4])
     assert (body["ClientID"], body["RefreshToken"], body["UserID"]) == ("en1oxy7wnw8j9n", "rt1", "u1")
@@ -521,7 +522,8 @@ def test_login_api_overwrites_the_target_account(client, monkeypatch):
     monkeypatch.setattr(login_service, "build_flow", fake_builder(flows))
     monkeypatch.setattr(login_service.creds, "probe_account", lambda account_id: {"ok": False, "result": "failed", "message": "x"})
     account_id = db.insert("accounts", {"platform": "trae", "alias": "旧号", "status": "expired",
-                                         "credential_ref": security.encrypt('{"token": "old"}'), "created_at": db.now()})
+                                         "credential_ref": security.encrypt('{"token": "old"}'), "created_at": db.now(),
+                                         "credential_issued_at": "2026-01-01T00:00:00"})
     session = client.post("/api/login/start", json={"platform": "trae", "account_id": account_id}).json()["session_id"]
     flows[0].deliver({"status": FAILED, "message": "平台拒绝"})
     assert client.get("/api/login/status", params={"session_id": session}).json()["status"] == "failed"
@@ -533,6 +535,8 @@ def test_login_api_overwrites_the_target_account(client, monkeypatch):
     assert (done["account"]["id"], done["account"]["alias"], done["account"]["status"], done["probe"]["ok"]) == (
         account_id, "旧号", "active", False)
     assert json.loads(security.decrypt(db.one("SELECT credential_ref FROM accounts")["credential_ref"]))["token"] == "new"
+    issued = db.one("SELECT credential_issued_at FROM accounts")["credential_issued_at"]
+    assert issued and issued != "2026-01-01T00:00:00"     # 换凭据刷新签发时间：当天旧终态可重跑
 
 
 def test_login_api_runs_the_real_trae_flow_end_to_end(client, monkeypatch):
@@ -556,6 +560,36 @@ def test_login_api_runs_the_real_trae_flow_end_to_end(client, monkeypatch):
     assert done["status"] == "ok" and done["account"]["alias"] == "浏览器登录的号"
     stored = json.loads(security.decrypt(db.one("SELECT credential_ref FROM accounts")["credential_ref"]))
     assert (stored["token"], stored["refresh_token"], stored["device_id"]) == ("at-browser", "rt-browser", DEVICE)
+
+
+def test_trae_login_derives_a_free_device_id_when_the_real_one_is_taken(monkeypatch):
+    """本机真机码已被别的 Trae 账号占用：同源衍生独立设备号 + 自己的一套设备密钥，避免撞 9095。"""
+    monkeypatch.setattr(local, "trae_device_keys", lambda did: {})
+    db.insert("accounts", {"platform": "trae", "alias": "占着真机码的号", "status": "active",
+                           "credential_ref": security.encrypt(json.dumps({"token": "t", "device_id": DEVICE})),
+                           "created_at": db.now(), "credential_issued_at": db.now()})
+    flow = login_service.build_flow("trae", {"device_id": DEVICE}, alias="新号")
+    try:
+        assert flow.device_id == "1234567890123457"                 # 前缀不动、末 4 位 +1
+        assert DEVICE in flow.hint and flow.device_id in flow.hint   # 面板提示换了设备号
+        assert flow.device_material["device_private_key"].startswith("-----BEGIN PRIVATE KEY-----")
+        assert flow.device_material["device_public_key"].startswith("-----BEGIN PUBLIC KEY-----")
+        assert flow.device_material["machine_id"]
+    finally:
+        flow.close()
+
+
+def test_trae_relogin_of_the_same_account_keeps_its_device_id(monkeypatch):
+    """重新登录同一个账号（account_id 指定）不把自己的设备号当成别人占用。"""
+    monkeypatch.setattr(local, "trae_device_keys", lambda did: {})
+    account_id = db.insert("accounts", {"platform": "trae", "alias": "自己的号", "status": "active",
+                                        "credential_ref": security.encrypt(json.dumps({"token": "t", "device_id": DEVICE})),
+                                        "created_at": db.now(), "credential_issued_at": db.now()})
+    flow = login_service.build_flow("trae", {"device_id": DEVICE}, account_id=account_id, alias="自己的号")
+    try:
+        assert flow.device_id == DEVICE and DEVICE not in flow.hint
+    finally:
+        flow.close()
 
 
 def test_login_api_pasted_callback_and_cancel(client, monkeypatch):

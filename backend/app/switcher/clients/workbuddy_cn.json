@@ -12,6 +12,7 @@
   },
   "process": ["WorkBuddy.exe", "WorkBuddy-app.exe", "WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "CodeBuddy.exe"],
   "files": ["workbuddy-desktop.info"],
+  "snapshot_files": ["workbuddy-desktop.info"],
   "residue": ["workbuddy-desktop.info.logged-out"],
   "probe": {"method": "workbuddy_auth", "timeout": 10},
   "verify": {"method": "workbuddy_snapshot", "timeout": 30},

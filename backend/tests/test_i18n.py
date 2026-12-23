@@ -816,7 +816,6 @@ BACKEND_ORIGIN = {
     "没找到客户端的可执行文件，请手动打开客户端": "switcher/flow.py",
     "切换会关闭并重启客户端，请在面板确认后再提交": "switcher/flow.py",
     "当前登录与目标账号不一致": "switcher/flow.py",
-    "没有快照，且客户端里也没有这个账号档案：请先在客户端登录该账号并点「为当前账号建档」": "switcher/flow.py",
     "客户端当前没有可识别的登录会话，跳过回写账号槽": "switcher/flow.py",
     "校验通过：客户端当前登录的正是账号": "switcher/flow.py",
     "切换失败，已重启客户端；": "switcher/flow.py",
@@ -1167,6 +1166,9 @@ BACKEND_ORIGIN = {
     "凭据里没有 refresh_token，无法续期；请用浏览器登录或从本机客户端重新导入": "adapters/trae.py",
     "服务端拒绝了 refreshToken，请用浏览器登录重新获取": "adapters/trae.py",
     "签到成功（已回查确认）": "adapters/trae.py",
+    "OfficeAce 没有每日签到，只有订阅积分（只读）": "adapters/officeace.py",
+    "今日已签到（双端都已领）": "adapters/badazi.py",
+    "今日每日积分已到账（已领取）": "adapters/session_quota.py",
     "请求处理中，请勿重复操作": "adapters/workbuddy.py",
     "请求过于频繁": "adapters/workbuddy.py",
     "账号被限制": "adapters/workbuddy.py",
@@ -1504,7 +1506,7 @@ assert.strictEqual(t('未登记的中文'), '未登记的中文');              
 assert.strictEqual(t('Dashboard'), 'Dashboard');                                // 没有中文：原样
 assert.strictEqual(t('  取消  '), 'Cancel');                                    // 首尾空白不算
 assert.strictEqual(t('选择 演示1'), 'Select 演示1');                             // 动态部分不动
-assert.strictEqual(t('签到成功'), '签到成功');                                    // 样式要求前面有空格，不会误伤别的句子
+assert.strictEqual(t('签到成功'), 'Check-in succeeded');                         // F132 起作为状态标签整段可翻；带前缀的句子仍不误伤
 assert.strictEqual(
   t('余额取平台回读到的真实值，12/14 天有快照，其余沿用上一次（图上空心点）。两周内多了 40 分。'),
   "Balances are real values read back from the platform; snapshots cover 12/14 of the days (the rest carry over the previous one; hollow dots on the chart). Up 40 points in the last two weeks.");
@@ -1550,6 +1552,19 @@ assert.strictEqual(t('2026-12-25：1,234 积分过期 · 主号（500）、工�
 assert.strictEqual(t('登录态检查、签到、余额'), 'Session check, Check in, Balance');
 assert.strictEqual(t('登录失效、被渠道拦截（11-128）、账号没有填凭据这三种情况，改由本机已登录的客户端去签到。'),
   '登录失效、被渠道拦截（11-128）、账号没有填凭据这三种情况，改由本机已登录的客户端去签到。');
+// F132 每日签到状态面板（pages/checkins.js）：五态标签、概览卡、筛选汇总与真实失败原文
+assert.strictEqual(t('未成功'), 'Not successful');
+assert.strictEqual(t('未参与'), 'Not run');
+assert.strictEqual(t('签到成功'), 'Check-in succeeded');
+assert.strictEqual(t('本次得分'), 'Points gained');
+assert.strictEqual(t('查看尝试与诊断细节'), 'Show attempts & diagnostics');
+assert.strictEqual(t('账号停用'), 'Account disabled');
+assert.strictEqual(t('参与 3 个账号'), 'Participated: 3 account(s)');
+assert.strictEqual(t('筛选结果：4 个账号 · 成功 2 · 未成功 1 · 得分 +520'),
+  'Filtered: 4 account(s) · 2 succeeded · 1 failed · +520 points');
+assert.strictEqual(t('签到成功 +400 积分'), 'Check-in successful, +400 points');
+assert.strictEqual(t('当天没有签到记录'), 'No check-in record for this day');
+assert.strictEqual(t('OfficeAce 没有每日签到，只有订阅积分（只读）'), 'OfficeAce has no daily check-in, only subscription points (read-only)');
 """, "utf-8")
     out = subprocess.run([NODE, str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert out.returncode == 0, out.stderr

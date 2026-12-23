@@ -14,12 +14,15 @@ import os
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -36,6 +39,8 @@ from helpers import Fake, b64, jwt  # noqa: E402  放在设置环境变量之后
 TRAE_STATUS = ("POST", "/trae/api/v2/ug/checkin_credits/status")
 TRAE_CLAIM = ("POST", "/trae/api/v2/ug/checkin_credits/claim")
 TRAE_ENTITLE = ("POST", "/trae/api/v2/pay/user_current_entitlement_list")
+TRAE_EXCHANGE_PROOF = ("POST", "/trae/api/v3/oauth/ExchangeToken")
+TRAE_EXCHANGE_LEGACY = ("POST", "/cloudide/api/v3/trae/oauth/ExchangeToken")
 TRAE_CRED = {"token": "t1", "device_id": "1234567890123456"}
 UNCHECKED = {"code": 0, "checked_in": False, "credits": 200, "enable": True}
 CHECKED = {"code": 0, "checked_in": True, "credits": 0, "enable": True}
@@ -74,6 +79,31 @@ def test_trae_claim_codes(code, result):
     res = trae_adapter(fake).checkin()
     assert res.result == result
     assert res.session_valid is (result != "no_session")
+
+
+def test_trae_sibling_device_id_derives_and_skips_taken():
+    """一个真机码一天只能签一个账号：被占用时给别的账号同源衍生（前缀不动、末 4 位递增）。"""
+    base = "3357223577787019"
+    assert trae.sibling_device_id(base) == "3357223577787020"
+    # 已占用的 020 跳过，接着往后找
+    assert trae.sibling_device_id(base, ["3357223577787020"]) == "3357223577787021"
+    # 末 4 位回绕仍保持 12~20 位纯数字形态
+    assert trae.sibling_device_id("3357223577789999") == "3357223577780000"
+    # 非官方形态（hex / 太短 / 非数字）不衍生，交给登录流程照常报格式错误
+    assert trae.sibling_device_id("1942097ad2664caeb07cd7a4a6446a57") == ""
+    assert trae.sibling_device_id("abc") == ""
+
+
+def test_trae_new_device_keypair_is_p256_pem():
+    """衍生设备号在本机客户端里没有密钥：随账号生成一套 ECDSA P-256 密钥对用于 v3 DeviceProof。"""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    keys = trae.new_device_keypair()
+    priv = serialization.load_pem_private_key(keys["device_private_key"].encode("ascii"), password=None)
+    pub = serialization.load_pem_public_key(keys["device_public_key"].encode("ascii"))
+    assert isinstance(priv, ec.EllipticCurvePrivateKey) and priv.curve.name == "secp256r1"
+    assert pub.public_numbers() == priv.public_key().public_numbers()
 
 
 def test_trae_does_not_claim_when_already_checked_in():
@@ -147,6 +177,96 @@ def test_trae_4014_with_other_account_in_client_is_no_session(monkeypatch):
     res = adapter.checkin()
     assert (res.result, res.session_valid, res.code) == ("no_session", False, "4014")
     assert adapter.token == stale and "未开放" not in res.message
+
+
+def _ec_keypair():
+    key = ec.generate_private_key(ec.SECP256R1())
+    private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption()).decode()
+    public = key.public_key().public_bytes(serialization.Encoding.PEM,
+                                           serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    return private, public
+
+
+def test_trae_4014_refreshes_with_device_proof_and_claims_50(monkeypatch):
+    """4014 是鉴权失败：用设备私钥签 DeviceProof 走 v3 ExchangeToken 续期，回查确认后记 ok +50。"""
+    private, public = _ec_keypair()
+    monkeypatch.setattr(local, "trae_storage_files", lambda: [])
+    monkeypatch.setattr(local, "trae_device_keys", lambda did: {})
+    stale = jwt(data={"id": "u1"}, exp=int(time.time()) + 3600)
+    fake = Fake({TRAE_STATUS: [(200, {"code": 4014, "enable": False, "checked_in": False}),
+                               (200, {**UNCHECKED, "credits": 0}), (200, CHECKED)],
+                 TRAE_EXCHANGE_PROOF: [(200, {"Result": {"Token": "at-new", "RefreshToken": "rt-new"}})],
+                 TRAE_CLAIM: [(200, {"code": 0, "credits": 50})],
+                 TRAE_ENTITLE: [(200, ENTITLE)]})
+    adapter = trae_adapter(fake, token=stale, uid="u1", refresh_token="rt-old",
+                           device_id="1234567890123456", device_private_key=private,
+                           device_public_key=public, machine_id="m1")
+    res = adapter.checkin()
+    assert (res.result, res.gained_points, res.code) == ("ok", 50, "0")
+    assert res.detail["today_credits"] == 50
+    assert res.detail["credential_update"]["token"] == "at-new"
+    assert res.detail["credential_update"]["refresh_token"] == "rt-new"
+    assert fake.requests[1][1] == "api.trae.cn" and fake.requests[1][2] == TRAE_EXCHANGE_PROOF[1]
+    body = json.loads(fake.requests[1][4])
+    assert body["ClientID"] == "ono9krqynydwx5"
+    assert body["DeviceInfo"]["DeviceID"] == "1234567890123456"
+    assert body["DeviceInfo"]["MachineID"] == "m1"
+    assert body["DeviceInfo"]["PlatformCode"] == "IDE_PC"
+    proof = body["DeviceProof"]
+    canonical = "\n".join(["POST", TRAE_EXCHANGE_PROOF[1], body["ClientID"], "rt-old",
+                            str(proof["Timestamp"]), proof["Nonce"]])
+    serialization.load_pem_public_key(public.encode()).verify(
+        base64.b64decode(proof["Signature"]), canonical.encode(), ec.ECDSA(hashes.SHA256()))
+    assert fake.headers(1)["x-cloudide-token"] == ""
+    assert fake.headers(2)["authorization"] == "Cloud-IDE-JWT at-new"
+
+
+def test_trae_refresh_falls_back_to_local_device_keys(monkeypatch):
+    """旧凭据里没带设备私钥时，按 device_id 从本机 Trae 客户端 storage.json 找密钥来签。"""
+    private, public = _ec_keypair()
+    monkeypatch.setattr(local, "trae_storage_files", lambda: [])
+    monkeypatch.setattr(local, "trae_device_keys",
+                        lambda did: {"device_id": did, "device_private_key": private,
+                                     "device_public_key": public, "machine_id": "m-local"}
+                        if did == "1234567890123456" else {})
+    stale = jwt(data={"id": "u1"}, exp=int(time.time()) + 3600)
+    fake = Fake({TRAE_STATUS: [(200, {"code": 4014, "enable": False, "checked_in": False}),
+                               (200, CHECKED)],
+                 TRAE_EXCHANGE_PROOF: [(200, {"Result": {"Token": "at-local", "RefreshToken": "rt-local"}})],
+                 TRAE_ENTITLE: [(200, ENTITLE)]})
+    adapter = trae_adapter(fake, token=stale, uid="u1", refresh_token="rt-old")
+    res = adapter.checkin()
+    assert res.result == "already"
+    upd = adapter.credential_update
+    assert (upd["token"], upd["refresh_token"], upd["device_private_key"], upd["machine_id"]) == \
+        ("at-local", "rt-local", private.strip(), "m-local")
+    assert json.loads(fake.requests[1][4])["DeviceInfo"]["MachineID"] == "m-local"
+
+
+def test_trae_refresh_rejected_20101_is_no_session(monkeypatch):
+    """refreshToken 也失效（20101）时如实报登录失效，不能再说成未开放签到。"""
+    private, public = _ec_keypair()
+    monkeypatch.setattr(local, "trae_storage_files", lambda: [])
+    branch = {"ResponseMetadata": {"Error": {"Code": "20101",
+                                             "Message": "Token 无效：refresh token is invalid."}}}
+    fake = Fake({TRAE_STATUS: [(200, {"code": 4014, "enable": False, "checked_in": False})],
+                 TRAE_EXCHANGE_PROOF: [(401, branch)],
+                 TRAE_EXCHANGE_LEGACY: [(401, branch)]})
+    stale = jwt(data={"id": "u1"}, exp=int(time.time()) + 3600)
+    adapter = trae_adapter(fake, token=stale, uid="u1", refresh_token="rt-dead",
+                           device_id="1234567890123456", device_private_key=private,
+                           device_public_key=public, machine_id="m1")
+    res = adapter.checkin()
+    assert (res.result, res.session_valid, res.code) == ("no_session", False, "4014")
+    assert "自动续期被拒绝" in res.message and "未开放" not in res.message
+    assert fake.paths()[:3] == [TRAE_STATUS[1], TRAE_EXCHANGE_PROOF[1], TRAE_EXCHANGE_LEGACY[1]]
+
+
+def test_trae_probe_business_error_is_not_reported_ok():
+    fake = Fake({TRAE_STATUS: [(200, {"code": 5001, "checked_in": False, "enable": False, "message": "busy"})]})
+    res = trae_adapter(fake).probe()
+    assert (res.result, res.code) == ("failed", "5001")
 
 
 def test_trae_other_error_code_with_enable_false_is_failed_not_inactive():
@@ -739,6 +859,53 @@ def test_dumate_reads_encrypted_cookie_jar_from_local_client(tmp_path, monkeypat
     assert claim_headers["x-dumate-client-type"] == "desktop"
 
 
+def test_dumate_lists_and_imports_every_saved_profile(tmp_path, monkeypatch):
+    """客户端 auth.json 存了两个账号档案：scan/import 要列出非当前登录的第二个档案，凭据按 profile_uid 解密。"""
+    key = os.urandom(32)
+
+    def sealed(cookies):
+        iv = os.urandom(12)
+        blob = AESGCM(key).encrypt(iv, json.dumps(cookies).encode(), None)
+        return b64(iv + blob[-16:] + blob[:-16])
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    base = tmp_path / "qianfan-desktop-app"
+    base.mkdir()
+    (base / ".cookie-key").write_bytes(key)
+    first = [{"name": "BDUSS", "value": "first", "domain": ".baidu.com"},
+             {"name": "bce-user-info", "value": "\"csrf-a\"", "domain": "console.bce.baidu.com"}]
+    second = [{"name": "BDUSS", "value": "second", "domain": ".baidu.com"},
+              {"name": "bce-user-info", "value": "\"csrf-b\"", "domain": "console.bce.baidu.com"}]
+    (base / "auth.json").write_text(json.dumps({
+        "cookies": sealed(first),
+        "activeProfileId": "p-a",
+        "accountProfiles": [
+            {"profileId": "p-a", "bceAccountId": "uidA", "bceUserId": "uidA", "displayName": "主号",
+             "encryptedCookies": sealed(first)},
+            {"profileId": "p-b", "bceAccountId": "uidB", "bceUserId": "uidB", "displayName": "副号",
+             "encryptedCookies": sealed(second)},
+        ]}), encoding="utf-8")
+    items = local.scan("badazi")
+    assert [item["label"] for item in items] == ["百度搭子", "百度搭子（副号）"]
+    assert all(item["ready"] for item in items)
+    assert items[1]["source"] == f"{base}#uidB"
+    credential, edition, label = local.credential_for("badazi", items[1]["source"])
+    assert edition == "cn" and label == "百度搭子（副号）"
+    assert json.loads(credential) == {"local": True, "edition": "cn", "profile_uid": "uidB"}
+    assert local.read_dumate_cookies(profile_uid="uidB") == ("BDUSS=second; bce-user-info=\"csrf-b\"", "csrf-b")
+    assert local.read_dumate_cookies() == ("BDUSS=first; bce-user-info=\"csrf-a\"", "csrf-a")
+    # 面板上的账号昵称也要按档案取：带 profile_uid 的是副号，当前登录形状仍是主号
+    from app.services import account_identity
+    assert account_identity.username_of("badazi", credential) == "副号"
+    assert account_identity.username_of("badazi", json.dumps({"local": True, "edition": "cn"})) == "主号"
+    # 凭据走适配器：带 profile_uid 的 local 凭据读到的是副号档案的 Cookie
+    adapter = get_adapter("badazi", credential=credential, transport=Fake({}))
+    adapter.prepare()
+    assert "BDUSS=second" in adapter.cookie and adapter.csrf == "csrf-b"
+    with pytest.raises(local.LocalImportError):
+        local.read_dumate_cookies(profile_uid="uid-missing")
+
+
 def test_dumate_reads_device_id_and_channel_from_client_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     base = tmp_path / "qianfan-desktop-app"
@@ -1115,6 +1282,34 @@ def test_import_trae_decrypts_storage_and_finds_device_id(tmp_path):
     assert cred["edition"] == "cn" and cred["host"] == "https://api.trae.cn"
 
 
+def test_import_trae_reads_device_signing_keys(tmp_path):
+    private, public = _ec_keypair()
+    session = {"accessToken": "trae-token", "refreshToken": "trae-refresh", "host": "https://api.trae.cn"}
+    storage = {
+        local._TRAE_STORAGE_KEY: encrypt_icube(json.dumps(session), local._TRAE_HEADER),
+        "iCubeAuthInfo://icube-dc:1234567890123456": encrypt_icube(
+            json.dumps({"privateKeyPEM": private, "publicKeyPEM": public}), local._TRAE_HEADER),
+        "telemetry.machineId": "machine-1",
+    }
+    (tmp_path / "storage.json").write_text(json.dumps(storage), encoding="utf-8")
+    cred = local.read_trae(tmp_path / "storage.json")
+    assert cred["device_id"] == "1234567890123456"
+    assert (cred["device_private_key"], cred["device_public_key"], cred["machine_id"]) == \
+        (private.strip(), public.strip(), "machine-1")
+
+
+def test_trae_device_keys_finds_key_by_device_id(tmp_path, monkeypatch):
+    private, public = _ec_keypair()
+    storage = {"iCubeAuthInfo://icube-dc:1234567890123456": encrypt_icube(
+        json.dumps({"privateKeyPEM": private, "publicKeyPEM": public}), local._TRAE_HEADER)}
+    path = tmp_path / "storage.json"
+    path.write_text(json.dumps(storage), encoding="utf-8")
+    monkeypatch.setattr(local, "_trae_storage_files", lambda: [path])
+    found = local.trae_device_keys("1234567890123456")
+    assert (found["device_public_key"], found["device_id"]) == (public.strip(), "1234567890123456")
+    assert local.trae_device_keys("9999999999999999") == {}
+
+
 def test_import_trae_reads_account_username(tmp_path):
     session = {"accessToken": "trae-token", "host": "https://api.trae.cn",
                "account": {"username": "最好的权威157", "email": ""}}
@@ -1259,6 +1454,101 @@ def test_import_doubao_work_reports_empty_profile(tmp_path):
     conn.commit()
     conn.close()
     with pytest.raises(local.LocalImportError, match="没有找到登录后的会话 Cookie"):
+        local.read_doubao_work(profile)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
+def test_doubao_work_lists_every_profile_with_its_account(tmp_path, monkeypatch):
+    """豆包工作多配置（Default / Profile 2 …）：扫描按配置逐个列出账号名、uid 与是否当前激活。"""
+    key = os.urandom(32)
+    user_data = tmp_path / "DoubaoWork" / "User Data"
+    profiles = {"Default": ("测飞的企鹅150", "user_VsDVNZo7nE", "4145634057916876", "s-150"),
+                "Profile 2": ("最好的权威157", "536831148", "749227367479018", "s-157")}
+    for name, (_dn, _un, _uid, value) in profiles.items():
+        (user_data / name / "Network").mkdir(parents=True)
+        conn = __import__("sqlite3").connect(str(user_data / name / "Network" / "Cookies"))
+        conn.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER)")
+        conn.execute("INSERT INTO cookies VALUES (?,?,?,?,?)",
+                     (".doubao.com", "sessionid", "", _chromium_v10(key, value, ".doubao.com"), 0))
+        conn.commit()
+        conn.close()
+    (user_data / "Local State").write_text(json.dumps({
+        "os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(key))},
+        "profile": {"last_used": "Profile 2", "info_cache": {
+            name: {"name": name, "saman": {"display_name": dn, "user_name": un, "user_id": uid}}
+            for name, (dn, un, uid, _value) in profiles.items()}}}), encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    assert [p.name for p in local.doubao_work_profiles()] == ["Default", "Profile 2"]
+    items = local.scan("doubao")
+    assert [(i["ready"], i["label"]) for i in items] == [
+        (True, "豆包工作（测飞的企鹅150）"), (True, "豆包工作（最好的权威157）")]
+    assert "uid 4145634057916876" in items[0]["note"]
+    assert "uid 749227367479018" in items[1]["note"] and "客户端当前激活配置" in items[1]["note"]
+    assert "s-157" not in json.dumps(items)           # 扫描结果里不带 Cookie 值
+    first, _edition, _label = local.credential_for("doubao", items[1]["source"])
+    assert json.loads(first)["username"] == "最好的权威157"
+    assert "sessionid=s-157" in json.loads(first)["cookie"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
+def test_read_doubao_work_falls_back_to_linked_profile_when_active_is_locked(tmp_path, monkeypatch):
+    """当前激活配置的 Cookie 库被客户端独占（PermissionError）：改用同账号内嵌配置（aha）里的那一份。"""
+    key = os.urandom(32)
+    user_data = tmp_path / "DoubaoWork" / "User Data"
+    owner = user_data / "Profile 2"
+    linked = user_data / "aha" / "users" / "57e6a571" / "profile_ai_explorer"
+    for profile, value in ((owner, "s-owner"), (linked, "s-linked")):
+        (profile / "Network").mkdir(parents=True)
+        conn = __import__("sqlite3").connect(str(profile / "Network" / "Cookies"))
+        conn.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER)")
+        conn.execute("INSERT INTO cookies VALUES (?,?,?,?,?)",
+                     (".doubao.com", "sessionid", "", _chromium_v10(key, value, ".doubao.com"), 0))
+        conn.commit()
+        conn.close()
+    saman = {"display_name": "最好的权威157", "user_name": "536831148", "user_id": "749227367479018"}
+    (user_data / "Local State").write_text(json.dumps({
+        "os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(key))},
+        "profile": {"last_used": "Profile 2", "info_cache": {
+            "Profile 2": {"name": "最好的权威157", "saman": saman},
+            "aha\\users\\57e6a571\\profile_ai_explorer": {"name": "最好的权威157", "saman": saman}}}}),
+        encoding="utf-8")
+    real_rows = local._doubao_work_store_rows
+
+    def locked_owner(store):
+        if Path(store) == owner:
+            raise PermissionError(13, "used by another process")
+        return real_rows(store)
+
+    monkeypatch.setattr(local, "_doubao_work_store_rows", locked_owner)
+    cred = local.read_doubao_work(owner)
+    assert cred["_label"] == "豆包工作（最好的权威157）" and cred["username"] == "最好的权威157"
+    assert "sessionid=s-linked" in cred["cookie"] and "s-owner" not in cred["cookie"]
+    assert "被客户端占用" in cred["_note"] and "profile_ai_explorer" in cred["_note"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI 只在 Windows 上可用")
+def test_read_doubao_work_explains_locked_profile_without_linked_copy(tmp_path, monkeypatch):
+    """整份账号都没有可读副本时，报清楚是客户端独占占用、该怎么解，而不是底层的 PermissionError。"""
+    key = os.urandom(32)
+    user_data = tmp_path / "DoubaoWork" / "User Data"
+    profile = user_data / "Profile 2"
+    (profile / "Network").mkdir(parents=True)
+    conn = __import__("sqlite3").connect(str(profile / "Network" / "Cookies"))
+    conn.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER)")
+    conn.commit()
+    conn.close()
+    (user_data / "Local State").write_text(json.dumps({
+        "os_crypt": {"encrypted_key": b64(b"DPAPI" + dpapi_protect(key))},
+        "profile": {"last_used": "Profile 2", "info_cache": {
+            "Profile 2": {"saman": {"display_name": "最好的权威157", "user_id": "749227367479018"}}}}}),
+        encoding="utf-8")
+
+    def locked(_store):
+        raise PermissionError(13, "used by another process")
+
+    monkeypatch.setattr(local, "_doubao_work_store_rows", locked)
+    with pytest.raises(local.LocalImportError, match="独占"):
         local.read_doubao_work(profile)
 
 

@@ -1,0 +1,35 @@
+{
+  "key": "xiaohuanxiong_cn",
+  "name": "商汤小浣熊桌面客户端",
+  "edition": "cn",
+  "platforms": [
+    "xiaohuanxiong"
+  ],
+  "layout": "authfile",
+  "data_dir": "%USERPROFILE%\\.office-raccoon\\agent\\config",
+  "exe": {
+    "win": [
+      "C:\\Program Files\\@raccoonoffice-desktop\\商汤小浣熊.exe"
+    ]
+  },
+  "process": [
+    "商汤小浣熊.exe"
+  ],
+  "files": [
+    "auth.json"
+  ],
+  "snapshot_files": [
+    "auth.json"
+  ],
+  "residue": [],
+  "probe": {
+    "method": "raccoon_auth",
+    "timeout": 10
+  },
+  "verify": {
+    "method": "raccoon_auth",
+    "timeout": 20
+  },
+  "verify_note": "登录态文件是 ~/.office-raccoon/agent/config/auth.json（access_token + office_identity）；已支持 raccoon_auth 探测：读 access_token（JWT）的 sub 作为 uid，切换后重读 auth.json 比对目标 uid",
+  "reference": "本机 商汤小浣熊 1.3.6（C:\\Program Files\\@raccoonoffice-desktop）；auth.json 格式见 adapters/local.py read_raccoon_desktop（2026-12-23）；raccoon_auth 探测见 switcher/identity.py _raccoon"
+}

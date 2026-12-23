@@ -162,6 +162,49 @@ def trend(account_id: int | None = None, days: int = 30) -> dict:
     }
 
 
+def hourly(day: str | None = None, account_id: int | None = None) -> dict:
+    """「一天以内」的签到积分按小时分桶（F133）：默认今天 0–23 时，每小时一个桶。
+
+    与 trend 的按天口径（_daily_sums 按 substr(ts, 1, 10) 分组）互补：天粒度看不出一天里
+    什么时候签到的，所以「一天以内」改按小时算——每个桶给获得 / 消耗 / 笔数，签到
+    （reason = signin / checkin）单独再给一份签到得分与笔数；没有流水的时段补 0，
+    24 个桶总是齐的（空数据也能画出坐标轴与 0）。
+    account_id 为空是全站（与 _daily_sums 同口径），传了只看该账号。
+    """
+    base = config.today()
+    if day:
+        base = date.fromisoformat(str(day)[:10])
+    date_str = base.isoformat()
+    # ts 形如 2026-12-23T00:22:29（历史上也有用空格分隔的），小时位都是第 12–13 个字符
+    rows = db.all(
+        "SELECT substr(ts, 12, 2) AS hour, COUNT(*) AS n, "
+        "       SUM(CASE WHEN change > 0 THEN change ELSE 0 END) AS gained, "
+        "       SUM(CASE WHEN change < 0 THEN -change ELSE 0 END) AS spent, "
+        "       SUM(CASE WHEN change > 0 AND reason IN ('signin', 'checkin') THEN change ELSE 0 END) AS signin_gained, "
+        "       SUM(CASE WHEN reason IN ('signin', 'checkin') THEN 1 ELSE 0 END) AS signin_count "
+        "FROM point_ledgers WHERE substr(ts, 1, 10) = ? AND (? IS NULL OR account_id = ?) "
+        "GROUP BY hour", (date_str, account_id, account_id))
+    by_hour = {str(r["hour"]): r for r in rows}
+    hours = []
+    for h in range(24):
+        r = by_hour.get(f"{h:02d}")
+        hours.append({
+            "hour": h, "label": f"{h:02d}:00",
+            "gained": int((r["gained"] if r else 0) or 0),
+            "spent": int((r["spent"] if r else 0) or 0),
+            "count": int((r["n"] if r else 0) or 0),
+            "signin_gained": int((r["signin_gained"] if r else 0) or 0),
+            "signin_count": int((r["signin_count"] if r else 0) or 0),
+        })
+    total = {key: sum(b[key] for b in hours)
+             for key in ("gained", "spent", "count", "signin_gained", "signin_count")}
+    total["active_hours"] = sum(1 for b in hours if b["count"])
+    peak = max(hours, key=lambda b: (b["signin_gained"], b["gained"]))
+    return {"date": date_str, "account_id": account_id, "granularity": "hour", "hours": hours,
+            "total": total, "peak_hour": peak["hour"] if peak["signin_gained"] else None,
+            "empty": total["count"] == 0}
+
+
 def account_stats(accounts: list[int], window: list[str], by_account: dict[int, dict[str, int]]) -> list[dict]:
     """余额趋势的按账号明细（只读）：窗口内每账号一个条目。"""
     if not accounts:

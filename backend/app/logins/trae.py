@@ -5,7 +5,9 @@
   2. 浏览器打开授权链接，用户登录后页面跳回 http://127.0.0.1:<端口>/authorize?refreshToken=…&userJwt=…&userInfo=…
   3. 回调里没有 accessToken 时，用 refreshToken 到 ExchangeToken 换一个
 浏览器和 aiControl 不在同一台机器时回调到不了本机：把地址栏里那条链接粘回来也一样。
-设备号必须是装过 Trae 客户端的机器上注册过的真实号：OAuth 登录不会注册设备，编出来的号签到必被拒（9074）。
+设备号要用装过 Trae 客户端的机器上注册过的真实号（OAuth 登录不会注册设备，随机号签到必被拒 9074）。
+一个真机码一天只能签一个账号：同一个真机码已被别的账号占用时，由 login_service 用
+trae.sibling_device_id 同源衍生一个并配独立设备密钥（做法参考 xiaoyinge/trae-signin-gui，仅借鉴设计）。
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
+from ..adapters import local
 from ..adapters.credentials import jwt_exp
 from ..adapters.http import JsonClient, NetworkError
 from ..adapters.trae import CLIENT_ID, TokenRejected, exchange_token
@@ -75,6 +78,25 @@ def parse_callback(url: str) -> dict:
             "nickname": str(user_info.get("ScreenName") or "")}
 
 
+def _credential(info: dict, device_id: str, material: dict | None = None) -> dict:
+    """写进账号的凭据；回调里带着的昵称 / uid 一并存下，面板才认得出是哪个账号（不回退成别名）。
+
+    material 是这台"设备"的密钥材料（device_private_key / device_public_key / machine_id）：
+    设备号是本机客户端真机码时沿用客户端的，衍生的独立设备号由 login_service 生成一套随账号保存。
+    """
+    cred = {"token": info["accessToken"], "refresh_token": info["refreshToken"],
+            "device_id": device_id, "edition": "cn",
+            "expires_at": jwt_exp(info["accessToken"])}
+    for key in ("device_private_key", "device_public_key", "machine_id"):
+        if (material or {}).get(key):
+            cred[key] = material[key]
+    if info["nickname"]:
+        cred["username"] = info["nickname"]
+    if info["uid"]:
+        cred["uid"] = info["uid"]
+    return cred
+
+
 class _CallbackHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.path.startswith(CALLBACK_PATH):
@@ -96,9 +118,11 @@ class _CallbackHandler(BaseHTTPRequestHandler):
 class TraeLoginFlow(LoginFlow):
     platform, kind = "trae", "oauth"
 
-    def __init__(self, device_id: str, transport=None, open_browser=None, wait: int = 300):
+    def __init__(self, device_id: str, transport=None, open_browser=None, wait: int = 300,
+                 device_material: dict | None = None):
         super().__init__(wait)
         self.device_id = (device_id or "").strip()
+        self.device_material = dict(device_material or {})   # 随账号保存的设备密钥材料（可为空）
         self.http = JsonClient(transport)
         self._open = open_browser        # 测试里换成空函数；None 表示真的打开系统浏览器
         self._server = None
@@ -141,13 +165,13 @@ class TraeLoginFlow(LoginFlow):
         self.close()
         return {"status": OK, "message": "登录成功",
                 "label": info["nickname"] or info["uid"] or None,
-                "credential": {"token": info["accessToken"], "refresh_token": info["refreshToken"],
-                               "device_id": self.device_id, "edition": "cn",
-                               "expires_at": jwt_exp(info["accessToken"])}}
+                "credential": _credential(info, self.device_id, self.device_material)}
 
     def _exchange(self, refresh_token: str, uid: str) -> dict:
         try:
-            return exchange_token(self.http, refresh_token, uid)
+            # 设备号对应的设备私钥在本机 Trae 客户端里时，续期走新版 v3 设备证明；没有就退回旧端点
+            device = local.trae_device_keys(self.device_id) or None
+            return exchange_token(self.http, refresh_token, uid, device=device)
         except NetworkError as e:
             raise LoginError(f"登录已成功，但换取 accessToken 时网络不通（{e}）；请稍后点「测试」重试") from None
 

@@ -35,6 +35,8 @@ a = Analysis(
         # 任务体系：动作入口、成长中心设置、按账号的执行锁；积分中心的快照 / 趋势 / 待办；
         # 自定义平台与加密备份由面板按需调用，同样列出来防漏
         "app.services.runner", "app.services.growth_policy", "app.services.locks", "app.services.credit_service",
+        # F132 每日签到状态面板：按日期聚合签到记录（api.checkins 调用）
+        "app.services.checkin_board",
         "app.services.custom_service", "app.services.backup_service", "app.services.proxy_service",
         # F02 补 本地抓包代理（MITM）与它的接口：按需由面板调用
         "app.services.capture_proxy", "app.api.capture",
