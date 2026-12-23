@@ -158,6 +158,9 @@ def expiry_risk(a) -> int | None:
 # 满 15 天就主动换一次，让刷新令牌始终保持在年轻状态。每 6 小时巡视一遍。
 DEFAULT_RENEW_AGE_DAYS = 15
 DEFAULT_PATROL_HOURS = 6
+# F125：续期令牌自己的寿命进窗口就提前续（借鉴 wb2api 的 keepalive_refresh_window=168h）。
+# WorkBuddy 发的是 30 天的 Offline 令牌；只看"凭据写入满 15 天"会漏掉刚导入但令牌快过期的情况。
+DEFAULT_REFRESH_WINDOW_DAYS = 7
 
 
 def credential_age_days(a, now=None) -> float | None:
@@ -179,8 +182,34 @@ def credential_age_days(a, now=None) -> float | None:
     return round(max(0.0, (current - started).total_seconds() / 86400), 2)
 
 
-def renew_candidates(age_days: int = DEFAULT_RENEW_AGE_DAYS, now=None) -> list[dict]:
-    """该主动续期的账号：启用中、有凭据、凭据里带续期令牌、不归客户端管、且满 N 天。"""
+def _refresh_window_days(window_days: int | None = None) -> int:
+    if window_days is not None:
+        return max(int(window_days), 0)
+    try:
+        from . import settings as _settings
+        return max(int(_settings.get("credential_refresh_window_days") or 0), 0)
+    except Exception:
+        return DEFAULT_REFRESH_WINDOW_DAYS
+
+
+def _in_refresh_window(cred: dict, now, window_days: int) -> bool:
+    """续期令牌的 JWT exp 落在窗口内：再不续，令牌本身就过期，账号只能重新登录。"""
+    if window_days <= 0:
+        return False
+    exp = _refresh_expiry(cred)
+    if not exp:
+        return False
+    return exp - float((now or config.now()).timestamp()) <= window_days * 86400
+
+
+def renew_candidates(age_days: int = DEFAULT_RENEW_AGE_DAYS, now=None,
+                     window_days: int | None = None) -> list[dict]:
+    """该主动续期的账号：启用中、有凭据、凭据里带续期令牌、不归客户端管，且满足任一条：
+
+    - 凭据写入满 N 天（F16 的令牌年龄）；
+    - 续期令牌自己的到期时间进入窗口（F125，默认 7 天）——刚导入/刚登录的老令牌也会被提前续掉。
+    """
+    window = _refresh_window_days(window_days)
     out = []
     for a in db.all("SELECT * FROM accounts WHERE status = 'active' AND credential_ref != '' ORDER BY id"):
         if not channel_service.refresh_allowed_for(a):
@@ -189,9 +218,11 @@ def renew_candidates(age_days: int = DEFAULT_RENEW_AGE_DAYS, now=None) -> list[d
         if not cred or not _can_refresh(cred):
             continue                      # 没有续期令牌 / 不支持续期
         age = credential_age_days(a, now)
-        if age is None or age < age_days:
+        due_window = _in_refresh_window(cred, now, window)
+        if not due_window and (age is None or age < age_days):
             continue
-        out.append({"id": a["id"], "alias": a["alias"], "platform": a["platform"], "age_days": age})
+        out.append({"id": a["id"], "alias": a["alias"], "platform": a["platform"], "age_days": age,
+                    "refresh_window": due_window})
     return out
 
 
@@ -212,3 +243,35 @@ def patrol(age_days: int = DEFAULT_RENEW_AGE_DAYS, do_refresh: bool = True) -> d
         result["renewed" if ok else "failed"] += 1
         result["items"].append({**item, "ok": ok, "message": out.get("message", ""), "code": out.get("code", "")})
     return result
+
+
+def audit(now=None, window_days: int | None = None) -> dict:
+    """登录态体检（照 wb2api 的 auth-audit 口径）：待重登 / 续期令牌 ≤N 天 / ≤3 天 / 快过期总数。
+
+    待重登 = 已经失效（status=expired）或根本没有凭据的账号；≤N 天 = 续期令牌进窗口但还没续的。
+    只统计，不改状态；给凭据巡视的日志与排错用。
+    """
+    window = _refresh_window_days(window_days)
+    urgent = min(3, window) if window else 3
+    out = {"reauth": 0, "expired": 0, "renew_soon": 0, "urgent": 0, "window_days": window, "items": []}
+    current = now or config.now()
+    for a in db.all("SELECT * FROM accounts WHERE status != 'deleted' ORDER BY id"):
+        cred = _load(a)
+        if a["status"] == "expired" or not cred:
+            out["reauth"] += 1
+            if a["status"] == "expired":
+                out["expired"] += 1
+            out["items"].append({"id": a["id"], "alias": a["alias"], "platform": a["platform"], "kind": "reauth"})
+            continue
+        exp = _refresh_expiry(cred)
+        if not exp:
+            continue
+        days = (exp - float(current.timestamp())) / 86400
+        if window and days <= window:
+            out["renew_soon"] += 1
+            if days <= urgent:
+                out["urgent"] += 1
+            out["items"].append({"id": a["id"], "alias": a["alias"], "platform": a["platform"],
+                                  "kind": "urgent" if days <= urgent else "soon", "days_left": round(days, 1)})
+    return out
+

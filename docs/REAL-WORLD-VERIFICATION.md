@@ -856,6 +856,14 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
 
 - 2026-12-23 第七十轮 客户端账号切换自动建档（Trae CN / WorkBuddy CN）真实切换：8123 重启（PID 33008）后走 `POST /api/switcher/switch`。① Trae CN：`#47→#30` ok（1.2s，precheck「自动建档：已用账号库里账号 #30 的凭据按客户端格式自动合成账号 2328120646465818 的快照」+ backup「#47 自动建档为它的快照」+ verify ok）；切回 `#30→#47` 首次 stop 被拒（`procs.quit` 16 秒窗口内 Trae 没退干净，重试即 ok）；再往返 `#47→#30→#47` 各 ok（21.9s / 25.3s）。客户端接受证据：storage.json 被客户端重写（20,831 B），解密 userId=2328120646465818 / username=最好的权威157 / token 与 #30 凭据一致，且客户端自己算出 uidFusionInfo.businessUid=749227367479018；切回后 userId=3675042082466132、businessUid=4145634057916876。② WorkBuddy CN：`#33→#49` ok（0.1s），auth 文件被客户端重写（9,935 B，account.uid=b1439e8b-…），客户端自己把 `storage/skeleton/account-snapshot.json` 的 primary.uid 改成 b1439e8b-…；切回 `#49→#33` ok（11.9s），skeleton 回到 2d0e117c-…，客户端自行续期了令牌（expiresAt 1800459584798）。③ 其它客户端：`xiaohuanxiong_cn` / `badazi_cn` 的 auth 文件 sha256 前缀与改动前一致（bb8c11c2e11e3afc / fd1a49ad4eb842bb），快照槽不变；验证后 Trae / WorkBuddy 已关闭。④ 测试：test_switcher 63 passed（+8）；全量 1850 passed / 1 failed（环境项 `test_deploy_template`）。未验证：面板浏览器里逐项点击；国际版客户端（本机无第二账号）；跨机器还原。原件备份 `runs/switch-auto/backup/*.before-20261223-232141.bak`，完整记录 `runs/switch-auto/verification-summary.md`。
 
+### 第七十三轮（2026-12-24）：WorkBuddy 登录态复用外部工具会话（#49 恢复）
+
+- 环境：本机 8123（uvicorn 主目录 dev）、wb2api 7863（v2026.12.23.2316）。
+- 事实：00:07–00:11 aiControl 与 wb2api 的 #49 令牌同时被服务端撤销（`invalid_token; Session has been revoked, please login again`）；00:12 在 wb2api 面板重新 OAuth 登录后会话 sid `20d09698` 可用（access exp 01-21，refresh exp 01-23）。
+- 操作：`python -m app.cli adopt 49 --file <wb2api 导出文件>`（worktree `feat/workbuddy-session-persist`）→ ok：账号 #49 active、`workbuddy_cn` 快照回写成功；`settings.workbuddy_auth_dirs=C:\code\wb2api\auths`。
+- 验证：8123 重启 PID 5688；`POST /api/accounts/49/probe` → ok「登录态正常，今日已签到」points 8607；`POST /api/accounts/33/probe` → ok points 3760；`GET /api/accounts` 两者 active。
+- 未验证：wb2api keepalive 续期后是否立即写回 `auths` 文件（决定 aiControl 下次 401 能否自动再收编，否则走浏览器授权入口）；未合并主目录。
+
 ## 记录模板
 
 ```

@@ -1285,3 +1285,134 @@ def test_switch_workbuddy_target_already_live_skips_restore(tmp_path, monkeypatc
     assert result["ok"] is True, result
     assert called == []
     assert any(step["stage"] == "restore" and "无需还原" in step["message"] for step in result["steps"])
+
+# ---------------------------------------------------------------- F125 外部登录态复用（wb2api auths）
+
+def _wb2api_file(folder: Path, uid: str, access: str, refresh: str) -> Path:
+    """wb2api 的 auths/workbuddy-<uid>.json 形状：account + auth，明文令牌。"""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"workbuddy-{uid}.json"
+    path.write_text(json.dumps({"account": {"uid": uid, "nickname": "如约而至", "enterpriseId": ""},
+                                "auth": {"accessToken": access, "refreshToken": refresh, "domain": "www.workbuddy.cn",
+                                         "expiresAt": 1900000500, "realm": "cn"}}, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_recover_snapshot_reuses_live_external_auth_file(tmp_path, monkeypatch):
+    """快照与账号库凭据都被服务端拒：改用外部工具（wb2api）同 uid 还活着的登录态，写回快照与账号库。"""
+    from app import security
+    from app.channels import keys
+    monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
+    key = "workbuddy_cn"
+    shutil.rmtree(profiles.root_for(key), ignore_errors=True)
+    init_db()
+    live = tmp_path / "auth"
+    uid = "b1439e8b-6940-426f-8c55-2a43dd0f9461"
+    _wb_live(live, uid, "token-dead", _WB_SECRET)
+    profiles.save(key, uid, live, meta={"probed_uid": uid}, snapshot_files=["workbuddy-desktop.info"])
+    account_id, _ = _wb_account(uid)
+    spec = _wb_spec(live)
+    ext = tmp_path / "wb2api-auths"
+    access = _jwt_token({"sub": uid, "sid": "sess-ext", "session_state": "sess-ext", "exp": 1900000400})
+    refresh = _jwt_token({"sub": uid, "jti": "r-ext", "exp": 1910000400})
+    _wb2api_file(ext, uid, access, refresh)
+    monkeypatch.setattr(renew, "external_auth_dirs", lambda extra=None: [ext])
+    monkeypatch.setattr(renew, "_probe_external", lambda cred, post=None: True)
+    monkeypatch.setattr(renew, "_post_refresh", lambda domain, rt, ent="": _Reply(401))
+    monkeypatch.setattr(renew, "_browser_login",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("外部登录态有效时不该去开浏览器")))
+    got = renew.recover_snapshot(key, uid, spec)
+    assert got["ok"] is True and "外部" in got["message"], got
+    out = json.loads({f["path"]: f["data"] for f in profiles.read(key, uid)}["workbuddy-desktop.info"])
+    assert keys.open_field(out["auth"]["accessToken"], _WB_SECRET) == access
+    assert keys.open_field(out["auth"]["refreshToken"], _WB_SECRET) == refresh
+    assert profiles.read_meta(key, uid).get("recovered_from") == "external"
+    row = db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))
+    db_cred = json.loads(security.decrypt(row["credential_ref"]))
+    assert db_cred["accessToken"] == access and db_cred["refreshToken"] == refresh
+
+
+def test_recover_snapshot_ignores_revoked_external_auth(tmp_path, monkeypatch):
+    """外部登录态也被服务端拒：跳过它，继续走浏览器授权兜底，不拿死令牌覆盖。"""
+    monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
+    key = "workbuddy_cn"
+    shutil.rmtree(profiles.root_for(key), ignore_errors=True)
+    init_db()
+    live = tmp_path / "auth"
+    uid = "b1439e8b-6940-426f-8c55-2a43dd0f9461"
+    _wb_live(live, uid, "token-dead", _WB_SECRET)
+    profiles.save(key, uid, live, meta={"probed_uid": uid}, snapshot_files=["workbuddy-desktop.info"])
+    before = {f["path"]: f["data"] for f in profiles.read(key, uid)}
+    ext = tmp_path / "wb2api-auths"
+    _wb2api_file(ext, uid, _jwt_token({"sub": uid, "exp": 1900000400}), _jwt_token({"sub": uid, "exp": 1910000400}))
+    monkeypatch.setattr(renew, "external_auth_dirs", lambda extra=None: [ext])
+    monkeypatch.setattr(renew, "_probe_external", lambda cred, post=None: False)
+    browser_calls = []
+    monkeypatch.setattr(renew, "_browser_login",
+                        lambda edition, host, wait, flow_factory=None: browser_calls.append(1)
+                        or {"status": "failed", "message": "假浏览器没有该账号的登录态"})
+    got = renew.recover_from_external(key, uid, _wb_spec(live))
+    assert got["ok"] is False and "拒绝" in got["message"], got
+    assert {f["path"]: f["data"] for f in profiles.read(key, uid)} == before
+
+
+def test_adopt_account_imports_external_session_into_db_and_snapshot(tmp_path, monkeypatch):
+    """cli adopt：把 wb2api 的有效登录态收编进账号库与目标快照（只改 aiControl 自己的数据）。"""
+    from app import security
+    from app.channels import keys
+    monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
+    key = "workbuddy_cn"
+    shutil.rmtree(profiles.root_for(key), ignore_errors=True)
+    init_db()
+    live = tmp_path / "auth"
+    uid = "b1439e8b-6940-426f-8c55-2a43dd0f9461"
+    _wb_live(live, uid, "token-dead", _WB_SECRET)
+    profiles.save(key, uid, live, meta={"probed_uid": uid}, snapshot_files=["workbuddy-desktop.info"])
+    account_id, _ = _wb_account(uid)
+    sync.bind_account(account_id, key, uid)   # 快照与账号 #id 绑定（面板里是同一个账号）
+    db.update("accounts", account_id, {"status": "expired"})
+    access = _jwt_token({"sub": uid, "sid": "sess-ext2", "session_state": "sess-ext2", "exp": 1900000400})
+    refresh = _jwt_token({"sub": uid, "jti": "r-ext2", "exp": 1910000400})
+    source = tmp_path / "export.json"
+    source.write_text(json.dumps({"accessToken": access, "refreshToken": refresh, "domain": "www.workbuddy.cn",
+                                  "uid": uid, "nickname": "如约而至", "expiresAt": 1900000400}), encoding="utf-8")
+    monkeypatch.setattr(renew, "_probe_external", lambda cred, post=None: True)
+    got = renew.adopt_account(account_id, source=str(source))
+    assert got["ok"] is True and got["uid"] == uid, got
+    assert "accessToken" not in json.dumps(got) and access not in json.dumps(got)   # 摘要里不带令牌
+    row = db.one("SELECT status, credential_ref FROM accounts WHERE id = ?", (account_id,))
+    assert row["status"] == "active"
+    cred = json.loads(security.decrypt(row["credential_ref"]))
+    assert cred["accessToken"] == access and cred["refreshToken"] == refresh
+    assert cred["externalSession"]["source"] == "export.json"      # 标记为外部工具托管的会话
+    assert renew.externally_managed(cred) is True
+    out = json.loads({f["path"]: f["data"] for f in profiles.read(key, uid)}["workbuddy-desktop.info"])
+    assert keys.open_field(out["auth"]["accessToken"], _WB_SECRET) == access
+
+
+def test_adopt_account_refuses_dead_session_and_other_uid(tmp_path, monkeypatch):
+    """探测已失效、或 uid 对不上：都拒绝导入，账号库保持原样。"""
+    from app import security
+    monkeypatch.setenv("AICTRL_WB_ATREST_KEY", _WB_SECRET)
+    init_db()
+    uid = "b1439e8b-6940-426f-8c55-2a43dd0f9461"
+    other = "2d0e117c-2cf5-46a8-a4c7-3cc190b7c08b"
+    account_id, _ = _wb_account(uid)
+    before = db.one("SELECT credential_ref, status FROM accounts WHERE id = ?", (account_id,))["credential_ref"]
+    dead = tmp_path / "dead.json"
+    dead.write_text(json.dumps({"accessToken": _jwt_token({"sub": uid, "exp": 1900000400}),
+                                "refreshToken": _jwt_token({"sub": uid, "exp": 1910000400}),
+                                "domain": "www.workbuddy.cn", "uid": uid}), encoding="utf-8")
+    monkeypatch.setattr(renew, "_probe_external", lambda cred, post=None: False)
+    got = renew.adopt_account(account_id, source=str(dead))
+    assert got["ok"] is False and "拒绝" in got["message"], got
+    assert db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))["credential_ref"] == before
+    wrong = tmp_path / "wrong.json"
+    wrong.write_text(json.dumps({"accessToken": _jwt_token({"sub": other, "exp": 1900000400}),
+                                 "refreshToken": _jwt_token({"sub": other, "exp": 1910000400}),
+                                 "domain": "www.workbuddy.cn", "uid": other}), encoding="utf-8")
+    monkeypatch.setattr(renew, "_probe_external", lambda cred, post=None: True)
+    got = renew.adopt_account(account_id, source=str(wrong))
+    assert got["ok"] is False and "不是目标账号" in got["message"], got
+    assert db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))["credential_ref"] == before
+

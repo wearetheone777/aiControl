@@ -29,16 +29,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 
 import httpx
 
 from .. import db
-from ..adapters.credentials import jwt_exp, jwt_uid, pick
-from ..adapters.workbuddy import CLIENT_UA, REFRESH_PATH, SESSION_DEAD_MARKERS
+from ..adapters.credentials import jwt_exp, jwt_uid, pick, timestamp
+from ..adapters.workbuddy import CLIENT_UA, REFRESH_PATH, SESSION_DEAD_MARKERS, STATUS_PATHS
 from ..channels import keys
-from . import profiles
+from . import locator, profiles
 
 REFRESH_METHOD = "workbuddy_refresh"
 DEFAULT_DOMAIN = "www.workbuddy.cn"
@@ -50,6 +51,20 @@ RECOVER_BROWSER_WAIT = 15.0  # 自动恢复时等浏览器完成授权的最长�
 def enabled(spec: dict) -> bool:
     """这个客户端要不要走「切前续期 / 自动恢复 / 切后回写」。"""
     return str((spec or {}).get("refresh") or "") == REFRESH_METHOD
+
+
+def externally_managed(credential) -> bool:
+    """凭据是不是从外部工具收编来的会话（externalSession 标记）：是的话续期归外部工具。
+
+    照 §3.9「续期只能有一方」：wb2api 之类的工具正在用同一份登录态时，aiControl 只读复用、
+    不主动轮换 refreshToken（两边同时轮换会互相作废）；真失效了再走恢复链重新找登录态。
+    """
+    if isinstance(credential, str):
+        try:
+            credential = json.loads(credential or "{}")
+        except ValueError:
+            return False
+    return isinstance(credential, dict) and bool(credential.get("externalSession"))
 
 
 def auth_rel(spec: dict) -> str:
@@ -388,6 +403,195 @@ def recover_from_browser(key: str, uid: str, spec: dict, *, wait: float | None =
     return applied
 
 
+# ---------------------------------------------------------------- 外部登录态复用（F125）
+# 参考 wb2api（misakano7545/workbuddy2api-panel）：它把每个账号的 WorkBuddy 登录态按
+# auths/workbuddy-<uid>.json 落盘（accessToken / refreshToken / expiresAt / domain / realm），
+# 靠定时 keepalive 在 refreshToken 到期窗口内提前续期。两个工具走同一条 WorkBuddy OAuth 链路，
+# 同 uid 的有效会话可以互相复用：aiControl 自己的令牌被撤销/过期时，先从这些目录里找同账号
+# 还活着的登录态，找不到才走浏览器授权页。
+
+def external_auth_dirs(extra=None) -> list[Path]:
+    """可复用的外部 WorkBuddy 登录态目录：设置 workbuddy_auth_dirs（多个用 ; 分隔）+ 调用方给的目录。"""
+    raw_dirs = [str(item) for item in (extra or []) if item]
+    try:
+        from ..services import settings
+        raw_dirs.append(str(settings.get("workbuddy_auth_dirs") or ""))
+    except Exception:
+        pass
+    out, seen = [], set()
+    for raw in raw_dirs:
+        for part in raw.replace(";", os.pathsep).split(os.pathsep):
+            part = part.strip().strip('"')
+            if not part:
+                continue
+            try:
+                path = Path(part).expanduser().resolve()
+            except OSError:
+                continue
+            if path in seen or not path.is_dir():
+                continue
+            seen.add(path)
+            out.append(path)
+    return out
+
+
+def read_external_auth(path) -> dict | None:
+    """读一份外部 WorkBuddy 登录态：wb2api 的 auths JSON、导出的账号条目或客户端同构扁平 JSON 都认。"""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    auth = data.get("auth") if isinstance(data.get("auth"), dict) else data
+    account = data.get("account") if isinstance(data.get("account"), dict) else data
+    access = str(pick(auth, "accessToken", "access_token", "token") or "").strip()
+    refresh = str(pick(auth, "refreshToken", "refresh_token") or "").strip()
+    if not access:
+        return None
+    uid = str(pick(account, "uid", "userId") or jwt_uid(access) or "").strip()
+    expires = timestamp(pick(auth, "expiresAt", "expires_at")) or jwt_exp(access)
+    return {"accessToken": access, "refreshToken": refresh,
+            "domain": str(pick(auth, "domain") or "").strip().lower(), "uid": uid,
+            "enterpriseId": str(pick(account, "enterpriseId") or "").strip(),
+            "nickname": str(pick(account, "nickname", "name") or "").strip(),
+            "expiresAt": float(expires or 0), "path": str(path)}
+
+
+def find_external_auth(uid: str, dirs=None) -> dict | None:
+    """在外部目录里找目标 uid 的登录态：先看约定的 workbuddy-<uid>.json，再扫目录里的 JSON。"""
+    want = str(uid or "").strip()
+    if not want:
+        return None
+    for folder in external_auth_dirs(dirs):
+        named = folder / f"workbuddy-{want}.json"
+        candidates = [named] if named.is_file() else []
+        try:
+            candidates += [p for p in sorted(folder.glob("*.json")) if p != named]
+        except OSError:
+            continue
+        for path in candidates[:200]:
+            found = read_external_auth(path)
+            if found and found["uid"] == want and found["refreshToken"]:
+                return found
+    return None
+
+
+def _probe_external(cred: dict, post=None) -> bool:
+    """只读探测外部登录态是否还活着：查一次签到状态，2xx 且业务码为 0 才算有效（不写平台数据）。"""
+    from ..adapters import entries
+    domain = cred.get("domain") or DEFAULT_DOMAIN
+    edition = "intl" if domain.endswith("workbuddy.ai") else "cn"
+    endpoint = entries.entries_for("workbuddy", edition)[0].rstrip("/")
+    headers = {"Authorization": f"Bearer {cred.get('accessToken', '')}", "Accept": "application/json",
+               "Content-Type": "application/json", "User-Agent": CLIENT_UA, "X-Domain": domain}
+    if cred.get("uid"):
+        headers["X-User-Id"] = str(cred["uid"])
+    if cred.get("enterpriseId"):
+        headers["X-Enterprise-Id"] = str(cred["enterpriseId"])
+        headers["X-Tenant-Id"] = str(cred["enterpriseId"])
+    send = post or (lambda url, **kw: httpx.post(url, **kw))
+    try:
+        reply = send(endpoint + STATUS_PATHS[0], headers=headers, json={}, timeout=15.0)
+    except Exception:
+        return False
+    status = int(getattr(reply, "status_code", 0) or 0)
+    if not (200 <= status < 300):
+        return False
+    try:
+        body = reply.json()
+    except Exception:
+        return False
+    code = body.get("code") if isinstance(body, dict) else None
+    return code in (None, 0, "0")
+
+
+def recover_from_external(key: str, uid: str, spec: dict, *, dirs=None, probe=None) -> dict:
+    """快照与账号库都失效时，复用外部工具（如 wb2api auths 目录）里同 uid 的有效登录态。"""
+    found = find_external_auth(uid, dirs)
+    if not found:
+        return {"ok": False, "dead": True, "message": "没有找到可复用的外部 WorkBuddy 登录态"}
+    check = probe or _probe_external
+    if not check(found):
+        return {"ok": False, "dead": True,
+                "message": f"外部登录态（{Path(found['path']).name}）已被服务端拒绝"}
+    domain = found["domain"] or _snapshot_domain(key, uid, spec)
+    applied = _apply_to_snapshot(key, uid, spec, found["accessToken"], found["refreshToken"], domain,
+                                 expires_at=found["expiresAt"] or None, expect_uid=uid,
+                                 meta_extra={"recovered_from": "external", "renewed_at": db.now(),
+                                             "refresh_id": _jwt_id(found["refreshToken"])})
+    if not applied["ok"]:
+        return {"ok": False, "dead": False, "message": applied["message"]}
+    _save_account_tokens(key, uid, found["accessToken"], found["refreshToken"], domain, applied.get("expires_at"))
+    applied["message"] = (f"复用外部工具保存的登录态（{Path(found['path']).name}），已写回目标快照与账号库"
+                          f"（令牌有效至 {applied['until']}）")
+    return applied
+
+
+def adopt_account(account_id: int, *, source: str | None = None, uid: str | None = None,
+                  dirs=None, probe=None) -> dict:
+    """把外部工具里的 WorkBuddy 登录态收编进账号库（按账号 id），并同步到绑定的快照。
+
+    source 给了就只读那一份；没给就在 workbuddy_auth_dirs 里找同 uid 的。写入前先只读探测，
+    已失效的登录态不会被导入（返回 ok=False）。返回值不带任何令牌。
+    """
+    row = db.one("SELECT * FROM accounts WHERE id = ?", (int(account_id),))
+    if not row:
+        return {"ok": False, "message": f"账号 #{account_id} 不存在"}
+    want = str(uid or "").strip()
+    if not want:
+        for prof in db.all("SELECT uid FROM account_profiles WHERE account_id = ?", (int(account_id),)):
+            if str(prof["uid"] or "").strip():
+                want = str(prof["uid"]).strip()
+                break
+    if not want and row["credential_ref"]:
+        try:
+            from ..services import credential_service
+            cred = credential_service._load(row) or {}
+            inner = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
+            want = str(pick(cred, "uid") or pick(inner, "uid") or "").strip()
+        except Exception:
+            want = ""
+    found = read_external_auth(source) if source else find_external_auth(want, dirs)
+    if found is None:
+        return {"ok": False, "message": "没有找到可复用的外部 WorkBuddy 登录态（检查 --file 或设置 workbuddy_auth_dirs）"}
+    if not want:
+        want = found["uid"]
+    if found["uid"] and want and found["uid"] != want:
+        return {"ok": False, "message": f"外部登录态属于账号 {found['uid']}，不是目标账号 {want}，拒绝导入"}
+    if not found["refreshToken"]:
+        return {"ok": False, "message": "外部登录态里没有 refreshToken，导入后无法自动续期，未写入"}
+    check = probe or _probe_external
+    if not check(found):
+        return {"ok": False, "message": f"外部登录态（{Path(found['path']).name}）已被服务端拒绝，未写入"}
+    domain = found["domain"] or DEFAULT_DOMAIN
+    from ..services import checkin_service as cs
+    patch = {"accessToken": found["accessToken"], "refreshToken": found["refreshToken"], "domain": domain,
+             "uid": found["uid"] or want, "nickname": found["nickname"], "enterpriseId": found["enterpriseId"],
+             # 标记"从外部工具收编"：续期归外部工具，aiControl 只读复用、不抢轮换（见 externally_managed）
+             "externalSession": {"source": Path(found["path"]).name, "adopted_at": db.now()}}
+    if found["expiresAt"]:
+        patch["expiresAt"] = int(found["expiresAt"])
+    cs.save_credential(row, patch)
+    notes = []
+    for prof in db.all("SELECT client_key, uid FROM account_profiles WHERE account_id = ?", (int(account_id),)):
+        spec = locator.get(prof["client_key"]) or {}
+        if not enabled(spec):
+            continue
+        applied = _apply_to_snapshot(prof["client_key"], prof["uid"], spec, found["accessToken"],
+                                     found["refreshToken"], domain,
+                                     expires_at=found["expiresAt"] or None, expect_uid=prof["uid"],
+                                     meta_extra={"recovered_from": "external", "renewed_at": db.now(),
+                                                 "refresh_id": _jwt_id(found["refreshToken"])})
+        notes.append({"client_key": prof["client_key"], "ok": applied["ok"],
+                      "message": applied.get("message", "")})
+    db.update("accounts", int(account_id), {"status": "active"})
+    until = time.strftime("%m-%d %H:%M", time.localtime(found["expiresAt"])) if found["expiresAt"] else ""
+    return {"ok": True, "account_id": int(account_id), "uid": found["uid"] or want,
+            "source": Path(found["path"]).name, "expires_at": int(found["expiresAt"] or 0), "until": until,
+            "message": f"已导入外部登录态（{Path(found['path']).name}），账号 #{account_id} 恢复为 active",
+            "snapshots": notes}
+
 def recover_snapshot(key: str, uid: str, spec: dict, *, post=None, browser: bool = True,
                      browser_wait: float | None = None, flow_factory=None) -> dict:
     """切换/签到发现 target 快照失效时的自动恢复链：快照续期 → 账号库凭据 → 浏览器登录态。
@@ -403,6 +607,11 @@ def recover_snapshot(key: str, uid: str, spec: dict, *, post=None, browser: bool
     if by_account["ok"]:
         return by_account
     notes.append(by_account["message"])
+    # 快照和账号库都失效：先看外部工具（wb2api 等）存着的同 uid 登录态还在不在
+    by_external = recover_from_external(key, uid, spec)
+    if by_external["ok"]:
+        return by_external
+    notes.append(by_external["message"])
     if browser and (first.get("dead") or by_account.get("dead")):
         wait = RECOVER_BROWSER_WAIT if browser_wait is None else float(browser_wait)
         if wait > 0:

@@ -272,12 +272,24 @@ class _LazyRpc:
         return self._client.http(*args, **kwargs)
 
 
+def _externally_managed(credential) -> bool:
+    """从外部工具（wb2api 等）收编来的会话：续期归外部工具，aiControl 不抢轮换令牌。"""
+    try:
+        from ..switcher import renew
+        return renew.externally_managed(credential)
+    except Exception:
+        return False
+
+
 def refresh_allowed_for(a) -> bool:
-    """这个账号能不能由 aiControl 续期：有凭据、且不是客户端正在登录的账号。
+    """这个账号能不能由 aiControl 续期：有凭据、不是客户端正在登录的账号，也不是外部工具托管的会话。
 
     客户端正在登录时续期权归客户端（§3.9「续期只能有一方」），两边同时轮换 refreshToken 会互相作废。
     """
-    has_credential = bool(security.decrypt(a["credential_ref"] or "").strip())
+    credential = security.decrypt(a["credential_ref"] or "").strip()
+    has_credential = bool(credential)
+    if has_credential and _externally_managed(credential):
+        return False
     return not has_credential or not switcher_sync.account_is_client_managed(a)
 
 
@@ -295,7 +307,8 @@ def build(a, dry_run: bool = False):
         """这个账号能不能由 aiControl 续期。客户端正在登录的账号交给客户端，避免轮换令牌互相作废。"""
         nonlocal allow_refresh
         if allow_refresh is None:
-            allow_refresh = not has_credential or not switcher_sync.account_is_client_managed(a)
+            allow_refresh = (not has_credential or (not switcher_sync.account_is_client_managed(a)
+                                                    and not _externally_managed(credential)))
         return allow_refresh
 
     def http():
@@ -389,7 +402,8 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     credential = security.decrypt(a["credential_ref"])
     has_credential = bool(credential and credential.strip())
     adapter = get_adapter(platform, credential=credential, dry_run=dry_run, transport=transport)
-    adapter.allow_refresh = not has_credential or not switcher_sync.account_is_client_managed(a)
+    adapter.allow_refresh = (not has_credential or (not switcher_sync.account_is_client_managed(a)
+                                                    and not _externally_managed(credential)))
     adapter.channel_key = "http"
     if transport is None:
         _apply_account_proxy(adapter, a)

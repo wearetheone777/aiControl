@@ -10,6 +10,7 @@
   python -m app.cli checkin --all                                    给全部启用中的账号签到
   python -m app.cli doctor [--json]                                  运行环境自检（fail 时退出码非 0）
   python -m app.cli expiring [--days N] [--json]                     列出即将过期的积分（默认全部，按到期日排序）
+  python -m app.cli adopt <账号ID> [--file 文件] [--dir 目录 ...]     把外部工具（如 wb2api）里同一账号还有效的登录态导入账号库与快照
 platform 取 trae / workbuddy / qoder / badazi。数据目录默认 backend/data，可用 AICTRL_DATA_DIR 改。
 """
 from __future__ import annotations
@@ -135,6 +136,17 @@ def cmd_checkin(args) -> int:
     return 0 if all(r["result"] in ("ok", "already", "inactive") for r in results) else 1
 
 
+def cmd_adopt(args) -> int:
+    """F125：复用外部工具存的 WorkBuddy 登录态（wb2api 的 auths/workbuddy-<uid>.json 或其导出文件）。
+
+    只读校验通过才写入（探测已失效的不导入）；不改外部工具的文件，不输出任何令牌。
+    """
+    from .switcher import renew
+    out = renew.adopt_account(args.account_id, source=args.file, uid=args.uid, dirs=args.dir or None)
+    emit(out)
+    return 0 if out.get("ok") else 1
+
+
 def cmd_expiring(args) -> int:
     """列出还没标记过期的积分条目（同 /api/credits/expiries 的口径），按到期日排序。"""
     items = cs.expiry_list()
@@ -184,6 +196,12 @@ def main(argv=None) -> int:
     p = sub.add_parser("doctor", help="运行环境自检")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_doctor)
+    p = sub.add_parser("adopt", help="导入外部工具里同账号还有效的 WorkBuddy 登录态")
+    p.add_argument("account_id", type=int)
+    p.add_argument("--file", help="外部登录态文件（wb2api auths JSON / 导出 JSON）；不给就扫 --dir 与 workbuddy_auth_dirs")
+    p.add_argument("--dir", action="append", default=None, help="搜索目录，可重复；覆盖 workbuddy_auth_dirs")
+    p.add_argument("--uid", help="目标账号 uid（默认取绑定快照或现有凭据里的 uid）")
+    p.set_defaults(fn=cmd_adopt)
     p = sub.add_parser("expiring", help="列出即将过期的积分")
     p.add_argument("--days", type=int, default=None, help="只看 N 天内到期的（默认全部）")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")

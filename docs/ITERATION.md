@@ -152,6 +152,15 @@
 
 ## 5. 每轮记录（最近在上，保留全部）
 
+### 第七十三轮（2026-12-24，WorkBuddy 登录态保活 + 外部会话复用，参考 7863 wb2api）
+
+- 用户反馈：「http://127.0.0.1:7863/panel/#accounts 这个项目里面都能保存登录态，你这里不行，参考别人是如何实现的」。
+- 查明：7863 = `C:\code\wb2api\wb2api.exe`（misakano7545/workbuddy2api-panel，v2026.12.23.2316），登录态按 `auths/workbuddy-<uid>.json`（+ `.bak`）落盘，`/v2/plugin/auth/token/refresh` 续期、`keepalive_refresh_window=168h` 窗口保活、`auth-audit` 体检、401 且 refresh 失败即禁用并提示重登；面板 OAuth 登录（state→token 11217 轮询）30 秒完成 #49 重登。
+- #49 的失效是服务端撤销会话（两边 00:07–00:11 同时 401 Session has been revoked）；00:12 在 wb2api 面板重登后的新会话（sid 20d09698）一直可用。
+- 实现（worktree `.worktrees/wb-session-persist` / 分支 `feat/workbuddy-session-persist`，基于 `fix/workbuddy-switch-renew` @ 7f6dc63，保留其恢复链）：F136 —— 续期窗口（`credential_refresh_window_days` 默认 7）、`credential_service.audit()`、`renew.recover_from_external`（设置 `workbuddy_auth_dirs`）、`renew.adopt_account` + `cli adopt`、`externalSession` 标记让外部托管会话不参与 aiControl 轮换。
+- 真实恢复：`adopt 49 --file` 导入 wb2api 当前会话 → 账号 #49 active、`workbuddy_cn` 快照回写 ok；8123 重启（PID 32296 → 5688）后 `/api/accounts/49/probe` ok 8607 分、#33 ok 3760 分。
+- 未验证：wb2api 续期时是否立刻写回 `auths` 文件（下次续期时核对）；未合并主目录、未改版本号 / CI。
+
 ### 第七十轮（2026-12-23，客户端账号切换：自动建档 / 自动识别，Trae CN 与 WorkBuddy CN 真实切换成功）
 
 - 用户反馈：「能自动完成吗，我都登陆过了，你应该支持的不然对用户很不友好」——上一轮 12 个受支持客户端里只有小浣熊、百度搭子可切，Trae CN（`trae_cn`）与 WorkBuddy CN（`workbuddy_cn`）都是 `slots=[]`，switch 被预检拒「没有快照…请先建档」。

@@ -591,11 +591,18 @@ class Scheduler:
         except Exception:
             runlog.exception("scheduler", "凭据巡视出错；不打断调度线程，下一轮再试")
             return
-        if not out["checked"]:
-            return                             # 没有到年龄的就不写日志，免得每 6 小时一条噪音
-        tail = f"成功 {out['renewed']}，失败 {out['failed']}" if out["failed"] else f"全部续期成功（{out['renewed']}）"
-        (runlog.warn if out["failed"] else runlog.info)(
-            "credential", f"凭据巡视：{out['checked']} 个账号的续期令牌到龄，{tail}")
+        if out["checked"]:
+            tail = f"成功 {out['renewed']}，失败 {out['failed']}" if out["failed"] else f"全部续期成功（{out['renewed']}）"
+            (runlog.warn if out["failed"] else runlog.info)(
+                "credential", f"凭据巡视：{out['checked']} 个账号的续期令牌到龄，{tail}")
+        try:                                   # F125：登录态体检（待重登 / 续期令牌快过期）；没事就不写日志
+            check = credential_service.audit()
+        except Exception:
+            return
+        if check["reauth"] or check["renew_soon"]:
+            (runlog.warn if (check["reauth"] or check["urgent"]) else runlog.info)(
+                "credential", f"登录态体检：待重登 {check['reauth']} 个，续期令牌 {check['window_days']} 天内到期 "
+                              f"{check['renew_soon']} 个（其中 {check['urgent']} 个 3 天内）")
 
     def _restore_notify_retry(self) -> str | None:
         """F24：通知瞬时失败的 5 分钟后自动重发，由这个常驻作业按表里排好的 retry_at 执行。"""

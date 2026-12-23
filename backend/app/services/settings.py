@@ -19,7 +19,9 @@ TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_
              "sync_backend", "sync_url", "sync_username", "sync_last_at", "sync_last_result",
              "s3_endpoint", "s3_bucket", "s3_region", "s3_prefix", "s3_access_key",
              # F43 补 HTTPDNS（DoH）：解析服务地址与地址族（只对没绑出站代理的直连上游请求生效）
-             "httpdns_endpoint", "httpdns_family")
+             "httpdns_endpoint", "httpdns_family",
+             # F125 登录态保活：外部工具（如 wb2api）存 WorkBuddy 登录态的目录，多个用 ; 分隔；恢复链会去这里找同 uid 的有效会话
+             "workbuddy_auth_dirs")
 SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhook", "dingtalk_access_token",
                "dingtalk_secret", "pushplus_token", "serverchan_sendkey", "bark_url", "telegram_token",
                "webhook_url", "webhook_token", "webhook_secret",
@@ -43,6 +45,8 @@ SYNC_KEYS = frozenset({"sync_backend", "sync_url", "sync_username", "sync_last_a
 # 所以固定读写全局那一份（owner 0），不跟着当前请求的用户走。以前管理员在面板保存时写在自己名下，
 # 调度器重启后按全局读不到——多用户模式下定时自动备份重启一次就不再排期。多用户下只有管理员能改。
 GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_patrol_hours", "credential_renew_age_days",
+                         # F125：续期令牌剩多少天就提前续（wb2api 的 keepalive_refresh_window，默认 7 天）
+                         "credential_refresh_window_days", "workbuddy_auth_dirs",
                          "proxy_group_cooldown_minutes",
                          # F98：入站回调没有会话（外部系统用签名），密钥只能是一份设备级的；多用户下只有管理员能设
                          "inbound_secret",
@@ -61,6 +65,8 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           "checkin_jitter_seconds": (0, 60),
           # F16 凭据巡视：每隔几小时看一遍（0 = 关闭）、续期令牌满多少天就主动续一次
           "credential_patrol_hours": (0, 168), "credential_renew_age_days": (1, 365),
+          # F125：续期令牌进窗口（天）就提前续；0 = 关闭只看年龄
+          "credential_refresh_window_days": (0, 90),
           # F98：同一个 Webhook 地址两次发送的最小间隔；0 = 不限
           "webhook_min_interval": (0, 3600),
           # F104：云端保留最近几份同步备份
@@ -102,6 +108,7 @@ _DEFAULTS = {
     "checkin_jitter_seconds": lambda: 0,
     "credential_patrol_hours": lambda: 6,
     "credential_renew_age_days": lambda: 15,
+    "credential_refresh_window_days": lambda: 7,
     "webhook_min_interval": lambda: 0,
     "sync_backend": lambda: "webdav",
     "sync_url": lambda: "", "sync_username": lambda: "", "sync_password": lambda: "", "sync_passphrase": lambda: "",
@@ -267,6 +274,8 @@ def public() -> dict:
         "checkin_jitter_seconds": int(get("checkin_jitter_seconds") or 0),
         "credential_patrol_hours": int(get("credential_patrol_hours") or 0),
         "credential_renew_age_days": int(get("credential_renew_age_days") or 15),
+        "credential_refresh_window_days": int(get("credential_refresh_window_days") or 0),
+        "workbuddy_auth_dirs": str(get("workbuddy_auth_dirs") or ""),
         "proxy_group_cooldown_minutes": int(get("proxy_group_cooldown_minutes") or 0),
         "httpdns_enabled": bool(get("httpdns_enabled")),
         "httpdns_endpoint": str(get("httpdns_endpoint") or ""),

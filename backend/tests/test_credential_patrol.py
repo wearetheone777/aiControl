@@ -200,3 +200,49 @@ def test_patrol_job_logs_one_line_only_when_something_happened(client, clock, mo
     route_refresh(monkeypatch, FakeAdapter(AdapterResult(
         result="ok", message="已续期", detail={"credential_update": {"token": "n"}})))
     ts.Scheduler._credential_patrol_job()                          # 不抛异常就算过（日志走 runlog）
+
+# ---- F125 续期窗口与登录态体检（wb2api 的 keepalive_refresh_window / auth-audit）----
+
+def _jwt(payload: dict) -> str:
+    import base64
+    seg = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii").rstrip("=")
+    return f"eyJhbGciOiJub25lIn0.{seg}.c2ln"
+
+
+def test_refresh_token_inside_window_is_due_even_when_credential_is_young(clock):
+    """刚写入的凭据，但续期令牌自己的 exp 只剩 3 天：进窗口就要续，不能等年龄满 15 天。"""
+    exp = int((config.now() + timedelta(days=3)).timestamp())
+    cred = {"token": "a", "refreshToken": _jwt({"sub": "u1", "exp": exp}), "uid": "u1"}
+    fresh = add("快到期了", cred=cred, days_ago=0)
+    add("还很远", cred={"token": "b", "refreshToken": _jwt({"sub": "u2", "exp": exp + 40 * 86400}), "uid": "u2"},
+        days_ago=1)
+    picked = creds.renew_candidates(15, window_days=7)
+    assert [item["id"] for item in picked] == [fresh]
+    assert picked[0]["refresh_window"] is True
+    assert creds.renew_candidates(15, window_days=0) == []          # 窗口关掉就只剩年龄条件
+
+
+def test_externally_managed_session_is_not_rotated(clock):
+    """从外部工具（wb2api）收编来的登录态：续期归外部工具，凭据巡视不去抢轮换。"""
+    exp = int((config.now() + timedelta(days=2)).timestamp())
+    cred = {"token": "a", "refreshToken": _jwt({"sub": "u1", "exp": exp}), "uid": "u1",
+            "externalSession": {"source": "workbuddy-u1.json"}}
+    add("外部托管", cred=cred, days_ago=30)
+    assert creds.renew_candidates(15, window_days=7) == []
+    assert creds.audit()["reauth"] == 0                 # 有凭据且未过期：不算待重登
+
+
+def test_audit_counts_reauth_and_tokens_about_to_expire(clock):
+    exp_soon = int((config.now() + timedelta(days=2)).timestamp())
+    exp_later = int((config.now() + timedelta(days=20)).timestamp())
+    add("两天后到期", cred={"token": "a", "refreshToken": _jwt({"sub": "u1", "exp": exp_soon}), "uid": "u1"},
+        days_ago=1)
+    add("二十天后到期", cred={"token": "b", "refreshToken": _jwt({"sub": "u2", "exp": exp_later}), "uid": "u2"},
+        days_ago=1)
+    add("已失效", days_ago=1, status="expired")
+    out = creds.audit()
+    assert out["reauth"] == 1 and out["expired"] == 1
+    assert (out["renew_soon"], out["urgent"]) == (1, 1)
+    kinds = {item["kind"] for item in out["items"]}
+    assert kinds == {"reauth", "urgent"}
+
