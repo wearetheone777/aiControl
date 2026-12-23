@@ -70,6 +70,31 @@ def _calc_streak(account_id: int) -> int:
     return streak
 
 
+def _recover_bound_session(a) -> bool:
+    """账号登录态失效时先自动恢复一次：客户端快照续期 → 账号库凭据 → 浏览器登录态授权。
+
+    只处理配了自动恢复（renew 启用）且账号绑定了客户端快照的平台（目前是 WorkBuddy）；
+    恢复成功会把新令牌写回快照与账号库，调用方重新建适配器再试一次就行。
+    """
+    try:
+        from ..switcher import locator, renew
+    except Exception:
+        return False
+    rows = db.all("SELECT client_key, uid FROM account_profiles WHERE account_id = ?", (a["id"],))
+    for row in rows:
+        key = row["client_key"]
+        spec = locator.get(key) or {}
+        if not renew.enabled(spec):
+            continue
+        try:
+            result = renew.recover_snapshot(key, row["uid"], spec)
+        except Exception:
+            continue
+        if result.get("ok"):
+            return True
+    return False
+
+
 def save_credential(a, patch: dict) -> list[dict]:
     """适配器续期后产生的新凭据合回账号库并重新加密；refreshToken 多为一次性轮换，不回写下次就失效。
 
@@ -210,8 +235,13 @@ def _run_checkin(account_id: int) -> dict:
         mark_status(a, "expired", res.message)
         return _outcome(base, res, attempts=attempts, channel=channel)
 
-    # probe：登录态检查；失效则只记账并标记账号，不触发签到
+    # probe：登录态检查；失效先自动恢复一次（快照续期 / 账号库凭据 / 浏览器登录态），
+    # 恢复成功就用新凭据重试，仍失效才只记账并标记账号，不触发签到
     probe = adapter.probe()
+    if probe.result == "no_session" and _recover_bound_session(a):
+        a = get_account(account_id) or a
+        adapter = channel_service.build(a, dry_run=config.DRY_RUN)
+        probe = adapter.probe()
     if probe.result == "no_session":
         return no_session(probe)
     if probe.result == "restricted":

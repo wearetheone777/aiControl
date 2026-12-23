@@ -46,12 +46,13 @@ def _data_of(reply) -> dict:
 class WorkBuddyLoginFlow(LoginFlow):
     platform, kind = "workbuddy", "device"
 
-    def __init__(self, edition: str = "cn", transport=None, open_browser=None, wait: int = 600):
+    def __init__(self, edition: str = "cn", transport=None, open_browser=None, wait: int = 600,
+                 host: str | None = None):
         super().__init__(wait)
         if edition not in SITES:
             raise LoginError("WorkBuddy 版本只能是 cn（国内版）或 intl（国际版）")
         self.edition = edition
-        self.host = SITES[edition]
+        self.host = str(host or SITES[edition]).strip().lower()      # 国内版以账号快照里记录的域名为准（www.workbuddy.cn / www.codebuddy.cn）
         self.base = f"https://{self.host}"
         self.http = JsonClient(transport, timeout=15)
         self.state = ""

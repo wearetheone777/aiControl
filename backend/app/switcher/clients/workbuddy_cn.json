@@ -16,6 +16,7 @@
   "residue": ["workbuddy-desktop.info.logged-out"],
   "probe": {"method": "workbuddy_auth", "timeout": 10},
   "verify": {"method": "workbuddy_snapshot", "timeout": 30},
+  "refresh": "workbuddy_refresh",
   "verify_note": "30 秒内看 storage\\skeleton\\account-snapshot.json 的 primary.uid 比对；5.13 起 auth 目录迁到 %USERPROFILE%\\.workbuddy\\auth（旧 CodeBuddyExtension 目录只剩迁移前的过期令牌）",
   "reference": "smart-open/TraeWorkAssistant switcher/authfile.rs（MIT，2026-12 读取）"
 }

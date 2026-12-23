@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 from ..channels import procs
-from . import auto, identity, profiles
+from . import auto, identity, profiles, renew
 from .profiles import ProfileError
 
 STAGES = ("precheck", "stop", "backup", "restore", "start", "verify", "rollback")
@@ -112,6 +112,22 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
           f"客户端当前登录：{live.uid or '未识别（或未登录）'}"
           + (f"，面板标记为 {marker}" if marker and marker != live.uid else ""))
 
+    # ── 1b 目标快照续期校验 + 自动恢复（会话可能已被服务端判失效的客户端，如 WorkBuddy） ──
+    # 槽里的登录会话若已经失效，还原后客户端续期会被拒、弹「登录已过期」并要求重新登录。
+    # 这里先续期；被拒就依次试账号库凭据、浏览器里现有的登录态（客户端授权页）自动恢复，
+    # 任一成功 → 新令牌写回快照再还原；都失败才拒绝切换并说清楚，客户端与当前登录的账号都不动。
+    target_live = bool(live.logged_in and live.uid == uid)
+    if renew.enabled(spec) and not target_live:
+        fresh = renew.recover_snapshot(key, uid, spec)
+        if not fresh["ok"]:
+            _emit(steps, "precheck", "error",
+                  f"账号 {uid} 的登录会话已失效，自动恢复没有成功（{fresh['message']}）。"
+                  f"已中止切换（当前登录的账号没有被改动）：请登录一次该账号"
+                  f"（客户端登录会弹浏览器授权页，扫码一次即可），之后就能直接切换")
+            return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False,
+                    "message": f"账号 {uid} 的登录会话已失效，自动恢复没有成功，已中止切换：请登录一次该账号"}
+        _emit(steps, "precheck", "ok", fresh["message"])
+
     # ── 2 关客户端 ──────────────────────────────────────────────────────────
     stopped, stop_msg = stop_fn(spec)
     _emit(steps, "stop", "ok" if stopped else "error", stop_msg)
@@ -148,7 +164,10 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
         _emit(steps, "restore", "info", f"已清理残留文件：{'、'.join(removed)}")
     target_in_client = identity.has_profile(spec, uid)
     try:
-        if target_in_client:
+        if target_live and renew.enabled(spec):
+            # 客户端登录着的就是目标账号：不用还原（还原反而可能拿旧令牌盖掉客户端刚续期的现场）
+            _emit(steps, "restore", "ok", f"客户端当前登录的就是账号 {uid}，无需还原快照")
+        elif target_in_client:
             switched = identity.switch_to_profile(spec, uid)
             label = f"（{switched['name']}）" if switched.get("name") else ""
             _emit(steps, "restore", "ok", f"已切换到账号 {uid}{label}（客户端内已保存的账号档案）")
@@ -168,6 +187,12 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
                      f"切换到账号 {uid} 失败：{reason}")
 
     # ── 5 重启客户端 ───────────────────────────────────────────────────────
+    before = b""
+    if renew.enabled(spec):
+        try:                        # 还原后的现场字节：客户端自己续期会改写它，比对用
+            before = (Path(live_dir) / renew.auth_rel(spec)).read_bytes()
+        except OSError:
+            before = b""
     started, start_msg = start_fn(spec)
     _emit(steps, "start", "ok" if started else "warn", start_msg)
 
@@ -176,6 +201,11 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
     if result.uid == uid:
         profiles.set_current(key, uid)
         _emit(steps, "verify", "ok", f"校验通过：客户端当前登录的正是账号 {uid}")
+        if renew.enabled(spec):
+            # 客户端启动后可能自己续期改写 auth 文件：把新现场回写目标快照，别让槽里的令牌比
+            # 客户端现场旧（旧了下次切前还要再向服务端续期一次，多一次失败面）
+            captured = renew.capture_after_start(key, uid, spec, live_dir, before, probe=probe_fn)
+            _emit(steps, "verify", "ok" if captured["ok"] else "info", captured["message"])
         return {"ok": True, "steps": steps, "uid": uid, "rolled_back": False,
                 "message": f"已切换至账号 {uid}"}
     # 校验超时/不符：豆包这类没有校验的客户端只确认进程存活；其余告警但不算失败

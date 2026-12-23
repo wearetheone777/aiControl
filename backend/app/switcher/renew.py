@@ -1,0 +1,447 @@
+"""WorkBuddy 快照续期、自动恢复与切后回写（2026-12-24 真实事故修复）。
+
+事实（来自本机 5.13.2 客户端日志）：
+- 客户端开着时自己续期并改写 auth/workbuddy-desktop.info；aiControl 原来的快照只在切换时的
+  「备份」步复制现场，槽里的令牌通常比客户端现场旧。
+- 服务端会把会话判为失效（401 invalid_token / "session expired or invalid"），客户端随即弹
+  「登录已过期」、自动登出并删掉 auth 文件。2026-12-24 00:05:41 账号 #49 就是这样掉线的；
+  00:06:31 用户点切换，aiControl 又把那份已失效会话的快照原样还原回去，客户端启动后续期照样
+  被拒（00:06:35 再弹一次「登录已过期」）—— 用户看到的就是「切换账号失败，又让我重新登录」。
+
+这里补三件事，只对定位配置里写了 "refresh": "workbuddy_refresh" 的客户端生效：
+
+1. refresh_snapshot：切换前先拿目标快照自己的 refreshToken 向服务端续期一次（不碰账号库、不碰
+   客户端现场）。成功 → 新令牌对封回快照再还原；被服务端拒绝（会话已失效）→ 进入自动恢复链。
+2. recover_snapshot：快照失效时按顺序自动恢复，恢复成功就继续切换，都失败才要求用户登录一次：
+   - 账号库里同 uid 账号的凭据（refreshToken）续期一次；
+   - 浏览器登录态：按客户端同一条设备授权链路申请 state，打开浏览器里的登录页；浏览器里如果
+     还剩该账号的有效登录态，页面会自动完成授权，token 轮询拿到后写回快照与账号库；需要扫码
+     或验证码（浏览器里没有有效登录态）就如实失败，不硬撑。
+   WorkBuddy 客户端登录时弹出的就是这个浏览器授权页，所以浏览器里登录过同一账号时可以直接复用。
+3. capture_after_start：切换成功、客户端启动后若自己续期改写了 auth 文件，把新现场回写进目标
+   快照，缩短快照与现场的差距。
+
+纪律：优先用已有令牌续期，不新造登录态；续期/恢复结果只写快照库与账号库，不动客户端现场
+（客户端现场只由 flow 在客户端已关闭后还原）；日志与消息里不带令牌。
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import httpx
+
+from .. import db
+from ..adapters.credentials import jwt_exp, jwt_uid, pick
+from ..adapters.workbuddy import CLIENT_UA, REFRESH_PATH, SESSION_DEAD_MARKERS
+from ..channels import keys
+from . import profiles
+
+REFRESH_METHOD = "workbuddy_refresh"
+DEFAULT_DOMAIN = "www.workbuddy.cn"
+INTL_DOMAIN = "www.workbuddy.ai"
+CAPTURE_WAIT = 6.0         # 切后等客户端自己续期改写 auth 文件的最长秒数（实测它启动后 2 秒内就会刷）
+RECOVER_BROWSER_WAIT = 15.0  # 自动恢复时等浏览器完成授权的最长秒数：浏览器已登录时几秒就完，没登录就早点放弃
+
+
+def enabled(spec: dict) -> bool:
+    """这个客户端要不要走「切前续期 / 自动恢复 / 切后回写」。"""
+    return str((spec or {}).get("refresh") or "") == REFRESH_METHOD
+
+
+def auth_rel(spec: dict) -> str:
+    return str((spec or {}).get("auth_file") or "workbuddy-desktop.info").replace("\\", "/")
+
+
+def _claims(token: str) -> dict:
+    try:
+        segment = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+    except (IndexError, ValueError):
+        return {}
+
+
+def _post_refresh(domain: str, refresh_token: str, enterprise_id: str = "") -> httpx.Response:
+    """与桌面端同一个续期接口（adapters/workbuddy.py 的 _refresh 同一组头）。"""
+    headers = {"X-Refresh-Token": refresh_token, "X-Auth-Refresh-Source": "workbuddy",
+               "Accept": "application/json", "Content-Type": "application/json", "User-Agent": CLIENT_UA}
+    if enterprise_id:
+        headers["X-Enterprise-Id"] = enterprise_id
+    return httpx.post(f"https://{domain}{REFRESH_PATH}", headers=headers, json={}, timeout=15.0)
+
+
+def _jwt_id(token: str) -> str:
+    """令牌指纹（jti 或哈希前 12 位）：只用于日志与 meta，便于对账，不是凭据本身。"""
+    claims = _claims(token)
+    jti = str(claims.get("jti") or "").strip()
+    if jti:
+        return jti[:36]
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+
+
+def _num(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _auth_entry(files: list, spec: dict):
+    rel = auth_rel(spec)
+    return next((f for f in files if str(f.get("path") or "").replace("\\", "/") == rel), None)
+
+
+def _apply_to_snapshot(key: str, uid: str, spec: dict, access: str, new_refresh: str, domain: str, *,
+                       expires_at: float | None = None, expires_in: float = 0.0,
+                       expect_uid: str = "", meta_extra: dict | None = None) -> dict:
+    """把服务端新发的令牌对封进目标快照的 auth 文件（不碰客户端现场）。
+
+    只改 auth 里的令牌与时间字段；account 的 uid 与目标不一致时拒绝写入，防误覆盖。
+    """
+    try:
+        files = profiles.read(key, uid)
+    except profiles.ProfileError as e:
+        return {"ok": False, "dead": False, "message": e.message}
+    entry = _auth_entry(files, spec)
+    if entry is None:
+        return {"ok": False, "dead": False, "message": f"快照里没有 {auth_rel(spec)}"}
+    try:
+        data = json.loads(entry["data"].decode("utf-8"))
+        auth = data.get("auth")
+        if not isinstance(auth, dict):
+            raise ValueError("没有 auth")
+    except (ValueError, KeyError, TypeError):
+        return {"ok": False, "dead": False, "message": "快照里的 WorkBuddy 登录态文件结构无法识别"}
+    account = data.get("account") if isinstance(data.get("account"), dict) else {}
+    current_uid = str(account.get("uid") or "").strip()
+    if expect_uid and current_uid and current_uid != str(expect_uid):
+        return {"ok": False, "dead": False,
+                "message": f"快照里的账号是 {current_uid}，不是目标账号 {expect_uid}，拒绝覆盖"}
+    envelope = keys.looks_encrypted(auth.get("accessToken"))
+    secret = ""
+    if envelope:
+        try:
+            key_id = str((keys.peek(auth.get("accessToken")) or {}).get("key_id") or "")
+            secret = keys.available_secret(key_id)[0] or ""
+        except (keys.EnvelopeError, TypeError, keys.SourceError):
+            secret = ""
+        if not secret:
+            return {"ok": False, "dead": False,
+                    "message": "本机没有 WorkBuddy 的登录态加密密钥，读不出现有快照/封不进新令牌"}
+
+    def seal(value: str) -> str:
+        return keys.seal(value, secret) if envelope else value
+
+    now = time.time()
+    now_ms = int(now * 1000)
+    exp = float(expires_at or 0) or jwt_exp(access) or (now + expires_in if expires_in > 0 else now)
+    exp_ms = int(exp * 1000)
+    refresh_exp = jwt_exp(new_refresh) or (exp + 30 * 86400)
+    auth["accessToken"] = seal(access)
+    auth["refreshToken"] = seal(new_refresh)
+    auth["domain"] = str(domain or auth.get("domain") or DEFAULT_DOMAIN).lower()
+    auth["expiresAt"] = exp_ms
+    auth["refreshExpiresAt"] = int(refresh_exp * 1000)
+    auth["lastRefreshTime"] = now_ms
+    if "expiresIn" in auth:
+        auth["expiresIn"] = max(int(exp - now), 0)
+    session = str(_claims(access).get("sid") or _claims(access).get("session_state") or "").strip()
+    if session:
+        auth["sessionState"] = session
+    payload = [{"path": f["path"], "data": (json.dumps(data, ensure_ascii=False).encode("utf-8")
+                                             if f is entry else f["data"])} for f in files]
+    previous = profiles.read_meta(key, uid) or {}
+    meta = {k: v for k, v in previous.items() if k not in ("saved_at", "files", "bytes")}
+    meta.update({"probed_uid": uid, "auto": False})
+    meta.update(meta_extra or {})
+    profiles.write_files(key, uid, payload, meta=meta)
+    until = time.strftime("%m-%d %H:%M", time.localtime(exp))
+    return {"ok": True, "dead": False, "expires_at": exp_ms / 1000, "until": until}
+
+
+def _parse_refresh(reply) -> dict:
+    """解析续期响应：成功返回新令牌对，失败区分「会话失效(dead)」与其它原因。"""
+    status = int(getattr(reply, "status_code", 0) or 0)
+    text = str(getattr(reply, "text", "") or "")
+    try:
+        raw = reply.json()
+        raw = raw if isinstance(raw, dict) else {}
+    except Exception:
+        raw = {}
+    # 真实响应（5.13 实测）：{"code": 0, "msg": "OK", "data": {"accessToken", "refreshToken", ...}}
+    body = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+    dead = status in (401, 403) or any(marker in text for marker in SESSION_DEAD_MARKERS)
+    access = str(pick(body, "accessToken", "access_token", "token") or "").strip()
+    if dead or not (200 <= status < 300) or not access:
+        detail = "服务端判定这个账号的会话已失效" if dead else (
+            f"code={raw.get('code')} {raw.get('msg') or ''}".strip() or f"HTTP {status}")
+        return {"ok": False, "dead": bool(dead), "detail": detail}
+    return {"ok": True, "dead": False, "access": access,
+            "refresh": str(pick(body, "refreshToken", "refresh_token") or "").strip(),
+            "domain": str(pick(body, "domain") or "").strip().lower(),
+            "expires_in": _num(pick(body, "expiresIn") or 0)}
+
+
+def refresh_snapshot(key: str, uid: str, spec: dict, *, post=None) -> dict:
+    """用快照里的 refreshToken 向服务端续期一次，并把新令牌对封回快照。
+
+    返回 {"ok", "dead", "message", "expires_at"}：dead=True 表示服务端明确拒绝（快照已作废）。
+    """
+    try:
+        files = profiles.read(key, uid)
+    except profiles.ProfileError as e:
+        return {"ok": False, "dead": False, "message": e.message}
+    entry = _auth_entry(files, spec)
+    if entry is None:
+        return {"ok": False, "dead": False, "message": f"快照里没有 {auth_rel(spec)}"}
+    try:
+        data = json.loads(entry["data"].decode("utf-8"))
+        auth = data.get("auth")
+        if not isinstance(auth, dict):
+            raise ValueError("没有 auth")
+    except (ValueError, KeyError, TypeError):
+        return {"ok": False, "dead": False, "message": "快照里的 WorkBuddy 登录态文件结构无法识别"}
+    envelope = keys.looks_encrypted(auth.get("accessToken"))
+    secret = ""
+    if envelope:
+        try:
+            key_id = str((keys.peek(auth.get("accessToken")) or {}).get("key_id") or "")
+            secret = keys.available_secret(key_id)[0] or ""
+        except (keys.EnvelopeError, TypeError, keys.SourceError):
+            secret = ""
+        if not secret:
+            return {"ok": False, "dead": False,
+                    "message": "本机没有 WorkBuddy 的登录态加密密钥，读不出现有快照的 refreshToken"}
+    try:
+        refresh_token = keys.open_field(auth.get("refreshToken"), secret).strip()
+    except keys.EnvelopeError as e:
+        return {"ok": False, "dead": False, "message": f"快照里的 refreshToken 解不开：{e.message}"}
+    if not refresh_token:
+        return {"ok": False, "dead": True, "message": "快照里没有 refreshToken"}
+    account = data.get("account") if isinstance(data.get("account"), dict) else {}
+    domain = str(auth.get("domain") or DEFAULT_DOMAIN).strip().lower() or DEFAULT_DOMAIN
+    enterprise = str(account.get("enterpriseId") or "").strip()
+    send = post or _post_refresh
+    try:
+        reply = send(domain, refresh_token, enterprise)
+    except Exception as e:  # 网络层失败：不算快照失效
+        return {"ok": False, "dead": False, "message": f"续期请求没发出去（{type(e).__name__}）：{e}"}
+    parsed = _parse_refresh(reply)
+    if not parsed["ok"]:
+        return {"ok": False, "dead": parsed["dead"],
+                "message": f"服务端拒绝了快照里的 refreshToken（{parsed['detail']}）"}
+    new_refresh = parsed["refresh"] or refresh_token
+    applied = _apply_to_snapshot(key, uid, spec, parsed["access"], new_refresh,
+                                 parsed["domain"] or domain, expires_in=parsed["expires_in"], expect_uid=uid,
+                                 meta_extra={"renewed_at": db.now(), "refresh_id": _jwt_id(new_refresh)})
+    if not applied["ok"]:
+        return {"ok": False, "dead": False, "message": applied["message"]}
+    applied["message"] = f"目标账号快照的登录令牌已向服务端续期（新令牌有效至 {applied['until']}），切过去即用新令牌"
+    return applied
+
+
+# ---------------------------------------------------------------- 快照失效后的自动恢复
+
+def _save_account_tokens(key: str, uid: str, access: str, refresh_token: str, domain: str,
+                         expires_at: float | None, account_id: int | None = None) -> None:
+    """把恢复得到的新令牌同步回账号库（这个 uid 的账号；account_id 给了就只改那一条）。失败不影响快照。"""
+    try:
+        from ..services import checkin_service as cs
+        from . import auto
+        patch = {"accessToken": access, "refreshToken": refresh_token, "domain": domain}
+        if expires_at:
+            patch["expiresAt"] = int(expires_at)
+        ids = [int(account_id)] if account_id else [int(c["account_id"]) for c in auto._candidates(key)
+                                                     if str(c["uid"]) == str(uid)]
+        for aid in dict.fromkeys(ids):
+            row = db.one("SELECT * FROM accounts WHERE id = ?", (aid,))
+            if row:
+                cs.save_credential(row, patch)
+    except Exception:
+        return
+
+
+def recover_from_account(key: str, uid: str, spec: dict, *, post=None) -> dict:
+    """快照里的 refreshToken 失效后，用账号库里同 uid 的凭据再续期一次。"""
+    try:
+        from . import auto
+    except Exception:
+        return {"ok": False, "dead": True, "message": "读不到账号库凭据"}
+    item = auto.credential_for(key, uid)
+    if not item:
+        return {"ok": False, "dead": True, "message": "账号库里没有这个账号的凭据"}
+    cred = item.get("credential") or {}
+    inner = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
+    refresh_token = str(pick(inner, "refreshToken", "refresh_token") or "").strip()
+    if not refresh_token:
+        return {"ok": False, "dead": True,
+                "message": f"账号库里的账号 #{item['account_id']} 没有 refreshToken"}
+    if keys.looks_encrypted(refresh_token):
+        try:
+            key_id = str((keys.peek(refresh_token) or {}).get("key_id") or "")
+            secret = keys.available_secret(key_id)[0] or ""
+            refresh_token = keys.open_field(refresh_token, secret).strip()
+        except (keys.EnvelopeError, TypeError, keys.SourceError) as e:
+            return {"ok": False, "dead": True,
+                    "message": f"账号库里的凭据解不开：{getattr(e, 'message', str(e))}"}
+    domain = str(cred.get("domain") or inner.get("domain") or DEFAULT_DOMAIN).strip().lower() or DEFAULT_DOMAIN
+    enterprise = str(cred.get("enterpriseId") or inner.get("enterpriseId") or "").strip()
+    send = post or _post_refresh
+    try:
+        reply = send(domain, refresh_token, enterprise)
+    except Exception as e:
+        return {"ok": False, "dead": False,
+                "message": f"账号库凭据续期请求没发出去（{type(e).__name__}）：{e}"}
+    parsed = _parse_refresh(reply)
+    if not parsed["ok"]:
+        return {"ok": False, "dead": parsed["dead"],
+                "message": f"账号库里的凭据也被服务端拒绝了（{parsed['detail']}）"}
+    new_refresh = parsed["refresh"] or refresh_token
+    new_domain = parsed["domain"] or domain
+    applied = _apply_to_snapshot(key, uid, spec, parsed["access"], new_refresh, new_domain,
+                                 expires_in=parsed["expires_in"], expect_uid=uid,
+                                 meta_extra={"recovered_from": "account", "renewed_at": db.now(),
+                                             "refresh_id": _jwt_id(new_refresh)})
+    if not applied["ok"]:
+        return {"ok": False, "dead": False, "message": applied["message"]}
+    _save_account_tokens(key, uid, parsed["access"], new_refresh, new_domain, applied.get("expires_at"))
+    applied["message"] = (f"账号库里账号 #{item['account_id']} 的凭据仍然有效，已续期并写回目标快照"
+                          f"（新令牌有效至 {applied['until']}）")
+    return applied
+
+
+def _snapshot_domain(key: str, uid: str, spec: dict) -> str:
+    """目标快照里记录的登录域名（www.workbuddy.cn / www.workbuddy.ai），浏览器授权页要用同一个。"""
+    default = INTL_DOMAIN if str((spec or {}).get("edition") or "") == "intl" else DEFAULT_DOMAIN
+    try:
+        files = profiles.read(key, uid)
+        entry = _auth_entry(files, spec)
+        data = json.loads(entry["data"].decode("utf-8"))
+        auth = data.get("auth") if isinstance(data.get("auth"), dict) else {}
+        return str(auth.get("domain") or default).strip().lower() or default
+    except Exception:
+        return default
+
+
+def _browser_login(edition: str, host: str, wait: float, flow_factory=None) -> dict:
+    """向平台申请一次登录 state 并打开浏览器授权页，等浏览器把授权走完。
+
+    浏览器里还登录着同一账号时，页面会直接完成授权，token 由平台轮询拿到；需要扫码/验证码时
+    等满 wait 秒就放弃，不拖着切换流程。flow_factory 只在测试里注入。
+    """
+    if flow_factory is not None:
+        flow = flow_factory(edition, host, wait)
+    else:
+        from ..logins.workbuddy import WorkBuddyLoginFlow
+        # 流程自己的超时设得比这里长：由这里统一判超时并给「浏览器没有登录态」的说明
+        flow = WorkBuddyLoginFlow(edition, host=host, wait=max(int(wait) + 60, 60))
+    flow.start()
+    deadline = time.time() + max(float(wait), 0.1)
+    while True:
+        result = flow.poll()
+        status = result.get("status")
+        if status in ("ok", "failed"):
+            flow.close()
+            return result
+        if time.time() >= deadline:
+            flow.cancel()
+            return {"status": "failed",
+                    "message": f"{int(wait)} 秒内浏览器没有完成授权（浏览器里可能没有这个账号的有效登录态，需要扫码或验证码）"}
+        time.sleep(0.5)
+
+
+def recover_from_browser(key: str, uid: str, spec: dict, *, wait: float | None = None,
+                         flow_factory=None) -> dict:
+    """用浏览器里现有的 WorkBuddy 登录态走一遍客户端授权流程，把新令牌写回快照与账号库。"""
+    edition = "intl" if str((spec or {}).get("edition") or "") == "intl" else "cn"
+    host = _snapshot_domain(key, uid, spec)
+    wait = RECOVER_BROWSER_WAIT if wait is None else float(wait)
+    try:
+        result = _browser_login(edition, host, wait, flow_factory)
+    except Exception as e:
+        return {"ok": False, "dead": True, "message": f"浏览器登录态自动恢复没走通：{type(e).__name__}: {e}"}
+    if result.get("status") != "ok":
+        return {"ok": False, "dead": True,
+                "message": f"浏览器登录态自动恢复没有成功：{result.get('message') or '没有拿到授权'}"}
+    cred = result.get("credential") or {}
+    access = str(cred.get("accessToken") or "").strip()
+    refresh = str(cred.get("refreshToken") or "").strip()
+    if not access or not refresh:
+        return {"ok": False, "dead": True, "message": "浏览器授权返回的凭据不完整（缺 accessToken 或 refreshToken）"}
+    got_uid = str(cred.get("uid") or jwt_uid(access) or "").strip()
+    if got_uid and str(got_uid) != str(uid):
+        return {"ok": False, "dead": True,
+                "message": f"浏览器里登录的是账号 {got_uid}，不是目标账号 {uid}，不覆盖"}
+    domain = str(cred.get("domain") or host).strip().lower() or host
+    applied = _apply_to_snapshot(key, uid, spec, access, refresh, domain,
+                                 expires_at=_num(cred.get("expiresAt")) or None, expect_uid=uid,
+                                 meta_extra={"recovered_from": "browser", "renewed_at": db.now(),
+                                             "refresh_id": _jwt_id(refresh)})
+    if not applied["ok"]:
+        return {"ok": False, "dead": False, "message": applied["message"]}
+    _save_account_tokens(key, uid, access, refresh, domain, applied.get("expires_at"))
+    applied["message"] = (f"浏览器里还登录着账号 {uid}，已自动完成客户端授权并恢复目标快照"
+                          f"（新令牌有效至 {applied['until']}）")
+    return applied
+
+
+def recover_snapshot(key: str, uid: str, spec: dict, *, post=None, browser: bool = True,
+                     browser_wait: float | None = None, flow_factory=None) -> dict:
+    """切换/签到发现 target 快照失效时的自动恢复链：快照续期 → 账号库凭据 → 浏览器登录态。
+
+    返回 {"ok", "dead", "message"}；ok=True 时新令牌已写进目标快照（账号库里的凭据也同步更新）。
+    全部失败时 message 写明每一步的失败原因，调用方据此明确告诉用户「需要登录一次」。
+    """
+    first = refresh_snapshot(key, uid, spec, post=post)
+    if first["ok"]:
+        return first
+    notes = [first["message"]]
+    by_account = recover_from_account(key, uid, spec, post=post)
+    if by_account["ok"]:
+        return by_account
+    notes.append(by_account["message"])
+    if browser and (first.get("dead") or by_account.get("dead")):
+        wait = RECOVER_BROWSER_WAIT if browser_wait is None else float(browser_wait)
+        if wait > 0:
+            by_browser = recover_from_browser(key, uid, spec, wait=wait, flow_factory=flow_factory)
+            if by_browser["ok"]:
+                return by_browser
+            notes.append(by_browser["message"])
+    return {"ok": False, "dead": bool(first.get("dead") or by_account.get("dead")),
+            "message": "；".join(n for n in notes if n)}
+
+
+def capture_after_start(key: str, uid: str, spec: dict, live_dir: Path, before: bytes = b"",
+                        *, wait: float | None = None, poll: float = 0.5, probe=None) -> dict:
+    """切换成功、客户端启动后用客户端自己续期写回的新登录态更新快照。
+
+    before 是还原后现场 auth 文件的字节；客户端启动后会自己刷一次令牌并改写这个文件，
+    轮询到字节变化就复制进快照槽（只认 uid 还是目标的现场）。
+    """
+    path = Path(live_dir) / auth_rel(spec)
+    wait = CAPTURE_WAIT if wait is None else float(wait)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            now = path.read_bytes()
+        except OSError:
+            now = b""
+        changed = bool(now) and now != before
+        if changed and probe is not None:
+            live = probe(spec)
+            changed = bool(live.logged_in and str(live.uid) == str(uid))
+        if changed:
+            try:
+                profiles.save(key, uid, Path(live_dir),
+                              meta={"probed_uid": uid, "auto": False, "captured_at": db.now()},
+                              snapshot_files=spec.get("snapshot_files"))
+            except profiles.ProfileError as e:
+                return {"ok": False, "message": f"客户端续期后的登录态回写快照失败：{e.message}"}
+            return {"ok": True, "message": "客户端启动后续期的新登录态已回写目标快照"}
+        if time.monotonic() >= deadline:
+            return {"ok": False,
+                    "message": f"{wait:.0f} 秒内客户端没有改写登录态文件，快照保持原样（下次切换前会先向服务端续期）"}
+        time.sleep(poll)
