@@ -2451,7 +2451,6 @@ window.AIC_I18N_EN = {
     "accessToken 已续期，新凭据已写回账号": "accessToken renewed; new credentials written back to the account",
     "凭据里没有 refreshToken，无法续期；请重新导入 LobsterAI 桌面端的登录态": "No refreshToken in the credentials, cannot renew; please re-import the login state from the LobsterAI desktop app",
     "服务端拒绝了 refreshToken，请重新登录 LobsterAI 后再导入登录态": "The server rejected the refreshToken; please sign in to LobsterAI again and then import the login state",
-    "本次未发放（今日已领过）": "Not granted this time (already claimed today)",
     "签到请求已受理，但没能回读活动状态确认到账，稍后自动复核": "The check-in request was accepted, but the activity status could not be read back to confirm it; will recheck automatically later",
     "失败（code=": "Failed (code=",
     "没在 storage.json 里找到设备号，签到可能被限流（9074）": "No device ID found in storage.json; check-in may be rate-limited (9074)",

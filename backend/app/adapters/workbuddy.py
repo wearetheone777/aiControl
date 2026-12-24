@@ -633,12 +633,17 @@ class WorkBuddyAdapter(HttpAdapter):
                 out[key] = steps[key](modes[key])
             self._refresh_balance(out)
         except _Stop as stop:
-            for key in wanted[len(out):]:
-                out[key] = replace(stop.result)
+            # 按 key 补齐未完成的子项，不能依赖 len(out) 切片（子项若先写部分结果或乱序写入会错位）
+            done_keys = set(out)
+            for key in wanted:
+                if key not in done_keys:
+                    out[key] = replace(stop.result)
         except NetworkError as e:
-            for key in wanted[len(out):]:
-                out[key] = AdapterResult(result="cooldown", code="network", retry_after=300,
-                                         message=f"网络不可达，稍后自动重试（{e}）")
+            done_keys = set(out)
+            for key in wanted:
+                if key not in done_keys:
+                    out[key] = AdapterResult(result="cooldown", code="network", retry_after=300,
+                                             message=f"网络不可达，稍后自动重试（{e}）")
         for res in out.values():
             res.attempts = max(self._requests, 1)
             if self.credential_update:

@@ -302,7 +302,9 @@ class LobsterAiAdapter(HttpAdapter):
             if unverified:
                 return AdapterResult(result="cooldown", code="unconfirmed", writes=1, retry_after=NETWORK_RETRY_AFTER,
                                      message="签到请求已受理，但没能回读活动状态确认到账，稍后自动复核")
-            return AdapterResult(result="already", writes=1, message="本次未发放（今日已领过）")
+            # 回读成功但 claimedToday / claimedDays 都没变：平台未确认发放，不能当作「已签」终态跳过补跑
+            return AdapterResult(result="cooldown", code="unconfirmed", writes=1, retry_after=120,
+                                 message="签到请求已提交但未确认发放，稍后自动复核")
 
         got = int(round(granted))
         message = f"签到成功 +{got} 分" if got else "签到成功"

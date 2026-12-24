@@ -271,11 +271,11 @@ def test_cloud_checkin_already_and_unparseable_replies(monkeypatch):
 
     fake = Fake({POST_CLAIM: [(200, "")], GET_SUB: [(200, cloud_body())]})
     res = cloud(fake, monkeypatch).checkin()
-    assert res.result == "ok" and "响应为空" in res.message and res.writes == 1
+    assert (res.result, res.code) == ("cooldown", "unconfirmed") and res.writes == 1
 
     fake = Fake({POST_CLAIM: [(200, "<html>not json</html>")], GET_SUB: [(200, cloud_body())]})
     res = cloud(fake, monkeypatch).checkin()
-    assert res.result == "already" and "无法解析" in res.message
+    assert (res.result, res.code) == ("cooldown", "unconfirmed")
 
 
 def test_cloud_checkin_cooldowns_and_network(monkeypatch):

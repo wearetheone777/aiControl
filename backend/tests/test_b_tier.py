@@ -552,11 +552,12 @@ def test_lobsterai_readback_decides_when_the_reply_carries_no_credit_amount(repl
     fake.routes[("GET", L_CONTEXT)] = [l_context(L_OPEN), (503, "busy")]
     fake.routes[("POST", L_ACTION)] = [(200, {"code": 0, "data": {"result": {"credits": 30}}})]
     assert Lobster().checkin().gained_points == 30
-    # 既没给数额、回读也没变化：今日已领过
+    # 既没给数额、回读也没变化：未确认发放，不算已领终态，稍后复核
     fake.requests.clear()
     fake.routes[("GET", L_CONTEXT)] = [l_context(L_OPEN)]
     fake.routes[("POST", L_ACTION)] = [(200, {"code": 0, "data": {}})]
-    assert Lobster().checkin().result == "already"
+    out = Lobster().checkin()
+    assert (out.result, out.code) == ("cooldown", "unconfirmed") and retryable(out.result, out.code)
 
 
 def test_lobsterai_dry_run_sends_no_write_request(replay):

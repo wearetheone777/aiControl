@@ -165,7 +165,7 @@ class DoubaoClickAdapter:
 
     # ---- 页面准备
     def _ensure_page(self, fresh: bool = False):
-        if fresh:
+        if fresh and self._page is not None:
             self._drop_page()
         if self._page is not None:
             return self._page
@@ -257,8 +257,10 @@ class DoubaoClickAdapter:
                 if state and (state.get("hasCard") or state.get("loginWall") or state.get("clientOnly")
                               or state.get("regionBan") or state.get("versionTooLow")):
                     return page, state
-            return page, state
-        raise browser_channel.BrowserError(f"活动页的客户端身份设置失败（{last_error}）", "browser_setup_failed")
+            # 页面一直没读出可识别状态：这页是坏的，丢掉重来；不把半初始化页留给下次复用
+            last_error = last_error or "页面 30 秒内未加载出可识别状态"
+            self._drop_page()
+        raise browser_channel.BrowserError(f"活动页加载或客户端身份设置失败（{last_error}）", "browser_setup_failed")
 
     def _state(self, page) -> dict | None:
         try:

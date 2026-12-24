@@ -996,7 +996,6 @@ BACKEND_ORIGIN = {
     "accessToken 已续期，新凭据已写回账号": "adapters/lobsterai.py",
     "凭据里没有 refreshToken，无法续期；请重新导入 LobsterAI 桌面端的登录态": "adapters/lobsterai.py",
     "服务端拒绝了 refreshToken，请重新登录 LobsterAI 后再导入登录态": "adapters/lobsterai.py",
-    "本次未发放（今日已领过）": "adapters/lobsterai.py",
     "签到请求已受理，但没能回读活动状态确认到账，稍后自动复核": "adapters/lobsterai.py",
     "失败（code=": "adapters/lobsterai.py",
     "没在 storage.json 里找到设备号，签到可能被限流（9074）": "adapters/local.py",

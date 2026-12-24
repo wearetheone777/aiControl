@@ -478,28 +478,32 @@ class OfficeAceAdapter(BaseAdapter):
             return self._with_update(AdapterResult(
                 result="failed", code=str(status),
                 message=f"OfficeAce 签到失败（HTTP {status}：{body_text[:120] or '无响应内容'}）"))
-        if not body_text:
-            out = AdapterResult(result="ok", writes=1, message="已领取（响应为空）")
-        else:
+        skus = None
+        if body_text:
             try:
                 parsed = json.loads(body_text)
             except ValueError:
-                out = AdapterResult(result="already", writes=1, message="已领取（响应无法解析）")
+                parsed = None
+            if isinstance(parsed, dict) and isinstance(parsed.get("bonus_skus"), list):
+                skus = parsed["bonus_skus"]
+        if skus is None:
+            # 空响应 / 非 JSON / 缺少 bonus_skus 字段：无法判定是否领取成功，不当终态，交补跑复核
+            out = AdapterResult(result="cooldown", code="unconfirmed", retry_after=120, writes=1,
+                                message="OfficeAce 签到已提交但未拿到可确认的响应，稍后自动复核")
+        else:
+            items = []
+            for s in skus:
+                if not isinstance(s, dict):
+                    continue
+                name = str(s.get("activity_name") or "活动奖励")
+                points = int(round(_num(s.get("points")) or 0.0))
+                items.append((name, points))
+            credit = sum(p for _, p in items)
+            if not items:
+                out = AdapterResult(result="already", writes=1, message="今日已无新增可领（今日已签到）")
             else:
-                skus = parsed.get("bonus_skus") if isinstance(parsed, dict) else None
-                items = []
-                for s in (skus if isinstance(skus, list) else []):
-                    if not isinstance(s, dict):
-                        continue
-                    name = str(s.get("activity_name") or "活动奖励")
-                    points = int(round(_num(s.get("points")) or 0.0))
-                    items.append((name, points))
-                credit = sum(p for _, p in items)
-                if not items:
-                    out = AdapterResult(result="already", writes=1, message="今日已无新增可领（今日已签到）")
-                else:
-                    out = AdapterResult(result="ok", gained_points=credit, writes=1,
-                                        message="；".join(f"{n} +{p}" for n, p in items))
+                out = AdapterResult(result="ok", gained_points=credit, writes=1,
+                                    message="；".join(f"{n} +{p}" for n, p in items))
         try:
             balance = self.balance()
             if balance.result == "ok":
