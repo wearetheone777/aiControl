@@ -32,6 +32,14 @@ async function pageQwenTasks() {
   const today = (data.summary && data.summary.today) || {};
   const win = (data.summary && data.summary.window) || {};
   const days = data.groups || [];
+  // 每个账号今日完成 / 净得（从今日分组里按 account_id 汇总）
+  const todayByAccount = {};
+  ((days.find(g => g.date === data.today) || {}).items || []).forEach(it => {
+    const s = todayByAccount[it.account_id] || (todayByAccount[it.account_id] = { tasks: 0, done: 0, net: 0 });
+    s.tasks += 1;
+    if (it.status === 'done') s.done += 1;
+    s.net += Number(it.net_points) || 0;
+  });
   const stats = `<div class="stats wide">
     ${statCard('今日完成任务', 'tasks', 'ok', today.done || 0, `${today.tasks || 0} 条记录`)}
     ${statCard('今日获得积分', 'coins', 'accent', '+' + qtNum(today.reward || 0, 0), `共 ${data.days} 天 +${qtNum(win.reward || 0, 0)}`)}
@@ -43,17 +51,29 @@ async function pageQwenTasks() {
   const acctOpts = accounts.map(a =>
     `<option value="${a.id}"${String(a.id) === String(_qtAccount) ? ' selected' : ''}>${esc(a.alias)}</option>`).join('');
   const acctRow = accounts.length
-    ? `<div class="qt-accts">${accounts.map(a => `<span class="qt-acct">
+    ? `<div class="qt-accts">${accounts.map(a => {
+        const t = todayByAccount[a.id] || { tasks: 0, done: 0, net: 0 };
+        const intl = a.task_center_supported === false;
+        const body = intl
+          ? `<span class="hint">${esc(a.note || '该版本暂不支持任务中心')}</span>`
+          : `<span class="hint">今日 ${t.done}/${t.tasks} 完成 · 净得 ${qtSigned(t.net)}</span>
+        <button class="btn sm" data-act="qt-run" data-id="${a.id}">立即执行</button>`;
+        return `<span class="qt-acct">
         <b data-i18n-skip>${esc(a.alias)}</b>
         ${tag(a.status === 'active' ? 'ok' : 'gray', a.status === 'active' ? '启用中' : '未启用')}
-        <button class="btn sm" data-act="qt-run" data-id="${a.id}">立即执行</button>
-      </span>`).join('')}</div>`
+        ${a.edition === 'intl' ? tag('gray', '国际版') : ''}
+        ${body}
+      </span>`;
+      }).join('')}</div>`
     : emptyBlock('还没有千问办公账号', 'user');
   const headCard = `<div class="card">
     <div class="card-h">
       <span class="card-title">千问办公任务中心</span>
       <span class="card-hint">每天最多 3 个任务 · 每个 +30 积分 · 最便宜档位 flash</span>
-      <button class="btn sm" data-act="qwen-browser-import">从浏览器登录态导入</button>
+      <span class="card-h-actions">
+        <button class="btn sm primary" data-act="qt-run-all">${Icon('play', 13)}全部执行</button>
+        <button class="btn sm" data-act="qwen-browser-import">从浏览器登录态导入</button>
+      </span>
     </div>
     <div class="card-b">
       <div class="qt-bar">
@@ -69,6 +89,7 @@ async function pageQwenTasks() {
   </div>`;
   const dayCards = days.map(g => {
     const rows = g.items.map(it => `<tr>
+      <td><span data-i18n-skip>${esc(it.account_alias || ('#' + it.account_id))}</span></td>
       <td><div class="qt-task"><b data-i18n-skip>${esc(it.name || it.task_id)}</b>${it.description ? `<small data-i18n-skip>${esc(it.description)}</small>` : ''}</div></td>
       <td>${qtStatusTag(it.status)}</td>
       <td class="qt-plus">+${qtNum(it.reward_points, 0)}</td>
@@ -90,7 +111,7 @@ async function pageQwenTasks() {
       </div>
       <div class="card-b qt-day-body">
         <div class="table-wrap"><table class="table qt-table">
-          <thead><tr><th>任务</th><th>状态</th><th>获得积分</th><th>消耗积分</th><th>净得</th><th>模型</th><th>完成时间</th><th>说明</th></tr></thead>
+          <thead><tr><th>账号</th><th>任务</th><th>状态</th><th>获得积分</th><th>消耗积分</th><th>净得</th><th>模型</th><th>完成时间</th><th>说明</th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>
       </div>

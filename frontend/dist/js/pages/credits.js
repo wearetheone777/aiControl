@@ -421,12 +421,14 @@ function crExpiringList(exp) {
   const rows = items.map(x => {
     const left = Math.max(0, Math.min(60, Number(x.days_left)));
     const w = Math.max(3, Math.round(left / 60 * 100));
-    const tone = x.days_left <= 7 ? 'var(--danger)' : x.days_left <= 30 ? 'var(--warn)' : 'var(--accent)';
+    const tone = x.days_left <= 3 ? 'var(--danger)' : x.days_left <= 7 ? 'var(--warn)' : x.days_left <= 14 ? '#c9a227' : 'var(--accent)';
     const flags = Object.keys(x.notified_flags || {}).length;
     return `<div class="cr-exp-row">
       <div class="cr-exp-main">
         <div class="cr-exp-title"><b data-i18n-skip>${esc(x.alias)}</b>
           <span class="muted">${esc(x.platform_name || x.platform)}</span>
+          ${x.label ? `<span class="chip" data-i18n-skip>${esc(x.label)}</span>` : ''}
+          ${x.precise ? '<span class="chip" title="平台逐笔上报，带时分秒">精确时刻</span>' : ''}
           ${x.estimated ? tag('orange', '规则估算') : tag('accent', '平台上报')}
           ${flags ? `<span class="chip">${Icon('bell', 12)}已提醒</span>` : ''}</div>
         <div class="cr-prog" title="剩余 ${x.days_left} 天（按 60 天窗口示意）"><i style="width:${w}%;background:${tone}"></i></div>
@@ -486,7 +488,7 @@ function crEcalDetail(byOff) {
   const rows = hit.items.slice().sort((a, b) => b.points - a.points).map(x => {
     const flags = Object.keys(x.notified_flags || {}).length;
     return `<div class="cr-ecal-row">
-      <div class="cell-person">${avatar(x.alias, x.platform)}<div><b data-i18n-skip>${esc(x.alias)}</b><small>${esc(x.platform_name || x.platform)} · 到期 ${esc(x.expire_at)}</small></div></div>
+      <div class="cell-person">${avatar(x.alias, x.platform)}<div><b data-i18n-skip>${esc(x.alias)}</b><small>${esc(x.platform_name || x.platform)} · 到期 ${esc(x.expire_at)}${x.label ? ` · ${esc(x.label)}` : ''}</small></div></div>
       <div class="cr-ecal-tags">${x.estimated ? tag('orange', '规则估算') : tag('accent', '平台上报')}${flags ? `<span class="chip">${Icon('bell', 12)}已提醒</span>` : '<span class="chip">未提醒</span>'}</div>
       <div class="cr-ecal-pts"><b>${pfNum(x.points)}</b><small>积分</small></div>
     </div>`;
@@ -612,6 +614,13 @@ function crLedgerView(ledger, acctMap) {
 
 // 「24 小时内即将到期」：把最紧急的积分单独置顶展示。
 // 平台只返回到期日（YYYY-MM-DD，没有时分秒），倒计时按到期日当天 23:59:59 结束估算，界面上如实说明，不编造具体时刻。
+// 到期结束时刻：带时分秒的（WorkBuddy 逐包奖励积分，如 2026-12-24 00:21:43）按精确时刻，
+// 只有日期的按当天 23:59:59 结束估算（与后端 expiry_board 同一口径）
+function crExpireEndMs(x) {
+  const t = String(x.expire_at || '').trim();
+  if (!t) return NaN;
+  return (t.length > 10 ? new Date(t.replace(' ', 'T')) : new Date(t + 'T23:59:59')).getTime();
+}
 function crFmtLeft(sec) {
   const s = Math.max(0, Math.floor(sec));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -622,7 +631,7 @@ function crFmtLeft(sec) {
 function creditsUrgent(exp) {
   const now = Date.now();
   return (exp || []).map(x => {
-    const end = new Date(x.expire_at + 'T23:59:59').getTime();
+    const end = crExpireEndMs(x);
     return { ...x, _end: end, seconds_left: Math.floor((end - now) / 1000) };
   }).filter(x => x.seconds_left > 0 && x.seconds_left <= 86400)
     .sort((a, b) => a.seconds_left - b.seconds_left || b.points - a.points);
@@ -633,8 +642,8 @@ function creditsUrgentCard(exp) {
   const rows = urgent.map(x => `<div class="ue-row">
       <span class="ue-dot"></span>
       <div class="ue-main">
-        <div class="ue-title"><b data-i18n-skip>${esc(x.alias)}</b>${tag('accent', x.platform)}${x.estimated ? `<span class="chip orange" title="平台没报过期日，按该平台公开的积分时效规则估算">估算</span>` : ''}</div>
-        <div class="ue-meta">到期日 <b>${esc(x.expire_at)}</b>${x.days_left === 0 ? '（今天）' : x.days_left === 1 ? '（明天）' : ''} · 倒计时约 <b data-ue-end="${x._end}">${esc(crFmtLeft(x.seconds_left))}</b></div>
+        <div class="ue-title"><b data-i18n-skip>${esc(x.alias)}</b>${tag('accent', x.platform)}${x.label ? `<span class="chip" data-i18n-skip>${esc(x.label)}</span>` : ''}${x.precise ? '<span class="chip" title="平台逐笔上报，带时分秒">精确时刻</span>' : ''}${x.estimated ? `<span class="chip orange" title="平台没报过期日，按该平台公开的积分时效规则估算">估算</span>` : ''}</div>
+        <div class="ue-meta">到期${x.precise ? '时间' : '日'} <b>${esc(x.expire_at)}</b>${x.days_left === 0 ? '（今天）' : x.days_left === 1 ? '（明天）' : ''} · 倒计时${x.precise ? '' : '约'} <b data-ue-end="${x._end}">${esc(crFmtLeft(x.seconds_left))}</b></div>
       </div>
       <div class="ue-pts"><b>${pfNum(x.points)}</b><small>积分</small></div>
     </div>`).join('');
@@ -642,13 +651,13 @@ function creditsUrgentCard(exp) {
   if (urgent.length) {
     body = `<div class="ue-list">${rows}</div>`;
   } else {
-    const next = (exp || []).map(x => ({ ...x, _end: new Date(x.expire_at + 'T23:59:59').getTime() }))
+    const next = (exp || []).map(x => ({ ...x, _end: crExpireEndMs(x) }))
       .filter(x => x._end > Date.now()).sort((a, b) => a._end - b._end)[0];
     body = `<div class="ue-empty">未来 24 小时内没有即将过期的积分${next ? `；下一笔是 <b data-i18n-skip>${esc(next.alias)}</b>（${esc(next.platform_name || next.platform)}）的 <b>${pfNum(next.points)}</b> 积分，${esc(next.expire_at)} 到期（${next.days_left} 天后）` : ''}</div>`;
   }
   const hint = urgent.length
-    ? `${urgent.length} 笔 · 合计 ${pfNum(total)} 积分 · 平台只返回到期日（无时分秒），倒计时按到期日当天结束估算`
-    : '平台只返回到期日（无时分秒），倒计时按到期日当天结束估算';
+    ? `${urgent.length} 笔 · 合计 ${pfNum(total)} 积分 · 带时分秒的按精确时刻倒计时，只给到期日的按当天 23:59:59 结束估算`
+    : '带时分秒的按精确时刻倒计时，只给到期日的按当天 23:59:59 结束估算';
   return `<div class="card ue-card">
     <div class="card-h cr-h"><span class="card-title">24 小时内即将到期</span>
       <span class="card-hint">${hint}</span></div>
@@ -844,6 +853,13 @@ async function pageCredits() {
     <div class="card-b">${crExpiringList(exp)}</div>
   </div>`;
 
+  // 临期额度卡（参考 magpie 用量看板的配额卡片，按账号一张）：复用到期页的 expQuotaCards
+  const quotaCard = exp.length ? `<div class="card">
+    <div class="card-h cr-h"><span class="card-title">临期额度卡 · 按账号</span>
+      <span class="card-hint">每账号一张 · 最快到期那笔占该账号到期合计的比例 · ≤3 天红 / ≤7 天橙 / ≤14 天黄 / 更久绿</span></div>
+    <div class="card-b">${expQuotaCards(exp)}</div>
+  </div>` : '';
+
   const tabs = [{ key: 'all', name: '全部通道', count: details.length }, ...channels].map(ch =>
     `<button type="button" class="pts-tab${_creditsChannel === ch.key ? ' active' : ''}" data-act="credits-channel-tab"
       data-arg="${esc(ch.key)}">${esc(ch.name)}<span>${ch.count}</span></button>`).join('');
@@ -898,6 +914,7 @@ async function pageCredits() {
     <div class="cr-main-grid">${trendCard}${riskCol}</div>
     ${compositionCard}
     <div class="cr-two">${calendarCard}${expiringCard}</div>
+    ${quotaCard}
     <div class="card">
       <div class="card-h cr-h"><span class="card-title">平台余额构成</span>
         <span class="card-hint">按已知余额合计占比 · 点一段只看该平台账号 · 余额未知的账号不参与占比</span></div>
@@ -1018,11 +1035,13 @@ function compositionBody(data) {
     }
     const groups = (a.groups || []).slice(0, 3).map(g => `<span class="chip" data-i18n-skip>${esc(g.name)} ${pfNum(g.remain)}</span>`).join(' ');
     const more = (a.groups || []).length > 3 ? ` <small class="muted">等 ${(a.groups || []).length} 类包</small>` : '';
+    const srcs = (a.sources || []).slice(0, 3).map(s => `<span class="chip" data-i18n-skip title="积分来源">${esc(s.label)} ${pfNum(s.remain)}</span>`).join(' ');
+    const srcMore = (a.sources || []).length > 3 ? ` <small class="muted">等 ${(a.sources || []).length} 类来源</small>` : '';
     return `<tr>
       <td><b>${esc(a.alias)}</b><small class="muted" style="display:block">${esc(a.platform || '')} · 未用完 ${a.active_count} / 共 ${a.packages_total} 个包</small></td>
       <td>${tag(a.plan === 'standard' ? 'ok' : (a.plan === 'activity' ? 'orange' : 'gray'), a.plan_label || '未识别')}</td>
       <td class="num"><b>${pfNum(a.remain)}</b><small class="muted"> / ${pfNum(a.size)}</small></td>
-      <td class="wrap">${groups || '<span class="muted">—</span>'}${more}</td>
+      <td class="wrap">${groups || '<span class="muted">—</span>'}${more}${srcs ? `<div class="muted" style="margin-top:4px">来源 ${srcs}${srcMore}</div>` : ''}</td>
       <td class="num muted">${a.expiring_7d ? `<span class="neg">${pfNum(a.expiring_7d)}</span>` : '0'} / ${pfNum(a.expiring_30d || 0)}</td>
       <td><button class="btn sm ghost" type="button" data-act="credits-composition-detail" data-id="${a.account_id}">${Icon('file', 12)}明细</button></td>
     </tr>`;
@@ -1057,7 +1076,8 @@ function openCompositionDetail(accountId) {
   if (!a) { toast('还没有读取到该账号的积分构成', 'err'); return; }
   const rows = (a.packages || []).map(p => `<tr>
       <td><b>${esc(p.name || '未命名包')}</b>${p.package_code ? `<small class="muted" style="display:block" data-i18n-skip>${esc(p.package_code)}</small>` : ''}</td>
-      <td class="num muted">${esc(p.end_date || '未提供')}${p.end_estimated ? ' <span class="chip">推断</span>' : ''}</td>
+      <td>${p.source ? `<span class="chip" data-i18n-skip>${esc(p.source)}</span>` : '<span class="muted">—</span>'}</td>
+      <td class="num muted">${esc(p.end_time || p.end_date || '未提供')}${p.end_estimated ? ' <span class="chip">推断</span>' : ''}</td>
       <td class="num"><b>${pfNum(p.remain)}</b></td><td class="num muted">${pfNum(p.size)}</td>
       <td class="num muted">${pfNum(p.used)}</td>
       <td>${tag(p.status === 'active' ? 'ok' : 'gray', p.status === 'active' ? '未用完' : '已用完')}</td></tr>`).join('');
@@ -1066,8 +1086,8 @@ function openCompositionDetail(accountId) {
       <span>剩余 / 总额<b>${pfNum(a.remain)} / ${pfNum(a.size)}</b><small>${a.active_count} 个未用完，共 ${a.packages_total} 个包</small></span>
       <span>套餐类型<b>${esc(a.plan_label || '未识别')}</b><small>${a.plan_evidence ? '命中：' + esc(a.plan_evidence) : '按包名判不出，不猜'}</small></span>
       <span>7 / 30 天内到期<b>${pfNum(a.expiring_7d || 0)} / ${pfNum(a.expiring_30d || 0)}</b><small>平台给了到期日的包</small></span></div>
-    <div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>积分包</th><th>到期日</th><th>剩余</th><th>总额</th><th>已用</th><th>状态</th></tr></thead>
-      <tbody>${rows || emptyRow(6, '这个账号没有积分包')}</tbody></table></div>`);
+    <div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>积分包</th><th>来源</th><th>到期时间</th><th>剩余</th><th>总额</th><th>已用</th><th>状态</th></tr></thead>
+      <tbody>${rows || emptyRow(7, '这个账号没有积分包')}</tbody></table></div>`);
 }
 
 async function creditsSetChannel(btn) {

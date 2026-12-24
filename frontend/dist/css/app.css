@@ -1204,3 +1204,37 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
   .ck-filter-row .ck-field{flex:1 1 140px}
   .ck-select{max-width:none;width:100%}
 }
+
+
+/* 临期额度卡（参考 magpie 用量看板的配额卡片）：每账号一张，色条 = 最快到期那笔占该账号到期合计的比例 */
+.expq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
+.expq-card { border: 1px solid rgba(127, 127, 127, .22); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.expq-head { display: flex; align-items: center; gap: 10px; }
+.expq-who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.expq-who b { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.expq-meta { display: flex; gap: 6px; flex-wrap: wrap; }
+.expq-badge { font-style: normal; font-size: 11.5px; font-weight: 600; color: #fff; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.expq-row { display: flex; align-items: baseline; gap: 6px; font-size: 12.5px; }
+.expq-row .expq-label { flex: 1; min-width: 0; opacity: .72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expq-row b { font-size: 15px; }
+.expq-row small { opacity: .68; }
+.expq-row .expq-date { margin-left: auto; font-size: 11.5px; white-space: nowrap; }
+.expq-bar { height: 6px; border-radius: 4px; background: rgba(127, 127, 127, .18); overflow: hidden; }
+.expq-bar i { display: block; height: 100%; border-radius: 4px; }
+.expq-sub b { font-size: 13px; }
+.expq-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.expq-foot .btn { margin-left: auto; }
+
+/* 任务可视化：三平台统一页签与总览卡片 */
+.tv-tabbar { margin-bottom: 0; }
+.tv-tabbar .qt-bar { margin: 0; }
+.tv-page .card { margin-top: 14px; }
+.tv-metrics { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.tv-hist { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.tv-acct { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 10px; background: var(--surface); }
+.tv-acct-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.tv-acct-h .hint { margin: 0; }
+.tv-acct-actions { margin-left: auto; display: inline-flex; gap: 6px; }
+.growth-hist-h { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; font-weight: 600; }
+.growth-hist-h .hint { margin: 0; font-weight: 400; }
+.tv-hist .growth-hist-h { width: 100%; }

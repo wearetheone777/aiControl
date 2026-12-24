@@ -9,6 +9,12 @@ const TRAVEL_STATE = {
   idle: ['ok', '空闲 · 可派出'], traveling: ['accent', '旅行中'], arrived: ['orange', '已到达 · 可领奖'],
   no_buddy: ['gray', '无 Buddy'],
 };
+// 成长中心执行记录（action_records）的结果 → 标签色调
+const GROWTH_RUN_TONE = {
+  ok: 'ok', already: 'ok', failed: 'failed', no_session: 'failed', restricted: 'failed',
+  channel_blocked: 'failed', cooldown: 'orange', device_rejected: 'orange', dry_run: 'accent',
+};
+let _growthDays = 7;
 
 function growthTaskRows(tasks) {
   return (tasks || []).map(t => {
@@ -56,11 +62,36 @@ function growthAccountCard(a, travel) {
     <div class="table-wrap"><table><thead><tr>
       <th>任务</th><th>来源</th><th>状态</th><th>进度</th><th>奖励</th><th>说明</th>
     </tr></thead><tbody>${rows || emptyRow(6, '这个账号没有下发成长任务')}</tbody></table></div>
+    ${growthHistory(a)}
   </div></div>`;
 }
 
+// 最近执行记录：来自 action_records 的 growth 动作（今日 + 近 N 天历史，时间列是真实执行时间）
+function growthHistory(a) {
+  const history = a.history || [];
+  const rows = [];
+  history.forEach(day => {
+    (day.items || []).forEach((it, idx) => rows.push(`<tr>
+      <td>${idx === 0 ? `<b>${esc(day.date)}</b>` : ''}</td>
+      <td><b data-i18n-skip>${esc(it.name || it.target || '')}</b></td>
+      <td>${tag(GROWTH_RUN_TONE[it.result] || 'gray', it.status_label || it.result || '—')}</td>
+      <td class="${it.points ? 'qt-plus' : ''}">${it.points ? '+' + it.points : '—'}</td>
+      <td>${it.time ? fmtDT(it.time) : '—'}</td>
+      <td>${esc(it.message || '')}</td>
+    </tr>`));
+  });
+  const todayCount = (a.runs || []).length;
+  return `<div class="tv-hist">
+    <div class="growth-hist-h">最近执行记录 <span class="hint">近 ${_growthDays} 天 · 今日 ${todayCount} 项</span></div>
+    ${rows.length ? `<div class="table-wrap"><table class="table qt-table"><thead><tr>
+      <th>日期</th><th>动作</th><th>结果</th><th>积分</th><th>时间</th><th>说明</th>
+    </tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+      : `<p class="hint">近 ${_growthDays} 天还没有成长中心执行记录。</p>`}
+  </div>`;
+}
+
 async function pageGrowth() {
-  const [tasks, travel] = await Promise.all([API.growthTasks(), API.growthTravel()]);
+  const [tasks, travel] = await Promise.all([API.growthTasks({ days: _growthDays }), API.growthTravel()]);
   const accounts = tasks.accounts || [];
   const travelMap = new Map((travel.accounts || []).map(x => [x.account_id, x]));
   const totals = accounts.reduce((acc, a) => {
@@ -78,6 +109,8 @@ async function pageGrowth() {
         <button class="btn sm" type="button" data-act="growth-run-all">${Icon('play', 13)}一键领取 / 接单（全部）</button>
         <button class="btn sm" type="button" data-act="growth-travel-all">${Icon('sparkles', 13)}旅行巡检（全部）</button></span></div>
     <div class="card-b">
+      <div class="qt-bar"><div class="qt-seg">${[[7, '近 7 天'], [14, '近 14 天'], [30, '近 30 天']].map(([d, label]) =>
+        `<button class="btn sm ${d === _growthDays ? 'primary' : 'ghost'}" data-act="growth-days" data-arg="${d}">${label}</button>`).join('')}</div></div>
       <p class="hint">和参考实现的区别：workbuddy2api-panel 会用行为事件 / 假对话把 18 个任务「一键完成 17/18」；
         aiControl <b>不伪造任务进度</b>——这里只把已完成待领的奖励领掉、把待接的任务接下；
         其余任务需要你在客户端 / 网页真实完成（列表里标了说明）。旅行巡检只做到站领奖 / 空闲派出，

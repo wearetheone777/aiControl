@@ -8,9 +8,9 @@ const SW_STATUS_TAG = { ok: 'ok', warn: 'orange', error: 'red', info: 'gray', ru
 function swClientCard(c) {
   const live = c.current || {};
   const current = live.logged_in
-    ? `<b>${esc(live.uid)}</b>${live.uid === c.marker ? '' : tag('orange', '与标记不一致')}`
+    ? `<b>${esc(live.uid)}</b>${!c.marker || live.uid === c.marker ? '' : tag('orange', '与标记不一致')}`
     : `<span class="muted">${esc(live.message || '未登录')}</span>`;
-  const slots = (c.slots || []).map(s => swSlotRow(c, s)).join('');
+  const accounts = swAccounts(c);
   return `<div class="card">
     <div class="card-h"><span class="card-title">${esc(c.name)}</span>
       <span class="card-hint">${esc(c.layout)} · ${esc(c.exe || '未找到可执行文件')}${c.version ? ' · v' + esc(c.version) : ''}</span>
@@ -23,8 +23,7 @@ function swClientCard(c) {
         <span>已建档<b>${(c.slots || []).length}</b><small>快照按账号两代备份 + last</small></span>
         <span>登录态目录<b class="sm">${esc(c.live_dir)}</b><small>${c.installed ? '只在本机生效' : '这台机器没装这个客户端'}</small></span>
       </div>
-      ${swProfileRows(c)}
-      ${slots || emptyBlock('还没有建档的账号：先在客户端登录账号，回来后账号会自动出现在上面的「客户端已保存的账号」里，直接点「切换到此账号」即可自动建档', 'user')}
+      ${swAccountRows(c, accounts)}
       <div class="form-foot"><span class="hint">${esc(c.note || '')}</span>
         ${c.marker ? `<button class="btn ghost" data-act="sw-rollback" data-key="${esc(c.key)}">${Icon('refresh', 14)}回滚到上一个账号</button>` : ''}
         <button class="btn primary" data-act="sw-snapshot" data-key="${esc(c.key)}">${Icon('user', 14)}为当前账号建档</button></div>
@@ -32,35 +31,89 @@ function swClientCard(c) {
   </div>`;
 }
 
-// 客户端内已保存的账号档案（百度搭子 DuMate 等多档案客户端）：可直接切换，不要求先建档
-function swProfileRows(client) {
-  const profiles = client.profiles || [];
-  if (!profiles.length) return '';
-  const rows = profiles.map(p => `<div class="channel">
-    <div class="row-main"><b><span data-i18n-skip>${esc(p.name || p.uid)}</span>${p.active ? ' ' + tag('accent', '当前登录') : ''}</b>
-      <small>${esc(p.uid)}${p.source ? ' · ' + esc(p.source) : ''} · ${p.has_cookies ? (p.has_snapshot ? '已有快照' : p.has_credential ? '可用账号库凭据自动建档' : '已保存登录态') : '没有保存 Cookie'}</small></div>
-    ${p.active ? '' : (p.has_cookies
-      ? `<button class="btn sm primary" data-act="sw-switch" data-key="${esc(client.key)}" data-uid="${esc(p.uid)}"
-          data-name="${esc(client.name)}">${Icon('play', 12)}切换到此账号</button>`
-      : tag('orange', '缺少 Cookie，请重新登录'))}
-  </div>`).join('');
+// 面板账号列表：一个 uid 一行。后端 /api/switcher/clients 已在 accounts 里按 uid 合并了
+// 「客户端里认得的账号」(profiles) 与「已建档快照」(slots)；老版本后端没有 accounts 字段时，
+// 这里按 uid 把两份列表兜底合并成同样形状，避免同一个账号显示两遍。
+function swAccounts(client) {
+  if (Array.isArray(client.accounts)) return client.accounts;
+  const live = client.current || {};
+  const slots = new Map((client.slots || []).map(s => [s.uid, s]));
+  const rows = new Map();
+  const add = (uid, profile, slot) => {
+    if (!uid || rows.has(uid)) return;
+    const account = (slot && slot.account) || null;
+    const alias = (account && account.alias) || '';
+    const profileName = (profile && profile.name) || '';
+    const name = profileName && profileName !== uid ? profileName : (alias || profileName || uid);
+    const hasSnapshot = !!(slot || (profile && profile.has_snapshot));
+    const hasCookies = profile ? !!(profile.has_cookies) : !!slot;
+    const hasCredential = !!(profile && profile.has_credential);
+    rows.set(uid, {
+      uid, name,
+      active: !!((profile && profile.active) || (live.logged_in && live.uid === uid)),
+      marked: !!client.marker && client.marker === uid,
+      in_client: !!profile,
+      has_cookies: hasCookies,
+      has_snapshot: hasSnapshot,
+      has_credential: hasCredential,
+      source: (profile && profile.source) || (slot ? '已建档快照' : ''),
+      files: (slot && slot.files) || 0,
+      saved_at: (slot && slot.saved_at) || '',
+      probed_uid: (slot && slot.probed_uid) || '',
+      account,
+      can_switch: hasSnapshot || hasCookies || hasCredential,
+      can_bind: hasSnapshot,
+    });
+  };
+  (client.profiles || []).forEach(p => add(p.uid, p, slots.get(p.uid)));
+  (client.slots || []).forEach(s => add(s.uid, null, s));
+  return [...rows.values()].sort((a, b) =>
+    (Number(b.active) - Number(a.active)) || String(a.uid).localeCompare(String(b.uid)));
+}
+
+function swAccountState(a) {
+  const parts = [];
+  if (a.in_client) {
+    if (!a.has_cookies) parts.push('没有保存 Cookie');
+    else if (a.has_snapshot || !a.has_credential) parts.push('已保存登录态');
+    else parts.push('可用账号库凭据自动建档');
+  }
+  if (a.has_snapshot) {
+    const detail = [a.files ? a.files + ' 个文件' : '',
+      a.saved_at ? '保存于 ' + fmtDT(a.saved_at) : ''].filter(Boolean).join('，');
+    parts.push(detail ? `已有快照（${detail}）` : '已有快照');
+  }
+  return parts.join(' · ') || '已保存登录态';
+}
+
+function swAccountRows(client, accounts) {
+  if (!accounts.length) {
+    return emptyBlock('还没有建档的账号：先在客户端登录账号，回来后账号会自动出现在上面的「客户端已保存的账号」里，直接点「切换到此账号」即可自动建档', 'user');
+  }
+  const rows = accounts.map(a => swAccountRow(client, a)).join('');
   return `<div class="section-h" style="margin-top:14px"><span>客户端已保存的账号档案</span>
     <span class="card-hint">在客户端里登录过的账号会自动出现在这里，可直接切换</span></div>${rows}`;
 }
 
-function swSlotRow(client, slot) {
-  const bound = slot.account
-    ? (slot.account.alias ? `<b data-i18n-skip>${esc(slot.account.alias)}</b>` : `<b>账号 #${slot.account.account_id}</b>`)
+function swAccountRow(client, a) {
+  const badge = a.active ? ' ' + tag('accent', '当前登录') : (a.marked ? ' ' + tag('accent', '当前标记') : '');
+  const bound = a.account
+    ? `${tag('ok', '已绑定')} ${a.account.alias ? `<b data-i18n-skip>${esc(a.account.alias)}</b>` : `<b>账号 #${a.account.account_id}</b>`}`
     : '<span class="muted">未绑定账号</span>';
-  const isCurrent = client.marker && client.marker === slot.uid;
+  const source = a.source && a.source !== '已建档快照' && a.source !== '已保存登录态' && a.source !== '当前登录'
+    ? ' · ' + esc(a.source) : '';
+  const state = swAccountState(a);
   return `<div class="channel">
-    <div class="row-main"><b>${esc(slot.uid)}${isCurrent ? tag('accent', '当前标记') : ''}</b>
-      <small>${bound} · ${slot.files} 个文件 · 保存于 ${slot.saved_at ? fmtDT(slot.saved_at) : '未知'}
-        ${slot.probed_uid && slot.probed_uid !== slot.uid ? ' · ' + tag('orange', '保存时身份是 ' + esc(slot.probed_uid)) : ''}</small></div>
+    <div class="row-main"><b><span data-i18n-skip>${esc(a.name || a.uid)}</span>${badge}</b>
+      <small><span data-i18n-skip>${esc(a.uid)}</span> · ${esc(state)}${source}
+        ${a.probed_uid && a.probed_uid !== a.uid ? ' · ' + tag('orange', '保存时身份是 ' + esc(a.probed_uid)) : ''}</small>
+      <small>${bound}</small></div>
     <span style="display:flex;gap:6px">
-      <button class="btn sm ghost" data-act="sw-bind" data-key="${esc(client.key)}" data-uid="${esc(slot.uid)}">绑定账号</button>
-      <button class="btn sm primary" data-act="sw-switch" data-key="${esc(client.key)}" data-uid="${esc(slot.uid)}"
-        data-name="${esc(client.name)}">${Icon('play', 12)}切换到此账号</button></span>
+      ${a.can_bind ? `<button class="btn sm ghost" data-act="sw-bind" data-key="${esc(client.key)}" data-uid="${esc(a.uid)}">绑定账号</button>` : ''}
+      ${a.can_switch
+        ? `<button class="btn sm primary" data-act="sw-switch" data-key="${esc(client.key)}" data-uid="${esc(a.uid)}"
+          data-name="${esc(client.name)}">${Icon('play', 12)}切换到此账号</button>`
+        : tag('orange', '缺少 Cookie，请重新登录')}</span>
   </div>`;
 }
 

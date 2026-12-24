@@ -1,7 +1,8 @@
 // 积分到期面板（F129）：把各账号即将过期的积分按「今天 / 24 小时 / 3 天 / 7 天 / 30 天」摊开，
 // 每笔写清平台通道、账号、到期日、还剩多久、紧急度、来源（平台上报 / 规则估算）与提醒状态。
 // 数据来自 /api/credits/expiry-board（后端统一算概览口径），逐笔清单在前端筛选 / 分组 / 排序。
-// 平台只报到期日（YYYY-MM-DD，没有时分秒）：倒计时按到期日当天 23:59:59 结束估算，界面如实写明，不编造时刻。
+// 带时分秒的到期时刻（WorkBuddy 逐包「平台奖励积分」，如 2026-12-24 00:21:43）按精确时刻倒计时；
+// 只报到期日（YYYY-MM-DD）的按到期日当天 23:59:59 结束估算，界面如实写明，不编造时刻。
 // 页面自己的交互全部走 data-exp-* 委托，不往 app.js 的动作表里加东西。
 let _expGroup = 'timeline';     // timeline 时间线 / account 按账号 / platform 按平台
 let _expUrgency = 'all';        // all / overdue / today / d3 / d7 / d30 / later
@@ -96,7 +97,7 @@ function expFilter(items) {
     if (!q) return true;
     const a = _expAcctMap.get(x.account_id) || {};
     const hay = [x.alias, a.username, x.platform, x.platform_key, x.group_name, (x.tags || []).join(' '),
-      EXP_CHANNEL[x.channel || ''] || '自动', x.expire_at].join(' ').toLowerCase();
+      EXP_CHANNEL[x.channel || ''] || '自动', x.expire_at, x.label].join(' ').toLowerCase();
     return hay.includes(q);
   });
   const n = v => Number(v || 0);
@@ -149,7 +150,7 @@ function expStats(board) {
 // ---- 最近到期倒计时 + 紧急度分布
 function expNextCard(board) {
   const nxt = board.next;
-  const hint = '平台只返回到期日（无时分秒），倒计时按到期日当天结束估算';
+  const hint = '带时分秒的到期时刻按精确时刻倒计时；只给到期日的按当天 23:59:59 结束估算';
   let body;
   if (!nxt) {
     body = `<div class="ue-empty">当前没有即将到期的积分</div>`;
@@ -163,7 +164,7 @@ function expNextCard(board) {
           <div class="exp-row-title"><b data-i18n-skip>${esc(nxt.alias)}</b>
             ${acct.username ? `<span class="muted" data-i18n-skip>@${esc(acct.username)}</span>` : ''}
             <span class="chip" data-i18n-skip>${esc(nxt.platform)}</span>${expChannelChip(channel)}</div>
-          <div class="exp-row-meta"><span>到期 <b>${esc(nxt.expire_at)}</b></span><span>${expRel(nxt.days_left)}</span></div>
+          <div class="exp-row-meta"><span>到期 <b>${esc(nxt.expire_at)}</b></span><span>${expRel(nxt.days_left)}</span>${nxt.label ? `<span class="chip" data-i18n-skip>${esc(nxt.label)}</span>` : ''}</div>
         </div>
         <div class="exp-row-pts"><b>${expNum(nxt.points)}</b><small>积分</small></div>
       </div>
@@ -179,18 +180,91 @@ function expNextCard(board) {
 // 紧接着要过期的几笔（倒计时卡下面的一小列，让卡里的空间说点有用的）
 function expUpcoming(board, skipId) {
   const rest = (board.items || []).filter(x => x.days_left >= 0 && x.id !== skipId)
-    .sort((a, b) => a.expire_at.localeCompare(b.expire_at) || Number(b.points) - Number(a.points)).slice(0, 3);
+    .sort((a, b) => Number(a.seconds_left) - Number(b.seconds_left) || Number(b.points) - Number(a.points)).slice(0, 3);
   if (!rest.length) return '';
   return `<div class="exp-up">
     <div class="exp-up-title">接下来</div>
     ${rest.map(x => `<div class="exp-up-row">
       <span class="exp-up-date">${esc(x.expire_at)}</span>
       <b data-i18n-skip>${esc(x.alias)}</b>
-      <span class="muted" data-i18n-skip>${esc(x.platform)}</span>
+      <span class="muted" data-i18n-skip>${esc(x.platform)}</span>${x.label ? `<span class="chip" data-i18n-skip>${esc(x.label)}</span>` : ''}
       <span class="exp-up-pts">${expNum(x.points)} 积分</span>
     </div>`).join('')}
   </div>`;
 }
+// ---- 临期额度卡（参考 magpie 用量看板的配额卡片）：每账号一张
+// 色阶对齐 magpie 的 expColor：≤3 天红、≤7 天橙、≤14 天黄、更远绿（角标 / 进度条 / 到期文字共用）
+function expTierColor(days) {
+  const d = Number(days);
+  return d <= 3 ? '#f85149' : d <= 7 ? '#e78c08' : d <= 14 ? '#c9a227' : '#3fb950';
+}
+function expTierLabel(days) {
+  const d = Number(days);
+  if (d < 0) return `已过期 ${-d} 天`;
+  if (d === 0) return '今天到期';
+  if (d === 1) return '明天到期';
+  if (d <= 14) return `${d} 天后到期`;
+  return `还剩 ${d} 天`;
+}
+function expQuotaCards(rows) {
+  if (!rows || !rows.length) return expEmptyFiltered();
+  const map = new Map();
+  for (const x of rows) {
+    const hit = map.get(x.account_id) || {
+      id: x.account_id, alias: x.alias, platform: x.platform, platform_key: x.platform_key,
+      channel: x.channel, account_status: x.account_status, total: 0, count: 0,
+      reported: 0, estimated: 0, labels: [], soonest: null, soonestDays: null,
+      soonestPoints: 0, soonestLabel: '', soonestPrecise: false, soonestEstimated: false,
+    };
+    const pts = Number(x.points || 0);
+    hit.total += pts;
+    hit.count += 1;
+    if (x.estimated) hit.estimated += pts; else hit.reported += pts;
+    if (x.label && !hit.labels.includes(x.label)) hit.labels.push(x.label);
+    // 最快到期：先比到期时刻，同一时刻取金额大的（与列表排序一致）
+    const s = String(x.expire_at || '');
+    if (!hit.soonest || s < hit.soonest || (s === hit.soonest && pts > hit.soonestPoints)) {
+      hit.soonest = s; hit.soonestDays = x.days_left; hit.soonestPoints = pts;
+      hit.soonestLabel = x.label || ''; hit.soonestPrecise = !!x.precise; hit.soonestEstimated = !!x.estimated;
+    }
+    map.set(x.account_id, hit);
+  }
+  const list = [...map.values()].sort((a, b) =>
+    String(a.soonest).localeCompare(String(b.soonest)) || b.total - a.total);
+  const cards = list.map(r => {
+    const days = Number(r.soonestDays);
+    const color = expTierColor(days);
+    const frac = r.total > 0 ? Math.max(0.03, Math.min(1, r.soonestPoints / r.total)) : 0;
+    const labels = r.labels.slice(0, 2).map(l => `<span class="chip" data-i18n-skip>${esc(l)}</span>`).join('');
+    const more = r.labels.length > 2 ? `<span class="chip">+${r.labels.length - 2}</span>` : '';
+    const src = [r.reported ? tag('accent', '平台上报') : '', r.estimated ? tag('orange', '规则估算') : ''].join('');
+    const soonLabel = r.soonestLabel ? `「${esc(r.soonestLabel)}」` : '';
+    return `<div class="expq-card">
+      <div class="expq-head">${avatar(r.alias, r.platform_key)}
+        <div class="expq-who"><b data-i18n-skip>${esc(r.alias)}</b>
+          <span class="expq-meta"><span class="chip" data-i18n-skip>${esc(r.platform)}</span>${expStatusTag(r.account_status)}</span></div>
+        <i class="expq-badge" style="background:${color}">${esc(expTierLabel(days))}</i>
+      </div>
+      <div class="expq-row"><span class="expq-label">最快到期${soonLabel}</span>
+        <b>${expNum(r.soonestPoints)}</b><small>积分</small>
+        <span class="expq-date" style="color:${color}">${esc(String(r.soonest).slice(0, 16))}${r.soonestPrecise ? ' 精确' : ''}</span></div>
+      <div class="expq-bar" title="这笔占该账号到期合计 ${Math.round(r.soonestPoints / Math.max(1, r.total) * 100)}%">
+        <i style="width:${(frac * 100).toFixed(1)}%;background:${color}"></i></div>
+      <div class="expq-row expq-sub"><span class="expq-label">到期合计</span>
+        <b>${expNum(r.total)}</b><small>积分 · ${r.count} 笔</small></div>
+      <div class="expq-foot">${labels}${more}${src}
+        <button type="button" class="btn sm ghost" data-exp-act="account" data-arg="${r.id}">只看这个账号</button></div>
+    </div>`;
+  }).join('');
+  return `<div class="card exp-list-card">
+    <div class="card-h cr-h"><span class="card-title">临期额度卡 · 按账号</span>
+      <span class="card-hint">每账号一张 · 首行是最快到期的那一笔 · 色条 = 它占该账号到期合计的比例 · 颜色 ≤3 天红 / ≤7 天橙 / ≤14 天黄 / 更久绿</span></div>
+    <div class="card-b"><div class="expq-grid">${cards}</div>
+      <p class="hint">卡上的分数只算平台上报 / 规则估算写进到期清单的积分；平台没给到期日的余额不在这里凑数（不混算）。</p></div>
+  </div>`;
+}
+
+
 function expMixCard(board) {
   const levels = board.levels || [];
   const total = levels.reduce((s, x) => s + Number(x.points || 0), 0);
@@ -233,7 +307,7 @@ function expToolbar(all, filtered) {
     const active = _expUrgency === key;
     return `<button type="button" class="chip chip-btn${active ? ' active' : ''}" data-exp-act="urgency" data-arg="${key}" aria-pressed="${active}">${label}</button>`;
   }).join('');
-  const views = [['timeline', '时间线'], ['account', '按账号'], ['platform', '按平台']].map(([key, label]) => {
+  const views = [['timeline', '时间线'], ['account', '按账号'], ['platform', '按平台'], ['quota', '临期额度卡']].map(([key, label]) => {
     const active = _expGroup === key;
     return `<button type="button" class="chip chip-btn${active ? ' active' : ''}" data-exp-act="group" data-arg="${key}" aria-pressed="${active}">${label}</button>`;
   }).join('');
@@ -283,6 +357,8 @@ function expRow(x) {
       <div class="exp-row-tags">
         <span class="exp-lv exp-tone-${x.bucket}">${EXP_LEVEL_LABEL[x.bucket] || x.bucket}</span>
         ${x.estimated ? tag('orange', '规则估算') : tag('accent', '平台上报')}
+        ${x.label ? `<span class="chip exp-src-label" data-i18n-skip title="积分来源">${esc(x.label)}</span>` : ''}
+        ${x.precise ? '<span class="chip" title="平台逐笔上报，带时分秒">精确时刻</span>' : ''}
         ${remind}${expStatusTag(x.account_status)}
       </div>
       <div class="exp-row-meta">
@@ -302,7 +378,8 @@ function expEmptyFiltered() {
 }
 function expTimeline(rows) {
   if (!rows.length) return expEmptyFiltered();
-  const days = expGroupsBy(rows, x => x.expire_at);
+  // 按「到期日」分组：同一天的精确时刻条目归到同一天，行内再显示各自的时分秒
+  const days = expGroupsBy(rows, x => String(x.expire_at || '').slice(0, 10));
   const keys = [...days.keys()].sort();
   return `<div class="card exp-list-card">
     <div class="card-h cr-h"><span class="card-title">到期时间线</span>
@@ -415,6 +492,8 @@ async function pageExpiry() {
     main = expByAccount(filtered);
   } else if (_expGroup === 'platform') {
     main = expByPlatform(filtered);
+  } else if (_expGroup === 'quota') {
+    main = expQuotaCards(filtered);
   } else {
     main = expTimeline(filtered);
   }
@@ -424,7 +503,7 @@ async function pageExpiry() {
     <div class="exp-top">${expNextCard(board)}${expMixCard(board)}</div>
     ${expToolbar(all, filtered)}
     ${main}
-    <p class="hint"><span>口径：到期日来自平台上报或按平台积分时效规则估算（标签区分）；已过期未标记 = 过了到期日但还没被「过期检查」标成已过期；演示账号与回收站账号不计入。</span>
+    <p class="hint"><span>口径：到期时间来自平台上报（WorkBuddy 逐包奖励积分带时分秒与来源标签，如「Buddy 加油站签到」）或按平台积分时效规则估算（标签区分）；只给到期日的按当天 23:59:59 结束估算；已过期未标记 = 过了到期日但还没被「过期检查」标成已过期；演示账号与回收站账号不计入。</span>
       <span>数据生成于</span> <b>${esc(board.generated_at || '—')}</b></p>`;
   return { html, after: () => expTickCountdowns() };
 }
@@ -441,6 +520,8 @@ setInterval(expTickCountdowns, 1000);
 async function expRescan(btn) {
   await withLoading(btn, async () => {
     try {
+      // 先把 WorkBuddy 逐包「平台奖励积分」的精确到期 / 来源标签同步进来（失败不拦着后面的过期检查）
+      try { await API.expirySync(); } catch (_) {}
       const r = await API.expireCheck(false);
       if (r && r.ok) toast('已重新扫描到期积分');
       else toast('扫描失败', 'err');
@@ -461,7 +542,7 @@ document.addEventListener('click', e => {
   else if (act === 'reset') {
     _expUrgency = 'all'; _expPlatform = ''; _expAccount = ''; _expSource = 'all';
     _expRemind = 'all'; _expSort = 'soonest'; _expQuery = '';
-  } else if (act === 'refresh') { expRefresh(); return; }
+  } else if (act === 'refresh') { expRescan(el); return; }
   else if (act === 'rescan') { expRescan(el); return; }
   else return;
   render('expiry');

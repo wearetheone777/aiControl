@@ -41,6 +41,7 @@ function countdownSpan(left) {
 }
 function countdownText(kind, left) {
   const span = countdownSpan(left);
+  if (kind === 'rotation') return left > 0 ? '轮换待命（明天再领）' : '轮换待命（可再试）';
   if (kind === 'window') return left > 0 ? `未开窗 ${span}` : '未开窗（可再试）';
   if (kind === 'limited') return left > 0 ? `限流 ${span}` : '限流（可再试）';
   return left > 0 ? `待确认（${span}后复核）` : '待确认';

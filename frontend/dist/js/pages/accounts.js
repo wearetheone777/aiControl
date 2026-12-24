@@ -359,6 +359,9 @@ async function openAccountDetail(id) {
         <td>${c.active ? tag(c.status === 'CLAIMABLE' ? 'ok' : 'gray', c.status || '—') : tag('gray', '不在档期')}</td>
         <td class="num">${c.amount ? c.amount : '—'}</td>
       </tr>`).join('')}</tbody></table></div>` : `<p class="hint">现在没有活动档期</p>`}` : '';
+  // F06 补：Qoder 国际版多账号轮换——今天轮到谁、本账号下次轮到哪天
+  const rotation = campaigns && campaigns.rotation && campaigns.rotation.applicable ? campaigns.rotation : null;
+  const rotationBox = rotation ? `<p class="hint">国际版轮换：${rotation.is_today ? '今天轮到本账号' : `今天轮到「${esc(rotation.today_alias || '—')}」`}；本账号下次轮到 ${esc(rotation.next_turn_date || '—')}（每台设备每天限领一个账号，按账号顺序轮换）${rotation.message ? '；' + esc(rotation.message) : ''}</p>` : '';
   // F19：邀请码只读展示（目前 Loomy 有）——只展示，不给邀请 / 绑定入口
   const inviteBox = invites && invites.ok ? `
     <div class="section-h"><span>邀请码</span><span class="card-hint">${esc(invites.note || '')}</span></div>
@@ -431,6 +434,7 @@ async function openAccountDetail(id) {
     ${last ? `<p class="hint">最近一次没签成（${esc(last.date)}，${esc(TAG_TEXT[last.result] || last.result)}）：${esc((last.reason || []).join('；'))}</p>` : ''}
     ${validity}
     ${campaignBox}
+    ${rotationBox}
     ${inviteBox}
     ${communityBox}
     <div data-role="rp-box"></div>

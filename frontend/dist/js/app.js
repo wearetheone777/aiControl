@@ -9,6 +9,7 @@ const PAGES = {
   lottery: ['抽奖面板', '百度搭子官方抽奖转盘', pageLottery],
   growth: ['成长任务', 'WorkBuddy 成长任务清单与旅行巡检', pageGrowth],
   'qwen-tasks': ['千问任务中心', '千问办公任务中心每日任务与积分收支', pageQwenTasks],
+  'xhx-tasks': ['小浣熊每日任务', '小浣熊每日任务状态、积分、历史与手动执行', pageXhxTasks],
   gateway: ['API 网关', '账号池的兼容接口、Key 与用量', pageGateway],
   runlog: ['运行日志', '服务端运行日志（写盘前已脱敏）', pageRunlog],
   switcher: ['客户端账号', '把本机客户端一键切到指定账号的登录态', pageSwitcher],
@@ -19,8 +20,11 @@ let current = 'dashboard';
 let renderSeq = 0;
 
 // 普通模式 / 已登录主界面。多用户未登录时由 showAuthGate 顶掉，不会走到这里。
+// 旧页面路由（成长任务 / 千问任务中心 / 小浣熊每日任务）统一并进「任务可视化」的对应页签
+const TV_ALIAS = { growth: 'workbuddy', 'qwen-tasks': 'qwenwork', 'xhx-tasks': 'xiaohuanxiong' };
 async function render(page) {
   if (!isAppReady()) return;
+  if (TV_ALIAS[page]) { _tvTab = TV_ALIAS[page]; page = 'tasks'; }
   if (page === 'admin' && !isAdmin()) page = 'dashboard';
   if (page === 'runlog' && AUTH.mode === 'multi' && !isAdmin()) page = 'dashboard';   // 运行日志多用户下只有管理员能看
   if (page === 'switcher' && AUTH.mode === 'multi' && !isAdmin()) page = 'dashboard';  // 客户端账号切换的接口多用户下全部仅管理员
@@ -208,7 +212,7 @@ async function openSearchResult(data) {
   const kind = data.kind;
   closeModal();
   if (kind === 'account') { await render('accounts'); openAccountDetail(+data.id); return; }
-  if (kind === 'task') { await render('tasks'); return; }
+  if (kind === 'task') { _tvTab = 'auto'; await render('tasks'); return; }
   if (kind === 'notification') { await render('settings'); return; }
   if (kind === 'request') {
     _reqFilter = { status: '', pool: data.pool || '', q: data.model || '', days: 0 };
@@ -216,7 +220,7 @@ async function openSearchResult(data) {
     await render('gateway');
     return;
   }
-  if (kind === 'task_log') { await render('tasks'); openTaskLogs(+data.task); return; }
+  if (kind === 'task_log') { _tvTab = 'auto'; await render('tasks'); openTaskLogs(+data.task); return; }
 }
 
 const ACT = {
@@ -320,15 +324,55 @@ const ACT = {
   'credits-rename': el => creditsRename(el),
   'credits-rename-save': el => creditsSaveAlias(el),
   'refresh-credits': () => creditsRefresh(),
-  // 千问办公任务中心：切换天数 / 立即执行（真实发起任务，会消耗少量积分）
-  'qt-days': el => { _qtDays = +el.dataset.arg || 7; render('qwen-tasks'); },
+  // 任务可视化：三平台页签切换 / 总览天数，以及三个平台各自的执行入口
+  'tv-tab': el => { _tvTab = el.dataset.arg || 'overview'; render('tasks'); },
+  'tv-days': el => { _tvDays = +el.dataset.arg || 7; render('tasks'); },
+  // 千问办公任务中心：切换天数 / 立即执行 / 全部执行（真实发起任务，会消耗少量积分）
+  'qt-days': el => { _qtDays = +el.dataset.arg || 7; render(current); },
   'qt-run': el => withLoading(el, async () => {
     const id = +el.dataset.id;
     if (!confirm('立即执行千问办公任务中心？会用最便宜的模型档位真实发起今天的任务，每个任务消耗少量积分、完成奖励 30 积分（每日最多 3 个）。')) return;
     try {
       const r = await API.qwenTaskCenterRun(id);
       toast(r.message || '已执行');
-      await render('qwen-tasks');
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'qt-run-all': el => withLoading(el, async () => {
+    if (!confirm('立即执行全部千问办公账号的任务中心？会用最便宜的模型档位真实发起今天的任务，每个账号最多 3 个任务、每个消耗少量积分并奖励 30 积分。')) return;
+    try {
+      const r = await API.qwenTaskCenterRunAll();
+      toast(r.message || '已执行', r.ok ? 'ok' : 'err');
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  // 小浣熊每日任务：切换天数 / 单账号执行 / 单项重试 / 全部执行（真实领取每日积分与社区转盘）
+  'xhx-days': el => { _xhxDays = +el.dataset.arg || 7; render(current); },
+  'xhx-run': el => withLoading(el, async () => {
+    const id = +el.dataset.id;
+    if (!confirm('立即执行该账号的小浣熊每日任务？会真实领取每日积分并可能抽转盘。')) return;
+    try {
+      const r = await API.xhxTaskCenterRun(id);
+      toast(r.message || '已执行');
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'xhx-run-task': el => withLoading(el, async () => {
+    const id = +el.dataset.id;
+    const task = el.dataset.arg;
+    if (!confirm('只重试这一项小浣熊任务？会真实请求平台接口。')) return;
+    try {
+      const r = await API.xhxTaskCenterRun(id, [task]);
+      toast(r.message || '已执行');
+      await render(current);
+    } catch (err) { toast(err.message, 'err'); }
+  }),
+  'xhx-run-all': el => withLoading(el, async () => {
+    if (!confirm('立即执行全部小浣熊账号的每日任务？会真实领取每日积分并可能抽转盘。')) return;
+    try {
+      const r = await API.xhxTaskCenterRun();
+      toast(r.message || '已执行');
+      await render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),
   // 自动备份（P14）：立即备份 / 从自动备份还原
@@ -692,6 +736,7 @@ const ACT = {
   // F71 全局搜索结果：打开账号详情 / 跳任务 / 跳通知 / 网关请求按池+模型筛 / 任务执行日志
   'gsearch-open': el => openSearchResult(el.dataset),
   // F125 / F126 成长任务中心与旅行巡检
+  'growth-days': el => { _growthDays = +el.dataset.arg || 7; render(current); },
   'growth-refresh': () => render(current),
   'growth-run-all': el => growthRun(el, {}),
   'growth-run-one': el => growthRun(el, { account_ids: [+el.dataset.id] }),

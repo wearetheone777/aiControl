@@ -180,7 +180,7 @@ window.AIC_I18N_EN = {
     "去积分中心": "Open Points",
     "没有符合筛选条件的积分到期条目": "No expiry entries match the filters",
     "已重新扫描到期积分": "Expiry rescan finished",
-    "口径：到期日来自平台上报或按平台积分时效规则估算（标签区分）；已过期未标记 = 过了到期日但还没被「过期检查」标成已过期；演示账号与回收站账号不计入。": "How it is counted: expiry dates come from platforms or are estimated from each platform's points validity rule (labelled accordingly); expired-unmarked means the date has passed but the expiry check has not marked it yet; demo and trashed accounts are excluded.",
+    "口径：到期时间来自平台上报（WorkBuddy 逐包奖励积分带时分秒与来源标签，如「Buddy 加油站签到」）或按平台积分时效规则估算（标签区分）；只给到期日的按当天 23:59:59 结束估算；已过期未标记 = 过了到期日但还没被「过期检查」标成已过期；演示账号与回收站账号不计入。": "How it is counted: expiry times come from platforms (WorkBuddy per-package reward points include seconds and a source label such as “Buddy check-in”) or are estimated from each platform's points validity rule (labelled accordingly); date-only entries are estimated to end at 23:59:59 that day; expired-unmarked means the date has passed but the expiry check has not marked it yet; demo and trashed accounts are excluded.",
     "数据生成于": "Data generated at",
     "无可用通道": "No usable channel",
     "aiControl · AI 签到管理平台": "aiControl · AI check-in manager",
@@ -294,6 +294,8 @@ window.AIC_I18N_EN = {
     "无可领": "Nothing to claim",
     "限流": "Rate-limited",
     "限流（可再试）": "Rate-limited (can retry)",
+    "轮换待命（明天再领）": "Rotation standby (tomorrow's turn)",
+    "轮换待命（可再试）": "Rotation standby (retry later)",
     "待确认": "Unconfirmed",
     "已关闭": "Closed",
     "已删除": "Deleted",
@@ -774,7 +776,10 @@ window.AIC_I18N_EN = {
     "本地记账流水": "Local ledger",
     "30 天内将过期": "Expiring within 30 days",
     "24 小时内即将到期": "Expiring within 24 hours",
-    "平台只返回到期日（无时分秒），倒计时按到期日当天结束估算": "Platforms report the expiry date only (no time); the countdown assumes the end of that day",
+    "带时分秒的到期时刻按精确时刻倒计时；只给到期日的按当天 23:59:59 结束估算": "Entries with a time of day count down to that exact moment; date-only entries assume 23:59:59 on that day",
+    "带时分秒的按精确时刻倒计时，只给到期日的按当天 23:59:59 结束估算": "Entries with a time of day count down to that exact moment; date-only entries assume 23:59:59 on that day",
+    "精确时刻": "Exact time",
+    "平台逐笔上报，带时分秒": "Reported per entry by the platform, with time of day",
     "未来 24 小时内没有即将过期的积分": "Nothing expires within the next 24 hours",
     "即将到期": "Expiring now",
     "未提供": "Not provided",
@@ -1312,6 +1317,10 @@ window.AIC_I18N_EN = {
     "客户端已保存的账号档案": "Account profiles saved in the client",
     "在客户端里登录过的账号会自动出现在这里，可直接切换": "Accounts signed in to in the client show up here automatically and can be switched to directly",
     "已保存登录态": "session saved",
+    "已建档快照": "snapshot saved",
+    "已有快照": "snapshot saved",
+    "可用账号库凭据自动建档": "can auto-build a snapshot from the account credentials",
+    "已绑定": "Bound",
     "没有保存 Cookie": "no saved cookies",
     "切换到此账号": "Switch to this account",
     "缺少 Cookie，请重新登录": "Missing cookies — sign in again",
@@ -2584,7 +2593,6 @@ window.AIC_I18N_EN = {
     "security_token（OAuth 临时凭据可选）": "security_token (optional OAuth temporary credential)",
     "账号标识 uid（可选，客户端指纹用）": "Account UID (optional, used for client fingerprint)",
     "登录态失效或 token 无效": "Login session expired or token invalid",
-    "Trae 国际版没有签到活动，登录与余额接口尚未实装": "Trae International has no check-in campaign; login and balance endpoints are not yet implemented",
     "Trae 国际版没有每日签到活动": "Trae International has no daily check-in campaign",
     "该账号未开放签到（enable=false）": "Check-in is not enabled for this account (enable=false)",
     "领取接口返回成功，但回查未确认到账，稍后自动重试": "The claim API returned success, but a follow-up check didn't confirm it was credited; will retry automatically later",
@@ -2946,21 +2954,106 @@ window.AIC_I18N_EN = {
     "还没有千问办公任务记录": "No QwenWork task records yet",
     "到「任务可视化 → 从模板新建」选「千问办公任务中心」，或点上面的「立即执行」。": "Create a task from the “QwenWork task center” template in Tasks, or click “Run now” above.",
     "立即执行千问办公任务中心？会用最便宜的模型档位真实发起今天的任务，每个任务消耗少量积分、完成奖励 30 积分（每日最多 3 个）。": "Run the QwenWork task center now? It will really start today's tasks with the cheapest model tier; each task spends a few points and earns 30 points on completion (up to 3 a day).",
-    "已执行": "Done"
+    "已执行": "Done",
+    "三平台总览": "Three-platform overview",
+    "WorkBuddy 成长任务": "WorkBuddy growth tasks",
+    "千问办公任务": "QwenWork tasks",
+    "小浣熊每日任务": "Xiaohuanxiong daily tasks",
+    "自动化编排": "Automation",
+    "一键领取 / 接单": "Claim / accept",
+    "全部执行": "Run all",
+    "查看全部 →": "View all →",
+    "本次读取": "Read now",
+    "来自本机执行记录": "From local run records",
+    "平台任务清单不带逐任务完成时间": "The platform task list has no per-task completion time",
+    "没有读到成长任务（账号未启用或平台读取失败）": "No growth tasks read (account disabled or platform read failed)",
+    "今天还没有执行记录": "No run records today",
+    "进度": "Progress",
+    "完成": "Done",
+    "用桌面端打开今日案例": "Open today's case in the desktop app",
+    "需人工": "Manual",
+    "今日完成": "Done today",
+    "今日待处理": "Pending today",
+    "积分余额合计": "Total points balance",
+    "还没有办公小浣熊账号": "No Xiaohuanxiong Office accounts yet",
+    "全部小浣熊账号": "All Xiaohuanxiong accounts",
+    "选择小浣熊账号": "Select a Xiaohuanxiong account",
+    "每日积分": "Daily points",
+    "社区 21 天打卡": "21-day community check-in",
+    "新人任务": "Newcomer tasks",
+    "邀请": "Invites",
+    "今天还没有执行记录，点「立即执行」跑一次": "No run records today — click “Run now” once",
+    "还没有小浣熊每日任务记录": "No Xiaohuanxiong daily task records yet",
+    "点上面的「立即执行」，或等每天 08:25 的「小浣熊每日任务」定时任务。": "Click “Run now” above, or wait for the daily 08:25 “Xiaohuanxiong daily tasks” scheduled task.",
+    "该版本暂不支持任务中心": "This edition does not support the task center",
+    "默认": "Default",
+    "小程序": "Mini program",
+    "等级": "Level",
+    "能量": "Energy",
+    "部分渠道读取不完整：": "Some channels returned incomplete data:",
+    "状态未知": "Unknown",
+    "还没有领养 Buddy": "No Buddy adopted yet",
+    "最近执行记录": "Recent runs",
+    "没有账号需要处理。": "No accounts to process.",
+    "任务处理完成": "Growth tasks processed",
+    "旅行巡检完成": "Travel check done",
+    "每日积分：每天 00:00 发放，未到账时先走客户端登录发放接口；还没到账就接管官方小浣熊桌面客户端点「领取积分」（滑块验证由客户端自己完成，用完退出客户端），回读已领取才算完成。": "Daily points: granted at 00:00 each day. When not yet credited, aiControl first calls the client login grant API; if still not credited, it drives the official Xiaohuanxiong desktop client to click “Claim points” (the client handles the slider verification itself, then exits the client) and only counts it done after reading back that it was claimed.",
+    "社区打卡：补签 / 累计奖励 / 转盘自动执行；今日打卡由 aiControl 接管官方桌面客户端点「去打卡」→「发送」，用今日案例真实发首轮生成后计入（不伪造进度）。客户端没装 / 正在运行没开调试端口时才记需人工。": "Community check-in: make-up, cumulative rewards and the wheel run automatically. Today's check-in is done by aiControl driving the official desktop client to click “Go check in” → “Send”, really sending the first generation of today's case (no faked progress). Marked as manual only when the client is not installed or is running without a debug port.",
+    "定时任务：小浣熊每日任务每天 08:25 自动执行（08:00 全平台签到之后）。": "Scheduled task: Xiaohuanxiong daily tasks run automatically at 08:25 every day (after the 08:00 all-platform check-in).",
+    "数据来源：WorkBuddy 成长任务是实时只读扫描——平台任务清单不带逐任务完成时间，能从本机成长中心执行记录回填的显示执行时间，回填不到的时间列标「本次读取」；执行记录来自本地动作流水。千问办公与小浣熊来自各自任务中心的落库记录；千问办公国际版暂不支持任务中心。手动执行 / 重试调用各平台已有的真实执行接口，aiControl 不伪造任务进度。": "Data sources: WorkBuddy growth tasks come from a live read-only scan — the platform task list has no per-task completion time, so tasks backfilled from local growth-center run records show the run time and the rest are labelled “Read now”; run records come from the local action log. QwenWork and Xiaohuanxiong come from records stored by their task centers; QwenWork International does not support the task center yet. Manual runs / retries call each platform's existing real run API — aiControl never fakes task progress.",
+    "千问办公国际版暂不支持任务中心（只支持国内版 qwenwork.cn）": "QwenWork International does not support the task center yet (only the China edition qwenwork.cn is supported)",
+    "同一账号已存在，跳过": "The same account already exists; skipped",
+    "Trae 国际版没有每日签到活动，余额接口也未实装（国际站接口路径与国内版不同，已停止向国内路径发请求）；账号只保留记录": "Trae International has no daily check-in activity and the balance API is not implemented (the international site uses different paths from the China site, so requests to China paths are no longer sent); the account is kept for reference only"
   },
   "pattern": [
-    ["^(\\d{2}:\\d{2})：签到 \\+([\\d,]+)（([\\d,]+) 笔）· 获得 \\+([\\d,]+) · 消耗 -([\\d,]+) · 流水 ([\\d,]+) 笔$","$1: check-in +$2 ($3 entries) · earned +$4 · spent -$5 · $6 ledger entries"],
-    ["^其中签到 ([\\d,]+) 笔 · \\+([\\d,]+)$","of which check-ins: $1 entries · +$2"],
-    ["^参与 (\\d+) 个账号$", "Participated: $1 account(s)"],
-    ["^筛选结果：(\\d+) 个账号 · 成功 (\\d+) · 未成功 (\\d+) · 得分 ([+\\-±]?[\\d,]+)$", "Filtered: $1 account(s) · $2 succeeded · $3 failed · $4 points"],
-    ["^签到成功 \\+(\\d+) 积分$", "Check-in successful, +$1 points"],
-    ["^签到成功 \\+(\\d+) 积分（(.+)）$", "Check-in successful, +$1 points ($2)"],
-    ["^([\\d,]+) 积分$", "$1 points"],
-    ["^还剩 (\\d+) 天$", "$1 day(s) left"],
-    ["^已过期 (\\d+) 天$", "expired $1 day(s) ago"],
-    ["^最近到期 (.+)$", "Next expiry $1"],
-    ["^占比 ([\\d.]+)%$", "$1% share"],
-    ["^筛选结果：(\\d+) 笔 · 合计 ([\\d,]+) 积分 · 涉及 (\\d+) 个账号$", "Filtered: $1 entries · $2 points · $3 accounts"],
+    [
+      "^(\\d{2}:\\d{2})：签到 \\+([\\d,]+)（([\\d,]+) 笔）· 获得 \\+([\\d,]+) · 消耗 -([\\d,]+) · 流水 ([\\d,]+) 笔$",
+      "$1: check-in +$2 ($3 entries) · earned +$4 · spent -$5 · $6 ledger entries"
+    ],
+    [
+      "^其中签到 ([\\d,]+) 笔 · \\+([\\d,]+)$",
+      "of which check-ins: $1 entries · +$2"
+    ],
+    [
+      "^参与 (\\d+) 个账号$",
+      "Participated: $1 account(s)"
+    ],
+    [
+      "^筛选结果：(\\d+) 个账号 · 成功 (\\d+) · 未成功 (\\d+) · 得分 ([+\\-±]?[\\d,]+)$",
+      "Filtered: $1 account(s) · $2 succeeded · $3 failed · $4 points"
+    ],
+    [
+      "^签到成功 \\+(\\d+) 积分$",
+      "Check-in successful, +$1 points"
+    ],
+    [
+      "^签到成功 \\+(\\d+) 积分（(.+)）$",
+      "Check-in successful, +$1 points ($2)"
+    ],
+    [
+      "^([\\d,]+) 积分$",
+      "$1 points"
+    ],
+    [
+      "^还剩 (\\d+) 天$",
+      "$1 day(s) left"
+    ],
+    [
+      "^已过期 (\\d+) 天$",
+      "expired $1 day(s) ago"
+    ],
+    [
+      "^最近到期 (.+)$",
+      "Next expiry $1"
+    ],
+    [
+      "^占比 ([\\d.]+)%$",
+      "$1% share"
+    ],
+    [
+      "^筛选结果：(\\d+) 笔 · 合计 ([\\d,]+) 积分 · 涉及 (\\d+) 个账号$",
+      "Filtered: $1 entries · $2 points · $3 accounts"
+    ],
     [
       "^已按 HAR 填好表单：认出 (\\d+) 个凭据字段，请核对后保存$",
       "Form filled in from the HAR: $1 credential field(s) found — check it, then save"
@@ -4228,6 +4321,118 @@ window.AIC_I18N_EN = {
     [
       "^净得 ([+-]?[\\d.]+)$",
       "net $1"
+    ],
+    [
+      "^可领 (\\d+)$",
+      "Claimable $1"
+    ],
+    [
+      "^待接 (\\d+)$",
+      "To accept $1"
+    ],
+    [
+      "^进行中 (\\d+)$",
+      "In progress $1"
+    ],
+    [
+      "^已领 (\\d+)$",
+      "Claimed $1"
+    ],
+    [
+      "^可领取 (\\d+)$",
+      "Claimable $1"
+    ],
+    [
+      "^待接单 (\\d+)$",
+      "To accept $1"
+    ],
+    [
+      "^已领取 (\\d+)$",
+      "Claimed $1"
+    ],
+    [
+      "^今日执行 (\\d+)/(\\d+)$",
+      "Today's runs $1/$2"
+    ],
+    [
+      "^今日完成 (\\d+)/(\\d+)$",
+      "Today $1/$2 done"
+    ],
+    [
+      "^今日 (\\d+)/(\\d+) 完成$",
+      "Today $1/$2 done"
+    ],
+    [
+      "^需人工 (\\d+)$",
+      "Manual $1"
+    ],
+    [
+      "^余额 (.+)$",
+      "Balance $1"
+    ],
+    [
+      "^连续 (\\d+) 天$",
+      "$1-day streak"
+    ],
+    [
+      "^另有 (\\d+) 项，点右上角「查看全部」看完整列表$",
+      "$1 more — click “View all” at the top right for the full list"
+    ],
+    [
+      "^抽奖：(.+)$",
+      "Lottery: $1"
+    ],
+    [
+      "^今日 \\+(\\d+)$",
+      "Today +$1"
+    ],
+    [
+      "^今日 \\+(\\d+) 积分$",
+      "Today +$1 points"
+    ],
+    [
+      "^(\\d+) 项任务$",
+      "$1 tasks"
+    ],
+    [
+      "^共 (\\d+) 天 \\+(\\d+)$",
+      "last $1 days +$2"
+    ],
+    [
+      "^(\\d+) 个小浣熊账号$",
+      "$1 Xiaohuanxiong account(s)"
+    ],
+    [
+      "^最近 (.+)$",
+      "Latest $1"
+    ],
+    [
+      "^第 (\\d+) 次尝试$",
+      "attempt $1"
+    ],
+    [
+      "^(\\d+) 个账号 · 近 (\\d+) 天$",
+      "$1 account(s) · last $2 days"
+    ],
+    [
+      "^这个账号已经存在：#(\\d+)（(.*)），不重复添加$",
+      "This account already exists: #$1 ($2); not added twice"
+    ],
+    [
+      "^任务中心每天 0 点刷新（官方帮助中心规则：个人版每天最多 3 个任务，每个任务积分以页面为准，当前每个 \\+30 积分）。$",
+      "The task center resets at 00:00 (official help rule: 3 tasks per day on the personal plan, each task's points per the page, currently +30 each)."
+    ],
+    [
+      "^自动执行只做净赚任务，用最便宜的模型档位；消耗积分按平台会话账单回读，获得积分按任务完成奖励记录。$",
+      "Auto-run does only net-positive tasks with the cheapest model tier; spent points are read back from the platform session billing and earned points from the task-completion rewards."
+    ],
+    [
+      "^按成长中心设置对账号执行「领取已完成奖励 / 接单 / 活动任务 / 礼包补偿」？\\n只领已达标或待接的任务，不伪造任务进度。$",
+      "Run growth-center actions (claim completed rewards / accept tasks / campaign tasks / gifts) on the account according to settings?\\nOnly claims completed or to-accept tasks; never fakes progress."
+    ],
+    [
+      "^对账号执行旅行巡检：到站领奖、空闲派出（领养 Buddy 按成长中心设置）？$",
+      "Run the travel check on the account: claim arrived gifts and send an idle Buddy (Buddy adoption follows growth-center settings)?"
     ]
   ]
 };
