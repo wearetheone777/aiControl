@@ -772,6 +772,28 @@ python -m app.cli checkin --all          # 全部启用中的账号各签一次
     - 验证：`tests/test_xhx_tasks.py` 20 项（原 10 + 桌面积分成功 / 已到账不计分 / 失败保留 manual、社区今日打卡经客户端 done、客户端缺失保留 manual + 链接、desktop 模块 missing、替身页面控制流 4 项）；全量 `python -m pytest tests -q` → **1884 passed / 1 failed**（共 1885 项，唯一失败为已知 WSL bash 环境项）；8123 重启后 `/api/health` ok。
     - 未验证：#43 每日积分经客户端领取（今日 #43 每日积分在接入前已到账，无法复验，与 #41 同一段代码）；08:25 定时任务在「每日积分未领 + 今日打卡未做」初始状态下整条自动跑通（今天两项状态在接入前已处理，明天 08:25 是第一次自然验证）；非 Windows / 未装客户端环境保持需人工路径。
 
+141. **CodeArts（华为云码道）每日签到「假成功」修复 + 6 个账号真实领取（第八十六轮，2026-12-25）**：
+    - 现象：2026-12-25 全平台签到里 #55–#60 六个 CodeArts 账号都报「签到成功 +50 积分」，但 `balance_snapshots` 的 total / used 完全没变、remain 也没体现增量（用户反馈 CodeArts 实际并未签到）。
+    - 根因（两处叠加，**不是余额读数口径问题**）：① `adapters/codearts.py::_envelope_code()` 对「响应体没有 `code` 字段」的 dict 返回 `0`（`_num(None)` → None → `int(...) if ... is not None else 0`），平台领取失败的形状是 HTTP 400 + `{"error_code":"PROMPTCENTER.00000001","error_msg":"idempotentKey : Parameter is invalid"}`（**无 `code` 字段**）→ 被读成业务码 0；② claim 分支判定式 `elif code == 0 or reply.status == 200:` 把「HTTP 没报错」当签到成功，积分再从 delivery 活动项 `benefitAmount=50` 兜底 → 凭空写出「+50 积分」。平台侧一次都没领到（`campaignId=34` 仍 `ELIGIBLE`、`pendingCount=1`）。
+    - 幂等键根因：旧 `idempotentKey = f"claim_{uid}_{ms}"`，uid 是 IAM 串 `iam::01a27f87aa74731fb7550f6ab98adfab:user:hw150account3`，**含冒号** → 平台判参数非法。实测有效形态：纯 32 位 hex、`claim_<uid 去冒号>`、`claim_<sha1(uid|stamp)>` 都是 HTTP 200，含冒号必 400。
+    - 真实签到入口（本次实测确认）：`GET /v1/ops/delivery?channel=IDE` → `data.items[]` 里 `type=USER_LOGIN`、`campaignId=34`、`title="Daily Check-in: Claim 50 Credits"`、`benefitAmount=50`、`benefitUnit=CREDIT`、`extra.triggerEvent=user.login`、`triggerMode=MANUAL_CLAIM` → `POST /v1/ops/claim {"campaignId":34,"channel":"IDE","idempotentKey":<无冒号>}` → `POST /v1/ops/confirm {"campaignId":34}` → `GET /snap-manager/v1/statistics/plugin` 回读积分池。
+    - 平台「每天只能领一次」的真实信号是业务码 **40001**「尚未到达权益刷新时间，暂时无法领取」（并发时同码消息为「并发冲突，请重试」）；claim 回执 `data.status`（CLAIMED → confirm 后 CONFIRMED）、`data.totalAmount=50`、`data.pointBucket="GENERAL"`、`data.expireAt`（次日过期）、`data.claimChannel="IDE"`。
+    - 真实执行（今天凭据，`allow_refresh=False`，全程未调用 refresh 接口）：6 个账号全部 claim + confirm 成功，并逐账号回读平台侧确认：
+      | # | 账号 | 平台状态 | 领取后 remain | 真实到账 |
+      |---|---|---|---:|---:|
+      | 55 | CodeArts hw150-1 | CONFIRMED | 50.00 | +50 |
+      | 56 | CodeArts hw150account3 | CONFIRMED | 346.48 | +50 |
+      | 57 | CodeArts hw150-4 | CONFIRMED | 233.74 | +50 |
+      | 58 | CodeArts hw157-02 | CONFIRMED | 314.19 | +50 |
+      | 59 | CodeArts hw090312416572347 | CONFIRMED | 348.73 | +50 |
+      | 60 | CodeArts hw157account | CONFIRMED | 50.00 | +50 |
+      领取后 `package_credit_amount` 300 → 350、`package_credit_expiring_amount` 0 → 50。#56 首次 claim 后状态停在 CLAIMED（当时未调 confirm），补调 confirm 后 CONFIRMED；#59 首次回读读到 0 增量（平台统计有延迟），稍后复读确认为 +50。
+    - 余额口径实测证伪：拿 6 个账号的真实 stats 响应，把修复前 / 修复后的 `parse_stats()` 逐项对比，**remain / total / used 三项完全一致**——旧代码本来就读 `package_credit_remain`；「total/used 没变」纯属假成功的表象（领取从未发生）。因此余额口径不改，只新增 `expiring`（`package_credit_expiring_amount`，领取后 = 50，即当日签到的 50 分次日过期）。
+    - 修复（工作树 `.worktrees/fix-codearts-checkin-20261225` / 分支 `fix/codearts-checkin-20261225`，基于 dev `f68d820`，提交 `7aecaa1`）：`_envelope_code()` 改为返回 `int | None`（无 `code` 字段 → None，不再当 0）；新增 `_error_code(body)` 读 `error_code` / `error_msg`；新增 `CREDITED_STATUSES = {CLAIMED, CONFIRMED, CONSUMED}` 与 `_claim_receipt(body)`——只有回执 `status` ∈ 已到账态才算真领到，HTTP ≥400 直接 failed，code 40001 → `already`；`_idempotent_key(uid, stamp_ms)` 改 `"claim_" + sha1(f"{uid}|{stamp_ms}")[:16]`（无冒号、按账号稳定）；积分优先取回执 `data.totalAmount`，不再从活动项 `benefitAmount` 兜底冒充到账。
+    - 回归：`tests/test_codearts_adapter.py` 13 → 22 项（+9：平台 400 拒领不得判成功 / 200 但无到账 status 不得判成功 / 三种到账态算成功 / 40001 判 already / 幂等键无冒号且按账号稳定 / 请求体里的幂等键无冒号 / parse_stats 读积分池 total-used-remain / remain 跟随已领而非总额减已用 / balance 报 expiring）；`tests/test_codearts_adapter.py` → 22 passed，与 `tests/test_codearts_officeace_cloud.py` 合计 30 passed；全量 `python -m pytest tests -q` → **2071 passed / 1 failed**（共 2072 项，唯一失败为已知环境项 `test_deploy_template::test_install_script_syntax_and_wiring` WSL bash 路径）。
+    - 真机复跑修好的适配器（`allow_refresh=False`）：6 个账号全部 `already`、`gained_points=0`、消息「今日已领取/已确认，无需重复操作」，points_after 50 / 346 / 234 / 314 / 349 / 50——不再出现假的「ok +50」。
+    - 未验证：修好后的适配器在「今日可领」场景下的端到端真机路径没再跑（今天 6 个账号已全部 CONFIRMED，复跑只会得到 `already`，该形态由回放测试覆盖）；「HTTP 200 + code=0 但无 status 回执」这一形状真实平台是否出现未实测；本地库 #55–#60 的 2026-12-25 记录仍是修复前的假成功数据（`points_before == points_after`、6 行 `signin` +50 流水），本轮未做本地数据订正（不删用户数据 / 不做破坏性迁移）；修复未合回 dev、未重启 8123（服务仍跑主目录旧代码）。
+
 ## 还没验证
 
 > 2026-12-23（第六十二轮，F125–F128）：真实库副本 + `AICTRL_DRY_RUN=1` 只读实测（#32 / #33）：面板「成长任务」页读到 #33 的 8 个任务（3 已领 / 5 进行中）与 #32 的 5 个任务；旅行状态 #33 Buddy「雷达喵」idle、#32 国际版不支持；积分构成逐包读取 #33 体验版 3,677/3,838（44/48 包，7 天 554、30 天 2,860）、#32 免费版 601/815（19 包）。
