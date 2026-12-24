@@ -15,6 +15,7 @@ import time
 import urllib.parse
 
 from .. import config, db, security
+from ..api import accounts as accounts_api
 from ..adapters import local, registry, trae
 from ..adapters.doubao import COOKIE_HOST as DOUBAO_COOKIE_HOST
 from ..adapters.doubao import SESSION_COOKIES as DOUBAO_SESSION_COOKIES
@@ -185,10 +186,23 @@ def _sweep() -> None:
             manager.drop(session_id)
 
 
-def start(platform: str, options: dict | None = None, account_id: int | None = None, alias: str = "") -> dict:
+def _mark_create_new(flow, create_new: bool) -> None:
+    """标记这次登录是否显式要求新建账号（落库时按它跳过同 uid 判重）。"""
+    if create_new:
+        flow.create_new_account = True
+
+
+def start(platform: str, options: dict | None = None, account_id: int | None = None, alias: str = "",
+          create_new: bool = False) -> dict:
+    def build(in_app: bool = False):
+        flow = (build_flow(platform, options, account_id, alias, in_app=True) if in_app
+                else build_flow(platform, options, account_id, alias))
+        _mark_create_new(flow, create_new)
+        return flow
+
     if platform in ("badazi", "workbuddy") and str((options or {}).get("method") or "") == "qr":
         # 扫码登录是纯 HTTP 流程：二维码直接在面板里显示，不需要系统浏览器，也不需要应用内登录页
-        flow = build_flow(platform, options, account_id, alias, in_app=False)
+        flow = build(in_app=False)
         try:
             flow.start()
         except LoginError:
@@ -202,10 +216,7 @@ def start(platform: str, options: dict | None = None, account_id: int | None = N
                 "host": "", "callback": "", "cookie_urls": [],
                 "qr": getattr(flow, "qr", ""), "qr_status": getattr(flow, "state", "")}
     in_app = in_app_login()
-    if in_app:
-        flow = build_flow(platform, options, account_id, alias, in_app=True)
-    else:
-        flow = build_flow(platform, options, account_id, alias)
+    flow = build(in_app=in_app)
     try:
         flow.start()
     except LoginError:
@@ -257,18 +268,35 @@ def status(session_id: str) -> dict:
 
 
 def _write_account(flow, result: dict) -> dict:
-    """拿到凭据的结论写进账号（新建，或覆盖 flow.account_id 指定的账号），带上一次测试连接的结果。
+    """拿到凭据的结论写进账号（覆盖指定账号 / 同身份账号，或新建），带上一次测试连接的结果。
     响应里不带回凭据：它只进加密存储。"""
-    credential = creds.credential_fields(json.dumps(result.pop("credential"), ensure_ascii=False),
-                                          default_owner=creds.OWNER_AICONTROL)
+    cred_json = json.dumps(result.pop("credential"), ensure_ascii=False)
+    credential = creds.credential_fields(cred_json, default_owner=creds.OWNER_AICONTROL)
     name = flow.alias or result.get("label") or registry.platform_name(flow.platform)
+    replacing = False
     if flow.account_id:
+        replacing = True
         # 换过凭据要刷新 credential_issued_at：当天旧终态（inactive / failed 等）靠它判断可重跑
         db.update("accounts", flow.account_id, {**credential, "status": "active"})
     else:
-        flow.account_id = db.insert("accounts", {
-            "platform": flow.platform, "alias": name, "status": "active",
-            **credential, "created_at": db.now()})
+        # 与 api/accounts.py 手动添加 / 批量导入同口径：同平台身份字段（uid 等）相同即同一个账号。
+        # 重登拿到的是一条全新会话，不能静默新建第二个账号，否则新旧凭据并存、旧的 external 只读号会碍事。
+        # 显式选择「新建账号」时跳过判重，仍允许同 uid 并存（例如刻意给同一账号配独立会话）。
+        existing = None if getattr(flow, "create_new_account", False) else accounts_api._find_identity_duplicate(
+            flow.platform, json.loads(cred_json))
+        if existing is not None:
+            replacing = True
+            result["replaced"] = True
+            flow.account_id = existing
+            db.update("accounts", existing, {**credential, "status": "active"})
+        else:
+            flow.account_id = db.insert("accounts", {
+                "platform": flow.platform, "alias": name, "status": "active",
+                **credential, "created_at": db.now()})
+    if replacing:
+        # 换凭据后原来的客户端快照绑定很可能已是旧会话：清掉绑定，避免误判新会话与快照共享 /
+        # 被客户端托管（F143 刷新白名单）；需要切号时用户重新建档即可。
+        db.execute("DELETE FROM account_profiles WHERE account_id = ?", (flow.account_id,))
     result["account"] = cs.account_overview(flow.account_id)
     try:
         result["probe"] = creds.probe_account(flow.account_id)

@@ -684,17 +684,20 @@ function loginOptionsBox(p, target) {
   const canBrowser = !!p.browser_import;
   if (!canUseHost() || (!canImport && !canBrowser && !p.login)) return '';
   const t = target ? ` data-target="${target}"` : '';
+  const newAttr = target ? '' : ' data-create-new="1"';    // 显式新建账号入口：同 uid 允许并存
   const buttons = [
     canBrowser ? `<button class="btn sm" data-act="scan-browser"${t}>${Icon('search', 13)}从浏览器登录态导入</button>` : '',
     canImport ? `<button class="btn sm" data-act="scan-local"${t}>${Icon('sparkles', 13)}从本机客户端导入</button>` : '',
     p.login && p.login.qr ? `<button class="btn sm" data-act="start-login" data-method="qr"${t}>扫码登录</button>` : '',
     p.login ? `<button class="btn sm primary" data-act="start-login"${t}>${Icon('play', 13)}浏览器登录</button>` : '',
+    p.login && !target ? `<button class="btn sm" data-act="start-login"${newAttr}>新建独立账号登录</button>` : '',
   ].filter(Boolean).join('');
   const hints = [
     canBrowser && '直接读取本机 Chrome / Edge 里已登录的网页登录态（只读，不需要装扩展；浏览器运行时要先关掉）',
     canImport && '读取这台电脑上已登录客户端的登录态（只读，不改客户端文件）',
     p.login && p.login.qr && p.login.qr_hint,
     p.login && p.login.hint,
+    p.login && '登录识别到已存在的同一账号时会替换该账号凭据；要刻意并存独立会话请用「新建独立账号登录」'
   ].filter(Boolean).join('；');
   return `<div class="local-import" data-platform="${esc(p.key)}">${loginEditionField(p)}${buttons}
     <span class="hint">${esc(hints)}</span><div class="scan-result"></div></div>`;
@@ -929,6 +932,7 @@ async function startLogin(btn) {
   const modal = box.closest('.modal');
   const p = _platforms.find(x => x.key === box.dataset.platform);
   const body = { platform: p.key, options: {}, ...(btn.dataset.target ? { account_id: btn.dataset.target } : {}) };
+  if (btn.dataset.createNew) body.create_new = true;
   if (btn.dataset.method) body.options.method = btn.dataset.method;
   const alias = (modal.querySelector('#add-alias')?.value || '').trim();
   if (alias) body.alias = alias;
@@ -983,12 +987,14 @@ async function handleLoginResult(box, r) {
     panel.querySelector('[data-role=callback]')?.closest('.field')?.remove();     // 会话已结束，再粘也没有用
     return;
   }
-  const updating = !!box.querySelector('[data-act="start-login"]').dataset.target;
+  const loginBtn = box.querySelector('[data-act="start-login"]');
+  const updating = !!loginBtn?.dataset.target;
+  const replaced = !updating && !loginBtn?.dataset.createNew && r.replaced;
   closeModal();
   const probe = r.probe || {};
   if (probe.ok) {
     const points = probe.data && probe.data.points != null ? `，余额 ${probe.data.points}` : '';
-    toast(`${updating ? '凭据已更新' : '已添加'} ${r.account.alias}，登录态正常${points}`);
+    toast(`${updating || replaced ? '凭据已更新' : '已添加'} ${r.account.alias}，登录态正常${points}`);
   } else {
     toast(`已写入 ${r.account.alias}，但测试连接没通过：${probe.message || '未知原因'}`, 'err');
   }

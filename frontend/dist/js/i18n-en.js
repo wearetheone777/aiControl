@@ -320,6 +320,8 @@ window.AIC_I18N_EN = {
     "客户端接管": "Client takeover",
     "界面点击": "UI clicks",
     "浏览器登录": "Browser login",
+    "新建独立账号登录": "Sign in as a separate new account",
+    "登录识别到已存在的同一账号时会替换该账号凭据；要刻意并存独立会话请用「新建独立账号登录」": "Signing in to an existing account replaces its credentials; use “Sign in as a separate new account” to keep an independent session alongside it",
     "扫码登录": "QR login",
     "登录二维码": "Login QR code",
     "添加账号": "Add account",

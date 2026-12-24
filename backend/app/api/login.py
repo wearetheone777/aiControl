@@ -61,7 +61,7 @@ def _validated_cookies(body: dict) -> list:
 
 
 def _target(body: dict) -> int | None:
-    """要覆盖凭据的账号 id；没传表示新建账号。表单和脚本传整数、数字字符串都认。"""
+    """要覆盖凭据的账号 id；没传表示按身份字段判重或新建账号。表单和脚本传整数、数字字符串都认。"""
     raw = body.get("account_id")
     if raw is None or raw == "":
         return None
@@ -70,11 +70,20 @@ def _target(body: dict) -> int | None:
     return int(raw)
 
 
+def _create_new(body: dict) -> bool:
+    """显式要求新建账号（即便同 uid 已存在也允许并存）；必须为布尔值。"""
+    raw = body.get("create_new", False)
+    if not isinstance(raw, bool):
+        raise ApiError(422, "create_new 必须是布尔值")
+    return raw
+
+
 @endpoint("/api/login/start", methods=("POST",), admin=True)
 def start(request, body: dict):
     platform = require_str(body, "platform")
     try:
-        return login_service.start(platform, body.get("options") or {}, _target(body), optional_str(body, "alias") or "")
+        return login_service.start(platform, body.get("options") or {}, _target(body),
+                                   optional_str(body, "alias") or "", create_new=_create_new(body))
     except login_service.LoginError as e:
         raise ApiError(422, str(e))
 
