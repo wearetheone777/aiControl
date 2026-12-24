@@ -54,7 +54,10 @@ desktop.ini
 .vscode/
 *.iml
 backend/tests/.testdata-panel/
+backend/tests/.testdata-xhx/
+backend/tests/.testdata_xhx/
 backend/tests/.testdata-caps/
+backend/tests/.testdata-tv/
 
 # 本地临时 / 生成产物（不入库）
 backend/pytest-of-*/
