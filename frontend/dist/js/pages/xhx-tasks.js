@@ -60,7 +60,7 @@ async function pageXhxTasks() {
     ? `<div class="qt-accts">${accounts.map(a => `<span class="qt-acct">
         <b data-i18n-skip>${esc(a.alias)}</b>
         ${tag(a.status === 'active' ? 'ok' : 'gray', a.status === 'active' ? '启用中' : '未启用')}
-        <span class="hint">今日 +${a.today_points || 0} · 余额 ${a.balance ?? '—'} · 连续 ${a.streak_days || 0} 天</span>
+        <span class="hint">今日 +${a.today_points || 0} · 余额 ${a.balance ?? '—'} · 累计打卡 ${a.streak_days || 0} 天</span>
         <button class="btn sm" data-act="xhx-run" data-id="${a.id}">立即执行</button>
       </span>`).join('')}</div>`
     : emptyBlock('还没有办公小浣熊账号', 'user');
@@ -92,7 +92,7 @@ async function pageXhxTasks() {
     return `<div class="card xhx-acct">
       <div class="card-h">
         <span class="card-title" data-i18n-skip>${esc(a.alias)}</span>
-        <span class="card-hint">今日 +${a.today_points || 0} 积分 · 余额 ${a.balance ?? '—'} · 连续 ${a.streak_days || 0} 天 · 最近 ${a.last_run ? fmtDT(a.last_run) : '—'}</span>
+        <span class="card-hint">今日 +${a.today_points || 0} 积分 · 余额 ${a.balance ?? '—'} · 累计打卡 ${a.streak_days || 0} 天 · 最近 ${a.last_run ? fmtDT(a.last_run) : '—'}</span>
         <button class="btn sm" data-act="xhx-run" data-id="${a.id}">立即执行</button>
       </div>
       <div class="card-b">

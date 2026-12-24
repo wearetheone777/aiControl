@@ -55,7 +55,7 @@ function tvAccountSummary(p, a) {
   if (p.key === 'qwenwork') {
     return `今日 ${s.done || 0}/${s.tasks || 0} 完成 · 净得 ${tvSigned(s.net || 0)}`;
   }
-  return `今日 ${s.done || 0}/${s.total || 0} 完成 · +${s.today_points || 0} 积分 · 余额 ${s.balance ?? '—'} · 连续 ${s.streak_days || 0} 天`;
+  return `今日 ${s.done || 0}/${s.total || 0} 完成 · +${s.today_points || 0} 积分 · 余额 ${s.balance ?? '—'} · 累计打卡 ${s.streak_days || 0} 天`;
 }
 
 function tvRunButton(p, a) {

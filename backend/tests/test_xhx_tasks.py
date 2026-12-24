@@ -11,12 +11,13 @@ os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testda
 os.environ["AICTRL_SEED"] = "0"
 
 import pytest
-from helpers import Fake
+from helpers import Fake, jwt
 from starlette.testclient import TestClient
 
 from app import config, db, security
 from app.adapters import session_quota
 from app.adapters.factory import get_adapter
+from app.channels import ChannelError
 from app.db import init_db, reset_data
 from app.main import app
 from app.services import channel_service, runner, xhx_desktop, xhx_tasks
@@ -552,3 +553,367 @@ def test_desktop_spec_accepts_chinese_process_name():
     from app.channels import takeover
     assert takeover._checked_spec(spec) == spec
 
+
+
+# ------------------------------------------------------------------ 2026-12-25：身份判重 / 平台累计打卡口径 / 客户端切号与单会话轮换
+def _jwt_cred(sub: str, *, token_field: str = "raccoon_token", user_id: str = "", sid: str = "1") -> dict:
+    token = jwt(sub=sub, sid=sid, iss="xiaohuanxiong.com/iam")
+    if token_field == "xhx_token":
+        tail = "; office_identity=personal" + (f"; user_id={user_id}" if user_id else "")
+        cookie = f"xhx_token={token}{tail}"
+    else:
+        cookie = f"raccoon_token={token}"
+    return {"cookie": cookie}
+
+
+def test_xhx_identity_dedup_uses_jwt_sub_and_cookie_user_id():
+    from app.api import accounts as accounts_api
+    a = _jwt_cred("pu-01a27ee5-98e2-73db-bf70-35f4543cc30e")
+    b = _jwt_cred("pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6", token_field="xhx_token",
+                  user_id="8570327", sid="2")
+    b2 = _jwt_cred("pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6", token_field="xhx_token",
+                   user_id="8570327", sid="3")
+    ids_a = accounts_api._credential_identities(a)
+    ids_b = accounts_api._credential_identities(b)
+    assert "pu-01a27ee5-98e2-73db-bf70-35f4543cc30e" in ids_a
+    assert "pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6" in ids_b and "8570327" in ids_b
+    assert not (ids_a & ids_b)
+    assert ids_b & accounts_api._credential_identities(b2)
+
+
+def test_api_manual_add_rejects_same_xhx_identity_with_new_token(client):
+    c1 = _jwt_cred("pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6", token_field="xhx_token",
+                   user_id="8570327", sid="1")
+    c2 = _jwt_cred("pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6", token_field="xhx_token",
+                   user_id="8570327", sid="2")
+    r1 = client.post("/api/accounts", json={"platform": "xiaohuanxiong", "alias": "小浣熊157手机",
+                                            "credential_ref": json.dumps(c1)})
+    assert r1.status_code == 200, r1.text
+    r2 = client.post("/api/accounts", json={"platform": "xiaohuanxiong", "alias": "小浣熊157手机重复",
+                                            "credential_ref": json.dumps(c2)})
+    assert r2.status_code == 409 and "已经存在" in r2.text
+    assert db.scalar("SELECT COUNT(*) FROM accounts WHERE platform = 'xiaohuanxiong'") == 1
+
+
+def test_import_local_replaces_same_xhx_account_instead_of_creating_duplicate(client, monkeypatch):
+    from app.adapters import local as local_mod
+    c1 = _jwt_cred("pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6", token_field="xhx_token",
+                   user_id="8570327", sid="1")
+    c2 = _jwt_cred("pu-01a27eef-f4c6-7c71-98d3-6a08d5aaddc6", token_field="xhx_token",
+                   user_id="8570327", sid="2")
+    payload = iter([json.dumps(c1, ensure_ascii=False), json.dumps(c2, ensure_ascii=False)])
+    monkeypatch.setattr(local_mod, "credential_for",
+                        lambda platform, source: (next(payload), "cn", "商汤小浣熊（桌面客户端）"))
+    r1 = client.post("/api/accounts/import", json={"platform": "xiaohuanxiong", "source": "C:/fake/auth.json"})
+    assert r1.status_code == 200, r1.text
+    r2 = client.post("/api/accounts/import", json={"platform": "xiaohuanxiong", "source": "C:/fake/auth.json"})
+    assert r2.status_code == 200, r2.text
+    assert r1.json()["id"] == r2.json()["id"] and r2.json().get("replaced") is True
+    rows = db.all("SELECT * FROM accounts WHERE platform = 'xiaohuanxiong'")
+    assert len(rows) == 1
+    stored = json.loads(security.decrypt(rows[0]["credential_ref"]))
+    assert stored["cookie"] == c2["cookie"]
+
+
+def _insert_xhx_record(account_id, run_date, task_key, status="done", points=0, message="", detail=None):
+    db.insert("xhx_task_records", {
+        "account_id": account_id, "run_date": run_date, "task_key": task_key,
+        "task_name": xhx_tasks.TASK_BY_KEY.get(task_key, {}).get("name", task_key),
+        "status": status, "points": int(points or 0), "message": message, "attempts": 1,
+        "detail_json": json.dumps(detail or {}, ensure_ascii=False),
+        "started_at": db.now(), "finished_at": db.now(), "updated_at": db.now()})
+
+
+def test_overview_streak_reads_platform_total_checkin_days():
+    """streak_days 口径 = 平台侧累计打卡天数，不能被本地每日积分连续天数或 days 窗口截断。"""
+    aid = add()
+    today = config.today()
+    for offset in (0, 1):
+        _insert_xhx_record(aid, (today - timedelta(days=offset)).isoformat(), "daily_points", "done", 300)
+    _insert_xhx_record(aid, today.isoformat(), "community_checkin", "done",
+                       detail={"today_checked_in": True, "total_checkin_days": 7})
+    card = xhx_tasks.overview(days=7)["accounts"][0]
+    assert card["streak_days"] == 7
+    assert card["streak_source"] == "platform_checkin"
+    assert card["daily_points_streak"] == 2
+    assert xhx_tasks.overview(days=1)["accounts"][0]["streak_days"] == 7
+
+
+def test_overview_streak_platform_total_outside_window_and_local_fallback():
+    aid = add()
+    yesterday = (config.today() - timedelta(days=1)).isoformat()
+    _insert_xhx_record(aid, yesterday, "community_daily", "done",
+                       detail={"today_checked_in": True, "total_checkin_days": 7})
+    card = xhx_tasks.overview(days=1)["accounts"][0]
+    assert card["streak_days"] == 7 and card["streak_source"] == "platform_checkin"
+    other = add(alias="没有平台累计记录")
+    _insert_xhx_record(other, config.today().isoformat(), "daily_points", "done", 300)
+    card2 = next(c for c in xhx_tasks.overview(days=7)["accounts"] if c["id"] == other)
+    assert card2["streak_days"] == 1 and card2["streak_source"] == "local_daily_points"
+
+
+def test_client_session_quits_backs_up_verifies_and_restores(monkeypatch, tmp_path):
+    auth = tmp_path / "auth.json"
+    orig_token = jwt(sub="pu-account-a", sid="a")
+    target_token = jwt(sub="pu-account-b", sid="b")
+    fresh_token = jwt(sub="pu-account-b", sid="b2")
+    original_text = json.dumps({"access_token": orig_token, "office_identity": "personal"})
+    auth.write_text(original_text, encoding="utf-8")
+    monkeypatch.setattr(xhx_desktop, "_auth_path", lambda: auth)
+    monkeypatch.setattr(xhx_desktop, "exe_path", lambda: r"C:\fake\商汤小浣熊.exe")
+    monkeypatch.setattr(xhx_desktop.time, "sleep", lambda s: None)
+    events = []
+    monkeypatch.setattr(xhx_desktop.procs, "running",
+                        lambda names: ["商汤小浣熊.exe"] if names else [])
+
+    def quit_verified(names, exe, *a, **kw):
+        events.append(("quit", tuple(names), exe))
+        return True
+
+    monkeypatch.setattr(xhx_desktop.procs, "quit_verified", quit_verified)
+
+    class Adapter:
+        token = target_token
+        cookie = f"xhx_token={target_token}; office_identity=personal; user_id=8570327"
+
+    class Page:
+        def eval(self, expression):
+            if "getWebAuth" in expression:
+                return {"ok": True, "accessToken": target_token, "accountId": "8570327"}
+            return ""
+
+    class Holder:
+        def __init__(self, spec, restart_running=False):
+            self.closed = False
+            events.append(("takeover", restart_running))
+
+        def open(self):
+            cur = json.loads(auth.read_text(encoding="utf-8"))
+            events.append(("open", cur.get("access_token") == target_token))
+            return Page()
+
+        def close(self):
+            # 模拟客户端在退出前把令牌续期了
+            auth.write_text(json.dumps({"access_token": fresh_token, "office_identity": "personal"}),
+                            encoding="utf-8")
+            self.closed = True
+            events.append(("close", self.closed))
+
+    monkeypatch.setattr(xhx_desktop.takeover, "Takeover", Holder)
+    info = {}
+    with xhx_desktop._client_session(Adapter(), info) as page:
+        assert isinstance(page, Page)
+        cur = json.loads(auth.read_text(encoding="utf-8"))
+        assert cur["access_token"] == target_token
+        backup = tmp_path / "auth.json.aicontrol-backup"
+        assert backup.read_text(encoding="utf-8") == original_text
+    assert events[0] == ("quit", ("商汤小浣熊.exe",), r"C:\fake\商汤小浣熊.exe")
+    assert ("open", True) in events and ("close", True) in events
+    assert json.loads(auth.read_text(encoding="utf-8"))["access_token"] == orig_token
+    assert info["switched"] is True and info["identity"]["sub"] == "pu-account-b"
+    assert not info.get("restore_error")
+    update = info["credential_update"]["cookie"]
+    assert update.startswith(f"xhx_token={fresh_token}") and "user_id=8570327" in update
+
+
+def test_client_session_identity_mismatch_restores_auth(monkeypatch, tmp_path):
+    auth = tmp_path / "auth.json"
+    original_text = json.dumps({"access_token": jwt(sub="pu-account-a"), "office_identity": "personal"})
+    auth.write_text(original_text, encoding="utf-8")
+    target_token = jwt(sub="pu-account-b")
+    other_token = jwt(sub="pu-account-c")
+    monkeypatch.setattr(xhx_desktop, "_auth_path", lambda: auth)
+    monkeypatch.setattr(xhx_desktop, "exe_path", lambda: r"C:\fake\商汤小浣熊.exe")
+    monkeypatch.setattr(xhx_desktop.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xhx_desktop.procs, "running", lambda names: [])
+
+    class Adapter:
+        token = target_token
+        cookie = f"raccoon_token={target_token}"
+
+    class Page:
+        def eval(self, expression):
+            if "getWebAuth" in expression:
+                return {"ok": True, "accessToken": other_token, "accountId": "999"}
+            return ""
+
+    closed = []
+
+    class Holder:
+        def __init__(self, spec, restart_running=False):
+            pass
+
+        def open(self):
+            return Page()
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(xhx_desktop.takeover, "Takeover", Holder)
+    info = {}
+    with pytest.raises(ChannelError) as exc:
+        with xhx_desktop._client_session(Adapter(), info):
+            pytest.fail("身份不一致时不应该进入会话")
+    assert exc.value.code == "identity_mismatch"
+    assert auth.read_text(encoding="utf-8") == original_text
+    assert closed and info["switched"] is True
+
+
+def test_desktop_claim_reclicks_when_first_click_does_not_land(monkeypatch):
+    page = _FakePage(["首页", "领取积分"])
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "_client_session", lambda adapter, info: _yield_page(page))
+    monkeypatch.setattr(xhx_desktop.time, "sleep", lambda s: None)
+    adapter = _StubAdapter("daily_state", [{"claimed": False}] * 6 + [{"claimed": True, "points": 300}])
+    res = xhx_desktop.claim_daily_points(adapter)
+    assert res["ok"] is True and res["code"] == "desktop_claimed"
+    assert page.clicked.count("领取积分") >= 2
+
+
+def test_desktop_claim_timeout_is_bounded(monkeypatch):
+    page = _FakePage(["首页", "领取积分"])
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "_client_session", lambda adapter, info: _yield_page(page))
+    monkeypatch.setattr(xhx_desktop.time, "sleep", lambda s: None)
+    adapter = _StubAdapter("daily_state", [{"claimed": False}])
+    res = xhx_desktop.claim_daily_points(adapter, timeout=10)
+    assert res["ok"] is False and res["code"] == "claim_timeout"
+
+
+class _ConsentRetryPage:
+    def __init__(self, prompt):
+        self.prompt = prompt
+        self.consent = False
+        self.clicks = []
+        self.composer = ""
+        self.sent = False
+        self.checkin_clicks = 0
+
+    def click_text(self, texts):
+        for t in texts:
+            if t == "同意并继续" and not self.consent:
+                self.consent = True
+                self.clicks.append(t)
+                return t
+            if t == "去打卡":
+                self.checkin_clicks += 1
+                self.clicks.append(t)
+                if self.consent:
+                    self.composer = self.prompt
+                return t
+            if t == "首页":
+                self.clicks.append(t)
+                return t
+        return None
+
+    def eval(self, expression):
+        return "去打卡 " + ("请先同意活动规则 " if not self.consent else "") + (self.composer or "")
+
+    def click_selector(self, selector):
+        self.sent = True
+        return True
+
+
+def test_desktop_community_accepts_consent_and_retries_until_filled(monkeypatch):
+    prompt = "客户想减少每周人工汇总门店数据的时间，先试两家门店"
+    page = _ConsentRetryPage(prompt)
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "_client_session", lambda adapter, info: _yield_page(page))
+    monkeypatch.setattr(xhx_desktop.time, "sleep", lambda s: None)
+    adapter = _StubAdapter("community_status", [
+        {"ok": True, "today_checked_in": False, "total_checkin_days": 6},
+        {"ok": True, "today_checked_in": True, "total_checkin_days": 7},
+    ])
+    res = xhx_desktop.community_daily_checkin(adapter, {"name": "今日案例", "prompt": prompt},
+                                              timeout=600, poll=0)
+    assert res["ok"] is True and res["code"] == "desktop_checkin" and "累计 7 天" in res["message"]
+    assert "同意并继续" in page.clicks and page.checkin_clicks >= 2 and page.sent
+
+
+def test_run_account_claim_and_checkin_share_one_client_session(monkeypatch):
+    import contextlib
+    today = freeze_today(monkeypatch)
+    fake = Fake({
+        XHX_SET: [_setting("claimable")],
+        XHX_GRANT: [(200, {"code": 0, "data": {"granted": False, "popup": None}})],
+        XHX_BAL: [_balance()],
+        XHX_CASES: [(200, {"code": 0, "data": {"activity_code": "2026-winter", "cases": [
+            {"date": today, "available": True, "name": "今日案例", "example_id": "ex-1",
+             "prompt": "客户想减少每周人工汇总门店数据的时间"}]}})],
+        ("GET", COMM + "/activities/2026-winter/checkin/calendar"):
+            [(200, {"biz_code": "success", "data": {"activity_status": "active", "cycles": [{
+                "cycle_index": 2, "cycle_start": today, "cycle_end": today, "makeup_used": 0,
+                "makeup_limit": 2, "days": [{"date": today, "status": status}]}]}})
+             for status in ("today", "checked_auto")],
+        ("GET", COMM + "/activities/2026-winter/me/assets"): [
+            (200, {"biz_code": "success", "data": {"draw_count": 0, "nut_balance": 52,
+                                                   "remaining_makeup_quota": 0}})],
+        ("GET", COMM + "/activities/2026-winter/me/lottery-records"): [
+            (200, {"biz_code": "success", "data": {"items": []}})],
+    })
+    route_all(monkeypatch, fake)
+    monkeypatch.setattr(xhx_tasks.xhx_desktop, "available", lambda: True)
+    opened = []
+
+    @contextlib.contextmanager
+    def fake_session(adapter, info):
+        opened.append(adapter.token)
+        yield object()
+
+    monkeypatch.setattr(xhx_tasks.xhx_desktop, "_client_session", fake_session)
+    monkeypatch.setattr(xhx_tasks.xhx_desktop, "claim_daily_points_on",
+                        lambda page, adapter, **kw: {"ok": True, "code": "desktop_claimed", "points": 300,
+                                                     "message": "经官方桌面客户端领取每日积分 +300"})
+    monkeypatch.setattr(xhx_tasks.xhx_desktop, "community_daily_checkin_on",
+                        lambda page, adapter, case, **kw: {"ok": True, "code": "desktop_checkin",
+                                                           "message": "经官方桌面客户端打卡（累计 7 天）"})
+    aid = add()
+    items = xhx_tasks.run_account(aid, {"tasks": ["daily_points", "community_daily"]}, force=True)
+    rows = {r["task_key"]: r for r in db.all(
+        "SELECT * FROM xhx_task_records WHERE account_id = ?", (aid,))}
+    assert len(opened) == 1
+    assert (rows["daily_points"]["status"], rows["daily_points"]["points"]) == ("done", 300)
+    assert rows["community_daily"]["status"] == "done"
+    by = {i["target"]: i for i in items}
+    assert by["daily_points"]["gained_points"] == 300 and by["daily_points"]["result"] == "ok"
+    assert by["community_daily"]["result"] == "ok"
+
+
+def test_run_rotation_processes_accounts_in_order_and_continues_after_error(monkeypatch):
+    a1 = add(alias="轮换A")
+    a2 = add(alias="轮换B")
+    calls = []
+
+    def fake_run(account_id, opts=None, *, force=False):
+        calls.append(account_id)
+        if account_id == a2:
+            raise RuntimeError("boom")
+        return [xhx_tasks._item("daily_points", "ok", "完成")]
+
+    monkeypatch.setattr(xhx_tasks, "run_account", fake_run)
+    out = xhx_tasks.run_rotation([a1, a2], {"tasks": ["daily_points"]})
+    assert calls == [a1, a2]
+    assert [i["account_id"] for i in out] == [a1, a2]
+    assert out[0]["result"] == "ok" and out[1]["code"] == "exception" and "boom" in out[1]["message"]
+    assert out[1]["alias"] == "轮换B"
+
+
+def test_scheduled_task_runs_xhx_accounts_in_rotation_order(monkeypatch):
+    from app import seed
+    from app.services import task_service
+    a1 = add(alias="定时轮换A")
+    a2 = add(alias="定时轮换B")
+    task_id = seed.ensure_xhx_daily_task()[0]
+    calls = []
+
+    def fake_run(account_id, opts=None, *, force=False):
+        calls.append(account_id)
+        return [xhx_tasks._item("daily_points", "ok", "完成")]
+
+    monkeypatch.setattr(xhx_tasks, "run_account", fake_run)
+    monkeypatch.setattr(task_service.notifier, "failed_event", lambda *a, **kw: {})
+    out = task_service.run_task(task_id, kind="schedule")
+    assert calls == [a1, a2]
+    assert out["status"] == "success" and out["ok"] == 2
+    row = db.one("SELECT last_run, retry_at FROM tasks WHERE id = ?", (task_id,))
+    assert row["last_run"]

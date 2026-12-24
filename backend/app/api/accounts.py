@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import re
+from urllib.parse import unquote
 
 from starlette.responses import Response
 
 from .. import db, security
 from ..adapters import local, registry
+from ..adapters.credentials import jwt_uid
 from ..adapters.local import LocalImportError
 from ..services import channel_service
 from ..services import credential_service as creds
@@ -151,6 +154,14 @@ def import_local(request, body: dict):
         # 重新导入说明已经重新登录：之前因登录失效被标记的账号一并恢复
         db.update("accounts", target_id, {**stored, "status": "active"})
         return account_overview(target_id)
+    # 单条导入与批量导入同口径：同一账号（凭据内容或 uid / JWT sub 身份）已存在时更新凭据，不新建第二行
+    duplicate_id, duplicate_note = _find_duplicate(platform, credential)
+    if duplicate_id is not None:
+        db.update("accounts", duplicate_id, {**stored, "status": "active"})
+        out = account_overview(duplicate_id)
+        out["replaced"] = True
+        out["message"] = duplicate_note or "同一账号已存在，已更新凭据"
+        return out
     new_id = db.insert("accounts", {
         "platform": platform, "alias": alias, "status": "active",
         **stored, "created_at": db.now()})
@@ -203,17 +214,51 @@ def _find_credential_duplicate(platform: str, credential_json: str):
     return None
 
 
-# 能唯一认出一个账号的凭据字段（华为云 IAM 账号 id / 千问、Trae、WorkBuddy 的 uid 等）：同平台下相同即同一账号
-_IDENTITY_KEYS = ("uid", "account_id", "accountId")
+# 能唯一认出一个账号的凭据字段（华为云 IAM 账号 id / 千问、Trae、WorkBuddy 的 uid、小浣熊的 user_id 等）：
+# 同平台下相同即同一账号
+_IDENTITY_KEYS = ("uid", "account_id", "accountId", "user_id", "userId")
+_COOKIE_TOKEN_RE = re.compile(r"(?:^|;\s*)(?:raccoon_token|xhx_token)=([^;]+)")
+_JWT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+
+
+def _identity_value_ok(value: str) -> bool:
+    # 太短的值（如 "u1"）容易撞；纯数字的 user_id（如小浣熊 8570327）从 6 位起算身份
+    return len(value) >= 8 or (value.isdigit() and len(value) >= 6)
+
+
+def _cookie_jwt_uid(cookie: str) -> str:
+    """Cookie 里的令牌（raccoon_token / xhx_token，或整串就是 JWT）的 JWT uid/sub。"""
+    raw = str(cookie or "").strip()
+    match = _COOKIE_TOKEN_RE.search(raw)
+    token = unquote(match.group(1).strip()).strip('"') if match else (raw if _JWT_RE.match(raw) else "")
+    return jwt_uid(token) if token else ""
 
 
 def _credential_identities(cred) -> set[str]:
     out: set[str] = set()
-    if isinstance(cred, dict):
-        for key in _IDENTITY_KEYS:
-            value = str(cred.get(key) or "").strip()
-            if len(value) >= 8:          # 太短的值（如 "u1"）容易撞，不拿来认账号
-                out.add(value)
+    if not isinstance(cred, dict):
+        return out
+    for key in _IDENTITY_KEYS:
+        value = str(cred.get(key) or "").strip()
+        if value and _identity_value_ok(value):
+            out.add(value)
+    cookie = str(cred.get("cookie") or "")
+    if cookie:
+        for name in ("user_id", "uid"):
+            match = re.search(rf"(?:^|;\s*){name}=([^;]+)", cookie)
+            if match:
+                value = unquote(match.group(1).strip()).strip('"')
+                if value and _identity_value_ok(value):
+                    out.add(value)
+        uid = _cookie_jwt_uid(cookie)
+        if uid and _identity_value_ok(uid):
+            out.add(uid)
+    for key in ("token", "access_token", "accessToken"):
+        token = str(cred.get(key) or "").strip()
+        if token:
+            uid = jwt_uid(token)
+            if uid and _identity_value_ok(uid):
+                out.add(uid)
     return out
 
 

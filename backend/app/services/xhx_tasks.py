@@ -162,18 +162,54 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
     with account_lock(account_id):
         adapter = channel_service.build(a, dry_run=config.DRY_RUN)
 
-        # 1) 每日积分（真实领取接口；先查后领由适配器保证）
+        # 每天每账号的客户端动作最多一次会话：先做只读 / HTTP 判定，再决定要不要拉起客户端
+        desktop = None
+        daily_pending = None
+        need_desktop_claim = False
+        today_info: dict = {}
+        daily_case: dict = {}
+        daily_attempt = None
+        need_desktop_checkin = False
+
+        # 1) 每日积分（真实领取接口；先查后领由适配器保证）——客户端动作推迟到和今日打卡合并成一次会话
         if "daily_points" in wanted:
             res = adapter.checkin()
             _after(a, res)
             status, points, message, code = _daily_points_view(res)
-            desktop = None
-            if status == "manual" and code == "manual_claim":
-                # HTTP 没领到（grant 回 granted=false）：走官方桌面客户端首页的「领取积分」按钮，
-                # 客户端自己完成网页端那层滑块验证；回读 claimed 才算到账，不按点击成功算
-                info: dict = {}
+            need_desktop_claim = status == "manual" and code == "manual_claim"
+            daily_pending = {"res": res, "status": status, "points": points, "message": message, "code": code}
+
+        # 2a) 社区今日打卡预检查（只读）：今日未打卡且活动进行中 → 需要客户端点「去打卡」
+        if "community_daily" in wanted:
+            today_info = adapter.community_today()
+            if (today_info.get("ok") and not today_info.get("today_checked_in")
+                    and str(today_info.get("activity_status") or "active").lower() == "active"):
+                daily_case = adapter.today_case()
+                need_desktop_checkin = True
+
+        # 2b) 桌面客户端：退出正在运行的客户端 → 切到本账号 → 一个会话内领取积分 / 去打卡 → 退出并还原
+        if need_desktop_claim and need_desktop_checkin and xhx_desktop.available():
+            info: dict = {}
+            desktop, daily_attempt = xhx_desktop.claim_and_checkin_in_one_session(adapter, daily_case, info=info)
+            _save_desktop_credential(a, info)
+        else:
+            if need_desktop_claim:
+                info = {}
                 desktop = xhx_desktop.claim_daily_points(adapter, info=info)
                 _save_desktop_credential(a, info)
+            if need_desktop_checkin:
+                info = {}
+                daily_attempt = xhx_desktop.community_daily_checkin(adapter, daily_case, info=info)
+                _save_desktop_credential(a, info)
+
+        if daily_pending is not None:
+            res = daily_pending["res"]
+            status = daily_pending["status"]
+            points = daily_pending["points"]
+            message = daily_pending["message"]
+            code = daily_pending["code"]
+            if need_desktop_claim:
+                desktop = desktop or {}
                 if desktop.get("ok"):
                     status = "done"
                     points = int(desktop.get("points") or points or DEFAULT_DAILY_POINTS)
@@ -200,21 +236,9 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             items.append(_item("daily_points", result, message, points=gained, code=code,
                                detail={"status": status, "daily_points": points}))
 
-        # 2) 社区 21 天打卡 / 今日打卡
+        # 2c) 社区 21 天打卡 / 今日打卡（HTTP 自动部分与落库）
         community_unit = None
-        daily_attempt = None
-        daily_case: dict = {}
-        today_info: dict = {}
         if "community_checkin" in wanted or "community_daily" in wanted:
-            # 2a) 今日打卡要在客户端里用今日案例发首轮生成才计入：未计入时先接管官方桌面客户端做（真实生成）
-            if "community_daily" in wanted:
-                today_info = adapter.community_today()
-                if (today_info.get("ok") and not today_info.get("today_checked_in")
-                        and str(today_info.get("activity_status") or "active").lower() == "active"):
-                    daily_case = adapter.today_case()
-                    info = {}
-                    daily_attempt = xhx_desktop.community_daily_checkin(adapter, daily_case, info=info)
-                    _save_desktop_credential(a, info)
             if "community_checkin" in wanted:
                 from . import runner
                 units = runner.run_action(account_id, "community_checkin", force=True if force else None)
@@ -367,6 +391,41 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
     return items
 
 
+def run_rotation(account_ids: list[int] | None = None, opts: dict | None = None, *, force: bool = False) -> list[dict]:
+    """按账号轮换跑小浣熊每日任务：逐个账号「退出客户端 → 切到该账号 → 领取积分 / 社区打卡 → 退出客户端」。
+
+    单账号出错只记在该账号的结果里，继续后面的账号；不传 account_ids 时按 id 顺序跑全部启用中的小浣熊账号。
+    定时任务 08:25 的「小浣熊每日任务」由 task_service 按账号顺序逐个调 run_account，同一条轮换路径。
+    返回带 account_id / alias 的 runner 形态 item 列表。
+    """
+    opts = opts or {}
+    if account_ids is None:
+        account_ids = [r["id"] for r in db.all(
+            "SELECT id FROM accounts WHERE platform = ? AND deleted_at IS NULL AND status = 'active' ORDER BY id",
+            (PLATFORM,))]
+    out: list[dict] = []
+    for raw in account_ids:
+        try:
+            aid = int(raw)
+        except (TypeError, ValueError):
+            out.append({"account_id": None, "alias": "",
+                        **_item("daily_points", "failed", "账号 id 不合法", code="bad_account")})
+            continue
+        account = cs.get_account(aid)
+        alias = account["alias"] if account else ""
+        try:
+            items = run_account(aid, opts, force=force)
+        except Exception as e:                           # noqa: BLE001 - 单个账号异常不影响后续账号轮换
+            runlog.warn("task", f"小浣熊账号 #{aid} 轮换执行出错：{type(e).__name__}: {e}")
+            items = [_item("daily_points", "failed", f"执行出错：{type(e).__name__}: {e}", code="exception")]
+        for item in items:
+            row = dict(item)
+            row["account_id"] = aid
+            row["alias"] = alias
+            out.append(row)
+    return out
+
+
 # ------------------------------------------------------------------ dry-run 预览（只读）
 def preview(account_id: int, opts: dict | None = None) -> dict:
     """小浣熊每日任务的 dry-run 预览：按任务定义 + 今日本地记录给出将执行项、预计积分 / 写请求与风险。"""
@@ -439,8 +498,8 @@ def _task_view(row) -> dict:
             "detail": detail}
 
 
-def _streak(records: list[dict], today: str) -> int:
-    """本机连续完成每日积分的天数：从今天（或最近一天）往前数 status=done 的连续天数。"""
+def _daily_points_streak(records: list[dict], today: str) -> int:
+    """本机连续完成每日积分的天数（辅助字段）：从今天（或最近一天）往前数 status=done 的连续天数。"""
     by_day = {r["run_date"]: r for r in records if r["task_key"] == "daily_points"}
     if not by_day:
         return 0
@@ -459,6 +518,35 @@ def _streak(records: list[dict], today: str) -> int:
         count += 1
         current = (date.fromisoformat(current) - timedelta(days=1)).isoformat()
     return count
+
+
+def _streak(records: list[dict], today: str) -> int:
+    """兼容旧调用：本地每日积分连续天数。面板的 streak_days 口径见 _platform_checkin_days。"""
+    return _daily_points_streak(records, today)
+
+
+def _platform_checkin_days(account_id: int) -> int | None:
+    """平台侧真实累计打卡天数：取该账号最近一条社区记录 detail.total_checkin_days（日历/资产真值）。
+
+    不看 days 窗口、不看本地每日积分连续天数：面板上 #41 应显示平台累计 7 天，而不是本机记录 2 天。
+    没同步过社区记录（或旧记录没带该字段）返回 None，由调用方退回本地每日积分连续天数。
+    """
+    rows = db.all(
+        "SELECT detail_json FROM xhx_task_records WHERE account_id = ? "
+        "AND task_key IN ('community_checkin', 'community_daily') "
+        "ORDER BY run_date DESC, updated_at DESC, id DESC LIMIT 30", (account_id,))
+    for row in rows:
+        detail = db.loads(row["detail_json"], {})
+        if not isinstance(detail, dict):
+            continue
+        value = detail.get("total_checkin_days")
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value >= 0:
+            return int(value)
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+    return None
 
 
 def overview(account_id: int | None = None, days: int = 7) -> dict:
@@ -526,11 +614,17 @@ def overview(account_id: int | None = None, days: int = 7) -> dict:
         balance = (bal_task or {}).get("detail", {}).get("points")
         last = db.one("SELECT MAX(updated_at) AS last_run FROM xhx_task_records WHERE account_id = ?", (aid,))
         records = all_records_by_account.get(aid, [])
+        daily_streak = _daily_points_streak(records, today)
+        checkin_days = _platform_checkin_days(aid)
         account_cards.append({
             "id": aid, "alias": acct["alias"], "status": acct["status"],
             "today_points": slot["points"], "balance": balance,
             "done": slot["done"], "manual": slot["manual"], "failed": slot["failed"], "total": slot["total"],
-            "streak_days": _streak(records, today),
+            # streak_days 沿用字段名给面板：口径是平台侧累计打卡天数，没同步过社区记录才退回本地每日积分连续天数
+            "streak_days": checkin_days if checkin_days is not None else daily_streak,
+            "streak_source": "platform_checkin" if checkin_days is not None else "local_daily_points",
+            "checkin_days": checkin_days,
+            "daily_points_streak": daily_streak,
             "last_run": (last["last_run"] if last else None),
         })
 
