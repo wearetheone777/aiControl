@@ -241,27 +241,40 @@ async def _dispatch_traced(request, protocol: str, trace_id: str) -> Response:
     tried: list[int] = []
     last = {"message": "没有可用的账号", "status": 503}
     rule_hit: dict = {}
+    tried_set: set[int] = set()
+    budget_done = False
     for name in pool_order(req, key):
+        if budget_done:
+            break
         upstream = upstreams.get(name)
         ready, wait = pool.pool_ready(name)
         if not ready:
             last = {"message": f"{name} 池在冷却中（{int(wait)} 秒后恢复）", "status": 503}
             continue
+        # 换号预算是全局共享的（gateway_max_switches = 一个请求最多换几个账号），按真正发起的尝试计数；
+        # pick 重复选中本轮已试账号或占不到并发名额时，在池内排除重选有限次，不直接放弃池里其余候选。
         while len(tried) < attempts:
-            # 模型级冷却按发往上游的规范模型记；公开模型名可能只是指向同一上游模型的别名
-            picked = pool.pick(name, key, req.model_for_upstream, req.session_key)
-            if not picked or int(picked["id"]) in tried:
-                # F122：候选全被账号级模型规则挡住 → 记下来，整串池都走不通时回 400 model_not_allowed
-                # （规则不会自愈，503 会被客户端当成上游抖动反复重试）
-                if not picked:
-                    info = pool.rule_block(name, key, req.model_for_upstream)
-                    if info and not rule_hit:
-                        rule_hit = info
+            picked = None
+            for _ in range(len(tried_set) + 8):
+                cand = pool.pick(name, key, req.model_for_upstream, req.session_key)
+                if not cand:
+                    break
+                cid = int(cand["id"])
+                if cid in tried_set:
+                    continue
+                if not pool.acquire(cid):
+                    continue
+                picked = cand
+                break
+            if picked is None:
+                # 无候选（或本池剩余候选都拿不到名额）时，检查是否候选全被模型规则挡住
+                info = pool.rule_block(name, key, req.model_for_upstream)
+                if info and not rule_hit:
+                    rule_hit = info
                 break
             account_id = int(picked["id"])
-            if not pool.acquire(account_id):
-                continue
             tried.append(account_id)
+            tried_set.add(account_id)
             outcome = await _attempt(upstream, name, account_id, req, protocol, key)
             if outcome.get("response") is not None:
                 return outcome["response"]
@@ -276,6 +289,8 @@ async def _dispatch_traced(request, protocol: str, trace_id: str) -> Response:
                 return _error(protocol, outcome.get("message", ""), outcome.get("code", "upstream_error"),
                               outcome.get("status", 502))
             last = {"message": outcome.get("message", ""), "status": outcome.get("status", 502)}
+        if len(tried) >= attempts:
+            budget_done = True
     if rule_hit:
         return _error(protocol, f"模型 {req.model} 被账号级模型规则挡住（{rule_hit.get('hint', '')}）："
                                 f"换一个模型，或在面板「API 网关 → 模型规则」里调整", "model_not_allowed", 400)
