@@ -26,8 +26,9 @@ from . import magpie_bridge as bridge
 
 DEFAULT_BASE = "https://127.0.0.1:3004"
 CURRENT_PATH = "/api/subscription/current"
-_CLOUD_KEYS = ("security_token", "securityToken", "access_key_id", "refresh_token", "refreshToken",
-               "dpop_private_key_jwk", "dpopPrivateJwk")
+# 只有华为云 STS 临时凭据标识（security_token / 驼峰别名）或显式 mode=cloud 才判为云端；
+# refresh_token / dpop 键并非云端专属，单独出现不能当作云端模式（F-02）。
+_CLOUD_KEYS = ("security_token", "securityToken")
 
 
 def _num(value) -> float | None:
@@ -92,9 +93,9 @@ class OfficeAceAdapter(BaseAdapter):
     def _is_cloud(cred: dict) -> bool:
         if not cred:
             return False
-        if any(cred.get(k) for k in _CLOUD_KEYS):
+        if str(cred.get("mode") or "").strip().lower() == "cloud":
             return True
-        return bool((cred.get("ak") or cred.get("access")) and cred.get("sk") and cred.get("security_token"))
+        return any(cred.get(k) for k in _CLOUD_KEYS)
 
     def prepare(self) -> None:
         cred = load(self.credential)
