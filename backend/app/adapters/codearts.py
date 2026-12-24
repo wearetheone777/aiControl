@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
@@ -106,17 +107,58 @@ def _extract_campaigns(body) -> list[dict]:
     return []
 
 
-def _envelope_code(body) -> int:
+def _envelope_code(body) -> int | None:
+    """业务码。body 里没有 code 字段时返回 None ——「没有业务码」和「业务码=0」不是一回事：
+    平台用 error_code / error_msg 报错时就是这种形状，当成 0 会把失败读成成功。"""
     if not isinstance(body, dict):
-        return 0
+        return None
     num = _num(body.get("code"))
-    return int(num) if num is not None else 0
+    return int(num) if num is not None else None
 
 
 def _envelope_message(body) -> str:
     if not isinstance(body, dict):
         return ""
-    return str(body.get("message") or body.get("msg") or "").strip()
+    return str(body.get("message") or body.get("msg") or body.get("error_msg") or "").strip()
+
+
+def _error_code(body) -> str:
+    """平台另一种报错形状：{"error_code": ..., "error_msg": ...}（没有 code 字段）。"""
+    if not isinstance(body, dict):
+        return ""
+    return str(body.get("error_code") or "").strip()
+
+
+# 领取回执里代表「积分已到账」的���态。平台只在这几种状态下才算真领到。
+CREDITED_STATUSES = {"CLAIMED", "CONFIRMED", "CONSUMED"}
+
+
+def _claim_receipt(body) -> tuple[bool, str]:
+    """领取回执 → (是否已到账, 说明)。只有平台回执里的 status 是已到账态才算真领到；
+    光有 HTTP 200 或 code=0 不算数（2026-12-25 假成功就是这么来的）。"""
+    if not isinstance(body, dict):
+        return False, "领取回执格式无法识别"
+    code = _envelope_code(body)
+    message = _envelope_message(body)
+    if code == 40001:
+        return False, "今日已领取（平台返回 40001）"
+    if code is not None and code != 0:
+        return False, message or f"领取被平台拒绝（code={code}）"
+    error_code = _error_code(body)
+    if error_code:
+        return False, message or f"领取被平台拒绝（{error_code}）"
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+    status = str(_dig(data, "status") or body.get("status") or "").upper()
+    if status in CREDITED_STATUSES:
+        return True, status
+    return False, message or "平台未回执到账状态，不能算签到成功"
+
+
+def _idempotent_key(uid: str, stamp_ms: int) -> str:
+    """领取幂等键。IAM uid 里带冒号（iam::xxx:user:yyy），直接拼进 idempotentKey
+    会被平台判参数非法（HTTP 400 / PROMPTCENTER.00000001）；改用摘要。"""
+    seed = hashlib.sha1(f"{uid}|{stamp_ms}".encode("utf-8")).hexdigest()[:16]
+    return f"claim_{seed}"
 
 
 def _parse_end_date(value) -> str:
@@ -182,6 +224,11 @@ def parse_stats(body) -> dict:
     pkg_amount = _num(total_item.get("package_credit_amount")) if total_item else None
     pkg_used = _num(total_item.get("package_credit_used")) if total_item else None
     pkg_remain = _num(total_item.get("package_credit_remain")) if total_item else None
+    # 口径（2026-12-25 真机核对）：平台给两套数——
+    #   package_credit_amount / package_credit_used 是「套餐额度」这一层，签到后会被重置并加赠；
+    #   package_credit_remain 是平台算好的真实剩余（当天的签到积分就体现在这里）；
+    #   package_credit_expiring_amount 是其中快到期的部分（当日签到得的 50 分次日过期）。
+    # 读数优先取平台给的 remain，不要拿 amount - used 反推。
     total = pkg_amount if pkg_amount is not None else metric("usageTotalPackageCredit", "totalCredit", "total_credit", "total")
     used = pkg_used if pkg_used is not None else metric("usageTotalPackageCreditUsed", "usedCredit", "used_credit")
     remain_direct = pkg_remain
@@ -196,6 +243,11 @@ def parse_stats(body) -> dict:
         remain = max(0.0, total)
     else:
         remain = None
+    expiring = 0.0
+    if total_item:
+        expiring = _num(total_item.get("package_credit_expiring_amount")) or 0.0
+    if not expiring:
+        expiring = metric("package_credit_expiring_amount") or 0.0
     end_date = ""
     for source in (body, root):
         if isinstance(source, dict):
@@ -213,7 +265,7 @@ def parse_stats(body) -> dict:
                     break
             if end_date:
                 break
-    return {"remain": remain, "total": total, "used": used, "end_date": end_date}
+    return {"remain": remain, "total": total, "used": used, "expiring": expiring, "end_date": end_date}
 
 
 class CodeArtsAdapter(HttpAdapter):
@@ -395,7 +447,8 @@ class CodeArtsAdapter(HttpAdapter):
             return failed
         remain = int(round(stats["remain"] or 0))
         detail = {"points": remain, "total": int(round(stats["total"] or 0)),
-                  "used": int(round(stats["used"] or 0)) if stats["used"] is not None else 0}
+                  "used": int(round(stats["used"] or 0)) if stats["used"] is not None else 0,
+                  "expiring": int(round(stats.get("expiring") or 0))}
         if stats["end_date"]:
             detail["expire_at"] = stats["end_date"]
         return AdapterResult(result="ok", points_before=remain, points_after=remain,
@@ -408,7 +461,7 @@ class CodeArtsAdapter(HttpAdapter):
             return None, self._fail(reply, "活动列表查询")
         body = reply.dict
         code = _envelope_code(body)
-        if code != 0:
+        if code is not None and code != 0:
             return None, AdapterResult(result="failed", code=str(code),
                                        message=f"活动列表业务错误（code={code}）：{_envelope_message(body)}")
         campaigns = _extract_campaigns(body)
@@ -450,7 +503,7 @@ class CodeArtsAdapter(HttpAdapter):
         checked = state in ("claimed", "done")
         out = AdapterResult(result="ok", message=f"登录态正常，今日{'已' if checked else '未'}签到",
                             detail={"today_checked_in": checked})
-        return self._with_balance(out, detail_keys=("total", "used", "expire_at"))
+        return self._with_balance(out, detail_keys=("total", "used", "expire_at", "expiring"))
 
     def _confirm(self, campaign_id) -> None:
         """claim 成功或 CLAIMED 态后补一次确认：失败忽略，不影响领取结论。"""
@@ -482,7 +535,7 @@ class CodeArtsAdapter(HttpAdapter):
                 if self.dry_run:
                     return AdapterResult(result="dry_run", message="dry_run：今日有可领活动，未发起领取")
                 body = {"campaignId": cid, "channel": "IDE",
-                        "idempotentKey": f"claim_{uid}_{int(time.time() * 1000)}"}
+                        "idempotentKey": _idempotent_key(uid, int(time.time() * 1000))}
                 reply = self._request_signed("POST", OPS_CLAIM_PATH, body=body)
                 if self._auth_failed(reply):
                     return AdapterResult(result="no_session", session_valid=False, code="401", writes=self._writes + 1,
@@ -497,21 +550,33 @@ class CodeArtsAdapter(HttpAdapter):
                     continue
                 self._writes += 1
                 code = _envelope_code(reply.dict)
-                if code == 40001:
-                    did_already = True
-                elif code in (40401, 4006):
-                    continue        # 当前不在活动期：跳过这一项
-                elif code == 0 or reply.status == 200:
-                    did_success = True
-                    r = _num(_dig(reply.dict, "benefitAmount", "benefit_amount", "reward")) if isinstance(reply.dict, dict) else None
-                    if r is None:
-                        r = _num(_dig(c, "benefitAmount", "benefit_amount", "reward"))
-                    reward += r or 0.0
-                    self._confirm(cid)
-                else:
-                    msg = _envelope_message(reply.dict) or (reply.text or "")[:120] or f"code={code}"
-                    last_fail = AdapterResult(result="failed", code=str(code), message=f"领取失败：{msg}")
+                if reply.status >= 400:
+                    # 平台明确拒了（4xx）：这是失败，不能按「没报错」算成功
+                    msg = _envelope_message(reply.dict) or (reply.text or "")[:120] or f"HTTP {reply.status}"
+                    err_code = _error_code(reply.dict) or str(reply.status)
+                    last_fail = AdapterResult(result="failed", code=str(err_code),
+                                              message=f"领取失败：{msg}")
                     continue
+                credited, receipt_note = _claim_receipt(reply.dict)
+                if not credited:
+                    if code == 40001:
+                        did_already = True
+                    elif code in (40401, 4006):
+                        continue        # 当前不在活动期：跳过这一项
+                    else:
+                        last_fail = AdapterResult(result="failed",
+                                                  code=str(_error_code(reply.dict) or code or ""),
+                                                  message=f"领取未到账：{receipt_note}")
+                    continue
+                did_success = True
+                # 积分取平台回执里的真实数额（data.totalAmount），没有才回退到活动项上写的 benefitAmount
+                data = reply.dict.get("data") if isinstance(reply.dict.get("data"), dict) else {}
+                r = _num(_dig(data, "totalAmount", "total_amount", "benefitAmount",
+                              "benefit_amount", "reward"))
+                if r is None:
+                    r = _num(_dig(c, "benefitAmount", "benefit_amount", "reward"))
+                reward += r or 0.0
+                self._confirm(cid)
             elif status == "CLAIMED":
                 did_already = True
                 self._confirm(cid)
@@ -525,13 +590,13 @@ class CodeArtsAdapter(HttpAdapter):
         if did_success:
             out = AdapterResult(result="ok", gained_points=int(round(reward)), writes=self._writes,
                                 message=f"签到成功 +{int(round(reward))} 积分" if reward else "签到成功")
-            return self._with_balance(out, detail_keys=("total", "used", "expire_at"))
+            return self._with_balance(out, detail_keys=("total", "used", "expire_at", "expiring"))
         if last_fail is not None:
             last_fail.writes = self._writes
             return last_fail
         if did_already:
             out = AdapterResult(result="already", writes=self._writes, message="今日已领取/已确认，无需重复操作")
-            return self._with_balance(out)
+            return self._with_balance(out, detail_keys=("total", "used", "expire_at", "expiring"))
         return AdapterResult(result="inactive", code="no_campaign", message="当前不在活动期（无可领活动）")
 
     def _refresh_manual(self) -> AdapterResult:
