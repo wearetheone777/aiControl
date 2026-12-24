@@ -24,6 +24,38 @@ QWEN_STATUS_LABELS = {"done": "已完成", "failed": "失败", "running": "执�
 XHX_STATUS_LABELS = {"done": "已完成", "manual": "需人工", "failed": "失败",
                      "skipped": "已跳过", "pending": "未完成"}
 PLATFORMS = ("workbuddy", "qwenwork", "xiaohuanxiong")
+RUN_RESULT_LABELS = {"ok": "成功", "already": "已完成", "inactive": "未启用", "unsupported": "不支持",
+                     "dry_run": "演练", "cooldown": "稍后重试", "failed": "失败", "no_session": "登录失效",
+                     "restricted": "账号受限", "device_rejected": "设备号已用", "channel_blocked": "渠道拦截",
+                     "no_entry": "未实装", "done": "已完成", "manual": "需人工", "skipped": "已跳过",
+                     "pending": "待确认", "running": "执行中"}
+
+
+def _last_run(item: dict | None) -> dict | None:
+    """最近一次执行记录归一成 {name, status, status_label, time, message, points}（面板回写状态与失败原因）。"""
+    if not isinstance(item, dict):
+        return None
+    status = str(item.get("status") or item.get("result") or "")
+    if not status:
+        return None
+    return {"name": str(item.get("name") or item.get("target_name") or item.get("target") or ""),
+            "status": status,
+            "status_label": str(item.get("status_label") or RUN_RESULT_LABELS.get(status, status or "—")),
+            "time": str(item.get("time") or item.get("finished_at") or item.get("started_at") or ""),
+            "message": str(item.get("message") or ""),
+            "points": int(item.get("points") or item.get("gained_points") or 0)}
+
+
+def _latest_task(tasks: list[dict]) -> dict | None:
+    best = None
+    best_key = ("", "")
+    for t in tasks:
+        if not isinstance(t, dict):
+            continue
+        key = (str(t.get("date") or ""), str(t.get("time") or ""))
+        if best is None or key >= best_key:
+            best, best_key = t, key
+    return best
 
 
 def _clamp_days(days) -> int:
@@ -91,12 +123,15 @@ def _workbuddy_block(days: int, refresh: bool) -> dict:
         tasks_out = [_growth_task(t, fetched_at) for t in a.get("tasks") or []]
         runs = a.get("runs") or []
         history = a.get("history") or []
+        latest = runs[0] if runs else next(
+            (it for day in history for it in (day.get("items") or [])), None)
         accounts.append({"id": aid, "alias": a.get("alias") or f"#{aid}",
                          "status": a.get("status") or "", "ok": bool(a.get("ok")),
                          "error": a.get("error") or "", "skipped": bool(a.get("skipped")),
                          "intl": bool(a.get("intl")), "fetched_at": fetched_at,
                          "summary": summary, "tasks": tasks_out, "runs": runs,
-                         "history": history, "travel": travel_map.get(aid) or {}})
+                         "history": history, "travel": travel_map.get(aid) or {},
+                         "last_run": _last_run(latest)})
         totals["accounts"] += 1
         if a.get("status") == "active":
             totals["active"] += 1
@@ -183,13 +218,15 @@ def _qwen_block(days: int) -> dict:
                              "points": int(round(day_sum["reward"])),
                              "reward": day_sum["reward"], "consumed": day_sum["consumed"],
                              "net": day_sum["net"]})
+        all_qwen_tasks = [_qwen_task(r) for r in mine]
         accounts.append({"id": aid, "alias": acct.get("alias") or f"#{aid}",
                          "status": acct.get("status") or "",
                          "edition": acct.get("edition") or "cn",
                          "task_center_supported": acct.get("task_center_supported", True),
                          "note": acct.get("note") or "",
                          "summary": _qwen_sum(today_raw), "tasks": [_qwen_task(r) for r in today_raw],
-                         "history": acc_hist})
+                         "history": acc_hist,
+                         "last_run": _last_run(_latest_task(all_qwen_tasks))})
     today_sum = (ov.get("summary") or {}).get("today") or {}
     failed_today = sum(1 for r in records if r.get("date") == today and r.get("status") == "failed")
     summary = {"accounts": len(accounts),
@@ -244,6 +281,11 @@ def _xhx_block(days: int) -> dict:
     accounts = []
     for aid, a in account_meta.items():
         hist = sorted(account_hist.get(aid, []), key=lambda x: x["date"], reverse=True)
+        all_xhx_tasks = list(today_tasks.get(aid, []))
+        for day in hist:
+            all_xhx_tasks.extend(t for t in day.get("items") or [] if isinstance(t, dict))
+        for t in all_xhx_tasks:
+            t.setdefault("date", today)
         accounts.append({"id": aid, "alias": a.get("alias") or f"#{aid}",
                          "status": a.get("status") or "",
                          "summary": {"today_points": a.get("today_points") or 0,
@@ -252,7 +294,8 @@ def _xhx_block(days: int) -> dict:
                                      "total": a.get("total") or 0,
                                      "streak_days": a.get("streak_days") or 0,
                                      "last_run": a.get("last_run") or ""},
-                         "tasks": today_tasks.get(aid, []), "history": hist})
+                         "tasks": today_tasks.get(aid, []), "history": hist,
+                         "last_run": _last_run(_latest_task(all_xhx_tasks))})
     today_sum = (ov.get("summary") or {}).get("today") or {}
     history = [{"date": g["date"], "done": int(g.get("done") or 0),
                 "manual": int(g.get("manual") or 0), "failed": int(g.get("failed") or 0),

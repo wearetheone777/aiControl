@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .. import db
 from ..web import ApiError, endpoint, query_int
-from ..services import qwen_tasks
+from ..services import action_preview, qwen_tasks
 
 
 @endpoint("/api/qwenwork/task-center")
@@ -26,10 +26,14 @@ def run_qwen_task_center(request, body: dict):
     opts = {key: body[key] for key in ("max_tasks", "min_reward", "mode") if key in body}
     try:
         runner.check_action_options("qwen_tasks", opts)
+        dry_run = action_preview.parse_dry_run(body)
     except ValueError as e:
         raise ApiError(422, str(e)) from None
+    if dry_run:
+        return action_preview.preview_qwen(opts, [account_id])
     units = runner.run_action(account_id, "qwen_tasks", opts, force=True)
     ok = sum(1 for unit in units if unit.get("result") in ("ok", "already"))
+    action_preview.audit_run(request, f"确认执行千问办公任务中心：账号 #{account_id}，完成 {ok}/{len(units)} 项")
     return {"ok": ok > 0, "message": f"千问任务中心：完成 {ok}/{len(units)}", "data": units}
 
 
@@ -40,10 +44,13 @@ def run_qwen_task_center_all(request, body: dict):
     opts = {key: body[key] for key in ("max_tasks", "min_reward", "mode") if key in body}
     try:
         runner.check_action_options("qwen_tasks", opts)
+        dry_run = action_preview.parse_dry_run(body)
     except ValueError as e:
         raise ApiError(422, str(e)) from None
     targets = [row["id"] for row in db.all(
         "SELECT id FROM accounts WHERE platform = 'qwenwork' AND deleted_at IS NULL ORDER BY id")]
+    if dry_run:
+        return action_preview.preview_qwen(opts, targets)
     units: list[dict] = []
     for aid in targets:
         units.extend(runner.run_action(aid, "qwen_tasks", opts, force=True))
@@ -51,4 +58,6 @@ def run_qwen_task_center_all(request, body: dict):
     failed = len(units) - ok
     message = f"千问任务中心：{len(targets)} 个账号、{len(units)} 项，完成 {ok}、失败或跳过 {failed}"
     session_lost = any(unit.get("result") == "no_session" for unit in units)
+    action_preview.audit_run(request, f"确认执行千问办公任务中心（全部）：{len(targets)} 个账号，"
+                                      f"完成 {ok}/{len(units)} 项")
     return {"ok": bool(units) and not session_lost, "message": message, "data": units}

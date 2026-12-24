@@ -482,6 +482,81 @@ def run_account(account_id: int, opts: dict | None = None) -> list[dict]:
     return units
 
 
+# ------------------------------------------------------------------ dry-run 预览（只读）
+def preview(account_id: int, opts: dict | None = None) -> dict:
+    """千问办公任务中心的 dry-run 预览：只读读任务清单与每日规则，不写记录 / 流水 / 状态、不发写请求。"""
+    from .action_preview import account_preview, preview_item
+    opts = opts or {}
+    a = cs.get_account(account_id)
+    if not a:
+        return account_preview({"id": int(account_id), "alias": f"#{account_id}",
+                                "platform": "qwenwork", "status": "missing"},
+                               supported=False, skip_reason="账号不存在")
+    if a["platform"] != "qwenwork":
+        return account_preview(a, supported=False, skip_reason="千问办公任务中心只支持千问办公（qwenwork）账号")
+    support = _account_support(a)
+    if not support["task_center_supported"]:
+        return account_preview(a, supported=False, skip_reason=support["note"])
+    warnings = []
+    if a["status"] != "active":
+        warnings.append("账号未启用（真实执行可能失败）")
+    adapter = channel_service.http_adapter(a, dry_run=True)
+    try:
+        adapter.prepare()
+    except CredentialError as e:
+        return account_preview(a, supported=False, skip_reason=f"凭据不可用：{e}", warnings=warnings)
+    except Exception as e:                              # noqa: BLE001
+        return account_preview(a, supported=False, skip_reason=f"凭据 / 通道不可用：{type(e).__name__}: {e}",
+                               warnings=warnings)
+    try:
+        reply = adapter.task_center_tasks()
+        if reply.status in (401, 403):
+            res = adapter._lost(reply)
+            return account_preview(a, supported=False, skip_reason=res.message, warnings=warnings)
+        if not reply.ok:
+            return account_preview(a, supported=False,
+                                   skip_reason=f"读取任务中心失败（HTTP {reply.status}：{reply.error()}）",
+                                   warnings=warnings)
+        tasks = reply.dict.get("tasks") if isinstance(reply.dict.get("tasks"), list) else []
+        limit, used, _rule = _daily_progress(adapter)
+        remaining = None if used is None else max(0, limit - used)
+        if remaining is not None and remaining <= 0:
+            return account_preview(a, skip_reason=f"今日任务中心额度已用完（{used}/{limit}）", warnings=warnings)
+        allow = min(int(opts.get("max_tasks") or MAX_TASKS),
+                    remaining if remaining is not None else limit)
+        chosen = select_tasks(tasks, allow, int(opts.get("min_reward") or 1))
+        if not chosen:
+            return account_preview(a, skip_reason="任务中心今天没有可做的净赚积分任务", warnings=warnings)
+        mode = pick_mode(adapter, opts.get("mode"))
+        todays = config.today().isoformat()
+        existing = {row["task_id"]: row for row in db.all(
+            "SELECT * FROM qwen_task_records WHERE account_id = ? AND run_date = ?", (account_id, todays))}
+        items = []
+        for task in chosen:
+            task_id = str(task.get("task_id") or "")
+            name = str(task.get("name") or task_id)
+            reward = task_points(task)
+            row = existing.get(task_id)
+            if row and row["status"] == "done":
+                items.append(preview_item(task_id, name, will_run=False, message="今日该任务已完成（幂等跳过）"))
+                continue
+            if row and row["session_id"] and row["status"] != "done":
+                items.append(preview_item(task_id, name, will_run=False,
+                                          message="今天已为这个任务发起过会话，等待平台确认完成"))
+                continue
+            items.append(preview_item(
+                task_id, name, mode=mode, will_run=True, expected_points=reward, expected_writes=2,
+                expected_consumption="少量积分（按会话账单回读，flash 档约 0.4 积分 / 任务）",
+                risk="会用最便宜档位真实发起会话，产生少量积分消耗；完成并回读确认后发放任务奖励",
+                message=f"预计 +{reward} 积分：先查任务库存，再发起会话"))
+        skip = "" if any(it["will_run"] for it in items) else "今天选中的任务都已发起过会话或已完成，等待平台确认"
+        return account_preview(a, items=items, warnings=warnings, skip_reason=skip,
+                               model=mode, remaining=remaining, daily_limit=limit)
+    except Exception as e:                              # noqa: BLE001 - 预览失败如实说明，不抛 500
+        return account_preview(a, supported=False, skip_reason=f"读取任务中心失败：{type(e).__name__}: {e}",
+                               warnings=warnings)
+
+
 # ------------------------------------------------------------------ 读接口（前端可视化）
 def _row_out(row, alias="") -> dict:
     return {"id": row["id"], "account_id": row["account_id"], "account_alias": alias,

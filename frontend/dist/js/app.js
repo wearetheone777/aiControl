@@ -223,7 +223,106 @@ async function openSearchResult(data) {
   if (kind === 'task_log') { _tvTab = 'auto'; await render('tasks'); openTaskLogs(+data.task); return; }
 }
 
+// ---- 自动化动作：dry-run 预览 + 显式确认执行 + 结果回写
+const RUN_RESULT_TEXT = {
+  ok: ['ok', '成功'], already: ['ok', '已完成'], inactive: ['gray', '未启用'],
+  unsupported: ['gray', '不支持'], dry_run: ['accent', '演练'], cooldown: ['orange', '稍后重试'],
+  failed: ['failed', '失败'], no_session: ['failed', '登录失效'], restricted: ['failed', '账号受限'],
+  device_rejected: ['orange', '设备号已用'], channel_blocked: ['failed', '渠道拦截'],
+  no_entry: ['gray', '未实装'],
+};
+const runResultText = r => RUN_RESULT_TEXT[r] || ['gray', r || '—'];
+
+function previewItemRows(p) {
+  return (p.accounts || []).map(a => {
+    const items = (a.items || []).map(it => `<tr>
+      <td><b data-i18n-skip>${esc(it.name || it.key || '')}</b>${it.mode ? ` <span class="hint">${esc(it.mode)}</span>` : ''}</td>
+      <td>${it.will_run ? tag('accent', '将执行') : tag('gray', '跳过')}</td>
+      <td class="${it.expected_points ? 'qt-plus' : ''}">${it.expected_points ? '+' + it.expected_points : '—'}</td>
+      <td>${it.expected_writes ? it.expected_writes + ' 次' : '—'}</td>
+      <td>${esc(it.message || '')}${it.risk ? `<div class="hint">${esc(it.risk)}</div>` : ''}</td>
+    </tr>`).join('');
+    const hl = (a.highlights || []).map(h => `<li>${esc(h.name || '')}${h.points ? `（+${h.points} 积分）` : ''}</li>`).join('');
+    return `<div class="channel"><div class="row-main"><b data-i18n-skip>${esc(a.alias || ('#' + a.account_id))}</b>
+      ${a.will_run ? tag('accent', '将执行') : tag('gray', '跳过')}
+      <small class="hint">预计 +${a.expected_points || 0} 积分 · 写请求 ${a.expected_writes || 0} 次</small></div>
+      ${a.skip_reason ? `<p class="hint">${esc(a.skip_reason)}</p>` : ''}
+      ${items ? `<div class="table-wrap"><table class="table qt-table"><thead><tr><th>任务</th><th>动作</th><th>预计积分</th><th>预计写请求</th><th>说明 / 风险</th></tr></thead><tbody>${items}</tbody></table></div>` : ''}
+      ${hl ? `<ul class="report-lines">${hl}</ul>` : ''}
+      ${(a.warnings || []).map(w => `<p class="hint">${Icon('alert', 14)} ${esc(w)}</p>`).join('')}
+    </div>`;
+  }).join('');
+}
+
+function previewModalHtml(p) {
+  const s = p.summary || {};
+  return `<div class="tv-preview">
+    <p><b>${esc(p.action_name || p.action || '')}</b></p>
+    <p class="hint">${esc(p.note || '')}</p>
+    <div class="tv-metrics">
+      <span class="chip">账号 ${s.accounts || 0}（将执行 ${s.runnable || 0}）</span>
+      <span class="chip">将执行 ${s.will_run || 0} 项</span>
+      <span class="chip qt-plus">预计 +${s.expected_points || 0} 积分</span>
+      <span class="chip">预计写请求 ${s.expected_writes || 0} 次</span>
+    </div>
+    ${p.impact ? `<p><b>影响范围：</b>${esc(p.impact)}</p>` : ''}
+    ${p.expected_consumption ? `<p class="hint">预计消耗：${esc(p.expected_consumption)}</p>` : ''}
+    ${(p.risks || []).length ? `<div class="tv-risks"><b>风险提示：</b><ul class="report-lines">${p.risks.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>` : ''}
+    ${previewItemRows(p) || '<p class="hint">没有需要执行的账号。</p>'}
+    <div class="form-foot stick"><button class="btn ghost" type="button" data-act="preview-cancel">取消</button>
+      <button class="btn primary" type="button" data-act="preview-confirm">确认执行</button></div>
+  </div>`;
+}
+
+let _pendingAutomation = null;
+
+function automationResultModal(title, r) {
+  const units = Array.isArray(r.data) ? r.data
+    : (r.accounts || []).flatMap(a => (a.results || []).map(u => ({
+      ...u, alias: a.alias, account_id: a.account_id, message: u.message || a.message || '' })));
+  const rows = units.map(u => {
+    const [tone, label] = runResultText(u.result || u.status);
+    return `<tr>
+      <td><span data-i18n-skip>${esc(u.alias || ('#' + (u.account_id || '')))}</span></td>
+      <td><b data-i18n-skip>${esc(u.target_name || u.name || u.target || u.action || '')}</b></td>
+      <td>${tag(tone, label)}</td>
+      <td class="${u.gained_points ? 'qt-plus' : ''}">${u.gained_points ? '+' + u.gained_points : '—'}</td>
+      <td>${esc(u.message || '')}</td>
+    </tr>`;
+  }).join('');
+  const body = `<p>${esc(r.message || '')}</p>${units.length ? `<div class="table-wrap"><table class="table qt-table"><thead><tr>
+    <th>账号</th><th>任务 / 动作</th><th>结果</th><th>积分</th><th>说明 / 失败原因</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : '<p class="hint">没有执行结果。</p>'}`;
+  openModal(title, body, true);
+}
+
+// 先请求 dry-run 预览弹窗；用户点「确认执行」后才真正执行并把结果回写页面
+async function previewAndRun(btn, { preview, execute, title, resultTitle, onDone }) {
+  return withLoading(btn, async () => {
+    let p;
+    try { p = await preview(); } catch (err) { toast(err.message, 'err'); return; }
+    if (!p || !p.dry_run) { toast('预览接口没有返回 dry-run 结果', 'err'); return; }
+    _pendingAutomation = async () => {
+      const r = await execute();
+      closeModal();
+      toast(r.message || '已执行', r.ok === false ? 'err' : 'ok');
+      if (onDone) await onDone(r); else await render(current);
+      automationResultModal(resultTitle || title || '执行结果', r);
+    };
+    openModal(title || '执行前预览', previewModalHtml(p), true);
+  });
+}
+
 const ACT = {
+  'preview-cancel': () => { _pendingAutomation = null; closeModal(); },
+  'preview-confirm': el => {
+    const fn = _pendingAutomation;
+    if (!fn) return closeModal();
+    return withLoading(el, async () => {
+      try { await fn(); _pendingAutomation = null; }
+      catch (err) { toast(err.message, 'err'); }
+    });
+  },
   go: el => render(el.dataset.arg),
   detail: el => openAccountDetail(+el.dataset.id),
   logs: el => openTaskLogs(+el.dataset.id),
@@ -329,51 +428,37 @@ const ACT = {
   'tv-days': el => { _tvDays = +el.dataset.arg || 7; render('tasks'); },
   // 千问办公任务中心：切换天数 / 立即执行 / 全部执行（真实发起任务，会消耗少量积分）
   'qt-days': el => { _qtDays = +el.dataset.arg || 7; render(current); },
-  'qt-run': el => withLoading(el, async () => {
+  'qt-run': el => {
     const id = +el.dataset.id;
-    if (!confirm('立即执行千问办公任务中心？会用最便宜的模型档位真实发起今天的任务，每个任务消耗少量积分、完成奖励 30 积分（每日最多 3 个）。')) return;
-    try {
-      const r = await API.qwenTaskCenterRun(id);
-      toast(r.message || '已执行');
-      await render(current);
-    } catch (err) { toast(err.message, 'err'); }
+    return previewAndRun(el, {
+      preview: () => API.qwenTaskCenterRun(id, true),
+      execute: () => API.qwenTaskCenterRun(id),
+    });
+  },
+  'qt-run-all': el => previewAndRun(el, {
+    preview: () => API.qwenTaskCenterRunAll(true),
+    execute: () => API.qwenTaskCenterRunAll(),
   }),
-  'qt-run-all': el => withLoading(el, async () => {
-    if (!confirm('立即执行全部千问办公账号的任务中心？会用最便宜的模型档位真实发起今天的任务，每个账号最多 3 个任务、每个消耗少量积分并奖励 30 积分。')) return;
-    try {
-      const r = await API.qwenTaskCenterRunAll();
-      toast(r.message || '已执行', r.ok ? 'ok' : 'err');
-      await render(current);
-    } catch (err) { toast(err.message, 'err'); }
-  }),
-  // 小浣熊每日任务：切换天数 / 单账号执行 / 单项重试 / 全部执行（真实领取每日积分与社区转盘）
+  // 小浣熊每日任务：切换天数 / 单账号执行 / 单项重试 / 全部执行（先预览，确认后真实领取每日积分与社区转盘）
   'xhx-days': el => { _xhxDays = +el.dataset.arg || 7; render(current); },
-  'xhx-run': el => withLoading(el, async () => {
+  'xhx-run': el => {
     const id = +el.dataset.id;
-    if (!confirm('立即执行该账号的小浣熊每日任务？会真实领取每日积分并可能抽转盘。')) return;
-    try {
-      const r = await API.xhxTaskCenterRun(id);
-      toast(r.message || '已执行');
-      await render(current);
-    } catch (err) { toast(err.message, 'err'); }
-  }),
-  'xhx-run-task': el => withLoading(el, async () => {
+    return previewAndRun(el, {
+      preview: () => API.xhxTaskCenterRun(id, null, true),
+      execute: () => API.xhxTaskCenterRun(id),
+    });
+  },
+  'xhx-run-task': el => {
     const id = +el.dataset.id;
     const task = el.dataset.arg;
-    if (!confirm('只重试这一项小浣熊任务？会真实请求平台接口。')) return;
-    try {
-      const r = await API.xhxTaskCenterRun(id, [task]);
-      toast(r.message || '已执行');
-      await render(current);
-    } catch (err) { toast(err.message, 'err'); }
-  }),
-  'xhx-run-all': el => withLoading(el, async () => {
-    if (!confirm('立即执行全部小浣熊账号的每日任务？会真实领取每日积分并可能抽转盘。')) return;
-    try {
-      const r = await API.xhxTaskCenterRun();
-      toast(r.message || '已执行');
-      await render(current);
-    } catch (err) { toast(err.message, 'err'); }
+    return previewAndRun(el, {
+      preview: () => API.xhxTaskCenterRun(id, [task], true),
+      execute: () => API.xhxTaskCenterRun(id, [task]),
+    });
+  },
+  'xhx-run-all': el => previewAndRun(el, {
+    preview: () => API.xhxTaskCenterRun(null, null, true),
+    execute: () => API.xhxTaskCenterRun(),
   }),
   // 自动备份（P14）：立即备份 / 从自动备份还原
   // P14 账号筛选：状态 chip 与搜索框

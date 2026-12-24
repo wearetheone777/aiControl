@@ -2955,7 +2955,6 @@ window.AIC_I18N_EN = {
     "完成时间": "Finished",
     "还没有千问办公任务记录": "No QwenWork task records yet",
     "到「任务可视化 → 从模板新建」选「千问办公任务中心」，或点上面的「立即执行」。": "Create a task from the “QwenWork task center” template in Tasks, or click “Run now” above.",
-    "立即执行千问办公任务中心？会用最便宜的模型档位真实发起今天的任务，每个任务消耗少量积分、完成奖励 30 积分（每日最多 3 个）。": "Run the QwenWork task center now? It will really start today's tasks with the cheapest model tier; each task spends a few points and earns 30 points on completion (up to 3 a day).",
     "已执行": "Done",
     "三平台总览": "Three-platform overview",
     "WorkBuddy 成长任务": "WorkBuddy growth tasks",
@@ -2996,16 +2995,30 @@ window.AIC_I18N_EN = {
     "状态未知": "Unknown",
     "还没有领养 Buddy": "No Buddy adopted yet",
     "最近执行记录": "Recent runs",
-    "没有账号需要处理。": "No accounts to process.",
-    "任务处理完成": "Growth tasks processed",
-    "旅行巡检完成": "Travel check done",
     "每日积分：每天 00:00 发放，未到账时先走客户端登录发放接口；还没到账就接管官方小浣熊桌面客户端点「领取积分」（滑块验证由客户端自己完成，用完退出客户端），回读已领取才算完成。": "Daily points: granted at 00:00 each day. When not yet credited, aiControl first calls the client login grant API; if still not credited, it drives the official Xiaohuanxiong desktop client to click “Claim points” (the client handles the slider verification itself, then exits the client) and only counts it done after reading back that it was claimed.",
     "社区打卡：补签 / 累计奖励 / 转盘自动执行；今日打卡由 aiControl 接管官方桌面客户端点「去打卡」→「发送」，用今日案例真实发首轮生成后计入（不伪造进度）。客户端没装 / 正在运行没开调试端口时才记需人工。": "Community check-in: make-up, cumulative rewards and the wheel run automatically. Today's check-in is done by aiControl driving the official desktop client to click “Go check in” → “Send”, really sending the first generation of today's case (no faked progress). Marked as manual only when the client is not installed or is running without a debug port.",
     "定时任务：小浣熊每日任务每天 08:25 自动执行（08:00 全平台签到之后）。": "Scheduled task: Xiaohuanxiong daily tasks run automatically at 08:25 every day (after the 08:00 all-platform check-in).",
     "数据来源：WorkBuddy 成长任务是实时只读扫描——平台任务清单不带逐任务完成时间，能从本机成长中心执行记录回填的显示执行时间，回填不到的时间列标「本次读取」；执行记录来自本地动作流水。千问办公与小浣熊来自各自任务中心的落库记录；千问办公国际版暂不支持任务中心。手动执行 / 重试调用各平台已有的真实执行接口，aiControl 不伪造任务进度。": "Data sources: WorkBuddy growth tasks come from a live read-only scan — the platform task list has no per-task completion time, so tasks backfilled from local growth-center run records show the run time and the rest are labelled “Read now”; run records come from the local action log. QwenWork and Xiaohuanxiong come from records stored by their task centers; QwenWork International does not support the task center yet. Manual runs / retries call each platform's existing real run API — aiControl never fakes task progress.",
     "千问办公国际版暂不支持任务中心（只支持国内版 qwenwork.cn）": "QwenWork International does not support the task center yet (only the China edition qwenwork.cn is supported)",
     "同一账号已存在，跳过": "The same account already exists; skipped",
-    "Trae 国际版没有每日签到活动，余额接口也未实装（国际站接口路径与国内版不同，已停止向国内路径发请求）；账号只保留记录": "Trae International has no daily check-in activity and the balance API is not implemented (the international site uses different paths from the China site, so requests to China paths are no longer sent); the account is kept for reference only"
+    "Trae 国际版没有每日签到活动，余额接口也未实装（国际站接口路径与国内版不同，已停止向国内路径发请求）；账号只保留记录": "Trae International has no daily check-in activity and the balance API is not implemented (the international site uses different paths from the China site, so requests to China paths are no longer sent); the account is kept for reference only",
+    "确认执行": "Confirm and run",
+    "执行前预览": "Preview before running",
+    "将执行": "Will run",
+    "跳过": "Skipped",
+    "预计积分": "Expected points",
+    "预计写请求": "Expected write requests",
+    "说明 / 风险": "Notes / risks",
+    "影响范围：": "Scope:",
+    "预计消耗：": "Expected consumption:",
+    "风险提示：": "Risks:",
+    "没有需要执行的账号。": "No account to run.",
+    "没有执行结果。": "No execution result.",
+    "执行结果": "Run result",
+    "任务 / 动作": "Task / action",
+    "说明 / 失败原因": "Notes / failure reason",
+    "最近执行：": "Last run:",
+    "预览接口没有返回 dry-run 结果": "The preview API did not return a dry-run result"
   },
   "pattern": [
     [
@@ -4429,12 +4442,8 @@ window.AIC_I18N_EN = {
       "Auto-run does only net-positive tasks with the cheapest model tier; spent points are read back from the platform session billing and earned points from the task-completion rewards."
     ],
     [
-      "^按成长中心设置对账号执行「领取已完成奖励 / 接单 / 活动任务 / 礼包补偿」？\\n只领已达标或待接的任务，不伪造任务进度。$",
-      "Run growth-center actions (claim completed rewards / accept tasks / campaign tasks / gifts) on the account according to settings?\\nOnly claims completed or to-accept tasks; never fakes progress."
-    ],
-    [
-      "^对账号执行旅行巡检：到站领奖、空闲派出（领养 Buddy 按成长中心设置）？$",
-      "Run the travel check on the account: claim arrived gifts and send an idle Buddy (Buddy adoption follows growth-center settings)?"
+      "^预计 \\+(\\d+) 积分 · 写请求 (\\d+) 次$",
+      "Expected +$1 points · $2 write requests"
     ]
   ]
 };

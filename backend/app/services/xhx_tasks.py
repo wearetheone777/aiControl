@@ -365,6 +365,67 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
     return items
 
 
+# ------------------------------------------------------------------ dry-run 预览（只读）
+def preview(account_id: int, opts: dict | None = None) -> dict:
+    """小浣熊每日任务的 dry-run 预览：按任务定义 + 今日本地记录给出将执行项、预计积分 / 写请求与风险。"""
+    from .action_preview import account_preview, preview_item
+    opts = opts or {}
+    wanted = select_keys(opts.get("tasks"))
+    a = cs.get_account(account_id)
+    if not a:
+        return account_preview({"id": int(account_id), "alias": f"#{account_id}",
+                                "platform": PLATFORM, "status": "missing"},
+                               supported=False, skip_reason="账号不存在")
+    if a["platform"] != PLATFORM:
+        return account_preview(a, supported=False, skip_reason="小浣熊每日任务只支持办公小浣熊（xiaohuanxiong）账号")
+    today = config.today().isoformat()
+    rows = {row["task_key"]: row for row in db.all(
+        "SELECT * FROM xhx_task_records WHERE account_id = ? AND run_date = ?", (account_id, today))}
+    warnings = []
+    if a["status"] != "active":
+        warnings.append("账号未启用（真实执行可能失败）")
+    items = []
+    for key in wanted:
+        meta = TASK_BY_KEY.get(key, {})
+        name = meta.get("name", key)
+        row = rows.get(key)
+        if key == "daily_points":
+            if row and row["status"] == "done":
+                items.append(preview_item(key, name, mode="auto", will_run=False,
+                                          message="今日已记录完成（运行时仍会先查平台状态，已领取不会重复写请求）"))
+            else:
+                items.append(preview_item(
+                    key, name, mode="auto", will_run=True, expected_points=DEFAULT_DAILY_POINTS,
+                    expected_writes=1, expected_consumption="不消耗积分",
+                    risk="若登录发放接口没到账，会接管官方桌面客户端点「领取积分」（客户端自己完成滑块验证）",
+                    message=f"预计 +{DEFAULT_DAILY_POINTS} 积分：先查领取状态，未到账才发写请求"))
+        elif key == "community_checkin":
+            if row and row["status"] == "done":
+                items.append(preview_item(key, name, mode="auto", will_run=False,
+                                          message="今日社区打卡自动部分已完成"))
+            else:
+                items.append(preview_item(
+                    key, name, mode="auto", will_run=True, expected_writes=3,
+                    expected_consumption="不额外消耗积分；会使用当日补签 / 转盘次数",
+                    risk="同意规则 / 补签 / 领累计奖励 / 转盘抽奖会发写请求，使用当日次数（先查后领）",
+                    message="按平台状态决定是否同意规则、补签、领奖或转盘（最多 3 次写请求）"))
+        elif key == "community_daily":
+            if row and row["status"] == "done":
+                items.append(preview_item(key, name, mode="auto", will_run=False, message="今日社区打卡已完成"))
+            else:
+                items.append(preview_item(
+                    key, name, mode="auto", will_run=True, expected_writes=0,
+                    risk="会接管官方桌面客户端点「去打卡」→「发送」，真实发送今日案例首轮生成（会短暂控制客户端）",
+                    message="经官方桌面客户端发送今日案例首轮生成（客户端不在时记需人工）"))
+        elif key in ("newcomer_tasks", "invite_friends", "points_balance"):
+            items.append(preview_item(key, name, mode="info", will_run=True, expected_writes=0,
+                                      message="只读核对，不产生写请求"))
+        else:
+            items.append(preview_item(key, name, mode="info", will_run=False, message="未知任务"))
+    skip = "" if any(it["will_run"] for it in items) else "今天选中的任务都已完成或已处理（幂等跳过）"
+    return account_preview(a, items=items, warnings=warnings, skip_reason=skip)
+
+
 # ------------------------------------------------------------------ 面板数据
 def _task_view(row) -> dict:
     detail = db.loads(row["detail_json"], {}) or {}

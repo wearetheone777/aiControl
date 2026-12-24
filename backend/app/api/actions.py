@@ -8,7 +8,7 @@ from __future__ import annotations
 from .. import db
 from ..adapters.base import GROWTH_ITEMS
 from ..serialize import action_record as action_record_json
-from ..services import checkin_service as cs, growth_policy, runner
+from ..services import action_preview, checkin_service as cs, growth_policy, runner
 from ..web import ApiError, endpoint, path_int
 
 _INACTIVE = {"expired": "登录态已失效：先更新凭据或点「测试」，再执行",
@@ -66,6 +66,14 @@ def run_account_action(request, body: dict):
             raise ApiError(422, str(e))
         if not opts["items"]:
             raise ApiError(422, "这些成长中心子项都已关闭")
+    try:
+        dry_run = action_preview.parse_dry_run(body)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    if dry_run:
+        return action_preview.preview_account_action(a, action, opts)
     results = runner.run_action(account_id, action, opts, force=True)
     done = sum(1 for r in results if r["result"] in runner.DONE_RESULTS)
+    action_preview.audit_run(request, f"确认执行「{runner.ACTION_NAMES[action]}」：账号 #{account_id}，"
+                                      f"{done}/{len(results)} 项了结")
     return {"ok": done == len(results), "message": f"执行完成：{done}/{len(results)} 项了结", "data": results}
