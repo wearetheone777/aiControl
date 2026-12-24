@@ -4,6 +4,7 @@
 """
 import json
 import os
+import sqlite3
 from datetime import timedelta
 
 # 独立临时库：本文件不依赖别的测试文件的数据，也避免和其他并行跑的 pytest 共用 .testdata 时互相清库
@@ -917,3 +918,148 @@ def test_scheduled_task_runs_xhx_accounts_in_rotation_order(monkeypatch):
     assert out["status"] == "success" and out["ok"] == 2
     row = db.one("SELECT last_run, retry_at FROM tasks WHERE id = ?", (task_id,))
     assert row["last_run"]
+
+# ------------------------------------------------------------------ 签到记录 / 积分账本同步
+def test_run_account_claim_writes_checkin_and_ledger_to_service_db(monkeypatch):
+    """每日积分真领到：checkin_records + signin 流水落到服务使用的库（config.DB_PATH）。"""
+    today = freeze_today(monkeypatch)
+    fake = Fake({
+        XHX_SET: [_setting("claimable")],
+        XHX_GRANT: [(200, {"code": 0, "data": {"granted": True, "popup": {"points": 300}}})],
+        XHX_BAL: [_balance(1200), _balance(1500)],
+    })
+    route_all(monkeypatch, fake)
+    aid = add()
+    items = xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)
+    assert items[0]["result"] == "ok" and items[0]["gained_points"] == 300
+    rec = db.one("SELECT * FROM checkin_records WHERE account_id = ? AND checkin_date = ?", (aid, today))
+    assert rec is not None
+    assert (rec["result"], rec["gained_points"], rec["points_before"], rec["points_after"], rec["code"]) == \
+        ("ok", 300, 1200, 1500, "")
+    detail = db.loads(rec["detail_json"], {})
+    assert detail["source"] == "http_grant" and detail["succeeded"]
+    ledger = db.all("SELECT * FROM point_ledgers WHERE account_id = ? ORDER BY id", (aid,))
+    assert [(r["reason"], r["change"], r["balance_after"], r["ref_id"]) for r in ledger] == [
+        ("signin", 300, 1500, f"signin:{aid}:{today}")]
+    snap = db.one("SELECT * FROM balance_snapshots WHERE account_id = ? AND day = ?", (aid, today))
+    assert snap["balance"] == 1500 and snap["source"] == "reported"
+    # 写库目标 = 服务使用的库：连接文件与 config.DB_PATH 是同一个文件，另开连接能读到这两张表的写入
+    files = [r[2] for r in db.conn().execute("PRAGMA database_list").fetchall() if r[1] == "main"]
+    assert files and os.path.samefile(files[0], config.DB_PATH)
+    raw = sqlite3.connect(str(config.DB_PATH))
+    try:
+        assert raw.execute("SELECT COUNT(*) FROM checkin_records WHERE account_id = ? AND checkin_date = ?",
+                           (aid, today)).fetchone()[0] == 1
+        assert raw.execute("SELECT COUNT(*) FROM point_ledgers WHERE account_id = ? AND ref_id = ?",
+                           (aid, f"signin:{aid}:{today}")).fetchone()[0] == 1
+    finally:
+        raw.close()
+
+
+def test_run_account_client_claim_updates_failed_record_and_calibrates_ledger(monkeypatch):
+    """03:35 的 manual_claim 失败行 → 平台客户端领取后原地改 ok，账本补 signin +300 与余额校准。"""
+    today = freeze_today(monkeypatch)
+    fake = Fake({
+        XHX_SET: [_setting("claimable")],
+        XHX_GRANT: [(200, {"code": 0, "data": {"granted": False, "popup": None}})],
+        XHX_BAL: [_balance(12244), _balance(12244), _balance(12291)],
+    })
+    route_all(monkeypatch, fake)
+    monkeypatch.setattr(xhx_tasks.xhx_desktop, "claim_daily_points", lambda adapter, **kw: {
+        "ok": True, "code": "desktop_claimed", "points": 300,
+        "message": "经官方桌面客户端领取每日积分 +300"})
+    aid = add()
+    db.insert("point_ledgers", {"account_id": aid, "ts": f"{today}T03:35:53.776432", "change": -31,
+                                "balance_after": 12244, "reason": "adjust",
+                                "ref_id": f"adjust:{aid}:{today}:112:1", "note": "余额校准"})
+    rec_id = db.insert("checkin_records", {
+        "account_id": aid, "checkin_date": today, "result": "failed", "gained_points": 0,
+        "points_before": 12244, "points_after": 12244, "streak_days": 0,
+        "detail_json": json.dumps({"message": "每日积分仍待领取", "failed": ["每日积分仍待领取"]}, ensure_ascii=False),
+        "started_at": f"{today}T03:35:53.297203", "finished_at": f"{today}T03:35:53.776432",
+        "attempts": 1, "code": "manual_claim", "channel": "http"})
+    db.insert("xhx_task_records", {"account_id": aid, "run_date": today, "task_key": "community_daily",
+                                   "task_name": "社区今日打卡", "status": "done", "points": 0, "message": "已打卡",
+                                   "attempts": 1, "detail_json": json.dumps({"total_checkin_days": 7}),
+                                   "started_at": db.now(), "finished_at": db.now(), "updated_at": db.now()})
+    items = xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)
+    assert items[0]["result"] == "ok" and items[0]["gained_points"] == 300
+    rec = db.one("SELECT * FROM checkin_records WHERE id = ?", (rec_id,))
+    assert (rec["result"], rec["gained_points"], rec["points_before"], rec["points_after"],
+            rec["streak_days"], rec["code"], rec["channel"], rec["attempts"]) == \
+        ("ok", 300, 12244, 12291, 7, "", "cdp", 2)
+    detail = db.loads(rec["detail_json"], {})
+    assert detail["source"] == "platform_client" and detail["source_label"] == "平台客户端领取"
+    assert detail["total_checkin_days"] == 7 and detail["streak_source"] == "platform_checkin"
+    assert detail["gain"] == 300
+    assert detail["earlier"] and detail["earlier"][0]["status"] == "failed"
+    assert detail["earlier"][0]["code"] == "manual_claim"
+    ledger = db.all("SELECT * FROM point_ledgers WHERE account_id = ? ORDER BY id", (aid,))
+    assert [(r["reason"], r["change"], r["balance_after"]) for r in ledger] == [
+        ("adjust", -31, 12244), ("signin", 300, 12544), ("adjust", -253, 12291)]
+    assert ledger[1]["ref_id"] == f"signin:{aid}:{today}"
+    assert ledger[-1]["balance_after"] == rec["points_after"]
+    snap = db.one("SELECT * FROM balance_snapshots WHERE account_id = ? AND day = ?", (aid, today))
+    assert snap["balance"] == 12291 and snap["source"] == "reported"
+    # 当天重跑（平台已到账 already）：不降级记录、不重复记流水
+    fake2 = Fake({XHX_SET: [_setting("claimed")], XHX_BAL: [_balance(12291)]})
+    route_all(monkeypatch, fake2)
+    items2 = xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)
+    assert items2[0]["gained_points"] == 0
+    rec2 = db.one("SELECT * FROM checkin_records WHERE id = ?", (rec_id,))
+    assert (rec2["result"], rec2["gained_points"], rec2["points_after"], rec2["attempts"]) == ("ok", 300, 12291, 2)
+    assert db.scalar("SELECT COUNT(*) FROM point_ledgers WHERE account_id = ? AND reason = 'signin'", (aid,)) == 1
+
+
+def test_run_account_already_syncs_checkin_record_without_ledger(monkeypatch):
+    """平台已到账（already）：同步 checkin_records 为 already，不冒领不写 signin 流水。"""
+    today = freeze_today(monkeypatch)
+    fake = Fake({XHX_SET: [_setting("claimed")], XHX_BAL: [_balance(1300)]})
+    route_all(monkeypatch, fake)
+    aid = add()
+    items = xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)
+    assert items[0]["result"] == "ok" and items[0]["gained_points"] == 0
+    rec = db.one("SELECT * FROM checkin_records WHERE account_id = ? AND checkin_date = ?", (aid, today))
+    assert rec is not None
+    assert (rec["result"], rec["gained_points"], rec["points_before"], rec["points_after"]) == \
+        ("already", 0, 1300, 1300)
+    assert db.scalar("SELECT COUNT(*) FROM point_ledgers WHERE account_id = ?", (aid,)) == 0
+
+
+def test_runner_xhx_tasks_does_not_double_write_ledger(monkeypatch):
+    """定时任务走 runner.run_action(xhx_tasks)：账本只能由 xhx_tasks 同步写一笔 signin，不能双记。"""
+    freeze_today(monkeypatch)
+    fake = Fake({XHX_SET: [_setting("claimable")],
+                 XHX_GRANT: [(200, {"code": 0, "data": {"granted": True, "popup": {"points": 300}}})],
+                 XHX_BAL: [_balance(1200), _balance(1500)]})
+    route_all(monkeypatch, fake)
+    aid = add()
+    units = runner.run_action(aid, "xhx_tasks", {"tasks": ["daily_points"]}, force=True)
+    assert len(units) == 1 and units[0]["result"] == "ok" and units[0]["gained_points"] == 300
+    ledger = db.all("SELECT * FROM point_ledgers WHERE account_id = ? ORDER BY id", (aid,))
+    assert [(r["reason"], r["change"], r["balance_after"]) for r in ledger] == [("signin", 300, 1500)]
+
+
+def test_api_daily_checkin_and_task_center_agree_after_claim(client, monkeypatch):
+    """签到日报与任务中心读同一份落库结果：今天成功 +300、累计打卡 7 天口径一致。"""
+    today = freeze_today(monkeypatch)
+    fake = Fake({XHX_SET: [_setting("claimable")],
+                 XHX_GRANT: [(200, {"code": 0, "data": {"granted": True, "popup": {"points": 300}}})],
+                 XHX_BAL: [_balance(1200), _balance(1500)]})
+    route_all(monkeypatch, fake)
+    aid = add(alias="小浣熊同步")
+    db.insert("xhx_task_records", {"account_id": aid, "run_date": today, "task_key": "community_daily",
+                                   "task_name": "社区今日打卡", "status": "done", "points": 0, "message": "已打卡",
+                                   "attempts": 1, "detail_json": json.dumps({"total_checkin_days": 7}),
+                                   "started_at": db.now(), "finished_at": db.now(), "updated_at": db.now()})
+    run = client.post("/api/xiaohuanxiong/task-center/run", json={"account_id": aid, "tasks": ["daily_points"]})
+    assert run.status_code == 200, run.text
+    daily = client.get(f"/api/checkins/daily?date={today}").json()
+    acct_daily = next(x for x in daily["items"] if x["account_id"] == aid)
+    center = client.get("/api/xiaohuanxiong/task-center?days=7").json()
+    card = next(c for c in center["accounts"] if c["id"] == aid)
+    assert (acct_daily["state"], acct_daily["result"], acct_daily["gained_points"]) == ("success", "ok", 300)
+    assert acct_daily["points_before"] == 1200 and acct_daily["points_after"] == 1500
+    assert acct_daily["streak_days"] == 7
+    assert (card["today_points"], card["streak_days"], card["streak_source"]) == (300, 7, "platform_checkin")
+    assert acct_daily["streak_days"] == card["streak_days"]

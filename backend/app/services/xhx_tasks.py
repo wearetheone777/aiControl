@@ -147,6 +147,29 @@ def _daily_points_view(res) -> tuple[str, int, str, str]:
     return "failed", 0, res.message, res.code
 
 
+def _balance_points(result) -> int | None:
+    """balance() 结果 → 平台真实余额（整数）；失败或没带余额返回 None。"""
+    if result is None or getattr(result, "result", "") != "ok":
+        return None
+    value = (getattr(result, "detail", None) or {}).get("points")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(round(value))
+    if getattr(result, "points_after", 0):
+        return int(result.points_after)
+    return None
+
+
+def _checkin_points(result) -> int | None:
+    """checkin() 结果里回读到的平台余额（_with_balance 写入 points_after）。"""
+    if result is None:
+        return None
+    try:
+        value = int(result.points_after)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else None
+
+
 # ------------------------------------------------------------------ 执行
 def run_account(account_id: int, opts: dict | None = None, *, force: bool = False) -> list[dict]:
     """对一个小浣熊账号跑每日任务，写 xhx_task_records，返回 runner 形态的 item 列表。"""
@@ -170,14 +193,21 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
         daily_case: dict = {}
         daily_attempt = None
         need_desktop_checkin = False
+        daily_sync: dict | None = None
 
         # 1) 每日积分（真实领取接口；先查后领由适配器保证）——客户端动作推迟到和今日打卡合并成一次会话
         if "daily_points" in wanted:
+            started = db.now()
+            before_bal = adapter.balance() if not config.DRY_RUN else None
+            points_before = _balance_points(before_bal)
+            before_detail = (dict(before_bal.detail or {})
+                             if before_bal is not None and before_bal.result == "ok" else {})
             res = adapter.checkin()
             _after(a, res)
             status, points, message, code = _daily_points_view(res)
             need_desktop_claim = status == "manual" and code == "manual_claim"
-            daily_pending = {"res": res, "status": status, "points": points, "message": message, "code": code}
+            daily_pending = {"res": res, "status": status, "points": points, "message": message, "code": code,
+                             "started": started, "points_before": points_before, "before_detail": before_detail}
 
         # 2a) 社区今日打卡预检查（只读）：今日未打卡且活动进行中 → 需要客户端点「去打卡」
         if "community_daily" in wanted:
@@ -208,6 +238,15 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             points = daily_pending["points"]
             message = daily_pending["message"]
             code = daily_pending["code"]
+            points_before = daily_pending.get("points_before")
+            before_detail = daily_pending.get("before_detail") or {}
+            claimed_by = ""
+            channel = "http"
+            source = source_label = ""
+            if res.result == "ok":
+                claimed_by, channel, source, source_label = "http", "http", "http_grant", "HTTP 每日积分发放"
+            elif res.result == "already":
+                claimed_by, channel, source, source_label = "already", "http", "platform_already", "平台已到账"
             if need_desktop_claim:
                 desktop = desktop or {}
                 if desktop.get("ok"):
@@ -215,9 +254,17 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
                     points = int(desktop.get("points") or points or DEFAULT_DAILY_POINTS)
                     message = str(desktop.get("message") or message)
                     code = ""
+                    channel = "cdp"
+                    if desktop.get("code") == "desktop_claimed":
+                        claimed_by, source, source_label = "client", "platform_client", "平台客户端领取"
+                    else:
+                        claimed_by, source, source_label = "already", "platform_client", "平台客户端回读已到账"
                 else:
                     message = (f"{message}；自动经桌面客户端领取也没成功："
                                f"{desktop.get('message') or desktop.get('code')}")
+                    source, source_label = "http_failed", "HTTP 领取失败"
+            elif not claimed_by and status != "skipped":
+                source, source_label = "http_failed", "HTTP 领取失败"
             # points 是面板显示的「今日每日积分额度」（已到账即 300）；真正本次新到账的积分只算 ok 那一次，
             # 否则 runner 的积分流水会在 already 的重跑里重复记 +300（已踩过）
             gained = int(res.gained_points or 0) if res.result == "ok" else 0
@@ -231,10 +278,47 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
                 detail["desktop"] = {"ok": bool(desktop.get("ok")), "code": desktop.get("code"),
                                      "points": int(desktop.get("points") or 0),
                                      "message": desktop.get("message") or ""}
+            after_detail = before_detail
+            points_after = None
+            if status == "done" and not config.DRY_RUN:
+                after_bal = None
+                if claimed_by in ("http", "client"):
+                    try:
+                        after_bal = adapter.balance()
+                    except Exception:                # noqa: BLE001 - 回读余额失败不影响已确认的到账结论
+                        after_bal = None
+                    if after_bal is not None and after_bal.result == "ok":
+                        after_detail = dict(after_bal.detail or {})
+                    points_after = _balance_points(after_bal)
+                if points_after is None:
+                    points_after = _checkin_points(res)
+                if points_after is None:
+                    points_after = points_before
+            elif status != "skipped":
+                points_after = _checkin_points(res)
+                if points_after is None:
+                    points_after = points_before
+            finished = db.now()
             _save_record(account_id, today, "daily_points", status, points=points, message=message, detail=detail)
             result = "ok" if status == "done" else ("inactive" if status == "skipped" else "failed")
             items.append(_item("daily_points", result, message, points=gained, code=code,
                                detail={"status": status, "daily_points": points}))
+            if status != "skipped":
+                if status == "done" and claimed_by in ("http", "client") and gained > 0:
+                    record_result = "ok"
+                elif status == "done":
+                    record_result = "already"
+                else:
+                    record_result = "failed"
+                daily_sync = {
+                    "result": record_result, "gained": gained if record_result == "ok" else 0,
+                    "points_before": points_before, "points_after": points_after,
+                    "message": message, "code": "" if record_result in ("ok", "already") else code,
+                    "channel": channel, "started": daily_pending.get("started"), "finished": finished,
+                    "source": source, "source_label": source_label,
+                    "detail": {**detail, "source": source, "source_label": source_label},
+                    "expiry_detail": after_detail,
+                }
 
         # 2c) 社区 21 天打卡 / 今日打卡（HTTP 自动部分与落库）
         community_unit = None
@@ -388,7 +472,36 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             else:
                 _save_record(account_id, today, "points_balance", "failed", message=bal.message)
                 items.append(_item("points_balance", "failed", bal.message, code=bal.code))
+        # 所有任务落库后再同步签到记录/积分账本：此时平台累计打卡天数已可从社区记录读到
+        if daily_sync is not None and not config.DRY_RUN:
+            _sync_daily_checkin(account_id, a, today, daily_sync)
     return items
+
+
+def _sync_daily_checkin(account_id: int, a, today: str, info: dict) -> None:
+    """把每日积分的真实结果同步进 checkin_records / 积分账本（和签到路径同一套落库口径）。"""
+    platform_days = _platform_checkin_days(account_id)
+    detail = dict(info.get("detail") or {})
+    if platform_days is None:
+        existing = db.one("SELECT result FROM checkin_records WHERE account_id = ? AND checkin_date = ?",
+                          (account_id, today))
+        streak = cs._calc_streak(account_id)
+        if info.get("result") in ("ok", "already") and not (
+                existing is not None and existing["result"] in ("ok", "already")):
+            streak += 1
+        streak_source = "local"
+    else:
+        streak = int(platform_days)
+        streak_source = "platform_checkin"
+        detail["total_checkin_days"] = platform_days
+    detail["streak_source"] = streak_source
+    cs.sync_claim_record(
+        a, today, result=info.get("result") or "failed", gained=int(info.get("gained") or 0),
+        points_before=info.get("points_before"), points_after=info.get("points_after"),
+        streak_days=streak, detail=detail, message=info.get("message") or "",
+        code=info.get("code") or "", channel=info.get("channel") or "",
+        started_at=info.get("started"), finished_at=info.get("finished"),
+        expiry_detail=info.get("expiry_detail"))
 
 
 def run_rotation(account_ids: list[int] | None = None, opts: dict | None = None, *, force: bool = False) -> list[dict]:

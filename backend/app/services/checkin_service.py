@@ -465,6 +465,144 @@ def _write_record(a, existing, todays: str, started: str, res, detail: dict,
     return db.insert("checkin_records", {**head, **values})
 
 
+def sync_claim_record(a, day: str, *, result: str = "ok", gained: int = 0,
+                      points_before: int | None = None, points_after: int | None = None,
+                      streak_days: int = 0, detail: dict | None = None,
+                      message: str = "", code: str = "", channel: str = "",
+                      started_at: str | None = None, finished_at: str | None = None,
+                      expiry_detail: dict | None = None,
+                      ledger_ts: str | None = None, adjust_ts: str | None = None) -> dict:
+    """把任务路径确认的每日积分结果同步进 checkin_records 与积分账本（小浣熊 xhx_tasks 用）。
+
+    与 run_checkin 共用落库口径：每账号每天一条签到记录；真领到积分时按
+    ref=signin:{account_id}:{day} 幂等写 signin 流水，余额和本地流水对不上时补一条
+    adjust 校准（流水链末尾始终等于平台读数）；写当天余额快照并登记到期。
+    当天已有 ok 记录时，后来的 already / 失败重跑不会把它降级或把 gained 归零。
+    """
+    if config.DRY_RUN:
+        return {"dry_run": True}
+    account_id = int(a["id"])
+    platform_name = registry.platform_name(a["platform"])
+    day = str(day)
+    now = db.now()
+    result = str(result or "ok")
+    if result not in ("ok", "already", "failed"):
+        result = "failed"
+    gained = max(0, int(gained or 0))
+    if result == "ok" and gained <= 0:
+        result = "already"
+    existing = db.one("SELECT * FROM checkin_records WHERE account_id = ? AND checkin_date = ?",
+                      (account_id, day))
+    existing_gain = int(existing["gained_points"] or 0) if existing is not None else 0
+    if existing is not None and result == "failed" and existing["result"] in ("ok", "already"):
+        return {"record_id": existing["id"], "result": existing["result"], "gained": existing_gain,
+                "points_before": existing["points_before"], "points_after": existing["points_after"],
+                "streak_days": existing["streak_days"], "ledger_written": False, "skipped": "already_signed"}
+    if existing is not None and result in ("ok", "already"):
+        if existing["result"] == "ok" and existing_gain > 0 and gained == 0:
+            return {"record_id": existing["id"], "result": "ok", "gained": existing_gain,
+                    "points_before": existing["points_before"], "points_after": existing["points_after"],
+                    "streak_days": existing["streak_days"], "ledger_written": False, "skipped": "already_recorded"}
+        if existing["result"] == "already" and result == "already":
+            return {"record_id": existing["id"], "result": "already", "gained": 0,
+                    "points_before": existing["points_before"], "points_after": existing["points_after"],
+                    "streak_days": existing["streak_days"], "ledger_written": False, "skipped": "already_recorded"}
+
+    rec_gained = (max(gained, existing_gain if existing is not None and existing["result"] == "ok" else 0)
+                  if result == "ok" else 0)
+    reported_before = isinstance(points_before, (int, float)) and not isinstance(points_before, bool)
+    reported_after = isinstance(points_after, (int, float)) and not isinstance(points_after, bool)
+    before_in = int(points_before) if reported_before else None
+    after_in = int(points_after) if reported_after else None
+    attempts = int(existing["attempts"] or 1) + 1 if existing is not None else 1
+    started = str(started_at or (existing["started_at"] if existing is not None else now) or now)
+    finished = str(finished_at or now)
+
+    base_detail = {k: v for k, v in (detail or {}).items() if k != "credential_update"}
+    record_detail = runlog.redact_deep(base_detail)
+    clean_message = runlog.redact(message or str(record_detail.get("message") or ""))
+    record_detail["message"] = clean_message
+    if channel:
+        record_detail["channel"] = channel
+    if result in ("ok", "already"):
+        record_detail["succeeded"] = record_detail.get("succeeded") or [platform_name]
+        record_detail["failed"] = []
+    else:
+        record_detail["succeeded"] = record_detail.get("succeeded") or []
+        failed_items = record_detail.get("failed")
+        if not isinstance(failed_items, list) or not failed_items:
+            record_detail["failed"] = [clean_message] if clean_message else []
+    if existing is not None:
+        old_detail = db.loads(existing["detail_json"], {}) or {}
+        earlier = list(old_detail.get("earlier") or [])
+        if existing["result"] != result or existing["result"] == "failed":
+            earlier.append({"at": existing["finished_at"], "status": existing["result"],
+                            "code": existing["code"] or "",
+                            "message": old_detail.get("message") or "",
+                            "points_before": existing["points_before"],
+                            "points_after": existing["points_after"]})
+        if earlier:
+            record_detail["earlier"] = earlier[-10:]
+
+    ledger_written = False
+    with db.tx() as c:
+        last = c.execute("SELECT balance_after FROM point_ledgers WHERE account_id = ? "
+                         "ORDER BY id DESC LIMIT 1", (account_id,)).fetchone()
+        has_ledger = last is not None
+        local_before = int(last["balance_after"]) if last is not None else 0
+        before = before_in
+        if before is None:
+            before = int(existing["points_before"] or 0) if existing is not None else local_before
+        after = after_in
+        if after is None:
+            if result == "already" and existing is not None:
+                after = int(existing["points_after"] or 0) or before
+            else:
+                after = before + rec_gained
+        detail_json = json.dumps(runlog.redact_deep(record_detail), ensure_ascii=False)
+        values = {
+            "result": result, "gained_points": rec_gained, "points_before": before,
+            "points_after": after, "streak_days": int(streak_days or 0),
+            "detail_json": detail_json, "code": "" if result in ("ok", "already") else str(code or ""),
+            "attempts": attempts, "finished_at": finished, "channel": str(channel or ""),
+        }
+        if existing is not None:
+            rec_id = int(existing["id"])
+            sets = ", ".join(f"{key} = ?" for key in values)
+            c.execute(f"UPDATE checkin_records SET {sets} WHERE id = ?", (*values.values(), rec_id))
+        else:
+            head = {"account_id": account_id, "checkin_date": day, "started_at": started}
+            data = {**head, **values}
+            cols = ", ".join(data)
+            marks = ", ".join("?" * len(data))
+            cur = c.execute(f"INSERT INTO checkin_records ({cols}) VALUES ({marks})", tuple(data.values()))
+            rec_id = int(cur.lastrowid)
+        if result == "ok" and rec_gained > 0:
+            ref = f"signin:{account_id}:{day}"
+            hit = c.execute("SELECT id FROM point_ledgers WHERE ref_id = ?", (ref,)).fetchone()
+            if hit is None:
+                signin_ts = str(ledger_ts or finished or now)
+                signin_after = local_before + rec_gained if has_ledger else after
+                c.execute(_LEDGER_SQL, (account_id, signin_ts, rec_gained, signin_after,
+                                        "signin", ref, platform_name))
+                ledger_written = True
+                if has_ledger and after != signin_after:
+                    c.execute(_LEDGER_SQL, (account_id, str(adjust_ts or now), after - signin_after, after,
+                                            "adjust", f"adjust:{account_id}:{day}:{rec_id}:{attempts}",
+                                            "余额校准"))
+        if expiry_detail:
+            register_expiry(c, account_id, expiry_detail)
+        c.execute("UPDATE accounts SET last_checkin_at = ? WHERE id = ?", (finished, account_id))
+
+    if result in ("ok", "already"):
+        from . import credit_service as credits
+        credits.snapshot(account_id, after, "reported" if reported_after else "local")
+        if expiry_detail or rec_gained:
+            credits.apply_expiry_rules(account_id)
+    return {"record_id": rec_id, "result": result, "gained": rec_gained, "points_before": before,
+            "points_after": after, "streak_days": int(streak_days or 0), "ledger_written": ledger_written}
+
+
 def expire_level(days_left: int) -> str:
     """面板分级：≤ EXPIRE_RED_DAYS 红，≤ EXPIRE_ORANGE_DAYS 橙，其余绿。"""
     if days_left <= config.EXPIRE_RED_DAYS:

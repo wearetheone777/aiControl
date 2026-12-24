@@ -357,7 +357,10 @@ def _growth(a, adapter, opts: dict, rows: dict, todays: str, budget: int, force:
 
 
 def _xhx_tasks(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict]:
-    """小浣熊每日任务：每项任务一条结果，明细由 xhx_tasks 服务落到 xhx_task_records。"""
+    """小浣熊每日任务：每项任务一条结果，明细由 xhx_tasks 服务落到 xhx_task_records。
+
+    签到记录与积分流水也由 xhx_tasks 服务自己同步（ledger=False），避免 runner 再记一笔 xhx_tasks 流水。
+    """
     if a["platform"] != "xiaohuanxiong":
         return [_unit(a, "xhx_tasks", result=UNSUPPORTED, code="unsupported",
                       message="小浣熊每日任务只支持办公小浣熊（xiaohuanxiong）账号")]
@@ -375,7 +378,7 @@ def _xhx_tasks(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict
         if res.result == "no_session":
             res.session_valid = False
         units.append(_store(a, row, todays, "xhx_tasks", target,
-                            item.get("target_name") or ACTION_NAMES["xhx_tasks"], res))
+                            item.get("target_name") or ACTION_NAMES["xhx_tasks"], res, ledger=False))
     return units
 
 
