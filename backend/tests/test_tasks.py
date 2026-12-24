@@ -530,17 +530,19 @@ def test_action_catalog(client):
     cat = client.get("/api/actions").json()
     actions = {a["key"]: a for a in cat["actions"]}
     assert list(actions) == ["checkin", "reconcile", "balance_sync", "claim", "community_checkin", "growth",
-                             "lottery", "qwen_tasks", "expire_check"]
+                             "lottery", "qwen_tasks", "xhx_tasks", "expire_check"]
     assert actions["growth"]["platforms"] == ["workbuddy"]
     assert actions["claim"]["platforms"] == ["doubao", "workbuddy"]
     assert actions["community_checkin"]["platforms"] == ["xiaohuanxiong"]
     assert actions["community_checkin"]["scope"] == "account"
-    assert actions["checkin"]["platforms"] == ["badazi", "codearts", "doubao", "lingxi", "loomy", "minimax", "qoder",
-                                                "trae", "workbuddy", "xiaohuanxiong", "youdao", "zhipu"]
+    assert actions["checkin"]["platforms"] == ["badazi", "codearts", "doubao", "lingxi", "loomy", "minimax",
+                                                "officeace", "qoder", "trae", "workbuddy", "xiaohuanxiong",
+                                                "youdao", "zhipu"]
     # 补签走的就是签到；抽奖看有没有启用的活动、过期检查是全局的：这两个不看适配器
     assert actions["reconcile"]["platforms"] == actions["checkin"]["platforms"]
     assert actions["lottery"]["platforms"] is None and actions["expire_check"]["platforms"] is None
     assert actions["qwen_tasks"]["platforms"] is None and actions["qwen_tasks"]["scope"] == "account"
+    assert actions["xhx_tasks"]["platforms"] is None and actions["xhx_tasks"]["scope"] == "account"
     assert actions["expire_check"]["scope"] == "global" and actions["checkin"]["scope"] == "account"
     items = {i["key"]: i for i in cat["growth"]["items"]}
     assert {k: i["mode"] for k, i in items.items()} == {

@@ -74,7 +74,8 @@ def test_board_buckets_levels_and_item_fields(client, clock):
         ("overdue", 1, 50), ("today", 1, 30), ("d3", 1, 20), ("d7", 1, 80), ("d30", 1, 120), ("later", 1, 400)]
     assert out["next"] == {"id": out["next"]["id"], "account_id": a, "alias": "主号", "platform": "Trae CN",
                            "platform_key": "trae", "points": 30, "expire_at": day(0), "days_left": 0,
-                           "end_at": f"{day(0)}T23:59:59", "seconds_left": 14 * 3600 + 59 * 60 + 59}
+                           "end_at": f"{day(0)}T23:59:59", "seconds_left": 14 * 3600 + 59 * 60 + 59,
+                           "precise": False, "label": ""}
 
     items = out["items"]
     assert [x["bucket"] for x in items] == ["overdue", "today", "d3", "d7", "d30", "later"]
@@ -112,4 +113,109 @@ def test_legacy_expiries_endpoint_keeps_its_shape(client, clock):
     expiry(a, 30, 0)
     legacy = client.get("/api/credits/expiries").json()
     assert set(legacy[0]) == {"id", "account_id", "platform", "alias", "points", "expire_at",
-                              "days_left", "level", "estimated", "notified_flags", "status"}
+                              "days_left", "level", "estimated", "notified_flags", "status",
+                              "precise", "label"}
+
+
+def test_precise_workbuddy_reward_expiries_hit_buckets_with_source_label(client, clock):
+    """WorkBuddy「平台奖励积分」逐笔到期：精确到秒 + 来源标签，进 24 小时 / 3 天桶。"""
+    wb = add("workbuddy", "Alonely...", channel="http")
+    db.insert("point_expiries", {"account_id": wb, "points": 100, "expire_at": "2026-12-13 20:15:38",
+                                  "notified_flags": "{}", "status": "pending", "source": "reported",
+                                  "ref_id": "wbpkg:deal-1", "label": "Buddy 加油站签到"})
+    db.insert("point_expiries", {"account_id": wb, "points": 10, "expire_at": "2026-12-14 21:00:02",
+                                  "notified_flags": "{}", "status": "pending", "source": "reported",
+                                  "ref_id": "wbpkg:deal-2", "label": "成长计划奖励"})
+    db.insert("point_expiries", {"account_id": wb, "points": 7, "expire_at": "2026-12-14 08:00:00",
+                                  "notified_flags": "{}", "status": "pending", "source": "reported",
+                                  "ref_id": "wbpkg:deal-3", "label": "成长计划奖励"})
+    out = client.get("/api/credits/expiry-board").json()
+    items = {x["label"] + x["expire_at"]: x for x in out["items"]}
+    first = items["Buddy 加油站签到2026-12-13 20:15:38"]
+    assert (first["points"], first["precise"], first["days_left"], first["bucket"]) == (100, True, 0, "today")
+    assert first["end_at"] == "2026-12-13T20:15:38" and first["seconds_left"] == 11 * 3600 + 15 * 60 + 38
+    assert first["platform_key"] == "workbuddy" and first["alias"] == "Alonely..."
+    assert first["notified"] is False and first["source"] == "reported"
+    # 09:00 → 次日 08:00 也在 24 小时内；3 天内有 3 笔（含 12-14 21:00）
+    assert out["buckets"]["within_24h"] == {"count": 2, "points": 107, "accounts": 1}
+    assert out["buckets"]["within_3d"] == {"count": 3, "points": 117, "accounts": 1}
+    assert out["next"]["label"] == "Buddy 加油站签到" and out["next"]["precise"] is True
+    legacy = {x["expire_at"]: x for x in client.get("/api/credits/expiries").json()}
+    row = legacy["2026-12-13 20:15:38"]
+    assert (row["precise"], row["label"], row["days_left"]) == (True, "Buddy 加油站签到", 0)
+
+
+def test_register_expiry_syncs_by_date_and_falls_back_to_balance_points(client, clock):
+    """CodeArts 式「只报最早到期日 + 余额」也能登记；列表形状按到期日整组替换，单条形状只报最近一笔不删别的日期。"""
+    from app.services import checkin_service as cs
+    a = add("codearts", "原子")
+    with db.tx() as c:
+        cs.register_expiry(c, a, {"points": 346, "expire_at": day(-4)})
+    rows = db.all("SELECT ref_id, points, expire_at FROM point_expiries WHERE account_id = ?", (a,))
+    assert [(r["ref_id"], r["points"], r["expire_at"]) for r in rows] == [(f"pkg:{day(-4)}", 346, day(-4))]
+    # 旧版本留下的空 ref 单条：再报一次单条时被清掉，换成 pkg: 口径；上一个日期保留（平台只报最近一笔，不替它清别的）
+    db.insert("point_expiries", {"account_id": a, "points": 10, "expire_at": day(0), "notified_flags": "{}",
+                                 "status": "pending", "source": "reported", "ref_id": ""})
+    with db.tx() as c:
+        cs.register_expiry(c, a, {"points": 50, "expire_at": day(0)})
+    rows = {(r["ref_id"], r["expire_at"]): r["points"] for r in db.all(
+        "SELECT ref_id, points, expire_at FROM point_expiries WHERE account_id = ?", (a,))}
+    assert rows == {(f"pkg:{day(-4)}", day(-4)): 346, (f"pkg:{day(0)}", day(0)): 50}
+    # 不带任何到期信息的 detail（签到/领奖调用）不动已有条目
+    with db.tx() as c:
+        cs.register_expiry(c, a, {"points": 999})
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ?", (a,)) == 2
+    # 列表形状（平台报了全部到期日）：整组替换，旧日期删掉、新日期写入并带来源标签
+    with db.tx() as c:
+        cs.register_expiry(c, a, {"expiries": [{"expire_at": day(-9), "points": 20, "label": "每日赠送积分"}]})
+    rows = db.all("SELECT ref_id, expire_at, label FROM point_expiries WHERE account_id = ?", (a,))
+    assert [(r["ref_id"], r["expire_at"], r["label"]) for r in rows] == [(f"pkg:{day(-9)}", day(-9), "每日赠送积分")]
+
+def test_register_expiry_leaves_workbuddy_package_rows_and_drops_rule_estimates(client, clock):
+    """WorkBuddy 逐包条目（wbpkg:）不被平台余额同步碰；有平台上报后残留的规则估算条目被清掉，不混算。"""
+    from app.services import checkin_service as cs
+    from app.services import credit_service as credits
+    a = add("workbuddy", "wb")
+    db.insert("point_expiries", {"account_id": a, "points": 5, "expire_at": day(-1), "notified_flags": "{}",
+                                 "status": "pending", "source": "reported", "ref_id": "wbpkg:Deal-1",
+                                 "label": "成长计划奖励"})
+    db.insert("point_expiries", {"account_id": a, "points": 7, "expire_at": day(-1), "notified_flags": "{}",
+                                 "status": "pending", "source": "rule", "ref_id": f"rule:{a}:{day(-1)}"})
+    with db.tx() as c:
+        cs.register_expiry(c, a, {"expire_at": day(-2), "expire_points": 30})
+    rows = {(r["ref_id"], r["points"]) for r in db.all("SELECT ref_id, points FROM point_expiries WHERE account_id = ?", (a,))}
+    assert rows == {("wbpkg:Deal-1", 5), (f"pkg:{day(-2)}", 30), (f"rule:{a}:{day(-1)}", 7)}
+    credits.apply_expiry_rules(a)
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ? AND source = 'rule'", (a,)) == 0
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ? AND ref_id LIKE 'wbpkg:%'", (a,)) == 1
+
+
+def test_sync_expiries_skips_unknown_balance_and_reports_per_account(client, clock, monkeypatch):
+    """sync_expiries 逐账号报告结果：余额读不到的账号 ok=False、不删已有条目，其它账号照常同步。"""
+    from app.adapters.base import AdapterResult
+    from app.services import credit_service as credits
+    ok_acc = add("codearts", "能读")
+    bad_acc = add("trae", "读不到")
+    expiry(bad_acc, 40, -3)
+
+    class _Fake:
+        platform = "codearts"
+
+        def __init__(self, row):
+            self.row = row
+
+        def balance(self):
+            if int(self.row["id"]) == bad_acc:
+                return AdapterResult(result="failed", code="404", message="余额查询失败（HTTP 404）")
+            return AdapterResult(result="ok", points_after=346, message="余额查询成功",
+                                 detail={"points": 346, "expire_at": day(-4)})
+
+    monkeypatch.setattr("app.services.channel_service.http_adapter", lambda row: _Fake(row))
+    monkeypatch.setattr("app.services.maintenance.is_demo_account", lambda row: False)
+    res = credits.sync_expiries([ok_acc, bad_acc])
+    by = {x["account_id"]: x for x in res["accounts"]}
+    assert by[ok_acc]["ok"] is True and by[ok_acc]["synced"] == 1
+    assert by[bad_acc]["ok"] is False and "404" in by[bad_acc]["code"]
+    assert [(r["points"], r["expire_at"]) for r in db.all(
+        "SELECT points, expire_at FROM point_expiries WHERE account_id = ?", (ok_acc,))] == [(346, day(-4))]
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ?", (bad_acc,)) == 1

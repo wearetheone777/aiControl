@@ -30,7 +30,7 @@ from .. import config
 from .base import AdapterResult
 from .credentials import CredentialError, timestamp
 from .http import NETWORK_RETRY_AFTER, HttpAdapter, NetworkError, Reply
-from .local import cookie_header
+from .local import cookie_header, doubao_internal_username
 
 SITE = "https://www.doubao.com"
 COOKIE_HOST = "www.doubao.com"
@@ -40,6 +40,8 @@ DETAIL_PATH = "/alice/ug/campaign/v3/detail/"
 RECORDS_PATH = "/alice/ug/campaign/quota/records/"
 CHECKIN_PATH = "/alice/ug/campaign/landing/checkin/"
 CLAIM_PATH = "/alice/ug/campaign/item/reward/claim/"
+# 当前登录账号的公开资料：profile_brief.nickname 是可读昵称，profile_brief.user_name 是内部登录名（user_xxx）
+PROFILE_PATH = "/alice/profile/self_brief"
 # 客户端版本号（UA 的 SamanthaDoubao 后缀与 pc_version 查询参数用同一个值）：公开实现 2026-12 的默认值
 DEFAULT_CLIENT_VERSION = "2.33.5"
 # 活动接口按电脑版客户端的信封校验，缺了这些查询参数会回 invalid param；
@@ -258,6 +260,16 @@ class DoubaoAdapter(HttpAdapter):
     def _detail(self) -> dict:
         return self._read("活动详情", DETAIL_PATH, {"campaign_group_code": CAMPAIGN_GROUP})
 
+    def profile_brief(self) -> dict:
+        """当前登录账号的公开资料（只读）：nickname 是可读昵称，user_name 是内部登录名。"""
+        return self._read("账号资料", PROFILE_PATH, {})
+
+    def nickname(self) -> str:
+        """从账号资料接口取真实昵称；登录失效 / 接口失败抛 _ApiFailure，由调用方决定是否忽略。"""
+        self.prepare()             # 直接调用（不经 _guard）时也要先整理凭据与 Cookie
+        brief = self.profile_brief().get("profile_brief")
+        return _text(brief, "nickname") if isinstance(brief, dict) else ""
+
     def _records(self) -> list[dict]:
         records = self._read("额度流水", RECORDS_PATH, {"page_size": 100}).get("records")
         return [record for record in records if isinstance(record, dict)] if isinstance(records, list) else []
@@ -276,10 +288,25 @@ class DoubaoAdapter(HttpAdapter):
         state = _checkin_state(data)
         done = bool(state.get("checked_in_today"))
         total = _total(data)
+        self._remember_nickname()
         return AdapterResult(result="ok", points_after=total or 0, streak_days=_number(state.get("continuous_days")) or 0,
                              message=f"登录态正常，今日{'已' if done else '未'}签到",
                              detail={"today_checked_in": done, "points": total,
                                      "last_checkin_date": _text(state, "last_checkin_date")})
+
+    def _remember_nickname(self) -> None:
+        """凭据里存的是内部登录名（user_xxx）时，顺手从账号资料接口取可读昵称，经 credential_update 写回。
+
+        只补旧凭据（导入时没拿到昵称）：正常凭据已有昵称，不再多发一次请求。取不到不影响探活结果。
+        """
+        if not doubao_internal_username(str(self.cred.get("username") or "")):
+            return
+        try:
+            name = self.nickname()
+        except Exception:
+            return
+        if name and not doubao_internal_username(name):
+            self.credential_update = {**self.credential_update, "username": name}
 
     def _checkin(self) -> AdapterResult:
         try:

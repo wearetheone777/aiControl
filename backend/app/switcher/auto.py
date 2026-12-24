@@ -194,6 +194,66 @@ def discover(key: str, spec: dict | None = None) -> list[dict]:
     return out
 
 
+
+# ---------------------------------------------------------------- 面板账号列表（profiles + slots 按 uid 合并）
+def merge_accounts(key: str, spec: dict, live=None, profiles_list: list[dict] | None = None,
+                   slot_list: list[dict] | None = None, marker: str = "") -> list[dict]:
+    """把「客户端里认得的账号」(profiles) 与「已建档快照」(slots) 按 uid 合成一行。
+
+    同一个账号常常同时出现在两个列表里（客户端登录记录 / 多档案 + 快照库），面板以前分两块
+    渲染，于是同一个 uid 会显示两行、两行都能点切换。这里按 uid 合并成一条：昵称、uid、
+    当前登录、已保存登录态 / 已建档快照、快照保存时间、账号绑定、切换与绑定入口都在同一行。
+    """
+    live = live or identity.probe(spec)
+    dumate = {str(p.get("uid") or "").strip() for p in identity.profiles_of(spec)}
+    slots: dict[str, dict] = {}
+    for slot in slot_list or []:
+        uid = str(slot.get("uid") or "").strip()
+        if uid:
+            slots.setdefault(uid, slot)
+    rows: dict[str, dict] = {}
+    for profile in profiles_list or []:
+        uid = str(profile.get("uid") or "").strip()
+        if not uid or uid in rows:
+            continue
+        rows[uid] = _account_row(uid, profile, slots.get(uid), live, marker, dumate)
+    for uid, slot in slots.items():
+        if uid not in rows:
+            rows[uid] = _account_row(uid, None, slot, live, marker, dumate)
+    return sorted(rows.values(), key=lambda row: (not row["active"], row["uid"]))
+
+
+def _account_row(uid: str, profile: dict | None, slot: dict | None, live, marker: str,
+                 dumate: set[str]) -> dict:
+    profile = profile or {}
+    slot = slot or {}
+    account = slot.get("account") or None
+    alias = str((account or {}).get("alias") or "").strip()
+    name = str(profile.get("name") or "").strip()
+    if not name or name == uid:
+        name = alias or name or uid
+    has_snapshot = bool(slot) or bool(profile.get("has_snapshot"))
+    has_cookies = bool(profile.get("has_cookies")) if profile else bool(slot)
+    has_credential = bool(profile.get("has_credential"))
+    active = bool(profile.get("active")) or bool(live and live.logged_in and str(live.uid) == uid)
+    return {
+        "uid": uid,
+        "name": name,
+        "active": active,
+        "marked": bool(marker) and marker == uid,
+        "in_client": bool(profile),
+        "has_cookies": has_cookies,
+        "has_snapshot": has_snapshot,
+        "has_credential": has_credential,
+        "source": str(profile.get("source") or ("已建档快照" if slot else "")),
+        "files": int(slot.get("files") or 0),
+        "saved_at": slot.get("saved_at") or "",
+        "probed_uid": slot.get("probed_uid") or "",
+        "account": account,
+        "can_switch": bool(has_snapshot or has_cookies or has_credential),
+        "can_bind": bool(has_snapshot or uid in dumate),
+    }
+
 # ---------------------------------------------------------------- 自动建档 / 合成
 def ensure_slot(key: str, uid: str, spec: dict | None = None, live_dir: Path | None = None) -> dict:
     """目标账号没有快照时自动补齐：当前登录现场直接存档 / 用账号库凭据按客户端格式合成。

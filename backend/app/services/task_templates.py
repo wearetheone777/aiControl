@@ -27,6 +27,9 @@ TEMPLATES = (
      "actions": [{"platform": "workbuddy", "action": "growth"}]},
     # 保活：让登录态每隔几小时用上一回，免得长期闲置。用的是只读的余额回读，和「刷新余额」是同一个动作，
     # 只是跑得更勤；对令牌到期有没有实际帮助没有在真实账号上核对过（见 BACKLOG 的 F11 行）
+    {"key": "xhx_daily_tasks", "name": "小浣熊每日任务", "cron": "25 8 * * *",
+     "description": "小浣熊每日任务：每日积分、社区 21 天打卡自动部分（补签 / 累计奖励 / 转盘）、新人任务与邀请进度核对、积分余额",
+     "actions": [{"platform": "xiaohuanxiong", "action": "xhx_tasks"}]},
     {"key": "qwen_task_center", "name": "千问办公任务中心", "cron": "30 9 * * *",
      "description": "每天做千问办公任务中心的积分任务（每日最多 3 个，每个 +30 积分），用最便宜的模型档位、只做净赚任务",
      "actions": [{"platform": "qwenwork", "action": "qwen_tasks"}]},

@@ -11,14 +11,24 @@
 """
 from __future__ import annotations
 
+import re
 import time
 
-from .. import db
+from datetime import timedelta
+
+from .. import config, db
+from ..adapters.base import GROWTH_ITEMS
 from . import channel_service, growth_policy, runner
 
 TASK_ITEMS = ("tasks", "mp_tasks", "activities", "gifts")   # 任务中心「一键处理」允许的子项
 TRAVEL_ITEMS = ("travel", "buddy_adopt")                     # 旅行巡检跑的子项
 CACHE_TTL = 60.0
+# 动作记录的结果 → 面板文案（与前端 RESULT_NAME 一致）
+RESULT_LABELS = {"ok": "已完成", "already": "已完成", "inactive": "未启用", "unsupported": "不支持",
+                 "dry_run": "演练", "cooldown": "稍后重试", "failed": "失败", "no_session": "登录失效",
+                 "restricted": "账号受限", "device_rejected": "设备号已用", "channel_blocked": "渠道拦截",
+                 "no_entry": "未实装"}
+FAILED_RESULTS = ("failed", "no_session", "restricted", "channel_blocked", "cooldown", "device_rejected")
 _cache: dict = {}
 
 
@@ -54,14 +64,106 @@ def _cached(key, refresh: bool, produce):
     return data
 
 
+# ---------------------------------------------------------------- 成长任务执行记录（action_records）
+def _run_item(row) -> dict:
+    detail = db.loads(row["detail_json"], {}) or {}
+    target = row["target"] or ""
+    points = int(row["gained_points"] or 0)
+    return {"target": target,
+            "name": detail.get("name") or GROWTH_ITEMS.get(target, {}).get("name") or target or "成长中心",
+            "result": row["result"],
+            "status_label": RESULT_LABELS.get(row["result"], row["result"] or "—"),
+            "points": points,
+            "reward_label": f"+{points} 积分" if points else "—",
+            "time": db.iso(row["finished_at"]) or db.iso(row["started_at"]) or "",
+            "message": detail.get("message") or "",
+            "attempts": int(row["attempts"] or 1), "code": row["code"] or ""}
+
+
+def _growth_history(account_ids: list[int], since: str, today: str) -> dict[int, list[dict]]:
+    """每个账号近 N 天的成长中心执行记录（action_records，按日期倒序分组）。"""
+    if not account_ids:
+        return {}
+    marks = ",".join("?" for _ in account_ids)
+    rows = db.all(
+        f"SELECT * FROM action_records WHERE action = 'growth' AND checkin_date >= ? AND checkin_date <= ? "
+        f"AND account_id IN ({marks}) ORDER BY checkin_date DESC, id DESC",
+        (since, today, *account_ids))
+    grouped: dict[int, dict[str, list[dict]]] = {}
+    for row in rows:
+        grouped.setdefault(int(row["account_id"]), {}).setdefault(row["checkin_date"], []).append(_run_item(row))
+    out: dict[int, list[dict]] = {}
+    for aid, by_date in grouped.items():
+        days = []
+        for date in sorted(by_date, reverse=True):
+            items = by_date[date]
+            days.append({"date": date, "items": items,
+                         "done": sum(1 for x in items if x["result"] in ("ok", "already")),
+                         "failed": sum(1 for x in items if x["result"] in FAILED_RESULTS),
+                         "points": sum(x["points"] for x in items),
+                         "total": len(items)})
+        out[aid] = days
+    return out
+
+
+_TASK_TITLE_RE = re.compile(r"「([^「」]{1,80})」")
+
+
+def _growth_done_times(account_ids: list[int], since: str, today: str) -> dict[int, dict[str, str]]:
+    """从成长中心执行记录里回填每个任务最近一次被处理（领奖 / 接单 / 领活动）的时间。
+
+    WorkBuddy 的平台任务清单不带逐任务完成时间：本地唯一真实可用的是 action_records 里
+    growth 动作的 detail.notes（写「任务标题」+ 动作）与 earlier（此前几次的 notes）。
+    匹配不到标题的任务不猜，由面板标成「本次读取」。
+    """
+    if not account_ids:
+        return {}
+    marks = ",".join("?" for _ in account_ids)
+    rows = db.all(
+        f"SELECT account_id, detail_json, finished_at FROM action_records WHERE action = 'growth' "
+        f"AND checkin_date >= ? AND checkin_date <= ? AND account_id IN ({marks}) "
+        f"ORDER BY finished_at ASC, id ASC", (since, today, *account_ids))
+    out: dict[int, dict[str, str]] = {}
+    for row in rows:
+        when = str(row["finished_at"] or "")
+        if not when:
+            continue
+        detail = db.loads(row["detail_json"], {}) or {}
+        texts = [*(detail.get("notes") or []), *(detail.get("earlier") or [])]
+        for text in texts:
+            if not isinstance(text, str):
+                continue
+            for title in _TASK_TITLE_RE.findall(text):
+                key = title.strip()
+                if key:
+                    out.setdefault(int(row["account_id"]), {})[key] = when
+    return out
+
+
 # ---------------------------------------------------------------- 成长任务清单（只读）
-def tasks_overview(refresh: bool = False) -> dict:
+def tasks_overview(refresh: bool = False, days: int = 7) -> dict:
     """扫描全部 WorkBuddy 账号的成长任务清单（只读；60 秒缓存）。"""
+    try:
+        days = max(1, min(90, int(days or 7)))
+    except (TypeError, ValueError):
+        days = 7
+
     def produce():
+        rows = _workbuddy_accounts()
+        today_date = config.today()
+        today = today_date.isoformat()
+        since = (today_date - timedelta(days=days - 1)).isoformat()
+        ids = [int(r["id"]) for r in rows]
+        history_map = _growth_history(ids, since, today)
+        done_times = _growth_done_times(ids, since, today)
         out = []
-        for row in _workbuddy_accounts():
-            item = {"account_id": int(row["id"]), "alias": row["alias"] or f"#{row['id']}",
-                    "status": row["status"], "tasks": [], "summary": {}}
+        for row in rows:
+            aid = int(row["id"])
+            history = history_map.get(aid, [])
+            runs = next((h["items"] for h in history if h["date"] == today), [])
+            item = {"account_id": aid, "alias": row["alias"] or f"#{row['id']}",
+                    "status": row["status"], "tasks": [], "summary": {},
+                    "runs": runs, "history": history}
             if row["status"] != "active":
                 item.update(ok=False, skipped=True, error="账号未启用（先启用或重新登录后再扫描）")
                 out.append(item)
@@ -79,13 +181,21 @@ def tasks_overview(refresh: bool = False) -> dict:
             elif not data.get("ok"):
                 item.update(ok=False, code=data.get("code", ""), error=data.get("error") or "任务清单读取失败")
             else:
-                item.update(ok=True, tasks=data.get("tasks") or [], summary=data.get("summary") or {},
+                times = done_times.get(aid, {})
+                tasks = []
+                for t in data.get("tasks") or []:
+                    if isinstance(t, dict):
+                        t = dict(t)
+                        when = times.get(str(t.get("title") or "")) or times.get(str(t.get("code") or ""))
+                        t["done_at"] = when or ""
+                    tasks.append(t)
+                item.update(ok=True, tasks=tasks, summary=data.get("summary") or {},
                             errors=data.get("errors") or [], intl=bool(data.get("intl")),
                             fetched_at=data.get("fetched_at") or "")
             out.append(item)
-        return {"accounts": out, "fetched_at": _now_text(),
+        return {"accounts": out, "fetched_at": _now_text(), "days": days,
                 "note": "只读扫描；写操作（领奖 / 接单 / 领礼包）走成长中心既有规则，不伪造任务进度"}
-    return _cached(("tasks",), refresh, produce)
+    return _cached(("tasks", days), refresh, produce)
 
 
 # ---------------------------------------------------------------- 旅行巡检状态（只读）
@@ -161,7 +271,8 @@ def run_tasks(account_ids=None, items=None) -> dict:
     rows = _workbuddy_accounts(account_ids)
     out = _run_for_accounts(rows, wanted, "任务处理")
     out.update(items=list(wanted))
-    _cache.pop(("tasks",), None)
+    for key in [k for k in _cache if isinstance(k, tuple) and k and k[0] == "tasks"]:
+        _cache.pop(key, None)
     return out
 
 

@@ -19,10 +19,11 @@
 """
 from __future__ import annotations
 
+import json
 import time
 from datetime import timedelta
 
-from .. import config, db
+from .. import config, db, security
 from ..adapters.base import UNSUPPORTED
 from ..adapters.credentials import CredentialError
 from . import channel_service, runlog
@@ -494,11 +495,28 @@ def _row_out(row, alias="") -> dict:
 
 
 def _sum(rows: list) -> dict:
+    """汇总口径（三平台统一）：获得积分只算 done 的任务（失败 / 待确认 / 跳过的奖励只是名义值，没到账）；
+    消耗积分按平台账单回读的值都算；净得 = 已到账奖励 - 全部消耗。"""
     done = [r for r in rows if r["status"] == "done"]
-    return {"tasks": len(rows), "done": len(done),
-            "reward": round(sum(r["reward_points"] for r in rows), 2),
-            "consumed": round(sum(r["consumed_points"] for r in rows), 4),
-            "net": round(sum(r["net_points"] for r in rows), 4)}
+    reward = round(sum(r["reward_points"] for r in done), 2)
+    consumed = round(sum(r["consumed_points"] for r in rows), 4)
+    return {"tasks": len(rows), "done": len(done), "reward": reward,
+            "consumed": consumed, "net": round(reward - consumed, 4)}
+
+
+def _account_support(row) -> dict:
+    """该账号能不能用任务中心：只核对过国内版（qwenwork.cn）。国际版返回 unsupported，面板要标明原因。"""
+    edition = "cn"
+    try:
+        ref = row["credential_ref"] if "credential_ref" in row.keys() else ""
+        cred = json.loads(security.decrypt(ref) or "{}") if ref else {}
+        if isinstance(cred, dict) and str(cred.get("edition") or "cn").lower() == "intl":
+            edition = "intl"
+    except Exception:
+        pass
+    supported = edition == "cn"
+    return {"edition": edition, "task_center_supported": supported,
+            "note": "" if supported else "千问办公国际版暂不支持任务中心（只支持国内版 qwenwork.cn）"}
 
 
 def overview(account_id: int | None = None, days: int = 7, today: str | None = None) -> dict:
@@ -524,9 +542,9 @@ def overview(account_id: int | None = None, days: int = 7, today: str | None = N
         items = groups[date]
         day_list.append({"date": date, "items": items, **_sum(items)})
     today_rows = groups.get(today, [])
-    accounts = [{"id": row["id"], "alias": row["alias"], "status": row["status"]}
-                for row in db.all("SELECT id, alias, status FROM accounts WHERE platform = 'qwenwork' "
-                                  "AND status != 'deleted' ORDER BY id")]
+    accounts = [{"id": row["id"], "alias": row["alias"], "status": row["status"], **_account_support(row)}
+                for row in db.all("SELECT id, alias, status, credential_ref FROM accounts "
+                                  "WHERE platform = 'qwenwork' AND status != 'deleted' ORDER BY id")]
     return {"today": today, "days": days, "since": since,
             "accounts": accounts, "summary": {"today": _sum(today_rows), "window": _sum(out_rows)},
             "groups": day_list, "records": out_rows}

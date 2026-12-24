@@ -28,7 +28,8 @@ SETTLED_RESULTS = (*TERMINAL_RESULTS, UNSUPPORTED)
 # 当天不自动重试的失败码：凭据/配置问题，以及豆包 710010702（裸接口被风控拒绝；
 # 反复重试可能让会话被平台降权，见 docs/REAL-WORLD-VERIFICATION.md）
 NO_RETRY_CODES = ("no_credential", "unimplemented", "intl", "client_missing", "unsupported_host", "channel_disabled",
-                  "channel_unsupported", "client_account_mismatch", "710010702")
+                  "channel_unsupported", "client_account_mismatch", "client_account_menu", "client_account_missing",
+                  "client_switch_failed", "710010702")
 
 
 def retryable(result: str, code: str = "") -> bool:

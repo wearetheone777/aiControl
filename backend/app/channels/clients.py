@@ -198,4 +198,29 @@ def problems(spec: dict) -> list[str]:
         out.append("note 要是字符串")
     if not isinstance(spec.get("verified"), bool):
         out.append("verified 要是布尔")
+    if spec.get("accounts") is not None:
+        acc = spec.get("accounts")
+        if not isinstance(acc, dict):
+            out.append("accounts 要是对象")
+        else:
+            for key in ("button_js", "popover_js", "click_js"):
+                if not (isinstance(acc.get(key), str) and acc[key].strip()):
+                    out.append(f"accounts.{key} 要是非空字符串")
+            if "__TARGET__" not in str(acc.get("click_js") or ""):
+                out.append("accounts.click_js 里要用 __TARGET__ 占位目标账号名")
+            if "name_from" in acc and (not isinstance(acc["name_from"], list) or not acc["name_from"]
+                                        or any(not isinstance(x, str) or not x.strip() for x in acc["name_from"])):
+                out.append("accounts.name_from 要是非空字符串数组")
+    if spec.get("fallback") is not None:
+        fb = spec.get("fallback")
+        if not isinstance(fb, dict):
+            out.append("fallback 要是对象")
+        else:
+            if not (isinstance(fb.get("url_match"), str) and fb["url_match"].strip()):
+                out.append("fallback.url_match 要是非空字符串")
+            if not (isinstance(fb.get("card_state_js"), str) and fb["card_state_js"].strip()):
+                out.append("fallback.card_state_js 要是非空字符串")
+            entry = fb.get("entry_text")
+            if not isinstance(entry, list) or not entry or any(not isinstance(x, str) or not x.strip() for x in entry):
+                out.append("fallback.entry_text 要是非空字符串数组")
     return out

@@ -81,6 +81,8 @@ def label(state: str, seconds: int = 0, code: str = "", *, done_text: str = "已
     done_text 是 ok 态的文字：账号页说「已签」；任务进度里签到以外的动作（刷新余额、领奖励…）成了也是这一态，
     换成「已完成」更贴切——状态还是同一个，只是叫法不同。
     """
+    if str(code or "") == "rotation":
+        return "轮换待命（明天再领）" if seconds > 0 else "轮换待命（可再试）"
     text = done_text if state == "ok" else STATES.get(state, state)
     if state == "limited":
         if str(code or "") in WINDOW_CODES:          # 平台活动还没到开放时间，和"被限流"分开说
@@ -102,6 +104,8 @@ def span(seconds: int) -> str:
 
 def kind_of(state: str, code: str = "") -> str:
     """给面板的细分口径：未开窗和限流同属七态里的「限流」，但文案与倒计时要分开。"""
+    if state == "limited" and str(code or "") == "rotation":
+        return "rotation"
     return "window" if state == "limited" and str(code or "") in WINDOW_CODES else state
 
 

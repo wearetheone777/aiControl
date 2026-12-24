@@ -58,6 +58,13 @@ def probe_account(account_id: int) -> dict:
     _keep(a, res)
     _mark(a, res)
     out = _public(res)
+    if res.result == "ok" and a["platform"] == "doubao":
+        # 豆包账号资料里有真实昵称：测试连接通过时顺手抓一次并保存（失败不影响探活结果）
+        try:
+            from . import nickname_service
+            nickname_service.refresh_account(account_id)
+        except Exception:
+            pass
     if res.result == "ok":
         balance = adapter.balance()
         _keep(a, balance)

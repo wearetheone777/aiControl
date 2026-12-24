@@ -313,9 +313,10 @@ def test_api_overview_groups_by_day_and_sums():
         assert r.status_code == 200
         data = r.json()
         assert data["today"] == today and data["days"] == 7
-        assert data["summary"]["today"]["done"] == 1 and data["summary"]["today"]["reward"] == 60
+        # 口径与三平台统一：获得积分只算已完成任务（失败任务的 30 只是名义值，没到账）
+        assert data["summary"]["today"]["done"] == 1 and data["summary"]["today"]["reward"] == 30
         assert data["summary"]["today"]["consumed"] == pytest.approx(0.42)
-        assert data["summary"]["today"]["net"] == pytest.approx(59.58)
+        assert data["summary"]["today"]["net"] == pytest.approx(29.58)
         day = data["groups"][0]
         assert day["date"] == today and len(day["items"]) == 2 and day["done"] == 1
         assert data["accounts"][0]["id"] == account_id

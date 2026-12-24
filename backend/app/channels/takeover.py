@@ -94,6 +94,30 @@ class Takeover:
                 pass
         return page
 
+    def connect_target(self, match: str = "", timeout: float = 10.0) -> cdp.Page | None:
+        """连到调试端口上匹配的页面（切号后整页刷新 / 任务面板新开的子页面）。
+
+        不接管、不退出客户端；调用方自己负责 close()。端口上暂时没有匹配的页面时按 timeout 等。
+        """
+        deadline = _now() + max(float(timeout), 0.0)
+        while True:
+            try:
+                target = cdp.pick_page(cdp.targets(self.port), match)
+            except Exception:
+                target = None
+            if target is not None:
+                page = cdp.Page(target["webSocketDebuggerUrl"])
+                viewport = self.spec.get("viewport")
+                if viewport and len(viewport) == 2:
+                    try:
+                        page.viewport(int(viewport[0]), int(viewport[1]))
+                    except cdp.CdpError:
+                        pass
+                return page
+            if _now() >= deadline:
+                return None
+            _sleep(min(POLL, 0.5))
+
     def close(self) -> None:
         page, self.page = self.page, None
         if page is not None:

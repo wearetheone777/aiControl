@@ -5,7 +5,8 @@
   Trae       storage.json 的 account.username（新导入的凭据里已带 username；老凭据按 token 匹配本机）
   Qoder      auth.v1.dat 解出的 user.name / email（新导入带 username；老凭据按 token 匹配本机）
   百度搭子   auth.json 当前账号档案的 displayName（例如 usecanwe777）
-  豆包工作   Preferences 的 saman.last_user.user_name，按 Cookie 里的 uid_tt 匹配到具体配置
+  豆包工作   按 Cookie 里的 uid_tt 匹配客户端配置：显示名 display_name 优先（真实昵称），
+             其次凭据里保存的昵称；内部登录名 user_xxx / 纯数字不展示
   MiniMax    %APPDATA%/MiniMax/minimax-agent-*-config.json 的 sharedUser.userName
 取不到时返回空串，不拿别名冒充用户名。
 """
@@ -45,17 +46,26 @@ def username_of(platform: str, credential_text: str) -> str:
     for key in ("username", "user_name", "userName", "email", "preferred_username"):
         value = cred.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            return _displayable(value.strip())
     return ""
+
+
+def _displayable(name: str) -> str:
+    """内部标识（豆包 user_xxx、华为 iam::...）不是可读昵称：返回空串让面板回退到别名。"""
+    text = str(name or "").strip()
+    if text.lower().startswith("user_") or text.startswith("iam::"):
+        return ""
+    return text
 
 
 def _workbuddy(cred: dict) -> str:
     token = pick(cred, "accessToken", "access_token", "token")
-    for claim in ("preferred_username", "email", "name", "nickname"):
+    # 昵称优先（JWT 的 nickname / 凭据里保存的昵称）；preferred_username 常是手机号 / 邮箱，可读性差
+    for claim in ("nickname", "name", "preferred_username", "email"):
         value = jwt_claim(token, claim)
         if value:
-            return value
-    return pick(cred, "username", "nickname", "email")
+            return _displayable(str(value))
+    return _displayable(str(pick(cred, "nickname", "username", "email") or ""))
 
 
 def _trae(cred: dict) -> str:
@@ -118,19 +128,21 @@ def _cookie_uid(cookie: str) -> str:
 
 
 def _doubao(cred: dict) -> str:
-    if pick(cred, "username"):
-        return pick(cred, "username")
+    stored = str(pick(cred, "username") or "").strip()
+    stored = local.doubao_internal_username(stored) and "" or stored
+    # 本机客户端配置里的 display_name 是随客户端刷新的真实昵称：按 Cookie 的 uid_tt 匹配，优先于凭据里存的值
     uid = _cookie_uid(pick(cred, "cookie"))
-    if not uid or not hasattr(local, "doubao_work_profiles"):
-        return ""
-    for profile in local.doubao_work_profiles():
-        try:
-            current = local.read_doubao_work(profile)
-        except Exception:
-            continue
-        if _cookie_uid(current.get("cookie", "")) == uid and current.get("username"):
-            return str(current["username"])
-    return ""
+    if uid and hasattr(local, "doubao_work_profiles"):
+        for profile in local.doubao_work_profiles():
+            try:
+                current = local.read_doubao_work(profile)
+            except Exception:
+                continue
+            if _cookie_uid(current.get("cookie", "")) == uid:
+                name = str(current.get("username") or "").strip()
+                if name and not local.doubao_internal_username(name):
+                    return name
+    return _displayable(stored)
 
 
 def _minimax(cred: dict) -> str:

@@ -1,0 +1,489 @@
+"""小浣熊（商汤小浣熊 / 办公小浣熊）每日任务：执行、记录与面板数据源。
+
+每日能自动做的：
+  - 每日积分：先走 HTTP（GET office/v3/setting_info 的 daily_point_claim 判状态 → 未到账才 POST
+    desktop/v1/login/points/grant）；grant 没到账（granted=false 且仍可领取）时，改经官方桌面客户端
+    首页点「领取积分」——网页端那层阿里云滑块由客户端自己完成验证（aiControl 不算验证码），
+    回读 setting_info 确认 claimed 才算 done。
+  - 社区 21 天打卡挑战（community.xiaohuanxiong.com / 2026-winter）：同意规则 / 补签 / 累计奖励 / 每周转盘，
+    走适配器 community_checkin（先查后领、dry_run 不写）；每日打卡由 xhx_desktop 接管官方桌面客户端，
+    点「去打卡」→「发送」用今日案例真实发首轮生成（客户端自己上报回合），平台日历回读到已打卡才算 done。
+    直接调 local_turns 伪造回合不做；客户端不在时如实记「需人工」。
+  - 新人任务 / 邀请好友 / 积分余额：只读核对（GET points/v1/tasks、points/v1/balance），不产生写请求。
+
+落库：xhx_task_records（账号 × 日期 × 任务 唯一），每次尝试更新同一行并把上一次结果收进 detail.earlier；
+面板 GET /api/xiaohuanxiong/task-center 直接读这张表，历史上限由 days 控制。
+"""
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from urllib.parse import quote
+
+from .. import config, db
+from ..adapters.base import AdapterResult
+from . import channel_service, runlog, xhx_desktop
+from . import checkin_service as cs
+from .locks import account_lock
+
+PLATFORM = "xiaohuanxiong"
+DAILY_TASKS = (
+    {"key": "daily_points", "name": "每日积分", "kind": "auto",
+     "hint": "每日 300 积分：先走登录发放接口；没到账则经官方桌面客户端点「领取积分」（客户端自己完成滑块验证）"},
+    {"key": "community_checkin", "name": "社区打卡（自动）", "kind": "auto",
+     "hint": "21 天打卡挑战：同意规则、补签、领累计奖励、每周转盘抽奖（先查后领）"},
+    {"key": "community_daily", "name": "社区今日打卡", "kind": "auto",
+     "hint": "接管官方桌面客户端点「去打卡」→「发送」，用今日案例真实发首轮生成，平台计入打卡"},
+    {"key": "newcomer_tasks", "name": "新人任务", "kind": "info",
+     "hint": "注册礼包 / 首次登录桌面端与移动端 / 7 日活跃 / 首次付费：完成即发分，只读核对"},
+    {"key": "invite_friends", "name": "邀请好友", "kind": "info",
+     "hint": "邀请统计（只读）：每邀请 1 位新用户 3000 积分，被邀请人完成后续任务再得 1500"},
+    {"key": "points_balance", "name": "积分余额", "kind": "info",
+     "hint": "当前积分余额与四桶构成（只读）"},
+)
+TASK_KEYS = tuple(task["key"] for task in DAILY_TASKS)
+TASK_BY_KEY = {task["key"]: task for task in DAILY_TASKS}
+STATUS_LABELS = {"done": "已完成", "manual": "需人工", "failed": "失败", "skipped": "已跳过", "pending": "未完成"}
+DEFAULT_DAILY_POINTS = 300
+
+
+# ------------------------------------------------------------------ 记录
+
+def _save_record(account_id: int, run_date: str, task_key: str, status: str, *, points: int = 0,
+                 message: str = "", detail: dict | None = None) -> None:
+    """按（账号, 日期, 任务）写一条记录；已存在就地更新并把上一次结果收进 earlier。"""
+    name = TASK_BY_KEY.get(task_key, {}).get("name", task_key)
+    clean = runlog.redact(message or "")
+    raw = dict(detail or {})
+    launch = raw.get("launch_url") or ""
+    detail = runlog.redact_deep(raw)
+    if launch:
+        # 桌面端唤起链接的 exampleId 是公开活动案例 ID（activity_cases 公开接口里就有），不是凭据；
+        # 脱敏会把它当 k=v 抹成 ***，面板上就点不了了，这里原样保留（message 里不再嵌链接）
+        detail["launch_url"] = str(launch)
+    now = db.now()
+    existing = db.one("SELECT * FROM xhx_task_records WHERE account_id = ? AND run_date = ? AND task_key = ?",
+                      (account_id, run_date, task_key))
+    if existing:
+        old = db.loads(existing["detail_json"], {}) or {}
+        earlier = list(old.get("earlier") or [])
+        if existing["message"] or existing["status"]:
+            earlier.append({"at": existing["finished_at"] or existing["updated_at"],
+                            "status": existing["status"], "message": existing["message"]})
+        detail["earlier"] = earlier[-10:]
+        db.update("xhx_task_records", existing["id"], {
+            "task_name": name, "status": status, "points": int(points or 0), "message": clean,
+            "attempts": int(existing["attempts"] or 0) + 1,
+            "detail_json": json.dumps(detail, ensure_ascii=False),
+            "finished_at": now, "updated_at": now})
+        return
+    db.insert("xhx_task_records", {"account_id": account_id, "run_date": run_date, "task_key": task_key,
+                                    "task_name": name, "status": status, "points": int(points or 0),
+                                    "message": clean, "attempts": 1,
+                                    "detail_json": json.dumps(detail, ensure_ascii=False),
+                                    "started_at": now, "finished_at": now, "updated_at": now})
+
+
+def _item(task_key: str, result: str, message: str, *, points: int = 0, code: str = "",
+          detail: dict | None = None) -> dict:
+    return {"target": task_key, "target_name": TASK_BY_KEY.get(task_key, {}).get("name", task_key),
+            "result": result, "gained_points": int(points or 0), "message": message, "code": code,
+            "detail": dict(detail or {})}
+
+
+def _after(a, res) -> None:
+    """和 runner 一致：续期的新凭据回写账号库；登录失效 / 受限如实标记。"""
+    if res.detail.get("credential_update"):
+        notes = cs.save_credential(a, res.detail["credential_update"])
+        if notes:
+            res.detail["snapshot"] = notes
+    if res.result == "no_session" and not res.session_valid:
+        cs.mark_status(a, "expired", res.message)
+    elif res.result == "restricted":
+        cs.mark_restricted(a["id"])
+
+
+def _save_desktop_credential(a, info: dict | None) -> None:
+    """接管客户端时它把令牌续期了：把新令牌写回账号库（和 _after 的凭据回写同一条路）。"""
+    update = (info or {}).get("credential_update")
+    if update:
+        cs.save_credential(a, update)
+
+
+def select_keys(tasks) -> list[str]:
+    """要跑哪几项：不选就是全部；非法任务名直接 ValueError（接口 422）。"""
+    if tasks in (None, "", []):
+        return list(TASK_KEYS)
+    if isinstance(tasks, str):
+        tasks = [tasks]
+    if not isinstance(tasks, (list, tuple)):
+        raise ValueError("tasks 必须是任务 key 的数组")
+    unknown = [str(x) for x in tasks if x not in TASK_BY_KEY]
+    if unknown:
+        raise ValueError(f"不认识的小浣熊任务：{'、'.join(sorted(unknown))}")
+    picked = list(dict.fromkeys(tasks))
+    return picked
+
+
+def _daily_points_view(res) -> tuple[str, int, str, str]:
+    """适配器 checkin 结果 → (status, 今日积分, message, code)。"""
+    detail = res.detail or {}
+    quota = detail.get("daily_points") or DEFAULT_DAILY_POINTS
+    try:
+        quota = int(round(float(quota)))
+    except (TypeError, ValueError):
+        quota = DEFAULT_DAILY_POINTS
+    if res.result == "ok":
+        gained = int(res.gained_points or quota)
+        return "done", gained, res.message, res.code
+    if res.result == "already":
+        return "done", quota, res.message, res.code
+    if res.result in ("inactive", "unsupported"):
+        return "skipped", 0, res.message, res.code
+    if res.result == "dry_run":
+        return "skipped", 0, res.message, res.code
+    if res.code == "manual_claim":
+        return "manual", 0, res.message, res.code
+    return "failed", 0, res.message, res.code
+
+
+# ------------------------------------------------------------------ 执行
+def run_account(account_id: int, opts: dict | None = None, *, force: bool = False) -> list[dict]:
+    """对一个小浣熊账号跑每日任务，写 xhx_task_records，返回 runner 形态的 item 列表。"""
+    opts = opts or {}
+    wanted = select_keys(opts.get("tasks"))
+    a = cs.get_account(account_id)
+    if not a:
+        return [_item("daily_points", "failed", "账号不存在", code="no_account")]
+    if a["platform"] != PLATFORM:
+        return [_item("daily_points", "unsupported", "小浣熊每日任务只支持办公小浣熊（xiaohuanxiong）账号", code="unsupported")]
+    today = config.today().isoformat()
+    items: list[dict] = []
+    with account_lock(account_id):
+        adapter = channel_service.build(a, dry_run=config.DRY_RUN)
+
+        # 1) 每日积分（真实领取接口；先查后领由适配器保证）
+        if "daily_points" in wanted:
+            res = adapter.checkin()
+            _after(a, res)
+            status, points, message, code = _daily_points_view(res)
+            desktop = None
+            if status == "manual" and code == "manual_claim":
+                # HTTP 没领到（grant 回 granted=false）：走官方桌面客户端首页的「领取积分」按钮，
+                # 客户端自己完成网页端那层滑块验证；回读 claimed 才算到账，不按点击成功算
+                info: dict = {}
+                desktop = xhx_desktop.claim_daily_points(adapter, info=info)
+                _save_desktop_credential(a, info)
+                if desktop.get("ok"):
+                    status = "done"
+                    points = int(desktop.get("points") or points or DEFAULT_DAILY_POINTS)
+                    message = str(desktop.get("message") or message)
+                    code = ""
+                else:
+                    message = (f"{message}；自动经桌面客户端领取也没成功："
+                               f"{desktop.get('message') or desktop.get('code')}")
+            # points 是面板显示的「今日每日积分额度」（已到账即 300）；真正本次新到账的积分只算 ok 那一次，
+            # 否则 runner 的积分流水会在 already 的重跑里重复记 +300（已踩过）
+            gained = int(res.gained_points or 0) if res.result == "ok" else 0
+            if desktop and desktop.get("ok") and desktop.get("code") == "desktop_claimed":
+                gained = int(desktop.get("points") or 0)
+            detail = {"granted": (res.detail or {}).get("granted"),
+                      "daily_points": (res.detail or {}).get("daily_points"),
+                      "status": (res.detail or {}).get("status"),
+                      "gain": gained}
+            if desktop is not None:
+                detail["desktop"] = {"ok": bool(desktop.get("ok")), "code": desktop.get("code"),
+                                     "points": int(desktop.get("points") or 0),
+                                     "message": desktop.get("message") or ""}
+            _save_record(account_id, today, "daily_points", status, points=points, message=message, detail=detail)
+            result = "ok" if status == "done" else ("inactive" if status == "skipped" else "failed")
+            items.append(_item("daily_points", result, message, points=gained, code=code,
+                               detail={"status": status, "daily_points": points}))
+
+        # 2) 社区 21 天打卡 / 今日打卡
+        community_unit = None
+        daily_attempt = None
+        daily_case: dict = {}
+        if "community_checkin" in wanted or "community_daily" in wanted:
+            # 2a) 今日打卡要在客户端里用今日案例发首轮生成才计入：未计入时先接管官方桌面客户端做（真实生成）
+            if "community_daily" in wanted:
+                today_info = adapter.community_today()
+                if (today_info.get("ok") and not today_info.get("today_checked_in")
+                        and str(today_info.get("activity_status") or "active").lower() == "active"):
+                    daily_case = adapter.today_case()
+                    info = {}
+                    daily_attempt = xhx_desktop.community_daily_checkin(adapter, daily_case, info=info)
+                    _save_desktop_credential(a, info)
+            if "community_checkin" in wanted:
+                from . import runner
+                units = runner.run_action(account_id, "community_checkin", force=True if force else None)
+                community_unit = units[0] if units else None
+            else:
+                status_info = adapter.community_status()
+                community_unit = {"result": "ok" if status_info.get("ok") else "failed", "code": "",
+                                  "message": status_info.get("error") or "", "detail": status_info}
+
+            unit = community_unit or {}
+            detail = dict(unit.get("detail") or {})
+            ccode = str(unit.get("code") or "")
+            cresult = str(unit.get("result") or "failed")
+            checked_today = bool(detail.get("today_checked_in"))
+            total_days = detail.get("total_checkin_days")
+            launch_url = detail.get("launch_url") or ""
+            today_case = detail.get("today_case") or ""
+            if not launch_url and daily_case.get("example_id"):
+                launch_url = (f"office-raccoon://scenario?exampleId="
+                              f"{quote(str(daily_case['example_id']), safe='')}&source=checkin")
+            if not today_case:
+                today_case = str(daily_case.get("name") or "")
+            draws = detail.get("draws") or []
+            draw_count = detail.get("draw_count")
+            nut_balance = detail.get("nut_balance")
+            notes = detail.get("notes") or []
+            if cresult in ("ok", "already"):
+                auto_status = "done"
+            elif cresult == "failed" and ccode == "desktop_required":
+                auto_status = "done"
+            elif cresult in ("inactive", "unsupported", "dry_run"):
+                auto_status = "skipped"
+            else:
+                auto_status = "failed"
+            if "community_checkin" in wanted:
+                parts = []
+                if auto_status == "done":
+                    if total_days is not None:
+                        parts.append(f"累计打卡 {total_days} 天")
+                    if isinstance(draw_count, (int, float)):
+                        parts.append(f"剩余抽奖 {int(draw_count)} 次")
+                    if nut_balance is not None:
+                        parts.append(f"坚果 {nut_balance}")
+                    if draws:
+                        parts.append("抽中：" + "、".join(str(d.get("prize") or "") for d in draws if isinstance(d, dict)))
+                    message = ("社区自动部分已同步（" + "，".join(parts) + "）") if parts else (unit.get("message") or "社区自动部分已同步")
+                else:
+                    message = unit.get("message") or "社区打卡失败"
+                if notes and auto_status != "done":
+                    message += "；" + "；".join(str(n) for n in notes)
+                _save_record(account_id, today, "community_checkin", auto_status,
+                             message=message, detail={"today_checked_in": checked_today,
+                                                      "total_checkin_days": total_days, "draws": draws,
+                                                      "draw_count": draw_count, "nut_balance": nut_balance})
+                result = "ok" if auto_status == "done" else ("inactive" if auto_status == "skipped" else "failed")
+                items.append(_item("community_checkin", result, message, code=ccode,
+                                   detail={"today_checked_in": checked_today,
+                                           "total_checkin_days": total_days, "draws": draws,
+                                           "draw_count": draw_count, "nut_balance": nut_balance}))
+            if "community_daily" in wanted:
+                if cresult in ("inactive", "unsupported", "dry_run"):
+                    daily_status, daily_msg, daily_code = "skipped", unit.get("message") or "社区活动未进行", ccode
+                elif checked_today:
+                    daily_status = "done"
+                    daily_msg = f"今日社区打卡已完成（累计 {total_days if total_days is not None else '-'} 天）"
+                    daily_code = ""
+                else:
+                    daily_status = "manual"
+                    daily_code = "desktop_required"
+                    daily_msg = "今日打卡需在小浣熊桌面端发送今日案例首轮生成"
+                    if today_case:
+                        daily_msg += f"「{today_case}」"
+                    if daily_attempt and not daily_attempt.get("ok"):
+                        daily_msg += (f"；自动经桌面客户端："
+                                      f"{daily_attempt.get('message') or daily_attempt.get('code')}")
+                    if launch_url:
+                        daily_msg += "；用面板上的「用桌面端打开今日案例」唤起桌面端"
+                daily_detail = {"today_checked_in": checked_today, "total_checkin_days": total_days,
+                                "launch_url": launch_url, "today_case": today_case}
+                if daily_attempt is not None:
+                    daily_detail["desktop"] = {"ok": bool(daily_attempt.get("ok")),
+                                               "code": daily_attempt.get("code") or "",
+                                               "message": daily_attempt.get("message") or ""}
+                _save_record(account_id, today, "community_daily", daily_status, message=daily_msg,
+                             detail=daily_detail)
+                result = "ok" if daily_status == "done" else ("inactive" if daily_status == "skipped" else "failed")
+                items.append(_item("community_daily", result, daily_msg, code=daily_code,
+                                   detail={"today_checked_in": checked_today, "launch_url": launch_url,
+                                           "today_case": today_case, "total_checkin_days": total_days}))
+
+        # 3) 新人任务 / 邀请：只读核对
+        if "newcomer_tasks" in wanted or "invite_friends" in wanted:
+            tres = adapter.task_states()
+            _after(a, tres)
+            tdetail = dict(tres.detail or {})
+            if tres.result != "ok":
+                if "newcomer_tasks" in wanted:
+                    _save_record(account_id, today, "newcomer_tasks", "failed", message=tres.message)
+                    items.append(_item("newcomer_tasks", "failed", tres.message, code=tres.code))
+                if "invite_friends" in wanted:
+                    _save_record(account_id, today, "invite_friends", "failed", message=tres.message)
+                    items.append(_item("invite_friends", "failed", tres.message, code=tres.code))
+            else:
+                newcomer = tdetail.get("newcomer") or []
+                invitee = tdetail.get("invitee") or []
+                invite = tdetail.get("invite") or {}
+                if "newcomer_tasks" in wanted:
+                    items_all = newcomer + invitee
+                    done = sum(1 for x in items_all if x.get("completed"))
+                    total = len(items_all)
+                    pending_names = [x.get("name") for x in items_all if not x.get("completed")]
+                    if done >= total and total:
+                        status, msg = "done", f"新人任务已全部完成（{done}/{total}）"
+                    else:
+                        status = "manual" if done < total else "done"
+                        msg = f"新人任务已完成 {done}/{total}" + ("；未完成：" + "、".join(pending_names) if pending_names else "")
+                    _save_record(account_id, today, "newcomer_tasks", status, message=msg,
+                                 detail={"newcomer": newcomer, "invitee": invitee, "done": done, "total": total})
+                    result = "ok" if status == "done" else "failed"
+                    items.append(_item("newcomer_tasks", result, msg, code="" if result == "ok" else "unfinished",
+                                       detail={"newcomer": newcomer, "invitee": invitee, "done": done, "total": total}))
+                if "invite_friends" in wanted:
+                    count = int(invite.get("registered_invitee_count") or 0)
+                    granted = int(invite.get("granted_points") or 0)
+                    if count > 0:
+                        status, msg = "done", f"已邀请 {count} 人，累计邀请奖励 {granted} 积分"
+                    else:
+                        status, msg = "pending", "还没有邀请记录（每邀请 1 位新用户 3000 积分）"
+                    code = "" if status == "done" else "no_invitee"
+                    _save_record(account_id, today, "invite_friends", status, message=msg, detail=invite)
+                    result = "ok" if status == "done" else "inactive"
+                    items.append(_item("invite_friends", result, msg, code=code, detail=invite))
+
+        # 4) 积分余额（只读）
+        if "points_balance" in wanted:
+            bal = adapter.balance()
+            _after(a, bal)
+            if bal.result == "ok":
+                pts = bal.detail.get("points")
+                _save_record(account_id, today, "points_balance", "done",
+                             message=bal.message,
+                             detail={"points": pts, "points_exact": bal.detail.get("points_exact"),
+                                     "buckets": bal.detail.get("buckets")})
+                items.append(_item("points_balance", "ok", bal.message,
+                                   detail={"points": pts, "buckets": bal.detail.get("buckets")}))
+            else:
+                _save_record(account_id, today, "points_balance", "failed", message=bal.message)
+                items.append(_item("points_balance", "failed", bal.message, code=bal.code))
+    return items
+
+
+# ------------------------------------------------------------------ 面板数据
+def _task_view(row) -> dict:
+    detail = db.loads(row["detail_json"], {}) or {}
+    return {"key": row["task_key"], "name": row["task_name"] or TASK_BY_KEY.get(row["task_key"], {}).get("name", ""),
+            "status": row["status"], "status_label": STATUS_LABELS.get(row["status"], row["status"]),
+            "points": int(row["points"] or 0), "message": row["message"] or "",
+            "attempts": int(row["attempts"] or 1),
+            "started_at": row["started_at"], "finished_at": row["finished_at"], "updated_at": row["updated_at"],
+            "detail": detail}
+
+
+def _streak(records: list[dict], today: str) -> int:
+    """本机连续完成每日积分的天数：从今天（或最近一天）往前数 status=done 的连续天数。"""
+    by_day = {r["run_date"]: r for r in records if r["task_key"] == "daily_points"}
+    if not by_day:
+        return 0
+    day = config.today()
+    if today not in by_day or by_day[today]["status"] != "done":
+        earlier = sorted(d for d in by_day if d < today and by_day[d]["status"] == "done")
+        if not earlier:
+            return 0
+        day = max(earlier)
+    count = 0
+    while True:
+        key = day.isoformat()
+        row = by_day.get(key)
+        if not row or row["status"] != "done":
+            break
+        count += 1
+        day -= timedelta(days=1)
+    return count
+
+
+def overview(account_id: int | None = None, days: int = 7) -> dict:
+    """面板数据：今日各账号每项任务状态 / 积分、汇总、最近 N 天历史。"""
+    try:
+        days = int(days or 7)
+    except (TypeError, ValueError):
+        days = 7
+    days = max(1, min(days, 90))
+    today_date = config.today()
+    today = today_date.isoformat()
+    start = (today_date - timedelta(days=days - 1)).isoformat()
+
+    accounts = db.all("SELECT id, alias, status FROM accounts WHERE platform = ? AND deleted_at IS NULL ORDER BY id", (PLATFORM,))
+    if account_id is not None:
+        accounts = [a for a in accounts if a["id"] == account_id]
+    ids = [a["id"] for a in accounts]
+    rows = []
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        rows = db.all(f"SELECT * FROM xhx_task_records WHERE account_id IN ({marks}) AND run_date >= ? AND run_date <= ? "
+                      f"ORDER BY run_date DESC, account_id, id", (*ids, start, today))
+    by_account = {a["id"]: a for a in accounts}
+    groups: dict[str, dict] = {}
+    all_records_by_account: dict[int, list[dict]] = {aid: [] for aid in ids}
+    for row in rows:
+        all_records_by_account.setdefault(row["account_id"], []).append(dict(row))
+    for row in rows:
+        acct = by_account.get(row["account_id"])
+        if not acct:
+            continue
+        group = groups.setdefault(row["run_date"], {"date": row["run_date"], "accounts": {}})
+        slot = group["accounts"].setdefault(row["account_id"], {"account_id": row["account_id"],
+                                                                   "alias": acct["alias"], "account_status": acct["status"],
+                                                                   "tasks": [], "points": 0})
+        task = _task_view(row)
+        slot["tasks"].append(task)
+        slot["points"] += task["points"]
+    task_order = {key: i for i, key in enumerate(TASK_KEYS)}
+    day_groups = []
+    for date in sorted(groups, reverse=True):
+        group = groups[date]
+        slots = []
+        for slot in sorted(group["accounts"].values(), key=lambda s: s["account_id"]):
+            slot["tasks"].sort(key=lambda t: task_order.get(t["key"], 99))
+            slot["total"] = len(slot["tasks"])
+            slot["done"] = sum(1 for t in slot["tasks"] if t["status"] == "done")
+            slot["manual"] = sum(1 for t in slot["tasks"] if t["status"] == "manual")
+            slot["failed"] = sum(1 for t in slot["tasks"] if t["status"] == "failed")
+            slots.append(slot)
+        day_groups.append({"date": date, "accounts": slots,
+                           "points": sum(s["points"] for s in slots),
+                           "done": sum(s["done"] for s in slots),
+                           "manual": sum(s["manual"] for s in slots),
+                           "failed": sum(s["failed"] for s in slots),
+                           "total": sum(s["total"] for s in slots)})
+
+    today_group = next((g for g in day_groups if g["date"] == today), None)
+    today_slots = {s["account_id"]: s for s in (today_group or {}).get("accounts", [])}
+    account_cards = []
+    for acct in accounts:
+        aid = acct["id"]
+        slot = today_slots.get(aid) or {"tasks": [], "points": 0, "done": 0, "manual": 0, "failed": 0, "total": 0}
+        bal_task = next((t for t in slot["tasks"] if t["key"] == "points_balance"), None)
+        balance = (bal_task or {}).get("detail", {}).get("points")
+        last = db.one("SELECT MAX(updated_at) AS last_run FROM xhx_task_records WHERE account_id = ?", (aid,))
+        records = all_records_by_account.get(aid, [])
+        account_cards.append({
+            "id": aid, "alias": acct["alias"], "status": acct["status"],
+            "today_points": slot["points"], "balance": balance,
+            "done": slot["done"], "manual": slot["manual"], "failed": slot["failed"], "total": slot["total"],
+            "streak_days": _streak(records, today),
+            "last_run": (last["last_run"] if last else None),
+        })
+
+    window_points = sum(g["points"] for g in day_groups)
+    window_done = sum(g["done"] for g in day_groups)
+    window_failed = sum(g["failed"] for g in day_groups)
+    summary = {
+        "today": {"date": today, "accounts": len(accounts),
+                  "tasks": sum(s["total"] for s in today_slots.values()),
+                  "done": sum(s["done"] for s in today_slots.values()),
+                  "manual": sum(s["manual"] for s in today_slots.values()),
+                  "failed": sum(s["failed"] for s in today_slots.values()),
+                  "points": sum(s["points"] for s in today_slots.values()),
+                  "balance": sum(c["balance"] for c in account_cards if isinstance(c["balance"], (int, float))) if account_cards else 0},
+        "window": {"days": days, "points": window_points, "done": window_done, "failed": window_failed,
+                   "accounts": len(accounts)},
+    }
+    return {"ok": True, "days": days, "date": today, "accounts": account_cards, "summary": summary,
+            "groups": day_groups, "definitions": [dict(t) for t in DAILY_TASKS]}

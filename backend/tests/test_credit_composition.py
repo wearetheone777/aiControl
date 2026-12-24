@@ -152,3 +152,72 @@ def test_composition_api(client, monkeypatch):
     client.get("/api/credits/composition?refresh=1")
     assert len(calls) == 2
     assert client.get("/api/credits/composition?platform=doubao").json()["accounts"] == []
+
+
+# ---------------------------------------------------------------- 逐包到期同步（WorkBuddy 平台奖励积分）
+def _reward_payload():
+    from datetime import timedelta
+    from app import config
+    now = config.now()
+    soon = (now + timedelta(hours=5)).replace(microsecond=0)
+    later = (now + timedelta(days=2)).replace(microsecond=0)
+    return {"ok": True, "remain": 119.0, "size": 119.0, "active_count": 3, "packages_total": 3,
+            "packages": [
+                {"name": "Buddy AI个人国内运营裂变包", "package_code": "C1", "deal_name": "D1",
+                 "remain": 100.0, "used": 0.0, "size": 100.0, "unit": "credits", "cycle": True,
+                 "end_time": soon.strftime("%Y-%m-%d %H:%M:%S"), "end_date": soon.strftime("%Y-%m-%d"),
+                 "source": "Buddy 加油站签到", "status": "active"},
+                {"name": "Buddy AI个人国内运营裂变包", "package_code": "C2", "deal_name": "D2",
+                 "remain": 9.0, "used": 0.0, "size": 9.0, "unit": "credits", "cycle": True,
+                 "end_time": later.strftime("%Y-%m-%d %H:%M:%S"), "end_date": later.strftime("%Y-%m-%d"),
+                 "source": "成长计划奖励", "status": "active"},
+                {"name": "Buddy AI个人国内运营裂变包", "package_code": "C3", "deal_name": "D3",
+                 "remain": 10.0, "used": 0.0, "size": 10.0, "unit": "credits", "cycle": True,
+                 "end_time": "", "end_date": "", "source": "成长计划奖励", "status": "active"},
+            ]}
+
+
+def test_overview_syncs_precise_reward_expiries_into_point_expiries(monkeypatch):
+    from app.services import credit_service
+    acc = add_account("WB 奖励号")
+    monkeypatch.setattr(credit_composition.channel_service, "http_adapter",
+                        lambda row, **kw: FakeAdapter(_reward_payload()))
+    data = credit_composition.overview()
+    item = data["accounts"][0]
+    assert [s["label"] for s in item["sources"]] == ["Buddy 加油站签到", "成长计划奖励"]
+    rows = db.all("SELECT * FROM point_expiries WHERE account_id = ? ORDER BY expire_at", (acc,))
+    assert [(r["points"], r["label"], r["source"], r["ref_id"]) for r in rows] == [
+        (100, "Buddy 加油站签到", "reported", "wbpkg:D1"),
+        (9, "成长计划奖励", "reported", "wbpkg:D2")]               # 没带精确 end_time 的包不同步
+    assert len(rows[0]["expire_at"]) == 19 and rows[0]["expire_at"][10] == " "
+    # 再同步一次：原地更新不重复，包用完后对应条目删掉
+    updated = [{"name": "Buddy AI个人国内运营裂变包", "package_code": "C1", "deal_name": "D1", "remain": 60.0,
+                "end_time": "2027-01-05 10:00:00", "source": "Buddy 加油站签到", "status": "active"}]
+    res = credit_service.sync_package_expiries(acc, updated)
+    assert (res["synced"], res["updated"], res["inserted"], res["removed"]) == (1, 1, 0, 1)
+    rows = db.all("SELECT * FROM point_expiries WHERE account_id = ?", (acc,))
+    assert [(r["points"], r["expire_at"], r["label"]) for r in rows] == [
+        (60, "2027-01-05 10:00:00", "Buddy 加油站签到")]
+    # 其它来源（rule / 其它平台 reported 的 pkg:）不受影响
+    other = db.insert("point_expiries", {"account_id": acc, "points": 5, "expire_at": "2027-02-01",
+                                         "notified_flags": "{}", "status": "pending", "source": "rule",
+                                         "ref_id": f"rule:{acc}:2027-02-01"})
+    credit_service.sync_package_expiries(acc, [])
+    left = db.all("SELECT id, ref_id FROM point_expiries WHERE account_id = ?", (acc,))
+    assert [(r["id"], r["ref_id"]) for r in left] == [(other, f"rule:{acc}:2027-02-01")]
+
+
+def test_expiry_sync_api_syncs_workbuddy_rewards(client, monkeypatch):
+    from app.services import channel_service
+    acc = add_account("WB 奖励号")
+    monkeypatch.setattr(channel_service, "http_adapter",
+                        lambda row, **kw: FakeAdapter(_reward_payload()))
+    out = client.post("/api/credits/expiry-sync").json()
+    assert out["ok"] is True and out["synced"] == 2 and out["ok_accounts"] == 1
+    assert out["accounts"][0]["account_id"] == acc and out["accounts"][0]["ok"] is True
+    board = client.get("/api/credits/expiry-board").json()
+    mine = [x for x in board["items"] if x["account_id"] == acc]
+    assert {x["label"] for x in mine} == {"Buddy 加油站签到", "成长计划奖励"}
+    assert all(x["precise"] is True and x["bucket"] in ("today", "d3") for x in mine)
+    assert all(" " in x["expire_at"] and len(x["expire_at"]) == 19 for x in mine)
+    assert board["buckets"]["within_3d"]["points"] >= 109 and board["buckets"]["within_24h"]["points"] >= 100

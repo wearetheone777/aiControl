@@ -8,7 +8,8 @@ from ..adapters import registry
 from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 
 ACCOUNT_ROW_TABLES = ("checkin_records", "action_records", "point_ledgers", "point_expiries",
-                      "balance_snapshots", "balance_samples", "account_profiles", "qwen_task_records")
+                      "balance_snapshots", "balance_samples", "account_profiles", "qwen_task_records",
+                      "xhx_task_records", "qoder_rotations")
 
 # F61 回收站：软删除的账号停在这个状态，超过保留天数由 purge_expired_trash() 彻底删除
 DELETED_STATUS = "deleted"

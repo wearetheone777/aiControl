@@ -28,6 +28,7 @@ OWNED_TABLES = frozenset((
     "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples", "action_records",
     "tasks", "task_runs", "lotteries", "lottery_records", "notifications", "settings", "custom_platforms",
     "gateway_keys", "gateway_usage", "account_profiles", "proxies", "qwen_task_records", "gateway_model_rules",
+    "xhx_task_records", "qoder_rotations",
 ))
 
 
@@ -69,7 +70,7 @@ def _scope_active() -> bool:
 # P11：认证三张表放在最前（无外键依赖），其余业务表都带 owner_id（默认 0 = single 模式的唯一归属）
 TABLES = ("audit_logs", "sessions", "users",
           "account_profiles", "gateway_model_rules", "gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries",
-          "qwen_task_records", "action_records", "point_expiries", "balance_samples", "balance_snapshots", "point_ledgers", "task_runs",
+          "xhx_task_records", "qwen_task_records", "qoder_rotations", "action_records", "point_expiries", "balance_samples", "balance_snapshots", "point_ledgers", "task_runs",
           "checkin_records", "tasks", "accounts", "proxies", "custom_platforms", "settings")
 
 SCHEMA = """
@@ -176,8 +177,11 @@ CREATE TABLE IF NOT EXISTS point_expiries (
     -- ref_id：rule 条目的幂等键（rule:账号:过期日），重算时原地更新而不是叠加分
     source TEXT NOT NULL DEFAULT 'reported',
     ref_id TEXT NOT NULL DEFAULT '',
-    UNIQUE (account_id, expire_at, points)
+    label TEXT NOT NULL DEFAULT '',
+    owner_id INTEGER NOT NULL DEFAULT 0
 );
+-- 注意：不再对 (account_id, expire_at, points) 做唯一约束——逐包积分（WorkBuddy 平台奖励积分）
+-- 可能同一秒到期、分数相同，各包是独立一笔；幂等由 ref_id 唯一索引保证（rule:/pkg:/wbpkg:）。
 -- 余额快照：每个账号每天一条（当天再取到余额就更新），余额趋势图只读这张表
 CREATE TABLE IF NOT EXISTS balance_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -390,6 +394,42 @@ CREATE TABLE IF NOT EXISTS qwen_task_records (
     UNIQUE (account_id, run_date, task_id)
 );
 CREATE INDEX IF NOT EXISTS ix_qwen_task_records_date ON qwen_task_records(run_date);
+-- 小浣熊每日任务面板：每个账号每天每项任务一条（状态 / 积分 / 原因 / 尝试次数 / 明细）
+CREATE TABLE IF NOT EXISTS xhx_task_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    run_date DATE NOT NULL,
+    task_key TEXT NOT NULL,
+    task_name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    points INTEGER NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 1,
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    started_at DATETIME,
+    finished_at DATETIME,
+    updated_at DATETIME,
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, run_date, task_key)
+);
+CREATE INDEX IF NOT EXISTS ix_xhx_task_records_date ON xhx_task_records(run_date);
+-- Qoder 国际版多账号轮换：每台设备每天一条，记今天轮到哪个账号、结果如何（F06 剩余项）
+CREATE TABLE IF NOT EXISTS qoder_rotations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_date DATE NOT NULL,
+    device_key TEXT NOT NULL DEFAULT 'default',
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    status TEXT NOT NULL DEFAULT 'scheduled',
+    result TEXT NOT NULL DEFAULT '',
+    code TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 1,
+    created_at DATETIME,
+    updated_at DATETIME,
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (run_date, device_key)
+);
+CREATE INDEX IF NOT EXISTS ix_qoder_rotations_date ON qoder_rotations(run_date);
 """
 
 
@@ -428,6 +468,8 @@ _MIGRATIONS = (
     ("notifications", "dedup_key", "TEXT NOT NULL DEFAULT ''"),
     ("point_expiries", "source", "TEXT NOT NULL DEFAULT 'reported'"),
     ("point_expiries", "ref_id", "TEXT NOT NULL DEFAULT ''"),
+    # 来源标签（如 WorkBuddy 的「Buddy 加油站签到 / 成长计划奖励」）；老库自动补列，值为空
+    ("point_expiries", "label", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "channel", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "group_name", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "tags", "TEXT NOT NULL DEFAULT '[]'"),
@@ -502,6 +544,24 @@ def migrate() -> list[str]:
                       "SELECT owner_id, key, name, note, fields, template, created_at, updated_at FROM custom_platforms_old")
             t.execute("DROP TABLE custom_platforms_old")
         applied.append("custom_platforms.composite_pk")
+    # 逐包「平台奖励积分」允许同一时刻到期、相同分数的多个包各记一条：旧的 (account_id, expire_at, points)
+    # 唯一约束会吞掉同秒同分的第二个包，这里重建成没有该约束的表（保留 id / owner_id / 通知状态，数据不丢）
+    exp_sql = c.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'point_expiries'").fetchone()
+    if exp_sql and "UNIQUE (account_id, expire_at, points)" in (exp_sql["sql"] or ""):
+        with tx() as t:
+            t.execute("ALTER TABLE point_expiries RENAME TO point_expiries_old")
+            t.execute("CREATE TABLE point_expiries ("
+                      "id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL REFERENCES accounts(id), "
+                      "points INTEGER NOT NULL, expire_at DATE NOT NULL, "
+                      "notified_flags TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'pending', "
+                      "source TEXT NOT NULL DEFAULT 'reported', ref_id TEXT NOT NULL DEFAULT '', "
+                      "label TEXT NOT NULL DEFAULT '', owner_id INTEGER NOT NULL DEFAULT 0)")
+            t.execute("INSERT INTO point_expiries (id, account_id, points, expire_at, notified_flags, status, "
+                      "source, ref_id, label, owner_id) SELECT id, account_id, points, expire_at, notified_flags, "
+                      "status, COALESCE(source, 'reported'), COALESCE(ref_id, ''), COALESCE(label, ''), "
+                      "COALESCE(owner_id, 0) FROM point_expiries_old")
+            t.execute("DROP TABLE point_expiries_old")
+        applied.append("point_expiries.drop_unique")
     # 索引放在补列之后建：老库的 notifications 表一开始没有 dedup_key 列
     tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "notifications" in tables:

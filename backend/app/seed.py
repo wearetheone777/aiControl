@@ -30,6 +30,9 @@ _PLATFORM_LOTTERIES = (
 # 出厂默认任务「每日全平台签到」的动作：签到完紧接着把平台给的每日免费抽奖抽掉（每个活动每天一次，幂等靠 action_records）
 DEFAULT_CHECKIN_ACTIONS = [{"platform": "all", "action": "checkin"}]
 DAILY_LOTTERY_ACTION = {"platform": "all", "action": "lottery"}
+# 小浣熊每日任务：有小浣熊账号时自动建一条单独的定时任务（排在 08:00 全平台签到之后，每日积分先说已到账）
+XHX_DAILY_ACTION = {"platform": "xiaohuanxiong", "action": "xhx_tasks"}
+XHX_DAILY_TASK = {"name": "小浣熊每日任务", "cron": "25 8 * * *"}
 
 
 def ensure_platform_lotteries() -> list[int]:
@@ -67,6 +70,24 @@ def ensure_daily_lottery() -> list[int]:
             [*actions, DAILY_LOTTERY_ACTION], ensure_ascii=False)})
         changed.append(row["id"])
     return changed
+
+
+def ensure_xhx_daily_task() -> list[int]:
+    """有小浣熊账号时自动建「小浣熊每日任务」定时任务：每日积分 + 社区打卡自动部分 + 新人任务/余额核对。
+
+    幂等：已有任何启用中的任务带 xhx_tasks 动作就不再建；没有小浣熊账号的库不凭空多一个任务。
+    返回新建的任务 id。
+    """
+    if not db.one("SELECT 1 FROM accounts WHERE platform = 'xiaohuanxiong' AND deleted_at IS NULL LIMIT 1"):
+        return []
+    for row in db.all("SELECT id, adapter_actions FROM tasks WHERE enabled = 1"):
+        actions = db.loads(row["adapter_actions"], [])
+        if any(isinstance(x, dict) and x.get("action") == "xhx_tasks" for x in actions):
+            return []
+    task_id = db.insert("tasks", {"name": XHX_DAILY_TASK["name"], "cron": XHX_DAILY_TASK["cron"], "enabled": 1,
+                                  "adapter_actions": json.dumps([XHX_DAILY_ACTION], ensure_ascii=False),
+                                  "created_at": db.now()})
+    return [int(task_id)]
 
 
 def retire_demos() -> int:

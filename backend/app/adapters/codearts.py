@@ -25,6 +25,8 @@ import uuid
 from .base import AdapterResult
 from .credentials import CredentialError, pick, timestamp
 from .http import HttpAdapter, NetworkError, Reply
+from . import huawei_oauth as ho
+from . import magpie_bridge as bridge
 from ..gateway.upstreams.codearts import HOST, sign_request
 
 OPS_DELIVERY_PATH = "/v1/ops/delivery"
@@ -221,15 +223,103 @@ class CodeArtsAdapter(HttpAdapter):
 
     def prepare(self) -> None:
         super().prepare()
-        self.ak = pick(self.cred, "ak", "accessKeyId", "access_key_id", "accessKey")
-        self.sk = pick(self.cred, "sk", "secretAccessKey", "secret_access_key", "secretKey")
+        self._load_fields()
         if not (self.ak and self.sk):
             raise CredentialError("缺少 ak / sk（华为云长期密钥或 OAuth 临时凭据）")
-        self.security_token = pick(self.cred, "security_token", "securityToken", "x_security_token")
         # 账号稳定标识：优先凭据里指定的 uid，否则用 AK 前缀；只用于派生客户端指纹，不参与签名
         self.account_seed = pick(self.cred, "uid", "userId", "account_id") or self.ak
-        self._writes = 0
-        self._requests = 0
+        if not hasattr(self, "_writes"):
+            self._writes = 0
+            self._requests = 0
+        if not hasattr(self, "_refresh_done"):
+            self._refresh_done = False
+            self._refresh_error = None
+            self._synced = False
+        if not self._synced:
+            self._synced = True
+            self._sync_from_magpie()
+        if not self._refresh_done and self.allow_refresh and self.refresh_token and ho.is_near_expiry(self.cred):
+            self._refresh_token_now()
+
+    def _load_fields(self) -> None:
+        self.ak = pick(self.cred, "ak", "access_key_id", "accessKeyId", "accessKey")
+        self.sk = pick(self.cred, "sk", "secret_access_key", "secretAccessKey", "secretKey")
+        self.security_token = pick(self.cred, "security_token", "securityToken", "x_security_token")
+        self.refresh_token = pick(self.cred, "refresh_token", "refreshToken", "refresh")
+        self.code_verifier = pick(self.cred, "code_verifier", "codeVerifier") or ""
+        self.dpop_jwk = self.cred.get("dpop_private_key_jwk") or self.cred.get("dpopPrivateJwk")
+        self.oauth_client = pick(self.cred, "oauth_client", "oauthClient") or ho.CODEARTS_CLIENT_ID
+        self.magpie_key = pick(self.cred, "magpie_key") or ""
+
+    def _sync_from_magpie(self) -> None:
+        """magpie 路由先续过期时采用它的新令牌（一次性 refresh_token 不能两边各存一份）。"""
+        fresh = bridge.adopt_from_magpie("codearts", self.cred)
+        if not fresh:
+            return
+        self.cred = {**self.cred, **fresh}
+        self.credential_update = {**self.credential_update, **fresh}
+        self._load_fields()
+
+    def _refresh_token_now(self, force: bool = False) -> bool:
+        """用一次性 refresh_token 换新 STS 临时凭据；成功后挂 credential_update 并回写 magpie。"""
+        if not self.refresh_token:
+            self._refresh_error = ho.RefreshError("凭据没有 refresh_token，只能重新登录", permanent=True)
+            return False
+        if self._refresh_done and not force:
+            return True
+        try:
+            new = ho.refresh_huawei_token(self.http, refresh_token=self.refresh_token,
+                                          client_id=self.oauth_client, code_verifier=self.code_verifier,
+                                          dpop_private_key_jwk=self.dpop_jwk)
+        except ho.RefreshError as e:
+            self._refresh_error = e
+            # magpie 可能刚好也续期并写了新令牌：再读一次文件，变了就换用它的重试一次
+            fresh = bridge.adopt_from_magpie("codearts", self.cred)
+            if fresh and fresh.get("refresh_token") and fresh.get("refresh_token") != self.refresh_token:
+                self.cred = {**self.cred, **fresh}
+                self.credential_update = {**self.credential_update, **fresh}
+                self._load_fields()
+                try:
+                    new = ho.refresh_huawei_token(self.http, refresh_token=self.refresh_token,
+                                                  client_id=self.oauth_client, code_verifier=self.code_verifier,
+                                                  dpop_private_key_jwk=self.dpop_jwk)
+                except ho.RefreshError as e2:
+                    self._refresh_error = e2
+                    return False
+            else:
+                return False
+        update = {
+            "ak": new.get("access_key_id") or self.ak,
+            "sk": new.get("secret_access_key") or self.sk,
+            "security_token": new.get("security_token") or self.security_token,
+            "expires_at": new.get("expires_at") or self.cred.get("expires_at") or "",
+            "refresh_token": new.get("refresh_token") or self.refresh_token,
+            "code_verifier": self.code_verifier,
+            "dpop_private_key_jwk": self.dpop_jwk,
+            "oauth_client": self.oauth_client,
+        }
+        if self.magpie_key:
+            update["magpie_key"] = self.magpie_key
+        self.cred = {**self.cred, **update}
+        self.credential_update = {**self.credential_update, **update}
+        self._refresh_done = True
+        self._refresh_error = None
+        self._load_fields()
+        if self.magpie_key:
+            try:
+                bridge.mirror_to_magpie("codearts", self.cred)
+            except Exception:
+                pass
+        return True
+
+    def _request_signed(self, method: str, path: str, query: str = "", body: dict | None = None) -> Reply:
+        """签名请求；鉴权失败且还能续期时换新令牌重试一次（STS 临时凭据约 1 小时过期）。"""
+        reply = self._signed(method, path, query, body)
+        if (self._auth_failed(reply) and self.allow_refresh and self.refresh_token
+                and not self._refresh_done):
+            if self._refresh_token_now():
+                reply = self._signed(method, path, query, body)
+        return reply
 
     # ---- 签名请求
     def _signed(self, method: str, path: str, query: str = "", body: dict | None = None) -> Reply:
@@ -290,7 +380,7 @@ class CodeArtsAdapter(HttpAdapter):
 
     # ---- 余额
     def _fetch_stats(self) -> tuple[dict | None, AdapterResult | None]:
-        reply = self._signed("GET", STATS_PLUGIN_PATH)
+        reply = self._request_signed("GET", STATS_PLUGIN_PATH)
         if reply.status != 200:
             return None, self._fail(reply, "积分统计查询")
         stats = parse_stats(reply.dict if reply.dict is not None else None)
@@ -313,7 +403,7 @@ class CodeArtsAdapter(HttpAdapter):
 
     # ---- 探测 / 签到
     def _delivery(self) -> tuple[list[dict] | None, AdapterResult | None]:
-        reply = self._signed("GET", OPS_DELIVERY_PATH, "channel=IDE")
+        reply = self._request_signed("GET", OPS_DELIVERY_PATH, "channel=IDE")
         if reply.status != 200:
             return None, self._fail(reply, "活动列表查询")
         body = reply.dict
@@ -393,7 +483,7 @@ class CodeArtsAdapter(HttpAdapter):
                     return AdapterResult(result="dry_run", message="dry_run：今日有可领活动，未发起领取")
                 body = {"campaignId": cid, "channel": "IDE",
                         "idempotentKey": f"claim_{uid}_{int(time.time() * 1000)}"}
-                reply = self._signed("POST", OPS_CLAIM_PATH, body=body)
+                reply = self._request_signed("POST", OPS_CLAIM_PATH, body=body)
                 if self._auth_failed(reply):
                     return AdapterResult(result="no_session", session_valid=False, code="401", writes=self._writes + 1,
                                          message=f"AK/SK 鉴权失败（claim HTTP {reply.status}）")
@@ -445,5 +535,20 @@ class CodeArtsAdapter(HttpAdapter):
         return AdapterResult(result="inactive", code="no_campaign", message="当前不在活动期（无可领活动）")
 
     def _refresh_manual(self) -> AdapterResult:
-        return AdapterResult(result="no_entry",
-                             message="CodeArts 的 AK/SK 长期有效，无需续期；OAuth 临时凭据请在账号管理里重新登录")
+        """手动续期：换新的 STS 临时凭据并回写 magpie；长期 AK/SK 没有 refresh_token 时如实说明。"""
+        if not self.refresh_token:
+            return AdapterResult(result="no_entry", code="no_refresh_token",
+                                 message="CodeArts 的 AK/SK 长期有效，无需续期；OAuth 临时凭据请在账号管理里重新登录")
+        if self._refresh_done:
+            return AdapterResult(result="ok", message="续期成功（本次运行已换过新令牌）",
+                                 detail={"expires_at": self.cred.get("expires_at", "")})
+        self._refresh_done = False
+        if not self._refresh_token_now(force=True):
+            err = self._refresh_error
+            permanent = bool(getattr(err, "permanent", False))
+            return AdapterResult(result="no_session" if permanent else "failed",
+                                 session_valid=not permanent, code="refresh_failed",
+                                 message=f"CodeArts 续期失败：{err}")
+        return AdapterResult(result="ok", message="续期成功，新临时凭据有效期至 " +
+                             str(self.cred.get("expires_at", "")),
+                             detail={"expires_at": self.cred.get("expires_at", "")})

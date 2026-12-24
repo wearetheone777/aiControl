@@ -74,6 +74,7 @@ def sent(fake, method, path):
 D_DETAIL, D_RECORDS = "/alice/ug/campaign/v3/detail/", "/alice/ug/campaign/quota/records/"
 D_CHECKIN = "/alice/ug/campaign/landing/checkin/"      # 与活动页前端一致，带结尾斜杠
 D_CLAIM = "/alice/ug/campaign/item/reward/claim/"
+D_PROFILE = "/alice/profile/self_brief"
 D_COOKIE = {"cookie": "sessionid=sess-1; sid_guard=guard-1; ttwid=other"}
 D_OK = (200, {"code": 0, "data": {"checked_in": True, "reward_amount": 20}})
 
@@ -247,6 +248,73 @@ def test_doubao_probe_and_balance(replay):
     # 详情里没有额度总量：按没有余额接口处理，不写 0
     fake = replay({("POST", D_DETAIL): [(200, {"code": 0, "data": {"tasks": []}})]})
     assert Doubao().balance().result == "no_entry" and len(fake.requests) == 1
+
+
+def d_profile(nickname="测飞的企鹅150", user_name="user_VsDVNZo7nE"):
+    return (200, {"code": 0, "data": {"profile_brief": {"nickname": nickname, "user_name": user_name}}})
+
+
+def test_doubao_probe_fetches_real_nickname_for_internal_username(replay):
+    """凭据里存的是内部登录名 user_xxx：探活时顺手从账号资料接口取真实昵称，经 credential_update 回写；
+    已有昵称的凭据不多发这次请求。"""
+    fake = replay({("POST", D_DETAIL): [d_detail(total=120)], ("POST", D_PROFILE): [d_profile()]})
+    res = Doubao({**D_COOKIE, "username": "user_VsDVNZo7nE"}).probe()
+    assert res.result == "ok" and res.detail["credential_update"]["username"] == "测飞的企鹅150"
+    assert [row[2] for row in fake.requests] == [D_DETAIL, D_PROFILE]
+    fake.requests.clear()
+    res = Doubao({**D_COOKIE, "username": "最好的权威157"}).probe()
+    assert "credential_update" not in res.detail and [row[2] for row in fake.requests] == [D_DETAIL]
+
+
+def test_nickname_refresh_persists_doubao_nickname(replay, monkeypatch):
+    """昵称服务：从账号资料接口取真实昵称写回凭据 username，其它字段（cookie 等）不变。"""
+    from app.services import account_identity, nickname_service
+    monkeypatch.setattr(local, "doubao_work_profiles", lambda: [])
+    aid = account("doubao", {"cookie": "sessionid=s; uid_tt=u1", "username": "user_VsDVNZo7nE"},
+                  alias="豆包工作（Default）")
+    replay({("POST", D_PROFILE): [d_profile()]})
+    out = nickname_service.refresh_account(aid)
+    assert out["after"] == "测飞的企鹅150" and out["saved"] is True and out["error"] == ""
+    cred = json.loads(security.decrypt(db.one("SELECT credential_ref FROM accounts WHERE id = ?", (aid,))["credential_ref"]))
+    assert cred["username"] == "测飞的企鹅150" and cred["cookie"] == "sessionid=s; uid_tt=u1"
+    assert account_identity.username_of("doubao", json.dumps(cred)) == "测飞的企鹅150"
+
+
+def test_nickname_refresh_endpoint_and_checkin_board_show_real_nickname(client, replay, monkeypatch):
+    """接口 /api/accounts/nicknames/refresh 抓取保存昵称；账号详情与签到看板显示昵称而不是 user_xxx。"""
+    monkeypatch.setattr(local, "doubao_work_profiles", lambda: [])
+    aid = account("doubao", {"cookie": "sessionid=s; uid_tt=u1", "username": "user_VsDVNZo7nE"},
+                  alias="豆包工作（Default）")
+    replay({("POST", D_PROFILE): [d_profile()]})
+    out = client.post(f"/api/accounts/nicknames/refresh?account_id={aid}").json()
+    assert out["after"] == "测飞的企鹅150" and out["saved"] is True
+    assert client.get(f"/api/accounts/{aid}").json()["username"] == "测飞的企鹅150"
+    board = client.get("/api/checkins/daily").json()
+    item = next(x for x in board["items"] if x["account_id"] == aid)
+    assert item["username"] == "测飞的企鹅150" and item["alias"] == "豆包工作（Default）"
+
+
+def test_doubao_identity_prefers_display_name_and_hides_internal_id(monkeypatch):
+    """豆包身份解析：本机配置的显示名优先；存的是内部登录名又没有本机资料时返回空串（回退别名）。"""
+    from app.services import account_identity
+    monkeypatch.setattr(local, "doubao_work_profiles", lambda: ["/fake/profile"])
+    monkeypatch.setattr(local, "read_doubao_work",
+                        lambda p: {"cookie": "uid_tt=abc; sessionid=s", "username": "测飞的企鹅150"})
+    cred = {"cookie": "uid_tt=abc; sessionid=x", "username": "user_VsDVNZo7nE"}
+    assert account_identity.username_of("doubao", json.dumps(cred)) == "测飞的企鹅150"
+    monkeypatch.setattr(local, "doubao_work_profiles", lambda: [])
+    assert account_identity.username_of("doubao", json.dumps(cred)) == ""
+    assert account_identity.username_of("doubao", json.dumps({**cred, "username": "最好的权威157"})) == "最好的权威157"
+
+
+def test_workbuddy_identity_prefers_nickname_over_phone():
+    """WorkBuddy：JWT 里同时有 nickname 和手机号 preferred_username 时显示昵称，不裸显手机号。"""
+    from helpers import jwt
+    from app.services import account_identity
+    token = jwt(nickname="如约而至", preferred_username="15091559294", email="")
+    assert account_identity.username_of("workbuddy", json.dumps({"accessToken": token})) == "如约而至"
+    phone_only = jwt(preferred_username="15700001111", email="")
+    assert account_identity.username_of("workbuddy", json.dumps({"accessToken": phone_only})) == "15700001111"
 
 
 def test_doubao_claim_only_takes_tasks_that_have_a_task_id(replay):

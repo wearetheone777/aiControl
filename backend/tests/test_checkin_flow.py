@@ -14,7 +14,7 @@ import pytest
 from helpers import Fake, demo
 from starlette.testclient import TestClient
 
-from app import db, security
+from app import config, db, security
 from app.adapters import local, qoder
 from app.adapters.factory import get_adapter
 from app.db import init_db, reset_data
@@ -125,6 +125,42 @@ def test_device_already_used_is_terminal_and_not_counted_as_signed(monkeypatch):
     assert cs.run_checkin(account_id)["result"] == "device_rejected"
     assert len(fake.requests) == 4          # 探测、余额、查状态、领取；第二次直接返回，没有再发请求
     assert ledger() == []
+
+
+def test_stale_failure_after_new_credential_is_not_reported_as_today_failure(client, monkeypatch):
+    """换凭据之前留下的当天失败记录：账号概览 / 每日签到看板 / 总览 / 待办都不再算今日失败。"""
+    from app.services import checkin_board
+    fake = Fake({WB_STATUS: [(401, {"code": 12153, "msg": "revoked"})]})
+    route_all(monkeypatch, fake)
+    account_id = add("workbuddy", {**WB, "uid": "u-stale-1234"})
+    assert cs.run_checkin(account_id)["result"] == "no_session"
+
+    # 还没换凭据（credential_issued_at 早于 / 等于记录）：照旧显示今日失败
+    ov = cs.account_overview(account_id)
+    assert ov["today_result"] == "no_session" and ov["today_state"] == "no_session"
+    assert ov["fail_list"] and ov["fail_list"][0]["date"] == config.today().isoformat()
+    board = checkin_board.board()
+    item = next(i for i in board["items"] if i["account_id"] == account_id)
+    assert item["state"] == "failed" and item["result"] == "no_session"
+
+    # 换了新凭据（写入时刻晚于那条失败记录），但当天还没重跑：不再算今日失败，显示「今日未签」
+    db.update("accounts", account_id, {
+        "credential_ref": security.encrypt(json.dumps({**WB, "uid": "u-stale-1234", "accessToken": "fresh"})),
+        "credential_issued_at": "2099-01-01T00:00:00"})
+    ov = cs.account_overview(account_id)
+    assert ov["today_result"] is None and ov["today_state"] == "todo"
+    assert ov["today_state_text"] == "今日未签"
+    assert ov["fail_list"] == []
+    board = checkin_board.board()
+    item = next(i for i in board["items"] if i["account_id"] == account_id)
+    assert item["state"] == "not_run" and item["has_record"] is False
+    assert board["summary"]["failed"] == 0 and board["summary"]["not_run"] >= 1
+
+    dash = client.get("/api/dashboard").json()
+    assert dash["today"]["failed"] == 0
+    todos = client.get("/api/dashboard/todos").json()
+    keys = {i["key"] for i in todos["items"]}
+    assert "checkin_failed" not in keys
 
 
 def test_relogin_after_inactive_allows_same_day_rerun(monkeypatch):

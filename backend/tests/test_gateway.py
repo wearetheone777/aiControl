@@ -329,6 +329,19 @@ def test_key_lifecycle_and_quota():
 
 
 # ---------------------------------------------------------------- 选号与处置
+CA_CRED = {"ak": "AK_CA_1", "sk": "SK_CA_1", "uid": "ca-u-1"}
+
+
+def test_codearts_pool_accepts_ak_sk_credentials_as_candidates():
+    """CodeArts 凭据是 ak/sk 不是 token：候选筛选不能把它当成没凭据（真实 6 个账号曾因此整池为空）。"""
+    good = account(platform="codearts", alias="AK/SK 可用", cred=CA_CRED)
+    no_sk = account(platform="codearts", alias="缺 sk", cred={"ak": "AK_ONLY"})
+    enable()
+    ids = [item["id"] for item in pool.candidates("codearts")]
+    assert good in ids and no_sk not in ids
+    assert pool.pick("codearts")["id"] == good
+
+
 def test_candidates_filter_on_status_balance_cooldown_and_concurrency():
     good = account(alias="可用")
     disabled = account(alias="停用", status="disabled")

@@ -44,6 +44,7 @@ PLATFORMS: dict[str, dict] = {
         "note": "国内版、国际版都有每日签到和成长中心（国际版接口同路径，部分子项不适用）", "local_import": True,
         "validity": {"kind": "month_end", "note": "月底清零（活动另有截止时间时以活动为准）"},
         "login": {"kind": "device", "editions": True,
+                  "qr": True, "qr_hint": "用微信扫码登录国内版：在面板里显示二维码，不打开浏览器；国际版没有配置微信扫码，请用浏览器登录",
                   "hint": "打开 WorkBuddy 登录页，登录后自动读取登录态；国内版、国际版要分别登录。"},
         "fields": [
             {"key": "accessToken", "label": "accessToken", "secret": True, "required": True},
@@ -160,8 +161,9 @@ PLATFORMS: dict[str, dict] = {
     "loomy": {
         "name": "讯飞 Loomy", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
         "note": "Loomy 2.0：积分汇总（永久积分 + 每日赠送积分）与每日签到（+每日积分）；"
-                "签到要安全验证时请到 Loomy 客户端里手动领取",
-        "local_import": False,
+                "签到要安全验证时请到 Loomy 客户端里手动领取；"
+                "可从 magpie 插件的登录态导入（plugin-auth.json 的 loomy 条目）",
+        "local_import": True,
         "fields": [
             {"key": "token", "label": "token（Loomy 客户端会话 token）", "secret": True, "required": True,
              "wide": True},
@@ -246,13 +248,18 @@ PLATFORMS: dict[str, dict] = {
         ],
     },
     "officeace": {
-        "name": "OfficeAce", "verified": True, "tier": "A", "channel": "http", "editions": _CN_READONLY,
-        "note": "只读：订阅积分（总额 / 已用 / 剩余 + 赠送积分包与到期日）与套餐；积分接口挂在 OfficeAce 桌面端本地服务"
-                "（https://127.0.0.1:3004，需要客户端在运行），登录态从 ~/.office-claw/session.cookie 导入；没有每日签到",
+        "name": "OfficeAce", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
+        "note": "华为云 OfficeAce 每日签到（+50「每日签到有礼」）与订阅积分（总额 / 已用 / 剩余 + 赠送积分包与到期日）；"
+                "凭据是华为云 OAuth 临时凭据（与 CodeArts 同一个 IAM 账号，refresh_token 一次性轮换，自动续期）。"
+                "旧的本地只读凭据（oc_sid，从桌面端 ~/.office-claw/session.cookie 导入）仍可查积分，但没有签到",
         "local_import": True,
         "fields": [
-            {"key": "cookie", "label": "Cookie（OfficeAce 本地会话 oc_sid=…）", "secret": True,
-             "required": True, "wide": True},
+            {"key": "cookie", "label": "Cookie（OfficeAce 本地会话 oc_sid=…，仅只读）", "secret": True,
+             "required": False, "wide": True},
+            {"key": "ak", "label": "Access Key（AK，华为云 OAuth 临时凭据）", "secret": True},
+            {"key": "sk", "label": "Secret Key（SK）", "secret": True},
+            {"key": "security_token", "label": "security_token", "secret": True},
+            {"key": "refresh_token", "label": "refresh_token（用于自动续期）", "secret": True},
         ],
     },
     "lingxi": {

@@ -112,15 +112,18 @@ def test_growth_tasks_reports_no_credential_cleanly():
 
 
 # ---------------------------------------------------------------- 适配器：积分构成
-def _pkg(name, code, remain, size, unit="credits", ms=0, expired="", cycle_end="", created=0):
+def _pkg(name, code, remain, size, unit="credits", ms=0, expired="", cycle_end="", created=0, reason=""):
     return {"PackageName": name, "PackageCode": code, "CapacityUnit": unit,
             "CycleCapacitySize": size, "CycleCapacityRemain": remain, "CycleCapacityUsed": max(0, size - remain),
             "CapacitySize": size, "CapacityRemain": remain, "CapacityUsed": max(0, size - remain),
-            "DeductionEndTime": ms, "ExpiredTime": expired, "CycleEndTime": cycle_end, "CreateTime": created}
+            "DeductionEndTime": ms, "ExpiredTime": expired, "CycleEndTime": cycle_end, "CreateTime": created,
+            "DealName": f"deal-{code}",
+            "AccountAttributes": [{"Key": "grantReason", "Value": reason, "Type": 0}]}
 
 
 PACKAGES_BODY = {"code": 0, "msg": "OK", "data": {"Response": {"Data": {"Accounts": [
-    _pkg("Buddy AI个人国内运营裂变包", "TCACA_code_007_a", 62, 100, ms=1798128653000, created=1795536654000),
+    _pkg("Buddy AI个人国内运营裂变包", "TCACA_code_007_a", 62, 100, ms=1798128653000, created=1795536654000,
+         reason="Buddy 加油站签到"),
     _pkg("CodeBuddy 个人体验版", "TCACA_code_001_b", 500, 500, ms=2042659200000),
     _pkg("Buddy AI个人国内运营裂变包", "TCACA_code_007_c", 0, 9, expired="2026-12-22 20:49:01"),
     {"PackageName": "资源点包", "PackageCode": "RES_1", "CapacityUnit": "resources", "CapacitySize": 5,
@@ -141,6 +144,10 @@ def test_package_detail_parses_names_expiry_and_filters_units():
     trial = next(p for p in active if p["name"] == "CodeBuddy 个人体验版")
     assert trial["end_date"] == "2034-09-24" and trial["cycle"] is True and trial["end_estimated"] is False
     assert trial["created_at"] == ""                                      # CreateTime=0 不伪造 1970
+    assert trial["source"] == "" and trial["deal_name"] == "deal-TCACA_code_001_b"
+    reward = next(p for p in active if p["package_code"] == "TCACA_code_007_a")
+    assert reward["source"] == "Buddy 加油站签到" and reward["deal_name"] == "deal-TCACA_code_007_a"
+    assert reward["end_time"] == "2026-12-25 00:10:53"                         # 固定 +08:00，不随机器时区漂
     body = fake.requests[0][4]
     assert b'"ProductCode":"p_tcaca"' in body and b'"PageSize":100' in body
 

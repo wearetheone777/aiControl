@@ -1,6 +1,7 @@
 """千问办公任务中心 API：每日任务完成 / 积分收支记录（可视化页面数据源）。"""
 from __future__ import annotations
 
+from .. import db
 from ..web import ApiError, endpoint, query_int
 from ..services import qwen_tasks
 
@@ -30,3 +31,24 @@ def run_qwen_task_center(request, body: dict):
     units = runner.run_action(account_id, "qwen_tasks", opts, force=True)
     ok = sum(1 for unit in units if unit.get("result") in ("ok", "already"))
     return {"ok": ok > 0, "message": f"千问任务中心：完成 {ok}/{len(units)}", "data": units}
+
+
+@endpoint("/api/qwenwork/task-center/run-all", methods=("POST",))
+def run_qwen_task_center_all(request, body: dict):
+    """对全部千问办公账号依次执行今天任务（每个账号最多 3 个，逐个账号串行）。"""
+    from ..services import runner
+    opts = {key: body[key] for key in ("max_tasks", "min_reward", "mode") if key in body}
+    try:
+        runner.check_action_options("qwen_tasks", opts)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    targets = [row["id"] for row in db.all(
+        "SELECT id FROM accounts WHERE platform = 'qwenwork' AND deleted_at IS NULL ORDER BY id")]
+    units: list[dict] = []
+    for aid in targets:
+        units.extend(runner.run_action(aid, "qwen_tasks", opts, force=True))
+    ok = sum(1 for unit in units if unit.get("result") in ("ok", "already"))
+    failed = len(units) - ok
+    message = f"千问任务中心：{len(targets)} 个账号、{len(units)} 项，完成 {ok}、失败或跳过 {failed}"
+    session_lost = any(unit.get("result") == "no_session" for unit in units)
+    return {"ok": bool(units) and not session_lost, "message": message, "data": units}

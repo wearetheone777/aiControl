@@ -339,7 +339,7 @@ def build(a, dry_run: bool = False):
         return out
 
     def cdp_adapter(spec: dict):
-        out = client_adapters.build(spec, credential=credential, dry_run=dry_run,
+        out = client_adapters.build(spec, credential=credential, dry_run=dry_run, alias=a["alias"],
                              evidence=lambda png, action: evidence.save(png, f"{label}-{action}"),
                              takeover_factory=lambda s: takeover.Takeover(s, restart_running=host.flag("channel_restart")))
         out.channel_key = spec.get("channel") or "cdp"

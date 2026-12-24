@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import random
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from .. import config, db, security
 from ..adapters import registry
@@ -167,13 +167,36 @@ def _stale_terminal(a, existing) -> bool:
     return bool(issued and finished and issued > finished)
 
 
+NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry")
+
+
+def stale_failure(a, existing) -> bool:
+    """当天那条记录是失败类结论、且发生在当前凭据写入之前：换过凭据后旧失败不再算今日失败。
+
+    与 run_checkin 的 _stale_terminal 同口径（旧结论允许当天重跑）；只收失败类结果——
+    inactive / unsupported / no_entry 不是「失败」，诊断面板照原样显示「无可领」。
+    """
+    if existing is None or existing["result"] in ("ok", "already"):
+        return False
+    if existing["result"] in NO_ACTIVITY_RESULTS:
+        return False
+    return _stale_terminal(a, existing)
+
+
 def run_checkin(account_id: int) -> dict:
     """对单个账号执行签到。当天已有终态结果直接返回；否则执行并写入 / 更新当天那一条记录。
 
     同一个账号串行执行：refreshToken 是一次性轮换，并发续期会互相作废。
     """
     with account_lock(account_id):
-        return _run_checkin(account_id)
+        out = _run_checkin(account_id)
+        if out.get("platform") == "qoder" and out.get("code") != "rotation":
+            try:
+                from . import qoder_rotation
+                qoder_rotation.record(account_id, out)
+            except Exception:
+                pass              # 轮换记录是附加信息，失败不影响签到结论
+        return out
 
 
 def _run_checkin(account_id: int) -> dict:
@@ -198,6 +221,16 @@ def _run_checkin(account_id: int) -> dict:
                 "channel": (existing["channel"] if "channel" in existing.keys() else "")
                            or existing_detail.get("channel", "")}
     attempts = (existing["attempts"] or 1) + 1 if existing else 1
+
+    if a["platform"] == "qoder":
+        # F06：国际版每台设备每天限领一个账号——按设备分组、按账号顺序每天轮换，
+        # 没轮到的账号不发请求，只把「今天轮到谁 / 本账号下次哪天」带回去。
+        from . import qoder_rotation
+        decision = qoder_rotation.gate(account_id)
+        if decision.get("applicable") and not decision.get("allowed"):
+            return {**base, "result": "cooldown", "gained_points": 0, "points_before": 0, "points_after": 0,
+                    "message": decision.get("message", ""), "code": "rotation", "attempts": attempts,
+                    "retry_after": int(decision.get("retry_after") or 0)}
 
     adapter = channel_service.build(a, dry_run=config.DRY_RUN)
     started = db.now()
@@ -296,57 +329,119 @@ def _run_checkin(account_id: int) -> dict:
             "streak_source": detail["streak_source"]}
 
 
-def register_expiry(c, account_id: int, detail: dict) -> None:
-    """把平台上报的"即将过期积分"登记进 point_expiries。
+def _expire_text_ok(text: str) -> bool:
+    """到期时间串：YYYY-MM-DD，或带时分秒的 YYYY-MM-DD HH:MM:SS（WorkBuddy 逐包奖励积分）。"""
+    if not isinstance(text, str) or len(text) < 10:
+        return False
+    try:
+        date.fromisoformat(text[:10])
+    except ValueError:
+        return False
+    if len(text) > 10:
+        try:
+            datetime.fromisoformat(text.replace(" ", "T")[:19])
+        except ValueError:
+            return False
+    return True
 
-    两种形状：
-      · 单条 expire_at / expire_points（多数平台只报最近一笔）；
-      · expiries=[{expire_at, points}]（如百度搭子的积分包按过期日合并）：按过期日整体同步，
-        已有日期原地更新分数并保留 notified_flags，不再出现的过期日删掉。
+
+PKG_REF_PREFIX = "pkg:"
+
+
+def _reported_pkg_rows(c, account_id: int) -> dict:
+    """该账号「按到期日同步」那一类的平台上报条目（pkg:<日期>，含旧版本留下的空 ref 单条）。"""
+    return {row["ref_id"]: row for row in c.execute(
+        "SELECT id, ref_id, expire_at, points FROM point_expiries "
+        "WHERE account_id = ? AND source = 'reported' AND (ref_id LIKE 'pkg:%' OR ref_id = '')",
+        (account_id,)).fetchall()}
+
+
+def _expiry_items_of(detail: dict) -> list[dict]:
+    """从适配器 detail 里取「平台上报的即将过期积分」。
+
+    两种形状：expiries=[{expire_at, points, label?}]（积分包按到期日合并）；
+    或 expire_at + expire_points（平台只报最近一笔）。平台只报「最早到期日」而没报分数时
+    （如 CodeArts 的剩余积分整体到期），用 detail 里的余额 points 当作那天到期的分数。
     """
-    items = detail.get("expiries")
-    if isinstance(items, list):
-        existing = {row["expire_at"]: row for row in c.execute(
-            "SELECT id, expire_at, points FROM point_expiries WHERE account_id = ? AND ref_id LIKE 'pkg:%'",
-            (account_id,)).fetchall()}
-        seen = set()
-        for item in items:
+    raw = detail.get("expiries")
+    items: list[dict] = []
+    if isinstance(raw, list):
+        for item in raw:
             if not isinstance(item, dict):
                 continue
-            exp_at = str(item.get("expire_at") or "")
+            exp_at = str(item.get("expire_at") or "").strip()
             try:
                 points = int(item.get("points") or 0)
-                date.fromisoformat(exp_at)
             except (TypeError, ValueError):
                 continue
-            if points <= 0:
+            if points <= 0 or not _expire_text_ok(exp_at):
                 continue
-            seen.add(exp_at)
-            ref = f"pkg:{exp_at}"
-            if exp_at in existing:
-                row = existing[exp_at]
-                if int(row["points"]) != points:
-                    try:
-                        c.execute("UPDATE point_expiries SET points = ? WHERE id = ?", (points, row["id"]))
-                    except Exception:
-                        pass        # 撞上 (account_id, expire_at, points) 唯一约束时保持旧值
-            else:
-                c.execute("INSERT OR IGNORE INTO point_expiries "
-                          "(account_id, points, expire_at, notified_flags, status, source, ref_id) "
-                          "VALUES (?,?,?,'{}','pending','reported',?)", (account_id, points, exp_at, ref))
-        for exp_at, row in existing.items():
-            if exp_at not in seen:
-                c.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
-    exp_at, exp_pts = detail.get("expire_at"), int(detail.get("expire_points", 0) or 0)
-    if not (exp_at and exp_pts > 0):
+            items.append({"expire_at": exp_at, "points": points, "label": str(item.get("label") or "")[:120]})
+    elif raw is None:
+        exp_at = str(detail.get("expire_at") or "").strip()
+        try:
+            points = int(detail.get("expire_points") or 0)
+        except (TypeError, ValueError):
+            points = 0
+        if points <= 0:
+            try:
+                points = int(round(float(detail.get("points") or 0)))
+            except (TypeError, ValueError):
+                points = 0
+        if points > 0 and _expire_text_ok(exp_at):
+            items.append({"expire_at": exp_at, "points": points, "label": str(detail.get("expire_label") or "")[:120]})
+    return items
+
+
+def register_expiry(c, account_id: int, detail: dict) -> None:
+    """把平台上报的「即将过期积分」登记进 point_expiries（按到期日整组同步）。
+
+    detail 里有到期信息（expiries 列表，或 expire_at）时，该账号的平台上报条目以这一次为准：
+      · 同一（到期日）原地更新分数 / 来源标签，保留 notified_flags 与提醒状态；
+      · 不再出现的到期日、旧版本留下的空 ref 单条删掉；
+      · expiries 是空列表 → 平台明确说当前没有到期条目，清掉这类条目。
+    detail 里完全没有到期信息时不动已有条目（避免一次不带明细的签到/领奖调用把到期数据抹掉）。
+    WorkBuddy 逐包（ref='wbpkg:…'）与规则估算（source='rule'）的条目这里不碰。
+    """
+    raw = detail.get("expiries")
+    if raw is not None and not isinstance(raw, list):
+        raw = None
+    has_info = isinstance(raw, list) or bool(str(detail.get("expire_at") or "").strip())
+    if not has_info:
         return
-    try:
-        date.fromisoformat(exp_at)
-    except (TypeError, ValueError):
-        return
-    c.execute("INSERT OR IGNORE INTO point_expiries "
-              "(account_id, points, expire_at, notified_flags, status, source, ref_id) VALUES (?,?,?,'{}','pending','reported','')",
-              (account_id, exp_pts, exp_at))
+    full_sync = isinstance(raw, list)          # 列表形状 = 平台报了全部到期日；单条形状只报最近一笔，不能替平台清别的日期
+    items = _expiry_items_of(detail)
+    grouping: dict[str, dict] = {}
+    for item in items:
+        hit = grouping.setdefault(item["expire_at"], {"points": 0, "label": ""})
+        hit["points"] += item["points"]
+        if item["label"] and not hit["label"]:
+            hit["label"] = item["label"]
+    existing = _reported_pkg_rows(c, account_id)
+    seen = set()
+    for exp_at, item in grouping.items():
+        ref = PKG_REF_PREFIX + exp_at
+        seen.add(ref)
+        row = existing.get(ref)
+        if row:
+            old_label = row["label"] if "label" in row.keys() else ""
+            label = item["label"] or str(old_label or "")
+            if int(row["points"]) != item["points"] or label != str(old_label or ""):
+                try:
+                    c.execute("UPDATE point_expiries SET points = ?, label = ? WHERE id = ?",
+                              (item["points"], label, row["id"]))
+                except Exception:
+                    pass        # 撞上 (account_id, expire_at, points) 唯一约束时保持旧值
+        else:
+            c.execute("INSERT INTO point_expiries "
+                      "(account_id, points, expire_at, notified_flags, status, source, ref_id, label) "
+                      "VALUES (?,?,?,'{}','pending','reported',?,?)",
+                      (account_id, item["points"], exp_at, ref, item["label"]))
+    for ref, row in existing.items():
+        if ref in seen:
+            continue
+        if full_sync or ref == "":             # 整组同步按平台清单删；单条形状只清旧版本的空 ref 单条
+            c.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
 
 
 def _write_record(a, existing, todays: str, started: str, res, detail: dict,
@@ -375,24 +470,36 @@ def expire_level(days_left: int) -> str:
 
 
 def expiry_list() -> list[dict]:
-    """未标记过期的过期积分，附带账号信息、剩余天数与分级。"""
+    """未标记过期的过期积分，附带账号信息、剩余天数与分级。
+
+    expire_at 可能是日期（YYYY-MM-DD，平台只报日期）或带时分秒（YYYY-MM-DD HH:MM:SS，
+    WorkBuddy 逐包「平台奖励积分」）。days_left 按到期日相对今天算；精确到秒的倒计时
+    由 credit_service.expiry_items 按完整时刻算。label 是来源标签（可空）。
+    """
     today = config.today()
     rows = db.all(
-        "SELECT e.id, e.account_id, e.points, e.expire_at, e.notified_flags, e.status, e.source, "
+        "SELECT e.id, e.account_id, e.points, e.expire_at, e.notified_flags, e.status, e.source, e.label, "
         "       a.alias, a.platform "
         "FROM point_expiries e JOIN accounts a ON a.id = e.account_id "
         "WHERE e.status != 'expired' ORDER BY e.expire_at")
     out = []
     for e in rows:
-        days_left = (date.fromisoformat(e["expire_at"]) - today).days
+        exp_text = str(e["expire_at"] or "").strip()
+        try:
+            expires_day = date.fromisoformat(exp_text[:10])
+        except ValueError:
+            continue
+        days_left = (expires_day - today).days
+        source = e["source"] if "source" in e.keys() else "reported"
         out.append({
             "id": e["id"], "account_id": e["account_id"], "alias": e["alias"],
             "platform": e["platform"], "platform_name": registry.platform_name(e["platform"]),
-            "points": e["points"], "expire_at": e["expire_at"], "days_left": days_left,
+            "points": e["points"], "expire_at": exp_text, "days_left": days_left,
+            "precise": len(exp_text) > 10,
+            "label": (e["label"] if "label" in e.keys() else "") or "",
             "level": expire_level(days_left), "notified_flags": db.loads(e["notified_flags"], {}),
             # source=rule 的条目是本机按平台积分时效规则估的，不是平台说的
-            "source": e["source"] if "source" in e.keys() else "reported",
-            "estimated": (e["source"] if "source" in e.keys() else "reported") == "rule",
+            "source": source, "estimated": source == "rule",
             "status": e["status"]})
     return out
 
@@ -496,6 +603,10 @@ def account_overview(account_id: int) -> dict | None:
         "finished_at, channel "
         "FROM checkin_records WHERE account_id = ? ORDER BY checkin_date DESC", (account_id,))
     today_rec = next((r for r in recs if r["checkin_date"] == todays.isoformat()), None)
+    # 换过凭据后，换之前留下的当天失败记录不再算今日失败（显示「今日未签」/待签；记录本身保留在库里）
+    stale_today = bool(today_rec is not None and stale_failure(a, today_rec))
+    if stale_today:
+        today_rec = None
     # F13 七态：今天这条记录（没有就是"今日未签"）换成面板要的状态 + 限流倒计时
     today_detail = db.loads(today_rec["detail_json"], {}) if today_rec else {}
     today_state = result_state.describe(
@@ -570,5 +681,6 @@ def account_overview(account_id: int) -> dict | None:
                          for r in recs if r["result"] == "ok"][:30],
         "fail_list": [{"date": r["checkin_date"], "result": r["result"],
                        "reason": (db.loads(r["detail_json"], {}) or {}).get("failed", [])}
-                      for r in recs if r["result"] in PROBLEM_RESULTS][:30],
+                      for r in recs if r["result"] in PROBLEM_RESULTS
+                      and not (stale_today and r["checkin_date"] == todays.isoformat())][:30],
     }

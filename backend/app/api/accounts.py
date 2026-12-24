@@ -53,6 +53,16 @@ def accounts(request, body: dict):
     if status not in ACCOUNT_STATUSES:
         raise ApiError(422, "status 只能是 active 或 disabled")
     credential = optional_str(body, "credential_ref") or ""
+    if credential:
+        # 手工添加只按身份字段判重（演示凭据 / Cookie 这类相同内容可以是多个账号，不按内容拦）
+        try:
+            cred_obj = json.loads(credential)
+        except ValueError:
+            cred_obj = None
+        duplicate_id = _find_identity_duplicate(platform, cred_obj)
+        if duplicate_id is not None:
+            row = db.one("SELECT alias FROM accounts WHERE id = ?", (duplicate_id,))
+            raise ApiError(409, f"这个账号已经存在：#{duplicate_id}（{row['alias'] if row else ''}），不重复添加")
     extra = {}
     if "group_name" in body:
         extra["group_name"] = _clean_group(body.get("group_name"))
@@ -184,6 +194,57 @@ def _find_credential_duplicate(platform: str, credential_json: str):
     return None
 
 
+# 能唯一认出一个账号的凭据字段（华为云 IAM 账号 id / 千问、Trae、WorkBuddy 的 uid 等）：同平台下相同即同一账号
+_IDENTITY_KEYS = ("uid", "account_id", "accountId")
+
+
+def _credential_identities(cred) -> set[str]:
+    out: set[str] = set()
+    if isinstance(cred, dict):
+        for key in _IDENTITY_KEYS:
+            value = str(cred.get(key) or "").strip()
+            if len(value) >= 8:          # 太短的值（如 "u1"）容易撞，不拿来认账号
+                out.add(value)
+    return out
+
+
+def _find_identity_duplicate(platform: str, cred) -> int | None:
+    """同平台下凭据身份字段（uid / account_id）相同的已有账号 id；没有返回 None。
+
+    凭据内容每次续期都会变（token / refresh_token 轮换），只按内容判重防不住同一个账号再加一次；
+    这里按身份字段认。本地客户端只读账号（如 OfficeAce 的 oc_sid）凭据里没有身份字段，认不出来。
+    """
+    ids = _credential_identities(cred)
+    if not ids:
+        return None
+    for row in db.all(f"SELECT id, credential_ref FROM accounts WHERE platform = ? AND {_NOT_TRASHED} "
+                      "ORDER BY id", (platform,)):
+        if not row["credential_ref"]:
+            continue
+        try:
+            existing = json.loads(security.decrypt(row["credential_ref"]) or "{}")
+        except Exception:
+            continue
+        if ids & _credential_identities(existing):
+            return row["id"]
+    return None
+
+
+def _find_duplicate(platform: str, credential_json: str):
+    """(已存在的账号 id, 说明)；没有重复返回 (None, "")。先比凭据内容，再比身份字段。"""
+    dup = _find_credential_duplicate(platform, credential_json)
+    if dup is not None:
+        return dup, "本机登录态已导入过，跳过"
+    try:
+        cred = json.loads(credential_json)
+    except ValueError:
+        return None, ""
+    dup = _find_identity_duplicate(platform, cred)
+    if dup is not None:
+        return dup, "同一账号已存在，跳过"
+    return None, ""
+
+
 @endpoint("/api/accounts/import-batch", methods=("POST",))
 def import_batch(request, body: dict):
     """P1：批量导入本机发现的多项登录态；{"items": [{"platform","source","alias"?}]}。
@@ -209,13 +270,13 @@ def import_batch(request, body: dict):
             if not source:
                 raise ValueError("缺少来源")
             credential_json, _edition, default_label = local.credential_for(platform, source)
-            duplicate_id = _find_credential_duplicate(platform, credential_json)
+            duplicate_id, duplicate_note = _find_duplicate(platform, credential_json)
             if duplicate_id is not None:
                 row = db.one("SELECT id, alias FROM accounts WHERE id = ?", (duplicate_id,))
                 skipped += 1
                 results.append({"platform": platform, "source": source, "ok": True, "skipped": True,
                                 "account_id": duplicate_id, "alias": row["alias"] if row else "",
-                                "message": "本机登录态已导入过，跳过"})
+                                "message": duplicate_note})
                 continue
             alias = (str(item.get("alias") or "").strip() or default_label)[:40]
             new_id = db.insert("accounts", {
@@ -345,6 +406,19 @@ def account_detail(request, body: dict):
     return account_overview(account_id)
 
 
+@endpoint("/api/accounts/nicknames/refresh", methods=("POST",))
+def refresh_nicknames(request, body: dict):
+    """抓取并保存平台昵称（目前豆包走 /alice/profile/self_brief）；?account_id= 只刷新一个。"""
+    from ..services import nickname_service
+    account_id = query_int(request, "account_id")
+    if account_id is not None:
+        try:
+            return nickname_service.refresh_account(account_id)
+        except LookupError:
+            raise ApiError(404, "账号不存在") from None
+    return nickname_service.sync_all()
+
+
 @endpoint("/api/accounts/{account_id}/probe", methods=("POST",))
 def probe(request, body: dict):
     """测试连接：只读。查登录态和余额，不签到；续期产生的新凭据会写回账号。"""
@@ -403,9 +477,26 @@ def account_campaigns(request, body: dict):
         return {"ok": False, "supported": False,
                 "message": f"{registry.platform_name(row['platform'])} 暂无活动档期接口"}
     try:
-        return method()
+        out = method()
     except Exception as e:
         raise ApiError(502, f"读取活动档期失败：{type(e).__name__}: {e}") from None
+    if row["platform"] == "qoder" and isinstance(out, dict):
+        from ..services import qoder_rotation
+        try:
+            out = {**out, "rotation": qoder_rotation.describe(account_id)}
+        except Exception:
+            pass
+    return out
+
+
+@endpoint("/api/qoder/rotation")
+def qoder_rotation_plan(request, body: dict):
+    """F06：Qoder 国际版多账号按顺序轮换的今日计划（按设备分组，只读）。"""
+    from .. import config
+    from ..services import qoder_rotation
+    day = config.today()
+    return {"ok": True, "day": day.isoformat(), "groups": qoder_rotation.plan(day),
+            "note": qoder_rotation.NOTE}
 
 
 @endpoint("/api/accounts/{account_id}/invites")

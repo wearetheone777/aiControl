@@ -172,7 +172,8 @@ def list_expiries(request, body: dict):
     return [{"id": e["id"], "account_id": e["account_id"], "platform": e["platform_name"],
              "alias": e["alias"], "points": e["points"], "expire_at": e["expire_at"],
              "days_left": e["days_left"], "level": e["level"], "estimated": e["estimated"],
-             "notified_flags": e["notified_flags"], "status": e["status"]}
+             "notified_flags": e["notified_flags"], "status": e["status"],
+             "precise": bool(e.get("precise")), "label": e.get("label") or ""}
             for e in cs.expiry_list()]
 
 
@@ -221,6 +222,17 @@ def credits_balance_history(request, body: dict):
 def credits_expiry_board(request, body: dict):
     """积分到期面板（F129）：今日 / 24 小时 / 3 天 / 7 天 / 30 天概览 + 逐笔清单（平台通道、账号、紧急度、提醒状态）。"""
     return credit_service.expiry_board()
+
+
+@endpoint("/api/credits/expiry-sync", methods=("POST",))
+def credits_expiry_sync(request, body: dict):
+    """把各平台当前的「即将过期积分」同步进 point_expiries（只读上游，不改登录态）。
+
+    WorkBuddy 走逐包接口（精确到秒 + 来源标签），其它平台用余额接口带回的到期日 / 积分包；
+    ?account_id= 可只同步一个账号；返回每个账号的同步结果（ok / synced / error）。
+    """
+    account_id = query_int(request, "account_id")
+    return credit_service.sync_expiries([account_id] if account_id else None)
 
 
 @endpoint("/api/credits/by-platform")

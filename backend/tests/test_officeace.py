@@ -76,7 +76,7 @@ def test_service_down_and_session_expired():
     res = get_adapter("officeace", credential=json.dumps({"cookie": ""})).probe()
     assert (res.result, res.code) == ("failed", "no_credential")
     assert REAL_ADAPTERS["officeace"] is officeace.OfficeAceAdapter
-    assert registry.has_checkin("officeace") is False and registry.PLATFORMS["officeace"]["local_import"] is True
+    assert registry.has_checkin("officeace") is True and registry.PLATFORMS["officeace"]["local_import"] is True
     adapter = oa(Fake({CURRENT: [(200, body())]}))
     assert adapter.checkin().result == "unsupported"
 

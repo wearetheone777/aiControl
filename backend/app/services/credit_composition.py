@@ -75,6 +75,20 @@ def _fetch(row, adapter=None) -> dict:
         end = str(pkg.get("end_date") or "")
         if end and (not group["next_expire"] or end < group["next_expire"]):
             group["next_expire"] = end
+    # 来源标签汇总（WorkBuddy 逐包接口的 grantReason：Buddy 加油站签到 / 成长计划奖励 …）
+    source_groups: dict[str, float] = {}
+    for pkg in packages:
+        remain = float(pkg.get("remain") or 0)
+        if remain <= 0:
+            continue
+        label = str(pkg.get("source") or pkg.get("name") or "未标注来源")
+        source_groups[label] = source_groups.get(label, 0.0) + remain
+    # 把带精确到期时刻与来源标签的逐包积分同步进 point_expiries，让积分到期页 / 积分中心口径一致
+    try:
+        from . import credit_service
+        credit_service.sync_package_expiries(int(row["id"]), packages)
+    except Exception:                                   # noqa: BLE001 - 同步失败不影响积分构成展示
+        pass
     today = config.today()
     exp7 = exp30 = 0.0
     for pkg in packages:
@@ -97,6 +111,8 @@ def _fetch(row, adapter=None) -> dict:
                 active_count=int(data.get("active_count") or 0),
                 packages_total=int(data.get("packages_total") or len(packages)),
                 packages=packages, groups=sorted(groups.values(), key=lambda g: -g["remain"]),
+                sources=sorted(({"label": k, "remain": round(v, 2)} for k, v in source_groups.items()),
+                               key=lambda s: -s["remain"]),
                 expiring_7d=round(exp7, 2), expiring_30d=round(exp30, 2),
                 fetched_at=data.get("fetched_at") or "")
     return item

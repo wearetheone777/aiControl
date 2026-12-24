@@ -40,6 +40,29 @@ DOUBAO_HTML = """<!doctype html><meta charset="utf-8"><title>豆包</title>
 <body style="margin:0"><div style="padding:20px">豆包工作 · 今日签到领 200 额度 · 每日签到卡片，签到后额度当天有效</div>
 <div id="panel" style="margin:20px"><button id="sign" style="width:120px;height:40px"
  onclick="document.getElementById('panel').innerHTML='<div>今日已签到，明天再来</div>'">立即签到</button></div>
+<button id="acct" style="position:fixed;left:8px;bottom:8px;width:200px;height:44px;text-align:left"
+ onclick="toggleMenu()">账号甲<div style="font-size:10px">免费体验</div></button>
+<div id="menu" style="display:none;position:fixed;left:8px;bottom:56px;width:220px;height:220px;background:#fff;border:1px solid #ccc">
+  <div style="height:32px;width:180px" onclick="pick('账号甲')">账号甲</div>
+  <div style="height:32px;width:180px" onclick="pick('账号乙')">账号乙</div>
+  <div style="height:32px;width:180px">添加账号</div>
+  <div style="height:32px;width:180px" onclick="openTask()">免费用豆包工作</div>
+  <div style="height:32px;width:180px">退出登录</div>
+</div>
+<script>
+function toggleMenu(){ var m=document.getElementById('menu'); m.style.display = m.style.display === 'none' ? 'block' : 'none'; }
+function pick(name){ document.getElementById('acct').innerHTML = name + '<div style="font-size:10px">免费体验</div>'; document.getElementById('menu').style.display = 'none'; }
+function openTask(){ window.open('agent-explore.html', '_blank'); document.getElementById('menu').style.display = 'none'; }
+</script>
+</body>"""
+
+AGENT_EXPLORE_HTML = """<!doctype html><meta charset="utf-8"><title>豆包任务</title>
+<body style="margin:0"><div style="padding:20px">免费用豆包工作 · 每日任务</div>
+<div data-reward-code="daily_signin" id="card" style="margin:20px;width:260px;padding:12px;border:1px solid #ccc">
+  <div>每日签到</div>
+  <button id="go" style="width:100px;height:32px"
+   onclick="document.getElementById('card').innerHTML += '<span class=&quot;rewarded-nPpEuG&quot;>已领取</span>'">领取</button>
+</div>
 </body>"""
 
 ASTUDIO_HTML = """<!doctype html><meta charset="utf-8"><title>AS Studio</title>
@@ -125,6 +148,7 @@ def check_pages(exe: str) -> int:
     profile = WORK / "profile"
     fixture = {
         "doubao.html": DOUBAO_HTML,
+        "agent-explore.html": AGENT_EXPLORE_HTML,
         "astudio.html": ASTUDIO_HTML,
         "autoclaw.html": AUTOCLAW_HTML,
     }
@@ -160,6 +184,57 @@ def check_pages(exe: str) -> int:
             after = page.eval(spec["state_js"])
             (ok if isinstance(after, dict) and after.get("signed") is True else bad)(
                 "点「立即签到」后 state_js 回读 signed=true", str(after)[:160])
+        page.close()
+
+        # ---- 豆包：多账号切号 + 任务面板兜底 ----
+        print("== 动态：豆包多账号切号与任务面板兜底 ==", flush=True)
+        spec = load_spec("doubao")
+        page = new_page(port, (WORK / "doubao.html").as_uri())
+        page.viewport(1208, 777)
+        btn = page.eval(spec["accounts"]["button_js"])
+        found_btn = isinstance(btn, dict) and isinstance(btn.get("x"), (int, float)) and btn.get("name") == "账号甲"
+        (ok if found_btn else bad)("button_js 找到左下角账号按钮（账号甲）", str(btn)[:120])
+        if found_btn:
+            page.click(btn["x"], btn["y"])
+            time.sleep(0.3)
+            state = page.eval(spec["accounts"]["popover_js"])
+            listed = isinstance(state, dict) and state.get("open") and set(state.get("names") or []) >= {"账号甲", "账号乙"} \
+                and state.get("current") == "账号甲"
+            (ok if listed else bad)("popover_js 读到账号列表与当前账号", str(state)[:160])
+            click_js = spec["accounts"]["click_js"].replace("__TARGET__", json.dumps("账号乙", ensure_ascii=False))
+            box = page.eval(click_js)
+            if isinstance(box, dict):
+                page.click(box["x"], box["y"])
+            time.sleep(0.3)
+            name = (page.eval(spec["accounts"]["button_js"]) or {}).get("name")
+            (ok if name == "账号乙" else bad)("click_js 点中「账号乙」后当前账号切换", str(name))
+            state2 = page.eval(spec["accounts"]["popover_js"])
+            if not (isinstance(state2, dict) and state2.get("open")):
+                again = page.eval(spec["accounts"]["button_js"])
+                if isinstance(again, dict):
+                    page.click(again["x"], again["y"])
+                    time.sleep(0.3)
+            clicked = page.click_text(["免费用豆包工作"])
+            (ok if clicked else bad)("账号菜单里点得到「免费用豆包工作」入口", str(clicked))
+            wait_until(lambda: cdp.pick_page(cdp.targets(port), "agent-explore") is not None, 10.0, 0.3)
+            target = cdp.pick_page(cdp.targets(port), "agent-explore")
+            if target is None:
+                bad("点击后打开了任务面板页面（agent-explore）")
+            else:
+                ok("点击后打开了任务面板页面（agent-explore）")
+                panel = cdp.Page(target["webSocketDebuggerUrl"])
+                panel.wait_for("document.readyState === 'complete'", 10.0, 0.2)
+                card = panel.eval(spec["fallback"]["card_state_js"])
+                good = isinstance(card, dict) and card.get("found") is True and card.get("done") is False \
+                    and isinstance(card.get("btn"), dict)
+                (ok if good else bad)("card_state_js 找到「每日签到」卡片与按钮", str(card)[:160])
+                if good:
+                    panel.click(card["btn"]["x"], card["btn"]["y"])
+                    wait_until(lambda: (panel.eval(spec["fallback"]["card_state_js"]) or {}).get("done") is True, 5.0, 0.2)
+                    after_card = panel.eval(spec["fallback"]["card_state_js"])
+                    (ok if isinstance(after_card, dict) and after_card.get("done") is True else bad)(
+                        "点卡片按钮后 card_state_js 回读 done=true", str(after_card)[:160])
+                panel.close()
         page.close()
 
         # ---- AS Studio：账号菜单读余额 ----

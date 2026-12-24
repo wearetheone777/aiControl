@@ -448,9 +448,12 @@ class TraeAdapter(HttpAdapter):
         return AdapterResult(result="no_session", session_valid=False, code=str(code or ""),
                              message=f"登录态失效或 token 无效{hint}，请在 Trae 客户端重新登录后更新凭据，或用浏览器登录")
 
+    INT_POSTURE = "Trae 国际版没有每日签到活动，余额接口也未实装（国际站接口路径与国内版不同，已停止向国内路径发请求）；账号只保留记录"
+
     def _probe(self) -> AdapterResult:
         if self.intl:
-            return AdapterResult(result="failed", code="intl", message="Trae 国际版没有签到活动，登录与余额接口尚未实装")
+            # 国际版（host *.trae.ai / edition=intl）不套用国内站接口：探测也不发请求，如实说明
+            return AdapterResult(result="unsupported", code="intl", message=self.INT_POSTURE)
         status = self._live_status()
         if self._auth_failed(status):
             return self._no_session(status.code or status.http)
@@ -523,6 +526,9 @@ class TraeAdapter(HttpAdapter):
         return AdapterResult(result="failed", code=str(code), message=f"签到失败：code={code} {reply.error(120)}")
 
     def _balance(self) -> AdapterResult:
+        if self.intl:
+            # 国内站的余额路径在 growsg-normal.trae.ai 上回 404（#31 实测）：国际版不发请求，给出明确说明
+            return AdapterResult(result="unsupported", code="intl", message=self.INT_POSTURE)
         reply = self.send("POST", self.host + ENTITLE_PATH, self._headers(), {"require_usage": True})
         points = _balance_points(reply) if reply.ok else None
         if points is None:

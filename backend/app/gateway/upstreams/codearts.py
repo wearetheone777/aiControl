@@ -23,7 +23,7 @@ import time
 import uuid
 from urllib.parse import quote, urlsplit
 
-from .base import Prepared, StreamParser, UpstreamError, load_common, register
+from .base import Prepared, StreamParser, UpstreamError, credential_of, load_common, register
 
 HOST = "snap-access.cn-north-4.myhuaweicloud.com"
 CHAT_PATH = "/api/v2/chat/completions"
@@ -132,6 +132,14 @@ class CodeArtsUpstream:
     label = "CodeArts"
     verified = False
     account_sessions = ACCOUNT_SESSIONS
+
+    @staticmethod
+    def has_credentials(account_row) -> bool:
+        """候选筛选看 ak 与 sk（凭据里没有 token 字段）；OAuth 临时凭据另带 security_token。"""
+        cred = credential_of(account_row)
+        ak = str(cred.get("ak") or cred.get("access_key_id") or cred.get("accessKeyId") or "").strip()
+        sk = str(cred.get("sk") or cred.get("secret_access_key") or cred.get("secretAccessKey") or "").strip()
+        return bool(ak and sk)
 
     @staticmethod
     def load(account_row):

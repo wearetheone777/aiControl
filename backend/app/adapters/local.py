@@ -49,7 +49,7 @@ class LocalImportError(Exception):
 
 
 PLATFORMS = ("trae", "workbuddy", "qoder", "badazi", "doubao", "youdao", "minimax", "qwenwork", "xiaohuanxiong",
-             "officeace")
+             "officeace", "loomy")
 DUMATE_COOKIE_HOST = "console.bce.baidu.com"
 DUMATE_CSRF_COOKIE = "bce-user-info"
 
@@ -793,6 +793,12 @@ def _doubao_work_info_cache(user_data: Path) -> dict[str, dict]:
     return out
 
 
+def doubao_internal_username(value: str) -> bool:
+    """豆包内部登录名（user_VsDVNZo7nE 这类 / 纯数字）不是可读昵称：不能当账号名保存或展示。"""
+    text = str(value or "").strip()
+    return bool(text) and (text.lower().startswith("user_") or text.isdigit())
+
+
 def doubao_work_profiles() -> list[Path]:
     """本机豆包工作客户端的账号配置目录（Default / Profile 2 …），每个目录下 Network/Cookies。"""
     out: list[Path] = []
@@ -1002,8 +1008,9 @@ def read_doubao_work(profile_dir: Path) -> dict:
     account = doubao_work_account(profile_dir)
     label = account["display_name"] or profile_dir.name
     cred = {"cookie": header, "edition": "cn", "_label": f"豆包工作（{label}）"}
+    # 昵称优先；登录名是 user_xxx / 纯数字（豆包内部 ID）时宁可不存，绝不拿内部 ID 当账号名
     username = account["display_name"] or account["user_name"]
-    if username:
+    if username and not doubao_internal_username(username):
         cred["username"] = username
     note = [f"配置 {profile_dir.name}"]
     if account["user_id"]:
@@ -1018,9 +1025,10 @@ def read_doubao_work(profile_dir: Path) -> dict:
 
 
 def doubao_work_username(profile_dir: Path) -> str:
-    """豆包工作客户端这个配置的账号名（显示名优先，其次登录名），只读。"""
+    """豆包工作客户端这个配置的账号名（显示名优先，其次非内部登录名），只读。"""
     account = doubao_work_account(profile_dir)
-    return account["display_name"] or account["user_name"]
+    name = account["display_name"] or account["user_name"]
+    return "" if doubao_internal_username(name) else name
 
 
 # ---------------------------------------------------------------- 有道 LobsterAI
@@ -1302,6 +1310,54 @@ def read_officeace_session(path: Path | None = None) -> dict:
     return cred
 
 
+# ---------------------------------------------------------------- 讯飞 Loomy（magpie plugin-auth 登录态）
+def _magpie_auth_path() -> Path:
+    from . import magpie_bridge
+    return magpie_bridge.auth_path()
+
+
+def _loomy_label(entry: dict, key: str) -> str:
+    phone = str(entry.get("phone") or "").strip()
+    if phone:
+        masked = phone[:3] + "****" + phone[-4:] if len(phone) >= 8 else "****"
+        return f"讯飞 Loomy {masked}"
+    return "讯飞 Loomy" if key == "loomy" else f"讯飞 Loomy（{key.split('#', 1)[-1]}）"
+
+
+def loomy_magpie_keys() -> list[str]:
+    """magpie plugin-auth.json 里的 Loomy 登录态条目（loomy / loomy#xxxxx）。文件不在时返回空。"""
+    try:
+        data = _read_json(_magpie_auth_path())
+    except LocalImportError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    return sorted(k for k in data if k == "loomy" or k.startswith("loomy#"))
+
+
+def read_loomy_magpie(key: str) -> dict:
+    """把 magpie 的 Loomy 登录态转成适配器凭据（token = 条目的 access，webSession 一并带上）。"""
+    data = _read_json(_magpie_auth_path())
+    entry = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(entry, dict):
+        raise LocalImportError("magpie 的 plugin-auth.json 里没有这条 Loomy 登录态（可能已退出或文件被改写）")
+    token = str(entry.get("access") or "").strip()
+    if not token:
+        raise LocalImportError("magpie 的 Loomy 登录态里没有访问令牌，请在 Loomy 客户端重新登录后同步")
+    cred = {"token": token}
+    if web := str(entry.get("webSession") or "").strip():
+        cred["webSession"] = web
+    uid = entry.get("uid") or entry.get("userId")
+    if uid:
+        cred["uid"] = str(uid)
+    if entry.get("accountId"):
+        cred["accountId"] = str(entry["accountId"])
+    cred["source"] = f"magpie:{key}"
+    cred["_label"] = _loomy_label(entry, key)
+    return cred
+
+
+
 def _candidates(platform: str) -> list[tuple]:
     """(版本, 显示名, 来源标识, 读取函数)。来源标识用于导入时按同一个文件再读一遍。"""
     if platform == "trae":
@@ -1357,6 +1413,12 @@ def _candidates(platform: str) -> list[tuple]:
     if platform == "officeace":
         session = _officeace_session_file()
         return [("cn", "OfficeAce（桌面客户端）", str(session), read_officeace_session)] if session.is_file() else []
+    if platform == "loomy":
+        # Loomy 没有公开的客户端凭据文件：登录态由 magpie 插件保存（plugin-auth.json 的 loomy 条目）
+        path = _magpie_auth_path()
+        return [("cn", "讯飞 Loomy（magpie 登录态）", f"{path}#{key}",
+                 (lambda key=key: read_loomy_magpie(key)))
+                for key in loomy_magpie_keys()]
     raise LocalImportError(f"{platform} 不支持从本机客户端导入")
 
 

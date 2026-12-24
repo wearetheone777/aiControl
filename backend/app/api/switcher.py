@@ -44,11 +44,18 @@ def clients(request, body: dict):
             # 客户端内可切的账号：百度搭子读它自己的账号档案；Trae / WorkBuddy 读客户端里的
             # 登录记录与多账号数据（自动识别，不用手工建档也能直接点「切换」）
             item["profiles"] = identity.profiles_of(spec) or auto.discover(key, spec)
+            item["marker"] = profiles.get_current(key)
+            item["slots"] = sync.slots(key)
+            # 面板账号列表只认这一份：同一个 uid 在 profiles 与 slots 里各出现一次时按 uid 合成
+            # 一行（昵称 / 当前登录 / 登录态与快照 / 保存时间 / 绑定 / 切换入口），不再重复显示
+            item["accounts"] = auto.merge_accounts(key, spec, live, item["profiles"], item["slots"],
+                                                   marker=item["marker"])
         else:
             item["current"] = {"uid": "", "logged_in": False, "message": "客户端未安装"}
             item["profiles"] = []
-        item["marker"] = profiles.get_current(key)
-        item["slots"] = sync.slots(key)
+            item["marker"] = profiles.get_current(key)
+            item["slots"] = sync.slots(key)
+            item["accounts"] = []
         out.append(item)
     return {"supported": True, "clients": sorted(out, key=lambda c: c["key"])}
 

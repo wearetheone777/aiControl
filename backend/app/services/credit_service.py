@@ -397,11 +397,31 @@ def _notify_kind(flags) -> str:
     return ""
 
 
+def _expire_end(text: str) -> tuple[datetime | None, bool]:
+    """到期串 → (精确结束时刻, 是否带时分秒)。
+
+    带时分秒（WorkBuddy 逐包「平台奖励积分」，本地 +08:00 墙钟）按精确时刻；
+    只有日期（多数平台）按到期日当天 23:59:59 结束估算。
+    """
+    text = str(text or "").strip()
+    if len(text) > 10:
+        try:
+            return datetime.fromisoformat(text.replace(" ", "T")[:19]), True
+        except ValueError:
+            return None, False
+    try:
+        day = date.fromisoformat(text[:10])
+    except ValueError:
+        return None, False
+    return datetime.combine(day, time(23, 59, 59)), False
+
+
 def expiry_items(include_demo: bool = False) -> list[dict]:
     """到期清单（逐笔），带面板要的平台通道、账号、紧急度、剩余时间与提醒状态。
 
-    expire_at 是日期（平台只报日期、没有时分秒）：剩余时间按到期日当天 23:59:59 结束算，
-    end_at / seconds_left 是「估算到当天结束」的倒计时口径，界面要如实写出来。
+    expire_at 有两种：带时分秒的（平台逐包上报的精确到期时刻，如 WorkBuddy 平台奖励积分）
+    按精确时刻算倒计时；只有日期的剩余时间按到期日当天 23:59:59 结束估算。
+    label 是来源标签（如「Buddy 加油站签到 / 成长计划奖励」），没有则为空串。
     默认口径与积分中心 / 分平台汇总一致：回收站与演示账号（mock 凭据）不计。
     """
     from . import checkin_service as cs      # 过期清单在那边（见 _expiry_items 的说明）
@@ -417,8 +437,9 @@ def expiry_items(include_demo: bool = False) -> list[dict]:
         a = rows.get(aid)
         if a is None or (aid in demo and not include_demo):
             continue
-        day = date.fromisoformat(e["expire_at"])
-        end = datetime.combine(day, time(23, 59, 59))
+        end, precise = _expire_end(e["expire_at"])
+        if end is None:
+            continue
         days_left = int(e["days_left"])
         flags = e.get("notified_flags") or {}
         out.append({
@@ -430,6 +451,7 @@ def expiry_items(include_demo: bool = False) -> list[dict]:
             "seconds_left": int((end - now).total_seconds()),
             "days_left": days_left, "level": e["level"],
             "bucket": _expiry_bucket(days_left),
+            "precise": precise, "label": e.get("label") or "",
             "source": "rule" if e["estimated"] else "reported",
             "estimated": bool(e["estimated"]),
             "notified_flags": flags, "notified": bool(flags), "notify_kind": _notify_kind(flags),
@@ -471,16 +493,184 @@ def expiry_board() -> dict:
     }
     levels = [{"key": key, **_bucket_stat([x for x in items if x["bucket"] == key])}
               for key in ("overdue", "today", "d3", "d7", "d30", "later")]
-    ordered = sorted(upcoming, key=lambda x: (x["expire_at"], -x["points"], x["account_id"]))
+    ordered = sorted(upcoming, key=lambda x: (x["end_at"], -x["points"], x["account_id"]))
     nxt = ordered[0] if ordered else None
     if nxt:
         nxt = {k: nxt[k] for k in ("id", "account_id", "alias", "platform", "platform_key",
-                                   "points", "expire_at", "days_left", "end_at", "seconds_left")}
+                                   "points", "expire_at", "days_left", "end_at", "seconds_left",
+                                   "precise", "label")}
     return {
         "generated_at": now.isoformat(timespec="seconds"), "today": now.date().isoformat(),
         "total": _bucket_stat(items), "buckets": buckets, "levels": levels,
         "next": nxt, "items": items,
     }
+
+
+WB_PKG_REF_PREFIX = "wbpkg:"
+
+
+def _pkg_ref(pkg: dict) -> str:
+    """逐包同步的幂等键：优先用包流水号 DealName，没有就用包号 + 发放时刻。"""
+    deal = str(pkg.get("deal_name") or "").strip()
+    if deal:
+        return WB_PKG_REF_PREFIX + deal
+    code = str(pkg.get("package_code") or pkg.get("name") or "pkg").strip()
+    when = str(pkg.get("created_at") or pkg.get("end_time") or "").strip()
+    return f"{WB_PKG_REF_PREFIX}{code}@{when}"
+
+
+def sync_package_expiries(account_id: int, packages: list[dict]) -> dict:
+    """把逐包积分（带精确到期时刻 + 来源标签）同步进 point_expiries（source='reported'）。
+
+    只同步「还有剩余」且带精确 end_time（YYYY-MM-DD HH:MM:SS）的包：每个包一条
+    （ref_id = wbpkg:<DealName>），同一账号下次同步原地更新剩余 / 到期 / 来源标签，
+    不再出现（已用完 / 已过期）的包对应条目删掉。其它平台的 reported / rule 条目与 ref_id 前缀不受影响。
+    """
+    items = []
+    for pkg in packages if isinstance(packages, list) else []:
+        if not isinstance(pkg, dict):
+            continue
+        try:
+            points = int(round(float(pkg.get("remain") or 0)))
+        except (TypeError, ValueError):
+            continue
+        end_time = str(pkg.get("end_time") or "").strip()
+        end, precise = _expire_end(end_time)
+        if points <= 0 or pkg.get("status") == "exhausted" or not precise or end is None:
+            continue
+        label = str(pkg.get("source") or pkg.get("name") or "")[:120]
+        items.append({"ref": _pkg_ref(pkg), "points": points, "expire_at": end_time, "label": label})
+    existing = {row["ref_id"]: row for row in db.all(
+        "SELECT * FROM point_expiries WHERE account_id = ? AND ref_id LIKE ?",
+        (account_id, WB_PKG_REF_PREFIX + "%"))}
+    seen, inserted, updated, removed = set(), 0, 0, 0
+    with db.tx() as c:
+        for it in items:
+            seen.add(it["ref"])
+            row = existing.get(it["ref"])
+            if row:
+                old_label = row["label"] if "label" in row.keys() else ""
+                if (int(row["points"]) != it["points"] or str(row["expire_at"]) != it["expire_at"]
+                        or str(old_label or "") != it["label"]):
+                    try:
+                        c.execute("UPDATE point_expiries SET points = ?, expire_at = ?, label = ? WHERE id = ?",
+                                  (it["points"], it["expire_at"], it["label"], row["id"]))
+                        updated += 1
+                    except Exception:               # 撞上 (account_id, expire_at, points) 唯一约束时跳过
+                        pass
+            else:
+                try:
+                    c.execute("INSERT INTO point_expiries "
+                              "(account_id, points, expire_at, notified_flags, status, source, ref_id, label) "
+                              "VALUES (?,?,?,'{}','pending','reported',?,?)",
+                              (account_id, it["points"], it["expire_at"], it["ref"], it["label"]))
+                    inserted += 1
+                except Exception:
+                    pass
+        for ref, row in existing.items():
+            if ref not in seen:
+                c.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
+                removed += 1
+    return {"account_id": int(account_id), "synced": len(items), "inserted": inserted,
+            "updated": updated, "removed": removed}
+
+
+def sync_workbuddy_expiries(account_id: int | None = None) -> dict:
+    """拉取 WorkBuddy 逐包积分接口，把「平台奖励积分」的精确到期时刻 + 来源标签写进 point_expiries。
+
+    只读上游（不领取、不消耗）；单个账号失败不影响其它账号；演示账号跳过。
+    account_id 给了就只同步那个账号。
+    """
+    from . import channel_service, maintenance
+    rows = db.all("SELECT * FROM accounts WHERE platform = 'workbuddy' AND status = 'active' ORDER BY id")
+    if account_id:
+        rows = [row for row in rows if int(row["id"]) == int(account_id)]
+    out = []
+    for row in rows:
+        if maintenance.is_demo_account(row):
+            continue
+        item = {"account_id": int(row["id"]), "alias": row["alias"] or f"#{row['id']}"}
+        try:
+            adapter = channel_service.http_adapter(row)
+            fn = getattr(adapter, "package_detail", None)
+            data = fn() if callable(fn) else None
+        except Exception as e:                          # noqa: BLE001 - 单账号失败不影响其它账号
+            item.update(ok=False, error=f"{type(e).__name__}: {e}")
+            out.append(item)
+            continue
+        if not isinstance(data, dict) or not data.get("ok"):
+            data = data if isinstance(data, dict) else {}
+            item.update(ok=False, code=data.get("code", ""), error=data.get("error") or "读取逐包积分失败")
+            out.append(item)
+            continue
+        res = sync_package_expiries(int(row["id"]), data.get("packages") or [])
+        try:
+            remain = float(data.get("remain")) if data.get("remain") is not None else None
+        except (TypeError, ValueError):
+            remain = None
+        item.update(ok=True, **res, fetched_at=data.get("fetched_at") or "", balance=remain)
+        out.append(item)
+    return {"ok": True, "accounts": out, "synced": sum(int(x.get("synced") or 0) for x in out),
+            "ok_accounts": sum(1 for x in out if x.get("ok"))}
+
+
+def sync_expiries(account_ids: list[int] | None = None) -> dict:
+    """把各平台当前的「即将过期积分」重新同步进 point_expiries（只读平台，不改登录态）。
+
+    WorkBuddy 走逐包接口（精确到秒 + 来源标签）；其它平台用 balance() 带回的 expiries / expire_at；
+    平台这次没给到期信息的账号保持原样，不猜。顺手刷新当天余额快照（分平台汇总与到期页同一时刻一致），
+    并清掉「平台已上报」之后残留的规则估算条目，避免估算与实测混算。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from . import channel_service, maintenance
+    from . import checkin_service as cs
+    rows = db.all("SELECT * FROM accounts WHERE status = 'active' ORDER BY id")
+    if account_ids:
+        wanted = {int(x) for x in account_ids}
+        rows = [row for row in rows if int(row["id"]) in wanted]
+
+    def one(row):
+        aid = int(row["id"])
+        if maintenance.is_demo_account(row):
+            return None
+        item = {"account_id": aid, "alias": row["alias"] or f"#{aid}", "platform": row["platform"]}
+        balance = None
+        if row["platform"] == "workbuddy":
+            res = sync_workbuddy_expiries(aid)
+            inner = (res.get("accounts") or [{}])[0]
+            for key in ("ok", "synced", "inserted", "updated", "removed", "error", "code"):
+                if inner.get(key) is not None:
+                    item[key] = inner.get(key)
+            balance = inner.get("balance")
+        else:
+            try:
+                adapter = channel_service.http_adapter(row)
+                result = adapter.balance()
+            except Exception as e:                      # noqa: BLE001 - 单账号失败不影响其它账号
+                item.update(ok=False, error=f"{type(e).__name__}: {e}")
+                return item
+            if result.result != "ok":
+                item.update(ok=False, code=result.code or result.result,
+                            error=result.message or "读取余额失败")
+                return item
+            detail = result.detail or {}
+            balance = result.points_after if result.points_after is not None else detail.get("points")
+            raw = detail.get("expiries")
+            count = len(raw) if isinstance(raw, list) else (1 if detail.get("expire_at") else 0)
+            with db.tx() as c:
+                cs.register_expiry(c, aid, detail)
+            item.update(ok=True, synced=count)
+        if balance is not None:
+            snapshot(aid, balance, "reported")
+        apply_expiry_rules(aid)
+        return item
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        out = [x for x in pool.map(one, rows) if x]
+    out.sort(key=lambda x: x["account_id"])
+    return {"ok": True, "accounts": out, "total": len(out),
+            "synced": sum(int(x.get("synced") or 0) for x in out if x.get("ok")),
+            "ok_accounts": sum(1 for x in out if x.get("ok"))}
 
 
 def rule_for(platform: str) -> dict | None:
@@ -595,19 +785,25 @@ def todos() -> dict:
             active_accounts, "tasks")
     ran = any((t["last_run"] or "")[:10] == today for t in checkin_tasks)
     due = any((t["next_run"] or "") <= now for t in checkin_tasks if t["next_run"])
+    from . import checkin_service as cs_today      # 换凭据前的旧失败不算今日结论，与账号概览同口径
+    recs_today = [r for r in db.all(
+        "SELECT r.account_id, r.result, r.finished_at, a.credential_issued_at FROM checkin_records r "
+        "JOIN accounts a ON a.id = r.account_id WHERE r.checkin_date = ?", (today,))
+        if not cs_today.stale_failure(r, r)]
     if checkin_tasks and (ran or due):
-        rows = db.all(
-            "SELECT a.id, a.alias FROM accounts a LEFT JOIN checkin_records r "
-            "  ON r.account_id = a.id AND r.checkin_date = ? "
-            "WHERE a.status = 'active' AND r.account_id IS NULL ORDER BY a.id", (today,))
+        concluded = {int(r["account_id"]) for r in recs_today}
+        rows = [a for a in db.all("SELECT id, alias FROM accounts WHERE status = 'active' ORDER BY id")
+                if int(a["id"]) not in concluded]
         if rows:
             add("not_run", "warn", f"{len(rows)} 个账号今天还没有签到结论",
                 "、".join(r["alias"] for r in rows[:3]) + ("等" if len(rows) > 3 else "") + "：可以手动跑一次签到",
                 len(rows), "dashboard", "checkin")
 
-    bad = db.all(
-        "SELECT r.result, COUNT(*) AS n FROM checkin_records r WHERE r.checkin_date = ? "
-        "AND r.result NOT IN ('ok', 'already', 'no_entry', 'cooldown') GROUP BY r.result", (today,))
+    kinds_count: dict[str, int] = {}
+    for r in recs_today:
+        if r["result"] not in ("ok", "already", "no_entry", "cooldown"):
+            kinds_count[r["result"]] = kinds_count.get(r["result"], 0) + 1
+    bad = [{"result": k, "n": n} for k, n in sorted(kinds_count.items())]
     failed = sum(int(r["n"]) for r in bad)
     if failed:
         kinds = "、".join(f"{r['result']} {r['n']}" for r in bad)

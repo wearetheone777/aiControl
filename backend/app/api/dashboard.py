@@ -16,7 +16,11 @@ from ..web import endpoint
 def dashboard(request, body: dict):
     today = config.today()
     todays = today.isoformat()
-    recs = db.all("SELECT result, gained_points FROM checkin_records WHERE checkin_date = ?", (todays,))
+    # 换过凭据后，换之前留下的当天失败记录不算今日失败（与账号概览 / 签到看板同口径）
+    recs = [r for r in db.all(
+        "SELECT r.result, r.gained_points, r.finished_at, a.credential_issued_at FROM checkin_records r "
+        "LEFT JOIN accounts a ON a.id = r.account_id WHERE r.checkin_date = ?", (todays,))
+        if not cs.stale_failure(r, r)]
     today_points = db.scalar(
         "SELECT COALESCE(SUM(change), 0) FROM point_ledgers WHERE substr(ts, 1, 10) = ?", (todays,)) or 0
 

@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import re
+import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote, unquote, urlencode
@@ -74,6 +75,26 @@ def _day_of(value) -> str:
 
 def _is_redirect(status: int) -> bool:
     return 300 <= status < 400
+
+
+def _expire_ms(value) -> float | None:
+    """批次到期时间 → 毫秒时间戳；认 ISO（Z / 偏移）与 'YYYY-MM-DD HH:MM:SS'（无时区按北京时间）。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text.replace(" ", "T"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=8)))
+    return dt.timestamp() * 1000
+
+
+def _ms_day(ms: float) -> str:
+    return datetime.fromtimestamp(ms / 1000, timezone(timedelta(hours=8))).date().isoformat()
 
 
 class SessionQuotaAdapter(HttpAdapter):
@@ -683,6 +704,20 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
     WINTER_CODE = "2026-winter"
     WINTER_CASE_PATH = "/api/web/office/v3/activity_cases"
     COMMUNITY_MAX_WRITES = 20          # 单次运行默认写请求上限（同意 1 + 补签 2 + 奖励 4 + 转盘 10）
+    # 积分任务状态（「赚取积分」页 /events/tasks 的数据源，2026-12-24 实机抓包核对）：
+    # GET /api/web/points/v1/tasks → data.{new_user_task_states, invitee_task_states, invite}
+    TASK_STATES_PATH = "/api/web/points/v1/tasks"
+    # 活动页文案与奖励（tasks 页面 chunk page-001fedfd4e35e1ef.js 的 f 表：新人任务注册 / 桌面 / 移动各 3000、
+    # 7 日活跃 1000、首次付费 2000）
+    NEWCOMER_TASK_META = (
+        ("register_pack", "新人注册礼包", 3000),
+        ("desktop_login", "首次登录桌面端", 3000),
+        ("mobile_login", "首次登录移动端", 3000),
+    )
+    INVITEE_TASK_META = (
+        ("active_7d", "7 日活跃 3 天", 1000),
+        ("first_payment", "30 日内首次付费", 2000),
+    )
 
     def prepare(self) -> None:
         super().prepare()
@@ -800,6 +835,81 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         return AdapterResult(result="ok", message=f"登录态正常{('（' + name + '）') if name else ''}",
                              detail={"uid": str(uid), "username": name})
 
+    BILLS_PATH = "/api/web/points/v2/bills?type=income&paging.limit=100"
+    BILLS_MAX_PAGES = 5
+
+    def _income_bills(self) -> list[dict] | None:
+        """积分发放批次（只读）：GET /api/web/points/v2/bills?type=income&paging.limit=100[&cursor=…]，最多 5 页。
+
+        和小浣熊桌面端 / magpie raccoon 插件同一个接口（v1/bills 对 oauth 会话回 403）。
+        读失败返回 None（不挂到期信息，不动已有条目）。
+        """
+        items: list[dict] = []
+        cursor, seen = "", set()
+        for _ in range(self.BILLS_MAX_PAGES):
+            path = self.BILLS_PATH + (f"&cursor={cursor}" if cursor else "")
+            try:
+                data, error, lost, _code = self._fetch(path)
+            except Exception:                            # noqa: BLE001 - 账单读不到就不挂到期，不影响余额
+                return items or None
+            if lost or error or not isinstance(data, dict) or not isinstance(data.get("items"), list):
+                return items or None
+            items.extend(x for x in data["items"] if isinstance(x, dict))
+            nxt = data.get("next_cursor")
+            if nxt is None and isinstance(data.get("paging"), dict):
+                nxt = data["paging"].get("next_cursor")
+            nxt = "" if nxt is None else str(nxt)
+            if not nxt or not data["items"] or nxt in seen:
+                break
+            seen.add(nxt)
+            cursor = nxt
+        return items
+
+    @staticmethod
+    def _bill_expiries(bills: list[dict], balance: float, daily: float | None = None) -> list[dict]:
+        """把余额摊到仍在有效期内的积分批次上，给出每个到期日还剩多少积分。
+
+        口径同 magpie raccoon 插件的 heldByGrants：花费先耗掉最早到期的批次，余额落在到期最晚的批次上
+        （每批最多压它的面值）。平台报了每日积分池（daily_points）时，每日批次只分这个池子的余额、
+        奖励/加油包批次分其余的（每日 300 × 7 天共享当天还剩多少，少掉的是已经花掉的）。
+        已过期 / 没有到期时间的批次跳过；余额超出所有批次的部分不挂日期，不猜。
+        """
+        now_ms = time.time() * 1000
+        daily_grants: list[tuple[float, int]] = []
+        other_grants: list[tuple[float, int]] = []
+        for bill in bills:
+            try:
+                pts = int(float(bill.get("points") or 0))
+            except (TypeError, ValueError):
+                continue
+            exp_ms = _expire_ms(bill.get("expire_at"))
+            if pts <= 0 or exp_ms is None or exp_ms <= now_ms:
+                continue
+            if str(bill.get("biz_type") or "") == "daily_grant":
+                daily_grants.append((exp_ms, pts))
+            else:
+                other_grants.append((exp_ms, pts))
+
+        def held(grants: list[tuple[float, int]], amount: float) -> dict[float, int]:
+            left, out = max(0, int(round(amount))), {}
+            for exp_ms, pts in sorted(grants, key=lambda g: -g[0]):
+                if left <= 0:
+                    break
+                take = min(pts, left)
+                left -= take
+                out[exp_ms] = out.get(exp_ms, 0) + take
+            return out
+
+        total: dict[float, int] = {}
+        groups = ([(daily_grants, daily), (other_grants, max(0.0, balance - (daily or 0.0)))]
+                  if daily is not None else [(daily_grants + other_grants, balance)])
+        for grants, amount in groups:
+            for exp_ms, pts in held(grants, amount).items():
+                total[exp_ms] = total.get(exp_ms, 0) + pts
+        return [{"expire_at": _ms_day(ms), "points": pts, "label": "积分批次到期"}
+                for ms, pts in sorted(total.items()) if pts > 0]
+
+
     def _balance(self) -> AdapterResult:
         data, error, lost, code = self._fetch("/api/web/points/v1/balance")
         if lost:
@@ -818,8 +928,10 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         buckets = {"daily": bucket("daily_points"), "monthly": bucket("monthly_points"),
                    "reward": bucket("reward_points"), "topup": bucket("topup_points")}
         points = int(round(value))
+        bills = self._income_bills()
+        expiries = self._bill_expiries(bills, value, _num(data.get("daily_points"))) if bills else []
         detail = {"points": points, "points_exact": value, "total_points": value, "used_points": None,
-                  "unit": "积分", "buckets": buckets}
+                  "unit": "积分", "buckets": buckets, "expiries": expiries}
         for key in ("topup_frozen", "enterprise_topup_points"):
             number = _num(data.get(key))
             if number is not None:
@@ -827,6 +939,72 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         message = (f"余额查询成功：积分 {value:g}（每日 {buckets['daily']:g} / 每月 {buckets['monthly']:g} / "
                    f"奖励 {buckets['reward']:g} / 加油包 {buckets['topup']:g}）")
         return AdapterResult(result="ok", points_before=points, points_after=points, message=message, detail=detail)
+
+    def task_states(self) -> AdapterResult:
+        """积分任务状态（只读）：GET /api/web/points/v1/tasks（公开入口，带 prepare / 凭据错误兜底）。"""
+        return self._guard(self._task_states)
+
+    def _task_states(self) -> AdapterResult:
+        """积分任务状态（只读）：GET /api/web/points/v1/tasks。
+
+        返回 data.new_user_task_states（register_pack / desktop_login / mobile_login）、
+        data.invitee_task_states（active_7d / first_payment）与 data.invite（邀请统计）。
+        这些任务都是「完成即自动发分」的一次性任务（注册 / 首次登录 / 活跃 / 付费 / 邀请），
+        没有可代领的写接口，只做状态核对与面板展示；响应字段缺失按失败报，不猜。
+        """
+        data, error, lost, code = self._fetch(self.TASK_STATES_PATH)
+        if lost:
+            return self._lost(error, code or "401")
+        if error:
+            return AdapterResult(result="failed", code="failed", message=error)
+        new_raw = data.get("new_user_task_states")
+        inv_raw = data.get("invitee_task_states")
+        invite = data.get("invite")
+        if not isinstance(new_raw, list) or not isinstance(inv_raw, list) or not isinstance(invite, dict):
+            return AdapterResult(result="failed", code="no_tasks",
+                                 message="办公小浣熊积分任务响应里没有 new_user_task_states / invitee_task_states / invite（上游结构可能变化）")
+
+        def normalize(raw_list, meta) -> list[dict]:
+            """只列平台真的返回了的任务（#41 是邀请人，invitee_task_states 是空数组，不能凭空补两项）。"""
+            by_key = {str(x.get("key") or ""): x for x in raw_list if isinstance(x, dict)}
+            out = []
+            for key, name, points in meta:
+                row = by_key.get(key)
+                if row is None:
+                    continue
+                status = str(row.get("status") or "unfinished").strip().lower()
+                item = {"key": key, "name": name, "points": points, "status": status,
+                        "completed": status == "completed"}
+                for extra in ("active_days", "remaining_days", "deadline"):
+                    if row.get(extra) is not None:
+                        item[extra] = row[extra]
+                out.append(item)
+            for key, row in by_key.items():
+                if any(x["key"] == key for x in out):
+                    continue
+                status = str(row.get("status") or "unfinished").strip().lower()
+                out.append({"key": key, "name": key, "points": 0, "status": status,
+                            "completed": status == "completed"})
+            return out
+
+        newcomer = normalize(new_raw, self.NEWCOMER_TASK_META)
+        invitee = normalize(inv_raw, self.INVITEE_TASK_META)
+
+        def number(key: str) -> float:
+            value = _num(invite.get(key))
+            return value if value is not None else 0.0
+
+        info = {"registered_invitee_count": int(number("registered_invitee_count")),
+                "granted_points": int(number("granted_points")),
+                "remaining_reward_invitees": int(number("remaining_reward_invitees")),
+                "register_reward_points": int(number("register_reward_points"))}
+        done = sum(1 for x in newcomer + invitee if x["completed"])
+        total = len(newcomer) + len(invitee)
+        detail = {"newcomer": newcomer, "invitee": invitee, "invite": info,
+                  "done_count": done, "total_count": total}
+        return AdapterResult(result="ok", message=f"积分任务进度：已完成 {done}/{total}，已邀 {info['registered_invitee_count']} 人"
+                                                   f"（累计邀请奖励 {info['granted_points']} 积分）",
+                             detail=detail)
 
     # ---- 每日积分（客户端那条路）
     def checkin(self) -> AdapterResult:
@@ -859,6 +1037,11 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         return {"enabled": enabled, "claimed": enabled and status == "claimed",
                 "status": status, "points": points}, None
 
+    def daily_state(self) -> dict | None:
+        """只读：今日每日积分状态（enabled / claimed / status / points）；读不到返回 None。"""
+        state, error = self._daily_state()
+        return None if error is not None else state
+
     def _checkin(self) -> AdapterResult:
         state, error = self._daily_state()
         if error is not None:
@@ -887,10 +1070,22 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
             points = _num(popup.get("points"))
         if points is None and granted:
             points = state["points"] or float(self.DAILY_POINTS_FALLBACK)
-        detail.update(granted=granted, points=points or 0.0)
+        quota = state["points"] or float(self.DAILY_POINTS_FALLBACK)
+        detail.update(granted=granted, points=points or 0.0, daily_points=quota)
         if not granted:
-            # 幂等：今天已经领过了（比如客户端登录时自己领过），不是失败
-            return self._with_balance(AdapterResult(result="already", message="今日每日积分已领取（幂等）", detail=detail))
+            # granted=false 不等于已领：回读一次今日状态，只有 claimed 才是今天已经发过了（幂等）。
+            # 2026-12-24 真实账号 #41：setting_info 仍是 claimable、余额没变，grant 回 granted=false —— 
+            # 桌面端发放没到账，网页端领取要阿里云滑块，如实判 failed 让人工去网页端领，不能误报成已签。
+            fresh, fresh_err = self._daily_state()
+            if fresh is not None and fresh["claimed"]:
+                detail["status"] = fresh["status"]
+                return self._with_balance(AdapterResult(result="already", message="今日每日积分已领取（幂等）", detail=detail))
+            detail["status"] = (fresh or {}).get("status", "claimable")
+            return self._with_balance(AdapterResult(
+                result="failed", code="manual_claim",
+                message="每日积分仍待领取（桌面端发放接口返回 granted=false 且今日状态仍是可领取）："
+                        "网页端领取需要阿里云滑块验证码，请到小浣熊网页端手动领取",
+                detail=detail))
         return self._with_balance(AdapterResult(result="ok", gained_points=int(round(points or 0)),
                                                 message=f"签到成功（每日积分 +{(points or 0):g}）", detail=detail))
 
@@ -972,6 +1167,41 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         cases = data.get("cases") if isinstance(data, dict) and isinstance(data.get("cases"), list) else []
         return next((c for c in cases if isinstance(c, dict) and c.get("date") == today
                      and c.get("available") is True), {})
+
+    def today_case(self) -> dict:
+        """今日活动案例（公开接口；读不到返回空对象）。"""
+        try:
+            self.prepare()
+        except CredentialError:
+            return {}
+        return self._winter_case(self._winter_today())
+
+    def community_today(self) -> dict:
+        """只读日历：今日是否已打卡 + 活动状态（不读资产、不写、不消耗抽奖/补签额度）。"""
+        try:
+            self.prepare()
+        except CredentialError as e:
+            return {"ok": False, "code": "no_credential", "error": f"凭据不可用：{e}"}
+        return self._community_today()
+
+    def _community_today(self) -> dict:
+        calendar, error, lost, code = self._community(
+            "GET", f"/activities/{self.WINTER_CODE}/checkin/calendar")
+        if lost:
+            return {"ok": False, "code": code or "401", "session_valid": False,
+                    "error": error or "小浣熊社区会话已失效"}
+        if error:
+            return {"ok": False, "code": code or "", "error": error}
+        if not isinstance(calendar, dict):
+            return {"ok": False, "code": "", "error": "小浣熊社区打卡日历响应格式异常（上游结构可能变化）"}
+        status = str(calendar.get("activity_status") or "").strip().lower()
+        today = self._winter_today()
+        days = [d for c in (calendar.get("cycles") or []) if isinstance(c, dict)
+                for d in (c.get("days") or []) if isinstance(d, dict)]
+        today_day = next((d for d in days if d.get("date") == today), None)
+        checked = str((today_day or {}).get("status") or "").lower().startswith("checked")
+        return {"ok": True, "today": today, "today_checked_in": checked, "activity_status": status,
+                "total_checkin_days": sum(1 for d in days if str(d.get("status") or "").lower().startswith("checked"))}
 
     def _community_checkin(self, max_writes: int | None) -> AdapterResult:
         budget = self.COMMUNITY_MAX_WRITES if max_writes is None else max(0, int(max_writes))

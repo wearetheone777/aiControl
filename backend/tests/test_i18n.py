@@ -1156,7 +1156,6 @@ BACKEND_ORIGIN = {
     "security_token（OAuth 临时凭据可选）": "adapters/registry.py",
     "账号标识 uid（可选，客户端指纹用）": "adapters/registry.py",
     "登录态失效或 token 无效": "adapters/trae.py",
-    "Trae 国际版没有签到活动，登录与余额接口尚未实装": "adapters/trae.py",
     "Trae 国际版没有每日签到活动": "adapters/trae.py",
     "该账号未开放签到（enable=false）": "adapters/trae.py",
     "领取接口返回成功，但回查未确认到账，稍后自动重试": "adapters/trae.py",
@@ -1419,6 +1418,10 @@ BACKEND_ORIGIN = {
     "S3 存储桶名只能用小写字母、数字、点和短横线（3–63 位）": "services/settings.py",
     "S3 Access Key 不能带空格": "services/settings.py",
     "S3 Secret Key 不能带空格": "services/settings.py",
+    # 任务可视化 / 千问国际版 / 账号防重复 / Trae 国际版：后端直接显示在界面上的说明
+    "千问办公国际版暂不支持任务中心（只支持国内版 qwenwork.cn）": "services/qwen_tasks.py",
+    "同一账号已存在，跳过": "api/accounts.py",
+    "Trae 国际版没有每日签到活动，余额接口也未实装（国际站接口路径与国内版不同，已停止向国内路径发请求）；账号只保留记录": "adapters/trae.py",
 }
 BACKEND_APP = Path(__file__).resolve().parents[1] / "app"
 

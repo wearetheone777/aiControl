@@ -48,6 +48,10 @@ a = Analysis(
         "app.services.quota_card", "app.services.inbound",
         # F121 千问办公任务中心：api 由 main 导入，services 由 runner 的 qwen_tasks 动作按需 import
         "app.api.qwen_tasks", "app.services.qwen_tasks",
+        # 小浣熊每日任务：api 由 main 导入，services 由 runner 的 xhx_tasks 动作按需 import
+        "app.api.xhx_tasks", "app.services.xhx_tasks",
+        # 任务可视化统一总览（WorkBuddy 成长任务 / 千问办公 / 小浣熊）
+        "app.api.task_visualization", "app.services.task_visualization",
         # F131 千问办公：从本机浏览器登录态导入（不装扩展）——浏览器 Cookie 只读 + 扫描/导入服务
         "app.api.qwen_browser", "app.services.qwen_browser_import", "app.adapters.browser_cookies",
         # 通道层（P7）：宿主能力矩阵、通道选择、CDP 接管、界面点击、进程密钥、本机 RPC、截图留证

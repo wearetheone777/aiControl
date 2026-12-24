@@ -28,6 +28,7 @@ from ..logins.qoder import QoderLoginFlow
 from ..logins.trae import TraeLoginFlow
 from ..logins.installation import install_id
 from ..logins.workbuddy import WorkBuddyLoginFlow
+from ..logins.workbuddy_qr import WorkBuddyQrFlow
 from . import checkin_service as cs, credential_service as creds, device, runlog
 from . import host as host_service
 
@@ -142,7 +143,11 @@ def build_flow(platform: str, options: dict | None = None, account_id: int | Non
         flow = QoderLoginFlow(edition, machine_id=machine_id, open_browser=open_in_app) if in_app else \
             QoderLoginFlow(edition, machine_id=machine_id)
     elif platform == "workbuddy":
-        flow = WorkBuddyLoginFlow(edition, open_browser=open_in_app) if in_app else WorkBuddyLoginFlow(edition)
+        if str(options.get("method") or "") == "qr":
+            # 扫码登录是纯 HTTP 流程：二维码直接在面板里显示，不打开浏览器
+            flow = WorkBuddyQrFlow(edition)
+        else:
+            flow = WorkBuddyLoginFlow(edition, open_browser=open_in_app) if in_app else WorkBuddyLoginFlow(edition)
     else:
         raise LoginError(f"{registry.platform_name(platform)} 的浏览器登录还没有接上")
     # 每个平台都把 platform 标到流程上：写新账号时靠它落库（BrowserCookieFlow 没有类级默认值，漏设会入库空平台）
@@ -177,7 +182,7 @@ def _sweep() -> None:
 
 
 def start(platform: str, options: dict | None = None, account_id: int | None = None, alias: str = "") -> dict:
-    if platform == "badazi" and str((options or {}).get("method") or "") == "qr":
+    if platform in ("badazi", "workbuddy") and str((options or {}).get("method") or "") == "qr":
         # 扫码登录是纯 HTTP 流程：二维码直接在面板里显示，不需要系统浏览器，也不需要应用内登录页
         flow = build_flow(platform, options, account_id, alias, in_app=False)
         try:

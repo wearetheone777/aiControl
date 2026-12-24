@@ -11,6 +11,7 @@
   python -m app.cli doctor [--json]                                  运行环境自检（fail 时退出码非 0）
   python -m app.cli expiring [--days N] [--json]                     列出即将过期的积分（默认全部，按到期日排序）
   python -m app.cli adopt <账号ID> [--file 文件] [--dir 目录 ...]     把外部工具（如 wb2api）里同一账号还有效的登录态导入账号库与快照
+  python -m app.cli names [--platform doubao] [--json]               抓取并保存平台昵称（豆包走账号资料接口）
 platform 取 trae / workbuddy / qoder / badazi。数据目录默认 backend/data，可用 AICTRL_DATA_DIR 改。
 """
 from __future__ import annotations
@@ -166,6 +167,22 @@ def cmd_expiring(args) -> int:
     return 0
 
 
+def cmd_names(args) -> int:
+    """抓取并保存平台昵称：豆包从账号资料接口取真实昵称写回凭据的 username 字段。"""
+    from .services import nickname_service
+    out = nickname_service.sync_all(args.platform or "")
+    if args.json:
+        emit(out)
+        return 0
+    for item in out["items"]:
+        mark = "已更新" if item["saved"] else ("未变" if item["after"] else "未取到")
+        err = f"（{item['error']}）" if item["error"] else ""
+        print(f"#{item['account_id']:<4} {item['platform']:<10} {item['alias']:<24} "
+              f"{item['before'] or '—'} → {item['after'] or '—'} [{mark}]{err}")
+    print(f"\n共 {out['total']} 个账号：取到昵称 {out['fetched']}，写回 {out['saved']}")
+    return 0
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):     # Windows 控制台默认 GBK，统一成 UTF-8 免得中文报错
         try:
@@ -206,6 +223,10 @@ def main(argv=None) -> int:
     p.add_argument("--days", type=int, default=None, help="只看 N 天内到期的（默认全部）")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_expiring)
+    p = sub.add_parser("names", help="抓取并保存平台昵称")
+    p.add_argument("--platform", default="", help="只刷新某个平台（默认全部）")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(fn=cmd_names)
 
     args = parser.parse_args(argv)
     db.init_db()

@@ -18,9 +18,10 @@ def _ids(body: dict):
 
 @endpoint("/api/growth/tasks")
 def growth_tasks(request, body: dict):
-    """全部 WorkBuddy 账号的成长任务清单（只读；?refresh=1 绕过 60 秒缓存；?account_id= 过滤）。"""
+    """全部 WorkBuddy 账号的成长任务清单（只读；?refresh=1 绕过 60 秒缓存；?days= 历史天数；?account_id= 过滤）。"""
     refresh = request.query_params.get("refresh") == "1"
-    data = growth_center.tasks_overview(refresh=refresh)
+    days = query_int(request, "days") or 7
+    data = growth_center.tasks_overview(refresh=refresh, days=days)
     account_id = query_int(request, "account_id")
     if account_id:
         data = {**data, "accounts": [a for a in data["accounts"] if a["account_id"] == account_id]}

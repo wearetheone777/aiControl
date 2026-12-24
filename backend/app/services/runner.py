@@ -28,11 +28,11 @@ from . import growth_policy
 from .locks import account_lock
 
 ACCOUNT_ACTIONS = ("checkin", "reconcile", "balance_sync", "claim", "community_checkin", "growth", "lottery",
-                    "qwen_tasks")
+                    "qwen_tasks", "xhx_tasks")
 GLOBAL_ACTIONS = ("expire_check",)
 ACTION_NAMES = {"checkin": "签到", "reconcile": "巡检补签", "balance_sync": "刷新余额", "claim": "领任务奖励",
                 "community_checkin": "社区打卡", "growth": "成长中心", "lottery": "抽奖",
-                "qwen_tasks": "千问任务中心", "expire_check": "过期检查"}
+                "qwen_tasks": "千问任务中心", "xhx_tasks": "小浣熊每日任务", "expire_check": "过期检查"}
 ACTION_HINTS = {
     "checkin": "每日签到；当天已经签成的账号不会再发领取请求",
     "reconcile": "对还没签成的账号再走一遍签到，适合放在晚上兜底（签到本身幂等）",
@@ -43,6 +43,7 @@ ACTION_HINTS = {
     "growth": "按「通知与平台」里的逐项开关执行成长中心；任务里可以再指定子项",
     "lottery": "给该账号所在平台已启用的抽奖活动各抽一次",
     "qwen_tasks": "千问办公任务中心：用最便宜的模型档位做今天的任务（每日上限 3 个，只做净赚任务）",
+    "xhx_tasks": "小浣熊每日任务：每日积分、社区 21 天打卡自动部分（补签 / 累计奖励 / 转盘）、新人任务与邀请进度核对、积分余额",
     "expire_check": "扫描即将过期的积分并按阈值去重通知（对全部账号生效，不看账号范围）",
 }
 # 当天算"了结"的结果：成功的终态，加上平台根本没有这个动作
@@ -55,7 +56,9 @@ _DETAIL_KEYS = ("points", "actionable", "notes", "failures", "earlier", "prize",
                 # 通道：这次动作经的是哪条通道、从哪条回退过来的、留证截图
                 "channel", "fallback_from", "fallback_failed", "screenshot", "client_account", "snapshot", "toast",
                 # 千问任务中心：模型档位 / 消耗积分 / 会话（任务中心明细在 qwen_task_records 表）
-                "model", "consumed_points", "session_id", "task_id", "reward_points")
+                "model", "consumed_points", "session_id", "task_id", "reward_points",
+                # 小浣熊每日任务：每日积分额度 / 今日是否已社区打卡（明细在 xhx_task_records 表）
+                "daily_points", "today_checked_in")
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
 _CAPABILITY = {"balance_sync": "balance", "reconcile": "checkin"}   # 动作名和适配器能力名不一致的在这里对应
@@ -196,6 +199,8 @@ def run_action(account_id: int, action: str, opts: dict | None = None, *, only_p
             return _lottery(a, opts, rows, todays, force)
         if action == "qwen_tasks":
             return _qwen_tasks(a, opts, rows, todays, force)
+        if action == "xhx_tasks":
+            return _xhx_tasks(a, opts, rows, todays, force)
         adapter = channel_service.build(a, dry_run=config.DRY_RUN)
         if not _capable(adapter, action):
             return [_unit(a, action, result=UNSUPPORTED, code="unsupported",
@@ -326,9 +331,32 @@ def _growth(a, adapter, opts: dict, rows: dict, todays: str, budget: int, force:
     return [units[key] for key in plan]
 
 
+def _xhx_tasks(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict]:
+    """小浣熊每日任务：每项任务一条结果，明细由 xhx_tasks 服务落到 xhx_task_records。"""
+    if a["platform"] != "xiaohuanxiong":
+        return [_unit(a, "xhx_tasks", result=UNSUPPORTED, code="unsupported",
+                      message="小浣熊每日任务只支持办公小浣熊（xiaohuanxiong）账号")]
+    from . import xhx_tasks
+    units = []
+    for item in xhx_tasks.run_account(a["id"], opts, force=force):
+        target = item.get("target") or ""
+        row = rows.get(target) if target else None
+        if row and row["result"] in SETTLED_RESULTS and not force:
+            units.append(_from_record(a, row, skipped=True))
+            continue
+        res = AdapterResult(result=item.get("result", "failed"), gained_points=int(item.get("gained_points") or 0),
+                            message=item.get("message", ""), code=str(item.get("code") or ""),
+                            detail=dict(item.get("detail") or {}))
+        if res.result == "no_session":
+            res.session_valid = False
+        units.append(_store(a, row, todays, "xhx_tasks", target,
+                            item.get("target_name") or ACTION_NAMES["xhx_tasks"], res))
+    return units
+
+
 # ------------------------------------------------------------------ 目录与校验
 # 不由适配器决定能不能做的动作：抽奖看的是该平台有没有启用中的活动，过期检查对全部账号生效
-UNGATED_ACTIONS = ("lottery", "qwen_tasks", *GLOBAL_ACTIONS)
+UNGATED_ACTIONS = ("lottery", "qwen_tasks", "xhx_tasks", *GLOBAL_ACTIONS)
 
 
 def _supported_actions() -> dict[str, tuple]:
@@ -366,7 +394,8 @@ def check_action_options(action: str, opts) -> None:
     if not isinstance(opts, dict):
         raise ValueError("动作的 options 必须是对象")
     allowed = {"growth": {"items"}, "lottery": {"lottery_id"},
-               "qwen_tasks": {"max_tasks", "min_reward", "mode"}}.get(action, set())
+               "qwen_tasks": {"max_tasks", "min_reward", "mode"},
+               "xhx_tasks": {"tasks"}}.get(action, set())
     unknown = set(opts) - allowed
     if unknown:
         raise ValueError(f"「{ACTION_NAMES.get(action, action)}」不认识这些选项：{'、'.join(sorted(unknown))}")
@@ -376,6 +405,12 @@ def check_action_options(action: str, opts) -> None:
         value = opts["lottery_id"]
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError("lottery_id 必须是正整数")
+    if action == "xhx_tasks" and "tasks" in opts:
+        from . import xhx_tasks
+        try:
+            xhx_tasks.select_keys(opts.get("tasks"))
+        except ValueError as e:
+            raise ValueError(str(e)) from None
     if action == "qwen_tasks":
         if "max_tasks" in opts:
             value = opts["max_tasks"]

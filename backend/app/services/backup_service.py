@@ -282,7 +282,8 @@ def _clear() -> None:
     """
     with db.tx():
         for table in ("checkin_records", "action_records", "point_ledgers", "point_expiries",
-                      "balance_snapshots", "balance_samples", "accounts", "proxies", "settings", "custom_platforms", "gateway_keys"):
+                      "balance_snapshots", "balance_samples", "qoder_rotations", "accounts", "proxies",
+                      "settings", "custom_platforms", "gateway_keys"):
             db.execute(f"DELETE FROM {table}")
         db.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id IS NOT NULL")
         # 用量记录保留，key_id 置空（与 keys.delete 一致）

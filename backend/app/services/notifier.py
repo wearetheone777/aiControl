@@ -944,7 +944,11 @@ def report_message(now: datetime | None = None) -> dict:
             todo.append(f"{name}：" + "、".join(names[:6]) + (f" 等 {len(names)} 个" if len(names) > 6 else ""))
             level = "critical"
 
-    recs = db.all("SELECT account_id, result, detail_json FROM checkin_records WHERE checkin_date = ?", (today,))
+    recs = db.all("SELECT r.account_id, r.result, r.detail_json, r.finished_at, a.credential_issued_at "
+                  "FROM checkin_records r LEFT JOIN accounts a ON a.id = r.account_id "
+                  "WHERE r.checkin_date = ?", (today,))
+    # 换过凭据后，换之前留下的当天失败记录不算今日失败（与账号概览 / 看板同口径）
+    recs = [r for r in recs if not cs.stale_failure(r, r)]
     done = sum(1 for r in recs if r["result"] == "ok")
     already = sum(1 for r in recs if r["result"] == "already")
     waiting = failed = 0

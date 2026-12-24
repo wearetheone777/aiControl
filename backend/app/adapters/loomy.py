@@ -16,7 +16,7 @@
       已签 / daily>0 → max(daily, 签到金额，缺省 5000)；
       其它且有积分 → 5000；否则 0。
   · dailyUsed：待签到 → 0；有 dailyConsumedPoints → 它的值；否则 max(0, dailyLimit - daily)。
-  · 每日积分按参考实现不标到期时间（每日刷新，不挂「到期」）。
+  · 每日积分按北京时间 0 点清零：有剩余时 expire_at 标今天（当天的每日积分到期即作废），永久积分不挂到期。
 
 签到的服务端码（参考实现）：
   DAILY_CHECK_IN_DATE_CHANGED → 重新查汇总：已签 → already；仍可领 → 用新 businessDate 重提交一次。
@@ -96,6 +96,19 @@ def invite_rows(payload) -> list[dict]:
     return rows
 
 
+def _expiry_groups(packages: list[dict]) -> list[dict]:
+    """带到期日、还有剩余的积分包 → [{expire_at, points, label}]（point_expiries 要整数分）。"""
+    groups: dict[str, dict] = {}
+    for pkg in packages:
+        day, left = str(pkg.get("expire_at") or ""), float(pkg.get("left") or 0)
+        if not day or left <= 0:
+            continue
+        hit = groups.setdefault(day, {"points": 0.0, "label": str(pkg.get("package_type") or "")[:120]})
+        hit["points"] += left
+    return [{"expire_at": d, "points": int(round(v["points"])), "label": v["label"]}
+            for d, v in sorted(groups.items()) if int(round(v["points"])) > 0]
+
+
 def points_of(data) -> dict:
     """auth/points-summary 的 data → 积分口径：permanent / daily / daily_limit / daily_used / total / remaining
     / packages（统一积分包行）/ checkin。"""
@@ -134,8 +147,12 @@ def points_of(data) -> dict:
                          "package_type": "永久积分", "source": "Loomy 积分", "product": "",
                          "unit": "积分", "status": "active"})
     if not waiting and (daily > 0 or daily_limit > 0):
-        packages.append({"total": daily_limit, "left": daily, "used": daily_used, "expire_at": "", "start_at": "",
-                         "package_type": "每日赠送积分", "source": "Loomy 积分", "product": "",
+        # 每日赠送积分按北京时间 0 点清零（没花完的当天作废）：有剩余才挂到期日 = 今天；
+        # 永久积分不挂（不参与到期提醒）。口径与 magpie loomy 插件一致。
+        from .. import config as _config
+        daily_expire = _config.today().isoformat() if daily > 0 else ""
+        packages.append({"total": daily_limit, "left": daily, "used": daily_used, "expire_at": daily_expire,
+                         "start_at": "", "package_type": "每日赠送积分", "source": "Loomy 积分", "product": "",
                          "unit": "积分", "status": "active" if daily > 0 else "exhausted"})
     checkin = {}
     if ci:
@@ -215,7 +232,8 @@ class LoomyAdapter(HttpAdapter):
             return error
         points = int(round(info["remaining"]))
         detail = {"points": points, "points_exact": info["remaining"], "total_points": info["total"],
-                  "used_points": info["daily_used"], "packages": info["packages"], "checkin": info["checkin"]}
+                  "used_points": info["daily_used"], "packages": info["packages"], "checkin": info["checkin"],
+                  "expiries": _expiry_groups(info["packages"])}
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message=f"余额查询成功：积分 {info['remaining']:g}", detail=detail)
 

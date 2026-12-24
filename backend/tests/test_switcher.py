@@ -1103,7 +1103,6 @@ def test_switch_workbuddy_auto_builds_and_switches_back(tmp_path, monkeypatch):
     back = flow.switch(key, uid_a, spec, confirm=True, stop_fn=stop_ok, start_fn=start_ok)
     assert back["ok"] is True and identity.probe(spec).uid == uid_a, back
 
-
 def test_switch_workbuddy_refreshes_target_slot_before_restore(tmp_path, monkeypatch):
     """切前续期：目标快照里的旧 refreshToken 先用服务端换新，再写回快照（旧令牌被换掉）。"""
     from app.channels import keys
@@ -1490,3 +1489,74 @@ def test_rollback_cleans_stale_logout_marker(tmp_path, monkeypatch):
     assert out["ok"] is True, out
     assert not (live / "workbuddy-desktop.info.logged-out").exists()
     assert identity.probe(spec).uid == uid
+
+# ---------------------------------------------------------------- 面板账号列表按 uid 合并（同一账号不重复显示）
+
+def _trae_with_two_known(env, uid_a: str, uid_b: str) -> None:
+    """客户端现场：当前登录 uid_a，登录记录（usertag）里同时认得出 uid_a 与 uid_b。"""
+    _trae_live(env, uid_a)
+    path = env / "User" / "globalStorage" / "storage.json"
+    storage = json.loads(path.read_text(encoding="utf-8"))
+    storage["iCubeAuthInfo://usertag"] = _tc({uid_a: "cn", uid_b: "cn"})
+    path.write_text(json.dumps(storage), encoding="utf-8")
+
+
+def test_merge_accounts_dedupes_profiles_and_slots_by_uid(env):
+    """同一个账号既在客户端自动发现里、又有快照：按 uid 合并成一行，快照时间与切换/绑定入口都还在。"""
+    uid_a, uid_b = "3675042082466132", "2328120646465818"
+    _trae_with_two_known(env, uid_a, uid_b)
+    _trae_account(uid_b, alias="最好157")
+    spec = spec_of(env)
+    for uid in (uid_a, uid_b):
+        profiles.save(KEY, uid, env, meta={"probed_uid": uid},
+                      snapshot_files=["User/globalStorage/storage.json"])
+    profiles.set_current(KEY, uid_a)
+    raw_profiles = auto.discover(KEY, spec)
+    slots = sync.slots(KEY)
+    assert {row["uid"] for row in raw_profiles} == {uid_a, uid_b}
+    assert {slot["uid"] for slot in slots} == {uid_a, uid_b}
+    rows = auto.merge_accounts(KEY, spec, identity.probe(spec), raw_profiles, slots, marker=uid_a)
+    assert [row["uid"] for row in rows] == [uid_a, uid_b]          # 每个 uid 只有一行
+    first, second = rows
+    assert first["active"] is True and first["marked"] is True and first["has_snapshot"] is True
+    assert first["files"] == 1 and first["saved_at"] and first["can_switch"] and first["can_bind"]
+    assert second["active"] is False and second["name"] == "最好157"
+    assert second["has_snapshot"] is True and second["can_switch"] and second["can_bind"]
+
+
+def test_merge_accounts_keeps_slot_only_accounts(env):
+    """只有快照、客户端登录记录里已经没有的账号（比如手工/旧快照）不能被合并丢掉。"""
+    uid_a, uid_old = "3675042082466132", "accA"
+    _trae_live(env, uid_a)
+    spec = spec_of(env)
+    profiles.save(KEY, uid_old, env, meta={"probed_uid": uid_old},
+                  snapshot_files=["User/globalStorage/storage.json"])
+    rows = auto.merge_accounts(KEY, spec, identity.probe(spec), auto.discover(KEY, spec), sync.slots(KEY))
+    assert {row["uid"] for row in rows} == {uid_a, uid_old}
+    old = next(row for row in rows if row["uid"] == uid_old)
+    assert old["has_snapshot"] is True and old["can_switch"] is True and old["can_bind"] is True
+
+
+def test_switcher_clients_api_returns_one_row_per_uid(env, api, monkeypatch):
+    """接口层：trae_cn 的 accounts 按 uid 合并后只有 2 条（profiles 与 slots 各有 2 条、不再各显示一遍）。"""
+    uid_a, uid_b = "3675042082466132", "2328120646465818"
+    _trae_with_two_known(env, uid_a, uid_b)
+    _trae_account(uid_b, alias="最好157")
+    for uid in (uid_a, uid_b):
+        profiles.save(KEY, uid, env, meta={"probed_uid": uid},
+                      snapshot_files=["User/globalStorage/storage.json"])
+    profiles.set_current(KEY, uid_a)
+    spec = {**spec_of(env), "key": KEY, "name": "Trae 国内版", "edition": "cn", "platforms": ["trae"]}
+    monkeypatch.setattr(locator, "all", lambda: {KEY: spec})
+    monkeypatch.setattr(locator, "public", lambda s: {
+        "key": s["key"], "name": s["name"], "edition": "cn", "platforms": ["trae"],
+        "layout": "icube", "installed": True, "exe": "", "version": "", "running": False,
+        "live_dir": str(env), "note": "", "reference": ""})
+    payload = api.get("/api/switcher/clients").json()
+    item = next(c for c in payload["clients"] if c["key"] == KEY)
+    rows = item["accounts"]
+    assert [row["uid"] for row in rows] == [uid_a, uid_b]
+    assert len({row["uid"] for row in rows}) == 2
+    assert len(item["slots"]) == 2 and len(item["profiles"]) == 2
+    assert all(row["has_snapshot"] and row["can_switch"] and row["can_bind"] for row in rows)
+    assert rows[0]["active"] is True and rows[1]["name"] == "最好157"

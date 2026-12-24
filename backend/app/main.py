@@ -19,7 +19,7 @@ from starlette.staticfiles import StaticFiles
 
 from . import config
 from .db import init_db
-from .seed import ensure_daily_lottery, ensure_platform_lotteries, retire_demos, seed
+from .seed import ensure_daily_lottery, ensure_platform_lotteries, ensure_xhx_daily_task, retire_demos, seed
 from .services import auth as auth_service
 from .services import custom_service, official_lottery, runlog
 from .services.task_service import scheduler
@@ -31,6 +31,8 @@ from .web import routes as api_routes
 from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, capture, checkins,
                   dashboard, doctor as doctor_api, gateway, growth as growth_api, host as host_api, inbound, login, lottery, notify,
                   platforms, qwen_browser as qwen_browser_api, qwen_tasks as qwen_tasks_api, search, tasks, proxies, sync,
+                  task_visualization as task_visual_api,
+                  xhx_tasks as xhx_tasks_api,
                   switcher as switcher_api, runlog as runlog_api)  # noqa: F401
 
 
@@ -63,6 +65,7 @@ async def lifespan(app):
     # 平台抽奖配置 + 默认签到任务里的抽奖动作：不开抽奖面板也要能每天自动抽（两者都幂等，只补缺失的）
     ensure_platform_lotteries()
     ensure_daily_lottery()
+    ensure_xhx_daily_task()       # 有小浣熊账号时自动建「小浣熊每日任务」（幂等）
     scheduler.start()
     scheduler.reload()
     scheduler.catch_up()  # 设备休眠 / 关机期间错过的任务，启动时补跑

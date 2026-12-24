@@ -50,6 +50,25 @@ def add_account(client, platform="doubao", alias="测试号", cred=None, **extra
     return r.json()["id"]
 
 
+# ---------------------------------------------------------------- 账号防重复
+
+def test_adding_same_account_identity_twice_is_rejected(client):
+    """同一平台下凭据身份字段（uid / account_id）相同的账号不重复建（续期后 token 变了也认得出）。"""
+    cred = {"ak": "a1", "sk": "s1", "security_token": "t1",
+            "uid": "01a283f0c02174f2baf3213c131c8765", "account_id": "01a283f0c02174f2baf3213c131c8765"}
+    first = client.post("/api/accounts", json={"platform": "officeace", "alias": "OA 甲", "credential_ref": json.dumps(cred)})
+    assert first.status_code == 200
+    again = client.post("/api/accounts", json={"platform": "officeace", "alias": "OA 乙",
+                                                 "credential_ref": json.dumps({**cred, "ak": "rotated"})})
+    assert again.status_code == 409
+    assert f"#{first.json()['id']}" in again.json()["detail"]
+    assert db.scalar("SELECT COUNT(*) FROM accounts WHERE platform = 'officeace'") == 1
+    # 同 uid 换平台不算重复；短 uid（如测试里的 u1）不做身份判重
+    assert client.post("/api/accounts", json={"platform": "codearts", "alias": "CA 甲",
+                                                "credential_ref": json.dumps(cred)}).status_code == 200
+    assert cs.account_overview(first.json()["id"])["alias"] == "OA 甲"
+
+
 # ---------------------------------------------------------------- 安全响应头 / Host / Origin
 def test_security_headers_on_api_static_and_errors(client):
     for path in ("/api/health", "/", "/api/does-not-exist"):

@@ -145,6 +145,17 @@ def test_trae_international_edition_has_no_checkin():
     assert fake.requests == []
 
 
+def test_trae_international_edition_does_not_call_cn_balance_or_probe():
+    """#31 的 404：国际版 host 是 *.trae.ai，拿国内站的余额路径去请求就是 404。国际版不发请求，明确说不支持。"""
+    fake = Fake({})
+    adapter = trae_adapter(fake, edition="intl", host="https://growsg-normal.trae.ai")
+    bal = adapter.balance()
+    assert (bal.result, bal.code) == ("unsupported", "intl") and "国际版" in bal.message
+    probe = adapter.probe()
+    assert (probe.result, probe.code) == ("unsupported", "intl") and "国际版" in probe.message
+    assert fake.requests == []
+
+
 def test_trae_4014_syncs_current_client_account_and_checkins(monkeypatch):
     """令牌被服务端判未认证（4014）时，先用本机 Trae 客户端同账号（uid 一致）的令牌同步，再正常签到。"""
     stale = jwt(data={"id": "u1"}, exp=int(time.time()) + 3600)
@@ -1435,7 +1446,8 @@ def test_import_doubao_work_reads_chromium_cookies(tmp_path):
                                          encoding="utf-8")
     cred = local.read_doubao_work(profile)
     assert cred["edition"] == "cn" and cred["_label"] == "豆包工作（Default）"
-    assert cred["username"] == "user_VsDVNZo7nE"
+    # 内部登录名 user_xxx 不是昵称：没拿到显示名时不写进 username，面板回退到别名
+    assert "username" not in cred
     names = [part.split("=")[0].strip() for part in cred["cookie"].split(";")]
     assert names == ["sessionid", "sid_guard"]
     assert "s-1" in cred["cookie"] and "g-1" in cred["cookie"] and "old" not in cred["cookie"]
@@ -1577,3 +1589,41 @@ def test_workbuddy_auth_files_prefers_new_home_auth_dir(tmp_path, monkeypatch):
     assert new_file in files and ai_file in files
     assert old_file not in files
     assert all("observation" not in p.name and "logout-origin" not in p.name for p in files)
+
+
+def test_loomy_daily_grant_expires_today_and_permanent_never():
+    """Loomy 每日赠送积分当天不清零就作废（挂今天到期），永久积分不挂到期；每日积分用完不挂。"""
+    from app import config
+    from app.adapters import loomy
+    info = loomy.points_of({"permanent": 6254, "daily": 5000,
+                            "dailyCheckIn": {"status": "claimed", "amount": 5000}})
+    daily = next(p for p in info["packages"] if p["package_type"] == "每日赠送积分")
+    perm = next(p for p in info["packages"] if p["package_type"] == "永久积分")
+    assert daily["expire_at"] == config.today().isoformat()
+    assert perm["expire_at"] == ""
+    assert loomy._expiry_groups(info["packages"]) == [
+        {"expire_at": config.today().isoformat(), "points": 5000, "label": "每日赠送积分"}]
+    spent = loomy.points_of({"permanent": 6254, "daily": 0,
+                            "dailyCheckIn": {"status": "claimed", "amount": 5000}})
+    assert next(p for p in spent["packages"] if p["package_type"] == "每日赠送积分")["expire_at"] == ""
+    assert loomy._expiry_groups(spent["packages"]) == []
+
+
+def test_raccoon_bill_expiries_share_the_daily_pool():
+    """小浣熊积分批次：每日批次只分每日积分池（少掉的是花掉的），其余批次分开摊；没到期时间的批次不挂日期。"""
+    from datetime import datetime, timedelta, timezone
+    from app.adapters.session_quota import XiaoHuanXiongAdapter
+    tz = timezone(timedelta(hours=8))
+    today = datetime.now(tz).date()
+    d0 = (today + timedelta(days=0)).isoformat() + "T23:59:59+08:00"
+    d1 = (today + timedelta(days=1)).isoformat() + "T23:59:59+08:00"
+    bills = [{"points": 300, "expire_at": d0, "biz_type": "daily_grant"},
+             {"points": 300, "expire_at": d1, "biz_type": "daily_grant"},
+             {"points": 5000, "expire_at": "", "biz_type": "reward_grant"}]
+    out = XiaoHuanXiongAdapter._bill_expiries(bills, 554, 554)
+    assert out == [{"expire_at": today.isoformat(), "points": 254, "label": "积分批次到期"},
+                   {"expire_at": (today + timedelta(days=1)).isoformat(), "points": 300, "label": "积分批次到期"}]
+    # 平台没报每日积分池：所有批次一起按余额摊（先到期的先花掉）
+    out2 = XiaoHuanXiongAdapter._bill_expiries(bills, 400, None)
+    assert out2 == [{"expire_at": today.isoformat(), "points": 100, "label": "积分批次到期"},
+                    {"expire_at": (today + timedelta(days=1)).isoformat(), "points": 300, "label": "积分批次到期"}]

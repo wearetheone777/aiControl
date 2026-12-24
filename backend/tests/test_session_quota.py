@@ -364,6 +364,7 @@ def test_xiaohuanxiong_auth_errors_and_missing_fields():
     assert res.result == "failed" and res.code == "no_credential" and "raccoon_token" in res.message
 XHX_SET = ("GET", "/api/web/office/v3/setting_info")
 XHX_GRANT = ("POST", "/api/web/desktop/v1/login/points/grant")
+XHX_BILLS = ("GET", "/api/web/points/v2/bills")
 XHX_BAL_OK = {"code": 0, "data": {"available_points": 1300, "daily_points": 300, "monthly_points": 0,
                                   "reward_points": 1000, "topup_points": 0}}
 
@@ -393,16 +394,30 @@ def test_xiaohuanxiong_checkin_grants_daily_points_via_desktop_endpoint():
     assert grant["x-client-platform"] == "desktop-windows" and grant["x-client-version"] == "v1.3.3"
     assert grant["x-client-device-id"] == fake.headers(0)["x-client-device-id"]   # 同一账号设备号稳定
     assert json.loads(fake.requests[1][4]) == {}
-    assert fake.paths() == [XHX_SET[1], XHX_GRANT[1], XHX_BAL[1]]
+    assert fake.paths() == [XHX_SET[1], XHX_GRANT[1], XHX_BAL[1], XHX_BILLS[1]]
 
 
-def test_xiaohuanxiong_checkin_grant_is_idempotent_when_already_granted():
-    """grant 回 granted=false：今天已经发过了（客户端登录时自己领的），按已签到处理，不算失败。"""
-    fake = Fake({XHX_SET: [(200, _xhx_setting())],
+def test_xiaohuanxiong_checkin_grant_is_idempotent_when_state_now_claimed():
+    """grant 回 granted=false 后回读 setting_info 已是 claimed：今天确实发过了，按已签到处理。"""
+    fake = Fake({XHX_SET: [(200, _xhx_setting("available")), (200, _xhx_setting("claimed"))],
                  XHX_GRANT: [(200, {"code": 0, "data": {"granted": False, "popup": None}})],
                  XHX_BAL: [(200, XHX_BAL_OK)]})
     res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").checkin()
-    assert res.result == "already" and res.detail["granted"] is False
+    assert res.result == "already" and res.detail["granted"] is False and res.detail["status"] == "claimed"
+    assert fake.paths() == [XHX_SET[1], XHX_GRANT[1], XHX_SET[1], XHX_BAL[1], XHX_BILLS[1]]
+
+
+def test_xiaohuanxiong_checkin_grant_false_but_still_claimable_is_manual():
+    """真实账号 #41（2026-12-24）：grant 回 granted=false 但状态仍是 claimable、余额没变 → 不能误报已签，
+    如实 failed/manual_claim，提示网页端滑块领取。"""
+    fake = Fake({XHX_SET: [(200, _xhx_setting("claimable"))],
+                 XHX_GRANT: [(200, {"code": 0, "data": {"granted": False, "popup": None}})],
+                 XHX_BAL: [(200, XHX_BAL_OK)]})
+    res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").checkin()
+    assert (res.result, res.code) == ("failed", "manual_claim")
+    assert res.detail["granted"] is False and res.detail["daily_points"] == 300
+    assert "滑块" in res.message and "网页端" in res.message
+    assert fake.paths() == [XHX_SET[1], XHX_GRANT[1], XHX_SET[1], XHX_BAL[1], XHX_BILLS[1]]
 
 
 def test_xiaohuanxiong_checkin_disabled_and_dry_run_and_auth_lost():

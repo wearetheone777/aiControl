@@ -26,6 +26,7 @@ import time
 
 from ..channels import ChannelError, cdp
 from ..channels import takeover
+from . import local
 from .base import AdapterResult, BaseAdapter
 
 CONFIRM_SECONDS = 10.0     # js 流：领取后等状态变成"已签"的时间
@@ -48,9 +49,10 @@ class ClientAdapter(BaseAdapter):
     capabilities = ("probe", "checkin", "balance")
 
     def __init__(self, spec: dict, credential: str | None = None, dry_run: bool = False,
-                 takeover_factory=None, evidence=None, sleep=time.sleep):
+                 takeover_factory=None, evidence=None, sleep=time.sleep, alias: str = ""):
         super().__init__(credential, dry_run)
         self.spec = spec
+        self.alias = str(alias or "")
         self.platform_key = (spec.get("platforms") or [""])[0]
         self.platform_name = spec.get("name") or self.platform_key
         # takeover_factory(spec) 给一个有 open() / close() 的接管对象（测试里换成不出进程的替身）；
@@ -60,6 +62,11 @@ class ClientAdapter(BaseAdapter):
         self._sleep = sleep
         self._session = None
         self._page = None
+        self._shot_page = None
+        self._extra_pages = []
+        self._account_state = None
+        self._switched_from = None
+        self._switched_to = ""
 
     # ---- 对外入口 ----
     def probe(self) -> AdapterResult:
@@ -74,6 +81,11 @@ class ClientAdapter(BaseAdapter):
     # ---- 壳：接管 → 核对身份 → 执行 → 截图 → 释放 ----
     def _guarded(self, action, name: str) -> AdapterResult:
         self._session = self._takeover_factory(self.spec)
+        self._shot_page = None
+        self._extra_pages = []
+        self._account_state = None
+        self._switched_from = None
+        self._switched_to = ""
         try:
             self._page = self._session.open()
         except ChannelError as e:
@@ -82,8 +94,12 @@ class ClientAdapter(BaseAdapter):
             return self._finish(AdapterResult(result="cooldown", code="client_disconnected", retry_after=300,
                                               message=f"连不上客户端的调试连接（{e}），稍后自动重试"), name)
         try:
-            wrong = self._wrong_account()
-            res = wrong if wrong else action()
+            switched = self._ensure_account()       # F03 补：配了 accounts 就先切到账号对应的客户端账号
+            if switched is not None:
+                res = switched
+            else:
+                wrong = self._wrong_account()
+                res = wrong if wrong else action()
         except cdp.CdpError as e:
             res = AdapterResult(result="cooldown", code="client_error", retry_after=300,
                                 message=f"客户端页面没有回应（{e}），稍后自动重试")
@@ -97,16 +113,23 @@ class ClientAdapter(BaseAdapter):
             if state == "unverified" and res.result in ("ok", "already", "inactive", "dry_run", "cooldown"):
                 # 客户端通道用的是客户端里当前登录的账号：核对不了就得说清楚
                 res.message += "（没能核对客户端当前登录的是不是这个账号）"
-        if self._page is not None:
+        if self._shot_page is not None or self._page is not None:
             shot = self._screenshot(name)
             if shot:
                 res.detail["screenshot"] = shot
+        switch_info = self._restore_account()       # 切过号：截完证再切回原来登录的账号
+        if switch_info:
+            res.detail["account_switch"] = switch_info
         self._release()
         return res
 
     def _release(self) -> None:
         session, self._session = self._session, None
         page, self._page = self._page, None
+        extras, self._extra_pages = self._extra_pages, []
+        self._shot_page = None
+        for extra in extras:
+            self._close_page(extra)
         if page is not None:
             try:
                 page.close()
@@ -118,14 +141,19 @@ class ClientAdapter(BaseAdapter):
     def _screenshot(self, name: str) -> str | None:
         if self._evidence is None:
             return None
+        page = self._shot_page or self._page
+        if page is None:
+            return None
         try:
-            png = self._page.screenshot()
+            png = page.screenshot()
         except cdp.CdpError:
             return None              # 截不到图（窗口最小化时偶尔会）不影响动作本身的结论
         return self._evidence(png, name)
 
     # ---- 身份核对 ----
     def _wrong_account(self) -> AdapterResult | None:
+        if self._account_state == "verified":       # 切号后已经按客户端账号名核对过
+            return None
         expected = self._expected_uid()
         if not expected:
             return None
@@ -166,6 +194,192 @@ class ClientAdapter(BaseAdapter):
             return ""
         account = cred.get("account") if isinstance(cred.get("account"), dict) else cred
         return str(account.get("uid") or "").strip() if isinstance(account, dict) else ""
+
+    # ---- 客户端账号切换（F03 补）----
+    def _accounts_cfg(self) -> dict:
+        cfg = self.spec.get("accounts")
+        return cfg if isinstance(cfg, dict) else {}
+
+    def _target_account_name(self) -> str:
+        """定位配置里 accounts.name_from 指定的字段：凭据里的 username / nickname，或账号别名。"""
+        cfg = self._accounts_cfg()
+        if not cfg:
+            return ""
+        try:
+            cred = json.loads(self.credential) if self.credential else {}
+        except ValueError:
+            cred = {}
+        if not isinstance(cred, dict):
+            cred = {}
+        account = cred.get("account") if isinstance(cred.get("account"), dict) else {}
+        for key in (cfg.get("name_from") or ["username"]):
+            value = self.alias if key == "alias" else (cred.get(key) or account.get(key))
+            name = str(value or "").strip()
+            if name and not local.doubao_internal_username(name):
+                return name
+        return ""
+
+    def _eval_account_menu(self) -> dict | None:
+        script = self._accounts_cfg().get("popover_js") or ""
+        if not script or self._page is None:
+            return None
+        try:
+            value = self._page.eval(script)
+        except cdp.CdpError:
+            return None
+        return value if isinstance(value, dict) else None
+
+    def _open_account_menu(self) -> tuple[dict | None, AdapterResult | None]:
+        """展开客户端左下角的账号菜单；已经开着就直接读。返回 (state, 失败结果)。"""
+        state = self._eval_account_menu()
+        if state and state.get("open"):
+            return state, None
+        cfg = self._accounts_cfg()
+        script = cfg.get("button_js") or ""
+        wait = float(cfg.get("menu_wait") or 0.8)
+        for _ in range(3):
+            box = None
+            if script and self._page is not None:
+                try:
+                    box = self._page.eval(script)
+                except cdp.CdpError:
+                    box = None
+            if not isinstance(box, dict) or not _is_box(box):
+                return None, AdapterResult(result="failed", code="client_account_menu",
+                                           message="找不到客户端左下角的账号按钮（客户端可能改版了），请看截图")
+            self._page.click(box["x"], box["y"])
+            if wait:
+                self._sleep(wait)
+            state = self._eval_account_menu()
+            if state and state.get("open"):
+                return state, None
+        return None, AdapterResult(result="failed", code="client_account_menu",
+                                   message="点了账号按钮但账号菜单没有出来（客户端可能改版了），请看截图")
+
+    def _page_account_name(self, page) -> str:
+        script = self._accounts_cfg().get("button_js") or ""
+        if not script or page is None:
+            return ""
+        try:
+            value = page.eval(script)
+        except cdp.CdpError:
+            return ""
+        return str(value.get("name") or "").strip() if isinstance(value, dict) else ""
+
+    def _connect_extra(self, match: str, timeout: float):
+        connector = getattr(self._session, "connect_target", None)
+        if not callable(connector):
+            return None
+        try:
+            return connector(match, timeout=timeout)
+        except Exception:
+            return None
+
+    def _close_page(self, page) -> None:
+        if page is None:
+            return
+        try:
+            page.close()
+        except Exception:
+            pass
+
+    def _wait_switched(self, target: str, timeout: float):
+        """切号后客户端会整页刷新：连上新页面，等界面就绪并核对当前账号名。"""
+        deadline = time.monotonic() + max(float(timeout), 0.0)
+        match = self.spec.get("page_url_match") or ""
+        ready = self.spec.get("ready_js")
+        while True:
+            page = self._connect_extra(match, 2.0)
+            if page is not None:
+                ok = True
+                if ready:
+                    try:
+                        ok = page.wait_for(ready, 15.0, 0.5) is not None
+                    except Exception:
+                        ok = False
+                if ok:
+                    name = self._page_account_name(page)
+                    if name == target or not name:
+                        old, self._page = self._page, page
+                        self._close_page(old)
+                        return page, name
+                self._close_page(page)
+            if time.monotonic() >= deadline:
+                return None, ""
+            self._sleep(0.5)
+
+    def _ensure_account(self) -> AdapterResult | None:
+        """配了 accounts 且账号有可识别的名字时，先把客户端切到这个账号再操作。"""
+        cfg = self._accounts_cfg()
+        target = self._target_account_name()
+        if not cfg or not target or self._page is None:
+            return None
+        self._switched_to = target
+        state, failed = self._open_account_menu()
+        if failed:
+            return failed
+        names = [str(n).strip() for n in (state.get("names") or []) if str(n).strip()]
+        current = str(state.get("current") or "").strip()
+        if current == target:
+            self._account_state = "verified"
+            return None
+        if not names:
+            return AdapterResult(result="failed", code="client_account_menu",
+                                 message=f"读不到客户端的账号列表（客户端可能改版了），没法切到「{target}」，请看截图")
+        sane = len(names) <= 8 and all(len(n) <= 20 and "\n" not in n for n in names)
+        if not sane:
+            return AdapterResult(result="failed", code="client_account_menu",
+                                 message=f"客户端账号列表解析异常（{len(names)} 项），没法安全切到「{target}」")
+        if target not in names:
+            return AdapterResult(result="failed", code="client_account_missing",
+                                 message=f"客户端账号列表里没有「{target}」（现有：{'、'.join(names[:8])}）；"
+                                         "请先在客户端里登录这个账号")
+        click_script = (cfg.get("click_js") or "").replace("__TARGET__", json.dumps(target, ensure_ascii=False))
+        try:
+            box = self._page.eval(click_script) if click_script else None
+        except cdp.CdpError:
+            box = None
+        if not isinstance(box, dict) or not _is_box(box):
+            return AdapterResult(result="failed", code="client_account_menu",
+                                 message=f"账号菜单里点不到「{target}」（客户端可能改版了），请看截图")
+        self._page.click(box["x"], box["y"])
+        page, name = self._wait_switched(target, float(cfg.get("switch_timeout") or 45))
+        if page is None:
+            return AdapterResult(result="failed", code="client_switch_failed",
+                                 message=f"切换到账号「{target}」没成功（客户端没有刷新出这个账号，可能改版或响应慢），请看截图")
+        self._switched_from = current
+        self._account_state = "verified" if name == target else "unverified"
+        return None
+
+    def _restore_account(self) -> dict | None:
+        """切过号就在用完后切回原来那个账号（尽力而为，失败不影响本次结论）。"""
+        cfg = self._accounts_cfg()
+        original, target = self._switched_from, self._switched_to
+        if not original or not target or original == target or not cfg.get("restore", True):
+            return None
+        info = {"from": original, "to": target, "restored": False}
+        try:
+            state, failed = self._open_account_menu()
+            if failed or not state:
+                return info
+            current = str(state.get("current") or "").strip()
+            if current == original:
+                info["restored"] = True
+                return info
+            if original not in (state.get("names") or []):
+                info["message"] = f"原账号「{original}」不在客户端的账号列表里，没法切回"
+                return info
+            click_script = (cfg.get("click_js") or "").replace("__TARGET__", json.dumps(original, ensure_ascii=False))
+            box = self._page.eval(click_script) if click_script else None
+            if not isinstance(box, dict) or not _is_box(box):
+                return info
+            self._page.click(box["x"], box["y"])
+            page, name = self._wait_switched(original, min(float(cfg.get("switch_timeout") or 45), 20.0))
+            info["restored"] = page is not None and (name == original or not name)
+            return info
+        except Exception as e:
+            info["message"] = f"切回原账号失败：{type(e).__name__}"
+            return info
 
     # 子类实现
     def _probe(self) -> AdapterResult:
@@ -389,6 +603,14 @@ class DomClientAdapter(ClientAdapter):
             return AdapterResult(result="dry_run", message="dry_run：界面上未签到，没有点击领取")
         btn = state.get("btn") or None
         if not btn:
+            # 弹窗路径没有入口：有任务面板兜底就先走兜底，兜底也不行再如实报「没有入口」
+            fallback = self._fallback_checkin()
+            if fallback is not None:
+                if fallback.result in ("ok", "already"):
+                    return fallback
+                return AdapterResult(result="failed", code="client_no_entry",
+                                     message="界面里没有签到入口（活动可能已结束或改版），"
+                                             f"任务面板兜底也没成功：{fallback.message}", detail=fallback.detail)
             return AdapterResult(result="failed", code="client_no_entry",
                                  message="界面里没有签到入口（活动可能已结束或改版），请看截图")
         self._page.click(btn["x"], btn["y"])
@@ -404,8 +626,76 @@ class DomClientAdapter(ClientAdapter):
             if any(word in text for word in (self.keywords.get("fail") or [])):
                 return AdapterResult(result="failed", code="client_rejected", writes=1,
                                      message=f"平台提示没签成：{text[:120]}")
+        fallback = self._fallback_checkin()
+        if fallback is not None:
+            if fallback.result == "ok":
+                fallback.writes = max(int(fallback.writes or 0), 1)
+                fallback.message += "（弹窗没回读到结果，改走任务面板兜底）"
+                return fallback
+            if fallback.result == "already":
+                return AdapterResult(result="ok", writes=1, message="签到成功（弹窗没回读到，任务面板兜底显示今日已签到）")
+        suffix = f"；任务面板兜底也没成功：{fallback.message}" if fallback is not None else ""
         return AdapterResult(result="cooldown", code="unconfirmed", writes=1, retry_after=120,
-                             message="已点击领取，但回读没确认到账（可能弹窗没关或界面没刷新），稍后自动确认")
+                             message="已点击领取，但回读没确认到账（可能弹窗没关或界面没刷新），稍后自动确认" + suffix)
+
+    def _fallback_cfg(self) -> dict:
+        fb = self.spec.get("fallback")
+        return fb if isinstance(fb, dict) else {}
+
+    def _fallback_checkin(self) -> AdapterResult | None:
+        """弹窗路径走不通时的兜底：账号菜单 →「免费用豆包工作」→「每日签到」卡片。"""
+        fb = self._fallback_cfg()
+        if not fb:
+            return None
+        name = fb.get("name") or "任务面板"
+        state, failed = self._open_account_menu()
+        if failed:
+            return AdapterResult(result="failed", code="client_fallback",
+                                 message=f"打不开账号菜单，进不了{name}：{failed.message}")
+        entry = fb.get("entry_text") or ["免费用豆包工作"]
+        if not self._page.click_text(list(entry)):
+            return AdapterResult(result="failed", code="client_fallback",
+                                 message=f"账号菜单里找不到「{entry[0]}」入口（客户端可能改版了），请看截图")
+        page = self._connect_extra(fb.get("url_match") or "", float(fb.get("target_timeout") or 20.0))
+        if page is None:
+            return AdapterResult(result="failed", code="client_fallback",
+                                 message=f"没等到{name}页面打开（客户端可能改版或响应慢），请看截图")
+        self._extra_pages.append(page)
+        self._shot_page = page
+        script = fb.get("card_state_js") or ""
+        if not script:
+            return AdapterResult(result="failed", code="client_fallback", message=f"{name}没有配置卡片判据")
+        deadline = time.monotonic() + float(fb.get("card_timeout") or 30.0)
+        card = None
+        while True:
+            try:
+                card = page.eval(script)
+            except cdp.CdpError:
+                card = None
+            if isinstance(card, dict) and card.get("found"):
+                break
+            if time.monotonic() >= deadline:
+                return AdapterResult(result="failed", code="client_fallback",
+                                     message=f"{name}里没找到「每日签到」卡片（客户端可能改版了），请看截图")
+            self._sleep(0.8)
+        if card.get("done"):
+            return AdapterResult(result="already", message="任务面板显示今日已签到")
+        btn = card.get("btn") or None
+        if not isinstance(btn, dict) or not _is_box(btn):
+            return AdapterResult(result="failed", code="client_fallback",
+                                 message="任务面板的签到卡片没有可点的按钮（客户端可能改版了），请看截图")
+        page.click(btn["x"], btn["y"])
+        wait = float(fb.get("wait_after_click") or 2.5)
+        if wait:
+            self._sleep(wait)
+        try:
+            after = page.eval(script)
+        except cdp.CdpError:
+            after = None
+        if isinstance(after, dict) and after.get("done"):
+            return AdapterResult(result="ok", writes=1, message=f"已通过{name}的「每日签到」卡片签到")
+        return AdapterResult(result="failed", code="client_fallback", writes=1,
+                             message="点了任务面板的签到按钮但页面没变化（可能客户端改版或网络慢），请看截图")
 
     def _balance(self) -> AdapterResult:
         script = self.spec.get("balance_js")
@@ -495,6 +785,12 @@ class VisitClientAdapter(DomClientAdapter):
         if points is None:
             return AdapterResult(result="failed", code="client_error", message="余额读不到，客户端可能改版了，请看截图")
         return AdapterResult(result="ok", points_after=points, message="余额查询成功", detail={"points": points})
+
+
+def _is_box(value) -> bool:
+    if not isinstance(value, dict):
+        return False
+    return all(isinstance(value.get(k), (int, float)) and not isinstance(value.get(k), bool) for k in ("x", "y"))
 
 
 def _present_js(selector: str) -> str:

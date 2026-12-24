@@ -22,6 +22,7 @@ from .. import config, db, security
 from ..adapters import registry
 from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 from . import account_identity, result_state
+from . import checkin_service as cs
 
 NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry")
 SUMMARY_STATES = ("success", "already", "failed", "no_activity", "not_run")
@@ -171,13 +172,17 @@ def board(day: str | None = None) -> dict:
     recs = db.all("SELECT * FROM checkin_records WHERE checkin_date = ?", (date_s,))
     by_account = {rec["account_id"]: rec for rec in recs}
     accounts = db.all(
-        "SELECT id, platform, alias, credential_ref, status, channel, group_name, tags FROM accounts ORDER BY id")
+        "SELECT id, platform, alias, credential_ref, status, channel, group_name, tags, credential_issued_at "
+        "FROM accounts ORDER BY id")
     items = []
     for account in accounts:
         rec = by_account.pop(account["id"], None)
         if account["status"] == "deleted" and rec is None:
             continue
         row = dict(account)
+        # 换过凭据后，换之前留下的当天失败记录不再算今日失败：按「未参与（今日未签）」显示（与账号概览同口径）
+        if rec is not None and target == today and cs.stale_failure(row, rec):
+            rec = None
         row["username"] = _username_of(row)
         items.append(_item(row, rec))
     # 外键在正常情况下不会出现孤儿记录；真遇到了也列出来，不悄悄丢掉

@@ -8,7 +8,7 @@
   "flow": "dom",
   "verified": false,
   "reference": "l-da-da/credit-board 的 auto-checkin/checkin.mjs（doDoubao / signByPopup，MIT）；客户端安装路径参照 techysy/CreditDaddy 的 src/doubaoLocal.js（只取路径事实）与 run-checkin.ps1",
-  "note": "豆包工作桌面端（Chromium 壳）：在聊天页检测「今日签到」弹窗并点「立即签到」，2.5 秒后按页面文案回读。只覆盖当前登录账号的弹窗路径；参考实现里账号弹窗切号逐个签与「免费用豆包工作 → 每日签到」卡片兜底没做。2026-12-21 依据公开实现整理，未对着真实客户端核对。",
+  "note": "豆包工作桌面端（Chromium 壳）：在聊天页检测「今日签到」弹窗并点「立即签到」，2.5 秒后按页面文案回读；弹窗找不到 / 回读不到时走「免费用豆包工作」任务面板的「每日签到」卡片兜底；配了 accounts 时按账号名先在左下角账号菜单切到目标账号，用完切回原账号。2026-12-21 依据公开实现整理，2026-12-24 补多账号切号与任务面板兜底；未对着真实客户端核对。",
   "exe": {
     "win": [
       "%LOCALAPPDATA%\\Programs\\Doubao\\Doubao.exe",
@@ -45,5 +45,28 @@
       "请稍后重试",
       "活动已结束"
     ]
+  },
+  "accounts": {
+    "name_from": [
+      "username",
+      "alias"
+    ],
+    "button_js": "(() => {\n  const el = [...document.querySelectorAll('button')].find(e => {\n    const r = e.getBoundingClientRect();\n    return r.y > 690 && r.y < 790 && r.x < 40 && r.width > 180 && r.height > 38 && r.height < 60;\n  });\n  if (!el) return null;\n  const r = el.getBoundingClientRect();\n  const text = (el.innerText || '').trim();\n  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), text, name: (text.split('\\n')[0] || '').trim() };\n})()",
+    "popover_js": "(() => {\n  const roots = [...document.querySelectorAll('div')].filter(d => {\n    const t = d.innerText || '';\n    return d.getClientRects().length > 0 && t.includes('添加账号') && t.includes('退出登录');\n  });\n  const btn = [...document.querySelectorAll('button')].find(e => {\n    const r = e.getBoundingClientRect();\n    return r.y > 690 && r.y < 790 && r.x < 40 && r.width > 180 && r.height > 38 && r.height < 60;\n  });\n  const current = btn ? ((((btn.innerText || '').trim().split('\\n')[0]) || '').trim()) : '';\n  if (!roots.length) return { open: false, names: [], current };\n  roots.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);\n  const root = roots[0];\n  const skip = new Set(['添加账号', '退出登录', '设置', '外观设置', '检查更新', '帮助与更多', '免费用豆包工作', '近 7 天额度消耗']);\n  const names = [];\n  for (const el of root.querySelectorAll('div,button,li')) {\n    const raw = (el.innerText || '').trim();\n    if (!raw) continue;\n    const name = raw.split('\\n')[0].trim();\n    if (!name || name.length > 20 || skip.has(name)) continue;\n    if (/免费体验|额度消耗|^\\d+%$|升级|订阅/.test(name)) continue;\n    const r = el.getBoundingClientRect();\n    if (r.height < 24 || r.height > 50 || r.width < 100) continue;\n    if (!names.includes(name)) names.push(name);\n  }\n  return { open: true, names, current };\n})()",
+    "click_js": "(() => {\n  const roots = [...document.querySelectorAll('div')].filter(d => {\n    const t = d.innerText || '';\n    return d.getClientRects().length > 0 && t.includes('添加账号') && t.includes('退出登录');\n  });\n  if (!roots.length) return null;\n  roots.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);\n  const root = roots[0];\n  const target = __TARGET__;\n  const cands = [...root.querySelectorAll('div,button,li,span')].filter(el => {\n    const t = (el.innerText || '').trim();\n    if (!t) return false;\n    return t === target || t.split('\\n')[0].trim() === target;\n  }).filter(el => {\n    const r = el.getBoundingClientRect();\n    return r.width >= 40 && r.height >= 20;\n  });\n  cands.sort((a, b) => {\n    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();\n    return ra.width * ra.height - rb.width * rb.height;\n  });\n  if (!cands.length) return null;\n  const r = cands[0].getBoundingClientRect();\n  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };\n})()",
+    "menu_wait": 0.8,
+    "switch_timeout": 45,
+    "restore": true
+  },
+  "fallback": {
+    "name": "每日签到任务面板",
+    "url_match": "agent-explore",
+    "entry_text": [
+      "免费用豆包工作"
+    ],
+    "target_timeout": 20,
+    "card_timeout": 30,
+    "card_state_js": "(() => {\n  const card = document.querySelector('[data-reward-code=\"daily_signin\"]');\n  if (!card) return { found: false };\n  const btn = card.querySelector('button,[role=button]');\n  const done = !!card.querySelector('.rewarded-nPpEuG, svg') || /已领取|已完成|已签到|明天再来/.test(card.innerText || '');\n  return { found: true, done, btn: btn ? (() => { const r = btn.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })() : null };\n})()",
+    "wait_after_click": 2.5
   }
 }

@@ -77,7 +77,10 @@ def test_balance_claimed_splits_permanent_and_daily():
     assert (detail["packages"][0]["total"], detail["packages"][0]["left"]) == (1000, 1000)
     assert (detail["packages"][1]["total"], detail["packages"][1]["left"], detail["packages"][1]["used"]) == \
         (5000, 400, 4600)
-    assert detail["packages"][1]["expire_at"] == "" and detail["packages"][1]["status"] == "active"
+    # 每日赠送积分当天不清零就作废：有剩余时挂今天到期（永久积分不挂）
+    assert detail["packages"][1]["expire_at"] == config.today().isoformat() and detail["packages"][1]["status"] == "active"
+    assert detail["packages"][0]["expire_at"] == "" and detail["expiries"] == [
+        {"expire_at": config.today().isoformat(), "points": 400, "label": "每日赠送积分"}]
     assert detail["checkin"] == {"done": True, "status": "claimed", "reward": 5000.0,
                                  "business_date": TODAY, "resets_at": "2026-12-21T16:00:00Z"}
 
@@ -251,3 +254,37 @@ def test_base_overrides_route_workspace_and_points_calls():
                                "dailyCheckIn": {"status": "claimed", "amount": 5000}})]})
     assert lo(fake, workspace_base="http://127.0.0.1:9/api/workspace/").probe().result == "ok"
     assert fake.requests[0][1] == "127.0.0.1" and fake.paths() == [SUMMARY[1]]
+
+
+# ---------------------------------------------------------------- 本机导入（magpie plugin-auth）
+def test_local_import_reads_loomy_entries_from_magpie_plugin_auth(tmp_path, monkeypatch):
+    from app.adapters import local
+
+    path = tmp_path / "plugin-auth.json"
+    path.write_text(json.dumps({
+        "reg": {"access": "not-a-loomy-entry"},
+        "loomy": {"type": "oauth", "access": "lo-token-a", "webSession": "lo-web-a",
+                  "uid": "u-1", "accountId": "acc-1", "phone": "15000009294"},
+        "loomy#8n5y39": {"type": "oauth", "access": "lo-token-b", "webSession": "lo-web-b",
+                        "uid": "u-2", "accountId": "acc-2", "phone": "15700001251"},
+    }), encoding="utf-8")
+    monkeypatch.setenv("AICTRL_MAGPIE_AUTH", str(path))
+
+    items = local.scan("loomy")
+    assert [(i["ready"], i["label"]) for i in items] == [
+        (True, "讯飞 Loomy 150****9294"), (True, "讯飞 Loomy 157****1251")]
+    assert items[0]["source"] == str(path) + "#loomy" and all("lo-token" not in json.dumps(i) for i in items)
+    cred_json, edition, label = local.credential_for("loomy", str(path) + "#loomy#8n5y39")
+    cred = json.loads(cred_json)
+    assert (cred["token"], cred["webSession"], cred["uid"], cred["accountId"]) == (
+        "lo-token-b", "lo-web-b", "u-2", "acc-2")
+    assert edition == "cn" and label == "讯飞 Loomy 157****1251" and "_label" not in cred
+    assert registry.get_platform("loomy")["local_import"] is True and "loomy" in local.PLATFORMS
+
+    # 没有访问令牌的条目如实报错，不静默略过
+    path.write_text(json.dumps({"loomy": {"type": "oauth", "webSession": "only-web"}}), encoding="utf-8")
+    bad = local.scan("loomy")
+    assert len(bad) == 1 and bad[0]["ready"] is False and "访问令牌" in bad[0]["error"]
+    # magpie 文件不存在（或没有 Loomy 条目）时返回空列表
+    monkeypatch.setenv("AICTRL_MAGPIE_AUTH", str(tmp_path / "missing.json"))
+    assert local.scan("loomy") == []

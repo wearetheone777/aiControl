@@ -26,7 +26,7 @@ import re
 import time
 import uuid
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qsl, quote, urlsplit
 
 from ..channels import keys
@@ -71,6 +71,8 @@ DEFAULT_CAMPAIGN_CODES = ("campaign_reporter_2026",)
 GIFT_PATHS = (("新手礼包", "/billing/meter/check-gift-claimed", "/billing/meter/claim-gift"),
               ("补偿积分", "/billing/meter/compensation-status", "/billing/meter/claim-compensation"))
 MAKEUP_MAX_PER_RUN = 1                         # 补登卡一轮最多用一张
+# 平台时间戳是毫秒 epoch，面板按国内本地时间（+08:00）展示，不随部署机器时区漂移
+_CN_TZ = timezone(timedelta(hours=8))
 MAKEUP_ACTIVITY_START = date(2026, 6, 17)      # 补登活动的上线日，之前的日子不在可补范围内
 # 连登兑换三档：(档位标识, /redeem/summary 的状态字段前缀, 展示名, 天数)。
 # tier 传的是档位标识字符串；天数只在标识被判为不认识时用来再提交一次
@@ -1327,10 +1329,20 @@ class WorkBuddyAdapter(HttpAdapter):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
             return "", ""
         try:
-            dt = datetime.fromtimestamp(float(value) / 1000.0)
+            dt = datetime.fromtimestamp(float(value) / 1000.0, tz=_CN_TZ)
         except (OverflowError, OSError, ValueError):
             return "", ""
         return dt.strftime("%Y-%m-%d %H:%M:%S"), dt.strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _attrs(item: dict) -> dict:
+        """逐包接口里 AccountAttributes 的 [{Key, Value, Type}] → 字典（只取可读的标量值）。"""
+        out = {}
+        for a in item.get("AccountAttributes") or []:
+            if isinstance(a, dict) and a.get("Key"):
+                value = a.get("Value")
+                out[str(a["Key"])] = value.strip() if isinstance(value, str) else value
+        return out
 
     def package_detail(self) -> dict:
         """F127 逐包积分构成（只读）：POST /v2/billing/meter/get-user-resource。
@@ -1394,6 +1406,9 @@ class WorkBuddyAdapter(HttpAdapter):
                     end_time, end_day = raw, raw[:10]
                     estimated = not _text(item.get("ExpiredTime"))
             created_at, _ = self._ms_text(item.get("CreateTime"))
+            attrs = self._attrs(item)
+            grant_reason = _text(attrs.get("grantReason"))
+            grant_source = _text(attrs.get("grantSource"))
             sum_remain += remain
             sum_size += size
             packages.append({"name": name, "package_code": code, "remain": remain, "used": used, "size": size,
@@ -1401,6 +1416,9 @@ class WorkBuddyAdapter(HttpAdapter):
                              "end_time": end_time, "end_date": end_day, "expires_at": int(ms_end) if isinstance(ms_end, (int, float)) and not isinstance(ms_end, bool) and ms_end > 0 else 0,
                              "end_estimated": estimated, "created_at": created_at,
                              "sub_product": _text(item.get("SubProductName")),
+                             # 来源标签（客户端「平台奖励积分」里「Buddy 加油站签到 / 成长计划奖励」那一行）
+                             "source": grant_reason or grant_source, "grant_source": grant_source,
+                             "deal_name": _text(item.get("DealName")),
                              "status": "active" if remain > 0 else "exhausted"})
         packages.sort(key=lambda p: (p["remain"] <= 0, -p["size"], -p["remain"]))
         active = [p for p in packages if p["remain"] > 0]
