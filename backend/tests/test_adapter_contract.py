@@ -12,3 +12,26 @@ def test_reply_business_ok_accepts_zero_code_shapes(body):
 @pytest.mark.parametrize("body", [{"code": "1"}, {"code": 1}, {"code": True}, {"code": "0001"}])
 def test_reply_business_ok_rejects_nonzero_code_shapes(body):
     assert Reply(200, body).business_ok() is False
+
+
+import json
+
+from app.adapters.factory import get_adapter
+from helpers import Fake
+
+
+def _loomy(fake):
+    cred = json.dumps({"token": "t1"})
+    return get_adapter("loomy", credential=cred, transport=fake)
+
+
+def test_loomy_summary_accepts_code_envelope_without_success():
+    # 平台返回 {"code":"0","data":{...}}（不带 success）：应与 _invites_call 同口径判成功
+    summary = {"code": "0", "data": {"permanent": 100, "daily": 5000,
+                                      "dailyCheckIn": {"status": "available", "amount": 5000}}}
+    fake = Fake({("GET", "/api/workspace/auth/points-summary"): [(200, summary)]})
+    adapter = _loomy(fake)
+    adapter.prepare()          # 与 _guard 同路径：先整理凭据再调接口
+    info, error = adapter._summary()
+    assert error is None and info is not None
+    assert info["remaining"] == 5100
