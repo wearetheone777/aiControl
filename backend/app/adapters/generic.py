@@ -44,6 +44,29 @@ from .http import HttpAdapter, _NO_BODY, dig
 ALLOWED_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 ALLOWED_STEPS = ("probe", "checkin", "balance")
 OPS = ("eq", "ne", "in", "gt", "lt", "exists", "truthy", "contains")
+
+
+def _status_codes(wanted) -> set[int]:
+    """把模板里的 status 选择器归一成状态码集合：单个 int / 数字字符串或它们的数组都接受，
+    解析不出的项跳过；一个有效值都没有时返回空集合（调用方回退为「HTTP 2xx 即成功」）。"""
+    items = wanted if isinstance(wanted, (list, tuple, set)) else [wanted]
+    out: set[int] = set()
+    for item in items:
+        try:
+            out.add(int(item))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _is_status_code(value) -> bool:
+    if isinstance(value, bool):
+        return False
+    try:
+        code = int(value)
+    except (TypeError, ValueError):
+        return False
+    return 100 <= code <= 599
 _PLACEHOLDER = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
 # 浏览器兜底的触发特征（§3.7 条件②）：Cloudflare / Turnstile 质询页
 CHALLENGE_MARKERS = ("cdn-cgi/challenge-platform", "challenges.cloudflare.com", "turnstile")
@@ -137,6 +160,11 @@ def _check_step(name: str, step, problems: list[str]) -> None:
     for key in ("points", "gained", "streak", "message"):
         if key in step and not isinstance(step[key], str):
             problems.append(f"步骤 {name} 的 {key} 要写成取值路径字符串")
+    if "status" in step:
+        status = step["status"]
+        items = status if isinstance(status, (list, tuple, set)) else [status]
+        if not items or not all(_is_status_code(x) for x in items):
+            problems.append(f"步骤 {name} 的 status 要写成 HTTP 状态码（100–599）或它们的数组")
 
 
 def validate_template(template) -> list[str]:
@@ -357,7 +385,11 @@ class GenericAdapter(HttpAdapter):
                                  detail={"status": reply.status, "needs_browser": browser_reason})
 
         wanted = step.get("status")
-        status_ok = reply.ok if wanted is None else reply.status in [int(s) for s in wanted]
+        if wanted is None:
+            status_ok = reply.ok
+        else:
+            codes = _status_codes(wanted)
+            status_ok = reply.status in codes if codes else reply.ok
         # 余额：模板写了路径就按路径取；没写就按常见字段名在响应里找
         points = (_number(lookup(reply.body, step["points"])) if step.get("points") else auto_points(reply.body))
         gained = _number(lookup(reply.body, step["gained"])) if step.get("gained") else None

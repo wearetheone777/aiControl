@@ -42,9 +42,17 @@ def lotteries(request, body: dict):
         raise ApiError(422, "prizes 必须是对象数组")
     if "enabled" in body and not isinstance(body["enabled"], bool):
         raise ApiError(422, "enabled 必须是布尔值（true / false）")   # bool("false") 是 True，不能静默当成开
+    cost_points = body.get("cost_points", 0)
+    if cost_points is None:
+        cost_points = 0
+    if isinstance(cost_points, bool) or not isinstance(cost_points, (int, float)) or int(cost_points) != cost_points:
+        raise ApiError(422, "cost_points 要是不小于 0 的整数")
+    cost_points = int(cost_points)
+    if cost_points < 0:
+        raise ApiError(422, "cost_points 要是不小于 0 的整数")
     lottery_id = db.insert("lotteries", {
         "platform": str(body.get("platform") or ""),
-        "name": name, "cost_points": int(body.get("cost_points") or 0),
+        "name": name, "cost_points": cost_points,
         "enabled": int(body.get("enabled", True)),
         "prizes": json.dumps(prizes, ensure_ascii=False), "created_at": db.now()})
     return _out(_get_lottery(lottery_id))

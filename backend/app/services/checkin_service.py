@@ -706,7 +706,10 @@ def run_lottery(account_id: int, lottery) -> dict:
     adapter = channel_service.build(a, dry_run=config.DRY_RUN)
     before = last_known_points(account_id)[1]
     managed = callable(getattr(adapter, "lottery_status", None))
-    cost = 0 if managed else int(lottery["cost_points"] or 0)
+    try:
+        cost = 0 if managed else max(0, int(lottery["cost_points"] or 0))
+    except (TypeError, ValueError):
+        cost = 0
     if not config.DRY_RUN and before < cost:
         return {"ok": False, "result": "failed", "message": "积分不足", "points_before": before}
     try:

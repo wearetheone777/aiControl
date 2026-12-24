@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import date, timedelta
 
 from .. import config, db
@@ -30,12 +31,24 @@ def _platform_name(platform: str) -> str:
         return platform
 
 
+_NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+_FORMULA_PREFIX = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_cell(value):
+    """单元格转义防 CSV / 表格公式注入（CWE-1236）：以 = + - @ 或制表/回车开头的字符串前面加单引号，
+    让 Excel / Sheets 当成文本而不是公式；纯数字（含负数）保持原样，不破坏金额列。"""
+    if isinstance(value, str) and value[:1] in _FORMULA_PREFIX and not _NUMERIC_RE.match(value):
+        return "'" + value
+    return value
+
+
 def _csv(header: tuple[str, ...], rows: list[list]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow(header)
     for row in rows:
-        writer.writerow(["" if v is None else v for v in row])
+        writer.writerow([_safe_cell("" if v is None else v) for v in row])
     return "﻿" + buf.getvalue()
 
 

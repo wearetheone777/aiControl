@@ -136,7 +136,12 @@ def import_local(request, body: dict):
     if not (registry.get_platform(platform) or {}).get("local_import"):
         raise ApiError(422, f"{registry.platform_name(platform)} 不支持从本机客户端导入")
     target = optional_str(body, "account_id")
-    target_id = int(target) if target else None
+    target_id = None
+    if target:
+        try:
+            target_id = int(target)
+        except (TypeError, ValueError):
+            raise ApiError(422, "account_id 必须是整数") from None
     if target_id is not None:
         row = db.one(f"SELECT platform FROM accounts WHERE id = ? AND {_NOT_TRASHED}", (target_id,))
         if not row:
