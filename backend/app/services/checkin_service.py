@@ -214,10 +214,15 @@ def _run_checkin(account_id: int) -> dict:
         # 签上了按"已签到"返回；没有活动 / 设备被占则原样返回当时的结论，不包装成成功
         done = existing["result"] == "ok"
         existing_detail = db.loads(existing["detail_json"], {}) or {}
+        rep_streak = int(existing["streak_days"] or 0)
         return {**base, "result": "already" if done else existing["result"], "gained_points": 0,
                 "points_before": existing["points_before"], "points_after": existing["points_after"],
                 "message": "今日已签到（幂等跳过）" if done else existing_detail.get("message", ""),
-                "attempts": existing["attempts"],
+                "code": str(existing["code"] or ""), "attempts": existing["attempts"],
+                "retry_after": int(existing_detail.get("retry_after") or 0),
+                "checkin_after": str(existing_detail.get("checkin_after") or ""),
+                "streak_days": rep_streak,
+                "streak_source": str(existing_detail.get("streak_source") or ("reported" if rep_streak else "local")),
                 "channel": (existing["channel"] if "channel" in existing.keys() else "")
                            or existing_detail.get("channel", "")}
     attempts = (existing["attempts"] or 1) + 1 if existing else 1
@@ -284,7 +289,7 @@ def _run_checkin(account_id: int) -> dict:
         gained = res.gained_points or max(0, (res.points_after or points_before) - points_before)
     else:
         gained = 0
-    points_after = res.points_after or points_before + gained
+    points_after = res.points_after if res.points_after is not None else points_before + gained
     # 连续天数口径：平台报了连续天数就用平台的；没报就按本机签到记录推算，
     # 推算出来的只是"这台机器见过的连续天数"，面板要标成"本期累计"，不能当平台连登说。
     # 今天的记录这会儿还没落库，签成了要自己算上这一天。

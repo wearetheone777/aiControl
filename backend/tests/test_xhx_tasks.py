@@ -157,7 +157,7 @@ def test_run_account_records_all_daily_tasks(monkeypatch):
     rows = {r["task_key"]: r for r in db.all("SELECT * FROM xhx_task_records WHERE account_id = ?", (aid,))}
     assert list(rows) and set(rows) == set(xhx_tasks.TASK_KEYS)
     assert (rows["daily_points"]["status"], rows["daily_points"]["points"]) == ("done", 300)
-    assert rows["community_checkin"]["status"] == "done"
+    assert rows["community_checkin"]["status"] == "manual"  # 今日尚未在桌面端打卡：记需人工而非已完成
     cdetail = db.loads(rows["community_checkin"]["detail_json"], {})
     assert [d["prize"] for d in cdetail["draws"]] == ["坚果 ×8"]
     assert rows["community_daily"]["status"] == "manual"
@@ -172,7 +172,7 @@ def test_run_account_records_all_daily_tasks(monkeypatch):
     # 今天已到账（already）：面板积分额度 300，但本次没有新到账，runner 记的 gained_points 必须是 0（避免重复记流水）
     assert by["daily_points"]["result"] == "ok" and by["daily_points"]["gained_points"] == 0
     assert by["daily_points"]["detail"]["daily_points"] == 300
-    assert by["community_checkin"]["result"] == "ok"
+    assert by["community_checkin"]["result"] == "failed" and by["community_checkin"]["code"] == "desktop_required"
     assert by["community_daily"]["result"] == "failed" and by["community_daily"]["code"] == "desktop_required"
     assert by["invite_friends"]["result"] == "ok"
 

@@ -213,10 +213,12 @@ def _xhx_task(t: dict) -> dict:
     detail = t.get("detail") or {}
     status = str(t.get("status") or "")
     points = int(t.get("points") or 0)
+    show_reward = status == "done" and points > 0
     return {"key": str(t.get("key") or ""), "name": str(t.get("name") or t.get("key") or ""),
             "status": status,
             "status_label": str(t.get("status_label") or XHX_STATUS_LABELS.get(status, status or "—")),
-            "points": points, "reward_label": f"+{points} 积分" if points else "—",
+            "points": points if status == "done" else 0,
+            "reward_label": f"+{points} 积分" if show_reward else "—",
             "time": str(t.get("finished_at") or t.get("started_at") or ""),
             "time_source": "record" if (t.get("finished_at") or t.get("started_at")) else "",
             "message": str(t.get("message") or ""), "attempts": int(t.get("attempts") or 1),

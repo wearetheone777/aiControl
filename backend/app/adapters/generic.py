@@ -280,17 +280,24 @@ POINT_FIELDS = ("quota", "balance", "points", "credits", "left_score", "total_am
 _NORM = re.compile(r"[^a-z0-9]")
 
 
+MAX_NODES = 2000  # auto_points 单次遍历的键数上限：防止超宽响应把 CPU 拖垮
+
+
 def auto_points(body) -> int | None:
     """没配 points 路径时的兜底：在响应里按常见字段名找余额，只认数字，认不出来返回 None。
     先看字段名有多像余额（POINT_FIELDS 的顺序），一样接近时取靠外层的；不进数组——流水、奖品列表里的 points 不是余额。"""
     order = {_NORM.sub("", name): rank for rank, name in enumerate(POINT_FIELDS)}
     best = None
+    budget = [MAX_NODES]
 
     def walk(node, depth: int) -> None:
         nonlocal best
-        if not isinstance(node, dict) or depth > 6:
+        if not isinstance(node, dict) or depth > 6 or budget[0] <= 0:
             return
         for key, value in node.items():
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
             rank = order.get(_NORM.sub("", str(key).lower()))
             number = _number(value) if rank is not None else None
             if number is not None and (best is None or (rank, depth) < best[:2]):
@@ -368,7 +375,7 @@ class GenericAdapter(HttpAdapter):
                                  message=f"登录态失效：{text}", detail=detail, needs_browser=True)
         if name == "checkin" and _all(step.get("already"), reply.body):
             # 平台自己说了"今天已签"，就别再叠一句"今天已经签过了"
-            return AdapterResult(result="already", points_after=points or 0,
+            return AdapterResult(result="already", points_after=points,
                                  message=hint(step, reply) or "今天已经签过了", detail=detail)
         if status_ok and _all(step.get("fail"), reply.body):
             return AdapterResult(result="failed", code=str(reply.status), message=f"平台说没成功：{text}",
@@ -380,7 +387,7 @@ class GenericAdapter(HttpAdapter):
             return AdapterResult(result="failed", code=str(reply.status),
                                  message=f"响应里没有等到的成功标志：{text}", detail=detail)
         if name == "checkin":
-            return AdapterResult(result="ok", points_after=points or 0, gained_points=gained or 0,
+            return AdapterResult(result="ok", points_after=points, gained_points=gained or 0,
                                  streak_days=streak or 0, message=f"签到成功：{text}", detail=detail,
                                  writes=0 if method == "GET" else 1)
         # 只读步骤成功时给一句人话，别把整段响应贴到面板上（失败才需要看原文）

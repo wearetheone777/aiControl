@@ -204,6 +204,7 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
         community_unit = None
         daily_attempt = None
         daily_case: dict = {}
+        today_info: dict = {}
         if "community_checkin" in wanted or "community_daily" in wanted:
             # 2a) 今日打卡要在客户端里用今日案例发首轮生成才计入：未计入时先接管官方桌面客户端做（真实生成）
             if "community_daily" in wanted:
@@ -227,7 +228,7 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             detail = dict(unit.get("detail") or {})
             ccode = str(unit.get("code") or "")
             cresult = str(unit.get("result") or "failed")
-            checked_today = bool(detail.get("today_checked_in"))
+            checked_today = bool(detail.get("today_checked_in")) or bool(today_info.get("today_checked_in"))
             total_days = detail.get("total_checkin_days")
             launch_url = detail.get("launch_url") or ""
             today_case = detail.get("today_case") or ""
@@ -243,7 +244,8 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             if cresult in ("ok", "already"):
                 auto_status = "done"
             elif cresult == "failed" and ccode == "desktop_required":
-                auto_status = "done"
+                # 今日打卡还没完成：不能标「已完成」（与 community_daily 一致记需人工）
+                auto_status = "manual"
             elif cresult in ("inactive", "unsupported", "dry_run"):
                 auto_status = "skipped"
             else:
