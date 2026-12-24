@@ -443,7 +443,9 @@ class _FakePage:
         return None
 
     def eval(self, expression):
-        return self.composer
+        # 首页正文里出现「去打卡」时，返回带该字样的正文；composer 部分拼在后面（对齐真实页面的 innerText 语义）
+        lead = "去打卡 " if "去打卡" in self.texts else ""
+        return lead + (self.composer or "")
 
     def click_selector(self, selector):
         self.sent = True
@@ -528,4 +530,25 @@ def test_desktop_community_reports_unfilled_composer(monkeypatch):
     res = xhx_desktop.community_daily_checkin(adapter, {"name": "今日案例", "prompt": "客户想减少每周人工汇总门店数据"},
                                               timeout=1, poll=0)
     assert res["ok"] is False and res["code"] == "case_not_filled"
+
+def test_overview_streak_with_no_done_today(monkeypatch):
+    """今天未完成时按字符串日期回看昨天，不能把 date 和 str 混用（面板 500 回归）。"""
+    aid = add()
+    today = config.today()
+    for offset, status in ((1, "done"), (2, "done"), (3, "manual")):
+        day = (today - timedelta(days=offset)).isoformat()
+        db.insert("xhx_task_records", {"account_id": aid, "run_date": day, "task_key": "daily_points",
+                                       "task_name": "每日积分", "status": status, "points": 300,
+                                       "message": "", "attempts": 1, "detail_json": "{}",
+                                       "started_at": db.now(), "finished_at": db.now(), "updated_at": db.now()})
+    data = xhx_tasks.overview(days=7)
+    assert data["accounts"][0]["streak_days"] == 2
+
+
+def test_desktop_spec_accepts_chinese_process_name():
+    """商汤小浣熊.exe 含中文，接管规格校验要放行 Unicode 进程名（路径仍按 exe 白名单校验）。"""
+    spec = xhx_desktop._spec()
+    assert spec["process"] == ["商汤小浣熊.exe"]
+    from app.channels import takeover
+    assert takeover._checked_spec(spec) == spec
 

@@ -157,11 +157,14 @@ def claim_daily_points(adapter, *, timeout: float = CLAIM_TIMEOUT, info: dict | 
             state = adapter.daily_state() or {}
             if state.get("claimed"):
                 return {"ok": True, "code": "already", "points": 0, "message": "今日每日积分已到账（客户端回读）"}
-            hit = page.click_text(["领取积分"])
-            if not hit:
+            # Electron 首页的积分卡片是异步拉的：先点一次「首页」，再等按钮出现（实测冷启动要 3–5 秒）
+            hit = ""
+            for _ in range(12):
+                hit = page.click_text(["领取积分"])
+                if hit:
+                    break
                 page.click_text(["首页"])
                 time.sleep(1.5)
-                hit = page.click_text(["领取积分"])
             if not hit:
                 fresh = adapter.daily_state() or {}
                 if fresh.get("claimed"):
@@ -200,13 +203,23 @@ def community_daily_checkin(adapter, case: dict | None = None, *, timeout: float
     needle = prompt[:14]
     try:
         with _client_session(adapter, info) as page:
-            page.click_text(["首页"])
-            time.sleep(1.5)
-            hit = page.click_text(["去打卡"])
-            if not hit and name:
-                hit = page.click_text([name])
+            # 先等首页把「去打卡」渲染出来再点一次：Electron 首页异步拉取，且循环里反复点「首页」
+            # 会把已经填进输入框的当日案例冲掉，所以找到就立刻停手，只点一次。
+            hit = ""
+            for _ in range(20):
+                # 先等首页正文里出现「去打卡」（Electron 首页异步拉取，按钮渲染稳重后再点，坐标才准）
+                body = page.eval("() => (document.body ? document.body.innerText : '')") or ""
+                if "去打卡" in body:
+                    hit = page.click_text(["去打卡"])
+                    if hit:
+                        break
+                page.click_text(["首页"])
+                time.sleep(1.5)
+            if not hit:
+                return {"ok": False, "code": "case_button_missing",
+                        "message": "客户端首页没有找到「去打卡」按钮（界面改版或未登录）"}
             filled = ""
-            for _ in range(12):
+            for _ in range(15):
                 filled = " ".join(_composer_text(page).split())
                 if filled and (not needle or needle in filled):
                     break

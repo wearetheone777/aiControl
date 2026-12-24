@@ -29,7 +29,7 @@ _now = cdp.time.monotonic
 _sleep = cdp.time.sleep
 
 # spec 来自可被数据目录覆盖的客户端配置：读出来先按白名单校验，非法直接拒绝（不拉起、不结束进程）
-_PROCESS_NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_PROCESS_NAME = re.compile(r"^[\w.-]{1,128}$", re.UNICODE)
 _LAUNCH_ARG = re.compile(r"^-[A-Za-z0-9][A-Za-z0-9_\-./:=,@*%]{0,255}$")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _MAX_LAUNCH_ARGS = 32

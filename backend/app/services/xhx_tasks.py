@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from urllib.parse import quote
 
 from .. import config, db
@@ -444,20 +444,20 @@ def _streak(records: list[dict], today: str) -> int:
     by_day = {r["run_date"]: r for r in records if r["task_key"] == "daily_points"}
     if not by_day:
         return 0
-    day = config.today()
-    if today not in by_day or by_day[today]["status"] != "done":
+    today = str(today)
+    current = today if (today in by_day and by_day[today]["status"] == "done") else None
+    if current is None:
         earlier = sorted(d for d in by_day if d < today and by_day[d]["status"] == "done")
         if not earlier:
             return 0
-        day = max(earlier)
+        current = max(earlier)
     count = 0
     while True:
-        key = day.isoformat()
-        row = by_day.get(key)
+        row = by_day.get(current)
         if not row or row["status"] != "done":
             break
         count += 1
-        day -= timedelta(days=1)
+        current = (date.fromisoformat(current) - timedelta(days=1)).isoformat()
     return count
 
 
