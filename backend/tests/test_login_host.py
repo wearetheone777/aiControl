@@ -737,6 +737,56 @@ def test_normalize_cookies_turns_urls_into_domains_and_skips_junk():
     assert len(normalize_cookies([{"name": "c", "value": "v", "url": "https://a.test/"}] * 500)) == login_host.COOKIE_LIMIT
 
 
+def test_lookup_only_maps_session_not_found_not_any_lookup_error():
+    """_lookup 只把「登录会话不存在」映射成 404；别的 LookupError（代码 bug）不能被伪装成 404。"""
+    from app.api import login as login_api
+    from app.web import ApiError
+
+    with pytest.raises(ApiError) as err:
+        login_api._lookup(login_service.status, "nope")
+    assert err.value.status == 404
+
+    def broken():
+        raise LookupError("代码里的 bug")
+
+    with pytest.raises(LookupError):
+        login_api._lookup(broken)
+
+
+def test_validated_cookies_drops_bad_types_and_oversized_entries():
+    """cookies 逐项校验 name/value/domain/path/url 的类型与长度：坏条目跳过，只把清洗过的条目交给登录流程。"""
+    from app.api import login as login_api
+
+    good = {"name": "BDUSS", "value": "bd", "domain": ".baidu.com", "path": "/"}
+    cleaned = login_api._validated_cookies({"cookies": [
+        "junk",
+        {"name": "BDUSS"},
+        {"name": "a", "value": 1},
+        {"name": 1, "value": "v"},
+        {"name": "a", "value": "v", "domain": 5},
+        {"name": "a", "value": "v", "path": []},
+        {"name": "a", "value": "v", "url": 1},
+        {"name": "a", "value": "x" * (login_host.VALUE_LIMIT + 1)},
+        {"name": "a" * 300, "value": "v"},
+        {"name": "a", "value": "v", "domain": "d" * 300},
+        {"name": "a", "value": "v", "path": "p" * 2000},
+        {"name": "a", "value": "v", "url": "u" * 3000},
+        {"name": "extra", "value": "w", "unknown": object()},
+        good,
+    ]})
+    assert cleaned == [{"name": "extra", "value": "w"}, good]
+    capped = login_api._validated_cookies({"cookies": [{"name": "a", "value": "v"}] * 500})
+    assert len(capped) == login_host.COOKIE_LIMIT
+    assert login_api._validated_cookies({}) == []
+
+
+def test_complete_accepts_wellformed_cookies_then_reports_missing_session(client):
+    r = client.post("/api/login/complete", json={"session_id": "nope", "cookies": [
+        {"name": "a", "value": "v", "domain": "example.com", "path": "/"},
+        {"name": "b", "value": "w", "url": "https://example.com/"}]})
+    assert r.status_code == 404
+
+
 def test_hosted_login_without_a_scope_still_settles():
     """没给 owner 作用域（直接构造）时照常问进度、落库：作用域是可选的装饰，不是前提。"""
     flow = HostedCookieFlow(DOUBAO, {"sessionid": "doubao.com"}, login_service._doubao_credential)

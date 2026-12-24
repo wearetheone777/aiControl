@@ -266,3 +266,13 @@ def test_token_wins_when_token_and_cookie_both_present():
     res = qw(fake, cookie="sid=q1").probe()
     assert res.result == "ok" and fake.requests[0][1] == "gateway.qwenwork.cn"
     assert fake.headers(0)["authorization"] == "Bearer qw-token-1" and "cookie" not in fake.headers(0)
+
+
+def test_token_with_crlf_is_rejected_before_any_request():
+    """token 里带 CR/LF 会拼进 Authorization 头：直接当凭据不可用拒绝，不能发出去。"""
+    for bad in ("qw-token\r\nX-Evil: 1", "qw-token\rrest", "qw-token\nrest"):
+        fake = Fake({CTX: [(200, ctx())]})
+        res = qw(fake, token=bad).probe()
+        assert res.code == "no_credential" and "token" in res.message
+        assert fake.requests == []
+        assert qw(fake, token=bad, cookie="sid=q1").probe().code == "no_credential"

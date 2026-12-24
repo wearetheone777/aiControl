@@ -701,3 +701,39 @@ def test_task_stream_stays_in_owner_scope(monkeypatch):
         assert {row["account_id"] for row in db.all("SELECT account_id FROM checkin_records")} == set(mine)
         assert db.scalar("SELECT COUNT(*) FROM task_runs WHERE owner_id = ?", (admin_id,)) == 0
         assert theirs not in [row["account_id"] for row in db.all("SELECT account_id FROM checkin_records")]
+
+
+# ---------------------------------------------------------------- 收尾归属（安全加固）
+def test_stream_worker_is_not_a_daemon_thread(client, monkeypatch):
+    """进程退出时要等运行收尾把库写完：SSE 的执行线程改为非 daemon。"""
+    a = add("小A")
+    gate, entered, ran, _ = _gate_on(monkeypatch, a)
+    task = make_task([checkin_all()], client=client)
+    events = tasks_api._stream_events(task["id"], threading.Event())
+    assert json.loads(next(events)[5:])["type"] == "start"
+    assert json.loads(next(events)[5:])["type"] == "running"
+    assert entered.wait(timeout=15)
+    thread = next((t for t in threading.enumerate() if t.name == f"aic-task-stream-{task['id']}"), None)
+    assert thread is not None and thread.daemon is False
+    gate.set()
+    rest = [json.loads(text[5:]) for text in events]
+    assert rest[-1]["type"] == "done"
+
+
+def test_stream_request_finally_closes_an_orphaned_running_row(client, monkeypatch):
+    """工作线程没能写收尾就结束了：SSE 生成器的 finally 在请求线程把仍挂 running 的运行记录补成 interrupted。"""
+    task = make_task([checkin_all()], client=client)
+    stale = db.insert("task_runs", {"task_id": task["id"], "status": "running", "kind": "schedule", "step": 0,
+                                    "log": "", "results_json": "[]", "started_at": db.now()})
+
+    def fake_run(task_id, progress=None):
+        progress({"type": "start", "task_id": task_id, "name": "t", "kind": "schedule", "step": 0,
+                  "run_id": stale, "total": 0, "queue": []})
+        return {"task_id": task_id, "run_id": stale, "status": "success", "ok": 0, "failed": 0,
+                "total": 0, "pending": 0, "skipped": 0, "retry_at": None}
+
+    monkeypatch.setattr(tasks_api, "run_task", fake_run)
+    events = [json.loads(text[5:]) for text in tasks_api._stream_events(task["id"], threading.Event())]
+    assert [e["type"] for e in events] == ["start", "done"]
+    row = db.one("SELECT * FROM task_runs WHERE id = ?", (stale,))
+    assert row["status"] == "interrupted" and row["finished_at"] and "[INTERRUPTED]" in row["log"]

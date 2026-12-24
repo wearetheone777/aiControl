@@ -19,6 +19,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 
+from . import refresh_guard
 from .base import AdapterResult
 from .credentials import CredentialError, expiry_detail, jwt_exp, pick, timestamp
 from .http import HttpAdapter
@@ -151,6 +152,8 @@ class QoderAdapter(HttpAdapter):
         self.auth_token = self.token
         self.job_token = ""
         self.job_expires_at = 0.0
+        self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
+                                                  self.credential)
 
     def _exchange_pat(self) -> AdapterResult | None:
         """PAT 兑换 job token；成功返回 None，失败返回对应的结果（401 / 403 = PAT 无效，429 / 5xx = 冷却）。"""
@@ -188,18 +191,27 @@ class QoderAdapter(HttpAdapter):
         return headers
 
     def _refresh(self) -> bool:
+        """用 refresh_token 换新令牌（令牌会轮换）；同一账号并发 401 走进程内单飞。"""
         if self.pat or not self.allow_refresh or not self.refresh_token:
             return False
+        outcome = refresh_guard.single_flight(self._refresh_key, self._refresh_remote, stale=self.refresh_token)
+        if not outcome.get("ok"):
+            return False
+        self.token = outcome["token"]
+        self.auth_token = outcome["token"]
+        self.refresh_token = outcome["refresh_token"]
+        self.expires_at = jwt_exp(self.token)
+        self.credential_update = {"token": self.token, "refresh_token": self.refresh_token}
+        return True
+
+    def _refresh_remote(self) -> dict:
         reply = self.send("POST", self.base + REFRESH_PATH, dict(BASE_HEADERS),
                           {"refresh_token": self.refresh_token})
         token = pick(reply.dict, "token", "accessToken", "access_token")
         if not (reply.ok and token):
-            return False
-        self.token = token
-        self.refresh_token = pick(reply.dict, "refreshToken", "refresh_token") or self.refresh_token
-        self.expires_at = jwt_exp(self.token)
-        self.credential_update = {"token": self.token, "refresh_token": self.refresh_token}
-        return True
+            return {"ok": False}
+        return {"ok": True, "token": token,
+                "refresh_token": pick(reply.dict, "refreshToken", "refresh_token") or self.refresh_token}
 
     def _campaigns(self):
         return self.send("GET", self.base + CAMPAIGNS_PATH, self._headers())

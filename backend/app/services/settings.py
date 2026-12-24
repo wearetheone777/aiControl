@@ -83,6 +83,7 @@ EVENT_GROUPS = (
     {"key": "no_session", "name": "登录失效", "hint": "账号需要重新登录，同一账号当天只报一次"},
     {"key": "restricted", "name": "账号受限", "hint": "平台限制了账号，任务不再调度它"},
     {"key": "cred_expiring", "name": "登录凭证将过期", "hint": "不能自动续期的登录凭证快到期时提醒"},
+    {"key": "cred_patrol_failed", "name": "凭据续期失败", "hint": "凭据巡视连续续期失败达到阈值时提醒，同一轮连续失败只报一次"},
     {"key": "gateway", "name": "网关被拦或空响应",
      "hint": "上游按请求指纹拦截（11128）或回了 200 空内容时提醒；前者会让该池冷却 10 分钟"},
     {"key": "daily_report", "name": "日报", "hint": "每天一份当天汇总；全部正常时也只有这一条"},

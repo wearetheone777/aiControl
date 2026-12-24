@@ -121,7 +121,10 @@ CREATE TABLE IF NOT EXISTS accounts (
     group_name TEXT NOT NULL DEFAULT '',
     tags TEXT NOT NULL DEFAULT '[]',
     -- F42：账号绑定的出站代理；代理 URL 加密存在 proxies.url_ref
-    proxy_id INTEGER
+    proxy_id INTEGER,
+    -- P1-3：凭据巡视连续续期失败次数与下次可重试时间（指数退避 1h→…→12h）
+    renew_fail_count INTEGER NOT NULL DEFAULT 0,
+    renew_retry_at DATETIME
 );
 CREATE TABLE IF NOT EXISTS proxies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -476,6 +479,9 @@ _MIGRATIONS = (
     ("accounts", "proxy_id", "INTEGER"),
     # F16：凭据写入 / 续期的时刻（令牌年龄），老库自动补列，值留在原处为空（按 created_at 回落）
     ("accounts", "credential_issued_at", "DATETIME"),
+    # P1-3：凭据巡视连续失败退避（老库自动补列，默认 0 / NULL）
+    ("accounts", "renew_fail_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("accounts", "renew_retry_at", "DATETIME"),
     # F61 回收站：软删除时间（NULL = 未删除）与删除前的状态（恢复时回到它）
     ("accounts", "deleted_at", "DATETIME"),
     ("accounts", "deleted_prev_status", "TEXT NOT NULL DEFAULT ''"),

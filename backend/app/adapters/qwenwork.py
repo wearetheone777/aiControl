@@ -102,6 +102,8 @@ class QwenWorkAdapter(HttpAdapter):
         token = pick(self.cred, "token", "accessToken", "access_token")
         cookie = pick(self.cred, "cookie", "Cookie")
         self.token = str(token).strip() if token else ""
+        if any(ch in self.token for ch in ("\r", "\n")):
+            raise CredentialError("token 含非法换行字符（CR/LF 不能出现在请求头里）")
         self.cookie = str(cookie).strip() if cookie else ""
         if not self.token and not self.cookie:
             raise CredentialError("缺少登录凭据：千问办公客户端导入的 token，或浏览器导入的 Cookie")
@@ -141,7 +143,7 @@ class QwenWorkAdapter(HttpAdapter):
         except Exception:
             return False
         token = str(fresh.get("token") or "").strip()
-        if not token or token == self.token:
+        if not token or any(ch in token for ch in ("\r", "\n")) or token == self.token:
             return False
         self.token = token
         update = {"token": token, "authFile": self.auth_file}

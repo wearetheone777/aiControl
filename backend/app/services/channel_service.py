@@ -316,6 +316,7 @@ def build(a, dry_run: bool = False):
     def http():
         # 模块级的 get_adapter：服务层测试在这里换成带回放器的工厂
         adapter = get_adapter(platform, credential=credential, dry_run=dry_run)
+        adapter.account_id = a["id"]
         adapter.allow_refresh = refresh_allowed()
         adapter.channel_key = "http"      # 签到记录里记"实际走的通道"，不信 adapter.channel（见 actual_channel）
         _apply_account_proxy(adapter, a)
@@ -404,6 +405,7 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     credential = security.decrypt(a["credential_ref"])
     has_credential = bool(credential and credential.strip())
     adapter = get_adapter(platform, credential=credential, dry_run=dry_run, transport=transport)
+    adapter.account_id = a["id"]
     adapter.allow_refresh = (not has_credential or (not switcher_sync.account_is_client_managed(a)
                                                     and not _externally_managed(credential)
                                                     and not switcher_sync.account_shares_client_session(a)))

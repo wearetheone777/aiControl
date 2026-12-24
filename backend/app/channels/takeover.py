@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 
@@ -26,6 +27,45 @@ POLL = 1.0
 
 _now = cdp.time.monotonic
 _sleep = cdp.time.sleep
+
+# spec 来自可被数据目录覆盖的客户端配置：读出来先按白名单校验，非法直接拒绝（不拉起、不结束进程）
+_PROCESS_NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_LAUNCH_ARG = re.compile(r"^-[A-Za-z0-9][A-Za-z0-9_\-./:=,@*%]{0,255}$")
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_MAX_LAUNCH_ARGS = 32
+_MAX_PATH = 1024
+
+
+def _checked_spec(spec) -> dict:
+    if not isinstance(spec, dict):
+        raise ChannelError("bad_spec", "客户端配置必须是对象")
+    process = spec.get("process")
+    if process is not None:
+        if (not isinstance(process, list) or len(process) > 32
+                or not all(isinstance(name, str) and _PROCESS_NAME.match(name) for name in process)):
+            raise ChannelError("bad_spec", "客户端配置的 process 必须是进程名数组")
+    exe = spec.get("exe")
+    if exe is not None:
+        if not isinstance(exe, dict):
+            raise ChannelError("bad_spec", "客户端配置的 exe 必须是按系统分组的路径表")
+        for key, paths in exe.items():
+            if not isinstance(key, str) or not isinstance(paths, list) or len(paths) > 32:
+                raise ChannelError("bad_spec", "客户端配置的 exe 路径表不合法")
+            for path in paths:
+                if (not isinstance(path, str) or not path or len(path) > _MAX_PATH
+                        or any(ch in path for ch in ("\x00", "\r", "\n"))):
+                    raise ChannelError("bad_spec", "客户端配置的 exe 路径不合法")
+    args = spec.get("launch_args")
+    if args is not None:
+        if not isinstance(args, (list, tuple)) or len(args) > _MAX_LAUNCH_ARGS:
+            raise ChannelError("bad_spec", "客户端配置的 launch_args 必须是字符串数组")
+        for arg in args:
+            if not isinstance(arg, str) or not _LAUNCH_ARG.match(arg):
+                raise ChannelError("bad_spec", "客户端配置的 launch_args 含不允许的参数")
+    env_name = spec.get("debug_env")
+    if env_name not in (None, "") and (not isinstance(env_name, str) or not _ENV_NAME.match(env_name)):
+        raise ChannelError("bad_spec", "客户端配置的 debug_env 不是合法的环境变量名")
+    return spec
 
 
 def launch(exe: str, port: int, env_name: str = "", extra_args=()) -> subprocess.Popen:
@@ -55,9 +95,11 @@ class Takeover:
         self.page: cdp.Page | None = None
         self.launched = False            # 这次是不是我们拉起的：是的话用完要退出，恢复用户原来的状态
         self.exe = ""
+        self.proc: subprocess.Popen | None = None   # 这次拉起的进程：退出只按它的 PID（校验 exe）
 
     # -- 主流程 ---------------------------------------------------------------
     def open(self) -> cdp.Page:
+        _checked_spec(self.spec)
         exe = _exe_of(self.spec)
         if cdp.version(self.port) is None:
             if exe is None:
@@ -67,9 +109,9 @@ class Takeover:
                 if not self.restart_running:
                     raise ChannelError("running_no_port",
                                        f"{self.name} 正在运行，但没有开调试端口。请先完全退出（托盘图标右键退出）再试")
-                procs.quit(names, exe)      # 用户开了自动重启：先退出，签完保持运行，不打断使用
+                procs.quit_verified(names, exe)   # 用户开了自动重启：先退出 exe 校验过的客户端
             self.exe, self.launched = exe, True
-            if not self._launch_until_ready(exe, names):
+            if not self._launch_until_ready(exe):
                 self.close()
                 raise ChannelError("launch_failed",
                                    f"{self.name} 带调试端口启动后没有响应（{int(LAUNCH_TIMEOUT)} 秒超时）")
@@ -126,7 +168,7 @@ class Takeover:
             except cdp.CdpError:
                 pass
         if self.launched and self.spec.get("quit_after", True):
-            procs.quit(self.spec.get("process") or [], self.exe)
+            self._terminate_proc(self.exe)
             self.launched = False
 
     def __enter__(self) -> cdp.Page:
@@ -136,15 +178,34 @@ class Takeover:
         self.close()
 
     # -- 内部 -----------------------------------------------------------------
-    def _launch_until_ready(self, exe: str, names: list[str]) -> bool:
+    def _terminate_proc(self, exe: str) -> None:
+        """只结束这次由我们拉起、且仍然活着的那个进程：按 PID + 校验 exe 路径，绝不按进程名全杀。"""
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is not None:      # 已经自己退出：PID 可能被复用，不能再杀
+                return
+        except (OSError, ValueError):
+            return
+        pid = getattr(proc, "pid", None)
+        if not isinstance(pid, int) or pid <= 0:
+            return
+        try:
+            procs.quit_pid(pid, exe)
+        except (OSError, ValueError):
+            pass
+
+    def _launch_until_ready(self, exe: str) -> bool:
         if self._launch_once(exe):
             return True
-        # 单实例锁：上一个实例还没退干净时，新进程把参数转交给旧实例后自己退出，端口永远起不来。再启动一次基本都能成功
-        if not procs.running(names):
-            self.launched = False            # 进程自己退了，没有可退的东西
-            return False
-        procs.quit(names, exe)
-        return self._launch_once(exe)
+        # 单实例锁：我们这次拉起、还活着的进程可能占着锁，带调试端口的参数只被转交给它后自己退出。
+        # 只按这个 PID（校验 exe）结束它再启动一次；别人开的实例不碰。
+        if self.proc is not None and self.proc.poll() is None:
+            self._terminate_proc(exe)
+            return self._launch_once(exe)
+        self.launched = False                # 进程自己退了，没有可退的东西
+        return False
 
     def _launch_once(self, exe: str) -> bool:
         try:
@@ -152,6 +213,7 @@ class Takeover:
         except OSError as e:
             self.launched = False
             raise ChannelError("launch_failed", f"{self.name} 启动失败（{type(e).__name__}）") from None
+        self.proc = proc
         deadline = _now() + LAUNCH_TIMEOUT
         while _now() < deadline:
             if cdp.version(self.port) is not None:

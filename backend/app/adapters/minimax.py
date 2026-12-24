@@ -19,6 +19,7 @@ import sys
 import time
 import urllib.parse
 
+from . import refresh_guard
 from .base import AdapterResult
 from .credentials import CredentialError, pick, timestamp
 from .http import HttpAdapter, Reply
@@ -207,6 +208,8 @@ class MiniMaxAdapter(HttpAdapter):
             # 本机 MiniMax Code 导入的凭据由客户端续期：共享 refreshToken 是一次性的，
             # 两边都能续会互相作废（2026-12-22：后台代刷后客户端被清登录态）。这里只同步文件，不主动刷新。
             self.allow_refresh = False
+        self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
+                                                  self.credential)
 
     def _token_due(self) -> bool:
         return bool(self.expires_at) and time.time() + REFRESH_MARGIN > self.expires_at
@@ -225,11 +228,18 @@ class MiniMaxAdapter(HttpAdapter):
         return self._call(method, path, body if body is not None else {}, params=params)
 
     def _refresh(self) -> bool:
-        """用 refreshToken 换新令牌（OAuth2，令牌会轮换）。失败区分会话失效与暂时性错误。"""
+        """用 refreshToken 换新令牌（OAuth2，令牌会轮换）。失败区分会话失效与暂时性错误。
+
+        同一账号并发 401 时走进程内单飞：只发一次续期请求，等待方复用同一结果。
+        """
         if pick(self.cred, "authFile"):
             return False
         if not self.allow_refresh or not self.refresh_token:
             return False
+        outcome = refresh_guard.single_flight(self._refresh_key, self._refresh_remote, stale=self.refresh_token)
+        return self._apply_refresh(outcome)
+
+    def _refresh_remote(self) -> dict:
         form = {"grant_type": "refresh_token", "refresh_token": self.refresh_token,
                 "client_id": TOKEN_CLIENT_ID, "scope": TOKEN_SCOPE, "audience": TOKEN_AUDIENCE}
         reply = self.send("POST", self.account_origin + TOKEN_PATH,
@@ -237,20 +247,29 @@ class MiniMaxAdapter(HttpAdapter):
                           form=form)
         if reply.status in (400, 401, 403):
             code = str((reply.dict or {}).get("error") or "") if isinstance(reply.dict, dict) else ""
-            if reply.status == 400 or code in ("invalid_grant", "invalid_token"):
-                self._session_dead = True
-            return False
+            return {"ok": False,
+                    "session_dead": reply.status == 400 or code in ("invalid_grant", "invalid_token")}
         if not reply.ok or not isinstance(reply.dict, dict):
-            return False
+            return {"ok": False}
         access = str(reply.dict.get("access_token") or "").strip()
         refresh = str(reply.dict.get("refresh_token") or "").strip()
         if not access:
-            return False
-        self.access = access
-        self.refresh_token = refresh or self.refresh_token
+            return {"ok": False}
+        expires_at = self.expires_at
         expires_in = _int(reply.dict.get("expires_in"))
         if expires_in > 0:
-            self.expires_at = time.time() + expires_in
+            expires_at = time.time() + expires_in
+        return {"ok": True, "access": access, "refresh": refresh or self.refresh_token,
+                "expires_at": expires_at}
+
+    def _apply_refresh(self, outcome: dict) -> bool:
+        if not outcome.get("ok"):
+            if outcome.get("session_dead"):
+                self._session_dead = True
+            return False
+        self.access = outcome["access"]
+        self.refresh_token = outcome["refresh"]
+        self.expires_at = outcome["expires_at"]
         expires_ms = int(self.expires_at * 1000) if self.expires_at else 0
         self.credential_update = {"accessToken": self.access, "refreshToken": self.refresh_token}
         if expires_ms:

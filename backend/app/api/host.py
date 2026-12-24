@@ -21,6 +21,12 @@ from ..web import ApiError, endpoint
 KEY_CHANNELS = ("auto", "memory", "inspect")
 # 代发自检只回这几个结论字段，响应体其余部分不外传
 _STATUS_FIELDS = ("today_checked_in", "streak_days", "total_credits", "daily_credit", "active", "end_time")
+# 取密钥接口的出口白名单：keys.acquire 以后多返回 raw / secret / 中间态字段也不会静默外泄
+_ACQUIRE_FIELDS = ("source", "code", "storage", "elapsed")
+
+
+def _masked_key_id(key_id: str) -> str:
+    return key_id[:12] + "…" if len(key_id) > 12 else (key_id[:1] + "…" if key_id else "")
 
 
 def _user_key(request) -> str:
@@ -95,11 +101,23 @@ def workbuddy_key(request, body: dict):
         raise ApiError(422, "本机没有 WorkBuddy 的加密登录态：请先在客户端里登录一次（要有信封里的 keyId 才能校验密钥）")
     _require_stepup(request, "workbuddy_key", body)
     result = keys.acquire(key_id, channel)
+    ok = bool(result.get("ok"))
     auth.audit("host.workbuddy_key",
                f"获取 WorkBuddy 密钥：channel={channel} key_id={key_id[:12]} → "
-               + ("成功" if result["ok"] else f"失败（{result.get('code') or ''}）"),
+               + ("成功" if ok else f"失败（{result.get('code') or ''}）"),
                user=getattr(request.state, "user", None), ip=auth.ip_of(request))
-    return {"ok": result["ok"], "message": result["message"], "data": {**result, "state": host.key_state()}}
+    safe = {name: result[name] for name in _ACQUIRE_FIELDS
+            if name in result and isinstance(result[name], (str, int, float, bool))}
+    message = str(result.get("message") or "")
+    data = {
+        "ok": ok,
+        "message": message,
+        "channel": str(result.get("channel") or channel),
+        "key_id_masked": _masked_key_id(str(result.get("key_id") or key_id)),
+        **safe,
+        "state": host.key_state(),
+    }
+    return {"ok": ok, "message": message, "data": data}
 
 
 @endpoint("/api/host/rpc-test", methods=("POST",), admin=True)

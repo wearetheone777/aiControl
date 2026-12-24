@@ -246,3 +246,135 @@ def test_audit_counts_reauth_and_tokens_about_to_expire(clock):
     kinds = {item["kind"] for item in out["items"]}
     assert kinds == {"reauth", "urgent"}
 
+# ---- P1-3 连续失败退避与通知 ----
+
+class CountingFailAdapter:
+    platform_name = "测试平台"
+
+    def __init__(self, message="服务端拒绝了 refreshToken"):
+        self.allow_refresh = True
+        self.calls = 0
+        self.message = message
+
+    def refresh(self):
+        self.calls += 1
+        return AdapterResult(result="failed", code="refresh_rejected", message=self.message)
+
+
+class CountingOkAdapter:
+    platform_name = "测试平台"
+
+    def __init__(self):
+        self.allow_refresh = True
+        self.calls = 0
+
+    def refresh(self):
+        self.calls += 1
+        return AdapterResult(result="ok", message="已续期",
+                             detail={"credential_update": {"token": "new-access", "refresh_token": "new-refresh"}})
+
+
+def test_patrol_backoff_grows_and_caps_on_consecutive_failures(client, clock, monkeypatch):
+    due = add("连续失败", days_ago=16)
+    adapter = CountingFailAdapter()
+    route_refresh(monkeypatch, adapter)
+    expected_hours = [1, 2, 4, 8, 12, 12]          # 1h → 2h → 4h → 8h → 12h（封顶）
+    for index, hours in enumerate(expected_hours, start=1):
+        out = creds.patrol(15)
+        assert (out["checked"], out["failed"]) == (1, 1), out
+        assert adapter.calls == index
+        row = db.one("SELECT renew_fail_count, renew_retry_at FROM accounts WHERE id = ?", (due,))
+        assert int(row["renew_fail_count"]) == index
+        assert row["renew_retry_at"] == (clock["t"] + timedelta(hours=hours)).isoformat(timespec="seconds")
+        skipped = creds.patrol(15)                 # 退避窗口内：跳过，不再发续期请求
+        assert (skipped["checked"], skipped["failed"], skipped["deferred"]) == (0, 0, 1)
+        assert adapter.calls == index
+        clock["t"] = clock["t"] + timedelta(hours=hours)      # 正好到点：允许重试
+
+
+def test_patrol_success_clears_backoff_state(client, clock, monkeypatch):
+    due = add("会成功", days_ago=16)
+    route_refresh(monkeypatch, CountingFailAdapter())
+    assert creds.patrol(15)["failed"] == 1
+    clock["t"] = clock["t"] + timedelta(hours=1)
+    ok = CountingOkAdapter()
+    route_refresh(monkeypatch, ok)
+    out = creds.patrol(15)
+    assert (out["checked"], out["renewed"], out["failed"]) == (1, 1, 0)
+    assert ok.calls == 1
+    row = db.one("SELECT renew_fail_count, renew_retry_at FROM accounts WHERE id = ?", (due,))
+    assert int(row["renew_fail_count"]) == 0 and not row["renew_retry_at"]
+    # 再失败一次：从 1h 重新起算，不继承上一轮的连续失败
+    db.update("accounts", due, {"credential_issued_at": (clock["t"] - timedelta(days=20)).isoformat(timespec="seconds")})
+    fail = CountingFailAdapter()
+    route_refresh(monkeypatch, fail)
+    out = creds.patrol(15)
+    assert (out["checked"], out["failed"]) == (1, 1)
+    row = db.one("SELECT renew_fail_count, renew_retry_at FROM accounts WHERE id = ?", (due,))
+    assert int(row["renew_fail_count"]) == 1
+    assert row["renew_retry_at"] == (clock["t"] + timedelta(hours=1)).isoformat(timespec="seconds")
+
+
+def test_patrol_notifies_once_after_three_consecutive_failures(client, clock, monkeypatch):
+    add("失败通知", days_ago=16)
+    route_refresh(monkeypatch, CountingFailAdapter(message="续期失败：Bearer leak-me-123"))
+
+    def notes():
+        return db.all("SELECT event, payload FROM notifications WHERE event = 'cred_patrol_failed'")
+
+    creds.patrol(15)
+    assert notes() == []                           # 第 1 次失败：不通知
+    clock["t"] = clock["t"] + timedelta(hours=1)
+    creds.patrol(15)
+    assert notes() == []                           # 第 2 次失败：不通知
+    clock["t"] = clock["t"] + timedelta(hours=2)
+    creds.patrol(15)
+    rows = notes()
+    assert len(rows) == 1                          # 连续失败 3 次：发一次
+    payload = rows[0]["payload"]
+    assert "连续" in payload and "失败通知" in payload
+    assert "leak-me-123" not in payload and "***" in payload       # 脱敏后落库
+    clock["t"] = clock["t"] + timedelta(hours=4)
+    creds.patrol(15)
+    assert len(notes()) == 1                       # 同一轮连续失败不重复刷屏
+
+
+def test_refresh_account_serializes_concurrent_calls_per_account(client, clock, monkeypatch):
+    """同一账号两个线程同时手动续期：账号锁串行执行，不并发发两次续期请求。"""
+    import threading
+    import time as _time
+    due = add("并发续期", days_ago=16)
+    active = {"now": 0, "max": 0}
+    lock = threading.Lock()
+    started = threading.Barrier(2)
+
+    class SlowAdapter:
+        platform_name = "测试平台"
+
+        def __init__(self):
+            self.allow_refresh = True
+
+        def refresh(self):
+            with lock:
+                active["now"] += 1
+                active["max"] = max(active["max"], active["now"])
+            _time.sleep(0.15)
+            with lock:
+                active["now"] -= 1
+            return AdapterResult(result="ok", message="已续期")
+
+    route_refresh(monkeypatch, SlowAdapter())
+    results = []
+
+    def worker():
+        started.wait(5)
+        results.append(creds.refresh_account(due))
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert len(results) == 2 and all(r["ok"] for r in results)
+    assert active["max"] == 1
+

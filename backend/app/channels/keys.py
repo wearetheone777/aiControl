@@ -337,9 +337,10 @@ def acquire(key_id: str | None, channel: str = "auto", progress=None, scanner=No
         else:
             raise SourceError("bad_channel", f"不认识的取密钥方式：{channel}")
     except SourceError as e:
-        return {"ok": False, "source": "", "key_id": key_id or "", "code": e.code, "message": e.message, "steps": steps}
+        return {"ok": False, "source": "", "key_id": key_id or "", "code": e.code, "channel": channel,
+                "message": e.message, "steps": steps}
     record = cache_save(secret, source)
-    return {"ok": True, "source": source, "key_id": record["key_id"],
+    return {"ok": True, "source": source, "key_id": record["key_id"], "channel": channel,
             "message": f"已取得密钥（来自{source}），keyId 校验通过，已加密缓存",
             "storage": record.get("storage", "dpapi"), "elapsed": round(time.monotonic() - started, 1), "steps": steps}
 

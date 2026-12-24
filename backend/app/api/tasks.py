@@ -11,8 +11,8 @@ from .. import db
 from ..adapters import registry
 from ..serialize import task as task_json, task_run as task_run_json
 from ..services import export_service, runner, runlog, task_templates as templates
-from ..services.task_service import (TaskAborted, TaskBusy, normalize_options, public_options, run_task, scheduler,
-                                     task_running, validate_cron)
+from ..services.task_service import (TaskAborted, TaskBusy, mark_interrupted, normalize_options, public_options,
+                                     run_task, scheduler, task_lock, task_running, validate_cron)
 from ..web import ApiError, endpoint, path_int, path_key, query_int
 
 
@@ -104,7 +104,7 @@ def tasks(request, body: dict):
 
 @endpoint("/api/tasks/jobs/now")
 def jobs_now(request, body: dict):
-    return {"jobs": scheduler.list_jobs(), "running": scheduler._running}
+    return scheduler.snapshot()
 
 
 @endpoint("/api/tasks/runs.csv")
@@ -152,17 +152,25 @@ def task_detail(request, body: dict):
     _get_task(task_id)
     if request.method == "GET":
         return _task_out(_get_task(task_id))
-    if request.method == "DELETE":
-        with db.tx() as c:
-            c.execute("DELETE FROM task_runs WHERE task_id = ?", (task_id,))
-            c.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    # 删除 / 修改与正在执行的运行互斥：拿不到任务锁说明正在跑，直接 409，不打断执行也不产生孤儿记录
+    lock = task_lock(task_id)
+    if not lock.acquire(blocking=False):
+        raise ApiError(409, BUSY_MESSAGE)
+    try:
+        if request.method == "DELETE":
+            scheduler.remove_retry_job(task_id)
+            with db.tx() as c:
+                c.execute("DELETE FROM task_runs WHERE task_id = ?", (task_id,))
+                c.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            scheduler.reload()
+            return {"ok": True}
+        changes = _validated(body, partial=True)
+        if changes:
+            db.update("tasks", task_id, changes)
         scheduler.reload()
-        return {"ok": True}
-    changes = _validated(body, partial=True)
-    if changes:
-        db.update("tasks", task_id, changes)
-    scheduler.reload()
-    return _task_out(_get_task(task_id))
+        return _task_out(_get_task(task_id))
+    finally:
+        lock.release()
 
 
 @endpoint("/api/tasks/{task_id}/run", methods=("POST",))
@@ -196,6 +204,7 @@ def _stream_events(task_id: int, cancel: threading.Event):
     不会一直挂着「运行中」；收尾在工作线程自己的流程里，不依赖这个生成器还有没有人在读。
     """
     events: queue.Queue = queue.Queue()
+    state: dict = {"run_id": None}
 
     def progress(event: dict) -> None:
         if event["type"] == "check":              # 执行线程在错峰等待之后问一句：只看有没有断开，不往流里写
@@ -209,6 +218,8 @@ def _stream_events(task_id: int, cancel: threading.Event):
     def worker() -> None:
         try:
             r = run_task(task_id, progress=progress)
+            if r.get("run_id") is not None:
+                state["run_id"] = r["run_id"]
             events.put({"type": "done", **{key: r[key] for key in _SUMMARY_KEYS if key in r}})
         except TaskBusy:
             events.put({"type": "busy", "message": BUSY_MESSAGE})
@@ -220,7 +231,8 @@ def _stream_events(task_id: int, cancel: threading.Event):
         finally:
             events.put(None)                       # 收尾标记：不管怎样都让生成器停下来
 
-    thread = threading.Thread(target=worker, name=f"aic-task-stream-{task_id}", daemon=True)
+    # 非 daemon：进程退出时要等执行线程把运行记录收尾写完，不在库里留下永久 running
+    thread = threading.Thread(target=worker, name=f"aic-task-stream-{task_id}", daemon=False)
     try:
         try:
             thread.start()
@@ -234,9 +246,15 @@ def _stream_events(task_id: int, cancel: threading.Event):
                 continue
             if event is None:
                 return
+            if event.get("type") == "start" and event.get("run_id") is not None:
+                state["run_id"] = event["run_id"]
             yield _sse(event)
     finally:
         cancel.set()                               # 兜底：生成器被关掉时也算断开
+        # 收尾兜底：执行线程已经不在、运行记录却还挂着 running → 由请求线程补写 interrupted（幂等）
+        run_id = state.get("run_id")
+        if run_id is not None and not thread.is_alive():
+            mark_interrupted(run_id)
 
 
 class _TaskStreamResponse(StreamingResponse):

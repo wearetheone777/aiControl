@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .. import config, db, security
 from ..adapters.base import AdapterResult
@@ -79,19 +79,25 @@ def refresh_account(account_id: int) -> dict:
     续期归属不在 aiControl 时直接拒绝：客户端正登录着同一份会话 / 凭据与客户端快照同一条会话 /
     从外部工具收编的共享会话，轮换都会把另一边的会话顶掉。
     """
-    a = cs.get_account(account_id)
-    if not a:
+    if not cs.get_account(account_id):
         raise LookupError(account_id)
-    if a["credential_ref"] and not channel_service.refresh_allowed_for(a):
-        return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
-                                     message="这份登录会话不归 aiControl 续期（客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话），已跳过"))
-    adapter = _adapter(a)
-    action = getattr(adapter, "refresh", None)
-    res = action() if action else AdapterResult(
-        result="no_entry", message=f"{adapter.platform_name} 不支持自动续期，请在客户端重新登录后更新凭据")
-    _keep(a, res)
-    _mark(a, res)
-    return _public(res)
+    # 同一账号同一时刻只允许一个刷新者：账号锁把并发的手动续期 / 巡视续期串行化，
+    # 进入锁后再读一次账号，拿到前一个线程刚写回的新凭据（配合 refresh_guard 单飞）。
+    from .locks import account_lock
+    with account_lock(account_id):
+        a = cs.get_account(account_id)
+        if not a:
+            raise LookupError(account_id)
+        if a["credential_ref"] and not channel_service.refresh_allowed_for(a):
+            return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
+                                         message="这份登录会话不归 aiControl 续期（客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话），已跳过"))
+        adapter = _adapter(a)
+        action = getattr(adapter, "refresh", None)
+        res = action() if action else AdapterResult(
+            result="no_entry", message=f"{adapter.platform_name} 不支持自动续期，请在客户端重新登录后更新凭据")
+        _keep(a, res)
+        _mark(a, res)
+        return _public(res)
 
 
 def _load(a) -> dict | None:
@@ -175,6 +181,10 @@ DEFAULT_PATROL_HOURS = 6
 # F125：续期令牌自己的寿命进窗口就提前续（借鉴 wb2api 的 keepalive_refresh_window=168h）。
 # WorkBuddy 发的是 30 天的 Offline 令牌；只看"凭据写入满 15 天"会漏掉刚导入但令牌快过期的情况。
 DEFAULT_REFRESH_WINDOW_DAYS = 7
+# P1-3：连续失败退避 1h → 2h → 4h → 8h → 12h（封顶）；连续失败 N 次发一次通知
+RENEW_BACKOFF_BASE_SECONDS = 3600
+RENEW_BACKOFF_MAX_SECONDS = 12 * 3600
+RENEW_FAIL_NOTIFY_THRESHOLD = 3
 
 
 def credential_age_days(a, now=None) -> float | None:
@@ -240,21 +250,92 @@ def renew_candidates(age_days: int = DEFAULT_RENEW_AGE_DAYS, now=None,
     return out
 
 
+def renew_backoff_seconds(fail_count: int) -> int:
+    """第 N 次连续失败后的退避秒数：1h → 2h → 4h → 8h → 12h（封顶）。"""
+    count = max(int(fail_count or 0), 1)
+    return min(RENEW_BACKOFF_BASE_SECONDS * (2 ** (count - 1)), RENEW_BACKOFF_MAX_SECONDS)
+
+
+def _parse_dt(value) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace(" ", "T"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=None) if parsed.tzinfo is not None else parsed
+
+
+def _renew_state(account_id: int):
+    row = db.one("SELECT renew_fail_count, renew_retry_at, credential_issued_at FROM accounts WHERE id = ?",
+                 (account_id,))
+    if not row:
+        return 0, None, ""
+    return int(row["renew_fail_count"] or 0), _parse_dt(row["renew_retry_at"]), str(row["credential_issued_at"] or "")
+
+
+def _notify_renew_failures(item: dict, count: int, out: dict, issued: str) -> None:
+    """连续失败 N 次：走既有通知出口发一次（只带账号名 / 平台 / 次数与脱敏原因，不带令牌）。"""
+    try:
+        from . import notifier, runlog
+        try:
+            from ..adapters import registry
+            platform_name = registry.platform_name(item["platform"])
+        except Exception:
+            platform_name = item["platform"]
+        reason = runlog.redact(str(out.get("message") or ""))[:200]
+        lines = [f"{item['alias']}（{platform_name}）已连续 {count} 次续期失败，已进入退避；"
+                 f"同一轮连续失败只提醒这一次。"]
+        if reason:
+            lines.append(f"最近一次原因：{reason}")
+        lines.append("请到「账号详情」检查凭据，或重新登录 / 更新凭据。")
+        msg = notifier.message(f"凭据续期连续失败：{item['alias']}", lines, "critical")
+        notifier.emit("cred_patrol_failed", msg, account_id=item["id"],
+                      dedup_key=f"cred_patrol_failed|{item['id']}|{issued}|{count}")
+    except Exception:
+        pass                      # 通知失败不影响巡视结论
+
+
+def _record_renew_failure(item: dict, out: dict) -> tuple[int, datetime]:
+    count, _, issued = _renew_state(item["id"])
+    count += 1
+    retry_at = config.now() + timedelta(seconds=renew_backoff_seconds(count))
+    db.update("accounts", item["id"], {
+        "renew_fail_count": count,
+        "renew_retry_at": retry_at.isoformat(timespec="seconds")})
+    if count == RENEW_FAIL_NOTIFY_THRESHOLD:
+        _notify_renew_failures(item, count, out, issued)
+    return count, retry_at
+
+
 def patrol(age_days: int = DEFAULT_RENEW_AGE_DAYS, do_refresh: bool = True) -> dict:
     """巡视一遍：把满 N 天的凭据续一次。返回计数与逐条结果，供日志 / 面板展示。
 
-    续期成功会刷新 credential_issued_at（年龄从这一刻重新起算）；失败如实记，不重试、不标记失效
-    以外的东西（refresh_account 只会在服务端明确拒绝时把账号标成 expired）。
+    续期成功会刷新 credential_issued_at（年龄从这一刻重新起算）并清掉失败退避；失败按连续次数
+    退避（1h → 2h → 4h → 8h → 12h 封顶）并如实记，不标记失效以外的东西（refresh_account 只会在
+    服务端明确拒绝时把账号标成 expired）；连续失败达到阈值发一次通知。
     """
     candidates = renew_candidates(age_days)
-    result = {"checked": len(candidates), "renewed": 0, "failed": 0, "items": []}
+    result = {"checked": 0, "renewed": 0, "failed": 0, "deferred": 0, "items": []}
+    now = config.now()
     for item in candidates:
         if not do_refresh:
+            result["checked"] += 1
             result["items"].append({**item, "ok": None, "message": "演练：只列出不续期"})
             continue
+        _, retry_at, _ = _renew_state(item["id"])
+        if retry_at is not None and now < retry_at:
+            result["deferred"] += 1
+            continue
+        result["checked"] += 1
         out = refresh_account(item["id"])
         ok = bool(out.get("ok"))
-        result["renewed" if ok else "failed"] += 1
+        if ok:
+            result["renewed"] += 1
+            db.update("accounts", item["id"], {"renew_fail_count": 0, "renew_retry_at": None})
+        else:
+            result["failed"] += 1
+            _record_renew_failure(item, out)
         result["items"].append({**item, "ok": ok, "message": out.get("message", ""), "code": out.get("code", "")})
     return result
 

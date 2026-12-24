@@ -32,7 +32,9 @@ def _no_gateway_probe_job(monkeypatch):
 @pytest.fixture(autouse=True)
 def _reset_adapter_entries():
     """F43 入口熔断状态是进程级的：每个用例前后清空，免得上一例的熔断影响下一例。"""
-    from app.adapters import entries
+    from app.adapters import entries, refresh_guard
     entries.reset()
+    refresh_guard.reset()
     yield
     entries.reset()
+    refresh_guard.reset()

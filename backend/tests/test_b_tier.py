@@ -700,6 +700,19 @@ def test_zhipu_already_and_failed(replay):
     assert (res.result, res.code, res.writes) == ("failed", "40004", 1) and "40004" in res.message
 
 
+def test_zhipu_empty_or_non_json_response_is_not_a_success(replay):
+    """空响应 / WAF HTML 页 / 没有 status 的 JSON 都不能算签到成功；显式 status=0 仍然算成功。"""
+    fake = replay({("POST", Z_CHECKIN): [(200, ""), (200, "<html><body>WAF blocked</body></html>"),
+                                         (200, {"message": "ok"})],
+                   ("GET", Z_MEMBER): [(200, {"status": 0, "result": {"left_score": 30000}})]})
+    for _ in range(3):
+        res = Zhipu().checkin()
+        assert (res.result, res.writes) == ("failed", 1)
+    fake.routes[("POST", Z_CHECKIN)] = [(200, {"status": 0, "result": {"score": 25}})]
+    res = Zhipu().checkin()
+    assert (res.result, res.code, res.gained_points) == ("ok", "0", 25)
+
+
 def test_zhipu_lost_session_or_device_mismatch(replay):
     replay({("POST", Z_CHECKIN): [(400, {"status": 40003, "message": "bad request(40003)"})],
             ("GET", Z_MEMBER): [(401, "unauthorized")]})

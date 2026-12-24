@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 from .. import db
 from ..adapters.base import OK_RESULTS
@@ -10,10 +12,25 @@ from ..services import checkin_service as cs
 from ..services import credit_composition, credit_service as credit_service
 from starlette.responses import Response, StreamingResponse
 
+from ..services import auth
 from ..services import checkin_board
 from ..services import export_service
 from ..services import result_state
 from ..web import ApiError, endpoint, query_int, request_owner
+
+MAX_STREAM_IDS = 200           # 批量签到一次最多选多少个账号
+EXPIRE_CHECK_INTERVAL = 60.0   # 过期检查（可能发通知）的两次触发最短间隔（秒）
+_expire_lock = threading.Lock()
+_expire_last = 0.0             # 上次触发时刻（time.monotonic）；0 表示还没触发过
+
+
+def _claim_expire_check_slot() -> None:
+    global _expire_last
+    now = time.monotonic()
+    with _expire_lock:
+        if _expire_last and now - _expire_last < EXPIRE_CHECK_INTERVAL:
+            raise ApiError(429, f"过期检查 {int(EXPIRE_CHECK_INTERVAL)} 秒内只能触发一次，请稍后再试")
+        _expire_last = now
 
 
 @endpoint("/api/checkins")
@@ -117,6 +134,8 @@ def run_checkins_stream(request, body: dict):
     if raw_ids is None:
         ids = [r["id"] for r in db.all("SELECT id FROM accounts WHERE status = 'active' ORDER BY id")]
     elif isinstance(raw_ids, list) and raw_ids:
+        if len(raw_ids) > MAX_STREAM_IDS:
+            raise ApiError(422, f"ids 最多 {MAX_STREAM_IDS} 个")
         ids = []
         for value in raw_ids:
             try:
@@ -244,8 +263,18 @@ def credits_by_platform(request, body: dict):
 @endpoint("/api/credits/expire-check", methods=("POST",))
 def expire_check(request, body: dict):
     notify = request.query_params.get("notify", "true") != "false"
-    r = cs.check_expiries(do_notify=notify)
+    _claim_expire_check_slot()
+    user, ip = getattr(request.state, "user", None), auth.ip_of(request)
+    try:
+        r = cs.check_expiries(do_notify=notify)
+    except Exception as e:
+        auth.audit("credits.expire_check", f"扫描过期积分：notify={notify} → 失败（{type(e).__name__}）",
+                   user=user, ip=ip)
+        raise
     cred = f" 凭证{len(r['cred_expiring'])}" if r["cred_expiring"] else ""
+    auth.audit("credits.expire_check",
+               f"扫描过期积分：notify={notify} → 紧急{len(r['critical'])} 预警{len(r['warn'])}{cred}",
+               user=user, ip=ip)
     return {"ok": True, "message": f"扫描完成：紧急{len(r['critical'])} 预警{len(r['warn'])}{cred}",
             "data": {"critical": r["critical"], "warn": r["warn"], "email": r["email"], "feishu": r["feishu"],
                      "channels": r["channels"], "sent": r["sent"], "cred_expiring": r["cred_expiring"]}}

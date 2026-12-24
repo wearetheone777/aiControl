@@ -845,6 +845,7 @@ async def refresh_account(account_id: int) -> bool:
     from ..services import checkin_service as cs
     from ..switcher import sync as switcher_sync
     adapter = WorkBuddyAdapter(credential=security.decrypt(row["credential_ref"]))
+    adapter.account_id = row["id"]
     # 客户端正在登录的账号由客户端续期，网关不抢轮换令牌（§3.9）
     adapter.allow_refresh = not switcher_sync.account_is_client_managed(row)
     result = await asyncio.get_event_loop().run_in_executor(None, adapter.refresh)

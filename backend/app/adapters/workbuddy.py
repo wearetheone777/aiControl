@@ -30,7 +30,7 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qsl, quote, urlsplit
 
 from ..channels import keys
-from . import entries
+from . import entries, refresh_guard
 from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult
 from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick, timestamp
 from .http import _NO_BODY, HttpAdapter, NetworkError, Reply, dig
@@ -281,6 +281,13 @@ class WorkBuddyAdapter(HttpAdapter):
         self.endpoint = (pick(self.cred, "endpoint") or builtin[0]).rstrip("/")
         self.entry_bases = tuple(dict.fromkeys([self.endpoint, *builtin]))
         self._session_dead = False
+        self._auth_file = pick(auth, "authFile")
+        # 独立会话硬约束（防互踢）：带客户端快照指针或从外部工具收编的会话，refreshToken 归
+        # 客户端 / 外部工具持有，aiControl 只读复用（_sync_from_client）或报 no_session，绝不代刷。
+        if self._auth_file or self.cred.get("externalSession") or auth.get("externalSession"):
+            self.allow_refresh = False
+        self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
+                                                  self.credential)
 
     def _headers(self) -> dict:
         headers = {"Authorization": f"Bearer {self.access}", "Accept": "application/json",
@@ -298,32 +305,50 @@ class WorkBuddyAdapter(HttpAdapter):
         """用 refreshToken 换新 accessToken。会话被服务端下线（12153）时记下，不再重试。
 
         客户端正在登录这个账号时不做续期：两边同时轮换会互相作废（§3.9）。
+        同一账号并发 401 时走进程内单飞：只发一次续期请求，等待方复用同一结果。
         """
         if not self.allow_refresh or not self.refresh_token:
             return False
+        outcome = refresh_guard.single_flight(self._refresh_key, self._refresh_remote, stale=self.refresh_token)
+        return self._apply_refresh(outcome)
+
+    def _refresh_remote(self) -> dict:
         headers = {"X-Refresh-Token": self.refresh_token, "X-Auth-Refresh-Source": "workbuddy",
                    "Accept": "application/json", "Content-Type": "application/json", "User-Agent": CLIENT_UA}
         if self.enterprise_id:
             headers["X-Enterprise-Id"] = self.enterprise_id
         reply = self.send("POST", self.endpoint + REFRESH_PATH, headers, {})
         if reply.status in (401, 403) or any(m in reply.text for m in SESSION_DEAD_MARKERS):
-            self._session_dead = True
-            return False
+            return {"ok": False, "session_dead": True}
         access = pick(reply.dict, "accessToken", "access_token", "token")
         if not (reply.ok and access):
-            return False
-        self.access = access
-        self.refresh_token = pick(reply.dict, "refreshToken", "refresh_token") or self.refresh_token
-        self.domain = pick(reply.dict, "domain").lower() or self.domain
+            return {"ok": False}
+        refresh = pick(reply.dict, "refreshToken", "refresh_token") or self.refresh_token
+        domain = pick(reply.dict, "domain").lower() or self.domain
+        expires_at = self.expires_at
         expires_in = _int(reply.dict.get("expiresIn"))
         if expires_in > 0:
-            self.expires_at = time.time() + expires_in
-        if not self.uid:
-            self.uid = jwt_uid(self.access)
-        self.credential_update = {"accessToken": self.access, "refreshToken": self.refresh_token,
-                                  "domain": self.domain, "expiresAt": self.expires_at}
-        if self.uid:
-            self.credential_update["uid"] = self.uid
+            expires_at = time.time() + expires_in
+        uid = self.uid or jwt_uid(access)
+        update = {"accessToken": access, "refreshToken": refresh,
+                  "domain": domain, "expiresAt": expires_at}
+        if uid:
+            update["uid"] = uid
+        return {"ok": True, "access": access, "refresh": refresh, "domain": domain,
+                "expires_at": expires_at, "uid": uid, "credential_update": update}
+
+    def _apply_refresh(self, outcome: dict) -> bool:
+        if not outcome.get("ok"):
+            if outcome.get("session_dead"):
+                self._session_dead = True
+            return False
+        self.access = outcome["access"]
+        self.refresh_token = outcome["refresh"]
+        self.domain = outcome["domain"]
+        self.expires_at = outcome["expires_at"]
+        if outcome.get("uid"):
+            self.uid = outcome["uid"]
+        self.credential_update = dict(outcome["credential_update"])
         return True
 
     def _sync_from_client(self) -> bool:
@@ -333,15 +358,23 @@ class WorkBuddyAdapter(HttpAdapter):
         读/签到请求，不接管 refreshToken、不写 credential_update——否则账号库与客户端快照会共用
         同一条一次性 refreshToken，两边各续一次就会互相作废。
         """
-        auth_file = pick(self.cred, "authFile")
-        if not self.uid or not auth_file:
+        if not self.uid or not self._auth_file:
             return False
+        outcome = refresh_guard.single_flight(self._refresh_key + ":sync", self._sync_from_client_remote)
+        if not outcome.get("ok"):
+            return False
+        self.access = outcome["access"]
+        self.domain = outcome["domain"] or self.domain
+        self.expires_at = outcome["expires_at"]
+        return True
+
+    def _sync_from_client_remote(self) -> dict:
         want_edition = "intl" if self.intl else "cn"
         best = None
         try:
             from pathlib import Path
             from . import local
-            paths = [Path(auth_file)]
+            paths = [Path(self._auth_file)]
             try:
                 for path in local.workbuddy_auth_files():
                     if path not in paths:
@@ -366,17 +399,16 @@ class WorkBuddyAdapter(HttpAdapter):
                 if best is None or expires > best[0]:
                     best = (expires, access, fresh, path)
         except Exception:
-            return False
+            return {"ok": False}
         if best is None:
-            return False
+            return {"ok": False}
         expires, access, fresh, path = best
         # 独立会话原则：只借用客户端当前的 accessToken 完成这一次请求，不拿它的 refreshToken、
         # 也不写 credential_update（否则账号库与客户端快照共用同一条一次性 refreshToken，
         # 两边各续一次就会互相吊销）。账号库自己的 refreshToken 保持原样。
-        self.access = access
-        self.domain = str(fresh.get("domain") or "").lower() or self.domain
-        self.expires_at = expires
-        return True
+        return {"ok": True, "access": access,
+                "domain": str(fresh.get("domain") or "").lower() or self.domain,
+                "expires_at": expires}
 
     def _token_due(self) -> bool:
         return bool(self.expires_at) and time.time() + REFRESH_MARGIN > self.expires_at
@@ -1575,6 +1607,7 @@ class WorkBuddyRpcAdapter(WorkBuddyAdapter):
         self.intl = False
         self.endpoint = CN_ENDPOINT                      # 只用到路径部分，域名由客户端决定
         self._session_dead = False
+        self._auth_file = ""
 
     def _headers(self) -> dict:
         # 代发只允许 content-type / accept 这两个头，其余的客户端不收

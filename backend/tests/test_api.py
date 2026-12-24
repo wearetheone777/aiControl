@@ -14,6 +14,7 @@ from starlette.testclient import TestClient
 
 from app.main import app
 from app import config, db
+from app.api import checkins as checkins_api
 from app.db import init_db, reset_data
 
 CRED = '{"points": 100, "signin_points": 12, "expire_in_days": 2, "expire_points": 30}'
@@ -226,11 +227,13 @@ def test_expire_scan_levels_and_dedup(client):
     assert [(x["alias"], x["level"], x["days_left"]) for x in exp] == [
         ("紧急", "red", 2), ("预警", "red", 5), ("尚早", "orange", 20)]
 
+    checkins_api._expire_last = 0.0
     r = client.post("/api/credits/expire-check", params={"notify": False}).json()
     assert [x["alias"] for x in r["data"]["critical"]] == ["紧急"]
     assert [x["alias"] for x in r["data"]["warn"]] == ["预警"]
     assert r["data"]["email"] is None and r["data"]["feishu"] is None
 
+    checkins_api._expire_last = 0.0
     again = client.post("/api/credits/expire-check", params={"notify": False}).json()
     assert again["data"]["critical"] == [] and again["data"]["warn"] == []
 
@@ -239,16 +242,33 @@ def test_expire_scan_levels_and_dedup(client):
     assert [x["alias"] for x in dash["expiring"]["items"]] == ["紧急", "预警", "尚早"]
 
     # 已提醒过的不再重复发；新出现的一笔在 notify=true 时会走通知（未配置 SMTP/飞书 → 记为 skipped）
+    checkins_api._expire_last = 0.0
     again_notify = client.post("/api/credits/expire-check", params={"notify": True}).json()
     assert again_notify["data"]["email"] is None and again_notify["data"]["feishu"] is None
 
     make_account(client, alias="新增", platform="minimax",
                  cred='{"points": 100, "signin_points": 3, "expire_in_days": 3, "expire_points": 60}')
     client.post("/api/checkins/run", params={"account_id": _id(client, "新增")})
+    checkins_api._expire_last = 0.0
     with_notify = client.post("/api/credits/expire-check", params={"notify": True}).json()
     assert [x["alias"] for x in with_notify["data"]["critical"]] == ["新增"]
     assert with_notify["data"]["email"]["status"] == "skipped"
     assert with_notify["data"]["feishu"]["status"] == "skipped"
+
+
+def test_expire_check_is_throttled_for_60_seconds_and_audited(client, monkeypatch):
+    from app.services import checkin_service as cs
+    calls = []
+    real = cs.check_expiries
+    monkeypatch.setattr(cs, "check_expiries", lambda **kw: calls.append(kw) or real(**kw))
+    checkins_api._expire_last = 0.0
+    first = client.post("/api/credits/expire-check", params={"notify": False})
+    assert first.status_code == 200
+    second = client.post("/api/credits/expire-check", params={"notify": False})
+    assert second.status_code == 429 and "60" in second.json()["detail"]
+    assert len(calls) == 1
+    rows = db.all("SELECT action, detail FROM audit_logs WHERE action = ?", ("credits.expire_check",))
+    assert rows and "notify=False" in rows[-1]["detail"]
 
 
 def test_tasks_create_run_logs(client):

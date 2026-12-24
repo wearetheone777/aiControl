@@ -8,15 +8,56 @@
 """
 from __future__ import annotations
 
+from ..logins.host import COOKIE_LIMIT, VALUE_LIMIT
 from ..services import login_service
 from ..web import ApiError, endpoint, optional_str, require_str
+
+_COOKIE_NAME_LIMIT = 256
+_COOKIE_DOMAIN_LIMIT = 253
+_COOKIE_PATH_LIMIT = 1024
+_COOKIE_URL_LIMIT = 2048
 
 
 def _lookup(fn, *args):
     try:
         return fn(*args)
-    except LookupError:
+    except login_service.SessionNotFound:
         raise ApiError(404, "登录会话不存在或已经结束，请重新发起") from None
+
+
+def _validated_cookies(body: dict) -> list:
+    """宿主报回的 Cookie 快照逐项校验 name/value/domain/path/url 的类型与长度。
+
+    沿用既有口径：形状不对的条目跳过，不让一条坏数据毁掉整次登录；条数上限与 logins.host 一致。
+    """
+    raw = body.get("cookies")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ApiError(422, "cookies 必须是数组")
+    cleaned = []
+    for item in raw:
+        if len(cleaned) >= COOKIE_LIMIT:
+            break
+        if not isinstance(item, dict):
+            continue
+        name, value = item.get("name"), item.get("value")
+        if not isinstance(name, str) or not name or len(name) > _COOKIE_NAME_LIMIT:
+            continue
+        if not isinstance(value, str) or len(value) > VALUE_LIMIT:
+            continue
+        entry = {"name": name, "value": value}
+        bad = False
+        for field, limit in (("domain", _COOKIE_DOMAIN_LIMIT), ("path", _COOKIE_PATH_LIMIT),
+                             ("url", _COOKIE_URL_LIMIT)):
+            if field in item and item[field] is not None:
+                if not isinstance(item[field], str) or len(item[field]) > limit:
+                    bad = True
+                    break
+                entry[field] = item[field]
+        if not bad:
+            cleaned.append(entry)
+    return cleaned
 
 
 def _target(body: dict) -> int | None:
@@ -65,11 +106,7 @@ def complete(request, body: dict):
     由它判断登录态齐不齐、换成凭据写进账号。响应只有进度（status / message），凭据不出后端。
     安卓壳在进程内直接走 bootstrap.login_report，和这里是同一个入口。
     """
-    cookies = body.get("cookies")
-    if cookies is None:
-        cookies = []
-    if not isinstance(cookies, list):
-        raise ApiError(422, "cookies 必须是数组")
+    cookies = _validated_cookies(body)
     try:
         return _lookup(login_service.host_complete, require_str(body, "session_id"), optional_str(body, "url"), cookies)
     except login_service.LoginError as e:

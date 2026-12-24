@@ -29,7 +29,7 @@ MEMBER_PATH = "/chatglm/member-api/member/member_info"
 APP_SECRET = "8a1317a7468aa3ad86e997d08f3f31cb"
 APP_VERSION = "2.0.7"
 STATUS_ALREADY = "10001"                    # 今日已领
-STATUS_OK = ("10000", "0", "")              # 领取成功
+STATUS_OK = ("10000", "0")                  # 领取成功（空串不算：WAF 拦截页 / 空响应不能被记成成功）
 STATUS_LOGIN = ("40003", "40102", "401")    # 未登录 / 缺请求头 / 设备 ID 对不上
 _UNIT = 100                                 # 积分的 1/100 精度
 

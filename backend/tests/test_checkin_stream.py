@@ -130,3 +130,10 @@ def test_closing_the_stream_stops_before_the_next_account(client, monkeypatch):
         next(events)                                             # start / running / result：第一个跑完
     events.close()
     assert ran == [a]
+
+
+def test_stream_rejects_too_many_ids(client):
+    """ids 数组有长度上限（200），防止一次批量把服务拖住。"""
+    r = client.post("/api/checkins/run-stream", json={"ids": list(range(1, 202))})
+    assert r.status_code == 422 and "200" in r.json()["detail"]
+    assert client.post("/api/checkins/run-stream", json={"ids": list(range(1, 201))}).status_code == 200

@@ -108,6 +108,7 @@ BACKEND_ORIGIN = {
     # 告警事件组的显示名（来源：settings.py 的 EVENT_GROUPS）
     "积分将过期": "services/settings.py",
     "网关被拦或空响应": "services/settings.py",
+    "凭据续期失败": "services/settings.py",
     # 成长中心逐项开关的名字（adapters/base.py 的 GROWTH_ITEMS）
     "任务领奖": "adapters/base.py",
     "小程序任务": "adapters/base.py",
@@ -181,6 +182,7 @@ BACKEND_ORIGIN = {
     "账号需要重新登录，同一账号当天只报一次": "services/settings.py",
     "平台限制了账号，任务不再调度它": "services/settings.py",
     "不能自动续期的登录凭证快到期时提醒": "services/settings.py",
+    "凭据巡视连续续期失败达到阈值时提醒，同一轮连续失败只报一次": "services/settings.py",
     "上游按请求指纹拦截（11128）或回了 200 空内容时提醒；前者会让该池冷却 10 分钟": "services/settings.py",
     "每天一份当天汇总；全部正常时也只有这一条": "services/settings.py",
     "导入失败": "cli.py",

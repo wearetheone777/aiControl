@@ -255,31 +255,41 @@ def test_takeover_stops_when_running_without_debug_port(monkeypatch):
 
 
 def test_takeover_restarts_when_allowed_and_quits_what_it_started(monkeypatch):
-    """用户开了"自动重启"：先退出在跑的客户端，带调试端口拉起来，用完再退出。"""
+    """用户开了"自动重启"：先退出在跑的客户端，带调试端口拉起来，用完再退出。
+    退出只按 PID + 校验过的 exe 路径，不再按进程名全杀。"""
     monkeypatch.setattr(clients, "exe_path", lambda spec: "/apps/X/X.exe")
     alive = {"running": True}
     monkeypatch.setattr(cdp, "version", lambda port: None if alive["running"] else {"Browser": "Chrome/140"})
     monkeypatch.setattr(cdp, "targets", lambda port: [{"type": "page", "url": "u", "webSocketDebuggerUrl": "ws://p"}])
     monkeypatch.setattr(cdp, "pick_page", lambda items, match: items[0])
     monkeypatch.setattr(cdp, "Page", lambda url, timeout=None: StubPage())
-    quitted, launched = [], []
+    verified, pids, launched = [], [], []
+    monkeypatch.setattr(procs, "quit", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("不要按进程名杀进程")))
 
     class Proc:
+        pid = 4242
+
         def poll(self):
             return None
 
-    def quit(names, exe="", app_name=""):
-        quitted.append(tuple(names))
+    def quit_verified(names, exe="", app_name=""):
+        verified.append((tuple(names), exe))
         alive["running"] = False
         return True
 
-    monkeypatch.setattr(procs, "quit", quit)
+    def quit_pid(pid, exe="", app_name=""):
+        pids.append((pid, exe))
+        return True
+
+    monkeypatch.setattr(procs, "quit_verified", quit_verified)
+    monkeypatch.setattr(procs, "quit_pid", quit_pid)
     monkeypatch.setattr(procs, "running", lambda names: ["X.exe"] if alive["running"] else [])
     monkeypatch.setattr(takeover, "launch", lambda exe, port, env_name, extra: launched.append((exe, port)) or Proc())
     spec = {"key": "x", "name": "X", "port": 9599, "process": ["X.exe"]}
     with takeover.Takeover(spec, restart_running=True):
         pass
-    assert quitted and launched[0][1] == 9599
+    assert verified == [(("X.exe",), "/apps/X/X.exe")] and launched[0][1] == 9599
+    assert pids == [(4242, "/apps/X/X.exe")]          # 用完只退自己拉起的那个 PID
 
 
 def test_takeover_launches_waits_and_leaves_an_existing_instance_alone(monkeypatch):
@@ -287,10 +297,13 @@ def test_takeover_launches_waits_and_leaves_an_existing_instance_alone(monkeypat
     ports = iter([None, None, {"Browser": "Chrome/140"}])      # 前两次还没起来，第三次就绪
     monkeypatch.setattr(cdp, "version", lambda port: next(ports))
     monkeypatch.setattr(procs, "running", lambda names: [])
-    quitted = []
-    monkeypatch.setattr(procs, "quit", lambda names, exe="", app_name="": quitted.append(tuple(names)) or True)
+    pids = []
+    monkeypatch.setattr(procs, "quit", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("不要按进程名杀进程")))
+    monkeypatch.setattr(procs, "quit_pid", lambda pid, exe="", app_name="": pids.append((pid, exe)) or True)
 
     class Proc:
+        pid = 4321
+
         def poll(self):
             return None
     monkeypatch.setattr(takeover, "launch", lambda exe, port, env_name, extra: Proc())
@@ -319,14 +332,14 @@ def test_takeover_launches_waits_and_leaves_an_existing_instance_alone(monkeypat
     session.open()
     assert opened == ["ws://p"] and session.launched
     session.close()
-    assert quitted == [("X.exe",)]           # 我们拉起的，用完退出，恢复用户原来的状态
+    assert pids == [(4321, "/apps/X/X.exe")]           # 我们拉起的，用完只按 PID 退出，恢复用户原来的状态
 
     # 端口本来就在监听（用户自己带调试口启动的）：不拉起也不退出
     monkeypatch.setattr(cdp, "version", lambda port: {"Browser": "Chrome/140"})
     second = takeover.Takeover({"key": "x", "name": "X", "port": 9599, "process": ["X.exe"], "quit_after": True})
     second.open()
     second.close()
-    assert quitted == [("X.exe",)]
+    assert pids == [(4321, "/apps/X/X.exe")]
 
 
 def test_takeover_reports_no_page_and_not_ready(monkeypatch):
@@ -343,6 +356,80 @@ def test_takeover_reports_no_page_and_not_ready(monkeypatch):
     with pytest.raises(ChannelError) as err:
         takeover.Takeover({"key": "x", "name": "X", "port": 9599, "ready_js": "!!window.wb", "ready_timeout": 0.05}).open()
     assert err.value.code == "not_ready"
+
+
+def test_takeover_rejects_untrusted_spec_fields_before_touching_processes(monkeypatch):
+    """spec 来自可被覆盖的配置：exe/launch_args 读出来先校验形状，非法直接拒绝，不拉起、不结束任何进程。"""
+    monkeypatch.setattr(clients, "exe_path", lambda spec: "/apps/X/X.exe")
+    monkeypatch.setattr(cdp, "version", lambda port: None)
+    monkeypatch.setattr(procs, "running", lambda names: [])
+    launched = []
+    monkeypatch.setattr(takeover, "launch", lambda *a, **kw: launched.append(a))
+    bad_specs = [
+        {"key": "x", "name": "X", "port": 9599, "exe": "C:/apps/X/X.exe"},              # exe 不是按系统分组的表
+        {"key": "x", "name": "X", "port": 9599, "exe": {"win": "not-a-list"}},
+        {"key": "x", "name": "X", "port": 9599, "exe": {"win": ["bad\r\npath.exe"]}},
+        {"key": "x", "name": "X", "port": 9599, "launch_args": "--remote-debugging-port=1"},   # 不是数组
+        {"key": "x", "name": "X", "port": 9599, "launch_args": ["--ok", "evil; rm -rf /"]},
+        {"key": "x", "name": "X", "port": 9599, "launch_args": ["--ok", 123]},
+        {"key": "x", "name": "X", "port": 9599, "process": ["X.exe", "bad name.exe"]},
+    ]
+    for spec in bad_specs:
+        with pytest.raises(ChannelError) as err:
+            takeover.Takeover(spec).open()
+        assert err.value.code == "bad_spec"
+    assert launched == []
+
+
+def test_takeover_retry_terminates_only_its_own_pid_when_first_launch_stays_alive(monkeypatch):
+    """第一次拉起后一直没开端口：重试前只结束我们这次拉起的那个 PID（校验过的），不碰同名别的实例。"""
+    monkeypatch.setattr(clients, "exe_path", lambda spec: "/apps/X/X.exe")
+    pids, launched = [], []
+    monkeypatch.setattr(cdp, "version",
+                        lambda port: {"Browser": "Chrome/140"} if len(launched) >= 2 else None)
+    monkeypatch.setattr(procs, "running", lambda names: ["X.exe"] if launched else [])
+    monkeypatch.setattr(cdp, "targets", lambda port: [{"type": "page", "url": "u", "webSocketDebuggerUrl": "ws://p"}])
+    monkeypatch.setattr(cdp, "pick_page", lambda items, match: items[0])
+    monkeypatch.setattr(cdp, "Page", lambda url, timeout=None: StubPage())
+    monkeypatch.setattr(takeover, "LAUNCH_TIMEOUT", 0.05)
+    monkeypatch.setattr(takeover, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(procs, "quit_pid", lambda pid, exe="", app_name="": pids.append((pid, exe)) or True)
+    monkeypatch.setattr(procs, "quit", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("不要按进程名杀进程")))
+
+    class Proc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(takeover, "launch", lambda exe, port, env_name, extra: launched.append(exe) or Proc(7000 + len(launched)))
+    session = takeover.Takeover({"key": "x", "name": "X", "port": 9599, "process": ["X.exe"], "quit_after": True})
+    session.open()
+    assert pids == [(7001, "/apps/X/X.exe")]           # 第一次的 PID；第二次拉起成功
+    session.close()
+    assert pids[-1] == (7002, "/apps/X/X.exe")          # 用完退出第二次拉起的那个
+
+
+def test_takeover_does_not_kill_anything_when_launch_fails(monkeypatch):
+    """启动失败且我们拉起的进程已经自己退了：不按名字兜底杀别的实例。"""
+    monkeypatch.setattr(clients, "exe_path", lambda spec: "/apps/X/X.exe")
+    monkeypatch.setattr(cdp, "version", lambda port: None)
+    monkeypatch.setattr(procs, "running", lambda names: ["X.exe"])
+    monkeypatch.setattr(procs, "quit", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("不要按进程名杀进程")))
+    monkeypatch.setattr(procs, "quit_pid", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("进程已退出，不该再杀")))
+
+    class Dead:
+        pid = 5555
+
+        def poll(self):
+            return 1
+
+    monkeypatch.setattr(takeover, "launch", lambda *a, **kw: Dead())
+    spec = {"key": "x", "name": "X", "port": 9599, "process": ["X.exe"]}
+    with pytest.raises(ChannelError) as err:
+        takeover.Takeover(spec, restart_running=True).open()
+    assert err.value.code == "launch_failed"
 
 
 # ---------------------------------------------------------------- keys：信封
@@ -1286,6 +1373,27 @@ def test_workbuddy_key_success_writes_cache_and_reports_source(client, desktop, 
                      json={"confirm": True, "stepup": _stepup(client, "workbuddy_key")}).json()
     assert out["ok"] and out["data"]["source"] == "内存扫描" and saved["source"] == "内存扫描"
     assert SECRET not in json.dumps(out, ensure_ascii=False)
+
+
+def test_workbuddy_key_response_is_filtered_by_an_allowlist(client, desktop, monkeypatch, tmp_path):
+    """keys.acquire 以后多返回 raw/secret/中间态也不能静默外泄：接口出口只留白名单字段。"""
+    monkeypatch.setattr(local, "workbuddy_auth_files", lambda: [tmp_path / "x.info"])
+    monkeypatch.setattr(local, "workbuddy_envelope_info", lambda path: {"encrypted": True, "key_id": KEY_ID})
+    monkeypatch.setattr(keys, "acquire", lambda key_id, channel="auto", **kw: {
+        "ok": True, "message": "已取得密钥", "channel": "memory", "key_id": key_id, "elapsed": 0.4,
+        "source": "内存扫描", "raw": SECRET, "secret": SECRET, "steps": ["decoded:" + SECRET]})
+    r = client.post("/api/host/workbuddy-key",
+                    json={"confirm": True, "channel": "memory", "stepup": _stepup(client, "workbuddy_key")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    data = body["data"]
+    assert set(data) <= {"ok", "message", "channel", "key_id_masked", "elapsed", "source", "code", "storage", "state"}
+    assert data["ok"] is True and data["channel"] == "memory" and data["source"] == "内存扫描"
+    assert data["key_id_masked"] and data["key_id_masked"].endswith("…") and data["key_id_masked"] != KEY_ID
+    dumped = json.dumps(body, ensure_ascii=False)
+    assert SECRET not in dumped
+    assert "key_id" not in data and data["key_id_masked"] != KEY_ID
+    assert "raw" not in data and "secret" not in data and "steps" not in data
 
 
 def test_stepup_nonce_is_required_single_use_and_action_bound(client, desktop, monkeypatch, tmp_path):

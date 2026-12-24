@@ -43,6 +43,8 @@ def job_next_run(job):
 
 _task_locks: dict[int, threading.Lock] = {}
 _locks_guard = threading.Lock()
+# 调度器 reload 与执行线程收尾回写 tasks(last_run / retry_at) 共用同一把状态锁，避免互相覆盖
+_state_lock = threading.RLock()
 
 
 class TaskBusy(RuntimeError):
@@ -58,9 +60,43 @@ def _task_lock(task_id: int) -> threading.Lock:
         return _task_locks.setdefault(task_id, threading.Lock())
 
 
+def task_lock(task_id: int) -> threading.Lock:
+    """按任务的互斥锁（删除 / 修改与正在执行的运行互斥）。"""
+    return _task_lock(task_id)
+
+
 def task_running(task_id: int) -> bool:
     """这个任务此刻是否正在执行（面板的流式接口开流前先问一次，正在跑就直接回 409，不开一条空流）。"""
     return _task_lock(task_id).locked()
+
+
+def mark_interrupted(run_id: int, reason: str = "执行线程提前结束，运行记录未收尾") -> bool:
+    """把一条仍挂 running 的运行记录收尾成 interrupted（幂等）。"""
+    with _state_lock:
+        with db.tx() as c:
+            row = c.execute("SELECT status FROM task_runs WHERE id = ?", (run_id,)).fetchone()
+            if not row or row["status"] != "running":
+                return False
+            c.execute("UPDATE task_runs SET status = 'interrupted', finished_at = ?, log = log || ? WHERE id = ?",
+                      (db.now(), f"[INTERRUPTED] {runlog.redact(reason)}\n", run_id))
+            return True
+
+
+def recover_interrupted_runs(reason: str = "服务重启，上次运行未收尾") -> int:
+    """启动对账：进程被杀后留在 DB 里的 running 运行记录标成 interrupted（幂等）。"""
+    with _state_lock:
+        try:
+            with db.tx() as c:
+                rows = c.execute("SELECT id FROM task_runs WHERE status = 'running'").fetchall()
+                if not rows:
+                    return 0
+                now = db.now()
+                line = f"[INTERRUPTED] {runlog.redact(reason)}\n"
+                c.executemany("UPDATE task_runs SET status = 'interrupted', finished_at = ?, log = log || ? WHERE id = ?",
+                              [(now, line, row["id"]) for row in rows])
+                return len(rows)
+        except Exception:
+            return 0
 
 
 def _log(run_id: int, line: str) -> None:
@@ -459,11 +495,7 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
     # detail_json 在 runner._save 里已经脱敏，这里是内存里那份完整 unit——detail 里的平台明细和单个账号
     # 出错时兜底那条 message（异常原文）都还没过，落库前统一脱敏。
     units = runlog.redact_deep(units)
-    with db.tx() as c:
-        c.execute("UPDATE task_runs SET status = ?, finished_at = ?, results_json = ?, retry_at = ? WHERE id = ?",
-                  (status, db.now(), json.dumps(units, ensure_ascii=False), _iso(retry_at), run_id))
-        c.execute("UPDATE tasks SET last_run = ?, retry_at = ?, retry_step = ? WHERE id = ?",
-                  (db.now(), _iso(retry_at), step + 1 if retry_at else 0, task_id))
+    _write_back(run_id, task_id, status, units, retry_at, step)
     scheduler.schedule_retry(task_id, retry_at)
     _alert_failures(units, retry_at)
 
@@ -473,6 +505,20 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
     if aborted:                  # 只有流式执行被打断过才带这个键；同步接口的返回和原来一样
         out["aborted"] = True
     return out
+
+
+def _write_back(run_id: int, task_id: int, status: str, units, retry_at, step: int) -> None:
+    """运行收尾回写（与 scheduler.reload 共用状态锁；锁内做 DB 写，避免与 next_run 重算交错）。"""
+    with _state_lock:
+        _write_back_locked(run_id, task_id, status, units, retry_at, step)
+
+
+def _write_back_locked(run_id: int, task_id: int, status: str, units, retry_at, step: int) -> None:
+    with db.tx() as c:
+        c.execute("UPDATE task_runs SET status = ?, finished_at = ?, results_json = ?, retry_at = ? WHERE id = ?",
+                  (status, db.now(), json.dumps(units, ensure_ascii=False), _iso(retry_at), run_id))
+        c.execute("UPDATE tasks SET last_run = ?, retry_at = ?, retry_step = ? WHERE id = ?",
+                  (db.now(), _iso(retry_at), step + 1 if retry_at else 0, task_id))
 
 
 def validate_cron(cron: str) -> CronTrigger:
@@ -514,34 +560,49 @@ class Scheduler:
         self._shut_down = False
 
     def start(self):
-        if self._running:
-            return
-        # APScheduler 3.11 起 shut down 过的调度器不能再 add_job / reload（SchedulerNotRunningError）。
-        # stop 后重新 start（测试里每个 TestClient 一个生命周期、桌面端重开窗口）时换一个新实例。
-        if self._shut_down:
-            self.sched = BackgroundScheduler(timezone=config.TIMEZONE)
-            self._shut_down = False
-        self.sched.start()
-        self._running = True
+        with _state_lock:
+            if self._running:
+                return
+            # APScheduler 3.11 起 shut down 过的调度器不能再 add_job / reload（SchedulerNotRunningError）。
+            # stop 后重新 start（测试里每个 TestClient 一个生命周期、桌面端重开窗口）时换一个新实例。
+            if self._shut_down:
+                self.sched = BackgroundScheduler(timezone=config.TIMEZONE)
+                self._shut_down = False
+            recover_interrupted_runs()
+            self.sched.start()
+            self._running = True
 
     def shutdown(self):
-        if self._running:
-            self.sched.shutdown(wait=False)
-            self._running = False
-            self._shut_down = True
+        with _state_lock:
+            if self._running:
+                self.sched.shutdown(wait=False)
+                self._running = False
+                self._shut_down = True
+
+    def running(self) -> bool:
+        """调度器是否已启动（加锁只读；接口层不再触碰 _running）。"""
+        with _state_lock:
+            return bool(self._running)
+
+    def snapshot(self) -> dict:
+        """同一时刻的作业清单 + 运行状态：锁内拷贝成普通 dict / list，序列化在锁外做。"""
+        with _state_lock:
+            return {"jobs": self._jobs_locked(), "running": bool(self._running)}
 
     def reload(self):
         """从数据库重建全部启用任务的 cron 作业和待执行的补跑，并回写下次运行时间。
 
         这是全局调度器，必须看到所有 owner 的任务：用户请求里改完任务调用它时，
         外层还带着该用户的 owner 作用域，这里显式切回无作用域，避免把别人的作业删掉。
+        与执行线程收尾回写共用状态锁：两边不会互相覆盖 next_run / last_run / retry_at。
         """
-        # 关停后仍有接口会触发 reload（设置改动、测试里独立起停的 TestClient）。APScheduler 3.11
-        # 不允许对已 shut down 的调度器增删作业，先重建一个再 reload；正常运行路径下 start() 是空操作。
-        if self._shut_down:
-            self.start()
-        with db.owner_scope(None):
-            self._reload_locked()
+        with _state_lock:
+            # 关停后仍有接口会触发 reload（设置改动、测试里独立起停的 TestClient）。APScheduler 3.11
+            # 不允许对已 shut down 的调度器增删作业，先重建一个再 reload；正常运行路径下 start() 是空操作。
+            if self._shut_down:
+                self.start()
+            with db.owner_scope(None):
+                self._reload_locked()
 
     def _reload_locked(self):
         self.sched.remove_all_jobs()
@@ -730,23 +791,26 @@ class Scheduler:
 
     def schedule_retry(self, task_id: int, when: datetime | None) -> None:
         """run_task 规划完下一轮补跑后调用（时间本身已经写进 tasks.retry_at，重启后靠它恢复）。"""
-        if not self._running:
-            return          # 调度器没启动（命令行、测试）：只留库里的记录，下次启动时补
-        if when:
-            self._add_retry_job(task_id, when)
-        else:
-            self.remove_retry_job(task_id)
+        with _state_lock:
+            if not self._running:
+                return          # 调度器没启动（命令行、测试）：只留库里的记录，下次启动时补
+            if when:
+                self._add_retry_job(task_id, when)
+            else:
+                self.remove_retry_job(task_id)
 
     def cancel_retry(self, task_id: int) -> None:
-        db.update("tasks", task_id, {"retry_at": None, "retry_step": 0})
-        self.remove_retry_job(task_id)
+        with _state_lock:
+            db.update("tasks", task_id, {"retry_at": None, "retry_step": 0})
+            self.remove_retry_job(task_id)
 
     def remove_retry_job(self, task_id: int) -> None:
-        if self._running:
-            try:
-                self.sched.remove_job(f"retry_{task_id}")
-            except Exception:
-                pass    # 本来就没有待执行的补跑
+        with _state_lock:
+            if self._running:
+                try:
+                    self.sched.remove_job(f"retry_{task_id}")
+                except Exception:
+                    pass    # 本来就没有待执行的补跑
 
     def catch_up(self) -> list[int]:
         """启动时补跑错过的任务（在调度线程里立即执行，不阻塞启动）。"""
@@ -768,6 +832,10 @@ class Scheduler:
         if task and task["enabled"]:
             run_task(task_id, kind="retry", step=task["retry_step"] or 1, wait=True)
     def list_jobs(self):
+        with _state_lock:
+            return self._jobs_locked()
+
+    def _jobs_locked(self):
         # 启动后那一次性的日报补发检查是内部动作，不算进面板的作业清单
         return sorted(({"id": j.id, "next_run": db.iso(str(job_next_run(j)))} for j in self.sched.get_jobs()
                        if j.id != "report_check"), key=lambda x: x["id"])

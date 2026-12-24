@@ -30,7 +30,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from .. import config
-from . import entries
+from . import entries, refresh_guard
 from .base import AdapterResult
 from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, pick
 from .http import HttpAdapter
@@ -328,6 +328,8 @@ class TraeAdapter(HttpAdapter):
         self.host = (pick(self.cred, "host") or (builtin[0] if builtin else HOST)).rstrip("/")
         self.entry_bases = tuple(dict.fromkeys([self.host, *builtin]))
         self._refresh_rejected = False
+        self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
+                                                  self.credential)
 
     def _headers(self) -> dict:
         # 与桌面端 _applyUgDeviceHeaders 对齐：缺设备头会被服务端拒成 9074
@@ -372,27 +374,38 @@ class TraeAdapter(HttpAdapter):
         """鉴权失败时用 refreshToken 续期一次；新凭据通过 credential_update 带回 runner。
 
         走新版 v3 端点，带设备私钥签的 DeviceProof；客户端正在登录这个账号时不做续期：
-        Trae 的 refreshToken 是轮换链，两边同时续期会互相作废。
+        Trae 的 refreshToken 是轮换链，两边同时续期会互相作废。同一账号并发 401 走进程内单飞。
         """
         if not self.allow_refresh or not self.refresh_token or self._refresh_rejected:
             return False
+        outcome = refresh_guard.single_flight(self._refresh_key, self._refresh_remote, stale=self.refresh_token)
+        if not outcome.get("ok"):
+            if outcome.get("rejected"):
+                self._refresh_rejected = True
+            return False
+        self.token, self.refresh_token = outcome["token"], outcome["refresh_token"]
+        self.expires_at = jwt_exp(self.token)
+        for key in ("device_private_key", "device_public_key", "machine_id"):
+            if key in outcome["update"]:
+                setattr(self, key, outcome["update"][key])
+        self.credential_update = dict(outcome["update"])
+        return True
+
+    def _refresh_remote(self) -> dict:
         material = self._device_material()
         try:
             self._requests += 1
             tokens = exchange_token(self.http, self.refresh_token, self.uid, device=material, host=self.host)
         except TokenRejected:
-            self._refresh_rejected = True
-            return False
-        self.token, self.refresh_token = tokens["token"], tokens["refresh_token"]
-        self.expires_at = jwt_exp(self.token)
-        update = {"token": self.token, "refresh_token": self.refresh_token}
+            return {"ok": False, "rejected": True}
+        update = {"token": tokens["token"], "refresh_token": tokens["refresh_token"]}
         if material:
             update.update({"device_private_key": self.device_private_key,
                            "device_public_key": self.device_public_key})
             if self.machine_id:
                 update["machine_id"] = self.machine_id
-        self.credential_update = update
-        return True
+        return {"ok": True, "token": tokens["token"], "refresh_token": tokens["refresh_token"],
+                "update": update}
 
     def _sync_from_client(self) -> bool:
         """本机 Trae 客户端当前登录的就是这个账号时，用它更新过的令牌同步一次（只读文件，不联网）。

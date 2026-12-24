@@ -5,6 +5,8 @@
 """
 import json
 import os
+import threading
+import time
 from datetime import datetime, timedelta
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
@@ -622,3 +624,105 @@ def test_migrate_adds_retry_columns_to_old_database():
     # 手工改坏的值回落到默认
     db.update("tasks", task_id, {"options_json": json.dumps({"stagger": "soon"})})
     assert ts.public_options(db.one("SELECT * FROM tasks WHERE id = ?", (task_id,))) == {"stagger": [5, 15, 30, 60], "deadline": "22:00"}
+
+
+# ---------------------------------------------------------------- 并发与收尾（安全加固）
+def test_jobs_now_reads_a_locked_snapshot_not_private_state(client):
+    """jobs/now 只经由调度器的加锁快照取 running + jobs，同一时刻一致；直接读 _running 的口径去掉。"""
+    client.post("/api/tasks", json={"name": "t", "cron": "0 8 * * *",
+                                    "adapter_actions": [{"platform": "all", "action": "checkin"}]})
+    out = client.get("/api/tasks/jobs/now").json()
+    assert set(out) == {"jobs", "running"} and isinstance(out["running"], bool)
+    snap = ts.scheduler.snapshot()
+    assert set(snap) == {"jobs", "running"} and isinstance(snap["jobs"], list)
+
+    holding, entered, release = threading.Event(), threading.Event(), threading.Event()
+
+    def hold():
+        with ts._state_lock:
+            entered.set()
+            release.wait(timeout=15)
+
+    th = threading.Thread(target=hold)
+    th.start()
+    assert entered.wait(timeout=15)
+    got = {}
+
+    def take():
+        got["snap"] = ts.scheduler.snapshot()
+        got["done"] = True
+
+    taker = threading.Thread(target=take)
+    taker.start()
+    time.sleep(0.15)
+    assert "done" not in got                      # 持有同一把锁时快照等待，不会无锁直读
+    release.set()
+    th.join(timeout=15)
+    taker.join(timeout=15)
+    assert got["done"] and isinstance(got["snap"]["running"], bool)
+
+
+def test_delete_and_update_are_rejected_while_the_task_is_running(client):
+    t = client.post("/api/tasks", json={"name": "运行中任务", "cron": "0 8 * * *",
+                                        "adapter_actions": [{"platform": "all", "action": "checkin"}]}).json()
+    lock = ts._task_lock(t["id"])
+    lock.acquire()
+    try:
+        assert client.delete(f"/api/tasks/{t['id']}").status_code == 409
+        assert client.put(f"/api/tasks/{t['id']}", json={"name": "改名"}).status_code == 409
+    finally:
+        lock.release()
+    assert client.get(f"/api/tasks/{t['id']}").json()["name"] == "运行中任务"
+    assert client.put(f"/api/tasks/{t['id']}", json={"name": "改名"}).json()["name"] == "改名"
+    assert client.delete(f"/api/tasks/{t['id']}").json()["ok"] is True
+
+
+def test_reload_waits_for_run_write_back_under_the_same_lock(client, monkeypatch, jobs):
+    """scheduler.reload 与执行线程收尾回写 last_run/retry_at 共用同一把状态锁，不会互相覆盖。"""
+    add("doubao", DEMO)
+    t = client.post("/api/tasks", json={"name": "签到", "cron": "0 8 * * *",
+                                        "adapter_actions": [{"platform": "all", "action": "checkin"}]}).json()
+    entered, release = threading.Event(), threading.Event()
+    real = ts._write_back_locked
+
+    def gated(*args, **kwargs):
+        entered.set()
+        assert release.wait(timeout=15), "测试没有放行"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ts, "_write_back_locked", gated)
+    out = {}
+    worker = threading.Thread(target=lambda: out.update(ts.run_task(t["id"])))
+    worker.start()
+    assert entered.wait(timeout=15)
+    reload_done = threading.Event()
+
+    def do_reload():
+        ts.scheduler.reload()
+        reload_done.set()
+
+    reloader = threading.Thread(target=do_reload)
+    reloader.start()
+    assert not reload_done.wait(timeout=0.2)       # 收尾持锁期间 reload 等待
+    release.set()
+    worker.join(timeout=15)
+    reloader.join(timeout=15)
+    assert reload_done.is_set() and out["status"] == "success"
+    row = db.one("SELECT last_run, next_run FROM tasks WHERE id = ?", (t["id"],))
+    assert row["last_run"] is not None and row["next_run"] is not None
+
+
+def test_orphaned_running_runs_are_marked_interrupted(client):
+    t = client.post("/api/tasks", json={"name": "t", "cron": "0 8 * * *",
+                                        "adapter_actions": [{"platform": "all", "action": "checkin"}]}).json()
+    def insert_running():
+        return db.insert("task_runs", {"task_id": t["id"], "status": "running", "kind": "schedule", "step": 0,
+                                       "log": "", "results_json": "[]", "started_at": db.now()})
+    run_id = insert_running()
+    assert ts.mark_interrupted(run_id, "测试收尾") is True
+    row = db.one("SELECT * FROM task_runs WHERE id = ?", (run_id,))
+    assert row["status"] == "interrupted" and row["finished_at"] and "[INTERRUPTED]" in row["log"]
+    assert ts.mark_interrupted(run_id, "再标一次") is False          # 幂等：已收尾的不改
+    stale = insert_running()
+    assert ts.recover_interrupted_runs() == 1
+    assert db.one("SELECT status FROM task_runs WHERE id = ?", (stale,))["status"] == "interrupted"

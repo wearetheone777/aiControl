@@ -47,6 +47,10 @@ HOSTED = "webview"       # start 响应里 host 字段的值：这次登录由�
 HOSTED_HINT = "在应用内的登录页完成登录，登录完成后会自动回到面板"
 
 
+class SessionNotFound(LookupError):
+    """登录会话不存在或已经结束：只用来把「没有这个会话」和其他代码 bug 的 LookupError 区分开。"""
+
+
 def _dumate_credential(cookies: list) -> dict:
     cookie, csrf = cookie_header(cookies)
     return {"cookie": cookie, "csrf": csrf}
@@ -241,7 +245,7 @@ def status(session_id: str) -> dict:
     """问一次进度。拿到凭据的那一次会顺便写进账号，并带上一次测试连接的结果。"""
     flow = manager.get(session_id)
     if flow is None:
-        raise LookupError(session_id)
+        raise SessionNotFound(session_id)
     result = flow.poll()
     if result["status"] == PENDING:
         return result
@@ -277,7 +281,7 @@ def host_complete(session_id: str, url: str, cookies=None) -> dict:
     回给宿主的只有进度：凭据只进加密存储。"""
     flow = manager.get(session_id)
     if flow is None:
-        raise LookupError(session_id)
+        raise SessionNotFound(session_id)
     if not hasattr(flow, "report"):
         raise LoginError("这次登录不是由应用内登录页发起的")
     return flow.report(url or "", normalize_cookies(cookies))
@@ -287,7 +291,7 @@ def reopen(session_id: str) -> dict:
     """让宿主再打开一次应用内登录页（页面被关掉了、或当初没能打开时）。"""
     flow = manager.get(session_id)
     if flow is None:
-        raise LookupError(session_id)
+        raise SessionNotFound(session_id)
     if not isinstance(flow, HostedLogin):
         raise LoginError("这次登录不是由应用内登录页发起的")
     if flow.settled:
@@ -303,7 +307,7 @@ def reopen(session_id: str) -> dict:
 def submit_callback(session_id: str, value: str) -> dict:
     flow = manager.get(session_id)
     if flow is None:
-        raise LookupError(session_id)
+        raise SessionNotFound(session_id)
     flow.submit(value)
     return status(session_id)
 
@@ -311,7 +315,7 @@ def submit_callback(session_id: str, value: str) -> dict:
 def cancel(session_id: str) -> dict:
     flow = manager.get(session_id)
     if flow is None:
-        raise LookupError(session_id)
+        raise SessionNotFound(session_id)
     if hasattr(flow, "report"):
         # 宿主登录多半是在登录页上点的取消：面板那边的轮询还在跑，把"已取消"的结论留给它读一次
         flow.cancel()

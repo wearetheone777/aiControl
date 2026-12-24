@@ -27,6 +27,11 @@ if sys.platform == "win32":
     _k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
     _k32.CloseHandle.restype = wintypes.BOOL
     _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    _k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                ctypes.POINTER(wintypes.DWORD)]
 
     class _Entry(ctypes.Structure):
         _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
@@ -78,6 +83,141 @@ def pids_for(names) -> list[int]:
     wanted = {str(name).lower() for name in names if name}
     table = image_names()
     return [pid for name, pids in table.items() if name in wanted for pid in pids]
+
+
+def image_path(pid: int) -> str:
+    """这个 PID 的可执行文件完整路径；读不到返回空串（进程不存在 / 没权限）。"""
+    if not isinstance(pid, int) or pid <= 0:
+        return ""
+    if sys.platform == "win32":
+        handle = _k32.OpenProcess(0x1000, False, pid)     # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ""
+        try:
+            size = wintypes.DWORD(1024)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if not _k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return ""
+            return buf.value
+        finally:
+            _k32.CloseHandle(handle)
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            first = fh.read().split(b"\0", 1)[0].decode("utf-8", "replace")
+        if first:
+            return first
+    except OSError:
+        pass
+    try:
+        text = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True,
+                              timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return text.strip()
+
+
+def _norm_path(path: str) -> str:
+    return os.path.normcase(os.path.normpath(os.path.abspath(expand(path))))
+
+
+def same_exe(pid: int, exe: str) -> bool:
+    """PID 对应的可执行文件是不是配置里的 exe：路径规范化后精确相等，不认进程名。"""
+    if not exe:
+        return False
+    actual = image_path(pid)
+    return bool(actual) and _norm_path(actual) == _norm_path(exe)
+
+
+def pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        return any(pid in pids for pids in image_names().values())
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _signal_pid(pid: int, force: bool) -> None:
+    if sys.platform == "win32":
+        args = ["taskkill", "/PID", str(pid), "/T"] + (["/F"] if force else [])
+        try:
+            subprocess.run(args, capture_output=True, timeout=15, **hidden_options())
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return
+    import signal
+    try:
+        os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+    except OSError:
+        pass
+
+
+def _wait_pid_gone(pid: int, seconds: float) -> bool:
+    import time
+    deadline = time.monotonic() + seconds
+    while True:
+        if not pid_alive(pid):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.4)
+
+
+def quit_pid(pid: int, exe: str = "", grace: float = GRACE_SECONDS) -> bool:
+    """只结束这一个 PID（先礼貌请求再强杀）；给了 exe 时先核对可执行文件路径，对不上就不动。"""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if exe and not same_exe(pid, exe):
+        return False
+    if not pid_alive(pid):
+        return True
+    _signal_pid(pid, force=False)
+    if _wait_pid_gone(pid, grace):
+        return True
+    _signal_pid(pid, force=True)
+    return _wait_pid_gone(pid, grace)
+
+
+def pids_for_exe(exe: str) -> list[int]:
+    """按可执行文件路径找 PID（非 Windows：ps 的命令行首段）；找不到返回空。"""
+    if not exe or sys.platform == "win32":
+        return []
+    try:
+        text = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out = []
+    for line in text.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        if _norm_path(parts[1].split()[0]) == _norm_path(exe):
+            out.append(int(parts[0]))
+    return out
+
+
+def quit_verified(names, exe: str, grace: float = GRACE_SECONDS) -> bool:
+    """退出「用户已手动开启自动重启」时还在跑的客户端：只结束 exe 路径对得上的那些 PID。
+
+    Windows 先按进程名枚举候选 PID 再逐个核对 exe；其它系统按可执行文件路径找。不按进程名直接杀。
+    """
+    exe = (exe or "").strip()
+    if not exe:
+        return False
+    if sys.platform == "win32":
+        pids = [pid for pid in pids_for(names) if pid > 0 and same_exe(pid, exe)]
+    else:
+        pids = pids_for_exe(exe)
+    for pid in pids:
+        quit_pid(pid, exe, grace)
+    return not any(pid_alive(pid) for pid in pids)
 
 
 def _taskkill(names: list[str], force: bool) -> None:
