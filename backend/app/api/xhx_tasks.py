@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .. import db
 from ..web import ApiError, endpoint, query_int
-from ..services import xhx_tasks
+from ..services import action_preview, xhx_tasks
 
 
 @endpoint("/api/xiaohuanxiong/task-center")
@@ -40,6 +40,12 @@ def run_xhx_task_center(request, body: dict):
     else:
         targets = [row["id"] for row in db.all(
             "SELECT id FROM accounts WHERE platform = ? AND deleted_at IS NULL ORDER BY id", (xhx_tasks.PLATFORM,))]
+    try:
+        dry_run = action_preview.parse_dry_run(body)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    if dry_run:
+        return action_preview.preview_xhx(opts, targets)
     units: list[dict] = []
     for aid in targets:
         units.extend(runner.run_action(aid, "xhx_tasks", opts, force=force))
@@ -47,4 +53,6 @@ def run_xhx_task_center(request, body: dict):
     failed = len(units) - ok
     message = f"小浣熊每日任务：{len(targets)} 个账号、{len(units)} 项，完成 {ok}、失败或需人工 {failed}"
     session_lost = any(u.get("result") == "no_session" for u in units)
+    action_preview.audit_run(request, f"确认执行小浣熊每日任务：{len(targets)} 个账号，"
+                                      f"完成 {ok}/{len(units)} 项")
     return {"ok": bool(units) and not session_lost, "message": message, "data": units}

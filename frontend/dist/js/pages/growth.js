@@ -129,33 +129,20 @@ async function pageGrowth() {
   return { html: `${head}${cards}` };
 }
 
-function growthResultModal(title, r) {
-  const rows = (r.accounts || []).map(a => {
-    const units = (a.results || []).map(u => `<li><b data-i18n-skip>${esc(u.target || u.action || '')}</b> — ${esc(String(u.result || ''))}
-      ${u.gained_points ? `（+${pfNum(u.gained_points)} 积分）` : ''}${u.message ? '：' + esc(u.message) : ''}</li>`).join('');
-    return `<div class="channel"><div class="row-main"><b data-i18n-skip>${esc(a.alias)}</b>
-      <small class="${a.ok ? 'pos' : 'neg'}">${esc(a.message || (a.ok ? '成功' : '失败'))}</small></div>
-      ${units ? `<ul class="report-lines">${units}</ul>` : ''}</div>`;
-  }).join('');
-  openModal(title, rows || '<p class="hint">没有账号需要处理。</p>');
-}
-
 async function growthRun(btn, body) {
-  if (!confirm('按成长中心设置对账号执行「领取已完成奖励 / 接单 / 活动任务 / 礼包补偿」？\n只领已达标或待接的任务，不伪造任务进度。')) return;
-  try {
-    const r = await withLoading(btn, () => API.runGrowthTasks(body));
-    toast(r.message || '任务处理完成', r.ok ? 'ok' : 'err');
-    growthResultModal('成长任务处理结果', r);
-    await render(current);
-  } catch (err) { toast(err.message, 'err'); }
+  return previewAndRun(btn, {
+    title: '执行前预览',
+    resultTitle: '成长任务处理结果',
+    preview: () => API.runGrowthTasks({ ...body, dry_run: true }),
+    execute: () => API.runGrowthTasks(body),
+  });
 }
 
 async function growthTravelRun(btn, body) {
-  if (!confirm('对账号执行旅行巡检：到站领奖、空闲派出（领养 Buddy 按成长中心设置）？')) return;
-  try {
-    const r = await withLoading(btn, () => API.runGrowthTravel(body));
-    toast(r.message || '旅行巡检完成', r.ok ? 'ok' : 'err');
-    growthResultModal('旅行巡检结果', r);
-    await render(current);
-  } catch (err) { toast(err.message, 'err'); }
+  return previewAndRun(btn, {
+    title: '执行前预览',
+    resultTitle: '旅行巡检结果',
+    preview: () => API.runGrowthTravel({ ...body, dry_run: true }),
+    execute: () => API.runGrowthTravel(body),
+  });
 }

@@ -29,6 +29,12 @@ const tvSigned = v => {
   const n = Number(v) || 0;
   return (n > 0 ? '+' : '') + tvNum(n, 4);
 };
+// 最近一次执行回写：状态 / 时间 / 失败原因（来自 action_records / 任务中心的落库记录）
+const tvLastRun = a => {
+  const lr = a.last_run;
+  if (!lr) return '';
+  return `<p class="hint tv-last-run">最近执行：${tvTag(lr.status, lr.status_label)}${lr.time ? ' ' + fmtDT(lr.time) : ''}${lr.name ? ' · ' + esc(lr.name) : ''}${lr.message ? ' · ' + esc(lr.message) : ''}</p>`;
+};
 
 function tvTabBar(active) {
   const tabs = TV_TABS.map(([key, label]) =>
@@ -128,6 +134,7 @@ function tvPlatformCard(p) {
         <span class="hint">${tvAccountSummary(p, a)}${travel}</span>
         <span class="tv-acct-actions">${a.task_center_supported === false ? '' : tvRunButton(p, a)}</span>
       </div>
+      ${tvLastRun(a)}
       ${(a.error || (a.edition === 'intl' && a.note)) ? `<p class="hint">${Icon('alert', 14)} ${esc(a.error || a.note)}</p>` : ''}
       <div class="table-wrap"><table class="table qt-table">
         <thead><tr><th>任务</th><th>状态</th><th>奖励</th><th>时间</th><th>说明</th></tr></thead>

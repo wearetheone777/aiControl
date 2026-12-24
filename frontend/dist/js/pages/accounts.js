@@ -577,14 +577,26 @@ const localToday = () => {
 async function runGrowth(btn) {
   const execute = btn.dataset.mode === 'auto';
   const item = _catalog.growth.items.find(i => i.key === btn.dataset.item);
+  const id = +btn.dataset.id;
+  const body = { action: 'growth', items: [btn.dataset.item], mode: execute ? 'auto' : 'inspect' };
+  if (!execute) return runGrowthDirect(btn, id, item, body);
+  return previewAndRun(btn, {
+    title: '执行前预览',
+    resultTitle: '执行结果',
+    preview: () => API.runAction(id, { ...body, dry_run: true }),
+    execute: () => API.runAction(id, body),
+  });
+}
+
+async function runGrowthDirect(btn, id, item, body) {
   try {
-    const r = await withLoading(btn, () => API.runAction(+btn.dataset.id, { action: 'growth', items: [btn.dataset.item], mode: execute ? 'auto' : 'inspect' }));
+    const r = await withLoading(btn, () => API.runAction(id, body));
     const u = r.data[0];
     // 结果说明多半已带着子项名，别重复一遍
     const text = u.message.startsWith(item.name) ? u.message : `${item.name}：${u.message}`;
     toast(`${text}${u.gained_points > 0 ? `（+${u.gained_points}）` : ''}`, r.ok ? 'ok' : 'err');
     await render(current);
-    openAccountDetail(+btn.dataset.id);
+    openAccountDetail(id);
   } catch (err) { toast(err.message, 'err'); }
 }
 

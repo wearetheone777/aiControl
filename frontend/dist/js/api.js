@@ -125,14 +125,16 @@ const API = {
   runCheckin: id => API.post('/api/checkins/run' + (id ? '?account_id=' + id : '')),
   // 千问办公任务中心：每日任务完成与积分收支记录 / 立即执行
   qwenTaskCenter: (days, accountId) => API.get('/api/qwenwork/task-center' + csvQuery({ days, account_id: accountId })),
-  qwenTaskCenterRun: accountId => API.post('/api/qwenwork/task-center/run', { account_id: accountId }),
-  qwenTaskCenterRunAll: () => API.post('/api/qwenwork/task-center/run-all', {}),
+  qwenTaskCenterRun: (accountId, dryRun) => API.post('/api/qwenwork/task-center/run',
+    { account_id: accountId, ...(dryRun ? { dry_run: true } : {}) }),
+  qwenTaskCenterRunAll: dryRun => API.post('/api/qwenwork/task-center/run-all', dryRun ? { dry_run: true } : {}),
   // 任务可视化：WorkBuddy 成长任务 / 千问办公 / 小浣熊每日任务统一总览（只读）
   taskVisualization: (days, refresh) => API.get('/api/task-visualization' + csvQuery({ days, refresh: refresh ? 1 : undefined })),
   // 小浣熊每日任务：今日任务状态 / 历史 / 手动执行（单账号、单任务或全部账号）
   xhxTaskCenter: (days, accountId) => API.get('/api/xiaohuanxiong/task-center' + csvQuery({ days, account_id: accountId })),
-  xhxTaskCenterRun: (accountId, tasks) => API.post('/api/xiaohuanxiong/task-center/run',
-    { ...(accountId ? { account_id: accountId } : {}), ...(tasks && tasks.length ? { tasks } : {}) }),
+  xhxTaskCenterRun: (accountId, tasks, dryRun) => API.post('/api/xiaohuanxiong/task-center/run',
+    { ...(accountId ? { account_id: accountId } : {}), ...(tasks && tasks.length ? { tasks } : {}),
+      ...(dryRun ? { dry_run: true } : {}) }),
   // F131 千问办公：从本机浏览器登录态导入（扫描本机 Chrome / Edge，不需要扩展）
   qwenBrowserScan: () => API.get('/api/qwenwork/browser-scan'),
   qwenBrowserImport: body => API.post('/api/qwenwork/browser-import', body),

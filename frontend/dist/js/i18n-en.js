@@ -2975,7 +2975,6 @@ window.AIC_I18N_EN = {
     "完成时间": "Finished",
     "还没有千问办公任务记录": "No QwenWork task records yet",
     "到「任务可视化 → 从模板新建」选「千问办公任务中心」，或点上面的「立即执行」。": "Create a task from the “QwenWork task center” template in Tasks, or click “Run now” above.",
-    "立即执行千问办公任务中心？会用最便宜的模型档位真实发起今天的任务，每个任务消耗少量积分、完成奖励 30 积分（每日最多 3 个）。": "Run the QwenWork task center now? It will really start today's tasks with the cheapest model tier; each task spends a few points and earns 30 points on completion (up to 3 a day).",
     "已执行": "Done",
     "三平台总览": "Three-platform overview",
     "WorkBuddy 成长任务": "WorkBuddy growth tasks",
@@ -3016,9 +3015,6 @@ window.AIC_I18N_EN = {
     "状态未知": "Unknown",
     "还没有领养 Buddy": "No Buddy adopted yet",
     "最近执行记录": "Recent runs",
-    "没有账号需要处理。": "No accounts to process.",
-    "任务处理完成": "Growth tasks processed",
-    "旅行巡检完成": "Travel check done",
     "每日积分：每天 00:00 发放，未到账时先走客户端登录发放接口；还没到账就接管官方小浣熊桌面客户端点「领取积分」（滑块验证由客户端自己完成，用完退出客户端），回读已领取才算完成。": "Daily points: granted at 00:00 each day. When not yet credited, aiControl first calls the client login grant API; if still not credited, it drives the official Xiaohuanxiong desktop client to click “Claim points” (the client handles the slider verification itself, then exits the client) and only counts it done after reading back that it was claimed.",
     "社区打卡：补签 / 累计奖励 / 转盘自动执行；今日打卡由 aiControl 接管官方桌面客户端点「去打卡」→「发送」，用今日案例真实发首轮生成后计入（不伪造进度）。客户端没装 / 正在运行没开调试端口时才记需人工。": "Community check-in: make-up, cumulative rewards and the wheel run automatically. Today's check-in is done by aiControl driving the official desktop client to click “Go check in” → “Send”, really sending the first generation of today's case (no faked progress). Marked as manual only when the client is not installed or is running without a debug port.",
     "定时任务：小浣熊每日任务每天 08:25 自动执行（08:00 全平台签到之后）。": "Scheduled task: Xiaohuanxiong daily tasks run automatically at 08:25 every day (after the 08:00 all-platform check-in).",
@@ -3026,7 +3022,6 @@ window.AIC_I18N_EN = {
     "千问办公国际版暂不支持任务中心（只支持国内版 qwenwork.cn）": "QwenWork International does not support the task center yet (only the China edition qwenwork.cn is supported)",
     "同一账号已存在，跳过": "The same account already exists; skipped",
     "Trae 国际版没有每日签到活动，余额接口也未实装（国际站接口路径与国内版不同，已停止向国内路径发请求）；账号只保留记录": "Trae International has no daily check-in activity and the balance API is not implemented (the international site uses different paths from the China site, so requests to China paths are no longer sent); the account is kept for reference only",
-
     "+ 积分": "+ Points",
     "可选": "Optional",
     "没有拿到结果": "No result received",
@@ -3194,7 +3189,6 @@ window.AIC_I18N_EN = {
     "概览口径 + 逐笔清单": "Summary metrics + itemized list",
     "宿主能力矩阵与通道开关": "Host capability matrix & channel toggles",
     "每天每个账号的签到状态": "Daily check-in status per account",
-    "只重试这一项小浣熊任务": "Retry only this Raccoon task",
     "里面的账号及其签到记录": "Accounts inside with their check-in records",
     "积分流水会全部彻底删除": "All points history will be permanently deleted",
     "口令只用来加密这份文件": "The passphrase only encrypts this file",
@@ -3259,7 +3253,6 @@ window.AIC_I18N_EN = {
     "accountId 传空是全部账号合计": "Empty accountId = totals across all accounts",
     "签到得分 / 获得 / 消耗 / 笔数": "Check-in score / earned / spent / count",
     "从 HAR 文件猜一份自定义平台的草稿": "Guess a custom platform draft from the HAR file",
-    "会用最便宜的模型档位真实发起今天的任务": "Actually starts today's task with the cheapest model tier",
     "橙 ≤ 30 天 · 点格子看当天明细": "Orange ≤ 30 days · Click a cell for daily details",
     "随每个上游请求额外带上的 HTTP 头": "Extra HTTP headers sent with every upstream request",
     "网关里生成的 Key；仅本机监听可留空": "Gateway-generated key; can be empty for localhost-only",
@@ -3289,8 +3282,6 @@ window.AIC_I18N_EN = {
     "账号可以在「账号详情」里指定签到通道": "Accounts can set a check-in channel in “Account Details”",
     "补签 / 累计奖励 / 转盘自动执行": "Auto-runs make-up check-ins / cumulative rewards / wheel",
     "会花 1 token 级的真实额度": "Will spend real quota on the order of 1 token",
-    "立即执行全部千问办公账号的任务中心": "Run task center for all Qwen Office accounts now",
-    "每个消耗少量积分并奖励 30 积分": "Each costs a few credits and rewards 30 credits",
     "确定 = 只补本机没有的账号和设置": "OK = only add accounts and settings missing locally",
     "勾了「还原时覆盖本机」则是整库覆盖": "'Overwrite local on restore' = full-store overwrite",
     "自定义平台与网关 Key 会被替换": "Custom platforms and gateway keys will be replaced",
@@ -3346,8 +3337,6 @@ window.AIC_I18N_EN = {
     "同一把网关 Key 保留本机版本": "For the same gateway key, keep the local version",
     "绑定到 aiControl 账号": "Bound to aiControl account",
     "该日 0–23 时每小时一个桶": "One bucket per hour (0–23) for that day",
-    "立即执行该账号的小浣熊每日任务": "Run daily tasks for this Raccoon account now",
-    "会真实领取每日积分并可能抽转盘": "Actually claims daily points and may spin the wheel",
     "按当前请求日志筛选导出 CSV": "Export CSV filtered by the current request log",
     "在显示顺序里上移 / 下移一位": "Move up / down one position in display order",
     "single 模式和管理员可见": "Visible in single mode and to admins",
@@ -3476,8 +3465,6 @@ window.AIC_I18N_EN = {
     "「过期检查」对全部账号生效": "“Expiry check” applies to all accounts",
     "08:00 全平台签到之后": "After the 08:00 all-platform check-in",
     "只绑 127.0.0.1": "Binds to 127.0.0.1 only",
-    "立即执行千问办公任务中心": "Run Qwen Office task center now",
-    "每个账号最多 3 个任务": "Up to 3 tasks per account",
     "设置与自定义平台会被替换": "Settings and custom platforms will be replaced",
     "内存扫描最长约 75 秒": "Memory scan takes up to ~75 seconds",
     "会彻底删除回收站超期账号": "Permanently deletes trash accounts past retention",
@@ -3526,8 +3513,6 @@ window.AIC_I18N_EN = {
     "每天 00:00 发放": "Granted daily at 00:00",
     "成长中心设置据此渲染": "Growth Center settings render accordingly",
     "该平台的账号要先删掉": "Accounts on this platform must be deleted first",
-    "每个任务消耗少量积分": "Each task costs a few points",
-    "完成奖励 30 积分": "Completion reward: 30 points",
     "回收站保留 30 天": "Trash items are kept for 30 days",
     "用选中的云端备份还原": "Restore from the selected cloud backup",
     "通知设置与自定义平台": "Notification settings and custom platforms",
@@ -3610,7 +3595,6 @@ window.AIC_I18N_EN = {
     "内置 + 本地覆盖": "Built-in + local override",
     "小浣熊每日任务状态": "Little Raccoon daily task status",
     "操作审计与全局设置": "Action audit and global settings",
-    "会真实请求平台接口": "Will make real requests to the platform API",
     "留空 = 移出分组": "Leave empty = remove from group",
     "留空 = 清空标签": "Leave empty = clear tags",
     "按账号展开逐包明细": "Expand per-account, per-packet details",
@@ -3684,7 +3668,6 @@ window.AIC_I18N_EN = {
     "认证与管理员接口": "Auth and admin endpoints",
     "到期时间与紧急度": "Expiry time and urgency",
     "账号池的兼容接口": "Compatibility API for account pools",
-    "每日最多 3 个": "Max 3 per day",
     "核对要导出的内容": "Review the content to export",
     "关掉窗口不会导出": "Closing the window won't export",
     ": '只导元数据": ": 'Metadata only",
@@ -3723,7 +3706,6 @@ window.AIC_I18N_EN = {
     "模型名 → 单价": "Model name → unit price",
     "和参考实现的区别": "Differences from the reference implementation",
     "把待接的任务接下": "Accept pending tasks",
-    "没有账号需要处理": "No accounts to process",
     "官方帮助中心规则": "Official help center rules",
     "浏览器不允许复制": "Browser doesn't allow copying",
     "批量签到错峰上限": "Batch check-in stagger limit",
@@ -4151,7 +4133,24 @@ window.AIC_I18N_EN = {
     "探测": "Probe",
     "五段": "5 stages",
     "使用": "Use",
-    "重试": "Retry"
+    "重试": "Retry",
+    "确认执行": "Confirm and run",
+    "执行前预览": "Preview before running",
+    "将执行": "Will run",
+    "跳过": "Skipped",
+    "预计积分": "Expected points",
+    "预计写请求": "Expected write requests",
+    "说明 / 风险": "Notes / risks",
+    "影响范围：": "Scope:",
+    "预计消耗：": "Expected consumption:",
+    "风险提示：": "Risks:",
+    "没有需要执行的账号。": "No account to run.",
+    "没有执行结果。": "No execution result.",
+    "执行结果": "Run result",
+    "任务 / 动作": "Task / action",
+    "说明 / 失败原因": "Notes / failure reason",
+    "最近执行：": "Last run:",
+    "预览接口没有返回 dry-run 结果": "The preview API did not return a dry-run result"
   },
   "pattern": [
     [
@@ -5575,20 +5574,16 @@ window.AIC_I18N_EN = {
       "Auto-run does only net-positive tasks with the cheapest model tier; spent points are read back from the platform session billing and earned points from the task-completion rewards."
     ],
     [
-      "^按成长中心设置对账号执行「领取已完成奖励 / 接单 / 活动任务 / 礼包补偿」？\\n只领已达标或待接的任务，不伪造任务进度。$",
-      "Run growth-center actions (claim completed rewards / accept tasks / campaign tasks / gifts) on the account according to settings?\\nOnly claims completed or to-accept tasks; never fakes progress."
-    ],
-    [
-      "^对账号执行旅行巡检：到站领奖、空闲派出（领养 Buddy 按成长中心设置）？$",
-      "Run the travel check on the account: claim arrived gifts and send an idle Buddy (Buddy adoption follows growth-center settings)?"
-    ],
-    [
       "^占出词 ([\\d.]+%)$",
       "of output $1"
     ],
     [
       "^占出词 ([\\d.]+%) · 估算 ([\\d,]+) 次$",
       "of output $1 · $2 estimated calls"
+    ],
+    [
+      "^预计 \\+(\\d+) 积分 · 写请求 (\\d+) 次$",
+      "Expected +$1 points · $2 write requests"
     ]
   ]
 };
