@@ -92,11 +92,25 @@ def snapshot(account_id: int, balance, source: str = "checkin", c=None) -> bool:
     return True
 
 
+def _safe_balance(value) -> int | None:
+    """余额列转整数：被写坏的非数字 / None / bool 一律返回 None（按「未知余额」处理，不臆造 0）。
+
+    余额快照正常由 snapshot() 以 int 写入；这里兜底老库 / 迁移 / 手工改库留下的脏值，
+    避免一条坏记录让趋势 / 分平台 / 日报整页 500。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def latest_balance(account_id: int) -> int | None:
     """最近一次已知余额；从没取到过返回 None（区别于余额真的是 0）。"""
     row = db.one("SELECT balance FROM balance_snapshots WHERE account_id = ? ORDER BY day DESC, id DESC LIMIT 1",
                  (account_id,))
-    return int(row["balance"]) if row else None
+    return _safe_balance(row["balance"]) if row else None
 
 
 def _window(days: int) -> list[str]:
@@ -134,7 +148,10 @@ def trend(account_id: int | None = None, days: int = 30) -> dict:
                   (floor, account_id, account_id))
     by_account: dict[int, dict[str, int]] = {}
     for r in rows:
-        by_account.setdefault(int(r["account_id"]), {})[r["day"]] = int(r["balance"])
+        value = _safe_balance(r["balance"])
+        if value is None:
+            continue
+        by_account.setdefault(int(r["account_id"]), {})[r["day"]] = value
 
     points, observed = [], 0
     for day in window:
@@ -232,7 +249,9 @@ def account_stats(accounts: list[int], window: list[str], by_account: dict[int, 
     for r in db.all(
             f"SELECT account_id, bucket, balance FROM balance_samples WHERE account_id IN ({marks}) "
             f"AND bucket >= ? ORDER BY account_id, bucket", (*accounts, window[0] + "T00:00:00")):
-        samples.setdefault(int(r["account_id"]), []).append((str(r["bucket"]), int(r["balance"])))
+        value = _safe_balance(r["balance"])
+        if value is not None:
+            samples.setdefault(int(r["account_id"]), []).append((str(r["bucket"]), value))
 
     out = []
     for acc in accounts:
@@ -290,7 +309,9 @@ def balance_history(days: int = 1, account_id: int | None = None) -> dict:
         "SELECT id, alias, platform FROM accounts WHERE id IN (" + ",".join("?" * len(ids)) + ")", tuple(ids))} if ids else {}
     per: dict[int, list[tuple[str, int]]] = {}
     for r in rows:
-        per.setdefault(int(r["account_id"]), []).append((str(r["bucket"]), int(r["balance"])))
+        value = _safe_balance(r["balance"])
+        if value is not None:
+            per.setdefault(int(r["account_id"]), []).append((str(r["bucket"]), value))
     series = [{"account_id": acc, "alias": (meta.get(acc)["alias"] if meta.get(acc) else "") or f"#{acc}",
                "platform": (meta.get(acc)["platform"] if meta.get(acc) else ""),
                "points": [{"bucket": b, "balance": v} for b, v in pts]} for acc, pts in per.items()]
@@ -344,7 +365,9 @@ def by_platform(days: int = 30) -> dict:
     # 而改写不允许同一张受管辖的表出现两次（曾让 /api/credits/by-platform 对普通用户直接 500）。
     latest = {}
     for r in db.all("SELECT account_id, day, balance FROM balance_snapshots ORDER BY account_id, day"):
-        latest[int(r["account_id"])] = int(r["balance"])
+        value = _safe_balance(r["balance"])
+        if value is not None:
+            latest[int(r["account_id"])] = value
     for acc_id, a in by_id.items():
         if acc_id in latest:
             rows[a["platform"]]["balance"] += latest[acc_id]
@@ -353,7 +376,8 @@ def by_platform(days: int = 30) -> dict:
     for r in db.all(
             "SELECT account_id, COALESCE(SUM(CASE WHEN change > 0 THEN change ELSE 0 END), 0) AS gained, "
             "COALESCE(SUM(CASE WHEN change < 0 THEN -change ELSE 0 END), 0) AS spent "
-            "FROM point_ledgers WHERE substr(ts, 1, 10) >= ? GROUP BY account_id", (since,)):
+            "FROM point_ledgers WHERE substr(ts, 1, 10) >= ? AND substr(ts, 1, 10) <= ? "
+            "GROUP BY account_id", (since, config.today().isoformat())):
         a = by_id.get(int(r["account_id"]))
         if a is not None:
             rows[a["platform"]]["gained"] += int(r["gained"] or 0)

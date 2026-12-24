@@ -112,20 +112,30 @@ def checkins_csv(account_id: int | None = None, days: int | None = None) -> str:
 
 
 def accounts_csv() -> str:
-    """账号清单 CSV（P1）：状态、分组、标签、通道与今日签到结果；不含任何凭据。"""
+    """账号清单 CSV（P1）：状态、分组、标签、通道与今日签到结果；不含任何凭据。
+
+    「今日结果」沿用面板 / 日报 / 看板的口径：换过凭据后当天的旧失败记录不再算今日失败
+    （与 dashboard、notifier.report_message、checkin_board.board 共用 checkin_service.stale_failure）。
+    """
+    from . import checkin_service as cs
     today = config.today().isoformat()
     rows = db.all(
         "SELECT a.id, a.alias, a.platform, a.status, a.group_name, a.tags, a.channel, a.created_at, "
-        "a.last_checkin_at, r.result AS today_result, r.gained_points AS today_gained "
+        "a.last_checkin_at, r.result AS today_result, r.gained_points AS today_gained, "
+        "r.finished_at AS today_finished_at, a.credential_issued_at "
         "FROM accounts a LEFT JOIN checkin_records r ON r.account_id = a.id AND r.checkin_date = ? "
         "ORDER BY a.id", (today,))
     out = []
     for r in rows:
         tags = db.loads(r["tags"], [])
+        today_result, today_gained = r["today_result"], r["today_gained"]
+        if today_result and cs.stale_failure({"credential_issued_at": r["credential_issued_at"]},
+                                             {"result": today_result, "finished_at": r["today_finished_at"]}):
+            today_result, today_gained = None, None
         out.append([r["id"], r["alias"], _platform_name(r["platform"]), r["status"], r["group_name"] or "",
                     "、".join(str(t) for t in tags) if isinstance(tags, list) else "",
                     r["channel"] or "", db.iso(r["created_at"]), db.iso(r["last_checkin_at"]),
-                    r["today_result"] or "", r["today_gained"] if r["today_gained"] is not None else ""])
+                    today_result or "", today_gained if today_gained is not None else ""])
     return _csv(ACCOUNT_COLUMNS, out)
 
 

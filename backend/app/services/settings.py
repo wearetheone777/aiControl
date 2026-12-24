@@ -345,8 +345,12 @@ def update(patch: dict, include_sync: bool = False) -> dict:
             raise ValueError(f"未知的告警类型：{'、'.join(unknown)}")
         data["notify_events"] = sorted(set(value), key=_ALL_GROUPS.index)
 
-    warn = data.get("expire_warn_days", get("expire_warn_days"))
-    critical = data.get("expire_critical_days", get("expire_critical_days"))
+    # 比较前把两侧都归一成整数：库里被写坏的数字设置（str / None / bool）按读取口径回落默认，
+    # 不再让 update 抛 TypeError 变 500，也不把脏的紧急阈值误报成「紧急大于预警」。
+    warn = _safe_int(data["expire_warn_days"] if "expire_warn_days" in data else get("expire_warn_days"),
+                     "expire_warn_days")
+    critical = _safe_int(data["expire_critical_days"] if "expire_critical_days" in data else get("expire_critical_days"),
+                         "expire_critical_days")
     if critical > warn:
         raise ValueError("紧急阈值不能大于预警阈值")
     for key, value in plain.items():
