@@ -414,7 +414,9 @@ def test_backup_reports_credentials_unreadable_under_the_local_key(monkeypatch):
         assert (summary["accounts"], summary["unreadable"]) == (2, 1)
         assert "1 个账号的凭据在导出的机器上就解不开" in summary["message"]
         restored = {r["alias"]: r["credential_ref"] for r in db.all("SELECT alias, credential_ref FROM accounts")}
-        assert restored["搬家前的号"] == "" and security.decrypt(restored["老明文"]) == '{"token": "plain"}'
+        assert restored["搬家前的号"] == ""
+        plain_restored = json.loads(security.decrypt(restored["老明文"]))
+        assert plain_restored == {"token": "plain", "session_owner": "external"}
     finally:
         SECRET_KEY_PATH.write_bytes(original)
         security._fernet.cache_clear()

@@ -177,6 +177,13 @@ def scan_all_local(request, body: dict):
     return {"platforms": platforms, "ready": sum(entry["ready"] for entry in platforms)}
 
 
+def _without_owner(cred):
+    """判重时忽略白名单字段 session_owner（它是来源标记，不是凭据内容）。"""
+    if isinstance(cred, dict):
+        return {k: v for k, v in cred.items() if k != "session_owner"}
+    return cred
+
+
 def _find_credential_duplicate(platform: str, credential_json: str):
     """同一平台下凭据内容完全相同的已有账号 id（用来避免重复导入）；没有返回 None。"""
     try:
@@ -191,7 +198,7 @@ def _find_credential_duplicate(platform: str, credential_json: str):
             existing = json.loads(security.decrypt(row["credential_ref"]) or "{}")
         except Exception:
             continue
-        if existing == target:
+        if _without_owner(existing) == _without_owner(target):
             return row["id"]
     return None
 
