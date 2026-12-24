@@ -768,7 +768,13 @@ def account_overview(account_id: int) -> dict | None:
     streak = _calc_streak(account_id)
     streak_source = "local"
     latest = recs[0] if recs else None
-    if latest and latest["streak_days"] and (todays - date.fromisoformat(latest["checkin_date"])).days <= 1:
+    days_since_latest = None
+    if latest and latest["streak_days"]:
+        try:                                    # 脏 checkin_date（历史 / 导入 / 手工改库）不能让整个账号列表 500
+            days_since_latest = (todays - date.fromisoformat(str(latest["checkin_date"]))).days
+        except (TypeError, ValueError):
+            days_since_latest = None
+    if latest and latest["streak_days"] and days_since_latest is not None and days_since_latest <= 1:
         streak = latest["streak_days"]
         streak_source = (db.loads(latest["detail_json"], {}) or {}).get("streak_source", "reported")
 

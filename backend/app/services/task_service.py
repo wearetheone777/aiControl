@@ -486,6 +486,10 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
     except TaskAborted:
         aborted = True
         _log(run_id, f"[ABORT] 客户端断开连接，任务中止：已执行 {total} 项，后面的没有执行")
+    except Exception as e:               # 非预期异常：先把运行记录收尾成 failed，绝不留永久 running
+        _log(run_id, f"[ERROR] 运行异常中止：{type(e).__name__}: {e}")
+        _write_back(run_id, task_id, "failed", runlog.redact_deep(units), None, step)
+        raise
 
     if aborted:                  # 中止的运行不算"全部完成"：跑了并有成功的记部分完成，否则记未完成
         status = "partial" if ok else "failed"

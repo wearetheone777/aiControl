@@ -16,6 +16,7 @@ from ..services import credential_service as creds
 from ..services import export_service
 from ..services import maintenance
 from ..services import proxy_service
+from ..services import runlog
 from ..services.checkin_service import account_overview, jitter
 from ..services.checkin_service import run_checkin as cs_run_checkin
 from ..web import ApiError, endpoint, optional_str, path_int, query_int, require_admin, require_str
@@ -521,7 +522,7 @@ def account_points(request, body: dict):
     try:
         return method(days=days, limit=limit)
     except Exception as e:
-        raise ApiError(502, f"读取平台积分明细失败：{type(e).__name__}: {e}") from None
+        raise ApiError(502, f"读取平台积分明细失败：{type(e).__name__}: {runlog.redact(str(e))}") from None
 
 
 @endpoint("/api/accounts/{account_id}/campaigns")
@@ -539,7 +540,7 @@ def account_campaigns(request, body: dict):
     try:
         out = method()
     except Exception as e:
-        raise ApiError(502, f"读取活动档期失败：{type(e).__name__}: {e}") from None
+        raise ApiError(502, f"读取活动档期失败：{type(e).__name__}: {runlog.redact(str(e))}") from None
     if row["platform"] == "qoder" and isinstance(out, dict):
         from ..services import qoder_rotation
         try:
@@ -574,7 +575,7 @@ def account_invites(request, body: dict):
     try:
         return method()
     except Exception as e:
-        raise ApiError(502, f"读取邀请码失败：{type(e).__name__}: {e}") from None
+        raise ApiError(502, f"读取邀请码失败：{type(e).__name__}: {runlog.redact(str(e))}") from None
 
 
 @endpoint("/api/accounts/{account_id}/community")
@@ -593,7 +594,7 @@ def account_community(request, body: dict):
     try:
         return method()
     except Exception as e:
-        raise ApiError(502, f"读取社区打卡状态失败：{type(e).__name__}: {e}") from None
+        raise ApiError(502, f"读取社区打卡状态失败：{type(e).__name__}: {runlog.redact(str(e))}") from None
 
 
 @endpoint("/api/accounts/{account_id}/credential")

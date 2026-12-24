@@ -74,8 +74,14 @@ def run_checkins(request, body: dict):
     results = []
     for index, account_id in enumerate(ids):
         cs.jitter(index, len(ids))
-        results.append(cs.run_checkin(account_id))
-    ok = sum(1 for r in results if r["result"] in OK_RESULTS)
+        try:
+            results.append(cs.run_checkin(account_id))
+        except Exception as e:      # 单个账号异常不再拖垮整批：记成失败项，继续后面的账号
+            row = db.one("SELECT alias, platform FROM accounts WHERE id = ?", (account_id,))
+            results.append({"account_id": account_id, "alias": row["alias"] if row else "",
+                            "platform": row["platform"] if row else "", "result": "failed",
+                            "message": f"{type(e).__name__}: {e}"})
+    ok = sum(1 for r in results if r.get("result") in OK_RESULTS)
     return {"ok": ok > 0, "message": f"签到完成：成功{ok}/{len(results)}", "data": results}
 
 
