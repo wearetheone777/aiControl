@@ -146,6 +146,38 @@ def _total(data: dict) -> int | None:
     return _number(progress.get("total_amount")) if isinstance(progress, dict) else None
 
 
+_REMAINING_KEYS = ("remaining_amount", "remain_amount", "remaining", "remain", "consumable_amount",
+                   "consumable", "available_amount", "available")
+
+
+def _remaining(data: dict) -> int | None:
+    """豆包活动详情里如果有「剩余」字段优先用它；只有 progress.total_amount 时那是累计发放口径。"""
+    progress = data.get("progress")
+    nodes = [progress, data] if isinstance(progress, dict) else [data]
+    for node in nodes:
+        for key in _REMAINING_KEYS:
+            if key in node:
+                value = _number(node.get(key))
+                if value is not None and value >= 0:
+                    return value
+    return None
+
+
+def _balance_points(data: dict) -> tuple[int | None, str]:
+    remaining = _remaining(data)
+    if remaining is not None:
+        return remaining, "remaining"
+    total = _total(data)
+    return total, ("cumulative" if total is not None else "")
+
+
+def _balance_detail(data: dict, points: int, basis: str) -> dict:
+    detail = {"points": points, "balance_basis": basis, "cumulative_issued": _total(data)}
+    if basis == "cumulative":
+        detail["expiry_note"] = "累计口径，不入账"
+    return detail
+
+
 def _claimable(data: dict) -> list[dict]:
     """可以领奖的任务：服务端发了 task_id（领奖只认它），且状态是 2 已完成 / 3 待领取。"""
     out, seen = [], set()
@@ -287,11 +319,11 @@ class DoubaoAdapter(HttpAdapter):
             return e.result
         state = _checkin_state(data)
         done = bool(state.get("checked_in_today"))
-        total = _total(data)
+        points, _basis = _balance_points(data)
         self._remember_nickname()
-        return AdapterResult(result="ok", points_after=total or 0, streak_days=_number(state.get("continuous_days")) or 0,
+        return AdapterResult(result="ok", points_after=points or 0, streak_days=_number(state.get("continuous_days")) or 0,
                              message=f"登录态正常，今日{'已' if done else '未'}签到",
-                             detail={"today_checked_in": done, "points": total,
+                             detail={"today_checked_in": done, "points": points,
                                      "last_checkin_date": _text(state, "last_checkin_date")})
 
     def _remember_nickname(self) -> None:
@@ -376,12 +408,12 @@ class DoubaoAdapter(HttpAdapter):
             data = self._detail()
         except _ApiFailure as e:
             return e.result
-        total = _total(data)
-        if total is None:
+        points, basis = _balance_points(data)
+        if points is None:
             return AdapterResult(result="no_entry", message="活动详情里没有额度总量，按本地流水记账")
-        return AdapterResult(result="ok", points_before=total, points_after=total,
+        return AdapterResult(result="ok", points_before=points, points_after=points,
                              streak_days=_number(_checkin_state(data).get("continuous_days")) or 0,
-                             message="余额查询成功", detail={"points": total})
+                             message="余额查询成功", detail=_balance_detail(data, points, basis))
 
     def _with_balance(self, result: AdapterResult) -> AdapterResult:
         """豆包的连续签到天数和额度在同一个接口里：补余额时一并带回平台上报的连续天数。"""
@@ -419,8 +451,8 @@ class DoubaoAdapter(HttpAdapter):
             data = self._detail()
         except _ApiFailure as e:
             return {"ok": False, "supported": True, "code": e.result.code, "error": e.result.message}
-        total = _total(data)
-        if total is None:
+        points, basis = _balance_points(data)
+        if points is None:
             return {"ok": False, "supported": True, "code": "no_balance", "error": f"{name} 活动详情里没有额度总量"}
         cutoff = time.time() - days * 86400
         try:
@@ -442,10 +474,14 @@ class DoubaoAdapter(HttpAdapter):
         items.sort(key=lambda it: it["ts"], reverse=True)
         charge = ({"ok": True, "error": "", "items": items[:limit], "total_count": len(items)}
                   if error is None else {"ok": False, "error": error, "items": [], "total_count": 0})
+        detail = _balance_detail(data, points, basis)
         return {"ok": True, "supported": True, "days": days, "limit": limit,
                 "fetched_at": config.now().isoformat(timespec="seconds"),
-                "balance": {"points": int(total), "points_exact": total, "total": None, "used": None,
-                            "is_subscribed": False},
+                "balance": {"points": int(points), "points_exact": points, "total": None, "used": None,
+                            "is_subscribed": False, "balance_basis": basis,
+                            "cumulative_issued": detail.get("cumulative_issued")},
+                "balance_basis": basis, "cumulative_issued": detail.get("cumulative_issued"),
+                "expiry_note": detail.get("expiry_note", ""),
                 "packages": [], "packages_supported": False, "active_package_count": 0, "expiries": [],
                 "records_supported": True, "usage": usage, "charge": charge}
 

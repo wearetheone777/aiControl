@@ -24,7 +24,9 @@ KEYS = ("gateway_enabled", "gateway_strategy", "gateway_keep_balance", "gateway_
         "gateway_keepalive_seconds", "gateway_model_routes", "gateway_timeout_seconds",
         "gateway_ip_allowlist", "gateway_ip_blacklist", "gateway_probe_minutes", "gateway_extra_headers",
         # F05 / F54：同一平台国内 / 国际双域的合池策略
-        "gateway_cross_domain")
+        "gateway_cross_domain",
+        # P1-5 推理 token 成本护栏（默认全关）
+        "gateway_reasoning_effort_default", "gateway_reasoning_token_budget", "gateway_request_timeout_s")
 DEFAULTS = {
     "gateway_enabled": False,
     "gateway_strategy": "expire",
@@ -47,6 +49,11 @@ DEFAULTS = {
     # merge 国内国际混在一个池里（老行为）；cn_first 先用国内、国内都不可用才用国际；
     # off 不混池，只走国内（国际账号不进这个池）
     "gateway_cross_domain": "merge",
+    # P1-5 推理 token 成本护栏（来自到期池实测：dumate max_tokens=80 实际 reasoning 16,822 tokens / 176s）：
+    # 先观测后拦截、默认全关；只对明确支持的上游（目前 Qoder）注入默认档位，不改变默认对外响应行为
+    "gateway_reasoning_effort_default": "",   # 调用方没带档位时注入的默认档位；空串 = 关闭（不注入）
+    "gateway_reasoning_token_budget": 0,      # 单请求 reasoning 累计估算超过该值则中止并收尾 length；0 = 关闭
+    "gateway_request_timeout_s": 0,           # 单请求墙钟总超时（秒）；0 = 关闭（沿用各上游 httpx 超时）
 }
 
 # RFC 7230 的 token：头名只允许这些字符
@@ -140,7 +147,9 @@ def clean_extra_headers(value) -> dict:
 RANGES = {"gateway_keep_balance": (0, 10 ** 9), "gateway_account_concurrency": (1, 32),
           "gateway_max_switches": (0, 10), "gateway_sticky_minutes": (0, 240),
           "gateway_keepalive_seconds": (1, 120), "gateway_timeout_seconds": (10, 1800),
-          "gateway_probe_minutes": (0, 1440)}
+          "gateway_probe_minutes": (0, 1440),
+          "gateway_reasoning_token_budget": (0, 1_000_000), "gateway_request_timeout_s": (0, 3600)}
+REASONING_EFFORT_CHOICES = ("", "none", "low", "medium", "high")
 
 
 def get(key: str):
@@ -217,6 +226,20 @@ def update(body: dict) -> dict:
             if value not in CROSS_DOMAIN:
                 raise ValueError("gateway_cross_domain 只能是：" + " / ".join(CROSS_DOMAIN))
             changes[key] = value
+        elif key == "gateway_reasoning_effort_default":
+            if not isinstance(value, str):
+                raise ValueError("gateway_reasoning_effort_default 要是字符串（空 / none / low / medium / high）")
+            effort = value.strip().lower()
+            if effort not in REASONING_EFFORT_CHOICES:
+                raise ValueError("gateway_reasoning_effort_default 只能是：空（关闭）/ none / low / medium / high")
+            changes[key] = effort
+        elif key in ("gateway_reasoning_token_budget", "gateway_request_timeout_s"):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
+                raise ValueError(f"{key} 要是一个整数")
+            low, high = RANGES[key]
+            if not low <= int(value) <= high:
+                raise ValueError(f"{key} 要在 {low} 到 {high} 之间")
+            changes[key] = int(value)
         elif key in ("gateway_ip_allowlist", "gateway_ip_blacklist"):
             label = "白名单" if key == "gateway_ip_allowlist" else "黑名单"
             if not isinstance(value, list):

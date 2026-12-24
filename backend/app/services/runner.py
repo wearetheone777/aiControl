@@ -32,7 +32,8 @@ ACCOUNT_ACTIONS = ("checkin", "reconcile", "balance_sync", "claim", "community_c
 GLOBAL_ACTIONS = ("expire_check",)
 ACTION_NAMES = {"checkin": "签到", "reconcile": "巡检补签", "balance_sync": "刷新余额", "claim": "领任务奖励",
                 "community_checkin": "社区打卡", "growth": "成长中心", "lottery": "抽奖",
-                "qwen_tasks": "千问任务中心", "xhx_tasks": "小浣熊每日任务", "expire_check": "过期检查"}
+                "qwen_tasks": "千问任务中心", "xhx_tasks": "小浣熊每日任务", "expire_check": "过期检查",
+                "expiry_sync": "积分到期同步"}
 ACTION_HINTS = {
     "checkin": "每日签到；当天已经签成的账号不会再发领取请求",
     "reconcile": "对还没签成的账号再走一遍签到，适合放在晚上兜底（签到本身幂等）",
@@ -194,7 +195,7 @@ def run_action(account_id: int, action: str, opts: dict | None = None, *, only_p
             "SELECT * FROM action_records WHERE account_id = ? AND checkin_date = ? AND action = ?",
             (a["id"], todays, action))}
         if action == "balance_sync":
-            return [_balance_sync(a, rows.get(""), todays, only_pending)]
+            return [_balance_sync(a, rows.get(""), todays, only_pending, opts)]
         if action == "lottery":
             return _lottery(a, opts, rows, todays, force)
         if action == "qwen_tasks":
@@ -236,15 +237,39 @@ def _checkin(a, action: str) -> dict:
     return unit
 
 
-def _balance_sync(a, row, todays: str, only_pending: bool) -> dict:
-    """只读回读余额：平台余额和本地记录不一致（在别处消费过）就补一条校准流水，并登记即将过期的积分。"""
+def _balance_sync(a, row, todays: str, only_pending: bool, opts: dict | None = None) -> dict:
+    """只读回读余额：平台余额和本地记录不一致（在别处消费过）就补一条校准流水，并登记即将过期的积分。
+
+    余额同步成功后再做一次到期同步：WorkBuddy 额外拉逐包接口（带自动同步节流），其它平台在
+    _save 里已登记平台上报的到期日，这里只记节流时间；opts.expiry=false（保活巡游模板）跳过逐包。
+    """
     if only_pending and row and row["result"] == "ok":
         return _from_record(a, row, skipped=True)
     adapter = channel_service.build(a, dry_run=config.DRY_RUN)
     if not _capable(adapter, "balance_sync"):
         return _unit(a, "balance_sync", result=UNSUPPORTED, code="unsupported",
                      message=f"{adapter.platform_name} 没有余额接口，按本地流水记账")
-    return _store(a, row, todays, "balance_sync", "", ACTION_NAMES["balance_sync"], adapter.balance())
+    unit = _store(a, row, todays, "balance_sync", "", ACTION_NAMES["balance_sync"], adapter.balance())
+    _expiry_sync_after_balance(a, unit, opts)
+    return unit
+
+
+def _expiry_sync_after_balance(a, unit: dict, opts: dict | None = None) -> None:
+    """balance_sync 末尾的到期同步：失败只记 action_records，绝不让余额 / 签到主流程变成失败。"""
+    if isinstance(opts, dict) and opts.get("expiry") is False:
+        return
+    if unit.get("skipped") or unit.get("result") not in OK_RESULTS:
+        return
+    from . import credit_service as credits
+    try:
+        if a["platform"] == "workbuddy":
+            credits.sync_expiries([a["id"]], auto=True, only_workbuddy=True, record_failures=True)
+        else:
+            credits.mark_expiry_synced(a["id"])
+    except Exception as e:                              # noqa: BLE001 - 失败隔离
+        credits.record_expiry_sync_failure(a["id"], {
+            "ok": False, "result": "failed", "code": "exception", "error": f"{type(e).__name__}: {e}"})
+        runlog.exception("task", "积分到期同步出错；不影响余额刷新与签到")
 
 
 def _lottery(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict]:
@@ -393,12 +418,14 @@ def check_action_options(action: str, opts) -> None:
         return
     if not isinstance(opts, dict):
         raise ValueError("动作的 options 必须是对象")
-    allowed = {"growth": {"items"}, "lottery": {"lottery_id"},
+    allowed = {"growth": {"items"}, "lottery": {"lottery_id"}, "balance_sync": {"expiry"},
                "qwen_tasks": {"max_tasks", "min_reward", "mode"},
                "xhx_tasks": {"tasks"}}.get(action, set())
     unknown = set(opts) - allowed
     if unknown:
         raise ValueError(f"「{ACTION_NAMES.get(action, action)}」不认识这些选项：{'、'.join(sorted(unknown))}")
+    if action == "balance_sync" and "expiry" in opts and not isinstance(opts["expiry"], bool):
+        raise ValueError("balance_sync 的 expiry 选项要是 true 或 false")
     if action == "growth" and opts:
         growth_policy.modes(opts.get("items"))
     if action == "lottery" and "lottery_id" in opts:

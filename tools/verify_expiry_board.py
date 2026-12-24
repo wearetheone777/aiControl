@@ -73,7 +73,8 @@ def copy_db(src: Path, dst_dir: Path) -> None:
 
 
 def start_server(data_dir: Path, port: int) -> subprocess.Popen:
-    env = {**os.environ, "AICTRL_DATA_DIR": str(data_dir), "AICTRL_SEED": "0", "AICTRL_TZ": "Asia/Shanghai"}
+    env = {**os.environ, "AICTRL_DATA_DIR": str(data_dir), "AICTRL_SEED": "0", "AICTRL_TZ": "Asia/Shanghai",
+           "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
     env.pop("AICTRL_TOKEN", None)
     return subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
                              "--port", str(port)], cwd=str(ROOT / "backend"), env=env,
@@ -94,6 +95,60 @@ def wait_health(base: str, timeout: float = 40) -> bool:
 def get_json(base: str, path: str):
     with urllib.request.urlopen(base + path, timeout=15) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def post_json(base: str, path: str, payload: dict | None = None, timeout: int = 90):
+    req = urllib.request.Request(base + path, data=json.dumps(payload or {}).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+MOCK_PKG_POINTS = 77
+WB_PACKAGES_PATH = "/v2/billing/meter/get-user-resource"
+WB_RESOURCE_PATH = "/billing/meter/get-user-resource-summary"
+
+
+def start_mock_workbuddy():
+    """本机假 WorkBuddy 上游：逐包接口返回一笔 2 小时后到期的 77 积分奖励包，余额接口回 123。"""
+    from datetime import datetime, timedelta, timezone
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    hits: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            path = self.path.split("?", 1)[0]
+            hits.append(path)
+            if path in (WB_PACKAGES_PATH, "/billing/meter/get-user-resource"):
+                ms = int((datetime.now(timezone.utc) + timedelta(hours=2)).timestamp() * 1000)
+                payload = {"code": 0, "msg": "OK", "data": {"Response": {"Data": {"Accounts": [{
+                    "PackageName": "定时同步验证包", "PackageCode": "TCACA_SYNC", "CapacityUnit": "credits",
+                    "CycleCapacitySize": 100, "CycleCapacityRemain": MOCK_PKG_POINTS, "CycleCapacityUsed": 23,
+                    "DeductionEndTime": ms, "CreateTime": ms - 3600_000, "DealName": "deal-sync-auto",
+                    "AccountAttributes": [{"Key": "grantReason", "Value": "Buddy 加油站签到", "Type": 0}]}]}}}}
+            elif path == WB_RESOURCE_PATH:
+                payload = {"code": 0, "data": {"TotalCredits": 123}}
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, hits
 
 
 def seed_synthetic(data_dir: Path) -> None:
@@ -202,6 +257,9 @@ def main() -> int:
     bport = free_port()
     browser = None
     page = None
+    mock_server = None
+    mock_hits: list[str] = []
+    sync_acct = None
     try:
         if not wait_health(base):
             print("后端没起来")
@@ -209,13 +267,20 @@ def main() -> int:
         if not args.db_source:
             seed_synthetic(data)
             # 后端启动时会建表；账号 / 到期条目是启动后直接写进临时库的，重新连库即可读到（每次请求都新连接）
+            mock_server, mock_hits = start_mock_workbuddy()
+            endpoint = f"http://127.0.0.1:{mock_server.server_address[1]}"
+            cred = {"accessToken": "sync-auto-token", "refreshToken": "do-not-rotate",
+                    "uid": "sync-auto-user-0001", "domain": "codebuddy.cn", "endpoint": endpoint}
+            created = post_json(base, "/api/accounts", {"platform": "workbuddy", "alias": "定时同步验证号",
+                                                          "credential_ref": json.dumps(cred), "channel": "http"})
+            sync_acct = created["id"]
         board = get_json(base, "/api/credits/expiry-board")
         total = board["total"]["count"]
         print(f"数据：{mode} · 到期条目 {total} 笔 / {board['total']['points']} 积分 / {board['total']['accounts']} 个账号")
 
         browser = subprocess.Popen(
-            [exe, "--headless=new", f"--remote-debugging-port={bport}", f"--user-data-dir={profile}",
-             "--no-first-run", "--no-default-browser-check", "--disable-gpu", base],
+            [exe, "--headless=new", "--no-sandbox", f"--remote-debugging-port={bport}",
+             f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "--disable-gpu", base],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(120):
             if cdp.version(bport) is not None:
@@ -361,6 +426,33 @@ def main() -> int:
         shot(page, shots / "narrow-420.png", full=False)
         page.viewport(1280, 900)
 
+        # 12b) 定时链路同步后 24 小时卡变化：用模板建「刷新余额」任务并运行 → WorkBuddy 逐包接口写入 → 到期页 24h 卡更新
+        if sync_acct:
+            print("定时同步 24 小时卡变化…")
+            before = get_json(base, "/api/credits/expiry-board")
+            tpl = post_json(base, "/api/tasks/templates/balance_sync", {"account_id": sync_acct})
+            run = post_json(base, f"/api/tasks/{tpl['id']}/run", {})
+            data_run = run.get("data") or {}
+            check(run.get("ok") is True or data_run.get("status") == "success", "定时刷新余额任务执行成功",
+                  str(run.get("message") or data_run.get("status") or "")[:70])
+            after = get_json(base, "/api/credits/expiry-board")
+            delta = after["buckets"]["within_24h"]["points"] - before["buckets"]["within_24h"]["points"]
+            check(delta == MOCK_PKG_POINTS, "定时同步后 24 小时桶增加逐包积分",
+                  f"{before['buckets']['within_24h']['points']} → {after['buckets']['within_24h']['points']} (+{delta})")
+            item = next((x for x in after["items"] if x.get("account_id") == sync_acct), None)
+            check(item is not None and item["points"] == MOCK_PKG_POINTS and item["label"] == "Buddy 加油站签到"
+                  and item["precise"] is True and item["bucket"] in ("today", "d3"),
+                  "到期清单出现定时同步写入的逐包条目", str(item and {k: item[k] for k in ("points", "label", "bucket")}))
+            check(mock_hits.count(WB_PACKAGES_PATH) == 1, "逐包接口只请求一次（节流生效）", str(mock_hits))
+            page.eval("location.reload()")
+            time.sleep(1.5)
+            page.wait_for("!!document.querySelector('.nav-item[data-page=expiry]')", 15)
+            open_expiry(page)
+            stat24 = page.eval("document.querySelectorAll('#content .exp-stat')[1]?.innerText || ''")
+            want = f"{after['buckets']['within_24h']['points']:,}"
+            check(want in stat24, "浏览器 24 小时内卡片随定时同步更新", stat24.replace(chr(10), ' ')[:70])
+            shot(page, shots / "zh-after-timed-sync.png")
+
         # 13) 空数据状态：另起一个空数据目录的后端
         print("空数据状态…")
         empty_dir = Path(tempfile.mkdtemp(prefix="aic-exp-empty-"))
@@ -399,6 +491,12 @@ def main() -> int:
             except Exception:
                 pass
         server.kill()
+        if mock_server is not None:
+            try:
+                mock_server.shutdown()
+                mock_server.server_close()
+            except Exception:
+                pass
         shutil.rmtree(data, ignore_errors=True)
         shutil.rmtree(profile, ignore_errors=True)
 

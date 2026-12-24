@@ -145,6 +145,12 @@ def test_missing_quota_or_all_null_is_failed():
     assert qw(fake).balance().result == "no_session"
 
 
+def test_balance_points_detail_marks_no_expiry_field():
+    fake = Fake({CTX: [(200, ctx())]})
+    out = qw(fake).points_detail()
+    assert out["ok"] is True and out["expiry_note"] == "无到期字段"
+
+
 def test_checkin_is_unsupported_and_sends_nothing():
     fake = Fake({})
     adapter = qw(fake)

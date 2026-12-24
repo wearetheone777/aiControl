@@ -9,6 +9,7 @@ let _failFilter = { key_id: '', account_id: '', trace: '' };   // P0-1 失败诊
 const REQ_PAGE = 25;
 // P0-1 估算成本：金额很小（一次几分之一美分），小金额多留两位小数
 const fmtCost = v => { const n = Number(v || 0); return '$' + (Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4)); };
+const pct = v => `${(Number(v || 0) * 100).toFixed(1)}%`;
 
 function gatewayHead(state) {
   const tone = state.enabled ? 'ok' : 'gray';
@@ -25,7 +26,7 @@ function gatewayHead(state) {
         <span>监听<b>${state.loopback ? tag('ok', '仅本机') : tag('orange', '非环回')}</b>
           <small>${state.loopback ? '只有这台电脑能连' : (state.needs_key ? '还没建 Key，开启后任何人都能连——先建 Key' : '已建 Key，请确认每个 Key 的配额')}</small></span>
         <span>已接入池<b>${state.registered.length}</b><small>${state.registered.map(p => POOL_LABEL[p] || p).join('、') || '无'}</small></span>
-        <span>近 7 天<b>${state.totals.calls} 次</b><small>失败 ${state.totals.failed} · 出词 ${state.totals.output_tokens} tokens</small></span>
+        <span>近 7 天<b>${state.totals.calls} 次</b><small>失败 ${state.totals.failed} · 出词 ${state.totals.output_tokens} tokens · 推理 ${state.totals.reasoning_tokens || 0} tokens</small></span>
       </div>
       <p class="hint">网关用的是账号库里保存的凭据，与签到共用同一套续期逻辑；网关请求本身就算账号活跃，不另发保活请求。
         上游会按请求指纹拦截非官方客户端（11128）：aiControl 收到即停、给该池冷却 10 分钟并告警，不改写请求绕过判定。
@@ -81,6 +82,16 @@ function gatewaySettings(state) {
         ${num('gateway_keepalive_seconds', 'SSE 空闲（秒）', '上游安静多久发一次 keep-alive 注释帧')}
         ${num('gateway_timeout_seconds', '上游超时（秒）', '整个请求的等待上限')}
         ${num('gateway_probe_minutes', '冷却测活间隔（分钟）', '每这么久对冷却中的账号只读探测一次，恢复了提前放回池子；0 = 关闭')}
+      </div>
+      <div class="section-h" style="margin-top:18px"><span>推理 token 成本护栏</span>
+        <span class="card-hint">默认全关；先观测用量页与请求日志里的 reasoning tokens，需要时再开预算 / 超时 / 默认档位</span></div>
+      <div class="notify-nums">
+        <label class="field">默认推理档位<select data-gw="gateway_reasoning_effort_default">
+          ${[['', '关闭（不注入）'], ['none', 'none（关闭推理）'], ['low', 'low（低）'], ['medium', 'medium（中）'], ['high', 'high（高）']].map(([v, label]) =>
+            `<option value="${v}"${(s.gateway_reasoning_effort_default || '') === v ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>
+          <small class="hint">调用方没带档位且上游支持时注入（目前只有 Qoder）；关闭 = 不注入任何档位</small></label>
+        ${num('gateway_reasoning_token_budget', '推理 token 预算（0 = 关闭）', '单请求累计推理 tokens 超过预算就中止并收尾 finish_reason=length；0 = 关闭（默认，不改响应）')}
+        ${num('gateway_request_timeout_s', '单请求总超时（秒，0 = 关闭）', '整个请求从发起到收尾的墙钟上限，到点明确报超时；0 = 关闭（默认，沿用上游超时）')}
       </div>
       <div class="section-h" style="margin-top:18px"><span>池顺序</span><span class="card-hint">${order}</span></div>
       <label class="field">跨池顺序（逗号分隔，靠前的先用）
@@ -300,14 +311,21 @@ function gatewayUsage(state) {
   const currency = state.currency || 'USD';
   const latency = (r, key) => (r[key] ? r[key] + ' ms' : '—');
   const unpriced = r => r.unpriced_calls ? ` <small class="muted" title="未定价模型的调用次数">未定价 ${r.unpriced_calls}</small>` : '';
+  const reasonCell = r => {
+    const tokens = Number(r.reasoning_tokens || 0);
+    if (!tokens) return '—';
+    const share = r.output_tokens ? ` <small class="muted">${pct(r.reasoning_share)}</small>` : '';
+    const est = r.reasoning_estimated_calls ? ` <small class="muted" title="上游未报 reasoning_tokens，按思考链估算">≈${r.reasoning_estimated_calls}</small>` : '';
+    return `${tokens}${share}${est}`;
+  };
   const table = (title, rows, nameKey) => `<div><div class="section-h"><span>${title}</span></div>
-    <div class="table-wrap"><table><thead><tr><th></th><th>次数</th><th>入词</th><th>出词</th><th>P50</th><th>P95</th><th>成本</th><th>失败</th></tr></thead><tbody>
+    <div class="table-wrap"><table><thead><tr><th></th><th>次数</th><th>入词</th><th>出词</th><th>推理</th><th>P50</th><th>P95</th><th>成本</th><th>失败</th></tr></thead><tbody>
       ${rows.length ? rows.map(r => `<tr><td><b${nameKey === 'account' ? '' : ' data-i18n-skip'}>${esc(nameKey === 'account' ? (r.name ? '账号 #' + r.name : '未记账号') : r.name)}</b></td>
         <td class="num muted">${r.calls}</td><td class="num muted">${r.input_tokens || 0}</td>
-        <td class="num muted">${r.output_tokens}</td>
+        <td class="num muted">${r.output_tokens}</td><td class="num muted">${reasonCell(r)}</td>
         <td class="num muted">${latency(r, 'p50_ms')}</td><td class="num muted">${latency(r, 'p95_ms')}</td>
         <td class="num muted" title="${esc(currency)}">${fmtCost(r.cost)}${unpriced(r)}</td>
-        <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(8, '还没有请求')}</tbody></table></div></div>`;
+        <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(9, '还没有请求')}</tbody></table></div></div>`;
   const pz = state.pricing || { overrides: {} };
   return `<div class="card">
     <div class="card-h"><span class="card-title">用量</span>
@@ -319,6 +337,7 @@ function gatewayUsage(state) {
         <span>请求<b>${t.calls}</b><small>失败 ${t.failed}</small></span>
         <span>入词<b>${t.input_tokens}</b><small>缓存命中 ${t.cached_tokens}</small></span>
         <span>出词<b>${t.output_tokens}</b><small>credits ${t.credits}</small></span>
+        <span>推理<b>${t.reasoning_tokens || 0}</b><small>占出词 ${pct(t.reasoning_share)}${t.reasoning_estimated_calls ? ` · 估算 ${t.reasoning_estimated_calls} 次` : ''}</small></span>
         <span>估算成本<b>${fmtCost(t.cost)}</b><small>${esc(currency)} · 按价格目录${t.unpriced_calls ? ` · 未定价 ${t.unpriced_calls} 次` : ''}</small></span>
         <span>P50 / P95<b>${t.p50_ms} / ${t.p95_ms} ms</b><small>首字 ${t.p50_ttft_ms} / ${t.p95_ttft_ms} ms</small></span>
       </div>
@@ -372,6 +391,7 @@ function gatewayRequests(state) {
       <td class="num muted">${x.ttft_ms ? x.ttft_ms + ' ms' : '—'}</td>
       <td class="num muted">${x.ms ? x.ms + ' ms' : '—'}</td>
       <td class="num muted">↑${x.input_tokens} ↓${x.output_tokens}</td>
+      <td class="num muted">${x.reasoning_tokens ? `${x.reasoning_estimated ? '≈' : ''}${x.reasoning_tokens}${x.output_tokens ? ` <small>${pct(x.reasoning_share)}</small>` : ''}` : '—'}</td>
       <td class="num muted">${x.tps ? x.tps + ' tok/s' : '—'}</td>
       <td class="wrap">${x.error ? `<span class="neg">${esc(x.error)}</span>` : '<span class="muted">—</span>'}</td>
     </tr>`;
@@ -400,8 +420,8 @@ function gatewayRequests(state) {
       </div>
       <div class="table-wrap"><table><thead><tr>
         <th>时间</th><th>池 / 模型</th><th>账号</th><th>Key</th><th>协议</th><th>状态</th>
-        <th>来源</th><th>TTFT</th><th>耗时</th><th>入 / 出 tokens</th><th>速率</th><th>错误</th>
-      </tr></thead><tbody>${rows || emptyRow(12, '没有符合条件的请求')}</tbody></table></div>
+        <th>来源</th><th>TTFT</th><th>耗时</th><th>入 / 出 tokens</th><th>推理</th><th>速率</th><th>错误</th>
+      </tr></thead><tbody>${rows || emptyRow(13, '没有符合条件的请求')}</tbody></table></div>
       <div class="form-foot">
         <span class="hint">速率按首字之后的解码时间算（没有 TTFT 记录时按总耗时算）。</span>
         <button class="btn sm" type="button" data-act="gw-req-page" data-arg="-1"${r.offset <= 0 ? ' disabled' : ''}>上一页</button>
@@ -649,7 +669,7 @@ async function saveGateway(btn) {
       body[key] = input.value.split(/[,，\s]+/).filter(Boolean);
     } else if (key === 'gateway_extra_headers') {
       try { body[key] = parseHeaderLines(input.value); } catch (err) { return toast(err.message, 'err'); }
-    } else if (key === 'gateway_strategy' || key === 'gateway_cross_domain') {
+    } else if (key === 'gateway_strategy' || key === 'gateway_cross_domain' || key === 'gateway_reasoning_effort_default') {
       body[key] = input.value;
     } else {
       body[key] = Number(input.value);

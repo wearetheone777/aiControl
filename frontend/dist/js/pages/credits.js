@@ -176,6 +176,7 @@ function realPointsBody(a, r, opts = {}) {
       ${hasRecords && usage.ok ? `<span>近 ${r.days} 天消耗<b>${rpFmt(usage.consumed_points)}</b><small>${usage.total_count} 笔</small></span>` : ''}
       ${hasRecords && charge.ok ? `<span>近 ${r.days} 天发放<b>${charge.total_count} 笔</b><small>平台发放记录</small></span>` : ''}
     </div>
+    ${r.expiry_note ? `<p class="hint">${Icon('alert', 14)} ${esc(r.expiry_note)}</p>` : ''}
     ${pkgsSection}
     ${recordsSection}
     <p class="hint">数据直接来自平台接口${hasRecords ? '（quota_overview / records/usage / records/charge）' : '（余额接口）'}，只读查询、不消耗积分；抓取于 ${esc(r.fetched_at || '—')}。</p>`;

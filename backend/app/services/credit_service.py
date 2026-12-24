@@ -13,6 +13,9 @@
 from __future__ import annotations
 
 import calendar
+import json
+import threading
+import time as time_module
 from datetime import date, datetime, time, timedelta
 
 from .. import config, db
@@ -507,6 +510,66 @@ def expiry_board() -> dict:
 
 
 WB_PKG_REF_PREFIX = "wbpkg:"
+# 自动到期同步的节流与单轮预算：手动同步（自动流程以外）不受这两条限制
+EXPIRY_SYNC_INTERVAL = 600.0           # 同一个账号两次自动同步之间至少隔 10 分钟
+EXPIRY_SYNC_MAX_PACKAGE_REQUESTS = 20  # 一轮自动同步最多发多少次 WorkBuddy 逐包请求
+_expiry_sync_lock = threading.Lock()
+_expiry_sync_last: dict[int, float] = {}
+_clock = time_module.monotonic
+
+
+def reset_expiry_sync_state() -> None:
+    """清空自动同步节流状态（测试 / 诊断用）。"""
+    with _expiry_sync_lock:
+        _expiry_sync_last.clear()
+
+
+def mark_expiry_synced(account_id: int, when: float | None = None) -> None:
+    """记下这个账号刚同步过到期信息（非 WorkBuddy 的 balance_sync 已在读余额时登记过期日）。"""
+    with _expiry_sync_lock:
+        _expiry_sync_last[int(account_id)] = _clock() if when is None else float(when)
+
+
+def _claim_expiry_sync_slot(account_id: int, when: float) -> bool:
+    """自动同步前占一个节流位置：窗口内已同步过返回 False。"""
+    with _expiry_sync_lock:
+        aid = int(account_id)
+        last = _expiry_sync_last.get(aid)
+        if last is not None and when - last < EXPIRY_SYNC_INTERVAL:
+            return False
+        _expiry_sync_last[aid] = when
+        return True
+
+
+def record_expiry_sync_failure(account_id: int, item: dict) -> None:
+    """单账号到期同步失败只记 action_records（脱敏），不向上抛、不影响签到 / 其它账号。"""
+    if not account_id or item.get("ok") or item.get("skipped"):
+        return
+    result = str(item.get("result") or "failed")
+    if result in ("unsupported", "inactive"):
+        return
+    from . import runlog
+    code = str(item.get("code") or "")
+    message = str(item.get("error") or item.get("message") or "积分到期同步失败")
+    todays, now = config.today().isoformat(), db.now()
+    detail = {"name": "积分到期同步", "message": runlog.redact(message), "retry_after": 0,
+              "retryable": False}
+    try:
+        existing = db.one("SELECT id, attempts FROM action_records WHERE account_id = ? AND checkin_date = ? "
+                          "AND action = 'expiry_sync' AND target = ''", (account_id, todays))
+        if existing:
+            db.update("action_records", existing["id"], {
+                "result": result, "attempts": (existing["attempts"] or 1) + 1, "code": code,
+                "detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False),
+                "finished_at": now})
+        else:
+            db.insert("action_records", {
+                "account_id": int(account_id), "checkin_date": todays, "action": "expiry_sync", "target": "",
+                "result": result, "gained_points": 0, "writes": 0, "attempts": 1, "code": code,
+                "detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False),
+                "started_at": now, "finished_at": now})
+    except Exception:                                   # noqa: BLE001 - 记失败日志本身不能再打断主流程
+        pass
 
 
 def _pkg_ref(pkg: dict) -> str:
@@ -575,10 +638,25 @@ def sync_package_expiries(account_id: int, packages: list[dict]) -> dict:
             "updated": updated, "removed": removed}
 
 
+_WB_NO_SESSION_CODES = ("401", "403", "no_session", "12153")
+
+
+def _workbuddy_failure_item(item: dict, data: dict) -> None:
+    """逐包接口失败归因：登录失效标 no_session 并提示重登；绝不代刷 refreshToken。"""
+    code = str(data.get("code") or "")
+    error = str(data.get("error") or "读取逐包积分失败")
+    if code in _WB_NO_SESSION_CODES or any(m in error for m in ("401", "403", "Offline user session not found")):
+        item.update(ok=False, result="no_session", code=code or "401",
+                    error="WorkBuddy 登录态失效，请重新登录后更新凭据（不会自动续期 refreshToken）")
+    else:
+        item.update(ok=False, result="failed", code=code, error=error)
+
+
 def sync_workbuddy_expiries(account_id: int | None = None) -> dict:
     """拉取 WorkBuddy 逐包积分接口，把「平台奖励积分」的精确到期时刻 + 来源标签写进 point_expiries。
 
     只读上游（不领取、不消耗）；单个账号失败不影响其它账号；演示账号跳过。
+    只读当前访问令牌：失效直接标 no_session 提示重登，不调续期接口、不轮换 refreshToken。
     account_id 给了就只同步那个账号。
     """
     from . import channel_service, maintenance
@@ -589,18 +667,18 @@ def sync_workbuddy_expiries(account_id: int | None = None) -> dict:
     for row in rows:
         if maintenance.is_demo_account(row):
             continue
-        item = {"account_id": int(row["id"]), "alias": row["alias"] or f"#{row['id']}"}
+        item = {"account_id": int(row["id"]), "alias": row["alias"] or f"#{row['id']}",
+                "platform": "workbuddy"}
         try:
             adapter = channel_service.http_adapter(row)
             fn = getattr(adapter, "package_detail", None)
             data = fn() if callable(fn) else None
         except Exception as e:                          # noqa: BLE001 - 单账号失败不影响其它账号
-            item.update(ok=False, error=f"{type(e).__name__}: {e}")
+            item.update(ok=False, result="failed", error=f"{type(e).__name__}: {e}")
             out.append(item)
             continue
         if not isinstance(data, dict) or not data.get("ok"):
-            data = data if isinstance(data, dict) else {}
-            item.update(ok=False, code=data.get("code", ""), error=data.get("error") or "读取逐包积分失败")
+            _workbuddy_failure_item(item, data if isinstance(data, dict) else {})
             out.append(item)
             continue
         res = sync_package_expiries(int(row["id"]), data.get("packages") or [])
@@ -608,18 +686,22 @@ def sync_workbuddy_expiries(account_id: int | None = None) -> dict:
             remain = float(data.get("remain")) if data.get("remain") is not None else None
         except (TypeError, ValueError):
             remain = None
-        item.update(ok=True, **res, fetched_at=data.get("fetched_at") or "", balance=remain)
+        item.update(ok=True, result="ok", **res, fetched_at=data.get("fetched_at") or "", balance=remain)
         out.append(item)
     return {"ok": True, "accounts": out, "synced": sum(int(x.get("synced") or 0) for x in out),
             "ok_accounts": sum(1 for x in out if x.get("ok"))}
 
 
-def sync_expiries(account_ids: list[int] | None = None) -> dict:
+def sync_expiries(account_ids: list[int] | None = None, *, auto: bool = False,
+                  max_packages: int | None = None, only_workbuddy: bool = False,
+                  record_failures: bool | None = None) -> dict:
     """把各平台当前的「即将过期积分」重新同步进 point_expiries（只读平台，不改登录态）。
 
     WorkBuddy 走逐包接口（精确到秒 + 来源标签）；其它平台用 balance() 带回的 expiries / expire_at；
     平台这次没给到期信息的账号保持原样，不猜。顺手刷新当天余额快照（分平台汇总与到期页同一时刻一致），
     并清掉「平台已上报」之后残留的规则估算条目，避免估算与实测混算。
+    auto=True 是定时链路的自动模式：每账号 10 分钟节流、每轮最多 max_packages 次逐包请求，
+    单账号失败只记 action_records；manual 端点默认 auto=False，保持手动「重新扫描」即时全量。
     """
     from concurrent.futures import ThreadPoolExecutor
     from . import channel_service, maintenance
@@ -628,49 +710,84 @@ def sync_expiries(account_ids: list[int] | None = None) -> dict:
     if account_ids:
         wanted = {int(x) for x in account_ids}
         rows = [row for row in rows if int(row["id"]) in wanted]
+    if only_workbuddy:
+        rows = [row for row in rows if row["platform"] == "workbuddy"]
+    if record_failures is None:
+        record_failures = auto
+    owner, write_owner = db.current_owner(), db.write_owner()
+
+    skipped_items: list[dict] = []
+    run_rows = []
+    if auto:
+        budget = EXPIRY_SYNC_MAX_PACKAGE_REQUESTS if max_packages is None else max(0, int(max_packages))
+        now = _clock()
+        for row in rows:
+            if maintenance.is_demo_account(row):
+                continue
+            aid = int(row["id"])
+            base = {"account_id": aid, "alias": row["alias"] or f"#{aid}", "platform": row["platform"]}
+            if not _claim_expiry_sync_slot(aid, now):
+                skipped_items.append({**base, "ok": True, "skipped": True, "reason": "throttled", "synced": 0})
+                continue
+            if row["platform"] == "workbuddy":
+                if budget <= 0:
+                    with _expiry_sync_lock:
+                        _expiry_sync_last.pop(aid, None)   # 没真正请求：撤销节流占位，留给下一轮
+                    skipped_items.append({**base, "ok": True, "skipped": True, "reason": "budget", "synced": 0})
+                    continue
+                budget -= 1
+            run_rows.append(row)
+    else:
+        run_rows = [row for row in rows if not maintenance.is_demo_account(row)]
 
     def one(row):
-        aid = int(row["id"])
-        if maintenance.is_demo_account(row):
-            return None
-        item = {"account_id": aid, "alias": row["alias"] or f"#{aid}", "platform": row["platform"]}
-        balance = None
-        if row["platform"] == "workbuddy":
-            res = sync_workbuddy_expiries(aid)
-            inner = (res.get("accounts") or [{}])[0]
-            for key in ("ok", "synced", "inserted", "updated", "removed", "error", "code"):
-                if inner.get(key) is not None:
-                    item[key] = inner.get(key)
-            balance = inner.get("balance")
-        else:
-            try:
-                adapter = channel_service.http_adapter(row)
-                result = adapter.balance()
-            except Exception as e:                      # noqa: BLE001 - 单账号失败不影响其它账号
-                item.update(ok=False, error=f"{type(e).__name__}: {e}")
-                return item
-            if result.result != "ok":
-                item.update(ok=False, code=result.code or result.result,
-                            error=result.message or "读取余额失败")
-                return item
-            detail = result.detail or {}
-            balance = result.points_after if result.points_after is not None else detail.get("points")
-            raw = detail.get("expiries")
-            count = len(raw) if isinstance(raw, list) else (1 if detail.get("expire_at") else 0)
-            with db.tx() as c:
-                cs.register_expiry(c, aid, detail)
-            item.update(ok=True, synced=count)
-        if balance is not None:
-            snapshot(aid, balance, "reported")
-        apply_expiry_rules(aid)
-        return item
+        with db.owner_scope(owner, write_owner=write_owner):
+            aid = int(row["id"])
+            item = {"account_id": aid, "alias": row["alias"] or f"#{aid}", "platform": row["platform"]}
+            balance = None
+            if row["platform"] == "workbuddy":
+                res = sync_workbuddy_expiries(aid)
+                inner = (res.get("accounts") or [{}])[0]
+                for key in ("ok", "result", "synced", "inserted", "updated", "removed", "error", "code"):
+                    if inner.get(key) is not None:
+                        item[key] = inner.get(key)
+                balance = inner.get("balance")
+                if "result" not in item and item.get("ok"):
+                    item["result"] = "ok"
+            else:
+                try:
+                    adapter = channel_service.http_adapter(row)
+                    result = adapter.balance()
+                except Exception as e:                  # noqa: BLE001 - 单账号失败不影响其它账号
+                    item.update(ok=False, result="failed", error=f"{type(e).__name__}: {e}")
+                    return item
+                if result.result != "ok":
+                    item.update(ok=False, result=result.result, code=result.code or result.result,
+                                error=result.message or "读取余额失败")
+                    return item
+                detail = result.detail or {}
+                balance = result.points_after if result.points_after is not None else detail.get("points")
+                raw = detail.get("expiries")
+                count = len(raw) if isinstance(raw, list) else (1 if detail.get("expire_at") else 0)
+                with db.tx() as c:
+                    cs.register_expiry(c, aid, detail)
+                item.update(ok=True, result="ok", synced=count)
+            if balance is not None:
+                snapshot(aid, balance, "reported")
+            apply_expiry_rules(aid)
+            return item
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        out = [x for x in pool.map(one, rows) if x]
-    out.sort(key=lambda x: x["account_id"])
+        out = [x for x in pool.map(one, run_rows) if x]
+    out = sorted([*out, *skipped_items], key=lambda x: x["account_id"])
+    if record_failures:
+        for item in out:
+            if not item.get("ok") and not item.get("skipped"):
+                record_expiry_sync_failure(int(item["account_id"]), item)
     return {"ok": True, "accounts": out, "total": len(out),
-            "synced": sum(int(x.get("synced") or 0) for x in out if x.get("ok")),
-            "ok_accounts": sum(1 for x in out if x.get("ok"))}
+            "synced": sum(int(x.get("synced") or 0) for x in out if x.get("ok") and not x.get("skipped")),
+            "ok_accounts": sum(1 for x in out if x.get("ok") and not x.get("skipped")),
+            "skipped": sum(1 for x in out if x.get("skipped"))}
 
 
 def rule_for(platform: str) -> dict | None:

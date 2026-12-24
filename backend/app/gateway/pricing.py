@@ -8,7 +8,8 @@ gateway_pricing.json（面板保存，优先于内置）。不联网拉价：需
   cost = 未命中缓存的输入 × input
        + 缓存命中的输入 × cached（没写 cached 按 input 算）
        + 输出 × output
-       + 推理 tokens × reasoning（预留：当前 gateway_usage 没有单独记推理 tokens，恒为 0）
+       + 推理 tokens × reasoning（预留参数；上游 usage 的 completion_tokens 通常已包含推理 tokens，
+         所以成本估算不把 gateway_usage.reasoning_tokens 再加一遍，避免重复计费）
 input_tokens 按上游 usage 原始上报（含缓存命中部分），所以这里先扣掉 cached 再算输入价。
 查不到单价的模型不计费（cost 记 0，priced=False），调用方据此标注「未定价」。
 """

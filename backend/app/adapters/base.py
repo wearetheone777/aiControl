@@ -169,6 +169,8 @@ class BaseAdapter(ABC):
         return {**common, "ok": True,
                 "balance": {"points": points, "points_exact": exact, "total": total, "used": used,
                             "is_subscribed": bool(detail.get("is_subscribed"))},
+                "balance_basis": detail.get("balance_basis") or "",
+                "expiry_note": str(detail.get("expiry_note") or ""),
                 "packages": packages, "packages_supported": bool(packages),
                 "active_package_count": len(active), "expiries": expiries,
                 "message": result.message}

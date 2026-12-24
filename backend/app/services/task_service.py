@@ -105,6 +105,24 @@ def _log(run_id: int, line: str) -> None:
                       (f"[{config.now():%H:%M:%S}] {runlog.redact(line)}\n", run_id))
 
 
+def _sync_expiries_before_check(run_id: int) -> None:
+    """过期检查扫描前先自动同步一次到期积分（含 WorkBuddy 逐包）。
+
+    带每账号 10 分钟节流与单轮逐包预算；单账号失败只记 action_records，本函数整体出错也只记日志，
+    绝不阻断后面的过期检查与通知。
+    """
+    from . import credit_service
+    try:
+        res = credit_service.sync_expiries(auto=True, record_failures=True)
+        failed = sum(1 for x in res.get("accounts", [])
+                     if not x.get("ok") and not x.get("skipped"))
+        skipped = int(res.get("skipped") or 0)
+        tail = (f"，{failed} 个失败" if failed else "") + (f"，{skipped} 个节流/预算跳过" if skipped else "")
+        _log(run_id, f"[INFO] 过期检查前同步到期积分：{res.get('ok_accounts', 0)} 个账号成功{tail}")
+    except Exception as e:                              # noqa: BLE001 - 同步失败不影响过期检查
+        _log(run_id, f"[WARN] 过期检查前同步到期积分失败（不影响过期检查）：{type(e).__name__}: {e}")
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat(timespec="seconds") if value else None
 
@@ -399,6 +417,7 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
                     emit(lambda: {"type": "running", "key": row_key, "index": index, "id": None,
                                   "alias": GLOBAL_ALIAS, "platform": "", "action": act, "action_name": _name(act)})
                 total += 1
+                _sync_expiries_before_check(run_id)
                 r = cs.check_expiries(do_notify=True)
                 broken = [f"{channel}：{res['message']}" for channel, res in r["channels"].items()
                           if res["status"] == "failed"]

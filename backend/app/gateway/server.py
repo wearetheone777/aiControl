@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import ipaddress
 import json
 import secrets
@@ -325,14 +326,46 @@ def _with_extra_headers(headers: dict) -> dict:
     return {name: value for name, value in extra.items() if name.lower() not in taken} | dict(headers)
 
 
+def _usage_for_record(acc) -> dict:
+    """P1-5：落库用用量——上游 usage 报了 reasoning 就原样取（即使 0 也标 direct）；
+    没报但有思考链文本时按文本估算并标 reasoning_estimated=True。"""
+    numbers = dict(acc.usage or {})
+    reported = bool(numbers.get("reasoning_reported"))
+    direct = max(0, int(numbers.get("reasoning") or 0))
+    if reported or direct > 0:
+        numbers["reasoning"] = direct
+        numbers["reasoning_estimated"] = False
+    else:
+        estimated = int(getattr(acc, "reasoning_estimate", 0) or 0)
+        if estimated > 0:
+            numbers["reasoning"] = estimated
+            numbers["reasoning_estimated"] = True
+    numbers.pop("reasoning_reported", None)
+    return numbers
+
+
+def _over_reasoning_budget(acc, budget: int, chunk) -> bool:
+    """P1-5：累计推理估算 + 本帧思考链是否超过预算（超了就整帧丢弃，不下发也不并入答复）。"""
+    if budget <= 0 or not getattr(chunk, "reasoning", ""):
+        return False
+    return acc.reasoning_estimate + internal.estimate_reasoning_tokens(chunk.reasoning) > budget
+
+
 async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str, key) -> dict:
     """对一个账号试一次。返回 {"response": Response|None} 或失败信息 + 处置决定。
 
     上游若提供 prepare_async（如百度搭子要先换 app token），先异步准备请求；上游若提供
     invalidate_token（令牌可刷新），chat 401 时作废令牌并对同一账号重试一次（仍占着并发名额）。
+    P1-5 护栏（默认全关）：默认推理档位只对声明 supports_reasoning_effort 的上游注入；
+    推理 token 预算与单请求总超时在这里读取一次，透传给非流式 / 流式两条路径。
     """
     acc = internal.Accumulator()
     timeout = float(gw.get("gateway_timeout_seconds") or 180)
+    effort_default = str(gw.get("gateway_reasoning_effort_default") or "")
+    if effort_default and not req.effort and getattr(upstream, "supports_reasoning_effort", False):
+        req = dataclasses.replace(req, effort=effort_default)
+    budget = max(0, int(gw.get("gateway_reasoning_token_budget") or 0))
+    request_timeout = max(0.0, float(gw.get("gateway_request_timeout_s") or 0))
     refreshed = False
     while True:
         try:
@@ -429,23 +462,55 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
 
     if not req.stream:
         error = None
+        truncated = False
+        timed_out = False
+        deadline = time.monotonic() + request_timeout if request_timeout > 0 else None
         try:
             while True:
-                item = await queue.get()
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+                    item = await asyncio.wait_for(queue.get(), timeout=remaining)
+                else:
+                    item = await queue.get()
                 if item is SENTINEL:
                     break
                 if isinstance(item, Exception):
                     error = upstreams.UpstreamError(f"上游连接中断：{type(item).__name__}", code="network")
                     break
                 for chunk in parser.feed(item):
+                    if _over_reasoning_budget(acc, budget, chunk):
+                        acc.finish = "length"
+                        truncated = True
+                        break
                     acc.add(chunk)
-            for chunk in parser.finish():
-                acc.add(chunk)
+                if truncated:
+                    break
+            if not truncated and not timed_out:
+                for chunk in parser.finish():
+                    if _over_reasoning_budget(acc, budget, chunk):
+                        acc.finish = "length"
+                        truncated = True
+                        break
+                    acc.add(chunk)
+        except asyncio.TimeoutError:
+            timed_out = True
         except upstreams.UpstreamError as e:
             error = e
         finally:
             await _close(ctx_holder, client, task)
             pool.release(account_id)
+        if timed_out:
+            message = f"请求超时（超过 {request_timeout:g} 秒）"
+            usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, False, "failed",
+                         "timeout", message, usage=_usage_for_record(acc), ms=acc.elapsed_ms,
+                         ttft_ms=acc.first_token_ms, owner_id=_owner_of(key),
+                         trace_id=getattr(req, "trace_id", ""), client_ip=getattr(req, "client_ip", ""),
+                         user_agent=getattr(req, "user_agent", ""))
+            return {"message": message, "status": 504, "code": "timeout", "switch": False,
+                    "disable": False, "alert": "", "fatal": True}
         if error is not None:
             return await _fail(upstream, pool_name, account_id, req, protocol, key, acc, error)
         if not acc.saw_frame:
@@ -453,13 +518,14 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
                                upstreams.UpstreamError("上游返回了空内容", status=599, code="empty"))
         pool.note_success(account_id, pool_name, req.model_for_upstream)
         usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, False, "ok",
-                     usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key),
+                     code="reasoning_budget" if truncated else "", usage=_usage_for_record(acc),
+                     ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key),
                      trace_id=getattr(req, "trace_id", ""), client_ip=getattr(req, "client_ip", ""),
                      user_agent=getattr(req, "user_agent", ""))
         return {"response": _complete(protocol, req, acc)}
 
     generator = _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, parser, queue, task,
-                            ctx_holder, client)
+                            ctx_holder, client, budget=budget, request_timeout=request_timeout)
     return {"response": StreamingResponse(generator, media_type="text/event-stream",
                                           headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})}
 
@@ -591,13 +657,20 @@ def _tool_frames(protocol: str, req, call: dict, open_tools: dict, next_index: i
 
 # ---------------------------------------------------------------- 流式出口
 async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, parser, queue, task,
-                      ctx_holder, client):
-    """把上游事件翻成出口协议的事件序列；结束时释放名额、落用量、关掉连接。"""
+                      ctx_holder, client, budget: int = 0, request_timeout: float = 0.0):
+    """把上游事件翻成出口协议的事件序列；结束时释放名额、落用量、关掉连接。
+
+    P1-5 护栏（默认 budget=0 / request_timeout=0 全关）：预算按累计思考链估算拦截，
+    收尾给退出协议各自的 length 语义并落 code=reasoning_budget；总超时到点发明确错误。
+    """
     idle = float(gw.get("gateway_keepalive_seconds") or 15)
+    deadline = time.monotonic() + request_timeout if request_timeout > 0 else None
     created = int(time.time())
     response_id = f"resp_{created}{int(time.time() * 1000) % 1000}"
     sent_any = False
     failed = ""
+    fail_code = ""
+    truncated = False
     open_tools: dict[int, int] = {}
     next_index = 0
     # F48：请求声明了 tools 时，正文先过一道过滤器，把写成文本的工具调用扣下来还原
@@ -612,9 +685,22 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
         else:
             yield internal.openai_first_chunk(req.model, created)
         while True:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    failed = f"请求超时（超过 {request_timeout:g} 秒）"
+                    fail_code = "timeout"
+                    break
+                wait = min(idle, remaining)
+            else:
+                wait = idle
             try:
-                item = await asyncio.wait_for(queue.get(), timeout=idle)
+                item = await asyncio.wait_for(queue.get(), timeout=wait)
             except asyncio.TimeoutError:
+                if deadline is not None and time.monotonic() >= deadline:
+                    failed = f"请求超时（超过 {request_timeout:g} 秒）"
+                    fail_code = "timeout"
+                    break
                 yield internal.sse_comment("keep-alive")
                 continue
             if item is SENTINEL:
@@ -630,6 +716,10 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
             for chunk in chunks:
                 if chunk.done:
                     continue
+                if _over_reasoning_budget(acc, budget, chunk):
+                    acc.finish = "length"
+                    truncated = True
+                    break
                 if text_filter is not None and chunk.text:
                     acc.add(internal.Chunk(reasoning=chunk.reasoning, usage=chunk.usage, finish=chunk.finish))
                     if chunk.reasoning:
@@ -660,29 +750,36 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
                                                     response_id)
                     for frame in frames:
                         yield frame
-        for chunk in parser.finish():
-            if text_filter is not None and chunk.text:
-                acc.add(internal.Chunk(reasoning=chunk.reasoning, usage=chunk.usage, finish=chunk.finish))
+            if truncated:
+                break
+        if not truncated:
+            for chunk in parser.finish():
+                if _over_reasoning_budget(acc, budget, chunk):
+                    acc.finish = "length"
+                    truncated = True
+                    break
+                if text_filter is not None and chunk.text:
+                    acc.add(internal.Chunk(reasoning=chunk.reasoning, usage=chunk.usage, finish=chunk.finish))
+                    if chunk.reasoning:
+                        yield _emit_reasoning(protocol, chunk.reasoning, req, created, response_id)
+                    out_text, calls = text_filter.feed(chunk.text)
+                    if out_text:
+                        yield _emit_text(protocol, out_text, req, created, response_id)
+                    for call in calls:
+                        restored_any = True
+                        pieces, frames, next_index = _tool_frames(protocol, req, call, open_tools, next_index,
+                                                                  created, response_id)
+                        for piece in pieces:
+                            acc.add(piece)
+                        for frame in frames:
+                            yield frame
+                    continue
+                acc.add(chunk)
                 if chunk.reasoning:
                     yield _emit_reasoning(protocol, chunk.reasoning, req, created, response_id)
-                out_text, calls = text_filter.feed(chunk.text)
-                if out_text:
-                    yield _emit_text(protocol, out_text, req, created, response_id)
-                for call in calls:
-                    restored_any = True
-                    pieces, frames, next_index = _tool_frames(protocol, req, call, open_tools, next_index,
-                                                              created, response_id)
-                    for piece in pieces:
-                        acc.add(piece)
-                    for frame in frames:
-                        yield frame
-                continue
-            acc.add(chunk)
-            if chunk.reasoning:
-                yield _emit_reasoning(protocol, chunk.reasoning, req, created, response_id)
-            if chunk.text:
-                yield _emit_text(protocol, chunk.text, req, created, response_id)
-        if text_filter is not None:
+                if chunk.text:
+                    yield _emit_text(protocol, chunk.text, req, created, response_id)
+        if text_filter is not None and not truncated:
             tail_text, tail_calls = text_filter.finish()
             if tail_text:
                 yield _emit_text(protocol, tail_text, req, created, response_id)
@@ -697,6 +794,8 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
                     yield frame
             if restored_any:
                 _finish_as_tool_calls(acc)
+        if truncated:
+            acc.finish = "length"
         if failed:
             yield _stream_failure(protocol, failed, req, acc, created, response_id)
         elif not acc.saw_frame:
@@ -708,14 +807,17 @@ async def _stream_out(upstream, pool_name, account_id, req, protocol, key, acc, 
         await _close(ctx_holder, client, task)
         if failed or not acc.saw_frame:
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "failed",
-                         "stream", failed or "上游返回了空内容", ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms,
+                         fail_code or "stream", failed or "上游返回了空内容",
+                         usage=_usage_for_record(acc) if fail_code == "timeout" else None,
+                         ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms,
                          trace_id=getattr(req, "trace_id", ""),
                          owner_id=_owner_of(key), client_ip=getattr(req, "client_ip", ""),
                          user_agent=getattr(req, "user_agent", ""))
         else:
             pool.note_success(account_id, pool_name, req.model_for_upstream)
             usage.record(pool_name, req.model, account_id, (key or {}).get("id"), protocol, True, "ok",
-                         usage=acc.usage, ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key),
+                         code="reasoning_budget" if truncated else "", usage=_usage_for_record(acc),
+                         ms=acc.elapsed_ms, ttft_ms=acc.first_token_ms, owner_id=_owner_of(key),
                          trace_id=getattr(req, "trace_id", ""), client_ip=getattr(req, "client_ip", ""),
                          user_agent=getattr(req, "user_agent", ""))
 

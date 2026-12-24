@@ -14,6 +14,8 @@ pool.on_upstream_error 据此决定冷却 / 换号 / 禁用。
 请求体里带（qoder.build_body，字符串形式）；百度搭子只透传调用方原样带的 OpenAI 参数，不做归一。
 WorkBuddy / Trae / CodeArts 没有证据表明上游接受推理档位参数——**不要默认往这三个上游的请求体里加
 reasoning_effort 之类的字段**，上游可能整条拒绝；要加得先有真实联调证据并补回放用例。
+P1-5 的默认推理档位设置（gateway_reasoning_effort_default）只对类上声明 supports_reasoning_effort = True
+的上游生效（目前只有 Qoder），默认关闭、不注入。
 """
 from __future__ import annotations
 

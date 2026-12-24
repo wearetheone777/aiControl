@@ -166,6 +166,8 @@ class QoderUpstream:
     pool = "qoder"
     label = "Qoder"
     verified = False
+    # P1-5：上游接受 parameters.reasoning_effort（F48 有真实证据），允许网关默认档位注入
+    supports_reasoning_effort = True
 
     @staticmethod
     def load(account_row):

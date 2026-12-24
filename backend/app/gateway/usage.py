@@ -33,6 +33,9 @@ def record(pool: str, model: str, account_id, key_id, protocol: str, stream: boo
         "protocol": protocol, "stream": 1 if stream else 0, "status": status, "code": str(code or "")[:40],
         "error": runlog.redact(str(error or ""))[:300],      # F95 补：上游回的错误文字可能带着请求地址
         "input_tokens": int(usage.get("input") or 0), "output_tokens": int(usage.get("output") or 0),
+        # P1-5：推理 tokens 单列；上游没报、由思考链文本估算时 reasoning_estimated=1
+        "reasoning_tokens": max(0, int(usage.get("reasoning") or 0)),
+        "reasoning_estimated": 1 if usage.get("reasoning_estimated") else 0,
         "cached_tokens": int(usage.get("cached") or 0), "credits": float(usage.get("credits") or 0),
         "ms": int(ms or 0), "ttft_ms": int(ttft_ms or 0),
         "trace_id": str(trace_id or "").strip()[:40],
@@ -41,6 +44,12 @@ def record(pool: str, model: str, account_id, key_id, protocol: str, stream: boo
     if owner_id is not None:
         data["owner_id"] = owner_id
     db.insert("gateway_usage", data)
+
+
+def _share(reasoning, output) -> float:
+    """推理 token 占出词 token 的比例（0–1，保留 4 位）；出词为 0 返回 0。"""
+    reasoning, output = int(reasoning or 0), int(output or 0)
+    return round(reasoning / output, 4) if output > 0 else 0.0
 
 
 def prune(days: int = RETENTION_DAYS) -> int:
@@ -56,6 +65,8 @@ def totals(days: int = 7) -> dict:
     since = _since(days)
     row = db.one("SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS input_tokens, "
                  "COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cached_tokens),0) AS cached_tokens, "
+                 "COALESCE(SUM(reasoning_tokens),0) AS reasoning_tokens, "
+                 "SUM(CASE WHEN reasoning_estimated = 1 THEN 1 ELSE 0 END) AS reasoning_estimated_calls, "
                  "COALESCE(SUM(credits),0) AS credits, COALESCE(AVG(NULLIF(ms,0)),0) AS avg_ms, "
                  "COALESCE(AVG(NULLIF(ttft_ms,0)),0) AS avg_ttft, "
                  "SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok, "
@@ -66,8 +77,11 @@ def totals(days: int = 7) -> dict:
     lat = [r["ms"] for r in spans]
     ttft = [r["ttft_ms"] for r in spans]
     cost, unpriced = _summary_cost("FROM gateway_usage WHERE ts >= ?", (since,))
+    reasoning = int(row.get("reasoning_tokens") or 0)
     return {"calls": int(row.get("calls") or 0), "input_tokens": int(row["input_tokens"] or 0),
             "output_tokens": int(row["output_tokens"] or 0), "cached_tokens": int(row["cached_tokens"] or 0),
+            "reasoning_tokens": reasoning, "reasoning_share": _share(reasoning, row["output_tokens"]),
+            "reasoning_estimated_calls": int(row.get("reasoning_estimated_calls") or 0),
             "credits": round(float(row["credits"] or 0), 2), "avg_ms": int(row["avg_ms"] or 0),
             "avg_ttft_ms": int(row["avg_ttft"] or 0), "p50_ms": percentile(lat, 50),
             "p95_ms": percentile(lat, 95), "p50_ttft_ms": percentile(ttft, 50),
@@ -83,6 +97,8 @@ def by(days: int = 7, dimension: str = "pool") -> list[dict]:
     rows = db.all(f"SELECT {column} AS name, COUNT(*) AS calls, "
                   "COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, "
                   "COALESCE(SUM(cached_tokens),0) AS cached_tokens, "
+                  "COALESCE(SUM(reasoning_tokens),0) AS reasoning_tokens, "
+                  "SUM(CASE WHEN reasoning_estimated = 1 THEN 1 ELSE 0 END) AS reasoning_estimated_calls, "
                   "COALESCE(SUM(credits),0) AS credits, COALESCE(AVG(NULLIF(ms,0)),0) AS avg_ms, "
                   "SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS failed "
                   "FROM gateway_usage WHERE ts >= ? GROUP BY name ORDER BY calls DESC LIMIT 50", (_since(days),))
@@ -90,6 +106,9 @@ def by(days: int = 7, dimension: str = "pool") -> list[dict]:
     costs = _costs_by(column, days)
     return [{"name": r["name"], "calls": int(r["calls"]), "input_tokens": int(r["input_tokens"] or 0),
              "output_tokens": int(r["output_tokens"] or 0), "cached_tokens": int(r["cached_tokens"] or 0),
+             "reasoning_tokens": int(r["reasoning_tokens"] or 0),
+             "reasoning_share": _share(r["reasoning_tokens"], r["output_tokens"]),
+             "reasoning_estimated_calls": int(r["reasoning_estimated_calls"] or 0),
              "credits": round(float(r["credits"] or 0), 2),
              "avg_ms": int(r["avg_ms"] or 0), "p50_ms": percentile(spans.get(r["name"], []), 50),
              "p95_ms": percentile(spans.get(r["name"], []), 95),
@@ -169,12 +188,16 @@ def account_quality(days: int = 7, pool: str = "", owner_id: int | None = None) 
 def daily(days: int = 14) -> list[dict]:
     rows = db.all("SELECT substr(ts, 1, 10) AS day, COUNT(*) AS calls, "
                   "COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, "
-                  "COALESCE(SUM(cached_tokens),0) AS cached_tokens, COALESCE(SUM(credits),0) AS credits, "
+                  "COALESCE(SUM(cached_tokens),0) AS cached_tokens, "
+                  "COALESCE(SUM(reasoning_tokens),0) AS reasoning_tokens, "
+                  "COALESCE(SUM(credits),0) AS credits, "
                   "SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS failed "
                   "FROM gateway_usage WHERE ts >= ? GROUP BY day ORDER BY day", (_since(days),))
     costs = _costs_by("substr(ts, 1, 10)", days)
     return [{"date": r["day"], "calls": int(r["calls"]), "input_tokens": int(r["input_tokens"] or 0),
              "output_tokens": int(r["output_tokens"] or 0), "cached_tokens": int(r["cached_tokens"] or 0),
+             "reasoning_tokens": int(r["reasoning_tokens"] or 0),
+             "reasoning_share": _share(r["reasoning_tokens"], r["output_tokens"]),
              "credits": round(float(r["credits"] or 0), 2),
              "failed": int(r["failed"] or 0),
              **(costs.get(r["day"]) or {"cost": 0.0, "unpriced_calls": 0})} for r in rows]
@@ -217,6 +240,8 @@ def _log_item(r, accounts: dict, keys: dict) -> dict:
     one = pricing.cost(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"])
     trace = r["trace_id"] if "trace_id" in r.keys() else ""
     keys_of_row = r.keys()
+    reasoning = int(r["reasoning_tokens"] or 0) if "reasoning_tokens" in keys_of_row else 0
+    estimated = bool(r["reasoning_estimated"]) if "reasoning_estimated" in keys_of_row else False
     return {"id": r["id"], "ts": db.iso(r["ts"]), "pool": r["pool"], "model": r["model"],
             "trace": trace,
             # F123 请求来源：老库补列前写入的行读出来是空串（面板显示「未记录」，不倒推）
@@ -229,6 +254,8 @@ def _log_item(r, accounts: dict, keys: dict) -> dict:
             "protocol": r["protocol"], "stream": bool(r["stream"]), "status": r["status"],
             "code": r["code"], "error": r["error"],
             "input_tokens": int(r["input_tokens"] or 0), "output_tokens": int(r["output_tokens"] or 0),
+            "reasoning_tokens": reasoning, "reasoning_estimated": estimated,
+            "reasoning_share": _share(reasoning, r["output_tokens"]),
             "cached_tokens": int(r["cached_tokens"] or 0), "credits": round(float(r["credits"] or 0), 2),
             "ms": int(r["ms"] or 0), "ttft_ms": int(r["ttft_ms"] or 0),
             "tps": token_speed(r["output_tokens"], r["ms"], r["ttft_ms"]),

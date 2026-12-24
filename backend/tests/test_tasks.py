@@ -83,7 +83,8 @@ def clock(monkeypatch):
 
 def route_all(monkeypatch, fake):
     """编排、凭据服务、runner 里构造出来的每个适配器都走回放器：它们统一经 channel_service 构造，换这一处就够。"""
-    factory = lambda platform, credential, dry_run: get_adapter(platform, credential, dry_run, transport=fake)  # noqa: E731
+    factory = lambda platform, credential, dry_run, transport=None: get_adapter(  # noqa: E731
+        platform, credential, dry_run, transport=fake)
     monkeypatch.setattr(channel_service, "get_adapter", factory)
 
 
@@ -726,3 +727,75 @@ def test_orphaned_running_runs_are_marked_interrupted(client):
     stale = insert_running()
     assert ts.recover_interrupted_runs() == 1
     assert db.one("SELECT status FROM task_runs WHERE id = ?", (stale,))["status"] == "interrupted"
+
+
+# ---------------------------------------------------------------- P1-4 积分到期自动同步
+WB_PACKAGES = ("POST", "/v2/billing/meter/get-user-resource")
+WB_PKG_BODY = {"code": 0, "msg": "OK", "data": {"Response": {"Data": {"Accounts": [
+    {"PackageName": "Buddy AI个人国内运营裂变包", "PackageCode": "TCACA_1", "CapacityUnit": "credits",
+     "CycleCapacitySize": 100, "CycleCapacityRemain": 62, "CycleCapacityUsed": 38,
+     "DeductionEndTime": 1798128653000, "CreateTime": 1795536654000, "DealName": "deal-1",
+     "AccountAttributes": [{"Key": "grantReason", "Value": "Buddy 加油站签到", "Type": 0}]},
+]}}}}
+
+
+def test_balance_sync_also_syncs_workbuddy_package_expiries(client, clock, monkeypatch):
+    from app.services import credit_service as credits
+    credits.reset_expiry_sync_state()
+    fake = Fake({WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": 123}})],
+                 WB_PACKAGES: [(200, WB_PKG_BODY)]})
+    route_all(monkeypatch, fake)
+    account_id = add("workbuddy", WB)
+    unit = runner.run_action(account_id, "balance_sync")[0]
+    assert unit["result"] == "ok" and unit["detail"]["points"] == 123
+    rows = db.all("SELECT points, expire_at, label, ref_id FROM point_expiries WHERE account_id = ?", (account_id,))
+    assert [(r["points"], r["expire_at"], r["label"], r["ref_id"]) for r in rows] == [
+        (62, "2026-12-25 00:10:53", "Buddy 加油站签到", "wbpkg:deal-1")]
+    assert fake.paths().count(WB_PACKAGES[1]) == 1
+
+
+def test_balance_sync_stays_ok_when_workbuddy_package_sync_fails(client, clock, monkeypatch):
+    """逐包同步失败只记 action_records（expiry_sync），余额同步结果仍是 ok，不中断后续任务。"""
+    from app.services import credit_service as credits
+    credits.reset_expiry_sync_state()
+    fake = Fake({WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": 123}})],
+                 WB_PACKAGES: [(401, "denied")],
+                 ("POST", "/billing/meter/get-user-resource"): [(401, "denied")],
+                 ("POST", "/v2/plugin/auth/token/refresh"): [(200, {"accessToken": "new", "refreshToken": "r2"})]})
+    route_all(monkeypatch, fake)
+    account_id = add("workbuddy", WB)
+    unit = runner.run_action(account_id, "balance_sync")[0]
+    assert unit["result"] == "ok"
+    rows = db.all("SELECT action, result, code FROM action_records WHERE account_id = ? ORDER BY id", (account_id,))
+    assert [(r["action"], r["result"], r["code"]) for r in rows] == [
+        ("balance_sync", "ok", ""), ("expiry_sync", "no_session", "401")]
+    assert "/v2/plugin/auth/token/refresh" not in fake.paths()
+
+
+def test_expire_check_task_syncs_expiries_before_scanning_and_throttles(client, clock, monkeypatch):
+    from app.services import credit_service as credits
+    credits.reset_expiry_sync_state()
+    fake = Fake({WB_PACKAGES: [(200, WB_PKG_BODY)]})
+    route_all(monkeypatch, fake)
+    account_id = add("workbuddy", WB)
+    first = ts.run_task(task_row([{"platform": "all", "action": "expire_check"}]))
+    assert first["status"] == "success" and fake.paths() == [WB_PACKAGES[1]]
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ? AND ref_id = 'wbpkg:deal-1'",
+                     (account_id,)) == 1
+    second = ts.run_task(task_row([{"platform": "all", "action": "expire_check"}]))
+    assert second["status"] == "success" and fake.paths() == [WB_PACKAGES[1]]     # 10 分钟内不再请求
+
+
+def test_keepalive_template_skips_workbuddy_package_sync(client, clock, monkeypatch):
+    from app.services import credit_service as credits
+    credits.reset_expiry_sync_state()
+    fake = Fake({WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": 50}})]})
+    route_all(monkeypatch, fake)
+    account_id = add("workbuddy", WB)
+    task = client.post("/api/tasks/templates/keepalive", json={"account_id": account_id}).json()
+    assert task["adapter_actions"] == [{"platform": "all", "action": "balance_sync",
+                                        "account_id": account_id, "options": {"expiry": False}}]
+    r = client.post(f"/api/tasks/{task['id']}/run", json={}).json()
+    assert r["data"]["status"] == "success"
+    assert fake.paths() == [WB_RESOURCE[1]]                       # 没有发逐包请求
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ?", (account_id,)) == 0

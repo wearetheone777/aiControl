@@ -337,6 +337,9 @@ CREATE TABLE IF NOT EXISTS gateway_usage (
     error TEXT NOT NULL DEFAULT '',
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
+    -- P1-5 推理 token 观测：上游 usage 单列，或按思考链文本估算（reasoning_estimated=1）
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_estimated INTEGER NOT NULL DEFAULT 0,
     cached_tokens INTEGER NOT NULL DEFAULT 0,
     credits REAL NOT NULL DEFAULT 0,
     ms INTEGER NOT NULL DEFAULT 0,
@@ -497,6 +500,9 @@ _MIGRATIONS = (
     # F123 请求来源：调用方 IP 与 User-Agent（老库自动补列，历史行为空串）
     ("gateway_usage", "client_ip", "TEXT NOT NULL DEFAULT ''"),
     ("gateway_usage", "user_agent", "TEXT NOT NULL DEFAULT ''"),
+    # P1-5 推理 token 观测：上游 usage 有 reasoning 字段时直接取，没有时按思考链估算并标 1
+    ("gateway_usage", "reasoning_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("gateway_usage", "reasoning_estimated", "INTEGER NOT NULL DEFAULT 0"),
     # P11 数据归属：所有业务表都加可空 owner_id，老库回填给第一位管理员的 owner_id（见 migrate 末尾）
     *((table, "owner_id", "INTEGER NOT NULL DEFAULT 0") for table in (
         "users", "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples", "action_records",

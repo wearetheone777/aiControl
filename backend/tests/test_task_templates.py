@@ -82,7 +82,8 @@ def test_keepalive_template_only_reads_balances(client):
     assert r.status_code == 200, r.text
     task = r.json()
     assert (task["name"], task["cron"]) == ("保活巡游", "0 */6 * * *")
-    assert task["adapter_actions"] == [{"platform": "all", "action": "balance_sync"}]
+    assert task["adapter_actions"] == [{"platform": "all", "action": "balance_sync",
+                                        "options": {"expiry": False}}]
     assert all(a["action"] == "balance_sync" for a in task["adapter_actions"])     # 只读：没有任何写动作
 
     for _ in range(2):

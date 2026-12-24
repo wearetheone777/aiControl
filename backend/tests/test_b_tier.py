@@ -250,6 +250,26 @@ def test_doubao_probe_and_balance(replay):
     assert Doubao().balance().result == "no_entry" and len(fake.requests) == 1
 
 
+def test_doubao_balance_prefers_remaining_and_marks_cumulative(replay):
+    """豆包有剩余字段（consumable / remain）优先；只有累计发放 total_amount 时标「累计口径，不入账」。"""
+    def detail(progress):
+        return (200, {"code": 0, "msg": "success", "data": {"progress": progress, "tasks": []}})
+    for key in ("consumable", "remain"):
+        replay({("POST", D_DETAIL): [detail({"total_amount": 4100, key: 3845})]})
+        res = Doubao().balance()
+        assert (res.result, res.points_after, res.detail["points"]) == ("ok", 3845, 3845)
+        assert res.detail["balance_basis"] == "remaining" and res.detail["cumulative_issued"] == 4100
+        assert not res.detail.get("expiry_note")
+    replay({("POST", D_DETAIL): [detail({"total_amount": 4100})]})
+    res = Doubao().balance()
+    assert (res.result, res.points_after) == ("ok", 4100)
+    assert res.detail["balance_basis"] == "cumulative" and res.detail["expiry_note"] == "累计口径，不入账"
+    replay({("POST", D_DETAIL): [detail({"total_amount": 4100})],
+            ("POST", D_RECORDS): [d_records()]})
+    pd = Doubao().points_detail()
+    assert pd["balance"]["points"] == 4100 and pd["expiry_note"] == "累计口径，不入账"
+
+
 def d_profile(nickname="测飞的企鹅150", user_name="user_VsDVNZo7nE"):
     return (200, {"code": 0, "data": {"profile_brief": {"nickname": nickname, "user_name": user_name}}})
 

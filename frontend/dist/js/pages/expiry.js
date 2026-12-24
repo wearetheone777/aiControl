@@ -503,7 +503,7 @@ async function pageExpiry() {
     <div class="exp-top">${expNextCard(board)}${expMixCard(board)}</div>
     ${expToolbar(all, filtered)}
     ${main}
-    <p class="hint"><span>口径：到期时间来自平台上报（WorkBuddy 逐包奖励积分带时分秒与来源标签，如「Buddy 加油站签到」）或按平台积分时效规则估算（标签区分）；只给到期日的按当天 23:59:59 结束估算；已过期未标记 = 过了到期日但还没被「过期检查」标成已过期；演示账号与回收站账号不计入。</span>
+    <p class="hint"><span>口径：到期时间来自平台上报（WorkBuddy 逐包奖励积分带时分秒与来源标签，如「Buddy 加油站签到」）或按平台积分时效规则估算（标签区分）；只给到期日的按当天 23:59:59 结束估算；已过期未标记 = 过了到期日但还没被「过期检查」标成已过期；演示账号与回收站账号不计入。豆包额度是累计发放口径（无剩余字段时标累计口径，不入账）；千问办公无到期字段；Trae 国际版不发请求。</span>
       <span>数据生成于</span> <b>${esc(board.generated_at || '—')}</b></p>`;
   return { html, after: () => expTickCountdowns() };
 }

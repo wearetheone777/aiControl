@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -108,6 +109,8 @@ class Accumulator:
     started: float = field(default_factory=time.monotonic)
     first_token_ms: int = 0
     reasoning: list = field(default_factory=list)
+    reasoning_cjk: int = 0       # P1-5：累计思考链字符数（CJK 按 1 token、其余 4 字符 1 token 估算）
+    reasoning_other: int = 0
     saw_frame: bool = False      # 收到过任何有效数据帧（有收尾帧或用量就不算"空响应"）
 
     def add(self, chunk: Chunk) -> None:
@@ -119,6 +122,9 @@ class Accumulator:
             self.first_token_ms = int((time.monotonic() - self.started) * 1000)
         if chunk.reasoning:
             self.reasoning.append(chunk.reasoning)
+            cjk, other = _reasoning_chars(chunk.reasoning)
+            self.reasoning_cjk += cjk
+            self.reasoning_other += other
         if chunk.text:
             self.text.append(chunk.text)
         if chunk.tool:
@@ -130,7 +136,8 @@ class Accumulator:
             slot["arguments"] += chunk.tool.get("arguments_delta") or ""
         if chunk.usage:
             for key, value in chunk.usage.items():
-                if value:
+                # P1-5：reasoning / reasoning_reported 显式 0 也要保留，才能区分「上游报了 0」和「没报」
+                if value or key in ("reasoning", "reasoning_reported"):
                     self.usage[key] = value
         if chunk.finish:
             self.finish = chunk.finish
@@ -142,6 +149,13 @@ class Accumulator:
     @property
     def thinking(self) -> str:
         return "".join(self.reasoning)
+
+    @property
+    def reasoning_estimate(self) -> int:
+        """P1-5：按已累计的思考链文本粗估推理 token 数（护栏按它判预算）。"""
+        if not self.reasoning_cjk and not self.reasoning_other:
+            return 0
+        return self.reasoning_cjk + int(math.ceil(self.reasoning_other / 4.0))
 
     @property
     def tool_calls(self) -> list:
@@ -356,6 +370,26 @@ def _effort_anthropic(body: dict) -> str:
     if budget < THINKING_HIGH_FROM:
         return "medium"
     return "high"
+
+
+def _reasoning_chars(text: str) -> tuple[int, int]:
+    """把文本分成 CJK 字符数与其他字符数（P1-5 估算用）。"""
+    cjk = sum(1 for ch in str(text or "") if ord(ch) >= 0x2E80)
+    return cjk, max(0, len(str(text or "")) - cjk)
+
+
+def estimate_reasoning_tokens(text: str) -> int:
+    """P1-5：按文本粗估推理 token 数——CJK 字符按 1 token、其余每 4 字符 1 token 向上取整。
+
+    只用于两处：上游 usage 没报 reasoning_tokens 时落库估算（标 reasoning_estimated=1），
+    以及推理 token 预算护栏在流式过程里按累计思考文本计数。
+    """
+    if not text:
+        return 0
+    cjk, other = _reasoning_chars(text)
+    if not cjk and not other:
+        return 0
+    return cjk + int(math.ceil(other / 4.0))
 
 
 _EFFORT_READERS = {"openai": _effort_openai, "anthropic": _effort_anthropic, "codex": _effort_codex}
@@ -621,17 +655,39 @@ def _usage_of(acc: Accumulator, request: ChatRequest | None) -> dict:
 
 
 def usage_numbers(usage: dict) -> dict:
-    """把各家用量字段统一成内部记法，供用量表落库。"""
+    """把各家用量字段统一成内部记法，供用量表落库。
+
+    P1-5 推理 token：OpenAI chat 在 completion_tokens_details.reasoning_tokens、Responses 在
+    output_tokens_details.reasoning_tokens，部分上游直接给顶层 reasoning_tokens / thinking_tokens；
+    有任何一种字段就原样取（即使报 0 也标 reasoning_reported=True），没有就不标、由调用方决定是否估算。
+    """
     if not isinstance(usage, dict):
         return {}
     details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
-    return {"input": int(usage.get("input") or usage.get("input_tokens") or usage.get("prompt_tokens") or 0),
-            "output": int(usage.get("output") or usage.get("output_tokens") or usage.get("completion_tokens") or 0),
-            # 缓存命中各家用名不同：OpenAI 的 cached_tokens、Trae/Qoder 的 cache_read_token
-            "cached": int(usage.get("cached") or usage.get("cached_tokens") or details.get("cached_tokens")
-                          or usage.get("cache_read_token") or usage.get("cache_read_input_tokens") or 0),
-            "credits": float(usage.get("credits") or usage.get("credit") or 0)
-                       if isinstance(usage.get("credits") or usage.get("credit"), (int, float)) else 0.0}
+    completion_details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
+    output_details = usage.get("output_tokens_details") if isinstance(usage.get("output_tokens_details"), dict) else {}
+    reasoning_keys = ("reasoning_tokens", "reasoning_token", "thinking_tokens", "reasoning")
+    reported = any(key in usage for key in reasoning_keys) or "reasoning_tokens" in completion_details \
+        or "reasoning_tokens" in output_details
+    raw_reasoning = (usage.get("reasoning_tokens") or usage.get("reasoning_token")
+                     or usage.get("thinking_tokens") or usage.get("reasoning")
+                     or completion_details.get("reasoning_tokens")
+                     or output_details.get("reasoning_tokens") or 0)
+    try:
+        reasoning = max(0, int(raw_reasoning or 0))
+    except (TypeError, ValueError):
+        reasoning = 0
+    out = {"input": int(usage.get("input") or usage.get("input_tokens") or usage.get("prompt_tokens") or 0),
+           "output": int(usage.get("output") or usage.get("output_tokens") or usage.get("completion_tokens") or 0),
+           # 缓存命中各家用名不同：OpenAI 的 cached_tokens、Trae/Qoder 的 cache_read_token
+           "cached": int(usage.get("cached") or usage.get("cached_tokens") or details.get("cached_tokens")
+                         or usage.get("cache_read_token") or usage.get("cache_read_input_tokens") or 0),
+           "credits": float(usage.get("credits") or usage.get("credit") or 0)
+                      if isinstance(usage.get("credits") or usage.get("credit"), (int, float)) else 0.0,
+           "reasoning": reasoning}
+    if reported:
+        out["reasoning_reported"] = True
+    return out
 
 
 def sse_line(data: str) -> str:

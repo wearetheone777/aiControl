@@ -265,6 +265,10 @@ def expire_check(request, body: dict):
     notify = request.query_params.get("notify", "true") != "false"
     _claim_expire_check_slot()
     user, ip = getattr(request.state, "user", None), auth.ip_of(request)
+    try:                              # 扫描前先自动同步一次到期积分（带节流；失败不阻断过期检查）
+        credit_service.sync_expiries(auto=True)
+    except Exception:                 # noqa: BLE001 - 同步失败由过期检查照常报告原结果
+        pass
     try:
         r = cs.check_expiries(do_notify=notify)
     except Exception as e:

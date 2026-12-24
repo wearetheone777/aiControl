@@ -35,7 +35,7 @@ TEMPLATES = (
      "actions": [{"platform": "qwenwork", "action": "qwen_tasks"}]},
     {"key": "keepalive", "name": "保活巡游", "cron": "0 */6 * * *",
      "description": "每 6 小时回读一次账号余额：登录态定期用上一回，免得长期闲置；只读，不发领取请求",
-     "actions": [{"platform": "all", "action": "balance_sync"}]},
+     "actions": [{"platform": "all", "action": "balance_sync", "options": {"expiry": False}}]},
 )
 
 

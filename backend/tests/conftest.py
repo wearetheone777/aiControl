@@ -30,6 +30,15 @@ def _no_gateway_probe_job(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_expiry_sync_throttle():
+    """自动到期同步的节流状态是进程级的：每个用例前后清空，免得上一个用例的账号 id 影响下一个。"""
+    from app.services import credit_service
+    credit_service.reset_expiry_sync_state()
+    yield
+    credit_service.reset_expiry_sync_state()
+
+
+@pytest.fixture(autouse=True)
 def _reset_adapter_entries():
     """F43 入口熔断状态是进程级的：每个用例前后清空，免得上一例的熔断影响下一例。"""
     from app.adapters import entries, refresh_guard

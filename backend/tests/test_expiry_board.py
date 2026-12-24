@@ -219,3 +219,103 @@ def test_sync_expiries_skips_unknown_balance_and_reports_per_account(client, clo
     assert [(r["points"], r["expire_at"]) for r in db.all(
         "SELECT points, expire_at FROM point_expiries WHERE account_id = ?", (ok_acc,))] == [(346, day(-4))]
     assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ?", (bad_acc,)) == 1
+
+
+def test_auto_expiry_sync_throttles_per_account_and_honors_round_budget(client, clock, monkeypatch):
+    """自动到期同步：每账号 10 分钟节流、每轮逐包请求有预算；被节流/超预算的账号跳过且不发请求。"""
+    from app.services import credit_service as credits
+    credits.reset_expiry_sync_state()
+    calls = []
+
+    class _Fake:
+        def __init__(self, row):
+            self.row = row
+
+        def package_detail(self):
+            aid = int(self.row["id"])
+            calls.append(aid)
+            return {"ok": True, "remain": 20, "fetched_at": "2026-12-13 09:00:00",
+                    "packages": [{"deal_name": f"D{aid}", "remain": 20, "end_time": "2026-12-13 20:00:00",
+                                  "source": "Buddy 加油站签到", "status": "active"}]}
+
+    wb1, wb2 = add("workbuddy", "wb1"), add("workbuddy", "wb2")
+    monkeypatch.setattr("app.services.channel_service.http_adapter", lambda row: _Fake(row))
+    monkeypatch.setattr("app.services.maintenance.is_demo_account", lambda row: False)
+    monkeypatch.setattr(credits, "EXPIRY_SYNC_MAX_PACKAGE_REQUESTS", 1)
+
+    first = credits.sync_expiries(auto=True)
+    by = {x["account_id"]: x for x in first["accounts"]}
+    assert calls == [wb1]
+    assert by[wb1]["ok"] is True and not by[wb1].get("skipped")
+    assert (by[wb2]["skipped"], by[wb2]["reason"]) == (True, "budget")
+
+    second = credits.sync_expiries(auto=True)
+    by2 = {x["account_id"]: x for x in second["accounts"]}
+    assert calls == [wb1, wb2]                                  # 上一轮被预算挡下的账号这轮拿到预算
+    assert (by2[wb1]["skipped"], by2[wb1]["reason"]) == (True, "throttled")
+
+    third = credits.sync_expiries(auto=True)
+    assert calls == [wb1, wb2] and all(x.get("skipped") for x in third["accounts"])
+
+    base = credits._clock()
+    monkeypatch.setattr(credits, "_clock", lambda: base + 601)
+    credits.sync_expiries(auto=True)
+    assert calls == [wb1, wb2, wb1]                             # 节流窗口过了才重新请求
+    rows = db.all("SELECT points, expire_at, label, ref_id FROM point_expiries WHERE account_id = ?", (wb1,))
+    assert [(r["points"], r["expire_at"], r["label"], r["ref_id"]) for r in rows] == [
+        (20, "2026-12-13 20:00:00", "Buddy 加油站签到", f"wbpkg:D{wb1}")]
+
+
+def test_auto_expiry_sync_isolates_failures_and_records_action(client, clock, monkeypatch):
+    """单账号失败只落 action_records，不抛异常、不影响其它账号；401 归 no_session 并提示重登。"""
+    from app.services import credit_service as credits
+    credits.reset_expiry_sync_state()
+    good, bad = add("workbuddy", "正常"), add("workbuddy", "失效")
+
+    class _Fake:
+        def __init__(self, row):
+            self.row = row
+
+        def package_detail(self):
+            if int(self.row["id"]) == bad:
+                return {"ok": False, "code": "401", "error": "HTTP 401"}
+            return {"ok": True, "remain": 30, "fetched_at": "2026-12-13 09:00:00",
+                    "packages": [{"deal_name": "D-ok", "remain": 30, "end_time": "2026-12-13 21:00:00",
+                                  "source": "成长计划奖励", "status": "active"}]}
+
+    monkeypatch.setattr("app.services.channel_service.http_adapter", lambda row: _Fake(row))
+    monkeypatch.setattr("app.services.maintenance.is_demo_account", lambda row: False)
+    res = credits.sync_expiries(auto=True)
+    by = {x["account_id"]: x for x in res["accounts"]}
+    assert by[good]["ok"] is True
+    assert (by[bad]["ok"], by[bad]["result"], by[bad]["code"]) == (False, "no_session", "401")
+    assert "重新登录" in by[bad]["error"]
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ?", (good,)) == 1
+    assert db.scalar("SELECT COUNT(*) FROM point_expiries WHERE account_id = ?", (bad,)) == 0
+    row = db.one("SELECT action, result, code, detail_json FROM action_records WHERE account_id = ?", (bad,))
+    assert (row["action"], row["result"], row["code"]) == ("expiry_sync", "no_session", "401")
+    assert "重新登录" in db.loads(row["detail_json"], {}).get("message", "")
+
+
+def test_workbuddy_package_sync_401_is_no_session_without_refreshing(client, clock, monkeypatch):
+    """WorkBuddy 逐包接口 401：标 no_session、提示重登，绝不请求 refreshToken，也不改账号凭据。"""
+    from app.adapters.factory import get_adapter
+    from app.services import credit_service as credits
+    from app.services import channel_service
+    from helpers import Fake
+    credits.reset_expiry_sync_state()
+    cred = {"accessToken": "a1", "refreshToken": "keep-refresh", "uid": "sync-user-0001", "domain": "codebuddy.cn"}
+    acc = db.insert("accounts", {"platform": "workbuddy", "alias": "WB", "status": "active",
+                                 "credential_ref": security.encrypt(json.dumps(cred)), "created_at": db.now()})
+    fake = Fake({("POST", "/v2/billing/meter/get-user-resource"): [(401, "denied")],
+                 ("POST", "/billing/meter/get-user-resource"): [(401, "denied")],
+                 ("POST", "/v2/plugin/auth/token/refresh"): [(200, {"accessToken": "new", "refreshToken": "new-r"})]})
+    monkeypatch.setattr(channel_service, "http_adapter",
+                        lambda row, dry_run=False, transport=None: get_adapter(
+                            "workbuddy", security.decrypt(row["credential_ref"]), dry_run, transport=fake))
+    res = credits.sync_expiries([acc], auto=True)
+    item = {x["account_id"]: x for x in res["accounts"]}[acc]
+    assert (item["ok"], item["result"], item["code"]) == (False, "no_session", "401")
+    assert "/v2/plugin/auth/token/refresh" not in fake.paths()
+    stored = json.loads(security.decrypt(db.scalar("SELECT credential_ref FROM accounts WHERE id = ?", (acc,))))
+    assert stored == cred

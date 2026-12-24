@@ -130,6 +130,8 @@ window.AIC_I18N_EN = {
     "User-Agent 片段（输入即筛）": "User-Agent substring (filters as you type)",
     "接下来": "Upcoming",
     "积分到期": "Points expiry",
+    "临期额度卡 · 按账号": "Expiring quota card · by account",
+    "临期额度卡": "Expiring quota card",
     "快过期积分：平台通道、账号、到期时间与紧急度": "Expiring points: platform channel, account, expiry time and urgency",
     "今日到期": "Expiring today",
     "24 小时内": "Within 24 hours",
@@ -180,7 +182,7 @@ window.AIC_I18N_EN = {
     "去积分中心": "Open Points",
     "没有符合筛选条件的积分到期条目": "No expiry entries match the filters",
     "已重新扫描到期积分": "Expiry rescan finished",
-    "口径：到期时间来自平台上报（WorkBuddy 逐包奖励积分带时分秒与来源标签，如「Buddy 加油站签到」）或按平台积分时效规则估算（标签区分）；只给到期日的按当天 23:59:59 结束估算；已过期未标记 = 过了到期日但还没被「过期检查」标成已过期；演示账号与回收站账号不计入。": "How it is counted: expiry times come from platforms (WorkBuddy per-package reward points include seconds and a source label such as “Buddy check-in”) or are estimated from each platform's points validity rule (labelled accordingly); date-only entries are estimated to end at 23:59:59 that day; expired-unmarked means the date has passed but the expiry check has not marked it yet; demo and trashed accounts are excluded.",
+    "口径：到期时间来自平台上报（WorkBuddy 逐包奖励积分带时分秒与来源标签，如「Buddy 加油站签到」）或按平台积分时效规则估算（标签区分）；只给到期日的按当天 23:59:59 结束估算；已过期未标记 = 过了到期日但还没被「过期检查」标成已过期；演示账号与回收站账号不计入。豆包额度是累计发放口径（无剩余字段时标累计口径，不入账）；千问办公无到期字段；Trae 国际版不发请求。": "How it is counted: expiry times come from platforms (WorkBuddy per-package reward points include seconds and a source label such as “Buddy check-in”) or are estimated from each platform's points validity rule (labelled accordingly); date-only entries are estimated to end at 23:59:59 that day; expired-unmarked means the date has passed but the expiry check has not marked it yet; demo and trashed accounts are excluded. Doubao's amount is cumulative (marked cumulative and not counted when no remaining field exists); QwenWork has no expiry field; Trae international makes no request.",
     "数据生成于": "Data generated at",
     "无可用通道": "No usable channel",
     "aiControl · AI 签到管理平台": "aiControl · AI check-in manager",
@@ -327,6 +329,9 @@ window.AIC_I18N_EN = {
     "巡检补签": "Retry missed check-ins",
     "领任务奖励": "Claim task rewards",
     "刷新余额": "Refresh balance",
+    "积分到期同步": "Expiry sync",
+    "累计口径，不入账": "Cumulative basis, not counted",
+    "无到期字段": "No expiry field",
     "抽奖": "Lottery",
     "社区打卡": "Community check-in",
     "豆包": "Doubao",
@@ -900,6 +905,22 @@ window.AIC_I18N_EN = {
     "次数": "Calls",
     "入词": "Input tokens",
     "出词": "Output tokens",
+    "推理": "Reasoning",
+    "推理 token 成本护栏": "Reasoning token cost guardrails",
+    "默认全关；先观测用量页与请求日志里的 reasoning tokens，需要时再开预算 / 超时 / 默认档位": "All off by default; watch reasoning tokens in the usage view and request log first, then enable budget / timeout / default effort when needed",
+    "默认推理档位": "Default reasoning effort",
+    "关闭（不注入）": "Off (inject nothing)",
+    "none（关闭推理）": "none (reasoning off)",
+    "low（低）": "low",
+    "medium（中）": "medium",
+    "high（高）": "high",
+    "调用方没带档位且上游支持时注入（目前只有 Qoder）；关闭 = 不注入任何档位": "Injected when the caller omits effort and the upstream supports it (currently Qoder only); Off = inject no effort",
+    "推理 token 预算（0 = 关闭）": "Reasoning token budget (0 = off)",
+    "单请求累计推理 tokens 超过预算就中止并收尾 finish_reason=length；0 = 关闭（默认，不改响应）": "Abort a single request once accumulated reasoning tokens exceed the budget and end it with finish_reason=length; 0 = off (default, response unchanged)",
+    "单请求总超时（秒，0 = 关闭）": "Total request timeout (seconds, 0 = off)",
+    "整个请求从发起到收尾的墙钟上限，到点明确报超时；0 = 关闭（默认，沿用上游超时）": "Wall-clock cap from request start to finish; on expiry it reports an explicit timeout; 0 = off (default, uses upstream timeouts)",
+    "上游未报 reasoning_tokens，按思考链估算": "Upstream did not report reasoning_tokens; estimated from the reasoning text",
+    "占出词": "of output",
     "未记账号": "Account not recorded",
     "还没有请求": "No requests yet",
     "用量": "Usage",
@@ -4435,6 +4456,14 @@ window.AIC_I18N_EN = {
     [
       "^对账号执行旅行巡检：到站领奖、空闲派出（领养 Buddy 按成长中心设置）？$",
       "Run the travel check on the account: claim arrived gifts and send an idle Buddy (Buddy adoption follows growth-center settings)?"
+    ],
+    [
+      "^占出词 ([\\d.]+%)$",
+      "of output $1"
+    ],
+    [
+      "^占出词 ([\\d.]+%) · 估算 ([\\d,]+) 次$",
+      "of output $1 · $2 estimated calls"
     ]
   ]
 };

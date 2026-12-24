@@ -217,7 +217,8 @@ class QwenWorkAdapter(HttpAdapter):
                   "total_points": info["total"] if has_total else None,
                   "used_points": info["used"] if has_total else None,
                   "exceeded": bool(info["quota"].get("exceeded")) or balance <= 0,
-                  "is_subscribed": bool(user.get("is_biz")), "plan": plan_name, "packages": [package]}
+                  "is_subscribed": bool(user.get("is_biz")), "plan": plan_name, "packages": [package],
+                  "balance_basis": "remaining", "expiry_note": "无到期字段"}
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message=f"余额查询成功：{balance:g} 积分" + (f"（{plan_name}）" if plan_name else ""),
                              detail=detail)
