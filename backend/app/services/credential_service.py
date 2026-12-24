@@ -6,7 +6,8 @@ from datetime import datetime, timedelta
 
 from .. import config, db, security
 from ..adapters.base import AdapterResult
-from ..adapters.credentials import days_left, jwt_exp, timestamp
+from ..adapters.credentials import (OWNER_AICONTROL, OWNER_EXTERNAL, days_left, jwt_exp,
+                                    session_owner_of, timestamp)
 from . import channel_service, checkin_service as cs
 
 
@@ -14,15 +15,37 @@ def _adapter(a):
     return channel_service.build(a, dry_run=True)
 
 
-def credential_fields(credential: str) -> dict:
+def credential_fields(credential: str, default_owner: str | None = None) -> dict:
     """账号表里"存了一份新凭据"该写的字段：密文 + 写入时刻。
 
     时刻是 F16 的令牌年龄起点（刷新令牌满 N 天就主动续一次）；空凭据只清值，不刷时间，
     免得把"删掉凭据"记成"刚拿到新令牌"。
+
+    default_owner 给定时按来源把凭据标成 session_owner（白名单）：aiControl 自己登录 /
+    扫码拿到的会话标 aiControl；外部导入（客户端 / wb2api / 手动粘贴 / 备份还原）标 external。
+    没有 source 的调用（续期合并、昵称等字段修补）保持原样，不覆盖已有所有权。
     """
     if not credential:
         return {"credential_ref": ""}
+    if default_owner in (OWNER_AICONTROL, OWNER_EXTERNAL):
+        try:
+            parsed = json.loads(credential)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            auth = parsed.get("auth") if isinstance(parsed.get("auth"), dict) else {}
+            markers = any(source.get(key) for source in (parsed, auth)
+                          for key in ("externalSession", "authFile"))
+            owner = OWNER_EXTERNAL if (default_owner == OWNER_EXTERNAL or markers) else OWNER_AICONTROL
+            if str(parsed.get("session_owner") or "").strip() != owner:
+                parsed["session_owner"] = owner
+                credential = json.dumps(parsed, ensure_ascii=False)
     return {"credential_ref": security.encrypt(credential), "credential_issued_at": db.now()}
+
+
+def session_owner(a) -> str:
+    """账号凭据的会话归属（白名单）：只有 aiControl 才允许续期，老凭据 / 外部导入一律 external。"""
+    return session_owner_of(_load(a))
 
 
 def _public(res) -> dict:
@@ -89,8 +112,10 @@ def refresh_account(account_id: int) -> dict:
         if not a:
             raise LookupError(account_id)
         if a["credential_ref"] and not channel_service.refresh_allowed_for(a):
+            why = ("外部 / 导入的会话，只读不刷新" if session_owner(a) != OWNER_AICONTROL
+                   else "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话")
             return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
-                                         message="这份登录会话不归 aiControl 续期（客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话），已跳过"))
+                                         message=f"这份登录会话不归 aiControl 续期（{why}），已跳过"))
         adapter = _adapter(a)
         action = getattr(adapter, "refresh", None)
         res = action() if action else AdapterResult(

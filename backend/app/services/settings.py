@@ -20,7 +20,10 @@ TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_
              "s3_endpoint", "s3_bucket", "s3_region", "s3_prefix", "s3_access_key",
              # F43 补 HTTPDNS（DoH）：解析服务地址与地址族（只对没绑出站代理的直连上游请求生效）
              "httpdns_endpoint", "httpdns_family",
-             # F125 登录态保活：外部工具（如 wb2api）存 WorkBuddy 登录态的目录，多个用 ; 分隔；恢复链会去这里找同 uid 的有效会话
+             # F125 登录态保活：外部工具（如 wb2api）存 WorkBuddy 登录态的目录，多个用 ; 分隔。
+             # 口径（2026-12-25 白名单）：这些目录都属于「外管凭据」——由别的工具持有并续期，
+             # aiControl 只读复用其 accessToken（探测 / 非刷新类任务），绝不拿来刷新 refreshToken；
+             # 默认不扫 C:/code/wb2api/auths 之类的目录，未显式配置时为空。
              "workbuddy_auth_dirs")
 SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhook", "dingtalk_access_token",
                "dingtalk_secret", "pushplus_token", "serverchan_sendkey", "bark_url", "telegram_token",

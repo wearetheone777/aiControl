@@ -305,7 +305,8 @@ WB_STATUS_FALLBACK = ("POST", "/v2/billing/meter/checkin-status")
 WB_CLAIM = ("POST", "/v2/billing/meter/daily-checkin")
 WB_RESOURCE = ("POST", "/billing/meter/get-user-resource-summary")
 WB_REFRESH = ("POST", "/v2/plugin/auth/token/refresh")
-WB_CRED = {"accessToken": jwt(exp=int(NOW) + 10 * 86400), "refreshToken": "r1", "uid": "u1", "domain": "codebuddy.cn"}
+WB_CRED = {"accessToken": jwt(exp=int(NOW) + 10 * 86400), "refreshToken": "r1", "uid": "u1", "domain": "codebuddy.cn",
+           "session_owner": "aiControl"}
 WB_OPEN = {"code": 0, "data": {"active": True, "today_checked_in": False, "daily_credit": 100, "streak_days": 3}}
 WB_DONE = {"code": 0, "data": {"active": True, "today_checked_in": True, "daily_credit": 100,
                                "today_credit": 100, "streak_days": 3}}
@@ -351,24 +352,28 @@ def test_workbuddy_inactive_when_activity_closed():
     assert wb_adapter(fake).checkin().result == "inactive"
 
 
-def test_workbuddy_refreshes_token_on_401_and_reports_new_credential():
+def test_workbuddy_refreshes_only_through_the_single_refresh_entry():
+    """白名单 + 刷新唯一入口：动作（probe / checkin）遇 401 不自动续期，显式 refresh() 才换新令牌。"""
     fake = Fake({WB_STATUS: [(401, {"code": 401}), (200, WB_OPEN), (200, WB_DONE)], WB_CLAIM: [(200, {"code": 0})],
                  WB_RESOURCE: [(200, WB_TOTAL)], WB_REFRESH: [(200, WB_REFRESHED)]})
-    res = wb_adapter(fake).checkin()
-    assert res.result == "ok"
-    assert res.detail["credential_update"]["accessToken"] == "new-access"
-    assert res.detail["credential_update"]["refreshToken"] == "new-refresh"
-    assert fake.paths()[:3] == [WB_STATUS[1], WB_REFRESH[1], WB_STATUS[1]]
+    adapter = wb_adapter(fake)
+    res = adapter.checkin()
+    assert res.result == "no_session" and WB_REFRESH[1] not in fake.paths()
+    manual = adapter.refresh()
+    assert manual.result == "ok"
+    assert manual.detail["credential_update"]["accessToken"] == "new-access"
+    assert manual.detail["credential_update"]["refreshToken"] == "new-refresh"
     assert fake.headers(1)["x-refresh-token"] == "r1"
-    assert fake.headers(3)["authorization"] == "Bearer new-access"
 
 
 def test_workbuddy_renews_token_before_it_expires():
     expired = jwt(exp=int(NOW) - 60)
     fake = Fake({WB_STATUS: [(200, {"code": 0, "data": {"active": False, "today_checked_in": False}})],
                  WB_REFRESH: [(200, WB_REFRESHED)]})
-    res = wb_adapter(fake, accessToken=expired).checkin()
-    assert res.result == "inactive" and fake.paths()[0] == WB_REFRESH[1]
+    adapter = wb_adapter(fake, accessToken=expired)
+    res = adapter.checkin()
+    assert res.result == "inactive" and fake.paths() == [WB_STATUS[1]]
+    assert WB_REFRESH[1] not in fake.paths()
 
 
 def test_workbuddy_dead_session_is_not_retried():
@@ -494,16 +499,18 @@ def test_workbuddy_client_sync_ignores_other_account_or_older_token(tmp_path, mo
 
 
 def test_workbuddy_without_client_pointer_never_reads_local_files(monkeypatch):
-    """手填凭据没有 authFile 指针：不读本机客户端文件，仍按原来的刷新令牌续期。"""
+    """aiControl 自己的凭据（白名单）没有 authFile 指针：不读本机客户端文件，刷新只走唯一入口。"""
     def boom(*a, **k):
         raise AssertionError("不该读本机客户端文件")
     monkeypatch.setattr(local, "read_workbuddy", boom)
     monkeypatch.setattr(local, "workbuddy_auth_files", boom)
-    fake = Fake({WB_STATUS: [(401, {"code": 401}), (200, WB_OPEN), (200, WB_DONE)],
+    fake = Fake({WB_STATUS: [(401, {"code": 401}), (401, {"code": 401})],
                  WB_CLAIM: [(200, {"code": 0})], WB_RESOURCE: [(200, WB_TOTAL)],
                  WB_REFRESH: [(200, WB_REFRESHED)]})
-    res = wb_adapter(fake).checkin()
-    assert res.result == "ok" and fake.paths()[1] == WB_REFRESH[1]
+    adapter = wb_adapter(fake)
+    res = adapter.checkin()
+    assert res.result == "no_session" and WB_REFRESH[1] not in fake.paths()
+    assert adapter.refresh().result == "ok" and WB_REFRESH[1] in fake.paths()
 
 
 # ---------------------------------------------------------------- Qoder

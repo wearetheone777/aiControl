@@ -208,10 +208,11 @@ def test_stale_adapter_401_after_refresh_completed_reuses_result():
 # ---------------------------------------------------------------- WorkBuddy
 
 def test_workbuddy_concurrent_401_refreshes_once_and_both_get_new_token():
+    """WorkBuddy 动作不再自动续期（白名单收口）；显式唯一入口 refresh() 并发调用仍单飞一次。"""
     old_token = jwt(jti="old", exp=int(time.time()) + 10 * 86400)
     new_token = jwt(jti="new", exp=int(time.time()) + 10 * 86400)
     cred = {"accessToken": old_token, "refreshToken": "wb-r1", "uid": "u1", "domain": "codebuddy.cn",
-            "expiresAt": int((time.time() + 10 * 86400) * 1000)}
+            "expiresAt": int((time.time() + 10 * 86400) * 1000), "session_owner": "aiControl"}
     cred_json = json.dumps(cred)
     key = refresh_guard.key_for("workbuddy", None, cred_json)
     owner_started, release = threading.Event(), threading.Event()
@@ -239,7 +240,7 @@ def test_workbuddy_concurrent_401_refreshes_once_and_both_get_new_token():
 
     global TRANSPORT
     TRANSPORT = ThreadSafeFake(handler)
-    threads, out, errors = _start_pair(cred_json, "workbuddy", lambda adapter: adapter.probe())
+    threads, out, errors = _start_pair(cred_json, "workbuddy", lambda adapter: adapter.refresh())
     try:
         assert owner_started.wait(5)
         assert _wait_until(lambda: refresh_guard.waiters(key) >= 1)

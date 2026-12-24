@@ -361,7 +361,7 @@ def _import_payload(payload: dict, mode: str) -> dict:
         unreadable = bool(item.get("unreadable"))
         credential = "" if unreadable else str(item.get("credential") or "")
         row = {"platform": platform, "alias": alias, "status": item.get("status") or "active",
-               **credential_service.credential_fields(credential),
+               **credential_service.credential_fields(credential, default_owner=credential_service.OWNER_EXTERNAL),
                "created_at": item.get("created_at") or db.now(), "last_checkin_at": item.get("last_checkin_at")}
         proxy_label = str(item.get("proxy_label") or "").strip()
         source_proxy = item.get("proxy_source_id")

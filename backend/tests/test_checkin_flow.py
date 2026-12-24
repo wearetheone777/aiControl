@@ -31,7 +31,7 @@ WB_RESOURCE = ("POST", "/billing/meter/get-user-resource-summary")
 WB_REFRESH = ("POST", "/v2/plugin/auth/token/refresh")
 QD_CAMPAIGNS = ("GET", "/sash/api/v1/me/campaigns")
 TRA = {"token": "t1", "device_id": "1234567890123456"}
-WB = {"accessToken": "a1", "refreshToken": "r1", "uid": "u1", "domain": "codebuddy.cn"}
+WB = {"accessToken": "a1", "refreshToken": "r1", "uid": "u1", "domain": "codebuddy.cn", "session_owner": "aiControl"}
 UNCHECKED = {"code": 0, "checked_in": False, "credits": 200, "enable": True}
 CHECKED = {"code": 0, "checked_in": True, "enable": True}
 WB_OPEN = {"code": 0, "data": {"active": True, "today_checked_in": False, "daily_credit": 100}}
@@ -204,39 +204,42 @@ def test_task_treats_no_activity_as_done_and_cooldown_as_pending(monkeypatch):
 
 # ---------------------------------------------------------------- 凭据
 def test_refreshed_token_is_written_back_to_the_account(monkeypatch):
+    """刷新只走唯一入口：手动 refresh_account 拿到的新令牌写回账号；run_checkin 的 401 不自动续期。"""
     fake = Fake({WB_STATUS: [(401, {"code": 401}), (200, WB_OPEN), (200, WB_DONE)], WB_REFRESH: [(200, WB_REFRESHED)],
                  WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": 50}})]})
     route_all(monkeypatch, fake)
     account_id = add("workbuddy", WB)
-    assert cs.run_checkin(account_id)["result"] == "already"
+    assert cs.run_checkin(account_id)["result"] == "no_session"
+    assert WB_REFRESH[1] not in fake.paths()
+    out = creds.refresh_account(account_id)
+    assert out["ok"] is True
     stored = json.loads(security.decrypt(db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))[0]))
-    assert stored == {**WB, "accessToken": "new-access", "refreshToken": "new-refresh",
-                      "expiresAt": pytest.approx(stored["expiresAt"], abs=5)}
+    assert stored["accessToken"] == "new-access" and stored["refreshToken"] == "new-refresh"
+    assert stored["session_owner"] == "aiControl" and stored["uid"] == "u1"
     assert fake.headers(1)["x-refresh-token"] == "r1"
 
 
 def test_nested_credential_keeps_its_shape_after_refresh(monkeypatch):
     nested = {"auth": {"accessToken": "a1", "refreshToken": "r1", "domain": "codebuddy.cn"},
-              "account": {"uid": "u1", "nickname": "小明"}}
-    fake = Fake({WB_STATUS: [(401, {"code": 401}), (200, {"code": 0, "data": {"active": False, "today_checked_in": False}})],
+              "account": {"uid": "u1", "nickname": "小明"}, "session_owner": "aiControl"}
+    fake = Fake({WB_STATUS: [(401, {"code": 401})],
                  WB_REFRESH: [(200, WB_REFRESHED)], WB_RESOURCE: [(200, {"code": 0, "data": {"TotalCredits": 5}})]})
     route_all(monkeypatch, fake)
     account_id = add("workbuddy", nested)
-    cs.run_checkin(account_id)
+    out = creds.refresh_account(account_id)
+    assert out["ok"] is True
     stored = json.loads(security.decrypt(db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))[0]))
     assert stored["auth"]["accessToken"] == "new-access"
     assert stored["account"] == {"uid": "u1", "nickname": "小明"}
 
 
 def test_one_run_refreshes_once_and_keeps_using_the_new_token(monkeypatch):
-    """同一次运行里探测、余额、签到各 prepare 一次。续期过一次之后，后面的步骤要接着用新令牌：
-    每次都退回旧令牌的话，就会拿已经轮换过的旧 refreshToken 反复去续，服务端一旦拒绝，账号会被误判成失效。"""
+    """唯一入口续期一次后，同一轮后续动作接着用新令牌，不会拿旧 refreshToken 反复续。"""
     seen = []
 
     def platform(request: httpx.Request) -> httpx.Response:
         if request.url.path == WB_REFRESH[1]:
             seen.append(("refresh", request.headers.get("x-refresh-token")))
-            # 服务端轮换令牌：旧的 accessToken 之后一律 401。新令牌 30 天有效，够不上"过期前 5 天续期"的线
             return httpx.Response(200, json={**WB_REFRESHED, "expiresIn": 30 * 86400})
         if request.headers.get("authorization") != "Bearer new-access":
             return httpx.Response(401, json={"code": 401})
@@ -245,10 +248,11 @@ def test_one_run_refreshes_once_and_keeps_using_the_new_token(monkeypatch):
         return httpx.Response(200, json=body)
 
     route_all(monkeypatch, platform)
-    assert cs.run_checkin(add("workbuddy", WB))["result"] == "already"
+    account_id = add("workbuddy", WB)
+    assert creds.refresh_account(account_id)["ok"] is True
     assert [row for row in seen if row[0] == "refresh"] == [("refresh", "r1")]
-    # 续期之后探测、余额、签到三步都带着新令牌通过了（旧令牌会得到 401 并触发第二次续期）
-    assert [row[1] for row in seen if row[0] == "ok"][:3] == [WB_STATUS[1], WB_RESOURCE[1], WB_STATUS[1]]
+    assert cs.run_checkin(account_id)["result"] == "already"
+    assert [row[1] for row in seen if row[0] == "ok"][:2] == [WB_STATUS[1], WB_RESOURCE[1]]
 
 
 def test_dead_session_marks_expired_and_new_credential_reactivates(client, monkeypatch):
@@ -390,6 +394,6 @@ def test_import_endpoints_never_echo_credentials(client, monkeypatch):
     assert (r.json()["alias"], r.json()["real"], r.json()["has_credential"]) == ("Trae（Trae CN）", True, True)
     assert "t1" not in r.text
     stored = json.loads(security.decrypt(db.one("SELECT credential_ref FROM accounts")["credential_ref"]))
-    assert stored == TRA
+    assert stored == {**TRA, "session_owner": "external"}
     assert client.post("/api/accounts/import", json={"platform": "kimi", "source": "x"}).status_code == 422
     assert client.post("/api/accounts", json={"platform": "no-such-platform", "alias": "x"}).status_code == 422

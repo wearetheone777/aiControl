@@ -28,7 +28,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .. import db, security
 from ..adapters import local
-from ..adapters.credentials import pick
+from ..adapters.credentials import pick, session_owner_of
+from ..channels import keys
 from . import identity, locator, profiles
 
 WRITE_BACK = ("trae", "qoder")     # 能安全重新加密的客户端族
@@ -76,18 +77,108 @@ def account_is_client_managed(account) -> bool:
     return False
 
 
-def _jwt_sid(token) -> str:
-    """令牌里的会话 sid（登录会话标识，同一份会话的 access/refresh 共享同一个 sid）。"""
+def _jwt_claims(token) -> dict:
     try:
         seg = str(token or "").split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))
+        data = json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))
     except (IndexError, ValueError, TypeError):
-        return ""
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _jwt_sid(token) -> str:
+    """令牌里的会话 sid（登录会话标识，同一份会话的 access/refresh 共享同一个 sid）。"""
+    claims = _jwt_claims(token)
     return str(claims.get("sid") or claims.get("session_state") or "").strip()
 
 
+def _jwt_ids(token) -> set[str]:
+    """一枚令牌的会话指纹集合：sid / session_state / jti（连同带前缀的指纹，避免不同字段撞值）。"""
+    claims = _jwt_claims(token)
+    out: set[str] = set()
+    for name in ("sid", "session_state", "jti"):
+        value = str(claims.get(name) or "").strip()
+        if value:
+            out.add(f"{name}:{value}")
+            out.add(value)          # 同一会话的 sessionState（快照明文）与 JWT 的 sid 同值，直接按值比对
+    return out
+
+
+def _workbuddy_envelope_secret(field) -> str:
+    """登录态加密信封的密钥（只从 env / 已缓存密钥取，不触发内存扫描）；拿不到返回空串。"""
+    if not keys.looks_encrypted(field):
+        return ""
+    try:
+        key_id = str((keys.peek(field) or {}).get("key_id") or "")
+        return keys.available_secret(key_id)[0] or ""
+    except (keys.EnvelopeError, TypeError, keys.SourceError):
+        return ""
+
+
+def auth_file_fingerprints(auth: dict, secret: str = "") -> set[str]:
+    """一份 auth 文件里的会话指纹：sessionState 明文 + accessToken / refreshToken 的 sid/jti。
+
+    器件里的 token 可能是明文 JWT，也可能是客户端加密信封（取不到密钥时跳过，不报错）。
+    """
+    out: set[str] = set()
+    if not isinstance(auth, dict):
+        return out
+    state = str(auth.get("sessionState") or "").strip()
+    if state:
+        out.add(f"state:{state}")
+        out.add(state)
+    for field in (auth.get("accessToken"), auth.get("access_token"), auth.get("token"),
+                  auth.get("refreshToken"), auth.get("refresh_token")):
+        if isinstance(field, str):
+            token = field
+        elif keys.looks_encrypted(field):
+            try:
+                token = keys.open_field(field, secret or _workbuddy_envelope_secret(field))
+            except (keys.EnvelopeError, TypeError, ValueError):
+                continue
+        else:
+            continue
+        out |= _jwt_ids(token) if token else set()
+    return out
+
+
+def credential_fingerprints(cred) -> set[str]:
+    """账号库凭据的会话指纹：accessToken / refreshToken 的 sid / session_state / jti + sessionState。"""
+    if not isinstance(cred, dict):
+        return set()
+    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
+    out: set[str] = set()
+    state = str(auth.get("sessionState") or cred.get("sessionState") or "").strip()
+    if state:
+        out.add(f"state:{state}")
+        out.add(state)
+    for source in (auth, cred):
+        for name in ("accessToken", "access_token", "token", "refreshToken", "refresh_token"):
+            token = source.get(name)
+            if isinstance(token, str) and token:
+                out |= _jwt_ids(token)
+    return out
+
+
+def _snapshot_fingerprints_for(key: str, uid: str) -> set[str]:
+    """一个 WorkBuddy 快照里全部 auth 文件的会话指纹（含快照内多个 auth 文件）。"""
+    out: set[str] = set()
+    try:
+        files = profiles.read(key, uid)
+    except Exception:
+        return out
+    for item in files:
+        try:
+            data = json.loads(item["data"].decode("utf-8"))
+        except Exception:
+            continue
+        auth = data.get("auth") if isinstance(data.get("auth"), dict) else {}
+        out |= auth_file_fingerprints(auth)
+    return out
+
+
 def snapshot_session_ids(account_id: int) -> set[str]:
-    """这个账号绑定的 WorkBuddy 客户端快照里记录的会话 sid（auth.sessionState，明文）。"""
+    """这个账号绑定的 WorkBuddy 客户端快照里全部会话指纹（sid / jti / sessionState，含所有 auth 文件）。"""
     out: set[str] = set()
     try:
         rows = db.all("SELECT client_key, uid FROM account_profiles WHERE account_id = ?", (int(account_id),))
@@ -97,34 +188,35 @@ def snapshot_session_ids(account_id: int) -> set[str]:
         spec = locator.get(row["client_key"]) or {}
         if _family(spec) != "workbuddy":
             continue
-        try:
-            files = profiles.read(row["client_key"], row["uid"])
-        except Exception:
-            continue
-        for item in files:
-            try:
-                data = json.loads(item["data"].decode("utf-8"))
-            except Exception:
-                continue
-            auth = data.get("auth") if isinstance(data.get("auth"), dict) else {}
-            sid = str(auth.get("sessionState") or "").strip()
-            if sid:
-                out.add(sid)
+        out |= _snapshot_fingerprints_for(row["client_key"], row["uid"])
     return out
 
 
-def account_shares_client_session(account) -> bool:
-    """账号库凭据和已绑定的 WorkBuddy 客户端快照是不是同一份会话（sid 相同）。
+def _shares(cred, snapshot_fps: set[str]) -> bool:
+    if not snapshot_fps:
+        return False
+    fps = credential_fingerprints(cred)
+    if fps & snapshot_fps:
+        return True
+    # 兼容旧语义：凭据没有可读 JWT 时，也把 sessionState 明文比对一次（若凭据里带）
+    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
+    state = str(auth.get("sessionState") or "").strip()
+    return bool(state) and f"state:{state}" in snapshot_fps
 
-    是的话续期归客户端那一方：aiControl 只用 access token、不轮换 refreshToken
+
+def account_shares_client_session(account) -> bool:
+    """账号库凭据和已绑定的 WorkBuddy 客户端快照是不是同一份会话。
+
+    同时比对 accessToken / refreshToken 的 sid、jti 与 sessionState，并遍历快照里全部 auth 文件；
+    任一相同即判共享：aiControl 只用 access token、不轮换 refreshToken
     （同一份一次性 refreshToken 被两边各续一次，服务端会把整条会话吊销）。
     """
     try:
         account_id = int(account["id"])
     except (KeyError, TypeError, ValueError):
         return False
-    sids = snapshot_session_ids(account_id)
-    if not sids:
+    fps = snapshot_session_ids(account_id)
+    if not fps:
         return False
     try:
         cred = json.loads(security.decrypt(account["credential_ref"] or "") or "{}")
@@ -132,10 +224,21 @@ def account_shares_client_session(account) -> bool:
         return False
     if not isinstance(cred, dict):
         return False
-    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
-    token = pick(auth, "accessToken", "access_token", "token") or pick(cred, "accessToken", "access_token", "token")
-    sid = _jwt_sid(token)
-    return bool(sid) and sid in sids
+    return _shares(cred, fps)
+
+
+def snapshot_guard_conflict(key: str, uid: str, credential) -> bool:
+    """写快照前查重：拟写入的凭据与目标快照已有会话共享 sid/jti 时，拒绝写入。"""
+    cred = credential
+    if isinstance(credential, str):
+        try:
+            cred = json.loads(credential)
+        except ValueError:
+            return False
+    if not isinstance(cred, dict):
+        return False
+    fps = _snapshot_fingerprints_for(key, uid)
+    return _shares(cred, fps)
 
 
 def write_back(account, credential: dict) -> list[dict]:

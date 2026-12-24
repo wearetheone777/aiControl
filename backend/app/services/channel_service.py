@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import base64
+import json
 
 from .. import db, security
 from ..adapters.base import AdapterResult, BaseAdapter
 from ..adapters import browser as browser_adapters
 from ..adapters import client as client_adapters
 from ..adapters import doubao_browser as doubao_browser_adapter
+from ..adapters import credentials as credentials_owner
 from ..adapters.factory import REAL_ADAPTERS, custom_template, is_mock_credential
 from ..adapters.factory import get_adapter
 from ..adapters.registry import custom_keys
@@ -281,17 +283,36 @@ def _externally_managed(credential) -> bool:
         return False
 
 
-def refresh_allowed_for(a) -> bool:
-    """这个账号能不能由 aiControl 续期：有凭据、不是客户端正在登录的账号，也不是外部工具托管的会话。
+def _workbuddy_whitelist_ok(platform: str, credential_text: str) -> bool:
+    """WorkBuddy 专属白名单：只有显式 session_owner=aiControl 且无外管/客户端指针的凭据才可刷新。
 
-    客户端正在登录时续期权归客户端（§3.9「续期只能有一方」），两边同时轮换 refreshToken 会互相作废。
+    其它平台保持既有归属判定（客户端管理 / externalSession），不因本改造改变行为。
+    """
+    if str(platform or "").lower() != "workbuddy":
+        return True
+    try:
+        parsed = json.loads(credential_text)
+    except ValueError:
+        return False
+    return credentials_owner.session_owner_allows_refresh(parsed)
+
+
+def refresh_allowed_for(a) -> bool:
+    """这个账号能不能由 aiControl 续期：白名单模型——只有 aiControl 自己创建的会话才允许刷新。
+
+    外部导入 / 外管 / 客户端 auth 文件 / 账号库与客户端快照共享会话 / 客户端正在登录同一账号，
+    一律拒绝（只读探测与非刷新类任务照常）。白名单依据见 adapters/credentials.session_owner_of：
+    凭据要显式带 session_owner=aiControl 且不带 externalSession / authFile。
     """
     credential = security.decrypt(a["credential_ref"] or "").strip()
     has_credential = bool(credential)
-    if has_credential and _externally_managed(credential):
+    if not has_credential:
+        return True
+    if not _workbuddy_whitelist_ok(a["platform"], credential):
         return False
-    return not has_credential or (not switcher_sync.account_is_client_managed(a)
-                                  and not switcher_sync.account_shares_client_session(a))
+    if _externally_managed(credential):
+        return False
+    return not switcher_sync.account_is_client_managed(a) and not switcher_sync.account_shares_client_session(a)
 
 
 # ---------------------------------------------------------------- 构造
@@ -305,12 +326,14 @@ def build(a, dry_run: bool = False):
     allow_refresh: bool | None = None
 
     def refresh_allowed() -> bool:
-        """这个账号能不能由 aiControl 续期。客户端正在登录的账号交给客户端，避免轮换令牌互相作废。"""
+        """这个账号能不能由 aiControl 续期（白名单）：只有 session_owner=aiControl 且无外管 / 客户端指针才可。"""
         nonlocal allow_refresh
         if allow_refresh is None:
-            allow_refresh = (not has_credential or (not switcher_sync.account_is_client_managed(a)
-                                                    and not _externally_managed(credential)
-                                                    and not switcher_sync.account_shares_client_session(a)))
+            allow_refresh = (not has_credential or (
+                _workbuddy_whitelist_ok(platform, credential)
+                and not _externally_managed(credential)
+                and not switcher_sync.account_is_client_managed(a)
+                and not switcher_sync.account_shares_client_session(a)))
         return allow_refresh
 
     def http():
@@ -406,9 +429,11 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     has_credential = bool(credential and credential.strip())
     adapter = get_adapter(platform, credential=credential, dry_run=dry_run, transport=transport)
     adapter.account_id = a["id"]
-    adapter.allow_refresh = (not has_credential or (not switcher_sync.account_is_client_managed(a)
-                                                    and not _externally_managed(credential)
-                                                    and not switcher_sync.account_shares_client_session(a)))
+    adapter.allow_refresh = (not has_credential or (
+        _workbuddy_whitelist_ok(platform, credential)
+        and not switcher_sync.account_is_client_managed(a)
+        and not _externally_managed(credential)
+        and not switcher_sync.account_shares_client_session(a)))
     adapter.channel_key = "http"
     if transport is None:
         _apply_account_proxy(adapter, a)

@@ -513,7 +513,7 @@ def test_login_api_writes_credential_into_a_new_account(client, monkeypatch):
     assert (done["status"], done["account"]["alias"], done["probe"]["ok"]) == ("ok", "主号", True)
     assert "credential" not in done and '"t"' not in json.dumps(done["account"])
     stored = json.loads(security.decrypt(db.one("SELECT credential_ref FROM accounts")["credential_ref"]))
-    assert stored == {"token": "t", "device_id": DEVICE}
+    assert stored == {"token": "t", "device_id": DEVICE, "session_owner": "aiControl"}
     assert client.get("/api/login/status", params={"session_id": session}).status_code == 404   # 结束后会话作废
 
 

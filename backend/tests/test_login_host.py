@@ -318,7 +318,7 @@ def test_android_cookie_login_writes_the_account_once_and_never_echoes_credentia
     assert cookie_dict(stored["cookie"]) == {
         "BDUSS": "bd", "bce-user-info": "\"csrf\"", "bce-long-term-sessionid": "sess",
         "bce-login-display-name": "usecanwe777"}
-    assert stored["csrf"] == "csrf" and set(stored) == {"cookie", "csrf"}
+    assert stored["csrf"] == "csrf" and set(stored) == {"cookie", "csrf", "session_owner"}
     # 落库只发生在交回的那一次；面板来读时拿的是同一份结论
     assert db.scalar("SELECT COUNT(*) FROM accounts") == 1
     assert android.named("loginDone") == [("loginDone", session_id, "ok", "登录成功")]
@@ -366,7 +366,7 @@ def test_android_doubao_login_only_keeps_the_session_cookies(client, android):
     done = complete(client, r["session_id"], DOUBAO, logged_in)
     assert done.json() == {"status": OK, "message": "登录成功"} and "sid-secret" not in done.text
     assert status(client, r["session_id"]).json()["account"]["alias"] == "豆包主号"
-    assert stored_credential() == {"cookie": "sessionid=sid-secret; sid_tt=tt-secret"}
+    assert stored_credential() == {"cookie": "sessionid=sid-secret; sid_tt=tt-secret", "session_owner": "aiControl"}
 
 
 def test_a_failed_save_is_not_published_and_is_retried_on_the_next_report(client, android):
@@ -388,7 +388,7 @@ def test_a_failed_save_is_not_published_and_is_retried_on_the_next_report(client
 
     session._settle = real_settle
     again = login_service.host_complete(r["session_id"], DOUBAO, cookies)
-    assert again == {"status": OK, "message": "登录成功"} and stored_credential() == {"cookie": "sessionid=sid-secret"}
+    assert again == {"status": OK, "message": "登录成功"} and stored_credential() == {"cookie": "sessionid=sid-secret", "session_owner": "aiControl"}
     assert status(client, r["session_id"]).json()["status"] == OK
     assert db.scalar("SELECT COUNT(*) FROM accounts") == 1 and len(android.named("loginDone")) == 1
 

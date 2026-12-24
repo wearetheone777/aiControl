@@ -32,7 +32,8 @@ from urllib.parse import parse_qsl, quote, urlsplit
 from ..channels import keys
 from . import entries, refresh_guard
 from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult
-from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick, timestamp
+from .credentials import (CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick,
+                          session_owner_allows_refresh, session_owner_of, timestamp)
 from .http import _NO_BODY, HttpAdapter, NetworkError, Reply, dig
 
 CN_ENDPOINT = "https://copilot.tencent.com"
@@ -282,9 +283,12 @@ class WorkBuddyAdapter(HttpAdapter):
         self.entry_bases = tuple(dict.fromkeys([self.endpoint, *builtin]))
         self._session_dead = False
         self._auth_file = pick(auth, "authFile")
-        # 独立会话硬约束（防互踢）：带客户端快照指针或从外部工具收编的会话，refreshToken 归
-        # 客户端 / 外部工具持有，aiControl 只读复用（_sync_from_client）或报 no_session，绝不代刷。
-        if self._auth_file or self.cred.get("externalSession") or auth.get("externalSession"):
+        # 独立会话硬约束（防互踢）：白名单——只有 aiControl 自己创建的会话（session_owner=aiControl
+        # 且无 externalSession / authFile）才允许刷新；外部导入 / 收编 / 客户端 auth 文件 / 老凭据
+        # 一律只读复用，刷新只走 credential_service.refresh_account 唯一入口。
+        self.session_owner = session_owner_of(self.cred)
+        self._owner_allows_refresh = session_owner_allows_refresh(self.cred)
+        if not self._owner_allows_refresh:
             self.allow_refresh = False
         self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
                                                   self.credential)
@@ -360,6 +364,8 @@ class WorkBuddyAdapter(HttpAdapter):
         """
         if not self.uid or not self._auth_file:
             return False
+        if session_owner_allows_refresh(self.cred):
+            return False          # aiControl 自己的会话只用自己的 refreshToken，不借客户端那条
         outcome = refresh_guard.single_flight(self._refresh_key + ":sync", self._sync_from_client_remote)
         if not outcome.get("ok"):
             return False
@@ -463,11 +469,13 @@ class WorkBuddyAdapter(HttpAdapter):
         }
 
     def _status(self):
-        """查状态；鉴权失败且有 refreshToken 时续期一次再查。"""
+        """查状态（只读）：鉴权失败只借客户端同账号的 accessToken 重试一次，绝不在动作里顺手续期。
+
+        独立会话白名单（2026-12-25）：refresh 只走 credential_service.refresh_account 唯一入口，
+        _status / _balance / _guard 不碰 refreshToken。
+        """
         status, error, reply = self._status_once()
         if error == "auth" and self._sync_from_client():
-            status, error, reply = self._status_once()
-        if error == "auth" and self.refresh_token and self._refresh():
             status, error, reply = self._status_once()
         return status, error, reply
 
@@ -488,8 +496,6 @@ class WorkBuddyAdapter(HttpAdapter):
     def _probe(self) -> AdapterResult:
         if self._token_due():
             self._sync_from_client()
-        if self._token_due() and not self._refresh() and self._session_dead:
-            return self._status_error("dead", None)
         status, error, reply = self._status()
         failed = self._status_error(error, reply)
         if failed:
@@ -504,8 +510,6 @@ class WorkBuddyAdapter(HttpAdapter):
         # 活动是否开启以状态接口的 active 为准，不再按版本一刀切。
         if self._token_due():
             self._sync_from_client()
-            if self._token_due():
-                self._refresh()
         status, error, reply = self._status()
         failed = self._status_error(error, reply)
         if failed:
@@ -521,9 +525,6 @@ class WorkBuddyAdapter(HttpAdapter):
         reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
         blocked = refusal_kind(reply)
         if not blocked and reply.status in (401, 403) and self._sync_from_client():
-            reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
-            blocked = refusal_kind(reply)
-        if not blocked and reply.status in (401, 403) and self.refresh_token and self._refresh():
             reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
             blocked = refusal_kind(reply)
         if blocked:
@@ -578,6 +579,9 @@ class WorkBuddyAdapter(HttpAdapter):
                              message="余额查询成功", detail=detail)
 
     def _refresh_manual(self) -> AdapterResult:
+        if not self.allow_refresh or not session_owner_allows_refresh(self.cred):
+            return AdapterResult(result="no_entry", code="renewal_not_ours",
+                                 message="这份登录会话不归 aiControl 续期（外部导入 / 客户端会话只读不刷新），已跳过")
         if not self.refresh_token:
             return AdapterResult(result="failed", code="no_refresh_token", message="凭据里没有 refreshToken，无法续期")
         if self._refresh():
@@ -627,8 +631,8 @@ class WorkBuddyAdapter(HttpAdapter):
             "blind_box": self._blind_box,
         }
         try:
-            if self._token_due() and not self._refresh() and self._session_dead:
-                raise _Stop(self._status_error("dead", None))
+            if self._token_due():
+                self._sync_from_client()
             for key in wanted:
                 out[key] = steps[key](modes[key])
             self._refresh_balance(out)
@@ -685,8 +689,7 @@ class WorkBuddyAdapter(HttpAdapter):
                 break
             if self._sync_from_client():
                 continue
-            if not self.refresh_token or not self._refresh():
-                break
+            break
         if reply.status not in benign:
             self._g_check(reply)
         return reply

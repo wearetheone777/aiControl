@@ -48,7 +48,7 @@ RESOURCE = ("POST", "/billing/meter/get-user-resource-summary")
 WB_STATUS = ("POST", "/v2/billing/meter/checkin-activity-status")
 WB_CLAIM = ("POST", "/v2/billing/meter/daily-checkin")
 WB_CRED = {"accessToken": jwt(exp=int(time.time()) + 10 * 86400), "refreshToken": "r1", "uid": "u1",
-           "domain": "codebuddy.cn"}
+           "domain": "codebuddy.cn", "session_owner": "aiControl"}
 
 DONE_CHAT = {"task_code": "daily_chat", "title": "每日对话", "accept_status": "completed", "reward_credit": 100,
              "reward_energy": 8}
@@ -349,15 +349,16 @@ def test_dead_session_midway_marks_the_remaining_items():
     assert out["travel"].session_valid is False and len(fake.requests) == 3
 
 
-def test_growth_renews_token_on_401_and_reports_new_credential():
+def test_growth_does_not_auto_refresh_on_401():
+    """白名单 + 刷新唯一入口：成长中心遇 401 不顺手刷新；只有显式 adapter.refresh() 才续期。"""
     refreshed = {"accessToken": "new-access", "refreshToken": "new-refresh", "expiresIn": 3600, "domain": "codebuddy.cn"}
-    fake = Fake({TASKS: [(401, {"code": 401}), ok({"tasks": []})], LEVEL_TASKS: [LEVEL_404],
+    fake = Fake({TASKS: [(401, {"code": 401})], LEVEL_TASKS: [LEVEL_404],
                  ("POST", "/v2/plugin/auth/token/refresh"): [(200, refreshed)]})
-    res = wb(fake).growth({"tasks": "auto"})["tasks"]
-    assert res.result == "already"
-    assert res.detail["credential_update"]["accessToken"] == "new-access"
-    assert fake.headers(2)["authorization"] == "Bearer new-access"
-    assert res.attempts == 4      # 被拒的那次和续期都算实际发出的请求
+    adapter = wb(fake)
+    res = adapter.growth({"tasks": "auto"})["tasks"]
+    assert res.result == "no_session"
+    assert "/v2/plugin/auth/token/refresh" not in fake.paths()
+    assert adapter.refresh().result == "ok"
 
 
 def test_growth_reads_balance_back_after_credits_arrive():

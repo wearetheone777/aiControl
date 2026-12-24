@@ -125,3 +125,60 @@ def days_left(expires_at: float) -> int | None:
 def expiry_detail(expires_at: float) -> dict:
     left = days_left(expires_at)
     return {"expires_at": expires_at or None, "expires_in_days": left}
+
+# ---------------------------------------------------------------- 会话所有权（白名单）
+SESSION_OWNER_KEY = "session_owner"
+OWNER_AICONTROL = "aiControl"
+OWNER_EXTERNAL = "external"
+
+
+def session_owner_of(cred) -> str:
+    """凭据的会话归属：只有白名单值 aiControl 才允许 aiControl 续期，其余一律 external。
+
+    判定顺序（黑名单兜底 + 白名单默认拒绝）：
+    1. 凭据不是字典：external；
+    2. 带 externalSession 标记 / 带 authFile 客户端指针 / 任何嵌套层带 session_owner=external：external；
+    3. 顶层或 auth 段显式写 session_owner=aiControl：aiControl；
+    4. 其余（老凭据没这个字段、手工粘贴来源不明）：external —— 不猜是自己的会话。
+    """
+    if not isinstance(cred, dict):
+        return OWNER_EXTERNAL
+    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else {}
+    for source in (cred, auth):
+        if source.get("externalSession") or source.get("authFile"):
+            return OWNER_EXTERNAL
+    for source in (cred, auth):
+        owner = str(source.get(SESSION_OWNER_KEY) or "").strip()
+        if owner == OWNER_EXTERNAL:
+            return OWNER_EXTERNAL
+    for source in (cred, auth):
+        if str(source.get(SESSION_OWNER_KEY) or "").strip() == OWNER_AICONTROL:
+            return OWNER_AICONTROL
+    return OWNER_EXTERNAL
+
+
+def session_owner_allows_refresh(cred) -> bool:
+    """白名单判定：只有 session_owner=aiControl 且无外部/客户端指针的凭据才允许续期。"""
+    return session_owner_of(cred) == OWNER_AICONTROL and not bool(session_owner_markers(cred))
+
+
+def session_owner_markers(cred) -> dict:
+    """阻止续期的标记摘要（只用于提示，不含令牌）：externalSession / authFile。"""
+    if not isinstance(cred, dict):
+        return {}
+    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else {}
+    out = {}
+    for source in (cred, auth):
+        if source.get("externalSession"):
+            out["externalSession"] = True
+        if source.get("authFile"):
+            out["authFile"] = True
+    return out
+
+
+def mark_owner(cred: dict, owner: str = OWNER_AICONTROL) -> dict:
+    """给凭据补 session_owner（不覆盖已有字段之外的内容），返回新 dict。"""
+    out = dict(cred) if isinstance(cred, dict) else {}
+    if owner in (OWNER_AICONTROL, OWNER_EXTERNAL):
+        out[SESSION_OWNER_KEY] = owner
+    return out

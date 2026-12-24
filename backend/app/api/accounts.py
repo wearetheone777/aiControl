@@ -72,7 +72,8 @@ def accounts(request, body: dict):
         extra["proxy_id"] = _bound_proxy(body)
     new_id = db.insert("accounts", {
         "platform": platform, "alias": alias, "status": status,
-        **creds.credential_fields(credential), "created_at": db.now(), **extra})
+        **creds.credential_fields(credential, default_owner=creds.OWNER_EXTERNAL),
+        "created_at": db.now(), **extra})
     if "channel" in body:
         _save_channel(new_id, body["channel"])
     return account_overview(new_id)
@@ -144,7 +145,8 @@ def import_local(request, body: dict):
     except (LocalImportError, ValueError) as e:
         raise ApiError(422, str(e) or "account_id 必须是整数")
     alias = (optional_str(body, "alias") or "").strip() or label
-    stored = creds.credential_fields(credential)
+    # 本机客户端 auth 文件导入 = 外部来源（持有 authFile 指针）：session_owner=external，只读不刷新
+    stored = creds.credential_fields(credential, default_owner=creds.OWNER_EXTERNAL)
     if target_id is not None:
         # 重新导入说明已经重新登录：之前因登录失效被标记的账号一并恢复
         db.update("accounts", target_id, {**stored, "status": "active"})
@@ -281,7 +283,8 @@ def import_batch(request, body: dict):
             alias = (str(item.get("alias") or "").strip() or default_label)[:40]
             new_id = db.insert("accounts", {
                 "platform": platform, "alias": alias, "status": "active",
-                **creds.credential_fields(credential_json), "created_at": db.now()})
+                **creds.credential_fields(credential_json, default_owner=creds.OWNER_EXTERNAL),
+                "created_at": db.now()})
             created += 1
             results.append({"platform": platform, "source": source, "ok": True, "skipped": False,
                             "account_id": new_id, "alias": alias, "message": "已导入"})
@@ -388,7 +391,7 @@ def account_detail(request, body: dict):
             changes[key] = value
     if "credential_ref" in body:
         credential = optional_str(body, "credential_ref") or ""
-        changes.update(creds.credential_fields(credential))
+        changes.update(creds.credential_fields(credential, default_owner=creds.OWNER_EXTERNAL))
         # 换了新凭据多半是重新登录过：之前因登录失效被标记的账号自动恢复
         row = db.one("SELECT status FROM accounts WHERE id = ?", (account_id,))
         if credential and row["status"] == "expired" and "status" not in changes:

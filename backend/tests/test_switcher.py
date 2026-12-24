@@ -1457,7 +1457,8 @@ def test_account_shares_client_session_blocks_aiControl_refresh(tmp_path, monkey
     profiles.save(key, uid, live, meta={"probed_uid": uid}, snapshot_files=["workbuddy-desktop.info"])
     token = _jwt_token({"sub": uid, "sid": "sess-shared", "session_state": "sess-shared", "exp": 1900000000})
     refresh = _jwt_token({"sub": uid, "jti": "r-shared", "exp": 1910000000})
-    cred = {"accessToken": token, "refreshToken": refresh, "domain": "www.workbuddy.cn", "uid": uid, "edition": "cn"}
+    cred = {"accessToken": token, "refreshToken": refresh, "domain": "www.workbuddy.cn", "uid": uid, "edition": "cn",
+            "session_owner": "aiControl"}
     account_id = _db.insert("accounts", {"platform": "workbuddy", "alias": "shared", "status": "active",
                                          "credential_ref": security.encrypt(json.dumps(cred)), "created_at": _db.now()})
     sync.bind_account(account_id, key, uid)

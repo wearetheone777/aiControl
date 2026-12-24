@@ -259,7 +259,8 @@ def status(session_id: str) -> dict:
 def _write_account(flow, result: dict) -> dict:
     """拿到凭据的结论写进账号（新建，或覆盖 flow.account_id 指定的账号），带上一次测试连接的结果。
     响应里不带回凭据：它只进加密存储。"""
-    credential = creds.credential_fields(json.dumps(result.pop("credential"), ensure_ascii=False))
+    credential = creds.credential_fields(json.dumps(result.pop("credential"), ensure_ascii=False),
+                                          default_owner=creds.OWNER_AICONTROL)
     name = flow.alias or result.get("label") or registry.platform_name(flow.platform)
     if flow.account_id:
         # 换过凭据要刷新 credential_issued_at：当天旧终态（inactive / failed 等）靠它判断可重跑

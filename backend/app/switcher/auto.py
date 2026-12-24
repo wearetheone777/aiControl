@@ -26,7 +26,7 @@ from pathlib import Path
 
 from .. import db, security
 from ..adapters import local
-from ..adapters.credentials import jwt_exp, jwt_uid, pick
+from ..adapters.credentials import jwt_exp, jwt_uid, pick, session_owner_allows_refresh
 from ..channels import keys
 from . import identity, locator, profiles, sync
 
@@ -283,7 +283,7 @@ def ensure_slot(key: str, uid: str, spec: dict | None = None, live_dir: Path | N
         return {"ok": False, "source": "",
                 "message": f"客户端当前登录的是 {live.uid or '未识别'}，账号 {uid} 既没有快照、"
                            f"账号库里也没有它的凭据：请先在客户端登录该账号一次，或在 aiControl 里导入它的凭据"}
-    if item["credential"].get("externalSession"):
+    if item["credential"].get("externalSession") or str(item["credential"].get("session_owner") or "") == "external":
         # 独立会话硬约束：外部工具（wb2api 等）的会话是共享 refreshToken，写进客户端快照后
         # 客户端一启动就会用同一条令牌续期，两边互杀（2026-12-24 事故）。
         return {"ok": False, "source": "",
@@ -383,7 +383,7 @@ def _synth_workbuddy(key: str, uid: str, spec: dict, cred: dict, live_dir: Path)
     WorkBuddy 的登录真源是 auth/workbuddy-desktop.info：auth（令牌）+ account/accounts/allAccounts。
     模板取客户端当前那份文件，只换账号与令牌；uin 这类本机取不到的字段留空，不拿别的账号的值凑。
     """
-    if cred.get("externalSession"):
+    if cred.get("externalSession") or str(cred.get("session_owner") or "") == "external":
         raise profiles.ProfileError("外部工具（共享 refreshToken）的会话不能写进客户端快照，请在客户端里独立登录一次",
                                     "external_shared")
     rel = str(spec.get("auth_file") or "workbuddy-desktop.info").replace("\\", "/")

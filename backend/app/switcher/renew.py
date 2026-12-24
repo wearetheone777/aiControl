@@ -384,6 +384,11 @@ def recover_from_browser(key: str, uid: str, spec: dict, *, wait: float | None =
     expires_at = _num(cred.get("expiresAt")) or jwt_exp(access) or None
     meta = {"recovered_from": "browser", "renewed_at": db.now(), "refresh_id": _jwt_id(refresh),
             "independent": True}
+    # 快照守卫：新会话若与账号库凭据是同一份（sid/jti 相同）也拒绝写入——不要把共享会话塞进快照
+    from . import sync as switcher_sync
+    if switcher_sync.snapshot_guard_conflict(key, uid, {"accessToken": access, "refreshToken": refresh}):
+        return {"ok": False, "dead": False,
+                "message": "浏览器授权的会话与快照已有会话是同一份（sid/jti 相同），拒绝写入，避免两边共用 refreshToken"}
     applied = _apply_to_snapshot(key, uid, spec, access, refresh, domain,
                                  expires_at=expires_at, expect_uid=uid, meta_extra=meta)
     if not applied["ok"] and not profiles.probe(key, uid).get("exists"):
@@ -414,8 +419,38 @@ def recover_from_browser(key: str, uid: str, spec: dict, *, wait: float | None =
 # 同 uid 的有效会话可以互相复用：aiControl 自己的令牌被撤销/过期时，先从这些目录里找同账号
 # 还活着的登录态，找不到才走浏览器授权页。
 
+def external_dir_is_foreign(path) -> bool:
+    """某个目录是不是"外管目录"（外部工具持有并续期，aiControl 只读不刷新）。
+
+    口径：只要不在本机 aiControl 自己管理的客户端 auth 目录内（~/.workbuddy/auth、~/.workbuddy-ai/auth、
+    %LOCALAPPDATA%/CodeBuddyExtension/Data/Public/auth），就按外管目录对待——包括 wb2api 的 auths 目录。
+    """
+    try:
+        target = Path(path).expanduser().resolve()
+    except OSError:
+        return False
+    from ..adapters import local
+    home = Path.home().resolve()
+    managed_dirs = [home.joinpath(*parts) for parts in local._WB_HOME_AUTH_DIRS]
+    managed_dirs.append(local._env_dir("LOCALAPPDATA", "AppData", "Local").joinpath(*local._WB_AUTH_DIR))
+    for folder in managed_dirs:
+        try:
+            folder = folder.resolve()
+            if target == folder or folder in target.parents:
+                return False
+        except OSError:
+            continue
+    return True
+
+
 def external_auth_dirs(extra=None) -> list[Path]:
-    """可复用的外部 WorkBuddy 登录态目录：设置 workbuddy_auth_dirs（多个用 ; 分隔）+ 调用方给的目录。"""
+    """可复用的**外部** WorkBuddy 登录态目录：设置 workbuddy_auth_dirs（多个用 ; 分隔）+ 调用方给的目录。
+
+    口径（白名单）：这些目录里读到的都是"外管凭据"——由别的工具（wb2api / 客户端等）持有并续期，
+    aiControl 只能只读复用其 accessToken 做探测 / 非刷新类任务，**绝不**拿来刷新 refreshToken。
+    默认不扫 C:/code/wb2api/auths 之类外部目录；要让 aiControl 扫，须显式设置 workbuddy_auth_dirs，
+    且导入的凭据仍一律标 session_owner=external。
+    """
     raw_dirs = [str(item) for item in (extra or []) if item]
     try:
         from ..services import settings
@@ -549,6 +584,12 @@ def adopt_account(account_id: int, *, source: str | None = None, uid: str | None
     found = read_external_auth(source) if source else find_external_auth(want, dirs)
     if found is None:
         return {"ok": False, "message": "没有找到可复用的外部 WorkBuddy 登录态（检查 --file 或设置 workbuddy_auth_dirs）"}
+    if found.get("accessToken") and found.get("refreshToken"):
+        # 白名单守卫：拟收编的凭据与目标账号现有客户端快照共享 sid/jti 时拒绝（同一份会话两个消费者=互踢）
+        from . import sync
+        if sync.snapshot_guard_conflict("workbuddy_cn", want, found) or sync.snapshot_guard_conflict("workbuddy_intl", want, found):
+            return {"ok": False, "message": "这份外部登录态与客户端快照里的会话是同一份（sid/jti 相同），"
+                                         "写入账号库会两边共用同一条 refreshToken，拒绝导入"}
     if not want:
         want = found["uid"]
     if found["uid"] and want and found["uid"] != want:
@@ -562,7 +603,8 @@ def adopt_account(account_id: int, *, source: str | None = None, uid: str | None
     from ..services import checkin_service as cs
     patch = {"accessToken": found["accessToken"], "refreshToken": found["refreshToken"], "domain": domain,
              "uid": found["uid"] or want, "nickname": found["nickname"], "enterpriseId": found["enterpriseId"],
-             # 标记"从外部工具收编"：续期归外部工具，aiControl 只读复用、不抢轮换（见 externally_managed）
+             # 白名单：外部收编一律 session_owner=external（只读复用、不续期）；同时保留 externalSession 标记
+             "session_owner": "external",
              "externalSession": {"source": Path(found["path"]).name, "adopted_at": db.now()}}
     if found["expiresAt"]:
         patch["expiresAt"] = int(found["expiresAt"])
