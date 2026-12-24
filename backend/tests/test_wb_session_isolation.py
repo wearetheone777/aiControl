@@ -257,6 +257,29 @@ def test_write_snapshot_guard_blocks_sharing_credentials(monkeypatch):
     assert sync.snapshot_guard_conflict("workbuddy_cn", "u1", other) is False
 
 
+def test_api_import_workbuddy_auth_file_is_external_and_not_refreshable(monkeypatch):
+    """POST /api/accounts/import 导本机 WorkBuddy auth 文件：写 session_owner=external，刷新被拒。"""
+    import tempfile
+    from pathlib import Path
+    from starlette.testclient import TestClient
+    from app.main import app
+    token = jwt(sub="u1", sid="sess-import", exp=int(time.time()) + 10 * 86400)
+    refresh = jwt(sub="u1", jti="r-import", exp=int(time.time()) + 30 * 86400)
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "workbuddy-desktop.info"
+        path.write_text(json.dumps({"auth": {"accessToken": token, "refreshToken": refresh,
+                                             "domain": "www.workbuddy.cn", "expiresAt": int((time.time() + 10 * 86400) * 1000)},
+                                    "account": {"uid": "u1"}}), encoding="utf-8")
+        with TestClient(app) as client:
+            reset_data()
+            monkeypatch.setattr(local, "credential_for", lambda platform, src: (json.dumps(local.read_workbuddy(path)), "cn", "wb"))
+            r = client.post("/api/accounts/import", json={"platform": "workbuddy", "source": str(path)}).json()
+            row = db.one("SELECT * FROM accounts WHERE id = ?", (r["id"],))
+            cred = json.loads(security.decrypt(row["credential_ref"]))
+            assert cred["session_owner"] == "external"
+            assert channel_service.refresh_allowed_for(row) is False
+
+
 def test_external_auth_dirs_default_does_not_scan_wb2api(monkeypatch):
     """默认配置不把 C:/code/wb2api/auths 当外部目录；外部目录只读不刷新。"""
     from app.services import settings as st
