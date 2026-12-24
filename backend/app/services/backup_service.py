@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 from datetime import date
 from pathlib import Path
 
@@ -224,12 +225,68 @@ def _decrypt(envelope: dict, passphrase: str) -> dict:
     return payload
 
 
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _check_payload_shape(payload: dict) -> None:
+    """还原前整份校验负载结构：accounts / custom_platforms 的条目必须是对象，settings 必须是对象。
+
+    避免畸形 / 损坏的备份在 preview / import 时对非 dict 条目调 .get() 抛 AttributeError（500），
+    也让 replace 模式在清空任何表之前就因结构不对被挡下（回 422），不会出现"清了一半才崩"。
+    """
+    accounts = payload.get("accounts")
+    if not isinstance(accounts, list) or any(not isinstance(a, dict) for a in accounts):
+        raise BackupError("备份内容不完整：accounts 缺失或含非对象条目")
+    settings_value = payload.get("settings")
+    if settings_value is not None and not isinstance(settings_value, dict):
+        raise BackupError("备份内容不完整：settings 不是对象")
+    custom = payload.get("custom_platforms")
+    if custom is not None and (not isinstance(custom, list) or any(not isinstance(row, dict) for row in custom)):
+        raise BackupError("备份内容不完整：custom_platforms 缺失或含非对象条目")
+
+
+def _valid_setting_value(key: str, value):
+    """按 settings 的口径校验一个来自备份的设置值，返回 (是否合法, 规范化后的值)。
+
+    与 settings.update 同源（RANGES / BOOL_KEYS / TEXT_KEYS / SECRET_KEYS / notify_events），
+    但不合法时只跳过这一项、不中止整份还原——旧版 / 手改 / 跨版本的备份里出现个别坏值不应该
+    放进去污染库（例如 smtp_port="notaport" 会让 settings.public() 的 int() 直接 500）。
+    """
+    if key in st.RANGES:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
+            return False, None
+        low, high = st.RANGES[key]
+        if not low <= int(value) <= high:
+            return False, None
+        return True, int(value)
+    if key in st.BOOL_KEYS:
+        return (True, value) if isinstance(value, bool) else (False, None)
+    if key in st.TEXT_KEYS:
+        if not isinstance(value, str):
+            return False, None
+        if key in ("daily_report_time", "auto_backup_time"):
+            stripped = value.strip()
+            if stripped and not _HHMM_RE.match(stripped):
+                return False, None
+            return True, stripped
+        return True, value
+    if key in st.SECRET_KEYS:
+        return (True, value) if isinstance(value, str) else (False, None)
+    if key == "notify_events":
+        allowed = {group["key"] for group in st.EVENT_GROUPS}
+        if not isinstance(value, list) or any(not isinstance(v, str) or v not in allowed for v in value):
+            return False, None
+        return True, sorted(set(value), key=[group["key"] for group in st.EVENT_GROUPS].index)
+    return False, None
+
+
 def preview(envelope: dict, passphrase: str) -> dict:
     """导入前看清备份里有什么、与本机差多少。只解密比对，不写任何表。"""
     from ..adapters import registry
 
     payload = _auto_payload(envelope) if isinstance(envelope, dict) and envelope.get("mode") == "local_key" \
         else _decrypt(envelope, passphrase)
+    _check_payload_shape(payload)
     accounts = [a for a in payload["accounts"] if a.get("platform") and a.get("alias")]
     known = {(r["platform"], r["alias"]) for r in db.all("SELECT platform, alias FROM accounts")}
     local_platforms = {r["key"] for r in db.all("SELECT key FROM custom_platforms")} | set(registry.PLATFORMS)
@@ -300,6 +357,7 @@ def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
 
 
 def _import_payload(payload: dict, mode: str) -> dict:
+    _check_payload_shape(payload)
     summary = {"mode": mode, "accounts": 0, "accounts_skipped": 0, "proxies": 0, "proxies_skipped": 0,
                "settings": 0, "settings_skipped": 0,
                "custom_platforms": 0, "custom_platforms_skipped": 0, "unreadable": 0,
@@ -398,6 +456,11 @@ def _import_payload(payload: dict, mode: str) -> dict:
         if key not in SETTING_KEYS:
             continue
         if mode == "merge" and key in existing_settings:
+            summary["settings_skipped"] += 1
+            continue
+        # 坏值（类型 / 范围 / 时间格式不对）只跳过这一项，不写进库污染配置（否则 settings.public() 会 500）
+        ok, value = _valid_setting_value(key, value)
+        if not ok:
             summary["settings_skipped"] += 1
             continue
         # 与 settings.update 同一套存法：列里是 JSON，密钥项先解密再重新用本机密钥加密
@@ -615,6 +678,8 @@ def restore_auto(filename: str, mode: str = "replace") -> dict:
         envelope = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise BackupError(f"自动备份读取失败：{e}") from None
+    if not isinstance(envelope, dict):
+        raise BackupError("自动备份内容不是对象，文件可能已损坏")
     if envelope.get("mode") == "local_key":
         payload = _auto_payload(envelope)
         summary = _import_payload(payload, mode)

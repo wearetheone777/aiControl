@@ -203,8 +203,19 @@ def get(key: str):
     return value
 
 
+def _safe_int(value, key: str) -> int:
+    """把设置值转成整数；遇到库里被写坏的脏值（非数字 / bool）回落到该项默认值，不打挂读取接口。"""
+    if isinstance(value, bool):
+        value = None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        default = _DEFAULTS.get(key)
+        return int(default()) if callable(default) else 0
+
+
 def smtp() -> dict:
-    return {"host": get("smtp_host") or "smtp.qq.com", "port": int(get("smtp_port")),
+    return {"host": get("smtp_host") or "smtp.qq.com", "port": _safe_int(get("smtp_port"), "smtp_port"),
             "user": get("smtp_user") or "", "password": get("smtp_password") or "",
             "mail_to": get("mail_to") or ""}
 
@@ -215,11 +226,11 @@ def feishu() -> tuple[str, str]:
 
 def expire_days() -> tuple[int, int]:
     """（预警阈值，紧急阈值），单位天。"""
-    return int(get("expire_warn_days")), int(get("expire_critical_days"))
+    return _safe_int(get("expire_warn_days"), "expire_warn_days"), _safe_int(get("expire_critical_days"), "expire_critical_days")
 
 
 def cred_warn_days() -> int:
-    return int(get("cred_warn_days"))
+    return _safe_int(get("cred_warn_days"), "cred_warn_days")
 
 
 def enabled_events() -> set[str]:
@@ -274,13 +285,13 @@ def public() -> dict:
         "cred_warn_days": cred_warn_days(),
         "daily_report_time": f"{hour:02d}:{minute:02d}",
         "auto_backup_time": str(get("auto_backup_time") or ""),
-        "auto_backup_keep": int(get("auto_backup_keep")),
-        "checkin_jitter_seconds": int(get("checkin_jitter_seconds") or 0),
-        "credential_patrol_hours": int(get("credential_patrol_hours") or 0),
-        "credential_renew_age_days": int(get("credential_renew_age_days") or 15),
-        "credential_refresh_window_days": int(get("credential_refresh_window_days") or 0),
+        "auto_backup_keep": _safe_int(get("auto_backup_keep"), "auto_backup_keep"),
+        "checkin_jitter_seconds": _safe_int(get("checkin_jitter_seconds"), "checkin_jitter_seconds"),
+        "credential_patrol_hours": _safe_int(get("credential_patrol_hours"), "credential_patrol_hours"),
+        "credential_renew_age_days": _safe_int(get("credential_renew_age_days"), "credential_renew_age_days"),
+        "credential_refresh_window_days": _safe_int(get("credential_refresh_window_days"), "credential_refresh_window_days"),
         "workbuddy_auth_dirs": str(get("workbuddy_auth_dirs") or ""),
-        "proxy_group_cooldown_minutes": int(get("proxy_group_cooldown_minutes") or 0),
+        "proxy_group_cooldown_minutes": _safe_int(get("proxy_group_cooldown_minutes"), "proxy_group_cooldown_minutes"),
         "httpdns_enabled": bool(get("httpdns_enabled")),
         "httpdns_endpoint": str(get("httpdns_endpoint") or ""),
         "httpdns_family": str(get("httpdns_family") or "auto"),
