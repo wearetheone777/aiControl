@@ -9,6 +9,7 @@
   python -m app.cli checkin <账号ID>                                 给一个账号签到
   python -m app.cli checkin --all                                    给全部启用中的账号签到
   python -m app.cli doctor [--json]                                  运行环境自检（fail 时退出码非 0）
+  python -m app.cli preflight-multi [--json]                         单模式 → 多用户切换预检（只读，不改库）
   python -m app.cli expiring [--days N] [--json]                     列出即将过期的积分（默认全部，按到期日排序）
   python -m app.cli adopt <账号ID> [--file 文件] [--dir 目录 ...]     把外部工具（如 wb2api）里同一账号还有效的登录态导入账号库与快照
   python -m app.cli names [--platform doubao] [--json]               抓取并保存平台昵称（豆包走账号资料接口）
@@ -97,6 +98,25 @@ def cmd_probe(args) -> int:
     if args.all and args.json:
         emit(results)
     return 0 if all(r.get("ok") for r in results) else 1
+
+
+def cmd_preflight_multi(args) -> int:
+    """单模式 → 多用户切换预检：报告切 multi 后数据归谁、还有哪些孤儿行、切换前必须做什么。
+
+    只读：本命令在 main() 里**跳过 db.init_db()**（那是会跑 migrate 的写入口），模块自己用
+    `mode=ro` 打开数据库；不写 migration-state.json、不写审计、不改 AUTH_MODE。
+    """
+    from .services import multi_switch_preflight as preflight
+    try:
+        report = preflight.report()
+    except FileNotFoundError as e:
+        print(f"找不到数据库：{e}\n用 AICTRL_DATA_DIR 指向要检查的数据目录，或先启动一次服务建库。")
+        return 2
+    if args.json:
+        emit(report)
+    else:
+        print(preflight.render(report))
+    return 0
 
 
 def cmd_doctor(args) -> int:
@@ -213,6 +233,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("doctor", help="运行环境自检")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_doctor)
+    p = sub.add_parser("preflight-multi", help="单模式 → 多用户切换预检（只读）")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(fn=cmd_preflight_multi)
     p = sub.add_parser("adopt", help="导入外部工具里同账号还有效的 WorkBuddy 登录态")
     p.add_argument("account_id", type=int)
     p.add_argument("--file", help="外部登录态文件（wb2api auths JSON / 导出 JSON）；不给就扫 --dir 与 workbuddy_auth_dirs")
@@ -229,7 +252,8 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_names)
 
     args = parser.parse_args(argv)
-    db.init_db()
+    if args.command != "preflight-multi":   # 预检必须纯读：init_db() 会跑 migrate（写库 / 可能回填）
+        db.init_db()
     return args.fn(args)
 
 

@@ -1,0 +1,260 @@
+"""单模式 → 多用户切换预检（只读诊断）。
+
+为什么需要它：线上库长期是 `AUTH_MODE=single`，账号与所有子表行的 `owner_id` 都是 0。
+切到 multi 后这些行会去哪儿、会不会「谁都看不见」、还要先做什么，只能靠人肉推理——
+推错的代价是整库数据看起来消失。这里把答案算成一份可读报告，并且**一行都不写**。
+
+只读保证（三层，缺一不可）：
+  1. `cli.main()` 对这个子命令**跳过 `db.init_db()`**——那会跑 `migrate()`（写库、可能触发回填）；
+  2. 本模块自己用 `file:...?mode=ro` 打开数据库（运行中的 WAL 库可读），关闭时才释放；
+  3. 全程只发 SELECT / PRAGMA table_info：不写 migration-state.json、不写 audit_logs、不改 AUTH_MODE。
+
+结论口径（与 services/auth.py::initialize() 对齐）：
+  · `users` 为空 → `first_admin`：切 multi 后首次初始化创建的管理员会收走**全部** owner_id=0 行
+    （settings 里设备/网关共享的全局键除外）；
+  · `users` 非空但仍有 owner_id=0 行 → `blocked`：`initialize()` 只认空 users 表（409），
+    这批行不会被自动收走，普通用户按自己的 owner 过滤谁也看不到，只有管理员（owner=None）看得见；
+  · 全部已有归属 → `none`。
+"""
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from .. import config, db
+
+# 四张「已由 migrate 回填」的表（与 db._BACKFILL_TABLES 同口径，这里显式列出：报告要能解释分解）
+BACKFILL_TABLES = ("point_expiries", "balance_snapshots", "balance_samples", "account_profiles")
+
+
+def _connect() -> sqlite3.Connection:
+    """只读连接：`mode=ro` 下 SQLite 拒绝一切写语句，比「我保证只用 SELECT」更硬。"""
+    path = Path(config.DB_PATH)
+    if not path.exists():
+        raise FileNotFoundError(str(path))
+    conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _rows(c: sqlite3.Connection, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+    return c.execute(sql, params).fetchall()
+
+
+def _tables(c: sqlite3.Connection) -> set[str]:
+    return {row["name"] for row in _rows(c, "SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _columns(c: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in _rows(c, f"PRAGMA table_info({table})")}
+
+
+def _count(c: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
+    row = c.execute(sql, params).fetchone()
+    return int(row[0] or 0) if row is not None else 0
+
+
+def _users(c: sqlite3.Connection, tables: set[str]) -> list[dict]:
+    if "users" not in tables:
+        return []
+    return [{"id": int(row["id"]), "username": str(row["username"] or ""), "role": str(row["role"] or ""),
+             "owner_id": int(row["owner_id"] or 0), "disabled": int(row["disabled"] or 0)}
+            for row in _rows(c, "SELECT id, username, role, owner_id, disabled FROM users ORDER BY id")]
+
+
+def _accounts(c: sqlite3.Connection, tables: set[str]) -> dict:
+    out = {"total": 0, "unowned": 0, "deleted": 0, "by_owner": []}
+    if "accounts" not in tables:
+        return out
+    rows = _rows(c, "SELECT owner_id, status, COUNT(*) AS n FROM accounts GROUP BY owner_id, status")
+    by_owner: dict[int, int] = {}
+    for row in rows:
+        owner, count = int(row["owner_id"] or 0), int(row["n"])
+        out["total"] += count
+        if owner == 0:
+            out["unowned"] += count
+        if str(row["status"] or "") == "deleted":
+            out["deleted"] += count
+        by_owner[owner] = by_owner.get(owner, 0) + count
+    out["by_owner"] = [{"owner_id": owner, "count": by_owner[owner]} for owner in sorted(by_owner)]
+    return out
+
+
+def _owned_tables(c: sqlite3.Connection, tables: set[str]) -> list[dict]:
+    """逐张归属表：总行数、owner_id=0 行数、账外引用（account_id / owner_id 指向已删对象）。"""
+    out = []
+    has_accounts = "accounts" in tables
+    has_users = "users" in tables
+    for table in sorted(db.OWNED_TABLES):
+        if table not in tables:
+            continue
+        columns = _columns(c, table)
+        info = {"table": table, "rows": _count(c, f"SELECT COUNT(*) FROM {table}"),
+                "owner_zero": None, "orphan_account": None, "orphan_owner": None}
+        if "owner_id" in columns:
+            info["owner_zero"] = _count(c, f"SELECT COUNT(*) FROM {table} WHERE owner_id = 0")
+            if has_users:
+                info["orphan_owner"] = _count(
+                    c, f"SELECT COUNT(*) FROM {table} WHERE owner_id != 0 "
+                       f"AND owner_id NOT IN (SELECT id FROM users)")
+        if "account_id" in columns and has_accounts:
+            info["orphan_account"] = _count(
+                c, f"SELECT COUNT(*) FROM {table} WHERE account_id IS NOT NULL "
+                   f"AND account_id NOT IN (SELECT id FROM accounts)")
+        out.append(info)
+    return out
+
+
+def _backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
+    """四张回填表的存量分解，口径与 db.legacy_backfill_pending() 一致（这里自己算，避免依赖可写连接）。"""
+    owners = {int(row["id"]): int(row["owner_id"] or 0)
+              for row in _rows(c, "SELECT id, owner_id FROM accounts")} if "accounts" in tables else {}
+    detail: dict[str, int] = {}
+    no_account = no_owner = 0
+    for table in BACKFILL_TABLES:
+        if table not in tables or "account_id" not in _columns(c, table):
+            continue
+        rows = _rows(c, f"SELECT account_id FROM {table} WHERE owner_id = 0")
+        detail[table] = len(rows)
+        for row in rows:
+            owner = owners.get(int(row["account_id"] or 0))
+            if owner is None:
+                no_account += 1
+            elif owner == 0:
+                no_owner += 1
+    return {"tables": detail, "no_account": no_account, "no_owner": no_owner, "total": sum(detail.values())}
+
+
+def _steps(mode: str, accounts: dict, report_rows: int) -> list[str]:
+    steps = ["先备份数据目录里的 aicontrol.db、.secret.key 与 migration-state.json（最好先停服务，避免 WAL 没落盘）"]
+    if mode == "first_admin":
+        steps.append("设置 AUTH_MODE=multi 后马上完成首次管理员初始化（对外监听时先用 AICTRL_SETUP_TOKEN 兜住）："
+                     "这一步会把库里全部 owner_id=0 的行（本次 %d 行）归给该管理员——所以要先想清楚谁是首个管理员"
+                     % report_rows)
+    elif mode == "blocked":
+        steps.append("库里已有用户，首次初始化不会再执行（409）：先给 %d 个无主账号定 owner_id，"
+                     "并把它们的子表行（签到记录 / 积分流水 / 到期 / 快照 / 通知）一并改成同一归属" % accounts["unowned"])
+    steps.append("切换后先跑一次 python -m app.cli preflight-multi：accounts 的 owner_id=0 应为 0，"
+                 "四张回填表与其余归属表的 owner_id=0 也要清零")
+    steps.append("按用户逐个核对面板读数：到期合计 / 余额天数 / 近 30 天采样 / 客户端绑定，四项都要对得上再放行")
+    steps.append("给多用户分账号时注意：只改 accounts.owner_id 不会带着子表行走，"
+                 "checkin_records / point_ledgers / point_expiries / balance_* / account_profiles / notifications "
+                 "要按账号一起改归属，否则用户看不到自己的历史")
+    return steps
+
+
+def _risks(mode: str, accounts: dict, owned: list[dict], backfill: dict) -> list[str]:
+    risks: list[str] = []
+    if mode == "first_admin":
+        risks.append("首个管理员会一次性收走全部 %d 行 owner_id=0 的数据（含 %d 个账号）："
+                     "切完再把账号分给别的用户时，只能手工改归属，且 accounts 与各子表要一起改"
+                     % (sum(item["owner_zero"] or 0 for item in owned), accounts["unowned"]))
+    if mode == "blocked":
+        risks.append("严重：%d 个账号自身 owner_id=0，而 initialize() 已不能执行——切 multi 后任何普通用户都看不到"
+                     "这些账号的数据，只有管理员能操作" % accounts["unowned"])
+    zero_by_table = {item["table"]: item["owner_zero"] for item in owned if item["owner_zero"]}
+    invisible = {name: n for name, n in zero_by_table.items() if name not in BACKFILL_TABLES}
+    if invisible and mode != "first_admin":
+        detail = "、".join(f"{name} {n}" for name, n in sorted(invisible.items()))
+        risks.append(f"这些表不在 migrate 的回填范围，切 multi 后普通用户看不到：{detail}")
+    if zero_by_table.get("point_ledgers"):
+        risks.append("积分流水（%d 行）无主时，用户面板的余额基准会断：切 multi 后第一次记账会按空基准补 adjust，"
+                     "把差额记成凭空增减" % zero_by_table["point_ledgers"])
+    if zero_by_table.get("notifications"):
+        risks.append("通知记录（%d 行）不建议回填：系统广播 / 日报是每人一份，塞给某个用户会把别人的账号事件放到他眼前；"
+                     "切换前先导出留档即可" % zero_by_table["notifications"])
+    orphan_account = sum(item["orphan_account"] or 0 for item in owned)
+    orphan_owner = sum(item["orphan_owner"] or 0 for item in owned)
+    if orphan_account:
+        risks.append(f"有 {orphan_account} 行子表记录的 account_id 指向已不存在的账号，切 multi 后无人能认领，先清理")
+    if orphan_owner:
+        risks.append(f"有 {orphan_owner} 行记录的 owner_id 指向已不存在的用户（孤儿行），先清理或转归属")
+    if backfill["no_account"]:
+        risks.append(f"四张回填表里有 {backfill['no_account']} 行的账号已被删，回填永远跳过它们，只能手工处理")
+    return risks
+
+
+def report() -> dict:
+    """当前库的切换预检报告（只读）。数据库文件不存在时抛 FileNotFoundError。"""
+    conn = _connect()
+    try:
+        tables = _tables(conn)
+        users = _users(conn, tables)
+        accounts = _accounts(conn, tables)
+        owned = _owned_tables(conn, tables)
+        backfill = _backfill(conn, tables)
+        enabled_admins = [user for user in users if user["role"] == "admin" and not user["disabled"]]
+        first_admin = enabled_admins[0]["id"] if enabled_admins else None
+        zero_by_table = {item["table"]: item["owner_zero"] or 0 for item in owned}
+        total_zero = sum(zero_by_table.values())
+        if not users:
+            mode = "first_admin"
+        elif total_zero:
+            mode = "blocked"
+        else:
+            mode = "none"
+        return {
+            "generated_at": db.now(),
+            "auth_mode": config.AUTH_MODE,
+            "db_path": str(config.DB_PATH),
+            "users": {"total": len(users), "admins": len(enabled_admins), "first_admin_id": first_admin},
+            "accounts": accounts,
+            "adoption": {"mode": mode, "target": first_admin, "rows": total_zero,
+                         "tables": {name: count for name, count in zero_by_table.items() if count}},
+            "owned_tables": owned,
+            "backfill": backfill,
+            "steps": _steps(mode, accounts, total_zero),
+            "risks": _risks(mode, accounts, owned, backfill),
+        }
+    finally:
+        conn.close()
+
+
+_ADOPTION_TEXT = {
+    "first_admin": "首个管理员创建时一次性收走（services/auth.py::initialize()）",
+    "blocked": "不会被自动收走（users 表非空，initialize() 不会再执行）——普通用户看不到，只有管理员看得见",
+    "none": "全部已有归属，切换不影响可见性",
+}
+
+
+def render(rep: dict) -> str:
+    """把报告排成人能直接读的文本（CLI 用）。"""
+    lines = ["aiControl 切换预检：单模式 → 多用户", f"生成时间：{rep['generated_at']}",
+             f"数据库：{rep['db_path']}", f"当前鉴权模式：{rep['auth_mode']}",
+             f"已有用户：{rep['users']['total']} 个（管理员 {rep['users']['admins']}）", "", "一、账号"]
+    accounts = rep["accounts"]
+    lines.append(f"  {accounts['total']} 个账号（含回收站 {accounts['deleted']} 个），"
+                 f"其中 {accounts['unowned']} 个 owner_id=0（无主）")
+    if accounts["by_owner"]:
+        lines.append("  按 owner 分布：" + "、".join(f"{item['owner_id']} → {item['count']}"
+                                                for item in accounts["by_owner"]))
+    lines += ["", "二、切到 multi 后这批数据归谁",
+              f"  预判：{_ADOPTION_TEXT[rep['adoption']['mode']]}"]
+    if rep["adoption"]["target"] is not None:
+        lines.append(f"  目标管理员 id：{rep['adoption']['target']}")
+    if rep["adoption"]["rows"]:
+        detail = "、".join(f"{name} {count}" for name, count in
+                           sorted(rep["adoption"]["tables"].items(), key=lambda kv: (-kv[1], kv[0])))
+        lines.append(f"  owner_id=0 的行：{rep['adoption']['rows']} 行（{detail}）")
+    else:
+        lines.append("  owner_id=0 的行：0 行")
+    backfill = rep["backfill"]
+    lines += ["", "三、四张回填表的存量分解"]
+    if backfill["total"]:
+        lines.append("  " + "、".join(f"{name} {count}" for name, count in backfill["tables"].items() if count)
+                     + f"；账号已删 {backfill['no_account']} / 账号仍无主 {backfill['no_owner']}")
+    else:
+        lines.append("  四张回填表没有 owner_id=0 的行")
+    lines += ["", "四、孤儿行"]
+    orphan_account = sum(item["orphan_account"] or 0 for item in rep["owned_tables"])
+    orphan_owner = sum(item["orphan_owner"] or 0 for item in rep["owned_tables"])
+    lines.append(f"  account_id 指向已删账号：{orphan_account} 行")
+    lines.append(f"  owner_id 指向已删用户：{orphan_owner} 行")
+    zeros = [f"{item['table']} {item['owner_zero']}" for item in rep["owned_tables"] if item["owner_zero"]]
+    lines.append("  owner_id=0 分布：" + ("、".join(zeros) if zeros else "无"))
+    lines += ["", "五、切换前必做（按顺序）"]
+    lines += [f"  {index}. {step}" for index, step in enumerate(rep["steps"], start=1)]
+    lines += ["", "六、风险提示"]
+    lines += [f"  · {risk}" for risk in rep["risks"]] or ["  · 没发现阻断项"]
+    lines += ["", "结论：本报告只读生成，没有改动数据库、没有改变 AUTH_MODE。"]
+    return "\n".join(lines)
