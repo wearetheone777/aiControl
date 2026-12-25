@@ -20,9 +20,9 @@ import time
 import urllib.parse
 
 from . import refresh_guard
-from .base import AdapterResult
+from .base import AdapterResult, write_result_unknown
 from .credentials import CredentialError, pick, timestamp
-from .http import HttpAdapter, Reply
+from .http import HttpAdapter, NetworkError, Reply
 
 SIGNIN_PATH = "/minimax-cloud/api/v1/signin"
 # 积分余额相关（2026-12-22 本机真实登录态实测）：会员摘要给总余额，明细接口给逐笔积分包（含到期时间）
@@ -310,16 +310,40 @@ class MiniMaxAdapter(HttpAdapter):
         return True
 
     def _request_checked(self, method: str, path: str, body: dict | None = None,
-                         params: dict | None = None) -> tuple[Reply, AdapterResult | None]:
-        """发一个签名请求；401 且续期成功时重发一次。返回 (reply, 失败结果或 None)。"""
-        reply = self._signed(method, path, body, params)
-        if reply.status == 401 and self._sync_from_client():
-            reply = self._signed(method, path, body, params)      # 客户端已经自己续过期：用它的新令牌重试
-        if reply.status == 401 and self.refresh_token and self._refresh():
+                         params: dict | None = None, *, write: bool = False) -> tuple[Reply, AdapterResult | None]:
+        """发一个签名请求；只读 GET/HEAD 401 续期后重试，写请求（POST）401 只续期不重发。
+
+        write=True 表示会改变平台状态的写请求：5xx / 网络不确定时返回 write_result_unknown，
+        不自动重试（平台侧可能已处理成功）。返回 (reply, 失败结果或 None)。
+        """
+        read_only = method.upper() in ("GET", "HEAD")
+        try:
             reply = self._signed(method, path, body, params)
+        except NetworkError as e:
+            if write:
+                return None, write_result_unknown("MiniMax 签到", writes=1,
+                                                  detail={"network_error": str(e)[:120]})
+            raise
+        if read_only:
+            if reply.status == 401 and self._sync_from_client():
+                reply = self._signed(method, path, body, params)      # 客户端已经自己续过期：用它的新令牌重试
+            if reply.status == 401 and self.refresh_token and self._refresh():
+                reply = self._signed(method, path, body, params)
+        elif reply.status == 401:
+            # 写请求已经发出：只续期并带回新凭据，不自动重发（避免重复领取）
+            refreshed = self._sync_from_client()
+            if not refreshed and self.refresh_token:
+                refreshed = self._refresh()
+            if refreshed:
+                return reply, AdapterResult(
+                    result="cooldown", code="auth_refreshed", retry_after=300,
+                    message="签到请求被鉴权拒绝，已续期凭据但未自动重发写请求（避免重复领取），稍后自动复核")
         if reply.status == 401:
             return reply, AdapterResult(result="no_session", session_valid=False, code="401",
                                         message=self._lost_message("MiniMax 登录态失效"))
+        if write and reply.status >= 500:
+            return reply, write_result_unknown("MiniMax 签到", writes=1, detail={"http_status": reply.status},
+                                               reason=f"HTTP {reply.status}")
         code = _base_code(reply)
         if code is not None and code != 0 and not _data(reply):
             message = _base_message(reply) or f"业务码 {code}"
@@ -385,7 +409,7 @@ class MiniMaxAdapter(HttpAdapter):
             return AdapterResult(result="failed", code="not_claimable", message="今天没有可领取的签到奖励")
         if self.dry_run:
             return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起领取")
-        reply, failed = self._request_checked("POST", SIGNIN_PATH + "/claim", {})
+        reply, failed = self._request_checked("POST", SIGNIN_PATH + "/claim", {}, write=True)
         if failed:
             return failed
         data = _data(reply)

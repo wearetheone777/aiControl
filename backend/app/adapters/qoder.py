@@ -20,9 +20,9 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from . import refresh_guard
-from .base import AdapterResult
+from .base import AdapterResult, write_result_unknown
 from .credentials import CredentialError, expiry_detail, jwt_exp, pick, timestamp
-from .http import HttpAdapter
+from .http import HttpAdapter, NetworkError
 
 BASE_URLS = {"cn": "https://openapi.qoder.com.cn", "intl": "https://openapi.qoder.sh"}
 CAMPAIGNS_PATH = "/sash/api/v1/me/campaigns"
@@ -179,6 +179,10 @@ class QoderAdapter(HttpAdapter):
                           {"personal_token": self.token})
         token = pick(reply.dict, "token", "accessToken")
         if reply.ok and token:
+            new_pat = pick(reply.dict, "personal_token", "personalToken")
+            if new_pat and str(new_pat).strip():
+                self.token = str(new_pat).strip()
+                self.pat = self.token.startswith(PAT_PREFIX)
             self.job_token = token
             self.job_expires_at = jwt_exp(token) or timestamp(reply.dict.get("expires_at"))
             self.auth_token = token
@@ -331,16 +335,43 @@ class QoderAdapter(HttpAdapter):
             if not _SAFE_ID.match(campaign_id):
                 failures.append(f"{key}: 活动 ID 格式异常")
                 continue
-            reply = self.send("POST", f"{self.base}{CAMPAIGNS_PATH}/{campaign_id}/claim", self._headers())
-            if reply.status == 401 and self.pat:
-                self.job_token = ""
-                if self._exchange_pat() is None:
-                    reply = self.send("POST", f"{self.base}{CAMPAIGNS_PATH}/{campaign_id}/claim", self._headers())
-            if reply.status in (401, 403):
+            claim_url = f"{self.base}{CAMPAIGNS_PATH}/{campaign_id}/claim"
+            base_detail = {"campaigns": list(keys), "failures": list(failures), "campaign": key}
+            try:
+                reply = self.send("POST", claim_url, self._headers())
+            except NetworkError as e:
+                return write_result_unknown("Qoder 领取", writes=1,
+                                            detail={**base_detail, "network_error": str(e)[:120]})
+            if reply.status == 401:
+                # 写请求已经发出：只续期 / 重兑换，不重发 claim（避免重复领取）
+                if self.pat:
+                    self.job_token = ""
+                    failure = self._exchange_pat()
+                    if failure is None:
+                        self.credential_update = {**self.credential_update, "token": self.token,
+                                                  "jobToken": self.job_token}
+                        if self.job_expires_at:
+                            self.credential_update["jobExpiresAt"] = int(self.job_expires_at)
+                        return AdapterResult(
+                            result="cooldown", code="auth_refreshed", retry_after=300,
+                            message="领取请求被鉴权拒绝，已重新兑换 PAT job token，但未自动重发领取请求（避免重复领取），稍后自动复核",
+                            detail=base_detail)
+                    return failure
+                if self.refresh_token and self.allow_refresh and self._refresh():
+                    return AdapterResult(
+                        result="cooldown", code="auth_refreshed", retry_after=300,
+                        message="领取请求被鉴权拒绝，已续期凭据但未自动重发领取请求（避免重复领取），稍后自动复核",
+                        detail=base_detail)
                 return self._auth_error(reply)
-            if reply.status == 429 or reply.status >= 500:
+            if reply.status == 403:
+                return self._auth_error(reply)
+            if reply.status == 429:
                 failures.append(f"{key}: HTTP {reply.status}")
                 continue
+            if reply.status >= 500:
+                return write_result_unknown("Qoder 领取", writes=1,
+                                            detail={**base_detail, "http_status": reply.status},
+                                            reason=f"HTTP {reply.status}")
             if reply.ok and not isinstance(reply.body, dict):
                 failures.append(f"{key}: 响应不是 JSON 对象（可能是错误页）")
                 continue
@@ -386,7 +417,10 @@ class QoderAdapter(HttpAdapter):
             if self.dry_run:
                 amount = int(round(sum(_amount(c) for c in picked["todo"])))
                 return AdapterResult(result="dry_run", message=f"dry_run：可领取 {amount} Credits，未发起领取")
-            return self._with_balance(self._claim_all(picked["todo"]))
+            claimed = self._claim_all(picked["todo"])
+            if claimed.code == "auth_refreshed":
+                return claimed          # 写请求已发出：已续期 / 重兑换，不再补余额
+            return self._with_balance(claimed)
         if picked["claimed"]:
             return self._with_balance(AdapterResult(result="already", message="今日已领取 Credits"))
         return self._nothing_to_claim(picked)

@@ -27,9 +27,11 @@ SETTLED_RESULTS = (*TERMINAL_RESULTS, UNSUPPORTED)
 # 末尾几个是客户端通道的：没装客户端、宿主不支持、通道被关、客户端里登录的不是这个账号
 # 当天不自动重试的失败码：凭据/配置问题，以及豆包 710010702（裸接口被风控拒绝；
 # 反复重试可能让会话被平台降权，见 docs/REAL-WORLD-VERIFICATION.md）
+# 写请求已发出但没拿到可确认结果（超时 / 连接重置 / 5xx）：结果未知，当天补跑不再自动重发
+WRITE_UNKNOWN_CODE = "write_result_unknown"
 NO_RETRY_CODES = ("no_credential", "unimplemented", "intl", "client_missing", "unsupported_host", "channel_disabled",
                   "channel_unsupported", "client_account_mismatch", "client_account_menu", "client_account_missing",
-                  "client_switch_failed", "710010702")
+                  "client_switch_failed", "710010702", WRITE_UNKNOWN_CODE)
 
 
 def retryable(result: str, code: str = "") -> bool:
@@ -60,6 +62,22 @@ class AdapterResult:
     checkin_after: str = ""
     writes: int = 0                 # 本次调用发出的写请求数（会改变平台状态的那一类），成长中心的每日上限按它累计
     needs_browser: bool = False     # HTTP 通道判断"改走浏览器还有戏"（§3.7 三种条件），runner/通道链据此启用兜底
+
+
+def write_result_unknown(what: str, *, writes: int = 0, detail: dict | None = None,
+                         reason: str = "") -> AdapterResult:
+    """写请求已发出但没拿到可确认结果（超时 / 连接重置 / 5xx）的统一结果。
+
+    平台侧可能已经处理成功（领取成功但响应丢失）：结果未知，请到平台确认后再决定是否重试。
+    code 进 NO_RETRY_CODES，runner 的补跑阶梯当天不会自动重发这次写请求。
+    """
+    why = reason or "网络超时 / 连接中断 / 服务端 5xx"
+    out = {"write_result": "unknown", "confirm_required": True}
+    if detail:
+        out.update(detail)
+    return AdapterResult(
+        result="failed", code=WRITE_UNKNOWN_CODE, writes=writes, detail=out,
+        message=f"{what}请求已发出，但没拿到可确认的结果（{why}）：结果未知，请到平台确认后再决定是否重试；本工具不会自动重发写请求")
 
 
 # ---- 成长中心 ----
