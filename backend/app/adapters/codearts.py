@@ -23,7 +23,7 @@ import json
 import time
 import uuid
 
-from .base import AdapterResult
+from .base import AdapterResult, write_result_unknown
 from .credentials import CredentialError, pick, timestamp
 from .http import HttpAdapter, NetworkError, Reply
 from . import huawei_oauth as ho
@@ -534,9 +534,16 @@ class CodeArtsAdapter(HttpAdapter):
             if status == "ELIGIBLE":
                 if self.dry_run:
                     return AdapterResult(result="dry_run", message="dry_run：今日有可领活动，未发起领取")
+                # 幂等键按「账号 + 当天 + 活动」稳定：同一请求 401 刷新重试、跨轮重放都复用同一个 key，
+                # 平台凭它去重（不能把毫秒时间戳拼进去，否则每次自动补跑都变成新请求）
                 body = {"campaignId": cid, "channel": "IDE",
-                        "idempotentKey": _idempotent_key(uid, int(time.time() * 1000))}
-                reply = self._request_signed("POST", OPS_CLAIM_PATH, body=body)
+                        "idempotentKey": _idempotent_key(uid, int(time.strftime("%Y%m%d")))}
+                try:
+                    reply = self._request_signed("POST", OPS_CLAIM_PATH, body=body)
+                except NetworkError as e:
+                    return write_result_unknown("CodeArts 领取", writes=self._writes + 1,
+                                                detail={"network_error": str(e)[:120], "campaign": cid,
+                                                        "idempotent_key": body["idempotentKey"]})
                 if self._auth_failed(reply):
                     return AdapterResult(result="no_session", session_valid=False, code="401", writes=self._writes + 1,
                                          message=f"AK/SK 鉴权失败（claim HTTP {reply.status}）")
@@ -545,9 +552,10 @@ class CodeArtsAdapter(HttpAdapter):
                                               message="上游限流（claim HTTP 429），稍后自动重试")
                     continue
                 if reply.status >= 500:
-                    last_fail = AdapterResult(result="cooldown", code=str(reply.status), retry_after=300,
-                                              message=f"claim 服务端错误（HTTP {reply.status}），稍后自动重试")
-                    continue
+                    return write_result_unknown("CodeArts 领取", writes=self._writes + 1,
+                                                detail={"http_status": reply.status, "campaign": cid,
+                                                        "idempotent_key": body["idempotentKey"]},
+                                                reason=f"HTTP {reply.status}")
                 self._writes += 1
                 code = _envelope_code(reply.dict)
                 if reply.status >= 400:

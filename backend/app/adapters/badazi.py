@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from .. import config
-from .base import AdapterResult
+from .base import AdapterResult, write_result_unknown
 from .credentials import CredentialError, pick
 from .http import HttpAdapter, NetworkError
 from . import local
@@ -570,8 +570,8 @@ class DumateAdapter(HttpAdapter):
             reply = self.send("POST", API_BASE + LOTTERY_DRAW_PATH, headers,
                               {"x-bce-request-id": request_id, "request_id": request_id, "source": "pc"})
         except NetworkError as e:
-            return AdapterResult(result="cooldown", code="network", retry_after=300, writes=1,
-                                 message=f"网络不可达，稍后自动重试（{e}）")
+            return write_result_unknown("百度搭子抽奖", writes=1,
+                                        detail={"request_id": request_id, "network_error": str(e)[:120]})
         if self._session_invalid(reply):
             return AdapterResult(result="no_session", session_valid=False, code=str(reply.status),
                                  message="登录态已失效，请重新登录百度搭子桌面端")
@@ -584,8 +584,10 @@ class DumateAdapter(HttpAdapter):
                 return AdapterResult(result="cooldown", code="429", retry_after=60, writes=1,
                                      message=f"抽奖被限流：{message}")
             if reply.status >= 500:
-                return AdapterResult(result="cooldown", code=str(reply.status), retry_after=300, writes=1,
-                                     message=f"抽奖服务异常（HTTP {reply.status}）：{message}")
+                return write_result_unknown("百度搭子抽奖", writes=1,
+                                            detail={"request_id": request_id, "http_status": reply.status,
+                                                    "platform_message": message[:120]},
+                                            reason=f"HTTP {reply.status}")
             return AdapterResult(result="failed", code=str(reply.status), writes=1,
                                  message=f"抽奖失败（HTTP {reply.status}）：{message}")
         data = self._result_of(reply)

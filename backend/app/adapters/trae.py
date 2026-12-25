@@ -31,9 +31,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from .. import config
 from . import entries, refresh_guard
-from .base import AdapterResult
+from .base import AdapterResult, write_result_unknown
 from .credentials import CredentialError, expiry_detail, jwt_exp, jwt_uid, pick
-from .http import HttpAdapter
+from .http import HttpAdapter, NetworkError
 
 HOST = "https://api.trae.cn"
 STATUS_PATH = "/trae/api/v2/ug/checkin_credits/status"
@@ -570,7 +570,13 @@ class TraeAdapter(HttpAdapter):
         if self.dry_run:
             return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起领取")
 
-        reply = self.send("POST", self.host + CLAIM_PATH, self._headers(), {})
+        try:
+            reply = self.send("POST", self.host + CLAIM_PATH, self._headers(), {})
+        except NetworkError as e:
+            return write_result_unknown("Trae 领取", writes=1, detail={"network_error": str(e)[:120]})
+        if reply.status >= 500:
+            return write_result_unknown("Trae 领取", writes=1, detail={"http_status": reply.status},
+                                        reason=f"HTTP {reply.status}")
         code = _biz_code(reply.dict)
         if reply.status in (401, 403) or code in AUTH_FAIL_CODES:
             if self._refresh():

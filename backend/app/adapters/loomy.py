@@ -34,9 +34,9 @@ import math
 from datetime import date
 
 from .. import config
-from .base import AdapterResult
+from .base import WRITE_UNKNOWN_CODE, AdapterResult, write_result_unknown
 from .credentials import CredentialError, pick
-from .http import HttpAdapter, _NO_BODY
+from .http import HttpAdapter, NetworkError, _NO_BODY
 
 WORKSPACE = "https://loomy.xunfei.cn/api/workspace"
 POINTS_BASE = "https://loomyad.xunfei.cn"
@@ -186,8 +186,18 @@ class LoomyAdapter(HttpAdapter):
     def _call(self, path: str, method: str = "GET", body=None):
         """调 Workspace 接口 → (data | None, 错误结果 | None, server_code)。"""
         has_body = body is not None
-        reply = self.send(method, self.workspace + path, self._headers(has_body),
-                          body if has_body else _NO_BODY)
+        read_only = method.upper() in ("GET", "HEAD")
+        try:
+            reply = self.send(method, self.workspace + path, self._headers(has_body),
+                              body if has_body else _NO_BODY)
+        except NetworkError as e:
+            if read_only:
+                raise
+            return None, write_result_unknown("Loomy 签到", writes=1,
+                                              detail={"network_error": str(e)[:120]}), WRITE_UNKNOWN_CODE
+        if not read_only and reply.status >= 500:
+            return None, write_result_unknown("Loomy 签到", writes=1, detail={"http_status": reply.status},
+                                              reason=f"HTTP {reply.status}"), WRITE_UNKNOWN_CODE
         payload = reply.dict
         code = str(payload.get("code") or "")
         if reply.status == 401 or code in ("UNAUTHENTICATED", "100002"):

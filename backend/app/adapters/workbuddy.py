@@ -31,7 +31,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from ..channels import keys
 from . import entries, refresh_guard
-from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult
+from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult, write_result_unknown
 from .credentials import (CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick,
                           session_owner_allows_refresh, session_owner_of, timestamp)
 from .http import _NO_BODY, HttpAdapter, NetworkError, Reply, dig
@@ -522,11 +522,14 @@ class WorkBuddyAdapter(HttpAdapter):
         if self.dry_run:
             return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起领取")
 
-        reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
-        blocked = refusal_kind(reply)
-        if not blocked and reply.status in (401, 403) and self._sync_from_client():
+        try:
             reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
             blocked = refusal_kind(reply)
+            if not blocked and reply.status in (401, 403) and self._sync_from_client():
+                reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
+                blocked = refusal_kind(reply)
+        except NetworkError as e:
+            return write_result_unknown("WorkBuddy 签到领取", writes=1, detail={"network_error": str(e)[:120]})
         if blocked:
             # 渠道拦截、账号受限都早于"登录失效"判断：它们续期也救不回来，也不该把账号标成过期
             return refused(blocked)
@@ -541,8 +544,8 @@ class WorkBuddyAdapter(HttpAdapter):
             return AdapterResult(result="cooldown", code=str(reply.business_code() or reply.status), retry_after=60,
                                  message="领取正在处理中，稍后回查确认" if in_flight else "请求过于频繁（429），稍后自动重试")
         if reply.status >= 500:
-            return AdapterResult(result="cooldown", code=str(reply.status), retry_after=300,
-                                 message=f"服务端异常（HTTP {reply.status}），稍后自动重试")
+            return write_result_unknown("WorkBuddy 签到领取", writes=1, detail={"http_status": reply.status},
+                                        reason=f"HTTP {reply.status}")
         if not reply.business_ok():
             message = str(reply.dig("msg") or reply.dict.get("message") or "").strip()
             if _ALREADY_MESSAGE.match(message):

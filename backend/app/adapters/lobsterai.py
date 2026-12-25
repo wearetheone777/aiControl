@@ -11,12 +11,13 @@ accessToken 是约 30 天有效的 JWT；距过期不足 7 天时用 refreshToke
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 import uuid
 from urllib.parse import quote
 
-from .base import AdapterResult
+from .base import AdapterResult, write_result_unknown
 from .credentials import CredentialError, expiry_detail, jwt_exp, nested, pick
 from .http import NETWORK_RETRY_AFTER, HttpAdapter, NetworkError, Reply
 
@@ -156,8 +157,14 @@ class LobsterAiAdapter(HttpAdapter):
         return self.send(method, HOST + path, self._headers(), json_body=body)
 
     def _call(self, what: str, method: str, path: str, body: dict | None = None) -> dict:
-        """统一出口：只读请求鉴权失败可续期重试；写请求已发出不重发；其余失败带着翻好的结果冒泡。"""
-        reply = self._request(method, path, body)
+        """统一出口：只读请求鉴权失败可续期重试；写请求已发出不重发；写请求网络不确定返回结果未知。"""
+        read_only = method.upper() in ("GET", "HEAD")
+        try:
+            reply = self._request(method, path, body)
+        except NetworkError as e:
+            if read_only:
+                raise
+            raise _ApiFailure(write_result_unknown(what, writes=1, detail={"network_error": str(e)[:120]}))
         if reply.status in (401, 403):
             refreshed = self._refresh()
             if refreshed and method.upper() in ("GET", "HEAD"):
@@ -169,10 +176,17 @@ class LobsterAiAdapter(HttpAdapter):
                     message=f"{what}请求被鉴权拒绝，已续期凭据但未自动重发写请求（避免重复提交），稍后由补跑复核"))
         if reply.status in (401, 403):
             raise _ApiFailure(self._no_session(reply.status, what))
-        if reply.status == 429 or reply.status >= 500:
+        if reply.status == 429:
             raise _ApiFailure(AdapterResult(
                 result="cooldown", code=str(reply.status), retry_after=NETWORK_RETRY_AFTER,
-                message=f"{what}被限流或服务端异常（HTTP {reply.status}），稍后自动重试"))
+                message=f"{what}被限流（HTTP {reply.status}），稍后自动重试"))
+        if reply.status >= 500:
+            if read_only:
+                raise _ApiFailure(AdapterResult(
+                    result="cooldown", code=str(reply.status), retry_after=NETWORK_RETRY_AFTER,
+                    message=f"{what}服务端异常（HTTP {reply.status}），稍后自动重试"))
+            raise _ApiFailure(write_result_unknown(what, writes=1, detail={"http_status": reply.status},
+                                                   reason=f"HTTP {reply.status}"))
         if not reply.ok:
             raise _ApiFailure(AdapterResult(result="failed", code=str(reply.status),
                                             message=f"{what}失败（HTTP {reply.status}：{reply.error()}）"))
@@ -312,9 +326,12 @@ class LobsterAiAdapter(HttpAdapter):
             return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起签到")
 
         path = f"/api/client-activities/{quote(act.code, safe='')}/actions/check_in"
+        day = time.strftime("%Y-%m-%d")
+        who = hashlib.sha256(self.credential.encode("utf-8")).hexdigest()[:16]
+        idem = str(uuid.uuid5(uuid.NAMESPACE_URL, f"aicontrol:lobsterai:{who}:{day}:{act.code}"))
         try:
             data = self._call("签到", "POST", path, {"configRevision": act.revision,
-                                                     "idempotencyKey": str(uuid.uuid4()), "payload": {}})
+                                                     "idempotencyKey": idem, "payload": {}})
         except _ApiFailure as e:
             # 写请求已发出：失败结果也要带回（之前这里没接住会抛到适配器外），并如实记一次写请求
             if not e.result.writes:

@@ -32,9 +32,9 @@ from urllib.parse import quote, unquote, urlencode
 from zoneinfo import ZoneInfo
 
 from .. import config
-from .base import UNSUPPORTED, AdapterResult
+from .base import UNSUPPORTED, AdapterResult, write_result_unknown
 from .credentials import CredentialError, pick
-from .http import HttpAdapter
+from .http import HttpAdapter, NetworkError
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/136.0.0.0 Safari/537.36")
@@ -1711,10 +1711,16 @@ class LingxiAdapter(SessionQuotaAdapter):
         if self.dry_run:
             return AdapterResult(result="dry_run", message="dry_run：今日未签到（available），未发起领取", detail=detail)
         url = f"{self.BASE}/api/public/v1/tasks/{self.TASK_KEY}/claim?date={config.today().isoformat()}"
-        reply = self.send("POST", url, self._headers())
+        try:
+            reply = self.send("POST", url, self._headers())
+        except NetworkError as e:
+            return write_result_unknown("WPS 灵犀签到", writes=1, detail={"network_error": str(e)[:120]})
         lost = self._lost_reply(reply)
         if lost:
             return lost
+        if reply.status >= 500:
+            return write_result_unknown("WPS 灵犀签到", writes=1, detail={"http_status": reply.status},
+                                        reason=f"HTTP {reply.status}")
         if not reply.ok:
             return AdapterResult(result="failed", code=str(reply.status),
                                  message=f"WPS 灵犀签到失败（HTTP {reply.status}：{reply.error()}）")

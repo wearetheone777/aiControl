@@ -547,8 +547,11 @@ class OfficeAceAdapter(BaseAdapter):
         body_text = (text or "").strip()
         if status == 0:
             code, message = net_failure or ("network", "OfficeAce 云端签到接口网络错误")
-            return self._with_update(AdapterResult(result="cooldown", code=code, retry_after=300,
-                                                   message=f"{message}，稍后自动重试"))
+            # 写请求已发出但响应丢失：平台侧可能已领取；重复领取返回空 bonus_skus → already，保留冷却复核
+            return self._with_update(AdapterResult(
+                result="cooldown", code=code, retry_after=300,
+                message=f"{message}；结果未知，请到平台确认后再决定是否重试（稍后自动复核）",
+                detail={"write_result": "unknown", "confirm_required": True}))
         if ho.is_officeace_no_package(status, body_text):
             return self._with_update(AdapterResult(
                 result="inactive", code="no_package",
@@ -564,8 +567,10 @@ class OfficeAceAdapter(BaseAdapter):
             return self._with_update(AdapterResult(result="cooldown", code="429", retry_after=60,
                                                    message="OfficeAce 签到被限流（HTTP 429），稍后自动重试"))
         if status >= 500:
-            return self._with_update(AdapterResult(result="cooldown", code=str(status), retry_after=300,
-                                                   message=f"OfficeAce 服务端错误（HTTP {status}），稍后自动重试"))
+            return self._with_update(AdapterResult(
+                result="cooldown", code=str(status), retry_after=300,
+                message=f"OfficeAce 服务端错误（HTTP {status}）；结果未知，请到平台确认后再决定是否重试（稍后自动复核）",
+                detail={"write_result": "unknown", "confirm_required": True}))
         if not (200 <= status < 300):
             return self._with_update(AdapterResult(
                 result="failed", code=str(status),
