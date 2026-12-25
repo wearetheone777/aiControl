@@ -6,7 +6,7 @@ detect_browser_reason，没走适配器集成），以及 http.Reply 对非 dict
 """
 import os
 
-os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata-adapter")
+os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
 
 import pytest  # noqa: E402

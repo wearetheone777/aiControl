@@ -7,7 +7,7 @@ checkin_service.expiry_list 对畸形日期串的处理——此前到期测试�
 import os
 from datetime import date, datetime, time
 
-os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata-expiry")
+os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
 
 import pytest  # noqa: E402

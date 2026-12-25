@@ -7,7 +7,7 @@ account_id 非整数 → 422，/api/accounts/{id}/points 的 days / limit 非整
 import json
 import os
 
-os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata-apierr")
+os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
 
 import pytest  # noqa: E402
