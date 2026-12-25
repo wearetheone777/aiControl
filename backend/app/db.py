@@ -420,7 +420,10 @@ CREATE TABLE IF NOT EXISTS xhx_task_records (
     UNIQUE (account_id, run_date, task_key)
 );
 CREATE INDEX IF NOT EXISTS ix_xhx_task_records_date ON xhx_task_records(run_date);
--- Qoder 国际版多账号轮换：每台设备每天一条，记今天轮到哪个账号、结果如何（F06 剩余项）
+-- Qoder 国际版多账号轮换：记今天轮到哪个账号、结果如何（F06 剩余项）
+-- 归属语义：表按 owner 隔离（在 OWNED_TABLES 内），唯一键必须带上 owner_id——
+-- 否则是「设备全局唯一 + 行按 owner 隔离」的自相矛盾口径，multi 模式下两个用户
+-- 同一天同一台设备各写一条会 IntegrityError。口径：每用户每设备每天一条。
 CREATE TABLE IF NOT EXISTS qoder_rotations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_date DATE NOT NULL,
@@ -434,7 +437,7 @@ CREATE TABLE IF NOT EXISTS qoder_rotations (
     created_at DATETIME,
     updated_at DATETIME,
     owner_id INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (run_date, device_key)
+    UNIQUE (run_date, device_key, owner_id)
 );
 CREATE INDEX IF NOT EXISTS ix_qoder_rotations_date ON qoder_rotations(run_date);
 """
@@ -575,6 +578,31 @@ def migrate() -> list[str]:
                       "COALESCE(owner_id, 0) FROM point_expiries_old")
             t.execute("DROP TABLE point_expiries_old")
         applied.append("point_expiries.drop_unique")
+    # 归属语义修正：qoder_rotations 是按 owner 隔离的表（在 OWNED_TABLES 内，initialize() 会回填归属），
+    # 唯一键却一直是 UNIQUE(run_date, device_key)——设备全局口径。两个口径自相矛盾：multi 模式下
+    # 两个用户同一天同一台设备各写一条轮换记录，第二条直接 IntegrityError（写不进去，轮换状态丢失）。
+    # 这里把唯一键改成 UNIQUE(run_date, device_key, owner_id)：每用户每设备每天一条，与隔离口径一致。
+    # 老库重建表（rename → recreate → copy），保留 id / owner_id / 结果与消息，数据不丢；
+    # 幂等判定看库里现有 DDL 是否已经带 owner_id。
+    qoder_sql = c.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'qoder_rotations'").fetchone()
+    if qoder_sql and "UNIQUE (run_date, device_key, owner_id)" not in (qoder_sql["sql"] or ""):
+        with tx() as t:
+            t.execute("ALTER TABLE qoder_rotations RENAME TO qoder_rotations_old")
+            t.execute("CREATE TABLE qoder_rotations ("
+                      "id INTEGER PRIMARY KEY AUTOINCREMENT, run_date DATE NOT NULL, "
+                      "device_key TEXT NOT NULL DEFAULT 'default', "
+                      "account_id INTEGER NOT NULL REFERENCES accounts(id), "
+                      "status TEXT NOT NULL DEFAULT 'scheduled', result TEXT NOT NULL DEFAULT '', "
+                      "code TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', "
+                      "attempts INTEGER NOT NULL DEFAULT 1, created_at DATETIME, updated_at DATETIME, "
+                      "owner_id INTEGER NOT NULL DEFAULT 0, UNIQUE (run_date, device_key, owner_id))")
+            t.execute("INSERT INTO qoder_rotations (id, run_date, device_key, account_id, status, result, code, "
+                      "message, attempts, created_at, updated_at, owner_id) "
+                      "SELECT id, run_date, device_key, account_id, status, COALESCE(result, ''), "
+                      "COALESCE(code, ''), COALESCE(message, ''), COALESCE(attempts, 1), created_at, updated_at, "
+                      "COALESCE(owner_id, 0) FROM qoder_rotations_old")
+            t.execute("DROP TABLE qoder_rotations_old")
+        applied.append("qoder_rotations.unique_with_owner")
     # 索引放在补列之后建：老库的 notifications 表一开始没有 dedup_key 列
     tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     # 归属语义修正：lotteries 是全平台共享的抽奖活动配置（seed 启动建 owner=0 行），
@@ -594,6 +622,9 @@ def migrate() -> list[str]:
     if "point_expiries" in tables:
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ix_point_expiries_ref ON point_expiries(account_id, ref_id) "
                   "WHERE ref_id != ''")
+    if "qoder_rotations" in tables:
+        # 重建表会把老索引一起丢掉（索引跟着被重命名的那张表走，DROP 时删掉），这里补回来
+        c.execute("CREATE INDEX IF NOT EXISTS ix_qoder_rotations_date ON qoder_rotations(run_date)")
     return applied
 
 
