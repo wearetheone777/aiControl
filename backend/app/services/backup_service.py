@@ -9,6 +9,13 @@
 
 F55：网关也一并带走——网关 Key（库里只有哈希，原样搬，换机器后原来的明文 Key 照常能用）、网关设置与模型路由、
 Key 的账号白名单（账号就是池的成员，按 平台+别名 对到本机的新 id）。
+
+还原的归属口径（只有一条）：**还原出来的行归属执行还原的人**——multi 下取 db.write_owner()（管理员会话
+就是管理员自己），single / 无作用域下为 0。账号 / 设置 / 自定义平台 / 代理 / 历史表都走这一条，不再各写各的
+（修复前 custom_platforms 用原生 INSERT 且不带 owner_id，落 0 = multi 下谁都读不到的孤儿行）。
+备份里会记下导出时每行的 owner_id（账户 / 自定义平台 / 代理 / 历史表），但它**只做记录不改写归属**：
+跨人搬运时把行写回原 owner 名下，会让还原者看不到自己刚还原的数据，还会和 merge 去重（per-owner key）打架。
+summary 里的 source_owners / owner_note 用来把「这份备份原属谁」说清楚。
 """
 from __future__ import annotations
 
@@ -115,6 +122,8 @@ def _account_rows(include_credentials: bool = True) -> list[dict]:
             proxy = db.one("SELECT label FROM proxies WHERE id = ?", (a["proxy_id"],))
             proxy_label = proxy["label"] if proxy else ""
         out.append({"id": a["id"],      # F55：导出机器上的 id，导入时拿来改写网关 Key 的账号白名单
+                    # 导出时的源 owner：只做记录（summary 里提示），还原时不拿它决定归属
+                    "owner_id": a["owner_id"],
                     "platform": a["platform"], "alias": a["alias"], "status": a["status"],
                     "credential": credential, "unreadable": unreadable,
                     "has_credential": bool(a["credential_ref"]),
@@ -138,7 +147,8 @@ def _proxy_rows(include_credentials: bool) -> list[dict]:
             url = ""
         if not url:
             continue
-        out.append({"id": row["id"], "label": row["label"], "url": url, "enabled": bool(row["enabled"]),
+        out.append({"id": row["id"], "owner_id": row["owner_id"], "label": row["label"], "url": url,
+                    "enabled": bool(row["enabled"]),
                     "expires_at": row["expires_at"], "created_at": db.iso(row["created_at"])})
     return out
 
@@ -223,7 +233,7 @@ def plan(include_credentials: bool = True) -> dict:
 
 
 def _custom_rows() -> list[dict]:
-    return [{"key": r["key"], "name": r["name"], "note": r["note"],
+    return [{"key": r["key"], "owner_id": r["owner_id"], "name": r["name"], "note": r["note"],
              "fields": db.loads(r["fields"], []), "template": db.loads(r["template"], {})}
             for r in db.all("SELECT * FROM custom_platforms ORDER BY key")]
 
@@ -234,7 +244,8 @@ def _history_rows() -> dict:
     for spec in HISTORY_TABLES:
         rows = []
         for row in db.all(f"SELECT * FROM {spec['name']} ORDER BY id"):
-            item = {"id": row["id"]}
+            # owner_id 只随行带走做记录（历史表原本完全不留原 owner），还原时由本机作用域决定归属
+            item = {"id": row["id"], "owner_id": row["owner_id"]}
             for col in spec["columns"]:
                 item[col] = row[col]
             rows.append(item)
@@ -244,6 +255,26 @@ def _history_rows() -> dict:
 
 def _history_counts() -> dict:
     return {spec["name"]: int(db.scalar(f"SELECT COUNT(*) FROM {spec['name']}") or 0) for spec in HISTORY_TABLES}
+
+
+def _source_owners(payload: dict) -> list[int]:
+    """备份里各行记录的源 owner（导出时的归属）。旧格式备份没有这个字段 → 空列表，不当成错误。"""
+    seen: set[int] = set()
+    for key in ("accounts", "custom_platforms", "proxies"):
+        for row in payload.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            value = row.get("owner_id")
+            if isinstance(value, int) and not isinstance(value, bool):
+                seen.add(value)
+    for name in _carried_history(payload):
+        for row in payload.get(name) or []:
+            if not isinstance(row, dict):
+                continue
+            value = row.get("owner_id")
+            if isinstance(value, int) and not isinstance(value, bool):
+                seen.add(value)
+    return sorted(seen)
 
 
 def _carried_history(payload: dict) -> tuple[str, ...]:
@@ -594,8 +625,18 @@ def _import_payload(payload: dict, mode: str) -> dict:
                # 历史表还原计数；legacy_format = 旧格式备份（不带历史表，本机历史原样保留）
                "history": {name: 0 for name in HISTORY_TABLE_NAMES}, "history_skipped": 0,
                "legacy_format": False,
+               # 备份里记录的源 owner（导出时的归属）与「原属别人」的提示；不参与归属改写
+               "source_owners": [], "owner_note": "",
                # 还原后逐表行数核对结果
                "verify": None, "verify_mismatches": []}
+    # 归属口径只有一条：还原出来的行归执行还原的人（multi = write_owner；single / 无作用域 = 0）。
+    target_owner = db.write_owner()
+    target_owner = 0 if target_owner is None else int(target_owner)
+    summary["source_owners"] = _source_owners(payload)
+    if summary["source_owners"] and set(summary["source_owners"]) - {target_owner}:
+        summary["owner_note"] = (f"备份原属 owner {'/'.join(str(o) for o in summary['source_owners'])}，"
+                                 f"本次按还原者 {target_owner} 归属")
+        log.info("备份还原归属改写：%s", summary["owner_note"])
     has_gateway = "gateway_keys" in payload or "gateway_settings" in payload
     carried_history = _carried_history(payload)
     legacy = not carried_history
@@ -688,11 +729,16 @@ def _import_payload(payload: dict, mode: str) -> dict:
             if mode == "merge":
                 summary["custom_platforms_skipped"] += 1
                 continue
-        db.execute("INSERT OR REPLACE INTO custom_platforms (key, name, note, fields, template, created_at, updated_at) "
-                          "VALUES (?,?,?,?,?,?,?)",
-                          (key, row.get("name") or key, row.get("note") or "",
-                           json.dumps(row.get("fields") or [], ensure_ascii=False),
-                           json.dumps(row.get("template") or {}, ensure_ascii=False), db.now(), db.now()))
+        # 归属与设置同一口径（target_owner）。不用 INSERT OR REPLACE：db_scope 只认 "INSERT INTO" 开头的语句，
+        # INSERT OR REPLACE 在普通用户作用域里会被判成「无法识别的业务表引用」直接 500；
+        # ON CONFLICT(owner_id, key) 走同一套复合主键，覆盖语义不变。
+        db.execute("INSERT INTO custom_platforms (owner_id, key, name, note, fields, template, created_at, updated_at) "
+                   "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(owner_id, key) DO UPDATE SET "
+                   "name = excluded.name, note = excluded.note, fields = excluded.fields, "
+                   "template = excluded.template, updated_at = excluded.updated_at",
+                   (target_owner, key, row.get("name") or key, row.get("note") or "",
+                    json.dumps(row.get("fields") or [], ensure_ascii=False),
+                    json.dumps(row.get("template") or {}, ensure_ascii=False), db.now(), db.now()))
         summary["custom_platforms"] += 1
 
     existing_settings = {r["key"] for r in db.all("SELECT key FROM settings")}
@@ -710,12 +756,9 @@ def _import_payload(payload: dict, mode: str) -> dict:
         # 与 settings.update 同一套存法：列里是 JSON，密钥项先解密再重新用本机密钥加密
         if key in st.SECRET_KEYS:
             value = security.encrypt(str(value)) if value else ""
-        owner = db.write_owner()
-        if owner is None:
-            owner = 0
         db.execute("INSERT INTO settings (owner_id, key, value, updated_at) VALUES (?,?,?,?) "
                    "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                   (owner, key, json.dumps(value, ensure_ascii=False), db.now()))
+                   (target_owner, key, json.dumps(value, ensure_ascii=False), db.now()))
         summary["settings"] += 1
 
     _import_gateway(payload.get("gateway_keys"), payload.get("gateway_settings"), mode, id_map, summary)
