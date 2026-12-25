@@ -216,7 +216,8 @@ def test_explicit_auto_renew_renews_once_clears_backoff_and_leaves_trace(monkeyp
     assert out["summary"]["renew_attempted"] == 1 and out["summary"]["renewed"] == 1 and out["summary"]["renew_failed"] == 0
     item = by_id(out)[aid]
     assert item["renew_attempt"]["attempted"] is True and item["renew_attempt"]["ok"] is True
-    assert item["state"] == "ok"                    # 续期后状态刷新为正常
+    # 新口径：MiniMax 续期后 access 只剩 12h ≤ 阈值 24h，归 expiring_soon 且下一步仍为 renew（不再误报 ok）
+    assert item["state"] == "expiring_soon" and item["next_action"] == "renew"
     row = db.one("SELECT renew_fail_count, renew_retry_at FROM accounts WHERE id = ?", (aid,))
     assert int(row["renew_fail_count"]) == 0 and row["renew_retry_at"] is None
     recs = db.all("SELECT * FROM action_records WHERE account_id = ? AND action = 'credential_renew'", (aid,))
@@ -369,3 +370,89 @@ def test_post_auto_renew_via_api_records_trace_and_never_echoes_secrets(client, 
     assert row["credential_issued_at"] != before_issued
     recs = db.all("SELECT detail_json FROM action_records WHERE account_id = ? AND action = 'credential_renew'", (aid,))
     assert recs and all(refresh_plain not in (r["detail_json"] or "") for r in recs)
+
+
+def test_renewable_access_within_threshold_is_expiring_soon_and_next_action_renew(monkeypatch):
+    """可续期账号（如 MiniMax #48）access 剩 8h、阈值 72h → 必须判 expiring_soon，且下一步仍是 renew。"""
+    from app.services import credential_watch as cw
+    monkeypatch.setattr(channel_service, "refresh_allowed_for", lambda a: True)
+    aid = add("MiniMax 48", platform="minimax", cred={
+        "accessToken": "mmoa_xxx", "refreshToken": "mmrt_xxx",
+        "expiresAtMs": int((NOW + timedelta(hours=8)).timestamp() * 1000)})
+    item = by_id(cw.inspect_credentials(now=NOW, threshold_hours=72))[aid]
+    assert item["state"] == "expiring_soon"
+    assert item["reason_code"] == "access_expiring_soon_renewable"
+    assert item["next_action"] == "renew"
+    assert item["renewable"] is True and item["renew_capability"] == "auto"
+    assert item["access_expiring_soon"] is True
+    assert item["access_expires_in_hours"] == pytest.approx(8.0, abs=0.05)
+    assert item["effective_expires_at"] == item["access_expires_at"]
+    assert "自动续期" in item["reason"]
+
+
+def test_renewable_access_beyond_threshold_stays_ok(monkeypatch):
+    """可续期账号 access 剩 100h、阈值 72h → 仍为 ok，避免把充足有效期误报成即将到期。"""
+    from app.services import credential_watch as cw
+    monkeypatch.setattr(channel_service, "refresh_allowed_for", lambda a: True)
+    aid = add("MiniMax 充足", platform="minimax", cred={
+        "accessToken": "mmoa_xxx", "refreshToken": "mmrt_xxx",
+        "expiresAtMs": int((NOW + timedelta(hours=100)).timestamp() * 1000)})
+    item = by_id(cw.inspect_credentials(now=NOW, threshold_hours=72))[aid]
+    assert item["state"] == "ok"
+    assert item["reason_code"] == "renewable_ok"
+    assert item["next_action"] == "none"
+    assert item["access_expiring_soon"] is False
+
+
+def test_non_renewable_access_expiring_soon_still_relogin():
+    """不可续期账号 access 将到期 → 仍是 expiring_soon + relogin（新口径不得回归这一类）。"""
+    from app.services import credential_watch as cw
+    aid = add("Loomy 快到期", platform="loomy", cred={
+        "token": "opaque-token", "expiresAt": int((NOW + timedelta(hours=5)).timestamp())})
+    item = by_id(cw.inspect_credentials(now=NOW, threshold_hours=72))[aid]
+    assert item["state"] == "expiring_soon"
+    assert item["reason_code"] == "access_expiring_soon"
+    assert item["next_action"] == "relogin"
+    assert item["renewable"] is False
+    assert item["access_expiring_soon"] is True
+
+
+def test_get_credential_expiry_never_writes_credential_renew(client, monkeypatch):
+    """GET 只读：可续期账号 access 临期被改判 expiring_soon 后，GET 仍不得续期或写 credential_renew。"""
+    from app.services import credential_service
+    calls = []
+    monkeypatch.setattr(channel_service, "refresh_allowed_for", lambda a: True)
+    monkeypatch.setattr(credential_service, "refresh_account", lambda aid: calls.append(aid) or {"ok": True})
+    aid = add("MiniMax GET 只读", platform="minimax", cred={
+        "accessToken": "mmoa_xxx", "refreshToken": "mmrt_xxx",
+        "expiresAtMs": int((config.now() + timedelta(hours=8)).timestamp() * 1000)})
+    before_issued = db.one("SELECT credential_issued_at FROM accounts WHERE id = ?", (aid,))["credential_issued_at"]
+    before_ref = db.one("SELECT credential_ref FROM accounts WHERE id = ?", (aid,))["credential_ref"]
+
+    r = client.get("/api/accounts/credential-expiry", params={"threshold_hours": 72})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["mode"] == "readonly" and body["auto_renew"] is False
+    item = by_id(body)[aid]
+    assert item["state"] == "expiring_soon" and item["next_action"] == "renew"
+    assert calls == []
+    assert db.one("SELECT COUNT(*) c FROM action_records WHERE action = 'credential_renew'")["c"] == 0
+    assert db.one("SELECT COUNT(*) c FROM audit_logs")["c"] == 0
+    row = db.one("SELECT credential_issued_at, credential_ref FROM accounts WHERE id = ?", (aid,))
+    assert row["credential_issued_at"] == before_issued and row["credential_ref"] == before_ref
+
+
+def test_renewable_access_trigger_sets_effective_expires_at_to_access_even_when_refresh_known(monkeypatch):
+    """可续期且 refresh 可读（Trae）时，access 临期触发 expiring_soon 的 effective_expires_at 应指向 access。"""
+    from app.services import credential_watch as cw
+    monkeypatch.setattr(channel_service, "refresh_allowed_for", lambda a: True)
+    aid = add("Trae access 临期", platform="trae", cred={
+        "token": jwt({"exp": int((NOW + timedelta(hours=10)).timestamp())}),
+        "refresh_token": jwt({"exp": int((NOW + timedelta(days=20)).timestamp())})})
+    item = by_id(cw.inspect_credentials(now=NOW, threshold_hours=72))[aid]
+    assert item["state"] == "expiring_soon"
+    assert item["reason_code"] == "access_expiring_soon_renewable"
+    assert item["next_action"] == "renew"
+    assert item["refresh_expiry_known"] is True
+    assert item["effective_expires_at"] == item["access_expires_at"]
+    assert item["expires_in_hours"] == pytest.approx(10.0, abs=0.05)

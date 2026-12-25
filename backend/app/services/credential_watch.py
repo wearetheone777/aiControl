@@ -246,11 +246,11 @@ def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_ho
     if renewable:
         if access_exp and access_exp <= now_ts:
             return "expiring_soon", "access_expired_renewable", "accessToken 已过期，但 refreshToken 仍在有效期内，自动续期即可恢复"
+        if access_exp and (access_exp - now_ts) <= threshold_hours * 3600:
+            left_h = round((access_exp - now_ts) / 3600.0, 1)
+            return "expiring_soon", "access_expiring_soon_renewable", f"accessToken 将在 {threshold_hours:g} 小时阈值内到期（剩约 {left_h:g} 小时），可自动续期换新"
         if refresh_exp and (refresh_exp - now_ts) <= threshold_hours * 3600:
             return "expiring_soon", "refresh_expiring_soon", f"续期令牌将在 {threshold_hours:g} 小时阈值内到期，建议提前续期"
-        # 注意：MiniMax 等平台的 accessToken 只有 12 小时寿命，比阈值（默认 72h）还短；
-        # 对可自动续期的账号不能拿 access 剩余时间 ≤ 阈值来判即将到期，否则刚续完又会立刻误报。
-        # 可续期账号只在「refresh 快到期 / access 已过期 / 凭据年龄到龄」时提示续期，其余时间保持 ok。
         issued_ts = _parse_ts(a["credential_issued_at"] if "credential_issued_at" in a.keys() else None)
         age_days = ((now_ts - issued_ts) / 86400.0) if issued_ts else 0.0
         if age_days >= 15:
@@ -324,8 +324,12 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
         ns = ns_map.get(int(a["id"]))
         state, reason_code, reason_text = _state_for(a, cred, cred_state, info, ns, now_ts, threshold)
 
-        # 有效凭据过期时间：可续期时优先看 refresh exp；否则看 access exp
-        if cap == "auto" and refresh_exp:
+        # 有效凭据过期时间：可续期且 access 已过期/临期（触发本次分类的原因）时看 access exp；
+        # 其余可续期场景优先看 refresh exp；不可续期看 access exp
+        access_due = bool(access_exp and (access_exp - now_ts) <= threshold * 3600)
+        if cap == "auto" and access_due:
+            eff_exp, eff_source = access_exp, access_src
+        elif cap == "auto" and refresh_exp:
             eff_exp, eff_source = refresh_exp, refresh_src
         else:
             eff_exp, eff_source = access_exp, access_src
@@ -351,6 +355,7 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "expiry_source": eff_source or "unknown",
             "access_expires_at": _iso(access_exp),
             "access_expires_in_hours": _hours_left(access_exp, now_ts),
+            "access_expiring_soon": bool(access_exp and 0 < (access_exp - now_ts) <= threshold * 3600),
             "refresh_expires_at": _iso(refresh_exp),
             "refresh_expires_in_hours": _hours_left(refresh_exp, now_ts),
             "refresh_expiry_known": bool(refresh_exp),
