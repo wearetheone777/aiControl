@@ -3,6 +3,8 @@
 范围：只改 `frontend/dist/js/**`（含 `pages/**`）与 `frontend/dist/css/**`；测试只新增
 `backend/tests/test_frontend_robustness_*.py`；不动后端、既有测试、conftest、CI、版本号。
 
+> 编号标注：本批四条对应 FEATURE-BACKLOG **F171–F174**——条目一→F171、条目二→F172、条目三→F173、条目四→F174（2026-12-25 第九十三轮补登记）。
+
 ## 背景
 F165 已完成「三处口径展示对齐 + i18n 14 条 exact + 2 条正则 + 共享函数」。本批在其基础上处理
 健壮性/安全，不重做口径对齐。

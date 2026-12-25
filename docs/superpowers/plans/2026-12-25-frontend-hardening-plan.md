@@ -1,5 +1,6 @@
 # 前端加固 · 实施计划（TDD 先红后绿，2026-12-25）
 
+> 编号标注：本计划四条对应 FEATURE-BACKLOG **F171–F174**——注入面转义→F171、脏值兜底→F172、i18n 核验→F173、事件绑定一次性→F174（2026-12-25 第九十三轮补登记）。
 工作树：`.worktrees/feat-frontend-hardening-20261225`，分支 `feat/frontend-hardening-20261225`（基于 dev f46dad4）。
 全程只在工作树内跑 pytest，AICTRL_DATA_DIR 用 conftest 默认的 `.testdata`；不设 AICTRL_ALLOW_DATA_RESET。
 
