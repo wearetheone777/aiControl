@@ -293,7 +293,9 @@ def test_api_endpoints(client, logs, monkeypatch):
     def messages(**params):
         r = client.get("/api/runlog", params=params)
         assert r.status_code == 200, r.text
-        return [x["message"] for x in r.json()["lines"]]
+        # 启动时可能多一条「迁移完成：…」（库里有待归属存量行时 init_db 会记一条，WARNING 级），
+        # 本用例只看服务启动 + 下面这三条
+        return [x["message"] for x in r.json()["lines"] if not x["message"].startswith("迁移完成")]
 
     r = client.get("/api/runlog").json()
     assert {"lines", "returned", "scanned", "truncated", "file_bytes", "files", "folder", "can_open"} <= set(r)

@@ -421,6 +421,39 @@ def _macos_privacy(checks: list[dict], *, platform_name: str | None = None, whic
                             "没有检到桌面 / 文稿 / 下载目录，跳过磁盘访问探测", ""))
 
 
+def _migration(checks: list[dict]) -> None:
+    """存量迁移的可见性：最近一次启动算了什么 + 库里还有多少行 owner_id = 0。
+
+    只读：不跑迁移、不改库。启动记录来自 db.last_migration_state()（内存或数据目录的
+    migration-state.json）；没有记录时用 db.legacy_backfill_pending() 的只读重算兜底，
+    所以「561 行被跳过」这种情形在这里一定看得见，而不是只在某次启动的日志里一闪而过。
+    """
+    state = db.last_migration_state()
+    if state:
+        at = state.get("at") or "时间未知"
+        if state["applied"]:
+            shown = "、".join(state["applied"][:8]) + ("…" if len(state["applied"]) > 8 else "")
+            head = f"最近一次迁移 {at}：{shown}"
+        else:
+            head = f"最近一次迁移 {at}：没有需要补的列或数据"
+    else:
+        head = "没有最近一次迁移记录（本机还没启动过，或状态文件被删）"
+    pending = db.legacy_backfill_pending()
+    if pending is None:
+        checks.append(_item("migration", "warn", "数据迁移", head,
+                            "读不到归属表：数据库还没初始化过？先启动一次服务或跑 python -m app.cli doctor"))
+        return
+    if pending["total"]:
+        detail = "、".join(f"{name} {count}" for name, count in pending["tables"].items() if count)
+        message = (f"{head}；库里仍有 {pending['total']} 行 owner_id=0 待归属"
+                   f"（{detail}；账号已删 {pending['no_account']} / 账号仍无主 {pending['no_owner']}）")
+        checks.append(_item("migration", "warn", "数据迁移", message,
+                            "single 模式下账号 owner_id 恒为 0，这些行按 no_owner 跳过是预期；"
+                            "切 multi 前先给账号定 owner_id 再启动，回填会把它们归到账号属主"))
+        return
+    checks.append(_item("migration", "ok", "数据迁移", f"{head}；没有待归属的存量行", ""))
+
+
 def run(include_host: bool = True) -> dict:
     """跑一遍检查。include_host=False 用于测试或不需要探测本机客户端的环境。"""
     checks: list[dict] = []
@@ -429,6 +462,7 @@ def run(include_host: bool = True) -> dict:
     _permissions(checks)
     _macos_privacy(checks)
     _database(checks)
+    _migration(checks)
     _credentials(checks, key_ok)
     if include_host:
         _host(checks, True)

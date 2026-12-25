@@ -461,9 +461,118 @@ def conn() -> sqlite3.Connection:
     return c
 
 
-def init_db() -> None:
+def init_db() -> list[str]:
+    """建表 + 老库升级。返回本次真正补上的迁移标记（"表.列" 与 legacy_owner_backfill:… 等）。
+
+    为什么要把返回值交出去：migrate() 末尾的存量无主行回填会把「跳过多少行」算成
+    legacy_owner_backfill:skipped=N，以前在这里被直接丢掉，导致 561 行存量行被悄悄跳过却
+    既不在启动日志、也不在 doctor 里（运维看不到就永远不会去处理）。
+    """
     conn().executescript(SCHEMA)
-    migrate()
+    applied = migrate()
+    _publish_migration(applied)
+    return applied
+
+
+# 最近一次迁移的记账：进程内内存 + 数据目录状态文件。doctor 只读这两处，不自己跑迁移。
+_MIGRATION_STATE_FILE = "migration-state.json"
+_LAST_MIGRATION: dict | None = None
+
+
+def _publish_migration(applied: list[str]) -> None:
+    """把本次迁移结果记到内存、状态文件与启动日志（三条都失败也不影响启动）。
+
+    日志只在真的补了东西 / 有标记时写一行：每次启动都刷一条「applied=0」既是噪声，
+    也会打乱运行日志里「服务启动」之后的第一条业务记录的预期顺序。
+    """
+    global _LAST_MIGRATION
+    state = {"at": now(), "applied": list(applied)}
+    _LAST_MIGRATION = state
+    _write_migration_state_file(state)
+    if applied:
+        _log_migration(state)
+
+
+def _write_migration_state_file(state: dict) -> None:
+    """原子写状态文件：数据目录只读 / 磁盘满时静默（它只是附加的可见性，不是启动依赖）。"""
+    try:
+        path = Path(config.DATA_DIR) / _MIGRATION_STATE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _log_migration(state: dict) -> None:
+    """写进启动日志（面板「运行日志」读的 run.log）：有跳过就用 WARNING，免得又变成"悄悄跳过"。"""
+    applied = state["applied"]
+    summary = f"迁移完成：applied={len(applied)} 项"
+    if applied:
+        shown = "、".join(applied[:8]) + ("…" if len(applied) > 8 else "")
+        summary += f"（{shown}）"
+    skipped = [mark for mark in applied if mark.startswith(_BACKFILL_MARK) and "skipped=" in mark]
+    try:
+        from .services import runlog          # 懒导入：db 是被 services 依赖的底层模块，避免循环导入
+        if skipped:
+            runlog.warn("db", summary + "；存量无主行按 no_account / no_owner 跳过（账号已删或账号自己仍无主），"
+                                      "这些行原地保留、不写审计：" + "、".join(skipped))
+        else:
+            runlog.info("db", summary)
+    except Exception:                          # 日志永远不能把启动链带崩
+        pass
+
+
+def last_migration_state() -> dict | None:
+    """最近一次 init_db() 算出来的迁移结果。只读：内存优先，其次数据目录状态文件。
+
+    状态文件缺失 / JSON 坏 / 形状不对一律当「没有记录」（返回 None），不抛异常——
+    doctor 与诊断包都不该因为一个记账文件坏掉而失败。
+    """
+    if _LAST_MIGRATION is not None:
+        return _LAST_MIGRATION
+    path = Path(config.DATA_DIR) / _MIGRATION_STATE_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("applied"), list):
+        return None
+    return {"at": str(data.get("at") or ""), "applied": [str(item) for item in data["applied"]]}
+
+
+def legacy_backfill_pending() -> dict | None:
+    """只读：四张归属表里仍 owner_id = 0 的存量行按「账号已删 / 账号仍无主」分解（doctor 用）。
+
+    判定与 _backfill_owner_rows 同口径（账号不存在 = no_account，账号自己 owner_id = 0 = no_owner），
+    但这里只发 SELECT：不改一行、不写审计、不触发迁移。表或列还不存在的老库返回 None。
+    """
+    c = conn()
+    try:
+        owners = {int(row["id"]): _int_or(row["owner_id"])
+                  for row in c.execute("SELECT id, owner_id FROM accounts")}
+        tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.Error:
+        return None
+    rows: dict[str, int] = {}
+    no_account = no_owner = 0
+    for table in _BACKFILL_TABLES:
+        if table not in tables:
+            continue
+        try:
+            data = c.execute(f"SELECT account_id FROM {table} WHERE owner_id = 0").fetchall()
+        except sqlite3.Error:
+            continue
+        rows[table] = len(data)
+        for row in data:
+            owner = owners.get(_int_or(row["account_id"]))
+            if owner is None:
+                no_account += 1
+            elif owner == 0:
+                no_owner += 1
+    return {"tables": rows, "no_account": no_account, "no_owner": no_owner,
+            "total": sum(rows.values())}
 
 
 # 老库升级：CREATE TABLE IF NOT EXISTS 不会改已有的表，后来新增的列在这里补
