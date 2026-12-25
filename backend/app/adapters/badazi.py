@@ -239,7 +239,21 @@ class DumateAdapter(HttpAdapter):
 
     @staticmethod
     def _succeeded(reply) -> bool:
-        return reply.ok and (reply.dict.get("success") is True or reply.dict.get("code") == 0)
+        # 业务码零值口径与 Reply.business_ok 一致（认数字 0 / 字符串 "0" / "00"）；
+        # success 显式为 false 或业务码缺省时不算成功（保持原判定，只放宽字符串码）
+        if not reply.ok:
+            return False
+        success = reply.dict.get("success")
+        if success is True:
+            return True
+        if success is not None:
+            return False
+        code = reply.business_code()
+        if code is None or isinstance(code, bool):
+            return False
+        if isinstance(code, (int, float)):
+            return code == 0
+        return str(code).strip() in ("0", "00")
 
     @staticmethod
     def _relogin_hint(reply) -> str:

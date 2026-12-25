@@ -83,3 +83,14 @@ def test_checkin_stream_accepts_int_ids():
     init_db()
     # 合法整数 ids 不因校验被拒（账号不存在走 missing 分支，不抛 422）
     assert _stream_call({"ids": [1, 2]}) is None
+
+
+from app.adapters.badazi import DumateAdapter
+
+
+@pytest.mark.parametrize("body,expected", [
+    ({"code": "0"}, True), ({"code": 0}, True), ({"success": True}, True),
+    ({"success": False}, False), ({"code": "1"}, False), ({"code": 1}, False),
+])
+def test_badazi_succeeded_uses_business_ok_zero_code_rule(body, expected):
+    assert DumateAdapter._succeeded(Reply(200, body)) is expected
