@@ -193,7 +193,13 @@ class LoomyAdapter(HttpAdapter):
         if reply.status == 401 or code in ("UNAUTHENTICATED", "100002"):
             return None, AdapterResult(result="no_session", session_valid=False, code=code or "401",
                                        message="Loomy 会话已失效，请在 Loomy 客户端重新登录后更新 token"), code
-        if not reply.ok or payload.get("success") is not True:
+        # 成功判定与 _invites_call 同口径：success:true，或 success 缺省且 code 缺省 / code in _POINTS_OK_CODES
+        # （success 显式为 false 时一律失败，不能被空 code 覆盖）
+        ok_code = not code or code in _POINTS_OK_CODES
+        success_flag = payload.get("success")
+        # code 路径只在拿到真实 JSON 对象时生效：非 JSON（payload 为空）一律失败
+        ok = success_flag is True or (success_flag is None and ok_code and bool(payload))
+        if not reply.ok or not ok:
             message = str(payload.get("error") or payload.get("desc") or payload.get("message")
                           or reply.error(160) or f"HTTP {reply.status}")
             return None, AdapterResult(result="failed", code=code or str(reply.status),

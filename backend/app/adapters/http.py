@@ -88,9 +88,19 @@ class Reply:
         return self.dict.get("code")
 
     def business_ok(self) -> bool:
-        """HTTP 2xx 且业务码为 0 或缺省（{code, msg, data} 信封的平台都适用）。"""
+        """HTTP 2xx 且业务码为 0 或缺省（{code, msg, data} 信封的平台都适用）。
+
+        业务码可能是数字 0、浮点 0.0 或字符串 "0" / "00"（部分第三方接口把码序列化成
+        字符串）：统一按「零值」判定，字符串 "0" 不能被误判成失败。
+        """
         code = self.business_code()
-        return self.ok and (code is None or code == 0)
+        if code is None:
+            return self.ok
+        if isinstance(code, bool):
+            return False
+        if isinstance(code, (int, float)):
+            return self.ok and code == 0
+        return self.ok and str(code).strip() in ("0", "00")
 
     def dig(self, key, default=None):
         return dig(self.body, key, default)

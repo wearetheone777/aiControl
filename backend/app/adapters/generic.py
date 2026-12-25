@@ -366,7 +366,13 @@ class GenericAdapter(HttpAdapter):
             return AdapterResult(result="no_entry", code="no_entry",
                                  message=f"{self.platform_name} 没有配置{'签到' if name == 'checkin' else '余额' if name == 'balance' else '登录态检查'}接口")
         method = str(step.get("method", "GET")).upper()
-        url = check_url(self.template.get("base_url", "").rstrip("/") + str(render(step["path"], self.ctx)))
+        try:
+            url = check_url(self.template.get("base_url", "").rstrip("/") + str(render(step["path"], self.ctx)))
+        except TemplateError as e:
+            # 请求期才暴露的地址问题（模板保存后被 DNS 重绑定到本机等）：翻成失败结果，
+            # 不能让 TemplateError 冒泡成 500（_guard 只兜 CredentialError / NetworkError）
+            return AdapterResult(result="failed", code="template_url",
+                                 message=f"模板地址在请求期被拦：{e}")
         headers = {**render(self.template.get("headers") or {}, self.ctx), **render(step.get("headers") or {}, self.ctx)}
         query = render(step.get("query") or {}, self.ctx)
         if query:
