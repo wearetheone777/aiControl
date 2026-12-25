@@ -384,8 +384,10 @@ def _xhx_tasks(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict
         if row and row["result"] in SETTLED_RESULTS and not force:
             units.append(_from_record(a, row, skipped=True))
             continue
+        # retry_after 透传：客户端动作的瞬时失败要能被补跑阶梯排到下一个时间点
         res = AdapterResult(result=item.get("result", "failed"), gained_points=int(item.get("gained_points") or 0),
                             message=item.get("message", ""), code=str(item.get("code") or ""),
+                            retry_after=int(item.get("retry_after") or 0),
                             detail=dict(item.get("detail") or {}))
         if res.result == "no_session":
             res.session_valid = False

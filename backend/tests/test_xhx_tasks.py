@@ -1063,3 +1063,150 @@ def test_api_daily_checkin_and_task_center_agree_after_claim(client, monkeypatch
     assert acct_daily["streak_days"] == 7
     assert (card["today_points"], card["streak_days"], card["streak_source"]) == (300, 7, "platform_checkin")
     assert acct_daily["streak_days"] == card["streak_days"]
+
+
+# ------------------------------------------------------------------ 全自动（2026-12-26）
+class _DomPage:
+    """按表达式区分 innerText / textContent 的替身页面：真实客户端 innerText 只有 310 字，
+    「去打卡」只出现在 textContent 里（2026-12-26 实机取证）。"""
+
+    def __init__(self, inner="", text="", composer="", appear_after=None, fill_on_click=None):
+        self.inner = inner
+        self.text = text
+        self.composer = composer
+        self.appear_after = appear_after
+        self.fill_on_click = fill_on_click
+        self.body_reads = 0
+        self.clicked = []
+        self.sent = False
+
+    def eval(self, expression):
+        if "ProseMirror" in expression:
+            self.body_reads += 1
+            if self.appear_after is not None and self.body_reads <= self.appear_after:
+                return ""
+            return self.composer
+        self.body_reads += 1
+        if self.appear_after is not None and self.body_reads <= self.appear_after:
+            return ""
+        # 精确模拟真实客户端：innerText 只有 310 字（没有「去打卡」），textContent 才是全量
+        return self.text if "textContent" in expression else self.inner
+
+    def click_text(self, texts):
+        for t in texts:
+            if t in self.text and t in texts:
+                if self.appear_after is not None and self.body_reads <= self.appear_after:
+                    continue
+                self.clicked.append(t)
+                if self.fill_on_click and t in self.fill_on_click:
+                    self.composer = self.fill_on_click[t]
+                return t
+        return None
+
+    def click_selector(self, selector):
+        self.sent = True
+        return True
+
+
+def _grant_false():
+    return (200, {"code": 0, "data": {"granted": False, "popup": None}})
+
+
+def _route_plain(monkeypatch, fake):
+    route_all(monkeypatch, fake)
+
+    def fake_probe(self):
+        from app.adapters.base import AdapterResult
+        return AdapterResult(result="ok", message="登录态可用")
+
+    monkeypatch.setattr(session_quota.XiaoHuanXiongAdapter, "probe", fake_probe)
+
+
+def test_checkin_desktop_claim_succeeds_when_http_grant_false(monkeypatch):
+    """HTTP 发放 granted=false 且仍 claimable 时，签到主流程自己改经官方客户端领取并落 cdp。"""
+    from app.services import checkin_service as cs
+    aid = add()
+    fake = Fake({XHX_SET: [_setting("available")], XHX_GRANT: [_grant_false()],
+                 XHX_BAL: [_balance(1300), _balance(1600)]})
+    _route_plain(monkeypatch, fake)
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "claim_daily_points",
+                        lambda adapter, **kw: {"ok": True, "code": "desktop_claimed", "points": 300,
+                                               "message": "经官方桌面客户端领取每日积分 +300"})
+    out = cs.run_checkin(aid)
+    assert out["result"] == "ok" and out["gained_points"] == 300, out
+    assert out["channel"] == "cdp"
+    row = db.one("SELECT * FROM checkin_records WHERE account_id = ?", (aid,))
+    assert (row["result"], row["gained_points"], row["channel"]) == ("ok", 300, "cdp")
+    assert row["points_after"] == 1600
+    ledger = db.one("SELECT * FROM point_ledgers WHERE ref_id = ?", (f"signin:{aid}:{row['checkin_date']}",))
+    assert ledger is not None and int(ledger["change"]) == 300
+
+
+def test_checkin_desktop_claim_transient_failure_is_retryable(monkeypatch):
+    """客户端点击超时属于瞬时失败：记 failed + retry_after，交给补跑阶梯，不再停在「需人工」。"""
+    from app.services import checkin_service as cs
+    aid = add()
+    fake = Fake({XHX_SET: [_setting("available")], XHX_GRANT: [_grant_false()], XHX_BAL: [_balance(1300)]})
+    _route_plain(monkeypatch, fake)
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "claim_daily_points",
+                        lambda adapter, **kw: {"ok": False, "code": "claim_timeout", "points": 0,
+                                               "message": "已点客户端「领取积分」，90 秒内回读仍未到账"})
+    out = cs.run_checkin(aid)
+    assert out["result"] == "failed" and out["code"] == "claim_timeout", out
+    assert out["retry_after"] == 900
+    row = db.one("SELECT * FROM checkin_records WHERE account_id = ?", (aid,))
+    detail = db.loads(row["detail_json"], {})
+    assert row["gained_points"] == 0 and detail["retry_after"] == 900
+    assert "90 秒内回读仍未到账" in detail["message"]
+
+
+def test_body_text_reads_text_content_when_inner_text_is_empty(monkeypatch):
+    """真实客户端 document.body.innerText 只有 310 字、「去打卡」只在 textContent 里。"""
+    page = _DomPage(inner="", text="打卡抽好礼 去打卡 升级11302")
+    assert "去打卡" in xhx_desktop._body_text(page)
+
+
+def test_community_checkin_works_when_inner_text_is_empty(monkeypatch):
+    prompt = "店铺收到评价：包装盒压坏，客服回复慢。请做一张内部复盘图文卡。"
+    page = _DomPage(inner="", text="去打卡", fill_on_click={"去打卡": prompt})
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "_client_session", lambda adapter, info: _yield_page(page))
+    monkeypatch.setattr(xhx_desktop.time, "sleep", lambda s: None)
+    adapter = _StubAdapter("community_status", [{"ok": True, "today_checked_in": True, "total_checkin_days": 8}])
+    res = xhx_desktop.community_daily_checkin(adapter, {"name": "今日案例", "prompt": prompt}, timeout=60, poll=0)
+    assert res["ok"] is True and "去打卡" in page.clicked and page.sent is True, res
+
+
+def test_community_checkin_nudges_home_at_most_three_times(monkeypatch):
+    """等横幅出现时不能每 1.5 秒点一次「首页」（会把懒加载的卡片反复打断）。"""
+    prompt = "客户想减少每周人工汇总门店数据的时间，先试两家门店。"
+    page = _DomPage(inner="", text="首页 去打卡", composer="", appear_after=12,
+                    fill_on_click={"去打卡": prompt})
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "_client_session", lambda adapter, info: _yield_page(page))
+    monkeypatch.setattr(xhx_desktop.time, "sleep", lambda s: None)
+    adapter = _StubAdapter("community_status", [{"ok": True, "today_checked_in": True, "total_checkin_days": 8}])
+    res = xhx_desktop.community_daily_checkin(adapter, {"name": "今日案例", "prompt": prompt}, timeout=60, poll=0)
+    assert page.clicked.count("首页") <= 3, page.clicked
+    assert res["ok"] is True, res
+
+
+def test_xhx_tasks_transient_desktop_failure_is_retryable(monkeypatch):
+    """「商汤每日任务」里客户端领取瞬时失败也要可补跑（manual 不会被补跑阶梯重试）。"""
+    today = config.today().isoformat()
+    fake = Fake({XHX_SET: [_setting("available")], XHX_GRANT: [_grant_false()], XHX_BAL: [_balance(1300)]})
+    route_all(monkeypatch, fake)
+    monkeypatch.setattr(session_quota.XiaoHuanXiongAdapter, "_winter_today", staticmethod(lambda: today))
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "claim_daily_points",
+                        lambda adapter, **kw: {"ok": False, "code": "claim_timeout", "points": 0,
+                                               "message": "已点客户端「领取积分」，90 秒内回读仍未到账"})
+    aid = add()
+    items = xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)
+    item = {i["target"]: i for i in items}["daily_points"]
+    assert item["result"] == "failed" and item["code"] == "claim_timeout", item
+    assert item.get("retry_after") == 900
+    row = db.one("SELECT * FROM xhx_task_records WHERE account_id = ? AND task_key = 'daily_points'", (aid,))
+    assert row["status"] == "failed"

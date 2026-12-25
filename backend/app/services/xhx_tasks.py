@@ -85,10 +85,10 @@ def _save_record(account_id: int, run_date: str, task_key: str, status: str, *, 
 
 
 def _item(task_key: str, result: str, message: str, *, points: int = 0, code: str = "",
-          detail: dict | None = None) -> dict:
+          detail: dict | None = None, retry_after: int = 0) -> dict:
     return {"target": task_key, "target_name": TASK_BY_KEY.get(task_key, {}).get("name", task_key),
             "result": result, "gained_points": int(points or 0), "message": message, "code": code,
-            "detail": dict(detail or {})}
+            "retry_after": int(retry_after or 0), "detail": dict(detail or {})}
 
 
 def _after(a, res) -> None:
@@ -241,6 +241,7 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             points_before = daily_pending.get("points_before")
             before_detail = daily_pending.get("before_detail") or {}
             claimed_by = ""
+            retry_after = 0
             channel = "http"
             source = source_label = ""
             if res.result == "ok":
@@ -263,10 +264,19 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
                     message = (f"{message}；自动经桌面客户端领取也没成功："
                                f"{desktop.get('message') or desktop.get('code')}")
                     source, source_label = "http_failed", "HTTP 领取失败"
+                    desk_code = str(desktop.get("code") or "")
+                    if desk_code in xhx_desktop.TRANSIENT_CODES:
+                        # 客户端瞬时失败（点击超时 / 页面还在加载）：记 failed 才会被补跑阶梯重试，
+                        # manual 在补跑阶梯里是不重试的终态，等于把活丢回给人。
+                        # 没装客户端（desktop_missing）是配置问题，保持 manual_claim 与原文案。
+                        status = "failed"
+                        code = desk_code
+                        retry_after = xhx_desktop.RETRY_SECONDS
             elif not claimed_by and status != "skipped":
                 source, source_label = "http_failed", "HTTP 领取失败"
             # points 是面板显示的「今日每日积分额度」（已到账即 300）；真正本次新到账的积分只算 ok 那一次，
             # 否则 runner 的积分流水会在 already 的重跑里重复记 +300（已踩过）
+            retry_after = int(retry_after or 0)
             gained = int(res.gained_points or 0) if res.result == "ok" else 0
             if desktop and desktop.get("ok") and desktop.get("code") == "desktop_claimed":
                 gained = int(desktop.get("points") or 0)
@@ -302,7 +312,9 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             _save_record(account_id, today, "daily_points", status, points=points, message=message, detail=detail)
             result = "ok" if status == "done" else ("inactive" if status == "skipped" else "failed")
             items.append(_item("daily_points", result, message, points=gained, code=code,
-                               detail={"status": status, "daily_points": points}))
+                               retry_after=retry_after,
+                               detail={"status": status, "daily_points": points,
+                                       **({"retry_after": retry_after} if retry_after else {})}))
             if status != "skipped":
                 if status == "done" and claimed_by in ("http", "client") and gained > 0:
                     record_result = "ok"

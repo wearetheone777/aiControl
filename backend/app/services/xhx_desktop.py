@@ -57,6 +57,12 @@ CHECKIN_TIMEOUT = 600.0       # 发首轮生成后等打卡计入（实测 43 �
 CHECKIN_POLL = 8.0
 IDENTITY_TIMEOUT = 30.0       # 启动后等客户端完成登录态恢复并校验账号身份
 BACKUP_SUFFIX = ".aicontrol-backup"
+# 客户端动作的瞬时失败（点到了但没到账 / 页面还在加载 / 身份暂时校验不到）：
+# 这些不是配置问题，等到点补跑就行，不要判成当天的「需人工」（2026-12-26 #41 取证：00:35 点击超时，
+# 同一段代码 00:58 再点 5 秒内到账）。
+TRANSIENT_CODES = ("claim_timeout", "claim_button_missing", "claim_button_not_clickable",
+                   "desktop_error", "identity_unverified")
+RETRY_SECONDS = 900
 
 # 客户端身份接口（preload 暴露的 window.desktopClient）：getWebAuth 返回 accessToken/accountId，
 # 只把身份摘要回传 Python，令牌不落日志。
@@ -254,16 +260,27 @@ def _client_session(adapter, info: dict):
 
 
 def _body_text(page) -> str:
+    """客户端首页正文。
+
+    **必须取 textContent**：2026-12-26 实机取证，商汤小浣熊 1.3.6 首页的
+    `document.body.innerText` 只有 310 字，而 `textContent` 有 3.7 万字，首页横幅
+    「打卡抽好礼 / 去打卡」只出现在 textContent 里。原来按 innerText 判断，社区打卡
+    每天都会误判成「首页没有找到『去打卡』按钮」。
+    """
     try:
-        return str(page.eval("() => (document.body ? document.body.innerText : '')") or "")
+        # 必须是 IIFE：page.eval 走 CDP Runtime.evaluate（returnByValue），传一个「未调用的箭头函数」
+        # 只会拿到 function 对象，取不到值——原来那版 `() => ...` 一直返回空串，
+        # 「去打卡」永远判断不到（2026-12-26 逐拍取证：20 拍 len 全是 0）。
+        return str(page.eval(
+            "(() => (document.body ? (document.body.textContent || document.body.innerText || '') : ''))()") or "")
     except cdp.CdpError:
         return ""
 
 
 def _composer_text(page) -> str:
     try:
-        value = page.eval("() => { const e = document.querySelector('.ProseMirror'); "
-                          "return e ? (e.innerText || '') : ''; }")
+        value = page.eval("(() => { const e = document.querySelector('.ProseMirror'); "
+                          "return e ? (e.textContent || e.innerText || '') : ''; })()")
     except cdp.CdpError:
         return ""
     return str(value or "")
@@ -289,11 +306,15 @@ def _claim_daily_points_on(page, adapter, *, timeout: float) -> dict:
         return {"ok": True, "code": "already", "points": 0, "message": "今日每日积分已到账（客户端回读）"}
     # Electron 首页的积分卡片是异步拉的：先点一次「首页」，再等按钮出现（实测冷启动要 3–5 秒）
     hit = ""
-    for _ in range(12):
-        hit = page.click_text(["领取积分"])
+    for tick in range(12):
+        # 卡片是异步拉取的：文案已经在页面上时先让它渲染稳定一会儿再点，避免点在骨架上空转
+        if "领取积分" in _body_text(page):
+            time.sleep(0.5)
+        hit = page.click_text(["领取积分"]) or ""
         if hit:
             break
-        page.click_text(["首页"])
+        if tick in (3, 7):           # 别每 1.5 秒点一次「首页」，会把懒加载的卡片反复打断
+            page.click_text(["首页"])
         time.sleep(1.5)
     if not hit:
         fresh = adapter.daily_state() or {}
@@ -333,19 +354,25 @@ def _community_daily_checkin_on(page, adapter, case: dict | None, *, timeout: fl
     name = str(case.get("name") or "").strip()
     prompt = " ".join(str(case.get("prompt") or "").split())
     needle = prompt[:14]
-    hit, filled = "", ""
+    hit, filled, seen = "", "", False
     for attempt in range(3):
         hit = ""
-        for _ in range(20):
+        for tick in range(20):
             body = _body_text(page)
             if "去打卡" in body:
-                hit = page.click_text(["去打卡"])
+                seen = True
+                hit = page.click_text(["去打卡"]) or ""
                 if hit:
                     break
-            if attempt == 0:
+            elif tick in (4, 9, 14):
+                # 横幅是懒加载的：等了几拍还没出来才轻推一次「首页」。
+                # 原来每 1.5 秒点一次会把首页卡片的拉取反复打断，横幅一直不出现（2026-12-26 取证）。
                 page.click_text(["首页"])
             time.sleep(1.5)
         if not hit:
+            if seen:
+                return {"ok": False, "code": "case_button_not_clickable",
+                        "message": "客户端首页文案里有「去打卡」但点不到（页面还在加载或界面改版）"}
             return {"ok": False, "code": "case_button_missing",
                     "message": "客户端首页没有找到「去打卡」按钮（界面改版或未登录）"}
         if attempt > 0:

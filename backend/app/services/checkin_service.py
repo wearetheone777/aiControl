@@ -422,6 +422,10 @@ def _run_checkin(account_id: int) -> dict:
     points_before = int(reported) if isinstance(reported, (int, float)) else local_before
 
     res = adapter.checkin()
+    # 商汤小浣熊：HTTP 发放 granted=false 且今日仍可领取时，改经官方桌面客户端点「领取积分」
+    # （客户端自己完成验证；跨账号由 _client_session 备份/切号/校验/还原）。到账才算签到成功。
+    if a["platform"] == "xiaohuanxiong" and res.result == "failed" and str(res.code or "") == "manual_claim":
+        res = _xhx_desktop_claim(adapter, res)
     if res.result == "no_session":
         return no_session(res)
     if res.result == "restricted":
@@ -459,6 +463,8 @@ def _run_checkin(account_id: int) -> dict:
     local_streak = _calc_streak(account_id) + (1 if res.result in OK_RESULTS else 0)
     streak = reported_streak or local_streak
     channel = channel_now()
+    if str((res.detail or {}).get("channel") or "") == "cdp":
+        channel = "cdp"                       # 本次实际是经官方桌面客户端领到的，记录通道照实写 cdp
     detail = _record_detail(res, adapter.platform_name, channel)
     detail["streak_source"] = "reported" if reported_streak else "local"
     # 余额口径随记录落库：看板与接口据此区分「真是 0」与「没拿到」
@@ -506,6 +512,62 @@ def _run_checkin(account_id: int) -> dict:
 
     return {**_outcome(base, res, gained, points_before, points_after, attempts, channel), "streak_days": streak,
             "streak_source": detail["streak_source"]}
+
+
+def _xhx_desktop_claim(adapter, res):
+    """HTTP 发放返回 granted=false 且今日仍 claimable 时，改经官方桌面客户端点「领取积分」。
+
+    以前这条兜底只写在「小浣熊每日任务」动作（services/xhx_tasks.py）里，
+    「全平台签到」走的是 adapter.checkin()，对 xiaohuanxiong 没有客户端兜底 —— 2026-12-26
+    真实失败取证：#43 的记录里根本没有 desktop 字段，直接从 HTTP 的 granted=false 判成需人工。
+
+    客户端只认 auth.json 里一个账号，跨账号时由 xhx_desktop._client_session 备份 → 切号 →
+    校验身份 → 用完还原；这里只负责「点按钮 + 回读确认」，到账才算成功。
+    """
+    from ..adapters.base import AdapterResult
+    from . import xhx_desktop
+
+    info: dict = {}
+    try:
+        outcome = xhx_desktop.claim_daily_points(adapter, info=info) or {}
+    except Exception as e:                        # noqa: BLE001 - 客户端异常按失败上报，不打断签到主流程
+        outcome = {"ok": False, "code": "desktop_error", "points": 0,
+                   "message": f"接管客户端出错：{type(e).__name__}: {e}"}
+    detail = dict(res.detail or {})
+    detail["desktop"] = {key: outcome.get(key) for key in ("ok", "code", "points", "message")}
+    if info.get("credential_update"):
+        detail["credential_update"] = info["credential_update"]     # 客户端续期的新令牌回写账号库
+    if info.get("restore_error"):
+        detail["restore_error"] = info["restore_error"]
+    if outcome.get("ok"):
+        fresh = adapter.daily_state() or {}
+        try:
+            gained = int(round(float(outcome.get("points") or fresh.get("points") or 0)))
+        except (TypeError, ValueError):
+            gained = 0
+        after = None
+        try:
+            bal = adapter.balance()
+        except Exception:                         # noqa: BLE001 - 回读余额失败不影响已确认的到账结论
+            bal = None
+        value = (getattr(bal, "detail", None) or {}).get("points")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            after = int(round(value))
+        detail.update(status=fresh.get("status") or "claimed", granted=True, channel="cdp",
+                      source="platform_client", source_label="平台客户端领取")
+        message = str(outcome.get("message") or f"经官方桌面客户端领取每日积分 +{gained}")
+        if gained <= 0 or str(outcome.get("code") or "") == "already":
+            return AdapterResult(result="already", message=message + "（今日已到账）", detail=detail)
+        return AdapterResult(result="ok", gained_points=gained, points_after=after or 0,
+                             message=message, detail=detail)
+    code = str(outcome.get("code") or res.code or "manual_claim")
+    detail["channel"] = "cdp"
+    detail["source"] = "http_failed"
+    detail["source_label"] = "HTTP 领取失败"
+    message = "；".join(x for x in (res.message,
+                                    f"自动经桌面客户端领取也没成功：{outcome.get('message') or code}") if x)
+    return AdapterResult(result="failed", code=code, message=message, detail=detail,
+                         retry_after=xhx_desktop.RETRY_SECONDS if code in xhx_desktop.TRANSIENT_CODES else 0)
 
 
 def _expire_text_ok(text: str) -> bool:
