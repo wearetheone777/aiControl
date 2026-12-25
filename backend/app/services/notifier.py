@@ -140,7 +140,9 @@ def expire_message(targets: list[dict], level: str) -> dict:
     if len(targets) > 10:
         lines.append(f"另有 {len(targets) - 10} 项")
     return message(f"积分过期预警：{len(targets)} 项即将过期", lines, level,
-                   html=build_expire_html(targets), card=build_expire_card(targets, level))
+                   html=build_expire_html(targets), card=build_expire_card(targets, level),
+                   # 多用户下 emit 按它把混在一起的账号拆给各自的主人（不进 payload / 外发正文）
+                   targets=targets)
 
 
 # ------------------------------------------------------------------ 发送与落库
@@ -267,7 +269,11 @@ def retry_due(now: datetime | None = None, transport=None) -> dict:
 
 
 def resend_failed(row_id: int, transport=None) -> dict:
-    """把一条 failed 的通知按原渠道重发一次；成功后该记录改为 sent（不再重复发）。"""
+    """把一条 failed 的通知按原渠道重发一次；成功后该记录改为 sent（不再重复发）。
+
+    只改状态 / 错误 / 重试字段，**不改 owner_id**：归属在通知写下的那一刻就定了，重发不能把它
+    改成 0 或操作者（那样用户就看不到自己的通知了）。
+    """
     row = db.one("SELECT * FROM notifications WHERE id = ?", (row_id,))
     if row is None:
         raise LookupError(row_id)
@@ -831,6 +837,69 @@ def daily_key(event: str, account_id=None, day: str | None = None) -> str:
     return f"{event}|{account_id or 0}|{day or config.today().isoformat()}"
 
 
+def _account_owner(account_id) -> int | None:
+    """账号归谁（multi）。跨作用域读：调用方可能正处在别的用户或管理员的作用域里。"""
+    if config.AUTH_MODE != "multi" or account_id is None:
+        return None
+    try:
+        account_id = int(account_id)
+    except (TypeError, ValueError):
+        return None
+    with db.owner_scope(None):
+        row = db.one("SELECT owner_id FROM accounts WHERE id = ?", (account_id,))
+    return int(row["owner_id"] or 0) if row is not None else None
+
+
+def _all_owners() -> list[int]:
+    """multi 下所有启用用户（系统级广播扇出用）。"""
+    with db.owner_scope(None):
+        rows = db.all("SELECT DISTINCT owner_id FROM users WHERE disabled = 0 ORDER BY owner_id")
+    return [int(row["owner_id"]) for row in rows if row["owner_id"] is not None]
+
+
+def _write_owners(account_id=None) -> list[int | None]:
+    """这条通知该写到谁名下；返回要逐个投递的作用域列表（None = single 模式，不隔离）。
+
+    归属口径（multi）：
+      1. 带 account_id：永远落账号 owner——告警讲的是那个账号，只有主人能处理，与当前作用域无关；
+      2. 没有账号但当前有作用域（用户请求 / 任务 / 管理员自己操作）：落当前写入 owner，
+         管理员点出来的东西归他自己，不往所有用户渠道里灌；
+      3. 都没有（后台线程里的系统级广播）：按启用用户扇出，每人一行、各用自己的渠道与去重键；
+      4. single 模式：保持原样（None → 表默认 owner_id=0），不扇出。
+    """
+    if config.AUTH_MODE != "multi":
+        return [None]
+    owner = _account_owner(account_id)
+    if owner is not None:
+        return [owner]
+    current = db.write_owner()
+    if current is not None:
+        return [int(current)]
+    return _all_owners() or [0]
+
+
+def _expire_plans(event: str, msg: dict) -> list[tuple[int, dict]] | None:
+    """过期预警一条消息里可能混了几个用户的账号：按账号 owner 拆成每人一条。
+
+    只处理 expire_* 且消息里带 targets（每项含 account_id）的情况；任何一个目标定不到主人，
+    就整条按原样发（不猜归属）。返回 None 表示这条消息不按账号拆。
+    """
+    targets = msg.get("targets")
+    if not event.startswith("expire_") or not isinstance(targets, list) or not targets:
+        return None
+    if config.AUTH_MODE != "multi":
+        return None
+    groups: dict[int, list[dict]] = {}
+    for target in targets:
+        owner = _account_owner(target.get("account_id")) if isinstance(target, dict) else None
+        if owner is None:
+            return None
+        groups.setdefault(owner, []).append(target)
+    if len(groups) == 1:
+        return [(next(iter(groups)), msg)]
+    return [(owner, expire_message(subset, msg.get("level") or "warn")) for owner, subset in groups.items()]
+
+
 def emit(event: str, msg: dict, *, account_id: int | None = None, dedup_key: str | None = None,
          always: bool = False) -> dict:
     """把一件事发到所有配置了的渠道。
@@ -840,10 +909,35 @@ def emit(event: str, msg: dict, *, account_id: int | None = None, dedup_key: str
     always     跳过"这个事件关着"的检查，面板上手动发日报用。
     返回 {"status": sent | failed | skipped | deduped | disabled, "sent": 是否至少发到一个渠道, "channels": 各渠道结果}。
     """
-    if not always and not event_enabled(event):
-        return {"status": "disabled", "sent": False, "channels": {}}
+    # 一条消息可能要在几个作用域里各发一份（系统级广播扇出 / 过期预警按账号拆开）：归属解析见
+    # _write_owners，投递本身仍是「在当前作用域里做原来的那套事」，见 _emit_one。
     msg = {**msg, "event": event}
     key = daily_key(event, account_id) if dedup_key is None else dedup_key
+    plans = _expire_plans(event, msg) or [(owner, msg) for owner in _write_owners(account_id)]
+    results = {}
+    for owner, plan in plans:
+        if owner is None:
+            results[owner] = _emit_one(event, plan, key, always)
+        else:
+            with db.owner_scope(owner):
+                results[owner] = _emit_one(event, plan, key, always)
+    channels: dict = {}
+    for result in results.values():
+        channels.update(result["channels"])
+    statuses = {result["status"] for result in results.values()}
+    sent = any(result["sent"] for result in results.values())
+    status = "sent" if sent else next((s for s in ("failed", "skipped", "deduped") if s in statuses), "disabled")
+    # 安卓系统通知整条消息只发一次，不随多用户扇出重复；桌面端静默跳过
+    if msg["lines"] and event not in ("daily_report", "quota_card") and statuses & {"sent", "failed", "skipped"}:
+        device.notify(msg["title"], "\n".join(msg["lines"])[:300])
+    return {"status": status, "sent": sent, "channels": channels, "owners": list(results)}
+
+
+def _emit_one(event: str, msg: dict, key: str, always: bool) -> dict:
+    """在当前作用域里发一次：事件开关 → 去重认领 → 各渠道投递（原 emit 的主体）。"""
+    if not always and not event_enabled(event):
+        return {"status": "disabled", "sent": False, "channels": {}}
+    msg = {k: v for k, v in msg.items() if k != "targets"}   # targets 只用于拆分，不进 payload / 外发正文
     channels = [ch for ch in CHANNELS if ch.configured()]
     # 认领和插记录在同一个写事务里：两个任务同时碰到同一个问题时也只发一次
     with db.tx() as c:
@@ -856,8 +950,6 @@ def emit(event: str, msg: dict, *, account_id: int | None = None, dedup_key: str
         else:
             rows = {ch.key: _insert(c, ch.key, msg, "pending", "", key) for ch in channels}
     results = {ch.key: ch.deliver(msg, event=event, dedup_key=key, row_id=rows[ch.key]) for ch in channels}
-    if event not in ("daily_report", "quota_card") and msg["lines"]:
-        device.notify(msg["title"], "\n".join(msg["lines"])[:300])     # 安卓系统通知；桌面端静默跳过
     sent = any(r["ok"] for r in results.values())
     return {"status": "sent" if sent else ("failed" if channels else "skipped"), "sent": sent, "channels": results}
 
