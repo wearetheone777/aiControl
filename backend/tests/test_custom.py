@@ -240,7 +240,7 @@ def test_balance_without_points_path_does_not_write_zero(platform, replay):
                          "template": {"base_url": BASE, "steps": {"balance": {"method": "GET", "path": "/x"}}}})
     fake = replay({("GET", "/x"): [(200, {"data": {"something_else": 77, "quota": "not-a-number", "credits": True}})]})
     res = get_adapter("bare", credential=json.dumps(CRED)).balance()
-    assert (res.result, res.code) == ("no_entry", "no_points_path") and res.points_after == 0
+    assert (res.result, res.code) == ("no_entry", "no_points_path") and res.points_after is None
     assert "没认出余额字段" in res.message
     # 模板里写了路径就以路径为准，自动识别不插手
     fake.routes[("GET", "/x")] = [(200, {"balance": 10, "data": {"mine": 20}})]

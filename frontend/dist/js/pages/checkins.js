@@ -23,6 +23,8 @@ const CK_PRIORITY = { failed: 0, not_run: 1, no_activity: 2, already: 3, success
 const CK_ACCT_STATUS = { disabled: '账号停用', expired: '登录失效', restricted: '受限', deleted: '已删除' };
 
 function ckN(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+// 余额可能是 null（平台没在签到响应里给、实时余额接口也没取到）：显示占位符，不能当 0
+function ckPts(n) { return (n === null || n === undefined || n === '') ? '—' : ckN(n); }
 function ckSigned(n) {
   n = Number(n || 0);
   return n > 0 ? '+' + ckN(n) : n < 0 ? ckN(n) : '±0';
@@ -50,6 +52,21 @@ async function ckLoad(force) {
 async function ckRefresh() {
   _ckCache.clear();
   await render('checkins');
+}
+// 未知余额的手动出口：走现成的「刷新余额」动作（只读回读平台余额 + 校准本地流水），
+// 不改写这条签到记录的「签到后余额」——历史上没拿到就是没拿到，如实留着未知。
+async function ckRefreshBalance(accountId) {
+  if (!accountId) return;
+  let unit = null;
+  try {
+    const out = await API.runAction(accountId, { action: 'balance_sync' });
+    unit = Array.isArray(out) ? out[0] : out;
+  } catch (err) {
+    return toast(err.message || '刷新余额失败', 'err');
+  }
+  _ckCache.clear();
+  await render('checkins');
+  if (unit) toast(unit.message || '余额已刷新', unit.result === 'ok' ? 'ok' : 'err');
 }
 function ckResetFilters() {
   _ckState = 'all';
@@ -113,7 +130,9 @@ function ckFacts(x) {
     return `<div class="ck-facts ck-facts-empty"><span class="muted">当天没有签到记录</span></div>`;
   }
   const gain = Number(x.gained_points) || 0;
-  const delta = Number(x.delta) || 0;
+  const afterKnown = x.points_after !== null && x.points_after !== undefined;
+  const deltaKnown = x.delta !== null && x.delta !== undefined;
+  const delta = deltaKnown ? (Number(x.delta) || 0) : null;
   const streak = Number(x.streak_days) || 0;
   const streakSource = x.streak_source === 'platform_checkin'
     ? `<span class="chip ck-muted-chip" title="平台侧累计打卡天数">平台累计</span>`
@@ -121,14 +140,17 @@ function ckFacts(x) {
       ? `<span class="chip ck-muted-chip" title="按本机签到记录推算">本机统计</span>`
       : (x.streak_source === 'reported'
         ? `<span class="chip ck-muted-chip" title="平台上报的连签天数">平台上报</span>` : ''));
-  const deltaCls = delta > 0 ? 'pos' : delta < 0 ? 'neg' : 'muted';
+  const deltaCls = delta === null ? 'muted' : (delta > 0 ? 'pos' : delta < 0 ? 'neg' : 'muted');
+  // 未知余额：占位 + 一句原因 + 现成的「刷新余额」入口（只读回读余额、校准流水，不改这条签到记录）
+  const unknown = afterKnown ? '' : `<span class="chip ck-muted-chip ck-unknown" title="${esc(x.points_note || '平台未在签到响应里返回余额')}">未知</span>`
+    + `<button type="button" class="btn sm ghost ck-balance" data-ck-act="balance" data-arg="${x.account_id}">${Icon('refresh', 12)}<span>刷新余额</span></button>`;
   const attempts = Number(x.attempts) || 0;
   return `<div class="ck-facts">
     <div class="ck-fact"><span class="ck-fact-label">本次得分</span>
       <div class="ck-fact-value ck-gain ${gain > 0 ? 'pos' : 'muted'}">${gain > 0 ? '+' + ckN(gain) : '0'}<small>积分</small></div></div>
     <div class="ck-fact"><span class="ck-fact-label">积分变化</span>
-      <div class="ck-fact-value ck-pts-move">${ckN(x.points_before)} ${Icon('arrow', 11)} <b>${ckN(x.points_after)}</b>
-        <span class="ck-delta ${deltaCls}">${ckSigned(delta)}</span></div></div>
+      <div class="ck-fact-value ck-pts-move">${ckPts(x.points_before)} ${Icon('arrow', 11)} <b>${ckPts(x.points_after)}</b>
+        <span class="ck-delta ${deltaCls}">${delta === null ? '—' : ckSigned(delta)}</span>${unknown}</div></div>
     <div class="ck-fact"><span class="ck-fact-label">通道</span>
       <div class="ck-fact-value">${ckChannelChip(x)}</div></div>
     <div class="ck-fact"><span class="ck-fact-label">${streakLabel(x.streak_source, '连签天数')}</span>
@@ -445,6 +467,7 @@ document.addEventListener('click', e => {
   else if (act === 'group') _ckGroup = arg || 'list';
   else if (act === 'reset') ckResetFilters();
   else if (act === 'refresh') { ckRefresh(); return; }
+  else if (act === 'balance') { ckRefreshBalance(Number(arg)); return; }
   else if (act === 'today') _ckDate = '';
   else if (act === 'date') _ckDate = arg || '';
   else if (act === 'prev') _ckDate = ckAddDays(_ckLastDate, -1);

@@ -58,6 +58,38 @@ def last_known_points(account_id: int) -> tuple[bool, int]:
     return (row is not None, int(row["balance_after"]) if row else 0)
 
 
+POINTS_AFTER_UNKNOWN_NOTE = "平台未在签到响应里返回余额，实时余额接口也没有取到"
+# 签到后余额的口径：签到响应 / 平台实时余额接口 / 没有写请求时沿用签到前读数 / 未知
+POINTS_AFTER_BASES = ("reported", "balance_api", "unchanged", "unknown")
+
+
+def points_after_of(detail: dict, before, after, result: str) -> tuple[int | None, str]:
+    """一条签到记录里「签到后余额」的可信值与口径；未知返回 (None, "unknown")。
+
+    新记录按 detail 里写的 points_after_known / points_after_basis 判定。老记录没有这两个键，
+    按已知缺陷推断——平台没在签到响应里给余额时曾被写成 0（2026-12-26 的 #38 / #48）：
+      · ok / already 且 after=0、before>0 → 0 是占位符，判未知（不显示、不参与 delta）
+      · 其它结果本次没有成功的写请求、余额不会变 → 按签到前读数显示，口径 unchanged
+    真 0 余额（before 也是 0）与显式声明已知的记录原样保留。
+    """
+    if isinstance(detail, dict) and "points_after_known" in detail:
+        if not detail.get("points_after_known"):
+            return None, "unknown"
+        return int(after or 0), str(detail.get("points_after_basis") or "reported")
+    before_v, after_v = int(before or 0), int(after or 0)
+    if after_v == 0 and before_v > 0:
+        if result in ("ok", "already"):
+            return None, "unknown"
+        return before_v, "unchanged"
+    return after_v, ""
+
+
+def points_after_note(detail: dict) -> str:
+    """「签到后余额未知」的原因文案（看板 points_note）：优先用记录里写的，老记录给默认说明。"""
+    note = str((detail or {}).get("points_unknown_reason") or "").strip()
+    return note or POINTS_AFTER_UNKNOWN_NOTE
+
+
 def account_write_scope(account):
     """按「账号属主」绑定写作用域（multi）：代操作写出的子表行归属跟随账号，而不是操作人。
 
@@ -323,8 +355,11 @@ def _run_checkin(account_id: int) -> dict:
         done = existing["result"] == "ok"
         existing_detail = db.loads(existing["detail_json"], {}) or {}
         rep_streak = int(existing["streak_days"] or 0)
+        # 老记录里「平台没给余额被写成 0」的那类，回给调用方时按未知（None），别把 0 当真值传出去
+        after_value, _after_basis = points_after_of(existing_detail, existing["points_before"],
+                                                    existing["points_after"], existing["result"])
         return {**base, "result": "already" if done else existing["result"], "gained_points": 0,
-                "points_before": existing["points_before"], "points_after": existing["points_after"],
+                "points_before": existing["points_before"], "points_after": after_value,
                 "message": "今日已签到（幂等跳过）" if done else existing_detail.get("message", ""),
                 "code": str(existing["code"] or ""), "attempts": existing["attempts"],
                 "retry_after": int(existing_detail.get("retry_after") or 0),
@@ -397,7 +432,26 @@ def _run_checkin(account_id: int) -> dict:
         gained = res.gained_points or max(0, (res.points_after or points_before) - points_before)
     else:
         gained = 0
-    points_after = res.points_after if res.points_after is not None else points_before + gained
+    # 签到后余额取数优先级：签到响应 → 平台自己的实时余额接口 → 未知。
+    # 「没拿到」绝不能当 0：平台不返回余额时写 0 会算出 -15470 这种假跌幅（2026-12-26 用户报的缺陷）。
+    points_after, after_basis = res.points_after, "reported"
+    after_bal = None
+    if points_after is None:
+        if res.result not in ("ok", "already") or (
+                res.result == "already" and isinstance(reported, (int, float))):
+            # 没有成功的写请求（无活动 / 失败 / 冷却 / 已签）：余额不会变，按签到前那次读数
+            points_after, after_basis = points_before, "unchanged"
+        else:
+            # 签到响应里没带余额：调平台自己的实时余额接口（与 /api/accounts/{id}/points 同一实现）
+            after_bal = adapter.balance()
+            keep_credential(after_bal)
+            got = after_bal.detail.get("points") if after_bal.result == "ok" else None
+            if isinstance(got, (int, float)) and not isinstance(got, bool):
+                points_after, after_basis = int(round(got)), "balance_api"
+    if points_after is None:
+        after_basis = "unknown"
+    # 列是 NOT NULL：未知时写占位 0，靠 detail 里的 points_after_known=false 表达未知（不改表结构）
+    points_after_value = points_after if points_after is not None else 0
     # 连续天数口径：平台报了连续天数就用平台的；没报就按本机签到记录推算，
     # 推算出来的只是"这台机器见过的连续天数"，面板要标成"本期累计"，不能当平台连登说。
     # 今天的记录这会儿还没落库，签成了要自己算上这一天。
@@ -407,9 +461,15 @@ def _run_checkin(account_id: int) -> dict:
     channel = channel_now()
     detail = _record_detail(res, adapter.platform_name, channel)
     detail["streak_source"] = "reported" if reported_streak else "local"
+    # 余额口径随记录落库：看板与接口据此区分「真是 0」与「没拿到」
+    detail["points_before_known"] = isinstance(reported, (int, float)) and not isinstance(reported, bool)
+    detail["points_after_known"] = points_after is not None
+    detail["points_after_basis"] = after_basis
+    if points_after is None:
+        detail["points_unknown_reason"] = POINTS_AFTER_UNKNOWN_NOTE
 
     with db.tx() as c:
-        rec_id = _write_record(a, existing, todays, started, res, detail, gained, points_before, points_after,
+        rec_id = _write_record(a, existing, todays, started, res, detail, gained, points_before, points_after_value,
                                streak, attempts, channel)
         if not config.DRY_RUN:
             now = db.now()
@@ -419,23 +479,29 @@ def _run_checkin(account_id: int) -> dict:
             if has_ledger and reported is not None and points_before != local_before:
                 c.execute(_LEDGER_SQL, (account_id, now, points_before - local_before, points_before,
                                         "adjust", adjust_ref, "余额校准"))
+            # 流水里的变动后余额必须是数：未知时用本地累计（与「变动后余额(本地流水累计)」同口径）
+            ledger_after = points_after if points_after is not None else local_before + gained
             if gained > 0:
                 ref = f"signin:{account_id}:{todays}"
                 if not c.execute("SELECT 1 FROM point_ledgers WHERE ref_id = ?", (ref,)).fetchone():
-                    c.execute(_LEDGER_SQL, (account_id, now, gained, points_after, "signin", ref,
+                    c.execute(_LEDGER_SQL, (account_id, now, gained, ledger_after, "signin", ref,
                                             registry.platform_name(a["platform"])))
-            elif has_ledger and points_after != points_before:
+            elif has_ledger and points_after is not None and points_after != points_before:
                 c.execute(_LEDGER_SQL, (account_id, now, points_after - points_before, points_after,
                                         "adjust", adjust_ref, "余额校准"))
 
         register_expiry(c, account_id, bal.detail)
         register_expiry(c, account_id, res.detail)
+        if after_bal is not None:
+            register_expiry(c, account_id, after_bal.detail)      # 余额接口顺手报的到期条目
         c.execute("UPDATE accounts SET last_checkin_at = ? WHERE id = ?", (db.now(), account_id))
 
     if not config.DRY_RUN:
         from . import credit_service as credits
-        # 余额快照：平台回读过就记平台值，只有本地推算时标 local（趋势图按此判断这天是不是观测值）
-        credits.snapshot(account_id, points_after, "reported" if res.points_after or bal.detail.get("points") else "local")
+        # 余额快照：平台回读过就记平台值，只有本地推算时标 local（趋势图按此判断这天是不是观测值）。
+        # 未知时 snapshot 自己跳过，不能拿 0 冒充当天余额。
+        credits.snapshot(account_id, points_after,
+                         "reported" if after_basis in ("reported", "balance_api") else "local")
         credits.apply_expiry_rules(account_id)
 
     return {**_outcome(base, res, gained, points_before, points_after, attempts, channel), "streak_days": streak,

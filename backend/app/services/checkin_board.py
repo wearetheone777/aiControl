@@ -129,6 +129,7 @@ def _item(account, rec) -> dict:
             **base, "record_id": None, "has_record": False, "state": "not_run", "result": "",
             "code": "", "message": "", "failed": [], "detail": {}, "channel": "",
             "gained_points": 0, "points_before": None, "points_after": None, "delta": None,
+            "points_known": False, "points_after_basis": "", "points_note": "",
             "streak_days": 0, "streak_source": "", "attempts": 0,
             "started_at": None, "finished_at": None, "retry_after": 0, "retry_at": None,
             "retry_seconds": 0, "state_kind": "", "state_text": "", "checkin_after": None,
@@ -145,13 +146,18 @@ def _item(account, rec) -> dict:
     info = result_state.describe(result, code, retry_after, rec["finished_at"], checkin_after=checkin_after)
     before = int(rec["points_before"] or 0)
     after = int(rec["points_after"] or 0)
+    # 「签到后余额」：平台没给时为 None，不当 0；delta 只在前后都已知时算
+    after_value, after_basis = cs.points_after_of(detail, before, after, result)
     return {
         **base, "record_id": rec["id"], "has_record": True, "state": state_of(result),
         "result": result, "code": code,
         "message": _message_of(detail), "failed": _failed_list(detail),
         "detail": detail, "channel": channel,
         "gained_points": int(rec["gained_points"] or 0),
-        "points_before": before, "points_after": after, "delta": after - before,
+        "points_before": before, "points_after": after_value,
+        "delta": (after_value - before) if after_value is not None else None,
+        "points_known": after_value is not None, "points_after_basis": after_basis,
+        "points_note": "" if after_value is not None else cs.points_after_note(detail),
         "streak_days": int(rec["streak_days"] or 0),
         "streak_source": str(detail.get("streak_source") or ""),
         "attempts": int(rec["attempts"] or 1),

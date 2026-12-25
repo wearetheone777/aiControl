@@ -47,7 +47,8 @@ class AdapterResult:
     # no_session/no_entry/unsupported/dry_run
     result: str = "failed"
     points_before: int = 0
-    points_after: int = 0
+    # None = 平台没给、也取不到（未知）；0 是真实余额，两者不能混（2026-12-26 积分显示缺陷）
+    points_after: int | None = None
     # 适配器确知本次到账数额时直接给出；余额查不到的平台也能按这个数记账
     gained_points: int = 0
     message: str = ""

@@ -57,7 +57,10 @@ class FakeQoder:
     def checkin(self):
         self.calls.append("checkin")
         if self.outcome == "ok":
-            return AdapterResult(result="ok", gained_points=100, message="签到成功 +100 Credits")
+            # 真实适配器 _checkin 末尾会走 _with_balance 回填余额；替身照抄这一条，否则
+            # 签到编排会再补一次余额（服务层对"平台没给余额"的兜底），调用序列就跟真实链路不一致了
+            return AdapterResult(result="ok", gained_points=100, points_after=0,
+                                 message="签到成功 +100 Credits", detail={"points": 0})
         if self.outcome == "cooldown":
             return AdapterResult(result="cooldown", code="not_open", retry_after=60, message="活动还没下发")
         return AdapterResult(result="failed", code="boom", message="平台拒绝")
