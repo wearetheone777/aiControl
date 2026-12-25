@@ -655,6 +655,58 @@ def _backfill_owner_rows(t) -> dict[str, dict]:
     return stats
 
 
+def _run_legacy_owner_backfill(applied: list[str]) -> None:
+    """migrate() 末尾的存量无主行回填（幂等、可审计、跳过条件明确）。
+
+    point_expiries / balance_snapshots / balance_samples / account_profiles 里 owner_id = 0 的历史行
+    按 account_id 归给 accounts.owner_id（新写入已由 f7666a9 / a9e45f5 堵住，这里补的是那之前写进去的存量行）。
+    设计见 docs/superpowers/specs/2026-12-25-legacy-backfill-design.md。
+
+    为什么不裸 UPDATE：这四张表的现值唯一键都不含 owner_id，改归属本身不会撞键；但老库 / 手工改过的库
+    可能把唯一键写成含 owner_id，point_expiries 的 ref_id = '' 行又不受部分唯一索引管——两种情形下
+    同一账号同一天然键可以同时有 0 号行与属主行，裸 UPDATE 会把「用户看不到」换成「用户看到两份」。
+    合并口径：保留属主行当基底（id 不变、用户已经能看到它），把 0 号行里更新 / 更完整的信息并进去，
+    再删 0 号行，被删 id 全部写进审计（可回退）；不同天然键的 0 号行只转移归属，不合并、不删除。
+
+    幂等：回填完候选集为空 → 第二次进来不写审计、不改数据、applied 不再追加。
+    跳过条件：账号不存在（归属无可判定）、账号自己仍无主（不把行归给 0 冒充收口）、
+    以及正处于 owner 作用域内（tx() 的连接代理会给 UPDATE 补 owner 条件，可能静默改 0 行）。
+    """
+    if _scope_active():
+        return
+    stats: dict[str, dict] = {}
+    try:
+        with tx() as t:
+            stats = _backfill_owner_rows(t)
+            changed = {name: info for name, info in stats.items() if info["backfilled"] or info["merged"]}
+            if changed:
+                t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
+                          "VALUES (?, ?, ?, ?, ?, ?)",
+                          (now(), None, "system", "legacy_orphan_backfill",
+                           json.dumps({"tables": stats, "auth_mode": config.AUTH_MODE,
+                                       "skipped": sum(info["no_account"] + info["no_owner"]
+                                                      for info in stats.values())},
+                                      ensure_ascii=False), ""))
+        for name, info in changed.items():
+            applied.append(f"{_BACKFILL_MARK}{name}={info['backfilled']}+{info['merged']}m")
+        if not changed:
+            skipped = sum(info["no_account"] + info["no_owner"] for info in stats.values())
+            if skipped:
+                # 只有「账号已删 / 账号仍无主」的行：数据不动，也不刷审计，只让 doctor 看到还有多少条待处理
+                applied.append(f"{_BACKFILL_MARK}skipped={skipped}")
+    except (sqlite3.Error, ValueError) as exc:
+        # 未知的旧唯一约束 / 脏数据形态：整批已回滚（数据一行没动），只记一条失败审计，不让启动链挂掉。
+        try:
+            with tx() as t:
+                t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
+                          "VALUES (?, ?, ?, ?, ?, ?)",
+                          (now(), None, "system", "legacy_orphan_backfill_failed",
+                           json.dumps({"error": str(exc)}, ensure_ascii=False), ""))
+        except Exception:
+            pass
+        applied.append(f"{_BACKFILL_MARK}conflict")
+
+
 def migrate() -> list[str]:
     """给已有的表补上新增的列，返回实际补了哪些列（"表.列"）。幂等，每次启动都跑。"""
     applied = []
@@ -767,53 +819,10 @@ def migrate() -> list[str]:
                           (now(), target, str(admin["username"] or ""), "gateway_keys_owner_adopt_admin",
                            json.dumps({"to_owner": target, "ids": orphan_ids, "count": len(orphan_ids)}), ""))
             applied.append(f"gateway_keys.owner_adopt_admin:{len(orphan_ids)}")
-    # 存量无主行回填：point_expiries / balance_snapshots / balance_samples / account_profiles 里
-    # owner_id = 0 的历史行按 account_id 归给 accounts.owner_id（新写入已由 f7666a9 / a9e45f5 堵住，
-    # 这里补的是那之前写进去的存量行）。设计见 docs/superpowers/specs/2026-12-25-legacy-backfill-design.md。
-    # 为什么不裸 UPDATE：这四张表的现值唯一键都不含 owner_id，改归属本身不会撞键；但老库 / 手工改过的库
-    # 可能把唯一键写成含 owner_id，point_expiries 的 ref_id = '' 行又不受部分唯一索引管——两种情形下
-    # 同一账号同一天然键可以同时有 0 号行与属主行，裸 UPDATE 会把「用户看不到」换成「用户看到两份」。
-    # 合并口径：保留属主行当基底（id 不变、用户已经能看到它），把 0 号行里更新 / 更完整的信息并进去，
-    # 再删 0 号行，被删 id 全部写进审计（可回退）；不同天然键的 0 号行只转移归属，不合并、不删除。
-    # 幂等：回填完候选集为空 → 第二次进来不写审计、不改数据、applied 不再追加。
-    # 跳过条件：账号不存在（归属无可判定）、账号自己仍无主（不把行归给 0 冒充收口）、
-    # 以及正处于 owner 作用域内（tx() 的连接代理会给 UPDATE 补 owner 条件，可能静默改 0 行，
-    # 与上面 gateway_keys 迁移同一守卫口径）。
-    # 注意：本模块自己定义了 all()（通用查询），这里必须用集合比较，别写成内置 all(...)
-    if set(_BACKFILL_TABLES) <= tables and not _scope_active():
-        stats: dict[str, dict] = {}
-        try:
-            with tx() as t:
-                stats = _backfill_owner_rows(t)
-                changed = {name: info for name, info in stats.items()
-                           if info["backfilled"] or info["merged"]}
-                if changed:
-                    t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
-                              "VALUES (?, ?, ?, ?, ?, ?)",
-                              (now(), None, "system", "legacy_orphan_backfill",
-                               json.dumps({"tables": stats, "auth_mode": config.AUTH_MODE,
-                                           "skipped": sum(info["no_account"] + info["no_owner"]
-                                                          for info in stats.values())},
-                                          ensure_ascii=False), ""))
-            changed = {name: info for name, info in stats.items() if info["backfilled"] or info["merged"]}
-            for name, info in changed.items():
-                applied.append(f"{_BACKFILL_MARK}{name}={info['backfilled']}+{info['merged']}m")
-            if not changed:
-                skipped = sum(info["no_account"] + info["no_owner"] for info in stats.values())
-                if skipped:
-                    # 只有「账号已删 / 账号仍无主」的行：数据不动，也不刷审计，只让 doctor 看到还有多少条待处理
-                    applied.append(f"{_BACKFILL_MARK}skipped={skipped}")
-        except (sqlite3.Error, ValueError) as exc:
-            # 未知的旧唯一约束 / 脏数据形态：整批已回滚（数据一行没动），只记一条失败审计，不让启动链挂掉。
-            try:
-                with tx() as t:
-                    t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
-                              "VALUES (?, ?, ?, ?, ?, ?)",
-                              (now(), None, "system", "legacy_orphan_backfill_failed",
-                               json.dumps({"error": str(exc)}, ensure_ascii=False), ""))
-            except Exception:
-                pass
-            applied.append(f"{_BACKFILL_MARK}conflict")
+    # 存量无主行回填：按账号属主收掉四张表的历史 owner_id = 0 行（细节见 _run_legacy_owner_backfill）。
+    # 注意：本模块自定义了 all()（通用查询），表存在性判断必须用集合比较，写成内置 all(...) 会 TypeError。
+    if set(_BACKFILL_TABLES) <= tables:
+        _run_legacy_owner_backfill(applied)
     if "notifications" in tables:
         c.execute("CREATE INDEX IF NOT EXISTS ix_notifications_dedup ON notifications(dedup_key)")
     if "balance_snapshots" in tables:

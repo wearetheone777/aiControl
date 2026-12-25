@@ -85,6 +85,7 @@ python -m pytest tests -q      # 全量；预期 1 项环境性失败 test_deplo
   改用 `set(_BACKFILL_TABLES) <= tables`。
 - **加固**：`point_expiries.status` 两档相等时保留属主行原值（未知状态值不被改写）；余额 / 文件数 / 分数走 `_int_or` 回落，
   脏值既不覆盖有效值也不让迁移抛 `ValueError`；异常兜底从 `IntegrityError` 放宽到 `(sqlite3.Error, ValueError)`（整批回滚 + 失败审计）。
+- **重构**：migrate() 里整块抽成 `_run_legacy_owner_backfill(applied)`（migrate 只留表存在性判断 + 一行调用），行为不变，全量复跑一致。
 - **全量（工作树内）**：`2714 passed, 1 failed, 5 xfailed`；失败项就是已知环境失败
   `tests/test_deploy_template.py::test_install_script_syntax_and_wiring`。
 
