@@ -862,6 +862,45 @@ def _run_legacy_owner_backfill(applied: list[str]) -> None:
         applied.append(f"{_BACKFILL_MARK}conflict")
 
 
+# ── 退出码：审计 detail 与 CLI 共用同一份判定（单一事实源）──────────────────────
+# 为什么放在 db：审计 detail 在 db 里写，它要记的 exit_code 必须与 CLI 返回的码是同一个判定；
+# 两处各抄一份必然漂移（「常量手抄副本漂移」已作为风险登记）。码值与文案仍由
+# cli.EXIT_CODES_HELP 与 docs/MULTI-SWITCH-RUNBOOK.md 第 10 节对外约束，改之前先改那两处。
+EXIT_OK = 0          # 该做的都做了，或压根没有候选行
+EXIT_SKIPPED = 1     # 有「该处理却没处理」的行（账号仍无主 / 账号已删 / 处于 owner 作用域）
+EXIT_MISSING_DB = 2  # 库文件不存在（不建空库）
+EXIT_FAILED = 3      # 整批失败（异常回滚，数据一行没动）
+
+
+def backfill_exit_code(result: dict) -> int:
+    """单步可选回填结果的退出码；命令级取各步最严重值（3 > 2 > 1 > 0）。
+
+    为什么 skipped_no_ref / missing_table 不算阻断（与 cli 同口径）：
+      · point_ledgers 里 ref_id = '' 的历史行设计上永不动（没有可靠天然键，合并就是真丢流水）；
+      · missing_table = 这张表还没有可回填的东西（新库常态），都是无事可做。
+    """
+    skipped = str(result.get("skipped") or "")
+    if skipped == "failed":
+        return EXIT_FAILED
+    if skipped == "missing_db":
+        return EXIT_MISSING_DB
+    if skipped == "owner_scope":
+        return EXIT_SKIPPED
+    if _int_or(result.get("no_owner")) or _int_or(result.get("no_account")):
+        return EXIT_SKIPPED
+    return EXIT_OK
+
+
+def owner_assign_exit_code(result: dict) -> int:
+    """单个账号的 assign-owner 结果退出码：failed → 3，其余任何 skipped → 1，正常 → 0。"""
+    skipped = str(result.get("skipped") or "")
+    if skipped == "failed":
+        return EXIT_FAILED
+    if skipped == "missing_db":
+        return EXIT_MISSING_DB
+    return EXIT_SKIPPED if skipped else EXIT_OK
+
+
 # ── 可选回填（本批）：point_ledgers（仅 ref_id != ''）与 checkin_records 的存量 0 号行 ──────────
 # 与上面四张表不同：这两张表的合并会删行、有字段取舍，且 point_ledgers 直接决定切 multi 后
 # 第一次记账会不会按空基准补 adjust（凭空增减），所以只在显式开关下执行，默认 dry-run 只报数。
@@ -1070,9 +1109,14 @@ def run_optional_backfill(table: str, apply: bool = False) -> dict:
                 t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
                           "VALUES (?, ?, ?, ?, ?, ?)",
                           (now(), None, "system", ok_action,
+                           # 纯加法：既有键名 / 取值口径一个不改，只补「同批互并」的两个点与
+                           # 本步自己的退出码（多步命令的整体码取各步最严重值，见 runbook 第 10.3 节）。
                            json.dumps({"table": table, "applied": True, "auth_mode": config.AUTH_MODE,
                                        "backfilled": info["backfilled"], "merged": info["merged"],
                                        "merged_ids": info["merged_ids"],
+                                       "same_batch_dup": info["same_batch_dup"],
+                                       "same_batch_dup_ids": info["same_batch_dup_ids"],
+                                       "exit_code": backfill_exit_code(out),
                                        "no_account": info["no_account"],
                                        "no_account_ids": info["no_account_ids"],
                                        "no_owner": info["no_owner"], "no_owner_ids": info["no_owner_ids"],
@@ -1087,7 +1131,9 @@ def run_optional_backfill(table: str, apply: bool = False) -> dict:
                 t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
                           "VALUES (?, ?, ?, ?, ?, ?)",
                           (now(), None, "system", fail_action,
-                           json.dumps({"table": table, "error": str(exc)}, ensure_ascii=False), ""))
+                           json.dumps({"table": table, "error": str(exc),
+                                       "same_batch_dup": 0, "same_batch_dup_ids": [],
+                                       "exit_code": EXIT_FAILED}, ensure_ascii=False), ""))
         except Exception:
             pass
     return out
@@ -1299,7 +1345,11 @@ def assign_account_owner(account_id: int, owner_id: int, apply: bool = False,
                           "auth_mode": config.AUTH_MODE, "include_deleted": bool(include_deleted),
                           "tables": {name: info["changed"] for name, info in plan.items()},
                           "total": out["total_changed"], "already": out["already"],
-                          "conflicts": out["conflicts"]}
+                          "conflicts": out["conflicts"],
+                          # 纯加法：assign-owner 只改 owner_id、从不合并也不删行，所以同批互并恒为 0；
+                          # 列出来只是让读审计的一方不必按 action 分支（字段与 backfill 审计同名同义）。
+                          "same_batch_dup": 0, "same_batch_dup_ids": [],
+                          "exit_code": owner_assign_exit_code(out)}
                 t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
                           "VALUES (?, ?, ?, ?, ?, ?)",
                           (now(), None, "system", _ASSIGN_AUDIT_OK,
@@ -1317,7 +1367,9 @@ def assign_account_owner(account_id: int, owner_id: int, apply: bool = False,
                           "VALUES (?, ?, ?, ?, ?, ?)",
                           (now(), None, "system", _ASSIGN_AUDIT_FAIL,
                            json.dumps({"account_id": int(account_id), "to_owner": int(owner_id),
-                                       "error": str(exc)}, ensure_ascii=False), ""))
+                                       "error": str(exc),
+                                       "same_batch_dup": 0, "same_batch_dup_ids": [],
+                                       "exit_code": EXIT_FAILED}, ensure_ascii=False), ""))
         except Exception:
             pass
         return failed

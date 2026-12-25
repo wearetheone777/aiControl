@@ -218,10 +218,13 @@ def test_same_batch_dup_is_split_from_owner_merge():
 
     owners = _owners_raw("point_ledgers")
     assert owners == {first: OWNER}                       # 第二条已并进第一条并删除，不留 0 号
-    # 审计口径本批不动：既有键与语义保持原样（merged_ids 仍是「被合并掉的 0 号行 id」），
-    # 「哪些属于同批互并」由 CLI / 预检的报表给出（runbook 第 7.3 节写明内容并没丢）
+    # 审计 detail 是纯加法（2026-12-26 批）：旧键 merged_ids 仍是「被合并掉的 0 号行 id」，
+    # 新键把「同批互并」单列出来，并记下本步自己的退出码（本文件上一批曾锁「审计字段不动」，
+    # 那条断言随本批的加法契约更新；旧键仍逐项锁在这里）。
     detail = json.loads(_audits(LEDGER_AUDIT)[0]["detail"])
-    assert detail["merged_ids"] == [second] and "same_batch_dup" not in detail
+    assert detail["merged_ids"] == [second]
+    assert detail["same_batch_dup"] == 1 and detail["same_batch_dup_ids"] == [second]
+    assert detail["exit_code"] == 0
 
 
 def test_same_batch_dup_excludes_merge_into_existing_owner_row():

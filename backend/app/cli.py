@@ -36,10 +36,12 @@ from .services import checkin_service as cs, credential_service as creds, doctor
 # 为什么要有它：这两个命令以前对「失败」与「没东西可做」都返回同一个码（backfill-legacy 甚至恒 0），
 # 脚本没法据此重试或报警。码值与文案是对外契约，改之前先改 docs/MULTI-SWITCH-RUNBOOK.md 第 10 节。
 # 设计见 docs/superpowers/specs/2026-12-26-cli-exit-and-count-design.md。
-EXIT_OK = 0          # 该做的都做了，或压根没有候选行
-EXIT_SKIPPED = 1     # 有「该处理却没处理」的行（账号仍无主 / 账号已删 / 处于 owner 作用域）
-EXIT_MISSING_DB = 2  # 库文件不存在（不建空库）
-EXIT_FAILED = 3      # 至少一步整批失败（异常回滚，数据一行没动）
+# 四处码值只有一份：db 里那份（审计 detail 记的 exit_code 也用它，两边不会漂移）。
+# 这里保留 cli.EXIT_* 这组名字：既有脚本 / 测试按它取值，值不变。
+EXIT_OK = db.EXIT_OK                    # 该做的都做了，或压根没有候选行
+EXIT_SKIPPED = db.EXIT_SKIPPED          # 有「该处理却没处理」的行（账号仍无主 / 账号已删 / 处于 owner 作用域）
+EXIT_MISSING_DB = db.EXIT_MISSING_DB    # 库文件不存在（不建空库）
+EXIT_FAILED = db.EXIT_FAILED            # 至少一步整批失败（异常回滚，数据一行没动）
 _EXIT_TEXT = {
     EXIT_OK: "没有需要处理的行，或全部处理完成",
     EXIT_SKIPPED: "有该处理却没处理的行（账号仍无主 / 账号已删 / 处于 owner 作用域）",
@@ -156,12 +158,8 @@ def _backfill_exit_code(results: dict) -> int:
         线上库每次合法运行都会有它——算成非 0 会让脚本彻底失去判据；
       · missing_table = 这张表还没有可回填的东西（新库常态），同样是无事可做。
     """
-    if any(result["skipped"] == "failed" for result in results.values()):
-        return EXIT_FAILED
-    blocked = sum(int(result["no_owner"]) + int(result["no_account"]) for result in results.values())
-    if blocked or any(result["skipped"] == "owner_scope" for result in results.values()):
-        return EXIT_SKIPPED
-    return EXIT_OK
+    codes = [db.backfill_exit_code(result) for result in results.values()]
+    return max(codes) if codes else EXIT_OK
 
 
 def _assign_owner_exit_code(results: list) -> int:
@@ -170,9 +168,8 @@ def _assign_owner_exit_code(results: list) -> int:
     历史口径是「任何 skipped → 1」，本批保留（既有脚本与测试都按它）；只把「整批失败」从 1 里拆出来，
     让「失败」和「有东西没处理」在脚本侧可区分。
     """
-    if any(item.get("skipped") == "failed" for item in results):
-        return EXIT_FAILED
-    return EXIT_SKIPPED if any(item.get("skipped") for item in results) else EXIT_OK
+    codes = [db.owner_assign_exit_code(item) for item in results]
+    return max(codes) if codes else EXIT_OK
 
 
 def cmd_backfill_legacy(args) -> int:
@@ -307,6 +304,22 @@ def cmd_doctor(args) -> int:
                 print(f"       {item['hint']}")
         s = report["summary"]
         print(f"\n{len(report['checks'])} 项检查：{s['ok']} 正常 / {s['warn']} 提示 / {s['fail']} 失败")
+        # 下一步：命令、预期退出码、跑完该看到的变化——都是 dry-run 形态，doctor 自己一条都没执行
+        steps = report.get("next_steps") or []
+        if steps:
+            print("\n下一步（可直接复制执行；doctor 没有执行它们）：")
+            for index, step in enumerate(steps, start=1):
+                print(f"  {index}. {step['title']}")
+                if step["command"]:
+                    print(f"     $ {step['command']}")
+                if step["expect_exit_code"] is not None:
+                    print(f"     预期退出码 {step['expect_exit_code']}")
+                # 没有 command 的建议（例如「先建管理员」）说的是「要先做什么」，不是「跑完看到什么」
+                print(f"     {'跑完应看到' if step['command'] else '要做什么'}：{step['expect']}")
+                if step.get("note"):
+                    print(f"     备注：{step['note']}")
+            if report.get("next_steps_note"):
+                print(f"  {report['next_steps_note']}")
     return 0 if report["ok"] else 1
 
 
