@@ -125,6 +125,52 @@ def _backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
     return {"tables": detail, "no_account": no_account, "no_owner": no_owner, "total": sum(detail.values())}
 
 
+OPTIONAL_TABLES = ("point_ledgers", "checkin_records")
+
+
+def _optional_backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
+    """可选回填的机会分解（只读）：point_ledgers 仅 ref_id != ''，checkin_records 按 (账号, 日期)。
+
+    与 db.run_optional_backfill 的判定同口径（账号已删 / 账号仍无主 / 无天然键），
+    这里自己算一遍是为了保持预检纯只读——不打开可写连接、不改一行。
+    """
+    out = {"tables": {}, "backfillable": 0, "conflicts": 0}
+    if "accounts" not in tables:
+        return out
+    owners = {int(row["id"]): int(row["owner_id"] or 0)
+              for row in _rows(c, "SELECT id, owner_id FROM accounts")}
+    for table in OPTIONAL_TABLES:
+        if table not in tables:
+            continue
+        columns = _columns(c, table)
+        key = "ref_id" if table == "point_ledgers" else "checkin_date"
+        if "owner_id" not in columns or "account_id" not in columns or key not in columns:
+            continue
+        rows = _rows(c, f"SELECT account_id, {key} AS natural_key FROM {table} WHERE owner_id = 0")
+        info = {"owner_zero": len(rows), "backfillable": 0, "conflicts": 0, "skipped_no_ref": 0,
+                "no_account": 0, "no_owner": 0}
+        for row in rows:
+            if table == "point_ledgers" and not str(row["natural_key"] or ""):
+                info["skipped_no_ref"] += 1
+                continue
+            owner = owners.get(int(row["account_id"] or 0))
+            if owner is None:
+                info["no_account"] += 1
+                continue
+            if owner == 0:
+                info["no_owner"] += 1
+                continue
+            info["backfillable"] += 1
+            twin = c.execute(f"SELECT 1 FROM {table} WHERE account_id = ? AND {key} = ? AND owner_id = ? LIMIT 1",
+                             (int(row["account_id"] or 0), row["natural_key"], owner)).fetchone()
+            if twin is not None:
+                info["conflicts"] += 1
+        out["tables"][table] = info
+        out["backfillable"] += info["backfillable"]
+        out["conflicts"] += info["conflicts"]
+    return out
+
+
 def _steps(mode: str, accounts: dict, report_rows: int) -> list[str]:
     steps = ["先备份数据目录里的 aicontrol.db、.secret.key 与 migration-state.json（最好先停服务，避免 WAL 没落盘）"]
     if mode == "first_admin":
@@ -136,6 +182,8 @@ def _steps(mode: str, accounts: dict, report_rows: int) -> list[str]:
                      "并把它们的子表行（签到记录 / 积分流水 / 到期 / 快照 / 通知）一并改成同一归属" % accounts["unowned"])
     steps.append("切换后先跑一次 python -m app.cli preflight-multi：accounts 的 owner_id=0 应为 0，"
                  "四张回填表与其余归属表的 owner_id=0 也要清零")
+    steps.append("切 multi 前可选跑一次 python -m app.cli backfill-legacy（默认 dry-run，只报数不写库）看清 "
+                 "point_ledgers / checkin_records 还有多少 0 号行；确认后再加 --apply，跑完用本预检复核数字")
     steps.append("按用户逐个核对面板读数：到期合计 / 余额天数 / 近 30 天采样 / 客户端绑定，四项都要对得上再放行")
     steps.append("给多用户分账号时注意：只改 accounts.owner_id 不会带着子表行走，"
                  "checkin_records / point_ledgers / point_expiries / balance_* / account_profiles / notifications "
@@ -203,6 +251,7 @@ def report() -> dict:
                          "tables": {name: count for name, count in zero_by_table.items() if count}},
             "owned_tables": owned,
             "backfill": backfill,
+            "optional_backfill": _optional_backfill(conn, tables),
             "steps": _steps(mode, accounts, total_zero),
             "risks": _risks(mode, accounts, owned, backfill),
         }
@@ -252,9 +301,23 @@ def render(rep: dict) -> str:
     lines.append(f"  owner_id 指向已删用户：{orphan_owner} 行")
     zeros = [f"{item['table']} {item['owner_zero']}" for item in rep["owned_tables"] if item["owner_zero"]]
     lines.append("  owner_id=0 分布：" + ("、".join(zeros) if zeros else "无"))
-    lines += ["", "五、切换前必做（按顺序）"]
+    opt = rep["optional_backfill"]
+    lines += ["", "五、可选回填（point_ledgers / checkin_records）"]
+    if opt["tables"]:
+        for table, info in opt["tables"].items():
+            lines.append(f"  {table}：0 号行 {info['owner_zero']}（可回填 {info['backfillable']}："
+                         f"合并 {info['conflicts']} / 转移 {info['backfillable'] - info['conflicts']}；"
+                         f"无天然键跳过 {info['skipped_no_ref']}；账号已删 {info['no_account']}"
+                         f" / 仍无主 {info['no_owner']}）")
+        lines.append("  先看会做什么：python -m app.cli backfill-legacy（默认 dry-run，只报数不写库）")
+        lines.append("  确认后执行：python -m app.cli backfill-legacy --apply")
+        lines.append("  跑完复核：本节两张表的 0 号行应按回填数下降；point_ledgers 的无天然键行仍在，"
+                     "notifications 不应变化")
+    else:
+        lines.append("  这两张表在这份库里没有 0 号行（或表不存在），无需回填")
+    lines += ["", "六、切换前必做（按顺序）"]
     lines += [f"  {index}. {step}" for index, step in enumerate(rep["steps"], start=1)]
-    lines += ["", "六、风险提示"]
+    lines += ["", "七、风险提示"]
     lines += [f"  · {risk}" for risk in rep["risks"]] or ["  · 没发现阻断项"]
     lines += ["", "结论：本报告只读生成，没有改动数据库、没有改变 AUTH_MODE。"]
     return "\n".join(lines)

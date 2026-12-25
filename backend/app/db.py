@@ -845,6 +845,212 @@ def _run_legacy_owner_backfill(applied: list[str]) -> None:
         applied.append(f"{_BACKFILL_MARK}conflict")
 
 
+# ── 可选回填（本批）：point_ledgers（仅 ref_id != ''）与 checkin_records 的存量 0 号行 ──────────
+# 与上面四张表不同：这两张表的合并会删行、有字段取舍，且 point_ledgers 直接决定切 multi 后
+# 第一次记账会不会按空基准补 adjust（凭空增减），所以只在显式开关下执行，默认 dry-run 只报数。
+# 设计见 docs/superpowers/specs/2026-12-25-ledger-checkin-backfill-design.md。
+OPTIONAL_BACKFILL_TABLES = ("point_ledgers", "checkin_records")
+_OPTIONAL_BACKFILL_AUDIT = {
+    "point_ledgers": ("legacy_ledger_backfill", "legacy_ledger_backfill_failed"),
+    "checkin_records": ("legacy_checkin_backfill", "legacy_checkin_backfill_failed"),
+}
+
+
+def _ts_norm(value) -> str:
+    """时间列比较键：空格分隔与 T 分隔统一，空值当最早。"""
+    return str(value or "").replace(" ", "T")
+
+
+def _earlier_ts(first, second):
+    """取更早的非空时间值；两边都空返回第一个（原样，不造值）。"""
+    values = [value for value in (first, second) if value]
+    if not values:
+        return first
+    return min(values, key=_ts_norm)
+
+
+def _detail_richness(text) -> tuple[bool, int]:
+    """detail_json 的「完整度」：能解析就给规范化后的长度，解析不了给 (False, 0)。"""
+    if not text:
+        return False, 0
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return False, 0
+    return True, len(json.dumps(parsed, ensure_ascii=False, sort_keys=True))
+
+
+def _richer_detail(owner_text, orphan_text):
+    """取更完整的一份 detail_json；都解析不了就保留属主行原样（不抛错、不覆盖）。"""
+    owner_ok, owner_size = _detail_richness(owner_text)
+    orphan_ok, orphan_size = _detail_richness(orphan_text)
+    if orphan_ok and (not owner_ok or orphan_size > owner_size):
+        return orphan_text
+    return owner_text
+
+
+def _optional_backfill_twin(t, table: str, row, owner: int):
+    """同天然键上的属主行；没有返回 None。
+
+    天然键显式写死：point_ledgers 用 (account_id, ref_id)——写入口的 ref 形如
+    signin:{账号}:{日期} / adjust:{账号}:{日期}:{记录}:{重试}，天然含账号，且写入口本来就按 ref_id 判重；
+    checkin_records 用 (account_id, checkin_date)。两者都不从 DDL 反射：老库的唯一键可能含 owner_id。
+    """
+    if table == "point_ledgers":
+        return t.execute("SELECT * FROM point_ledgers WHERE account_id = ? AND ref_id = ? AND owner_id = ? "
+                         "ORDER BY id LIMIT 1",
+                         (int(row["account_id"]), str(row["ref_id"] or ""), owner)).fetchone()
+    return t.execute("SELECT * FROM checkin_records WHERE account_id = ? AND checkin_date = ? AND owner_id = ? "
+                     "ORDER BY id LIMIT 1", (int(row["account_id"]), row["checkin_date"], owner)).fetchone()
+
+
+def _merge_optional_ledger(t, twin, row) -> None:
+    """同 (account_id, ref_id) 的两份流水合并进属主行。
+
+    属主行是当前写路径在维护的那份：change / balance_after / reason 全保留；
+    ts 取更早的非空值（同一笔的最早发生时间不该被推后），note 属主行为空才用 0 号行的。
+    """
+    t.execute("UPDATE point_ledgers SET ts = ?, note = ? WHERE id = ?",
+              (_earlier_ts(twin["ts"], row["ts"]),
+               str(twin["note"] or "") or str(row["note"] or ""), int(twin["id"])))
+
+
+def _merge_optional_checkin(t, twin, row) -> None:
+    """同 (account_id, checkin_date) 的两份签到记录合并进属主行。
+
+    取舍：gained_points 属主行优先（当前写路径口径）；attempts 取较大者；
+    detail_json 取更完整的一份（解析不了保留原样）；started_at / finished_at 取更早的非空值
+    （表里没有 created_at 列，口径落在记录开始时间）；code / channel 属主行为空才用 0 号行补。
+    """
+    t.execute("UPDATE checkin_records SET attempts = ?, detail_json = ?, started_at = ?, finished_at = ?, "
+              "code = ?, channel = ? WHERE id = ?",
+              (max(_int_or(twin["attempts"], 1), _int_or(row["attempts"], 1)),
+               _richer_detail(twin["detail_json"], row["detail_json"]),
+               _earlier_ts(twin["started_at"], row["started_at"]),
+               _earlier_ts(twin["finished_at"], row["finished_at"]),
+               str(twin["code"] or "") or str(row["code"] or ""),
+               str(twin["channel"] or "") or str(row["channel"] or ""),
+               int(twin["id"])))
+
+
+def _optional_backfill_result(table: str, apply: bool) -> dict:
+    return {"table": table, "apply": bool(apply), "changed": False, "skipped": "", "error": "",
+            "candidates": 0, "backfilled": 0, "merged": 0, "merged_ids": [],
+            "no_account": 0, "no_account_ids": [], "no_owner": 0, "no_owner_ids": [],
+            "skipped_no_ref": 0, "audit_action": _OPTIONAL_BACKFILL_AUDIT[table][0]}
+
+
+def _table_present(t, table: str) -> bool:
+    return t.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                     (table,)).fetchone() is not None
+
+
+def _optional_backfill_rows(t, table: str, apply: bool) -> dict:
+    """dry-run 与 apply 共用同一段判定：写操作全部包在 `if apply:` 里，dry-run 一行不写。"""
+    info = {"candidates": 0, "backfilled": 0, "merged": 0, "merged_ids": [],
+            "no_account": 0, "no_account_ids": [], "no_owner": 0, "no_owner_ids": [],
+            "skipped_no_ref": 0}
+    owners = {int(item["id"]): _int_or(item["owner_id"])
+              for item in t.execute("SELECT id, owner_id FROM accounts")}
+    rows = t.execute(f"SELECT * FROM {table} WHERE owner_id = 0 ORDER BY id").fetchall()
+    info["candidates"] = len(rows)
+    seen: set[tuple] = set()          # 本轮已处理过的天然键：0 号行内部同键重复时，后一条实际会并进前一条
+    for row in rows:
+        row_id = int(row["id"])
+        ref = str(row["ref_id"] or "") if table == "point_ledgers" else ""
+        # ref_id 为空的行没有可靠天然键：两条不同时刻的同类流水会被误判成同一条，合并就是真丢流水
+        if table == "point_ledgers" and not ref:
+            info["skipped_no_ref"] += 1
+            continue
+        owner = owners.get(_int_or(row["account_id"], -1))
+        if owner is None:
+            info["no_account"] += 1
+            info["no_account_ids"].append(row_id)
+            continue
+        if owner == 0:
+            info["no_owner"] += 1
+            info["no_owner_ids"].append(row_id)
+            continue
+        key = (int(row["account_id"]), ref if table == "point_ledgers" else row["checkin_date"])
+        twin = _optional_backfill_twin(t, table, row, owner)
+        # dry-run 里同一批 0 号行互相重复时，实际执行会把后一条并进先被转走的那条：
+        # 这里用 seen 复现同一效果，保证 dry-run 的 backfilled / merged 与 apply 完全一致。
+        duplicate_in_batch = twin is None and key in seen
+        if twin is None and not duplicate_in_batch:
+            info["backfilled"] += 1
+            if apply:
+                t.execute(f"UPDATE {table} SET owner_id = ? WHERE id = ? AND owner_id = 0", (owner, row_id))
+        else:
+            info["merged"] += 1
+            info["merged_ids"].append(row_id)
+            if apply and twin is not None:
+                if table == "point_ledgers":
+                    _merge_optional_ledger(t, twin, row)
+                else:
+                    _merge_optional_checkin(t, twin, row)
+                t.execute(f"DELETE FROM {table} WHERE id = ? AND owner_id = 0", (row_id,))
+        seen.add(key)
+    return info
+
+
+def run_optional_backfill(table: str, apply: bool = False) -> dict:
+    """可选回填：把 point_ledgers / checkin_records 的存量 owner_id = 0 行归给账号属主。
+
+    **默认 apply=False 即 dry-run：只报数、不改库、不写审计。** 显式 apply 才在同一个事务里
+    改数据 + 写一条审计（legacy_ledger_backfill / legacy_checkin_backfill），异常整批回滚。
+    跳过规则与四表回填同口径（账号已删 / 账号仍无主 / owner 作用域内整步跳过），
+    point_ledgers 里 ref_id = '' 的行整类不动（没有可靠天然键）。
+    幂等：候选集就是 owner_id = 0 的行，跑完能处理的都处理了，第二次进来不改数据、不写审计。
+    """
+    if table not in OPTIONAL_BACKFILL_TABLES:
+        raise ValueError(f"不支持的可选回填表：{table}（可选：{', '.join(OPTIONAL_BACKFILL_TABLES)}）")
+    out = _optional_backfill_result(table, apply)
+    if _scope_active():
+        # 作用域连接会给 UPDATE 补 owner 条件，可能静默改 0 行：整步跳过，离开作用域再跑
+        out["skipped"] = "owner_scope"
+        return out
+    if not apply:
+        if not _table_present(conn(), table):
+            out["skipped"] = "missing_table"
+            return out
+        out.update(_optional_backfill_rows(conn(), table, False))
+        return out
+    ok_action, fail_action = _OPTIONAL_BACKFILL_AUDIT[table]
+    try:
+        with tx() as t:
+            if not _table_present(t, table):
+                out["skipped"] = "missing_table"
+                return out
+            info = _optional_backfill_rows(t, table, True)
+            out.update(info)
+            if info["backfilled"] or info["merged"]:
+                out["changed"] = True
+                t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
+                          "VALUES (?, ?, ?, ?, ?, ?)",
+                          (now(), None, "system", ok_action,
+                           json.dumps({"table": table, "applied": True, "auth_mode": config.AUTH_MODE,
+                                       "backfilled": info["backfilled"], "merged": info["merged"],
+                                       "merged_ids": info["merged_ids"],
+                                       "no_account": info["no_account"],
+                                       "no_account_ids": info["no_account_ids"],
+                                       "no_owner": info["no_owner"], "no_owner_ids": info["no_owner_ids"],
+                                       "skipped_no_ref": info["skipped_no_ref"]}, ensure_ascii=False), ""))
+    except (sqlite3.Error, ValueError) as exc:
+        # 未知的旧唯一约束 / 脏数据形态：整批已回滚（数据一行没动），只记一条失败审计
+        out = _optional_backfill_result(table, apply)
+        out["skipped"] = "failed"
+        out["error"] = str(exc)
+        try:
+            with tx() as t:
+                t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
+                          "VALUES (?, ?, ?, ?, ?, ?)",
+                          (now(), None, "system", fail_action,
+                           json.dumps({"table": table, "error": str(exc)}, ensure_ascii=False), ""))
+        except Exception:
+            pass
+    return out
+
+
 def migrate() -> list[str]:
     """给已有的表补上新增的列，返回实际补了哪些列（"表.列"）。幂等，每次启动都跑。"""
     applied = []

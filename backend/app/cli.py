@@ -10,6 +10,7 @@
   python -m app.cli checkin --all                                    给全部启用中的账号签到
   python -m app.cli doctor [--json]                                  运行环境自检（fail 时退出码非 0）
   python -m app.cli preflight-multi [--json]                         单模式 → 多用户切换预检（只读，不改库）
+  python -m app.cli backfill-legacy [--step ...] [--apply] [--json]   存量 0 号行可选回填（默认 dry-run 只报数）
   python -m app.cli expiring [--days N] [--json]                     列出即将过期的积分（默认全部，按到期日排序）
   python -m app.cli adopt <账号ID> [--file 文件] [--dir 目录 ...]     把外部工具（如 wb2api）里同一账号还有效的登录态导入账号库与快照
   python -m app.cli names [--platform doubao] [--json]               抓取并保存平台昵称（豆包走账号资料接口）
@@ -21,8 +22,9 @@ import argparse
 import json
 import sys
 from datetime import datetime
+from pathlib import Path
 
-from . import db, security
+from . import config, db, security
 from .adapters import local, registry
 from .services import checkin_service as cs, credential_service as creds, doctor
 
@@ -116,6 +118,42 @@ def cmd_preflight_multi(args) -> int:
         emit(report)
     else:
         print(preflight.render(report))
+    return 0
+
+
+def cmd_backfill_legacy(args) -> int:
+    """point_ledgers / checkin_records 的存量 0 号行可选回填：默认 dry-run 只报数，--apply 才写库。
+
+    与 preflight-multi 一样跳过 db.init_db()：那是会跑 migrate 的写入口，dry-run 不该写任何东西。
+    库文件不存在时直接报错退出，不顺手建一个空库。设计见
+    docs/superpowers/specs/2026-12-25-ledger-checkin-backfill-design.md。
+    """
+    if not Path(config.DB_PATH).exists():
+        print(f"找不到数据库：{config.DB_PATH}\n用 AICTRL_DATA_DIR 指向要处理的数据目录。")
+        return 2
+    steps = list(db.OPTIONAL_BACKFILL_TABLES) if args.step == "all" else [args.step]
+    results = {table: db.run_optional_backfill(table, apply=args.apply) for table in steps}
+    if args.json:
+        emit({"apply": bool(args.apply), "steps": results})
+        return 0
+    if not args.apply:
+        print("dry-run：只报数，未写库；确认无误后加 --apply 才执行。")
+    for table, result in results.items():
+        state = "已写库" if result["changed"] else ("dry-run" if not args.apply else "无改动")
+        print(f"\n== {table}（{state}）==")
+        if result["skipped"]:
+            detail = f"（{result['error']}）" if result.get("error") else ""
+            print(f"  跳过：{result['skipped']}{detail}")
+            continue
+        print(f"  扫描 0 号行 {result['candidates']} 行：可转移 {result['backfilled']} / 合并 {result['merged']}"
+              f" / 无天然键跳过 {result['skipped_no_ref']} / 账号已删 {result['no_account']}"
+              f" / 账号仍无主 {result['no_owner']}")
+        if result["merged_ids"]:
+            print("  被合并的 0 号行 id：" + ", ".join(str(item) for item in result["merged_ids"]))
+        if result["changed"]:
+            print(f"  审计已写入：{result['audit_action']}")
+    print("\n跑完复核：python -m app.cli preflight-multi —— point_ledgers / checkin_records 的 0 号行"
+          "应按回填数下降，point_ledgers 里 ref_id = '' 的行仍在，notifications 不变。")
     return 0
 
 
@@ -236,6 +274,12 @@ def main(argv=None) -> int:
     p = sub.add_parser("preflight-multi", help="单模式 → 多用户切换预检（只读）")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_preflight_multi)
+    p = sub.add_parser("backfill-legacy", help="存量 0 号行可选回填（默认 dry-run）")
+    p.add_argument("--step", choices=("all",) + db.OPTIONAL_BACKFILL_TABLES, default="all",
+                   help="只处理某一步（默认 all）")
+    p.add_argument("--apply", action="store_true", help="真正写库（默认 dry-run 只报数）")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(fn=cmd_backfill_legacy)
     p = sub.add_parser("adopt", help="导入外部工具里同账号还有效的 WorkBuddy 登录态")
     p.add_argument("account_id", type=int)
     p.add_argument("--file", help="外部登录态文件（wb2api auths JSON / 导出 JSON）；不给就扫 --dir 与 workbuddy_auth_dirs")
@@ -252,7 +296,8 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_names)
 
     args = parser.parse_args(argv)
-    if args.command != "preflight-multi":   # 预检必须纯读：init_db() 会跑 migrate（写库 / 可能回填）
+    # 预检与可选回填的 dry-run 必须纯读：init_db() 会跑 migrate（写库 / 可能回填）
+    if args.command not in ("preflight-multi", "backfill-legacy"):
         db.init_db()
     return args.fn(args)
 
