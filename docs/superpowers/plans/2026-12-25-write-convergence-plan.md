@@ -70,9 +70,9 @@
 
 ### Task 5: 收尾验证与合回
 
-- [ ] Step 1: 清理工作树内临时探针脚本与自建临时数据目录。
-- [ ] Step 2: 跑受影响主题（适配器主题既有测试 + 4 个新测试）全绿。
-- [ ] Step 3: 工作树内全量 `python -m pytest tests -q`（仅允许已知环境失败 test_deploy_template::test_install_script_syntax_and_wiring 与 test_autostart::test_windows_registry_run_entry_toggle）。
-- [ ] Step 4: 提交设计/计划文档（若未随实现提交）。
-- [ ] Step 5: rebase 最新 dev → fast-forward 合回本地 dev（不 push），核对 `git log` 与主目录 `git status`（仅两个未跟踪 .testdata-* 保留）。
-- [ ] Step 6: 汇报 4 条目证据、测试数字、提交 SHA/合回方式、工作树路径、查证但不成立清单、待登记条目清单、额度余量读数。
+- [x] Step 1: 清理工作树内临时探针脚本与自建临时数据目录。
+- [x] Step 2: 跑受影响主题（适配器主题既有测试 + 4 个新测试）全绿。
+- [x] Step 3: 工作树内全量 `python -m pytest tests -q`（仅允许已知环境失败 test_deploy_template::test_install_script_syntax_and_wiring 与 test_autostart::test_windows_registry_run_entry_toggle）。
+- [x] Step 4: 提交设计/计划文档（若未随实现提交）。
+- [x] Step 5: rebase 最新 dev → fast-forward 合回本地 dev（不 push），核对 `git log` 与主目录 `git status`（仅两个未跟踪 .testdata-* 保留）。
+- [x] Step 6: 汇报 4 条目证据、测试数字、提交 SHA/合回方式、工作树路径、查证但不成立清单、待登记条目清单、额度余量读数。
