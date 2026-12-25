@@ -147,7 +147,7 @@ def _optional_backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
     与 db.run_optional_backfill 的判定同口径（账号已删 / 账号仍无主 / 无天然键），
     这里自己算一遍是为了保持预检纯只读——不打开可写连接、不改一行。
     """
-    out = {"tables": {}, "backfillable": 0, "conflicts": 0}
+    out = {"tables": {}, "backfillable": 0, "conflicts": 0, "same_batch_dup": 0}
     if "accounts" not in tables:
         return out
     owners = {_int(row["id"], -1): _int(row["owner_id"])
@@ -160,8 +160,9 @@ def _optional_backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
         if "owner_id" not in columns or "account_id" not in columns or key not in columns:
             continue
         rows = _rows(c, f"SELECT account_id, {key} AS natural_key FROM {table} WHERE owner_id = 0")
-        info = {"owner_zero": len(rows), "backfillable": 0, "conflicts": 0, "skipped_no_ref": 0,
-                "no_account": 0, "no_owner": 0}
+        info = {"owner_zero": len(rows), "backfillable": 0, "conflicts": 0, "same_batch_dup": 0,
+                "skipped_no_ref": 0, "no_account": 0, "no_owner": 0}
+        carriers: set[tuple] = set()   # 本批已出现过的 (账号, 天然键)：同键的第二条及以后只能并进去
         for row in rows:
             if table == "point_ledgers" and not str(row["natural_key"] or ""):
                 info["skipped_no_ref"] += 1
@@ -175,13 +176,21 @@ def _optional_backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
                 info["no_owner"] += 1
                 continue
             info["backfillable"] += 1
+            natural = (account_id, "" if row["natural_key"] is None else str(row["natural_key"]))
             twin = c.execute(f"SELECT 1 FROM {table} WHERE account_id = ? AND {key} = ? AND owner_id = ? LIMIT 1",
                              (account_id, row["natural_key"], owner)).fetchone()
             if twin is not None:
+                # 并进库里已有的属主行：0 号行的数值会被丢弃
                 info["conflicts"] += 1
+            elif natural in carriers:
+                # 同批互并：本批先出现的那条 0 号行会被转走成属主行，这条并进它——两条其实是同一笔
+                info["same_batch_dup"] += 1
+            else:
+                carriers.add(natural)
         out["tables"][table] = info
         out["backfillable"] += info["backfillable"]
         out["conflicts"] += info["conflicts"]
+        out["same_batch_dup"] += info["same_batch_dup"]
     return out
 
 
@@ -375,10 +384,17 @@ def render(rep: dict) -> str:
     lines += ["", "五、可选回填（point_ledgers / checkin_records）"]
     if opt["tables"]:
         for table, info in opt["tables"].items():
+            # 三项分解与 db.run_optional_backfill 的 backfilled / conflicts / same_batch_dup 一一对应：
+            # 同批互并的行并进本批先被转走的那条，最终同样落在属主名下（不是留在 0 号）。
+            moved = info["backfillable"] - info["conflicts"] - info["same_batch_dup"]
+            extra = f" / 同批互并 {info['same_batch_dup']}" if info["same_batch_dup"] else ""
             lines.append(f"  {table}：0 号行 {info['owner_zero']}（可回填 {info['backfillable']}："
-                         f"合并 {info['conflicts']} / 转移 {info['backfillable'] - info['conflicts']}；"
+                         f"转移 {moved} / 并入已有属主行 {info['conflicts']}{extra}；"
                          f"无天然键跳过 {info['skipped_no_ref']}；账号已删 {info['no_account']}"
                          f" / 仍无主 {info['no_owner']}）")
+        if opt.get("same_batch_dup"):
+            lines.append("  「同批互并」= 这几条 0 号行彼此同天然键，会并进本批先被转走的那条，"
+                         "最终同样落在属主名下（不是留在 0 号，也不是与属主行重复）")
         lines.append("  先看会做什么：python -m app.cli backfill-legacy（默认 dry-run，只报数不写库）")
         lines.append("  确认后执行：python -m app.cli backfill-legacy --apply")
         lines.append("  跑完复核：本节两张表的 0 号行应按回填数下降；point_ledgers 的无天然键行仍在，"

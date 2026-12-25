@@ -11,6 +11,7 @@
   python -m app.cli doctor [--json]                                  运行环境自检（fail 时退出码非 0）
   python -m app.cli preflight-multi [--json]                         单模式 → 多用户切换预检（只读，不改库）
   python -m app.cli backfill-legacy [--step ...] [--apply] [--json]   存量 0 号行可选回填（默认 dry-run 只报数）
+                                                                     退出码 0=完成 / 1=有该处理没处理的行 / 2=缺库 / 3=整批失败
   python -m app.cli assign-owner --account <id|别名|前缀> --owner <user_id> [--apply]
                                                                      把账号在全部归属表里的行一起改到目标用户名下
                                                                      （默认 dry-run 只报「会改哪些表的哪些行」）
@@ -30,6 +31,29 @@ from pathlib import Path
 from . import config, db, security
 from .adapters import local, registry
 from .services import checkin_service as cs, credential_service as creds, doctor
+
+# ── 退出码：脚本可判（backfill-legacy 与 assign-owner 共用同一套口径）──────────────────────────
+# 为什么要有它：这两个命令以前对「失败」与「没东西可做」都返回同一个码（backfill-legacy 甚至恒 0），
+# 脚本没法据此重试或报警。码值与文案是对外契约，改之前先改 docs/MULTI-SWITCH-RUNBOOK.md 第 10 节。
+# 设计见 docs/superpowers/specs/2026-12-26-cli-exit-and-count-design.md。
+EXIT_OK = 0          # 该做的都做了，或压根没有候选行
+EXIT_SKIPPED = 1     # 有「该处理却没处理」的行（账号仍无主 / 账号已删 / 处于 owner 作用域）
+EXIT_MISSING_DB = 2  # 库文件不存在（不建空库）
+EXIT_FAILED = 3      # 至少一步整批失败（异常回滚，数据一行没动）
+_EXIT_TEXT = {
+    EXIT_OK: "没有需要处理的行，或全部处理完成",
+    EXIT_SKIPPED: "有该处理却没处理的行（账号仍无主 / 账号已删 / 处于 owner 作用域）",
+    EXIT_MISSING_DB: "库文件不存在（没有建空库）",
+    EXIT_FAILED: "有步骤整批失败（异常回滚，数据一行没动）",
+}
+# --help 与文档共用这一份文案：改这里就是改对外契约
+EXIT_CODES_HELP = """退出码（脚本可判，backfill-legacy 与 assign-owner 同一套）：
+  0  没有需要处理的行，或全部处理完成
+  1  有该处理却没处理的行：账号仍无主 / 账号已删 / 处于 owner 作用域（部分成功也算 1，脚本应重跑或先修归属）
+  2  库文件不存在（不会顺手建空库；用 AICTRL_DATA_DIR 指向正确的数据目录）
+  3  有步骤整批失败（异常回滚，数据一行没动）：--json 里 skipped="failed" 并带 error
+设计：docs/superpowers/specs/2026-12-26-cli-exit-and-count-design.md
+用法手册：docs/MULTI-SWITCH-RUNBOOK.md 第 10 节"""
 
 
 def emit(value) -> None:
@@ -116,7 +140,7 @@ def cmd_preflight_multi(args) -> int:
         report = preflight.report()
     except FileNotFoundError as e:
         print(f"找不到数据库：{e}\n用 AICTRL_DATA_DIR 指向要检查的数据目录，或先启动一次服务建库。")
-        return 2
+        return EXIT_MISSING_DB
     if args.json:
         emit(report)
     else:
@@ -124,21 +148,50 @@ def cmd_preflight_multi(args) -> int:
     return 0
 
 
+def _backfill_exit_code(results: dict) -> int:
+    """按步骤结果算退出码：整批失败优先，其次「有行该处理却没处理」。
+
+    为什么 skipped_no_ref / missing_table 不算阻断：
+      · point_ledgers 里 ref_id = '' 的历史行**设计上永不动**（没有可靠天然键，合并就是真丢流水），
+        线上库每次合法运行都会有它——算成非 0 会让脚本彻底失去判据；
+      · missing_table = 这张表还没有可回填的东西（新库常态），同样是无事可做。
+    """
+    if any(result["skipped"] == "failed" for result in results.values()):
+        return EXIT_FAILED
+    blocked = sum(int(result["no_owner"]) + int(result["no_account"]) for result in results.values())
+    if blocked or any(result["skipped"] == "owner_scope" for result in results.values()):
+        return EXIT_SKIPPED
+    return EXIT_OK
+
+
+def _assign_owner_exit_code(results: list) -> int:
+    """与 _backfill_exit_code 同一套码：failed → 3，其余 skipped（歧义 / 无账号 / 无用户…）→ 1。
+
+    历史口径是「任何 skipped → 1」，本批保留（既有脚本与测试都按它）；只把「整批失败」从 1 里拆出来，
+    让「失败」和「有东西没处理」在脚本侧可区分。
+    """
+    if any(item.get("skipped") == "failed" for item in results):
+        return EXIT_FAILED
+    return EXIT_SKIPPED if any(item.get("skipped") for item in results) else EXIT_OK
+
+
 def cmd_backfill_legacy(args) -> int:
     """point_ledgers / checkin_records 的存量 0 号行可选回填：默认 dry-run 只报数，--apply 才写库。
 
     与 preflight-multi 一样跳过 db.init_db()：那是会跑 migrate 的写入口，dry-run 不该写任何东西。
-    库文件不存在时直接报错退出，不顺手建一个空库。设计见
-    docs/superpowers/specs/2026-12-25-ledger-checkin-backfill-design.md。
+    库文件不存在时直接报错退出，不顺手建一个空库。退出码见 EXIT_CODES_HELP（= --help 的 epilog）。
+    设计见 docs/superpowers/specs/2026-12-25-ledger-checkin-backfill-design.md 与
+    docs/superpowers/specs/2026-12-26-cli-exit-and-count-design.md。
     """
     if not Path(config.DB_PATH).exists():
         print(f"找不到数据库：{config.DB_PATH}\n用 AICTRL_DATA_DIR 指向要处理的数据目录。")
-        return 2
+        return EXIT_MISSING_DB
     steps = list(db.OPTIONAL_BACKFILL_TABLES) if args.step == "all" else [args.step]
     results = {table: db.run_optional_backfill(table, apply=args.apply) for table in steps}
+    code = _backfill_exit_code(results)
     if args.json:
-        emit({"apply": bool(args.apply), "steps": results})
-        return 0
+        emit({"apply": bool(args.apply), "exit_code": code, "steps": results})
+        return code
     if not args.apply:
         print("dry-run：只报数，未写库；确认无误后加 --apply 才执行。")
     for table, result in results.items():
@@ -148,16 +201,21 @@ def cmd_backfill_legacy(args) -> int:
             detail = f"（{result['error']}）" if result.get("error") else ""
             print(f"  跳过：{result['skipped']}{detail}")
             continue
-        print(f"  扫描 0 号行 {result['candidates']} 行：可转移 {result['backfilled']} / 合并 {result['merged']}"
+        print(f"  扫描 0 号行 {result['candidates']} 行：可转移 {result['backfilled']}"
+              f" / 合并 {result['merged']}（其中同批互并 {result['same_batch_dup']}）"
               f" / 无天然键跳过 {result['skipped_no_ref']} / 账号已删 {result['no_account']}"
               f" / 账号仍无主 {result['no_owner']}")
         if result["merged_ids"]:
             print("  被合并的 0 号行 id：" + ", ".join(str(item) for item in result["merged_ids"]))
+            if result["same_batch_dup_ids"]:
+                print("    其中同批互并（并进本批刚被转走的那条，最终同样落在属主名下，不留 0 号）："
+                      + ", ".join(str(item) for item in result["same_batch_dup_ids"]))
         if result["changed"]:
             print(f"  审计已写入：{result['audit_action']}")
-    print("\n跑完复核：python -m app.cli preflight-multi —— point_ledgers / checkin_records 的 0 号行"
+    print(f"\n结论：{_EXIT_TEXT[code]}（退出码 {code}）")
+    print("跑完复核：python -m app.cli preflight-multi —— point_ledgers / checkin_records 的 0 号行"
           "应按回填数下降，point_ledgers 里 ref_id = '' 的行仍在，notifications 不变。")
-    return 0
+    return code
 
 
 def cmd_assign_owner(args) -> int:
@@ -170,7 +228,7 @@ def cmd_assign_owner(args) -> int:
     """
     if not Path(config.DB_PATH).exists():
         print(f"找不到数据库：{config.DB_PATH}\n用 AICTRL_DATA_DIR 指向要处理的数据目录。")
-        return 2
+        return EXIT_MISSING_DB
     results = []
     for ref in args.account:
         matches = db.find_accounts(ref)
@@ -192,8 +250,9 @@ def cmd_assign_owner(args) -> int:
         result["account_ref"] = str(ref)
         results.append(result)
 
+    code = _assign_owner_exit_code(results)
     if args.json:
-        out = {"apply": bool(args.apply), "results": results}
+        out = {"apply": bool(args.apply), "exit_code": code, "results": results}
         if len(results) == 1:
             out.update(results[0])      # 单账号时把结论摊平，脚本不用多剥一层
         emit(out)
@@ -231,7 +290,9 @@ def cmd_assign_owner(args) -> int:
               + "；原因见 --json 的 excluded。")
         if not args.apply:
             print("下一步：确认上方逐表行数后加 --apply 执行；跑完用 python -m app.cli preflight-multi 复核。")
-    return 0 if all(not item["skipped"] for item in results) else 1
+        if code != EXIT_OK:
+            print(f"\n结论：{_EXIT_TEXT[code]}（退出码 {code}）")
+    return code
 
 
 def cmd_doctor(args) -> int:
@@ -351,13 +412,15 @@ def main(argv=None) -> int:
     p = sub.add_parser("preflight-multi", help="单模式 → 多用户切换预检（只读）")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_preflight_multi)
-    p = sub.add_parser("backfill-legacy", help="存量 0 号行可选回填（默认 dry-run）")
+    p = sub.add_parser("backfill-legacy", help="存量 0 号行可选回填（默认 dry-run）",
+                       epilog=EXIT_CODES_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--step", choices=("all",) + db.OPTIONAL_BACKFILL_TABLES, default="all",
                    help="只处理某一步（默认 all）")
     p.add_argument("--apply", action="store_true", help="真正写库（默认 dry-run 只报数）")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_backfill_legacy)
-    p = sub.add_parser("assign-owner", help="把账号在全部归属表里的行一起改到目标用户名下（默认 dry-run）")
+    p = sub.add_parser("assign-owner", help="把账号在全部归属表里的行一起改到目标用户名下（默认 dry-run）",
+                       epilog=EXIT_CODES_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--account", action="append", required=True,
                    help="账号 ID / 别名 / 别名前缀，可重复（批量给多个账号定同一归属）")
     p.add_argument("--owner", type=int, required=True, help="目标用户 ID（users.id）")

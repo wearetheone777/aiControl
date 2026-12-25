@@ -951,8 +951,16 @@ def _merge_optional_checkin(t, twin, row) -> None:
 
 
 def _optional_backfill_result(table: str, apply: bool) -> dict:
+    """结果骨架：dry-run / apply / 跳过 / 失败都返回同一套键（调用方不必按情形分支）。
+
+    `same_batch_dup` / `same_batch_dup_ids` 是 `merged` / `merged_ids` 的**子集**：同批 0 号行内部同天然键的
+    第二条及以后——它并进「本批刚被转走的那条 0 号行」（那条随后成了属主行），而不是并进库里已有的属主行。
+    两种合并的处置完全不同（互并的两条其实是同一笔，数据没有丢），所以计数单列；
+    `merged` 仍是两者之和，既有取值口径不变。见 docs/superpowers/specs/2026-12-26-cli-exit-and-count-design.md。
+    """
     return {"table": table, "apply": bool(apply), "changed": False, "skipped": "", "error": "",
             "candidates": 0, "backfilled": 0, "merged": 0, "merged_ids": [],
+            "same_batch_dup": 0, "same_batch_dup_ids": [],
             "no_account": 0, "no_account_ids": [], "no_owner": 0, "no_owner_ids": [],
             "skipped_no_ref": 0, "audit_action": _OPTIONAL_BACKFILL_AUDIT[table][0]}
 
@@ -963,15 +971,23 @@ def _table_present(t, table: str) -> bool:
 
 
 def _optional_backfill_rows(t, table: str, apply: bool) -> dict:
-    """dry-run 与 apply 共用同一段判定：写操作全部包在 `if apply:` 里，dry-run 一行不写。"""
+    """dry-run 与 apply 共用同一段判定：写操作全部包在 `if apply:` 里，dry-run 一行不写。
+
+    `merged` 混了两种完全不同的合并，报表按 `same_batch_dup` 拆开（它是 merged 的子集）：
+      · A 并进**库里已有的属主行**：0 号行的数值被丢弃（属主行才是当前写路径维护的那份）；
+      · B **同批互并**：并进「本批刚被转走的那条 0 号行」，那条随后成了属主行——两条其实是同一笔，数据没丢。
+    两种最终都落在属主名下、0 号行都会被删；拆开只是因为处置与回退口径不同，不能让读报表的人
+    把 B 误读成「内容被丢掉」。判定用 `carriers`（本批已转走的载体 id），dry-run 与 apply 条件一致。
+    """
     info = {"candidates": 0, "backfilled": 0, "merged": 0, "merged_ids": [],
+            "same_batch_dup": 0, "same_batch_dup_ids": [],
             "no_account": 0, "no_account_ids": [], "no_owner": 0, "no_owner_ids": [],
             "skipped_no_ref": 0}
     owners = {int(item["id"]): _int_or(item["owner_id"])
               for item in t.execute("SELECT id, owner_id FROM accounts")}
     rows = t.execute(f"SELECT * FROM {table} WHERE owner_id = 0 ORDER BY id").fetchall()
     info["candidates"] = len(rows)
-    seen: set[tuple] = set()          # 本轮已处理过的天然键：0 号行内部同键重复时，后一条实际会并进前一条
+    carriers: dict[tuple, int] = {}   # 天然键 → 本批已被转走的 0 号行 id（后续同键行会并进它）
     for row in rows:
         row_id = int(row["id"])
         ref = str(row["ref_id"] or "") if table == "point_ledgers" else ""
@@ -990,23 +1006,27 @@ def _optional_backfill_rows(t, table: str, apply: bool) -> dict:
             continue
         key = (int(row["account_id"]), ref if table == "point_ledgers" else row["checkin_date"])
         twin = _optional_backfill_twin(t, table, row, owner)
-        # dry-run 里同一批 0 号行互相重复时，实际执行会把后一条并进先被转走的那条：
-        # 这里用 seen 复现同一效果，保证 dry-run 的 backfilled / merged 与 apply 完全一致。
-        duplicate_in_batch = twin is None and key in seen
-        if twin is None and not duplicate_in_batch:
+        # dry-run 里同一批 0 号行互相重复时，apply 会把后一条并进先被转走的那条（它那时已经是属主行）；
+        # 这里用 carriers 复现同一效果，保证 dry-run 与 apply 的
+        # backfilled / merged / same_batch_dup 三项逐条相等（契约测试锁定）。
+        same_batch = key in carriers
+        if twin is None and not same_batch:
             info["backfilled"] += 1
+            carriers[key] = row_id
             if apply:
                 t.execute(f"UPDATE {table} SET owner_id = ? WHERE id = ? AND owner_id = 0", (owner, row_id))
         else:
             info["merged"] += 1
             info["merged_ids"].append(row_id)
+            if same_batch:
+                info["same_batch_dup"] += 1
+                info["same_batch_dup_ids"].append(row_id)
             if apply and twin is not None:
                 if table == "point_ledgers":
                     _merge_optional_ledger(t, twin, row)
                 else:
                     _merge_optional_checkin(t, twin, row)
                 t.execute(f"DELETE FROM {table} WHERE id = ? AND owner_id = 0", (row_id,))
-        seen.add(key)
     return info
 
 

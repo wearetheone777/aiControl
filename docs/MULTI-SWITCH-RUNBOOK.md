@@ -12,6 +12,9 @@
 | `python -m app.cli backfill-legacy [--step all\|point_ledgers\|checkin_records]` | 把 `point_ledgers`（仅 `ref_id != ''`）/ `checkin_records` 的存量 0 号行按账号属主归位，同天然键的合并 | dry-run | 加 `--apply` 才写（一个事务 + 一条审计） |
 | `python -m app.cli doctor` | 环境自检，`数据迁移` 一项会报「全部归属表合计还有多少 0 号行」 | — | 只读检查（但会跑 `init_db()` 补齐老库缺列） |
 
+> 两个写命令（`assign-owner` / `backfill-legacy`）的退出码是脚本契约——`0` 完成 / `1` 有该处理却没处理的行 /
+> `2` 缺库 / `3` 整批失败——口径见第 10 节，`--help` 的 epilog 里也是同一份文案。
+>
 > 本文所有数字都来自 **2026-12-25 线上库的只读副本**（`aicontrol.db` 1,036,288 字节 + `-wal` 3,485,552 字节）
 > 在隔离目录里实跑，**线上库一行未动**。你的库数字会不同，但「该看到什么形状」是同一套。
 
@@ -152,13 +155,18 @@ python -m app.cli backfill-legacy            # 默认 dry-run，只报数
 
 ```
 == point_ledgers（dry-run）==
-  扫描 0 号行 1 行：可转移 0 / 合并 0 / 无天然键跳过 0 / 账号已删 0 / 账号仍无主 1
+  扫描 0 号行 1 行：可转移 0 / 合并 0（其中同批互并 0） / 无天然键跳过 0 / 账号已删 0 / 账号仍无主 1
 == checkin_records（dry-run）==
-  扫描 0 号行 3 行：可转移 0 / 合并 0 / 无天然键跳过 0 / 账号已删 0 / 账号仍无主 3
+  扫描 0 号行 3 行：可转移 0 / 合并 0（其中同批互并 0） / 无天然键跳过 0 / 账号已删 0 / 账号仍无主 3
+
+结论：有该处理却没处理的行（账号仍无主 / 账号已删 / 处于 owner 作用域）（退出码 1）
 ```
 
 **为什么是 0**：`assign-owner` 已经把这两张表里属于现有账号的行一次改齐了，剩下这 4 行都属于
 **回收站账号 `#42`**（它自己 `owner_id=0`，所以按 `no_owner` 跳过）。
+
+**退出码在这里是 1，这是预期**：还有 4 行「该处理却没处理」（无主账号）。判据仍然是逐表数字；
+`1` 只说明「没做完」，`3` 才说明「整批失败、数据一行没动」。
 
 **判断依据（这条最重要）**：
 
@@ -177,6 +185,8 @@ python -m app.cli backfill-legacy --apply
 `可转移 = 0` 时每步显示 `（无改动）`，**不写审计**（幂等）。副本实测就是 `（无改动）`。
 
 **判断依据**：`--apply` 之后再跑一次 dry-run，`可转移` 必须变成 0；否则说明库里有并发写入或有异常行。
+这一步的退出码同样是 `1`（那 4 行仍无主）——只有 `3` 才代表「整批失败、数据一行没动」，
+那时去看审计 `legacy_ledger_backfill_failed` / `legacy_checkin_backfill_failed` 里的 `error`。
 
 ### 步骤 6 · `preflight-multi` 复核
 
@@ -317,7 +327,7 @@ UPDATE point_ledgers    SET owner_id = 0 WHERE account_id = 67 AND owner_id = 15
 
 | 情形 | 为什么不可逆 |
 |---|---|
-| `backfill-legacy --apply` 里 `merged` 的行 | 0 号行被 `DELETE`，内容按「保留属主行当基底、把 0 号行更新/更完整的信息并进去」合并；审计只留 `merged_ids`，**没留被删行的字段值** |
+| `backfill-legacy --apply` 里 `merged` 的行 | 0 号行被 `DELETE`，内容按「保留属主行当基底、把 0 号行更新/更完整的信息并进去」合并；审计只留 `merged_ids`，**没留被删行的字段值**。其中「同批互并」那部分其实是同一笔、内容并进了载体（CLI 的 `same_batch_dup_ids` 会列出这些 id），但审计里与「并入属主行」的 id 混在 `merged_ids` 里 |
 | 四表回填（`legacy_orphan_backfill`）里的 `merged` 行 | 同上（`point_expiries` 合并提醒状态与状态档位、`balance_*` 取较新的 `ts`、`account_profiles` 取较新 `updated_at` + 更早 `created_at`） |
 | `Skipped` 的 `no_owner` / `no_account` 行 | 行没动，可重跑；但如果你为了「看起来收口」而手工改它们，就没有工具口径可依了 |
 | `.secret.key` 丢失 | 库内凭据全部解不开，只能重新填写全部账号凭据与通知密钥 |
@@ -376,3 +386,40 @@ python -m app.cli doctor                             # ⑦ 看「数据迁移」
 4. 所有 dry-run 在库文件不存在时直接报 `missing_db` / 返回「读不到」，**不会**顺手建一个空库；
 5. 切换后 `owner_id = 0` 的行在 multi 模式下任何普通用户都读不到（`require_owner_scope` 直接 403），
    只有管理员（`owner=None`）看得见——所以第 6 节那批行「留着」等于「只有管理员看得到」，这是接受还是清理，必须自己决定。
+
+---
+
+## 10. 退出码与计数口径（脚本可判）
+
+### 10.1 退出码
+
+`backfill-legacy` 与 `assign-owner` 共用一套码（`--help` 的 epilog 是同一份文案；改这一节之前先改实现里的
+`cli.EXIT_CODES_HELP`，两边是同一份契约）：
+
+| 码 | 含义 | `backfill-legacy` 何时出现 | `assign-owner` 何时出现 |
+|---|---|---|---|
+| `0` | 没有需要处理的行，或全部处理完成 | 无失败，且没有 `no_owner` / `no_account` 行、没有 `owner_scope` | 没有任何 `skipped` |
+| `1` | 有「该处理却没处理」的行 | 有 `no_owner` / `no_account`（账号仍无主 / 账号已删），或整步 `owner_scope`；**部分成功也算 1** | 任一账号 `skipped`（歧义 / 无账号 / 无目标用户 / 回收站未带 `--include-deleted` …） |
+| `2` | 库文件不存在 | `AICTRL_DATA_DIR` 指错、库还没建；**不会顺手建空库** | 同左 |
+| `3` | 有步骤整批失败（异常回滚，数据一行没动） | 任一表 `skipped="failed"`（`--json` 里带 `error`，审计里是 `legacy_*_backfill_failed`） | 任一账号 `skipped="failed"`（审计 `account_owner_assign_failed`） |
+
+两条**不算阻断**、只报数的情形（否则线上库每次合法运行都会返回 1，脚本反而失去判据）：
+
+- `point_ledgers` 里 `ref_id = ''` 的行（`无天然键跳过`）——设计上永不动，合并就会真丢流水；
+- `missing_table`——这张表还没有可回填的东西（新库常态），无事可做。
+
+`--json` 里同时给出 `exit_code` 字段（与进程退出码同值），脚本二选一都能判。
+
+### 10.2 「合并」里的两种情形：并入属主行 vs 同批互并
+
+`合并 N` 里其实混了两种合并，处置完全不同：
+
+| 情形 | CLI 字段 | 预检第五节 | 真实结果 |
+|---|---|---|---|
+| 并进**库里已有的属主行** | `merged`（不计入 `same_batch_dup`） | `并入已有属主行` | 0 号行的数值被丢弃（属主行才是当前写路径维护的那份） |
+| **同批互并**：0 号行彼此同天然键 | `same_batch_dup`（`merged` 的子集） | `同批互并` | 后一条并进本批先被转走的那条，**最终同样落在属主名下，不会留在 0 号**；两条其实是同一笔，数据没丢 |
+
+`same_batch_dup_ids` 列出这些 id。**dry-run 与 `--apply` 的 `backfilled` / `merged` / `same_batch_dup`
+三项必须完全相等**（契约测试：`backend/tests/test_cli_exit_codes_and_counts.py`），所以第 4 步看到的分解
+就是第 5 步真跑的结果；预检第五节的「转移 / 并入已有属主行 / 同批互并」与同一份库上真跑的数字也一致。
+
