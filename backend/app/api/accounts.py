@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import json
-import re
-from urllib.parse import unquote
 
 from starlette.responses import Response
 
 from .. import db, security
 from ..adapters import local, registry
-from ..adapters.credentials import jwt_uid
+from ..adapters.credentials import OWNER_AICONTROL, identity_claims, session_owner_of
 from ..adapters.local import LocalImportError
 from ..services import channel_service
 from ..services import credential_service as creds
@@ -163,6 +161,11 @@ def import_local(request, body: dict):
     # 单条导入与批量导入同口径：同一账号（凭据内容或 uid / JWT sub 身份）已存在时更新凭据，不新建第二行
     duplicate_id, duplicate_note = _find_duplicate(platform, credential)
     if duplicate_id is not None:
+        # owner 语义：已有的若是 aiControl 自有登录会话，禁止用外部导入覆盖——否则会把面板自己的
+        # 独立会话换成客户端共享会话（多端共用同一 refreshToken 会互踢），且账号被降级为只读 external。
+        if _existing_owner(duplicate_id) == OWNER_AICONTROL:
+            raise ApiError(409, f"这个账号已是面板自己的登录会话（#{duplicate_id}），外部导入不会覆盖；"
+                                f"如需改用客户端登录态，请先删除该账号再导入")
         db.update("accounts", duplicate_id, {**stored, "status": "active"})
         out = account_overview(duplicate_id)
         out["replaced"] = True
@@ -220,52 +223,26 @@ def _find_credential_duplicate(platform: str, credential_json: str):
     return None
 
 
-# 能唯一认出一个账号的凭据字段（华为云 IAM 账号 id / 千问、Trae、WorkBuddy 的 uid、小浣熊的 user_id 等）：
-# 同平台下相同即同一账号
-_IDENTITY_KEYS = ("uid", "account_id", "accountId", "user_id", "userId")
-_COOKIE_TOKEN_RE = re.compile(r"(?:^|;\s*)(?:raccoon_token|xhx_token)=([^;]+)")
-_JWT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
-
-
-def _identity_value_ok(value: str) -> bool:
-    # 太短的值（如 "u1"）容易撞；纯数字的 user_id（如小浣熊 8570327）从 6 位起算身份
-    return len(value) >= 8 or (value.isdigit() and len(value) >= 6)
-
-
-def _cookie_jwt_uid(cookie: str) -> str:
-    """Cookie 里的令牌（raccoon_token / xhx_token，或整串就是 JWT）的 JWT uid/sub。"""
-    raw = str(cookie or "").strip()
-    match = _COOKIE_TOKEN_RE.search(raw)
-    token = unquote(match.group(1).strip()).strip('"') if match else (raw if _JWT_RE.match(raw) else "")
-    return jwt_uid(token) if token else ""
-
-
+# 凭据身份指纹统一走 adapters/credentials.identity_claims：它同时扫顶层与 auth / account 段，
+# 扁平写法 {"uid": …} 与客户端 auth 文件嵌套写法 {"auth": {"accessToken": …}, "account": {"uid": …}}
+# 得到同一组身份，避免同一账号在两种形状之间被认成两个（2026-12-25 顺延项）。
 def _credential_identities(cred) -> set[str]:
-    out: set[str] = set()
-    if not isinstance(cred, dict):
-        return out
-    for key in _IDENTITY_KEYS:
-        value = str(cred.get(key) or "").strip()
-        if value and _identity_value_ok(value):
-            out.add(value)
-    cookie = str(cred.get("cookie") or "")
-    if cookie:
-        for name in ("user_id", "uid"):
-            match = re.search(rf"(?:^|;\s*){name}=([^;]+)", cookie)
-            if match:
-                value = unquote(match.group(1).strip()).strip('"')
-                if value and _identity_value_ok(value):
-                    out.add(value)
-        uid = _cookie_jwt_uid(cookie)
-        if uid and _identity_value_ok(uid):
-            out.add(uid)
-    for key in ("token", "access_token", "accessToken"):
-        token = str(cred.get(key) or "").strip()
-        if token:
-            uid = jwt_uid(token)
-            if uid and _identity_value_ok(uid):
-                out.add(uid)
-    return out
+    return identity_claims(cred)
+
+
+def _existing_owner(account_id: int) -> str:
+    """已有账号凭据的会话归属（顶层 + auth/account/extra 四层黑名单口径，见 session_owner_of）。
+
+    导入判重命中已有账号时用它判断：aiControl 自有的登录会话不允许被外部导入覆盖。
+    """
+    row = db.one("SELECT credential_ref FROM accounts WHERE id = ?", (account_id,))
+    if not row or not row["credential_ref"]:
+        return ""
+    try:
+        cred = json.loads(security.decrypt(row["credential_ref"]) or "{}")
+    except Exception:
+        return ""
+    return session_owner_of(cred)
 
 
 def _find_identity_duplicate(platform: str, cred) -> int | None:
