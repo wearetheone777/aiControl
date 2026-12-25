@@ -544,7 +544,10 @@ def _run_checkin(account_id: int) -> dict:
     keep_credential(bal)
     reported = bal.detail.get("points")
     has_ledger, local_before = last_known_points(account_id)
-    points_before = int(reported) if isinstance(reported, (int, float)) else local_before
+    # 签到前读数是不是平台真值：只有 balance() 真的给了数字才算；否则 points_before 只是本地流水累计，
+    # 不能拿来当「余额没变」的证据（qwenwork 无签到接口 + 余额读失败时曾因此写 local=0 快照）。
+    points_before_known = isinstance(reported, (int, float)) and not isinstance(reported, bool)
+    points_before = int(reported) if points_before_known else local_before
 
     res = adapter.checkin()
     # 商汤小浣熊：HTTP 发放 granted=false 且今日仍可领取时，改经官方桌面客户端点「领取积分」
@@ -571,10 +574,11 @@ def _run_checkin(account_id: int) -> dict:
     after_bal = None
     after_bal_failure: dict = {}
     if points_after is None:
-        if res.result not in ("ok", "already") or (
-                res.result == "already" and isinstance(reported, (int, float))):
-            # 没有成功的写请求（无活动 / 失败 / 冷却 / 已签）：余额不会变，按签到前那次读数
-            points_after, after_basis = points_before, "unchanged"
+        if res.result not in ("ok", "already") or (res.result == "already" and points_before_known):
+            # 没有成功的写请求（无活动 / 失败 / 冷却 / 已签）：余额不会变，按签到前那次读数。
+            # 但签到前读数必须是平台真值；本地流水累计（常见 0）不能当余额，未知就保持未知。
+            if points_before_known:
+                points_after, after_basis = points_before, "unchanged"
         else:
             # 签到响应里没带余额：调平台自己的实时余额接口（与 /api/accounts/{id}/points 同一实现）
             after_bal = adapter.balance()
@@ -603,7 +607,7 @@ def _run_checkin(account_id: int) -> dict:
     detail = _record_detail(res, adapter.platform_name, channel)
     detail["streak_source"] = "reported" if reported_streak else "local"
     # 余额口径随记录落库：看板与接口据此区分「真是 0」与「没拿到」
-    detail["points_before_known"] = isinstance(reported, (int, float)) and not isinstance(reported, bool)
+    detail["points_before_known"] = points_before_known
     detail["points_after_known"] = points_after is not None
     detail["points_after_basis"] = after_basis
     if after_bal_failure:
@@ -645,10 +649,13 @@ def _run_checkin(account_id: int) -> dict:
 
     if not config.DRY_RUN:
         from . import credit_service as credits
-        # 余额快照：平台回读过就记平台值，只有本地推算时标 local（趋势图按此判断这天是不是观测值）。
-        # 未知时 snapshot 自己跳过，不能拿 0 冒充当天余额。
-        credits.snapshot(account_id, points_after,
-                         "reported" if after_basis in ("reported", "balance_api") else "local")
+        # 余额快照：只有平台真值才落库——签到响应（reported）或签到前/后的实时余额接口（balance_api）。
+        # unchanged 的值来自签到前 balance()，同样标 balance_api；未知时不写（snapshot 对 None 也会跳过）。
+        if points_after is not None:
+            snapshot_source = ("reported" if after_basis == "reported"
+                               else "balance_api" if after_basis in ("balance_api", "unchanged")
+                               else "local")
+            credits.snapshot(account_id, points_after, snapshot_source)
         credits.apply_expiry_rules(account_id)
 
     return {**_outcome(base, res, gained, points_before, points_after, attempts, channel), "streak_days": streak,

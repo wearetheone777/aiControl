@@ -473,6 +473,18 @@ def daily_audit(day: str | None = None, account_id: int | None = None,
         value = _safe_balance(r["balance"])
         if value is not None:
             by_acc.setdefault(int(r["account_id"]), []).append((str(r["day"]), value, str(r["source"] or "")))
+    # 旧版本的 reported=0 是「没取到余额」的占位符，不是当日结束余额（2026-12-26 千问 #39/#46 取证）。
+    # 当作基线会把次日真值放大成巨大负差额。这里只在「昨日该行是 reported=0」且当天有过正向采样时，
+    # 回落到最后一个正向采样；真 0（当天采样全 0）没有正向值，仍保留 0。
+    sample_rows = db.all(
+        "SELECT account_id, substr(ts, 1, 10) AS day, balance FROM balance_samples "
+        "WHERE substr(ts, 1, 10) <= ? AND (? IS NULL OR account_id = ?) ORDER BY account_id, ts, id",
+        (day, account_id, account_id))
+    last_positive_sample: dict[tuple[int, str], int] = {}
+    for r in sample_rows:
+        value = _safe_balance(r["balance"])
+        if value is not None and value > 0:
+            last_positive_sample[(int(r["account_id"]), str(r["day"]))] = value
     out_rows = []
     anomalies = 0
     for a in accounts:
@@ -483,6 +495,10 @@ def daily_audit(day: str | None = None, account_id: int | None = None,
         for d, bal, src in series:
             if d < day:
                 prev_hit = (d, bal, src)
+        if prev_hit is not None and prev_hit[1] == 0 and prev_hit[2] == "reported":
+            fallback = last_positive_sample.get((aid, prev_hit[0]))
+            if fallback is not None:
+                prev_hit = (prev_hit[0], fallback, "balance_sample")
         led_row = ledger.get(aid)
         local_net = float(led_row["net"] if led_row is not None else 0 or 0)
         adjust_net = float(led_row["adjust"] if led_row is not None else 0 or 0)
@@ -508,6 +524,7 @@ def daily_audit(day: str | None = None, account_id: int | None = None,
             "today_source": today_hit[2] if today_hit else "",
             "prev_day": prev_hit[0] if prev_hit else None,
             "prev_balance": prev_hit[1] if prev_hit else None,
+            "prev_source": prev_hit[2] if prev_hit else "",
             "platform_delta": platform_delta,
             "local_net": round(local_net, 4),
             "local_net_ex_adjust": round(local_net - adjust_net, 4),
