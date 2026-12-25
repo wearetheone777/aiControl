@@ -3,6 +3,8 @@
 工作树：`.worktrees/feat-adapter-hardening-20251225`，分支 `feat/adapter-hardening-20251225`，基线 `1f14190`。
 测试环境：仅在工作树内运行；`AICTRL_DATA_DIR` 一律 `.testdata`；不设 `AICTRL_ALLOW_DATA_RESET`。
 
+**F 编号登记（F190–F193）**：步骤 1（新测试）与步骤 2（实现）的条目一/二/三/四依次对应 F190（适配器脏形状容错）/ F191（各适配器成功码判定统一）/ F192（网络与超时错误分类）/ F193（凭据缺失/过期发请求前短路）。
+
 ## 步骤 1：先写回归测试（红）
 
 新增 `backend/tests/test_adapter_hardening_dirty_shapes.py`：

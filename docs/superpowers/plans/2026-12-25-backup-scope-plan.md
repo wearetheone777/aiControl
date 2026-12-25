@@ -8,6 +8,8 @@
 
 **Tech Stack:** Python 3.12 标准库（json / zlib / logging / sqlite3 via app.db）、cryptography Fernet、pytest。
 
+**F 编号登记（F201–F205）**：Task 1 备份负载扩展 v2（9 张历史表，含任务定义与 qoder_rotations）= F201；replace 只清本次 payload 携带表 + 受引用账号按 (platform, alias) 就地覆盖 = F202；Task 2 扩展负载结构校验 / 旧格式兼容提示 + Task 1 还原后逐表行数核对 = F203；Task 3 zlib 压缩 + safety 快照独立命名 + 自动备份总大小上限 = F204；Task 4（既有测试旧断言更新 + 受影响主题 + 全量 + 合回）及后续项（其余历史表是否纳入备份、API/前端展示 legacy_format/history_note/safety、ITERATION/README 基线更新）= F205。
+
 ## Global Constraints
 
 - 只在隔离工作树 `.worktrees/feat-backup-scope-20251225` 内改、内跑测试；不碰主目录 `backend/data` 与 `.bak` / incident 留档。

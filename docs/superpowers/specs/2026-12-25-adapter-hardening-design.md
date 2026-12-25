@@ -8,7 +8,7 @@
 本批只改今天完全没被碰过的适配器：**trae.py、qoder.py、officeace.py、lobsterai.py、doubao.py、zcode.py**。
 测试只新增 `backend/tests/test_adapter_hardening_*.py`，不改既有测试与 conftest；不改 api/services/gateway/db/frontend/docs 既有文件。
 
-## 条目一：平台响应的脏形状容错（trae / qoder / officeace / lobsterai）
+## 条目一：平台响应的脏形状容错（trae / qoder / officeace / lobsterai）· F190
 
 目标：异常形状（HTML 登录页、非 JSON、空 dict、字段类型不对、嵌套/大小写不符）不得抛未捕获异常，也不得被当成正常数据写入积分/签到结论。
 
@@ -28,7 +28,7 @@
   - `_call`：HTTP 200 但响应不是非空 JSON 对象（HTML/纯文本/JSON 数组/空 dict）→ failed bad_response，不再以空 data 冒充成功。
   - `_refresh`：畸形 200 响应不再被永久标记为 `_refresh_rejected`。
 
-## 条目二：业务成功码零值与字符串口径（trae / lobsterai / doubao / zcode）
+## 条目二：业务成功码零值与字符串口径（trae / lobsterai / doubao / zcode）· F191
 
 统一到 F160 `Reply.business_ok` 口径：HTTP 2xx 且业务码为零值（数字 0 / 0.0、字符串 "0"/"00"）或按平台惯例缺省；{{false}}、空串、非零码（即使 HTTP 200）都不算成功。
 
@@ -37,7 +37,7 @@
 - **doubao**：`_code` 拒绝 bool 与小数/非法值（`{"code": false}` 不再等于 0）；字符串 "0"、0.0 仍认可。
 - **zcode**：`body_ok` 对齐零值口径（数字 0/0.0、字符串 "0"/"00"，保留平台特有 "200"；`success` 为 false/"false" 都失败）。
 
-## 条目三：网络与超时错误分类 + 写请求不自动重发（officeace / trae / lobsterai）
+## 条目三：网络与超时错误分类 + 写请求不自动重发（officeace / trae / lobsterai）· F192
 
 - **officeace**：`_cloud_request` 不再把所有 NetworkError 压成 status=0 + 通用"不可达"。新增分类：timeout / tls_error / dns_error / connect_refused；通用连接失败与其它网络错误沿用既有 code=network（保持既有调用方契约，消息保留连接失败细节），429/5xx/401/403/4xx 原有区分保留。
 - **写请求重试防重复**：
@@ -46,7 +46,7 @@
   - lobsterai `_call` 仅 GET/HEAD 在 401/403 续期后重发；POST（签到写请求）续期后返回 cooldown `auth_refreshed`，不重发。
   - 所有只读状态/列表请求保持原有 401/403 续期后重试行为。
 
-## 条目四：凭据缺失与已知过期发请求前短路（qoder / trae / officeace）
+## 条目四：凭据缺失与已知过期发请求前短路（qoder / trae / officeace）· F193
 
 - **qoder**：`prepare` 后若 token 已知过期（`expires_at` <= now），有可用 refresh_token 时先续期再发活动/余额请求；无 refresh_token、allow_refresh=false 或续期失败则直接 no_session `expired`，不发请求。token 为空但有 refresh_token 时先续期，失败短路。
 - **trae**：`_probe/_checkin/_balance` 在发请求前检查 JWT `expires_at`；已过期时先尝试本机客户端同步或 refresh_token 续期，仍不可用则直接 no_session `expired`，不发送 status/claim/balance 请求。

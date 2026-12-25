@@ -15,7 +15,7 @@ aiControl 的 API 层（`backend/app/api/`）承担 4 个跨接口的通用契�
 
 ## 范围与发现（本次只读盘点结论）
 
-### 条目 1 · 响应体凭据泄露
+### 条目 1 · 响应体凭据泄露 · F196
 逐个核对 api 层返回的序列化链路：
 - 账号列表/详情 → `checkin_service.account_overview` → `serialize.account`（只含 id/platform/alias/status/…，无 credential_ref、无 token）。
 - `/api/accounts/{id}/credential` → `credential_status`（只含 has_credential/edition/expires_in_days/renewable）。
@@ -38,7 +38,7 @@ aiControl 的 API 层（`backend/app/api/`）承担 4 个跨接口的通用契�
    核对 `credential_service._public` 已剔除 credential_update。**结论：api 层主要修复点是 notify/config 的非密文字段
    回显兜底**（若 channels 的 secret 标志与 SECRET_KEYS 不一致时漏出），并在测试里断言凭据字段不出现。
 
-### 条目 2 · 错误响应一致性
+### 条目 2 · 错误响应一致性 · F197
 - `@endpoint` 统一捕获 ApiError → `{"detail": ...}`，未捕获异常走 `runlog.exception` 后 raise，Starlette
   默认 500 会回纯文本 "Internal Server Error"（**非 JSON**），前端 `apiFetch` 期待 JSON，会解析失败、丢失 detail。
 - 修复：在 `web.endpoint` 的 `except Exception` 里改为 `return JSONResponse({"detail": "服务器内部错误，已记录运行日志"}, status_code=500)`
@@ -47,7 +47,7 @@ aiControl 的 API 层（`backend/app/api/`）承担 4 个跨接口的通用契�
   `/api/accounts/{id}/probe`、`/api/tasks` POST）的错误分支：均走 ApiError；`/api/tasks/{id}/run` 的
   `LookupError`（任务在接口校验后被删）未被捕获会 500，需捕获为 404。
 
-### 条目 3 · 入参校验与分页上限
+### 条目 3 · 入参校验与分页上限 · F198
 - 已有限制：`/api/checkins` LIMIT 500、`/api/credits/ledger` LIMIT 500、`/api/notify` LIMIT 200、
   `/api/tasks/{id}/runs` LIMIT 50、`/api/runlog` limit 1..1000、`/api/gateway/requests` limit 1..200
   offset≥0、`/api/admin/audit` limit 1..200、`/api/search` limit 1..20、`/api/gateway/errors` 1..200。
@@ -65,7 +65,7 @@ aiControl 的 API 层（`backend/app/api/`）承担 4 个跨接口的通用契�
   offset≥0，非整数 422）。具体落点：`/api/checkins`、`/api/credits/ledger`、`/api/notify`、`/api/tasks/{id}/runs`。
   向后兼容：不带参数行为与原来一致（默认 500/500/200/50）。
 
-### 条目 4 · 重复提交与幂等
+### 条目 4 · 重复提交与幂等 · F199/F200
 - **触发签到**（`POST /api/checkins/run` 与 `run-stream`）：`cs.run_checkin` 有 `account_lock` + 当天终态
   直接返回 already，重复提交不重复记账；`checkin_records` UNIQUE(account_id, checkin_date)，账本 signin
   ref_id = `signin:{id}:{day}` 幂等。→ 查证成立（已有保护），用回归固化。
