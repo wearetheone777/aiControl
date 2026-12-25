@@ -6,16 +6,22 @@ from ..serialize import notification as notification_json
 from ..services import notifier, quota_card as quota_card_service
 from ..services import settings as settings
 from ..services.task_service import scheduler
-from ..web import ApiError, endpoint
+from ..web import ApiError, endpoint, query_limit, query_offset
 
 
 @endpoint("/api/notify")
 def list_notifications(request, body: dict):
-    """通知记录，新的在前。event 留空是全部，alerts 是除日报、测试外的告警，其余按事件名精确筛。"""
+    """通知记录，新的在前。event 留空是全部，alerts 是除日报、测试外的告警，其余按事件名精确筛。
+
+    ?limit=（默认 200，最大 500）&offset=（默认 0）。
+    """
     event = request.query_params.get("event", "")
+    limit = query_limit(request, 200, 500)
+    offset = query_offset(request)
     where, params = {"": ("", ()), "alerts": ("WHERE event NOT IN ('daily_report', 'test', 'quota_card')", ())}.get(
         event, ("WHERE event = ?", (event,)))
-    rows = db.all(f"SELECT * FROM notifications {where} ORDER BY id DESC LIMIT 200", params)
+    rows = db.all(f"SELECT * FROM notifications {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                  (*params, limit, offset))
     return [notification_json(r) for r in rows]
 
 
@@ -47,6 +53,8 @@ def notify_config(request, body: dict):
 def test_channel(request, body: dict):
     """给一个渠道发测试消息：{"channel": "wecom"}。"""
     key = body.get("channel") or "email"
+    if not isinstance(key, str):
+        raise ApiError(422, "channel 必须是字符串")
     if key not in {channel.key for channel in notifier.CHANNELS}:
         raise ApiError(422, f"未知渠道：{key}")
     return _test(key)

@@ -2,13 +2,23 @@
 from __future__ import annotations
 
 import json
+import threading
 
 from .. import db, seed
 from ..adapters.factory import REAL_ADAPTERS
 from ..serialize import lottery as lottery_json, lottery_record as lottery_record_json
 from ..services import channel_service
 from ..services.checkin_service import get_account, run_lottery
-from ..web import ApiError, endpoint, path_int, query_int
+from ..web import ApiError, endpoint, path_int, query_int, query_limit, query_offset, redact_payload
+
+# 抽奖并发互斥：同一 (活动, 账号) 同一时刻只允许一个抽奖在跑，第二次提交直接 409，不重复扣积分 / 记流水。
+_draw_locks: dict = {}
+_draw_lock_guard = threading.Lock()
+
+
+def _draw_lock(lottery_id: int, account_id: int) -> threading.Lock:
+    with _draw_lock_guard:
+        return _draw_locks.setdefault((lottery_id, account_id), threading.Lock())
 
 
 def _supports_real_lottery(platform: str) -> bool:
@@ -104,13 +114,22 @@ def draw(request, body: dict):
         raise ApiError(404, "活动或账号不存在")
     if a["platform"] != lottery["platform"]:
         raise ApiError(422, "账号平台与这个抽奖活动的平台不一致")
-    r = run_lottery(account_id, lottery)
-    return {"ok": r.get("ok", False), "message": r.get("message", ""), "data": r}
+    lock = _draw_lock(lottery_id, account_id)
+    if not lock.acquire(blocking=False):
+        raise ApiError(409, "这个账号的抽奖正在进行，等上一次抽完再试")
+    try:
+        r = run_lottery(account_id, lottery)
+    finally:
+        lock.release()
+    return {"ok": r.get("ok", False), "message": r.get("message", ""), "data": redact_payload(r)}
 
 
 @endpoint("/api/lottery/{lottery_id}/records")
 def lottery_records(request, body: dict):
+    """抽奖记录（最新在前）：?limit=（默认 100，最大 200）&offset=（默认 0）。"""
     lottery_id = path_int(request, "lottery_id")
-    rows = db.all("SELECT * FROM lottery_records WHERE lottery_id = ? ORDER BY id DESC LIMIT 100",
-                  (lottery_id,))
-    return [lottery_record_json(r) for r in rows]
+    limit = query_limit(request, 100, 200)
+    offset = query_offset(request)
+    rows = db.all("SELECT * FROM lottery_records WHERE lottery_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                  (lottery_id, limit, offset))
+    return [redact_payload(lottery_record_json(r)) for r in rows]

@@ -81,8 +81,13 @@ def _create_new(body: dict) -> bool:
 @endpoint("/api/login/start", methods=("POST",), admin=True)
 def start(request, body: dict):
     platform = require_str(body, "platform")
+    options = body.get("options")
+    if options is None:
+        options = {}
+    if not isinstance(options, dict):
+        raise ApiError(422, "options 必须是对象")
     try:
-        return login_service.start(platform, body.get("options") or {}, _target(body),
+        return login_service.start(platform, options, _target(body),
                                    optional_str(body, "alias") or "", create_new=_create_new(body))
     except login_service.LoginError as e:
         raise ApiError(422, str(e))

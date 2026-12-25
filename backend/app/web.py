@@ -71,6 +71,9 @@ class SecurityHeadersMiddleware:
         static = not (path.startswith("/api/") or path.startswith("/gateway/")
                       or path in ("/healthz", "/api/health") or official_page)
 
+        api_path = path.startswith("/api/")
+        rewrite: dict = {"payload": None}
+
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
@@ -83,6 +86,23 @@ class SecurityHeadersMiddleware:
                     # 面板是零构建静态页，JS/CSS 文件名不变；no-cache 让浏览器每次用 ETag 校验，
                     # 避免更新后仍跑内存/缓存里的旧脚本（旧抽奖页曾因此继续显示所有平台账号）。
                     headers["Cache-Control"] = "no-cache"
+                # 错误响应一致性：/api 下未匹配路由 / 方法不允许时 Starlette 默认回 text/plain，
+                # 这里统一换成与 ApiError 同形的 JSON {"detail": ...}（面板解析失败时也能显示原因）。
+                if api_path and message.get("status") in (404, 405):
+                    ctype = str(headers.get("content-type") or "").lower()
+                    if "application/json" not in ctype:
+                        detail = "接口不存在" if message["status"] == 404 else "方法不允许"
+                        payload = json.dumps({"detail": detail}, ensure_ascii=False).encode("utf-8")
+                        headers["content-type"] = "application/json"
+                        headers["content-length"] = str(len(payload))
+                        rewrite["payload"] = payload
+                await send(message)
+                return
+            if message["type"] == "http.response.body" and rewrite["payload"] is not None:
+                payload = rewrite["payload"]
+                rewrite["payload"] = None
+                await send({**message, "body": payload, "more_body": False})
+                return
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
@@ -299,6 +319,7 @@ def endpoint(path: str, methods: tuple[str, ...] = ("GET",), admin: bool = False
             try:
                 if admin:
                     require_admin(request)
+                _check_common_query(request)
                 raw = await request.body()
                 try:
                     body = json.loads(raw) if raw else {}
@@ -318,9 +339,10 @@ def endpoint(path: str, methods: tuple[str, ...] = ("GET",), admin: bool = False
                 return JSONResponse({"detail": e.message}, status_code=e.status)
             except Exception:
                 # F76：没预料到的异常最终是 500，把方法和路径连同异常栈记进运行日志（日志写盘前会脱敏）。
-                # 不记请求体和查询串：里面可能有凭据。记完照常抛给 Starlette。
+                # 不记请求体和查询串：里面可能有凭据。
+                # 错误响应一致性：统一回 JSON {"detail": ...}，不再把 Starlette 的 text/plain 裸 500 透给面板。
                 runlog.exception("api", f"{request.method} {request.url.path} 未处理异常")
-                raise
+                return JSONResponse({"detail": "服务器内部错误，已记录运行日志"}, status_code=500)
 
         _ROUTES.append(Route(path, view, methods=list(methods)))
         return fn
@@ -351,6 +373,74 @@ def query_int(request, name: str, default=None):
         return int(value)
     except ValueError:
         raise ApiError(422, f"{name} 必须是整数")
+
+
+# CSV 导出接口的 days 参数上限：超过这个值会做全表扫描，且日期推算会溢出（曾报 500 OverflowError）。
+MAX_EXPORT_DAYS = 3650
+_CSV_DAYS_PATHS = frozenset({"/api/tasks/runs.csv", "/api/checkins.csv", "/api/credits/ledger.csv"})
+
+
+def _check_common_query(request) -> None:
+    """对所有 @endpoint 统一生效的公共查询参数校验（目前是 CSV 导出的 days 范围）。
+
+    放在装饰器里而不是各路由里：checkins.py / credits 的 CSV 端点不在本批改动范围，但同样会
+    受 days 溢出影响，这里集中拦一次（只做参数校验，不改任何业务口径）。
+    """
+    if request.url.path not in _CSV_DAYS_PATHS:
+        return
+    raw = request.query_params.get("days")
+    if raw is None or raw == "":
+        return
+    try:
+        days = int(raw)
+    except ValueError:
+        raise ApiError(422, "days 必须是整数")
+    if not 0 <= days <= MAX_EXPORT_DAYS:
+        raise ApiError(422, f"days 要在 0 到 {MAX_EXPORT_DAYS} 之间（0 = 不限）")
+
+
+def query_limit(request, default: int = 100, maximum: int = 200, name: str = "limit") -> int:
+    """分页 limit：缺省返回默认上限；非正整数 422；超过上限钳到上限（不报错）。"""
+    value = query_int(request, name)
+    if value is None:
+        return min(default, maximum)
+    if value < 1:
+        raise ApiError(422, f"{name} 必须是正整数")
+    return min(value, maximum)
+
+
+def query_offset(request, name: str = "offset") -> int:
+    """分页 offset：缺省 0；负数 / 非整数 422。"""
+    value = query_int(request, name)
+    if value is None:
+        return 0
+    if value < 0:
+        raise ApiError(422, f"{name} 不能为负数")
+    return value
+
+
+# 凭据类字段名（小写）：API 输出兜底脱敏用。历史脏库 / 备份还原 / 老版本运行记录里的 detail_json /
+# results_json 可能夹带 token、cookie 等字段，这类键的值在出口一律抹成 ***（不改库里的原始数据）。
+_CREDENTIAL_KEYS = frozenset({
+    "token", "access_token", "accesstoken", "access-token", "refresh_token", "refreshtoken", "refresh-token",
+    "id_token", "api_key", "apikey", "api-key", "secret", "secret_key", "client_secret", "app_secret",
+    "private_key", "password", "passwd", "pwd", "cookie", "cookies", "authorization",
+    "credential", "credential_ref", "credential_update", "credential_json"})
+
+
+def redact_payload(value):
+    """API 出口兜底脱敏：敏感键名的值一律抹成 ***，其余字符串过 runlog.redact（JWT / Bearer / k=v 等）。"""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if str(key).lower() in _CREDENTIAL_KEYS:
+                out[key] = "***"
+            else:
+                out[key] = redact_payload(item)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [redact_payload(item) for item in value]
+    return value
 
 
 def require_str(body: dict, key: str) -> str:

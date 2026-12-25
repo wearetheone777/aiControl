@@ -9,6 +9,7 @@ from ..services import auth, runlog
 from ..web import ApiError, endpoint, query_int
 
 LEVELS = ("", "all", "info", "warn", "error")
+MAX_HOURS = 8760          # 时间窗最多一年：再大等于不限，且会把整个日志文件扫一遍
 
 
 @endpoint("/api/runlog", admin=True)
@@ -19,6 +20,8 @@ def get_runlog(request, body: dict):
     if level not in LEVELS:
         raise ApiError(422, "level 只能是 info / warn / error")
     hours = query_int(request, "hours")
+    if hours is not None and not 1 <= hours <= MAX_HOURS:
+        raise ApiError(422, f"hours 要在 1 到 {MAX_HOURS} 之间")
     limit = max(1, min(query_int(request, "limit", 200), 1000))
     return runlog.read(q=request.query_params.get("q") or "", level=level, hours=hours or None, limit=limit)
 

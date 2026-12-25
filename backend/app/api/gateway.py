@@ -29,7 +29,7 @@ def gateway(request, body: dict):
             raise ApiError(403, "只有管理员可以修改网关设置")
     try:
         gw.update(body or {})
-    except ValueError as e:
+    except (ValueError, TypeError) as e:
         raise ApiError(422, str(e)) from None
     return status(request)
 
@@ -47,7 +47,7 @@ def gateway_privacy_headers(request, body: dict):
             raise ApiError(403, "只有管理员可以修改网关设置")
     try:
         gw.update({"gateway_extra_headers": gw.extra_headers() | PRIVACY_HEADERS})
-    except ValueError as e:
+    except (ValueError, TypeError) as e:
         raise ApiError(422, str(e)) from None
     return status(request)
 
@@ -324,9 +324,24 @@ def gateway_clients_restore(request, body: dict):
         raise ApiError(422, str(e)) from None
 
 
+# 出站头里名字像凭据的头（X-API-Key / Authorization / X-Auth-Token…）：面板只需要知道设了，不回显明文值。
+_SENSITIVE_HEADER = ("key", "token", "secret", "auth", "cookie", "password", "credential", "sign", "session")
+
+
+def _mask_extra_headers(settings: dict) -> dict:
+    """把 settings.gateway_extra_headers 里敏感头名的值换成 ***（非敏感头照旧回显，与 F51 面板口径一致）。"""
+    headers = settings.get("gateway_extra_headers")
+    if isinstance(headers, dict):
+        settings = {**settings, "gateway_extra_headers": {
+            name: ("***" if any(word in str(name).lower() for word in _SENSITIVE_HEADER) and value else value)
+            for name, value in headers.items()}}
+    return settings
+
+
 def status(request=None) -> dict:
     """面板要看的网关全貌。"""
     settings = gw.public()
+    settings["settings"] = _mask_extra_headers(settings["settings"])
     state = pool.status()
     return {"enabled": gw.enabled(), "settings": settings["settings"], "strategies": settings["strategies"],
             "cross_domain": settings["cross_domain"],

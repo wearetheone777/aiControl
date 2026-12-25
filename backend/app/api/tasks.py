@@ -13,7 +13,7 @@ from ..serialize import task as task_json, task_run as task_run_json
 from ..services import export_service, runner, runlog, task_templates as templates
 from ..services.task_service import (TaskAborted, TaskBusy, mark_interrupted, normalize_options, public_options,
                                      run_task, scheduler, task_lock, task_running, validate_cron)
-from ..web import ApiError, endpoint, path_int, path_key, query_int
+from ..web import ApiError, endpoint, path_int, path_key, query_int, query_limit, query_offset, redact_payload
 
 
 def _get_task(task_id: int):
@@ -181,8 +181,12 @@ def run_now(request, body: dict):
         r = run_task(task_id)
     except TaskBusy:
         raise ApiError(409, "任务正在运行，等上一次跑完再试")
+    except LookupError:
+        # 接口校验之后、开跑之前任务被删了：按资源不存在回 404（原来会冒泡成裸 500）
+        raise ApiError(404, "任务不存在") from None
     pending = f"，{r['pending']} 项将于 {r['retry_at'][11:16]} 补跑" if r["retry_at"] else ""
-    return {"ok": r["status"] in ("success", "partial"), "message": f"执行完成：{r['status']}{pending}", "data": r}
+    return {"ok": r["status"] in ("success", "partial"), "message": f"执行完成：{r['status']}{pending}",
+            "data": redact_payload(r)}
 
 
 def _sse(event: dict) -> str:
@@ -312,7 +316,12 @@ def cancel_retry(request, body: dict):
 
 @endpoint("/api/tasks/{task_id}/runs")
 def list_runs(request, body: dict):
+    """任务运行记录（最新在前）：?limit=（默认 50，最大 200）&offset=（默认 0）。"""
     task_id = path_int(request, "task_id")
     _get_task(task_id)
-    rows = db.all("SELECT * FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 50", (task_id,))
-    return [task_run_json(r) for r in rows]
+    limit = query_limit(request, 50, 200)
+    offset = query_offset(request)
+    rows = db.all("SELECT * FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                  (task_id, limit, offset))
+    # 出口兜底脱敏：历史运行记录的 results_json 里可能夹带凭据字段，回前端前按敏感键抹掉。
+    return [redact_payload(task_run_json(r)) for r in rows]
