@@ -235,9 +235,14 @@ def _tasks(checks: list[dict]) -> None:
                             "确认服务持续运行；补跑时间写在数据库里，重启后不会丢"))
     try:
         active = int(db.scalar("SELECT COUNT(*) FROM accounts WHERE status = 'active'") or 0)
+        # 分子必须与分母同一个集合：以前只按 checkin_date 数，回收站（软删除）账号当天签过到，
+        # 就会打出「2/1 个活跃账号今天已有结论」这种自相矛盾的读数，也把已删账号的历史算成今天的覆盖率。
+        # 用 IN 子查询而不是 JOIN：外侧仍是单表，owner 作用域改写不会因为多表列名歧义出问题。
         done = int(db.scalar(
             "SELECT COUNT(DISTINCT account_id) FROM checkin_records WHERE checkin_date = ? "
-            "AND result IN ('ok', 'already', 'inactive')", (config.today().isoformat(),)) or 0)
+            "AND result IN ('ok', 'already', 'inactive') "
+            "AND account_id IN (SELECT id FROM accounts WHERE status = 'active')",
+            (config.today().isoformat(),)) or 0)
     except Exception:
         active = done = 0
     if active:
@@ -421,12 +426,14 @@ def _macos_privacy(checks: list[dict], *, platform_name: str | None = None, whic
                             "没有检到桌面 / 文稿 / 下载目录，跳过磁盘访问探测", ""))
 
 
-def _migration(checks: list[dict]) -> None:
+def _migration(checks: list[dict]) -> dict:
     """存量迁移的可见性：最近一次启动算了什么 + 库里还有多少行 owner_id = 0。
 
     只读：不跑迁移、不改库。启动记录来自 db.last_migration_state()（内存或数据目录的
     migration-state.json）；没有记录时用 db.legacy_backfill_pending() 的只读重算兜底，
     所以「561 行被跳过」这种情形在这里一定看得见，而不是只在某次启动的日志里一闪而过。
+
+    返回向上报告的那份数字（facts）：next_steps 复用它，避免「检查项一套算法、建议另算一遍」的漂移。
     """
     state = db.last_migration_state()
     if state:
@@ -442,7 +449,7 @@ def _migration(checks: list[dict]) -> None:
     if pending is None:
         checks.append(_item("migration", "warn", "数据迁移", head,
                             "读不到归属表：数据库还没初始化过？先启动一次服务或跑 python -m app.cli doctor"))
-        return
+        return {"pending": None}
     # 四张回填表之外，还有一批「同样按 owner 隔离、但 migrate 不会回填」的表
     # （notifications / point_ledgers / checkin_records / action_records / task_runs / 账号自身 …）。
     # 以前只报四表合计，既漏计（真库实测 561 vs 1022），也会在四表清空后把仍有 0 号行的库报成
@@ -466,12 +473,15 @@ def _migration(checks: list[dict]) -> None:
     stuck_no_owner = four["no_owner"] + optional["no_owner"]
     stuck_no_account = four["no_account"] + optional["no_account"]
     if collectable:
+        # 以前这里把两批都指给 backfill-legacy：四张回填表其实由启动时 migrate() 收，
+        # backfill-legacy 看不到也不会动它们（runbook 9.3）；照那句话跑会以为「跑完就收口了」。
         message += (f"；其中现在可被回填收掉 {collectable} 行"
                     f"（四张回填表 {four['collectable']} + 可选 point_ledgers / checkin_records "
-                    f"{optional['collectable']}）：跑 python -m app.cli backfill-legacy 看清逐表明细")
+                    f"{optional['collectable']}）：可选两表用 python -m app.cli backfill-legacy 看清逐表明细；"
+                    f"四张回填表由启动时 migrate() 收（backfill-legacy 看不到它们，逐表看 preflight-multi 第三节）")
     if stuck_no_owner:
         message += (f"；账号仍无主 {stuck_no_owner} 行现在收不掉——先给账号定归属"
-                    f"（python -m app.cli assign-owner --account <id> --owner <user_id>），"
+                    f"（用本报告 next_steps 里带库里真实 id 的 assign-owner 命令），"
                     f"否则回填一律按 no_owner 跳过（等于空转）")
     if stuck_no_account:
         message += f"；账号已删 {stuck_no_account} 行回填永远跳过，只能手工处理"
@@ -481,15 +491,149 @@ def _migration(checks: list[dict]) -> None:
         more = " 等" if len(others) > 5 else ""
         message += (f"；全部归属表合计 {census['total']} 行 owner_id=0"
                     f"（另有 {others_total} 行不在回填范围：{top}{more}）")
+    facts = {"pending": pending, "four": four, "optional": optional, "census": census,
+             "others_total": others_total, "collectable": collectable,
+             "stuck_no_owner": stuck_no_owner, "stuck_no_account": stuck_no_account}
     if others_total or pending["total"]:
         checks.append(_item("migration", "warn", "数据迁移", message,
                             "single 模式下账号 owner_id 恒为 0，四张回填表按 no_owner 跳过是预期；"
                             "切 multi 前先给账号定 owner_id 再启动，回填会把它们归到账号属主；"
-                            "一次改齐账号与子表：python -m app.cli assign-owner --account <id> --owner <用户 id>。"
+                            "一次改齐账号与子表：用本报告 next_steps 里带库里真实 id 的 assign-owner 命令。"
                             "不在回填范围的 0 号行不会被 migrate 收走：只有创建首位管理员时 initialize() "
                             "才把它们一次性归给该管理员；先跑 python -m app.cli preflight-multi 看会归谁"))
-        return
+        return facts
     checks.append(_item("migration", "ok", "数据迁移", f"{head}；没有待归属的存量行", ""))
+    return facts
+
+
+NEXT_STEPS_LIMIT = 4
+NEXT_STEPS_NOTE = ("这些命令 doctor 一条都没有执行（自检全程只读）；它们都是 dry-run 形态，"
+                   "确认后再按 docs/MULTI-SWITCH-RUNBOOK.md 第 5 节人工执行 --apply 或重启服务。")
+
+
+def _flag(value) -> bool:
+    """0 / '0' / 空 → False，其余 → True。脏值（'true'、'on'）当启用：宁可给建议，也不因一个怪值把建议吞掉。"""
+    try:
+        return int(value or 0) != 0
+    except (TypeError, ValueError):
+        return True
+
+
+def _owner_facts() -> dict:
+    """下一步建议要用的真实 id：仍无主的账号与可用的目标用户。只读 SELECT，不改任何东西。
+
+    这里直接用 conn().execute 而不走 db.all：建议是系统级自检的一部分，不该因为调用方处在
+    owner 作用域里就把 0 号行过滤掉、让建议凭空消失。
+    """
+    out = {"accounts": [], "owner": None, "users": 0}
+    try:
+        c = db.conn()
+        out["accounts"] = [{"id": int(row["id"]), "alias": str(row["alias"] or ""),
+                            "status": str(row["status"] or "")}
+                           for row in c.execute("SELECT id, alias, status FROM accounts "
+                                                "WHERE owner_id = 0 ORDER BY id")]
+        users = c.execute("SELECT id, username, role, disabled FROM users ORDER BY id").fetchall()
+    except Exception:
+        return out
+    out["users"] = len(users)
+    for row in users:
+        if str(row["role"] or "") == "admin" and not _flag(row["disabled"]):
+            out["owner"] = {"id": int(row["id"]), "username": str(row["username"] or "")}
+            break
+    return out
+
+
+def _step(key: str, title: str, command: str, expect_exit_code, expect: str, note: str = "") -> dict:
+    return {"key": key, "title": title, "command": command,
+            "expect_exit_code": expect_exit_code, "expect": expect, "note": note}
+
+
+def _next_steps(facts: dict) -> list[dict]:
+    """按当前库的真实状态给出「下一步跑哪条命令 + 预期退出码 + 跑完应看到什么」。
+
+    只生成文本：不执行命令、不写库、不写审计、不建库、不改 AUTH_MODE。所有 command 都是 dry-run
+    形态（assign-owner / backfill-legacy 默认就是 dry-run），绝不出现 --apply——真执行按 runbook 第 5 节。
+    参数只用库里查到的真实 id；查不到可用值时，宁可说「先建管理员」也不填占位符。
+    """
+    pending = facts.get("pending")
+    if not pending:
+        return []
+    steps: list[dict] = []
+    owner_facts = _owner_facts()
+    live = [item for item in owner_facts["accounts"] if item["status"] != "deleted"]
+    parked = [item for item in owner_facts["accounts"] if item["status"] == "deleted"]
+    owner = owner_facts["owner"]
+    if owner_facts["accounts"]:
+        targets = live or parked
+        flag = "" if live else " --include-deleted"
+        if owner is None:
+            steps.append(_step(
+                "create_admin",
+                "先建管理员：库里没有启用的管理员，assign-owner 没有可填的 --owner",
+                "", None,
+                "用 AUTH_MODE=multi 启动一次并完成首次管理员初始化（面板会要求创建管理员）；"
+                "之后重跑 doctor，这里会给出带库里真实 id 的 assign-owner 命令。"
+                "users 为空时 initialize() 会一次性收走全部 owner_id=0 的行（runbook 第 5 节）",
+                ("当前 users 表为空" if not owner_facts["users"]
+                 else "当前有 %d 个用户，但没有启用的管理员" % owner_facts["users"])))
+        else:
+            shown = targets[:5]
+            accounts = " ".join(f"--account {item['id']}" for item in shown)
+            note = "预期退出码 0 = 每个账号都解析成功；某个账号歧义 / 不存在时为 1。"
+            if len(targets) > len(shown):
+                note += "另有 %d 个无主账号，逐表核对后再逐个加 --account 参数。" % (len(targets) - len(shown))
+            if live and parked:
+                note += "回收站里还有 %d 个仍无主的账号，需要时加 --include-deleted。" % len(parked)
+            elif not live:
+                note += "这些账号都在回收站，所以命令里带了 --include-deleted（默认会跳过它们）。"
+            steps.append(_step(
+                "assign_owner",
+                "先给 %d 个仍无主的账号定归属（账号没落定时回填一律按 no_owner 跳过，等于空转）" % len(targets),
+                f"python -m app.cli assign-owner {accounts} --owner {owner['id']}{flag}",
+                db.EXIT_OK,
+                "逐表打印「共 N 行：将改 X / 已是目标 Y」，accounts 显示 owner 0 → %d；"
+                "dry-run 一行都不写。确认后 --apply 按 runbook 第 5 节执行" % owner["id"],
+                note))
+    optional = facts.get("optional") or {}
+    if int(optional.get("collectable") or 0):
+        pieces = []
+        for table, info in (optional.get("tables") or {}).items():
+            if not int(info.get("collectable") or 0):
+                continue
+            moved = int(info["collectable"]) - int(info.get("conflicts") or 0)
+            pieces.append("%s：可转移 %d / 合并 %d" % (table, moved, int(info.get("conflicts") or 0)))
+        steps.append(_step(
+            "backfill_optional",
+            "看可选回填两张表（point_ledgers / checkin_records）会做什么（默认 dry-run，只报数）",
+            "python -m app.cli backfill-legacy",
+            db.backfill_exit_code(optional),
+            "；".join(pieces)
+            + "；无天然键跳过 %d 行保持不动（正常）" % int(optional.get("skipped_no_ref") or 0)
+            + "；同批互并的条数由 preflight-multi 第五节给出",
+            "预期退出码 0 = 能收的都收掉；1 = 有账号仍无主 / 账号已删的行没处理；"
+            "2 = 库文件不存在；3 = 整批失败（回滚，一行没动）。确认后 --apply 按 runbook 第 5 节执行"))
+    four = facts.get("four") or {}
+    four_collectable = int(four.get("collectable") or 0)
+    others_total = int(facts.get("others_total") or 0)
+    stuck_no_account = int(facts.get("stuck_no_account") or 0)
+    if four_collectable or others_total:
+        pieces = []
+        if four_collectable:
+            pieces.append("四张回填表还有 %d 行可收（由启动时 migrate() 归位，backfill-legacy 看不到它们）"
+                          % four_collectable)
+        if others_total:
+            pieces.append("另有 %d 行 owner_id=0 不在回填范围（notifications / tasks / settings 等）" % others_total)
+        if stuck_no_account:
+            pieces.append("其中 %d 行的账号已删，回填永远跳过（只能导出或手工处理）" % stuck_no_account)
+        steps.append(_step(
+            "preflight",
+            "看这些行切到 multi 之后归谁、还差什么（只读预检）",
+            "python -m app.cli preflight-multi",
+            db.EXIT_OK,
+            "；".join(pieces)
+            + "。第三节给四张回填表逐表分解，第五节给可选两表的转移 / 合并；跑完再跑一次本自检，数字应只减不增",
+            "预期退出码 0；2 = 库文件不存在（AICTRL_DATA_DIR 指错）。这条只读，不写库也不改 AUTH_MODE。"))
+    return steps[:NEXT_STEPS_LIMIT]
 
 
 def run(include_host: bool = True) -> dict:
@@ -500,7 +644,7 @@ def run(include_host: bool = True) -> dict:
     _permissions(checks)
     _macos_privacy(checks)
     _database(checks)
-    _migration(checks)
+    facts = _migration(checks)
     _credentials(checks, key_ok)
     if include_host:
         _host(checks, True)
@@ -514,5 +658,7 @@ def run(include_host: bool = True) -> dict:
     summary = {"ok": 0, "warn": 0, "fail": 0}
     for item in checks:
         summary[item["level"]] = summary.get(item["level"], 0) + 1
+    # next_steps / next_steps_note 是纯加法：checks 里的条目一条都没变，旧读取方按 checks / summary 取数不受影响。
     return {"ok": summary["fail"] == 0, "generated_at": db.now(),
-            "host": host.form(), "summary": summary, "checks": checks}
+            "host": host.form(), "summary": summary, "checks": checks,
+            "next_steps": _next_steps(facts), "next_steps_note": NEXT_STEPS_NOTE}

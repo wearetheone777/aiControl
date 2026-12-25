@@ -423,3 +423,24 @@ python -m app.cli doctor                             # ⑦ 看「数据迁移」
 三项必须完全相等**（契约测试：`backend/tests/test_cli_exit_codes_and_counts.py`），所以第 4 步看到的分解
 就是第 5 步真跑的结果；预检第五节的「转移 / 并入已有属主行 / 同批互并」与同一份库上真跑的数字也一致。
 
+### 10.3 审计 detail 的新增字段（纯加法，2026-12-26）
+
+`legacy_ledger_backfill` / `legacy_checkin_backfill` / `account_owner_assign` 三条成功审计的 `detail`
+新增 `same_batch_dup`（同批互并的行数，是 `merged` 的子集，见 10.2）、`same_batch_dup_ids`（这些 0 号行的 id）
+与 `exit_code`（**这次调用按自己的结果算出的退出码**，与 10.1 同一套码）；两条 `*_failed` 审计同样带这三个键，
+计数恒 `0` / `[]`，`exit_code` 恒 `3`（整批回滚，数据一行没动）。`account_owner_assign` 只改 `owner_id`、
+从不合并也不删行，所以它的 `same_batch_dup` 恒为 `0`——字段在，是为了让读审计的一方不必按 action 分支。
+
+**既有键名与取值口径一个都没改**（旧读取方按 `backfilled` / `merged` / `merged_ids` / `no_owner` /
+`tables` 取数照旧）。`exit_code` 记的是**这一步 / 这个账号**的码：`backfill-legacy --step all` 与多账号
+`assign-owner` 的命令级退出码取各步最严重值（`3 > 2 > 1 > 0`），所以单步审计里写 `0`、整条命令返回
+`1` 是正常可解释的（例如另一张表还有账号仍无主的行）。
+
+### 10.4 doctor 给出的下一步
+
+`python -m app.cli doctor` 末尾（`--json` 里的 `next_steps`）会按当前库的真实状态给出「跑哪条命令 →
+预期退出码 → 跑完应看到什么」：`assign-owner`（`--account` / `--owner` 用库里查到的真实 id）、
+`backfill-legacy`（默认 dry-run）、`preflight-multi`（四张回填表与不在回填范围的 0 号行只看它，
+`backfill-legacy` 看不到这四张表）。这些命令 doctor **一条都没执行**，全是 dry-run 形态；库文件不存在时
+退出码是 `2`，整批失败是 `3`（见 10.1）。`--apply` 与重启服务仍按本手册第 5 节人工执行。
+
