@@ -416,6 +416,112 @@ def _last_known(known: dict[str, int], day: str) -> int | None:
     return value
 
 
+# ---------------------------------------------------------------- 每日账目自检（只读）
+def _daily_audit_threshold() -> float:
+    """自检阈值（积分）：读 settings 表 daily_audit_threshold（全局 / 当前 owner 任意一份），缺省 1 分。
+
+    默认 1 的依据：2026-12-26 实测整数口径账号当天差额在 0~1 之间（取整 / 平台小数余额舍入），
+    >1 的差额都是真实口径问题（失败任务未记流水、adjust 重复、余额没回写）。0 = 任何差额都报。
+    """
+    rows = db.all("SELECT value FROM settings WHERE key = 'daily_audit_threshold' ORDER BY owner_id = 0 DESC, owner_id LIMIT 2")
+    for row in rows:
+        try:
+            value = float(json.loads(row["value"]))
+        except (TypeError, ValueError):
+            continue
+        if value >= 0:
+            return value
+    return 1.0
+
+
+def daily_audit(day: str | None = None, account_id: int | None = None,
+                threshold: float | None = None) -> dict:
+    """每日账目自检（只读）：把「本地累计净额」和「平台余额变化」对一遍，差额超阈值明确报出来。
+
+    - local_net：该账号当天 point_ledgers 的 change 合计（含 adjust；另单列 local_net_ex_adjust）；
+    - platform_delta：当天 balance_snapshots 余额 - 之前最近一天快照余额（两边都有快照才算，否则 None）；
+    - diff = local_net - platform_delta；|diff| > threshold → anomaly。
+    - threshold 默认取设置项 daily_audit_threshold（整数，默认 1 积分；0 = 任何差额都报）。
+      阈值依据：2026-12-26 实测整数口径账号（Trae / 豆包 / 百度搭子 / 小浣熊 / WorkBuddy）当天差额在 0~1 之间
+      （取整 / 平台小数余额舍入），>1 的差额都是真实口径问题（失败任务未记流水、adjust 重复、余额没回写）。
+    只读：不写任何表、不改快照。"""
+    if day is None:
+        day = _today()
+    day = str(day)[:10]
+    if threshold is None:
+        threshold = _daily_audit_threshold()
+    threshold = max(0.0, float(threshold))
+    sql = "SELECT id, alias, platform FROM accounts WHERE status != 'deleted'"
+    params: list = []
+    if account_id is not None:
+        sql += " AND id = ?"
+        params.append(int(account_id))
+    accounts = db.all(sql + " ORDER BY id", tuple(params))
+    ledger_rows = db.all(
+        "SELECT account_id, COALESCE(SUM(change), 0) AS net, "
+        "       COALESCE(SUM(CASE WHEN reason = 'adjust' THEN change ELSE 0 END), 0) AS adjust, "
+        "       COUNT(*) AS n "
+        "FROM point_ledgers WHERE substr(ts, 1, 10) = ? AND (? IS NULL OR account_id = ?) "
+        "GROUP BY account_id", (day, account_id, account_id))
+    ledger = {int(r["account_id"]): r for r in ledger_rows}
+    snaps = db.all(
+        "SELECT account_id, day, balance, source, ts FROM balance_snapshots "
+        "WHERE day <= ? AND (? IS NULL OR account_id = ?) ORDER BY account_id, day, id",
+        (day, account_id, account_id))
+    by_acc: dict[int, list] = {}
+    for r in snaps:
+        value = _safe_balance(r["balance"])
+        if value is not None:
+            by_acc.setdefault(int(r["account_id"]), []).append((str(r["day"]), value, str(r["source"] or "")))
+    out_rows = []
+    anomalies = 0
+    for a in accounts:
+        aid = int(a["id"])
+        series = by_acc.get(aid, [])
+        today_hit = next((x for x in series if x[0] == day), None)
+        prev_hit = None
+        for d, bal, src in series:
+            if d < day:
+                prev_hit = (d, bal, src)
+        led_row = ledger.get(aid)
+        local_net = float(led_row["net"] if led_row is not None else 0 or 0)
+        adjust_net = float(led_row["adjust"] if led_row is not None else 0 or 0)
+        if today_hit is None or prev_hit is None:
+            platform_delta = None
+            diff = None
+            anomaly = False
+            reasons = ["no_snapshot"] if today_hit is None else ["no_prev_snapshot"]
+        else:
+            platform_delta = today_hit[1] - prev_hit[1]
+            diff = round(local_net - platform_delta, 4)
+            anomaly = abs(diff) > threshold
+            reasons = []
+            if anomaly:
+                reasons.append("diff_over_threshold")
+            if adjust_net:
+                reasons.append("has_adjust")
+        if anomaly:
+            anomalies += 1
+        out_rows.append({
+            "account_id": aid, "alias": a["alias"] or f"#{aid}", "platform": a["platform"] or "",
+            "today_balance": today_hit[1] if today_hit else None,
+            "today_source": today_hit[2] if today_hit else "",
+            "prev_day": prev_hit[0] if prev_hit else None,
+            "prev_balance": prev_hit[1] if prev_hit else None,
+            "platform_delta": platform_delta,
+            "local_net": round(local_net, 4),
+            "local_net_ex_adjust": round(local_net - adjust_net, 4),
+            "adjust_net": round(adjust_net, 4),
+            "diff": diff,
+            "anomaly": anomaly, "reasons": reasons,
+        })
+    return {"date": day, "threshold": threshold, "account_id": account_id,
+            "summary": {"checked": len(out_rows), "anomalies": anomalies,
+                        "with_delta": sum(1 for r in out_rows if r["diff"] is not None),
+                        "ok": anomalies == 0},
+            "accounts": out_rows}
+
+
 # ---------------------------------------------------------------- 积分时效规则
 def by_platform(days: int = 30) -> dict:
     """分平台汇总（F30）：每个平台的账号数、已知余额合计、近 N 天的积分进出、N 天内将过期的积分。

@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import timedelta
 
@@ -36,6 +37,13 @@ REWARD_WAIT = 45.0          # 会话结束后等平台标完成 / 发分的时�
 REWARD_POLL = 5.0
 MAX_TASKS = 3
 DEFAULT_MODE = "flash"
+# 消耗闸（2026-12-26）：按本机实测 flash 档单任务消耗 0.39~1.88 积分，取 0.4 作为预估基线；
+# 预计消耗 >= 奖励时判定不划算，默认不执行（可在任务选项里放宽）。每日消耗上限默认 5 积分 / 账号 / 天
+# （3 个任务 × ~1.7 积分最坏情况也能兜住），可用任务选项 consume_cap 或环境变量 AICTRL_QWEN_CONSUME_CAP 覆盖，0 = 不限。
+EXPECTED_CONSUME_PER_TASK = 0.4
+DEFAULT_DAILY_CONSUME_CAP = 5.0
+_UNPROFITABLE_RATIO = 1.0          # 预计消耗 >= 奖励 × 1.0 → 不划算，默认不执行
+_WARN_RATIO = 0.5                  # 预计消耗 >= 奖励 × 0.5 → 预览里提示接近奖励
 PROMPT_SUFFIX = "\n\n请直接完成任务并给出精简结果（300 字以内），不要向我提问、不要等待确认。"
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
@@ -157,24 +165,113 @@ def save_record(account_id: int, run_date: str, task_id: str, **fields) -> int:
 
 
 def _write_ledger(account_id: int, run_date: str, task_id: str, net: float, balance_after=None) -> None:
+    """按（账号, 日期, 任务）幂等写一条 task 流水：净额保留 4 位小数、可为负（失败 / 消耗 > 奖励）。
+
+    同一 ref 已存在时用「最新净额」原地更新（对账把 pending/failed 补成 done 时净额会从 -consumed 变成 reward-consumed），
+    不新增第二条，重复调用不叠加。balance_after 有平台读数用读数，否则沿用本地累计 + 净额。
+    """
     if config.DRY_RUN:
         return
     ref = f"qwen_tasks:{account_id}:{run_date}:{task_id}"
+    net = round(float(net or 0), 4)
     # 原生 INSERT 不受 db.insert 的 write_owner 保护：管理员 / 后台触发时会落到 owner_id=0，
     # 这里按账号属主绑定作用域，流水才出现在用户自己的面板里
     with cs.account_write_scope(account_id):
-        if db.one("SELECT id FROM point_ledgers WHERE ref_id = ?", (ref,)):
-            return
+        existing = db.one("SELECT * FROM point_ledgers WHERE ref_id = ?", (ref,))
         local = cs.last_known_points(account_id)[1]
-        delta = int(round(net))
-        after = int(round(balance_after)) if balance_after is not None else local + delta
-        db.execute(_LEDGER_SQL, (account_id, db.now(), delta, after, "task", ref,
-                                 f"千问办公任务中心 任务 {task_id}"))
+        if existing is None:
+            delta = net
+            after = round(balance_after, 4) if balance_after is not None else round(local + delta, 4)
+            db.execute(_LEDGER_SQL, (account_id, db.now(), delta, after, "task", ref,
+                                     f"千问办公任务中心 任务 {task_id}"))
+        elif round(float(existing["change"] or 0), 4) != net:
+            # 对账补记：同一 ref 更新净额（若本行不是流水链最后一条，保持原 balance_after 不改链）
+            after = round(balance_after, 4) if balance_after is not None else round(local - float(existing["change"] or 0) + net, 4)
+            db.execute("UPDATE point_ledgers SET change = ?, balance_after = ?, ts = ? WHERE id = ?",
+                       (net, after, db.now(), existing["id"]))
         try:
             from . import credit_service as credits
             credits.apply_expiry_rules(account_id)
         except Exception:
             pass
+
+
+def _sync_action_record(account_id: int, run_date: str, task_id: str, *, status: str, name: str = "",
+                        reward: int = 0, consumed: float = 0.0, net: float | None = None,
+                        model: str = "", session_id: str = "", message: str = "",
+                        reconciled: bool = False) -> None:
+    """把任务结果同步进 action_records（action='qwen_tasks', target=task_id），与任务记录 / 流水同口径且幂等。
+
+    runner._qwen_tasks 用 force=True 重跑时不会先读旧 action_records，所以这里按 (账号, 日期, 动作, 目标)
+    就地 upsert：done → result=ok、gained_points=reward；failed / pending → result=failed、gained_points=0；
+    消耗与净额写进 detail（consumed_points / reward_points / net_points / reconciled）。
+    """
+    if config.DRY_RUN:
+        return
+    consumed = round(float(consumed or 0), 4)
+    reward = int(reward or 0)
+    if net is None:
+        net = round((reward if status == "done" else 0) - consumed, 4)
+    result = "ok" if status == "done" else ("inactive" if status == "skipped" else "failed")
+    code = "" if status == "done" else ("not_confirmed" if status == "pending" else
+                                        ("session_failed" if status == "failed" else ""))
+    detail = {"name": name or task_id, "model": model, "message": runlog.redact(message),
+              "reward_points": reward, "consumed_points": consumed, "net_points": round(net, 4),
+              "task_id": task_id, "retry_after": 0}
+    if session_id:
+        detail["session_id"] = session_id
+    if reconciled:
+        detail["reconciled"] = True
+    clean = json.dumps(runlog.redact_deep(detail), ensure_ascii=False)
+    with cs.account_write_scope(account_id):
+        row = db.one("SELECT * FROM action_records WHERE account_id = ? AND checkin_date = ? "
+                     "AND action = 'qwen_tasks' AND target = ?", (account_id, run_date, task_id))
+        if row:
+            db.execute("UPDATE action_records SET result = ?, gained_points = ?, code = ?, detail_json = ?, "
+                       "finished_at = ? WHERE id = ?",
+                       (result, reward if status == "done" else 0, code, clean, db.now(), row["id"]))
+        else:
+            db.insert("action_records", {"account_id": account_id, "checkin_date": run_date,
+                                         "action": "qwen_tasks", "target": task_id, "result": result,
+                                         "gained_points": reward if status == "done" else 0, "writes": 0,
+                                         "attempts": 1, "code": code, "detail_json": clean,
+                                         "started_at": db.now(), "finished_at": db.now()})
+
+
+def _consume_cap(opts: dict | None = None) -> float:
+    """每日消耗上限（积分 / 账号 / 天）：任务选项 consume_cap > 环境变量 > 默认 5.0；0 = 不限。"""
+    opts = opts or {}
+    value = opts.get("consume_cap")
+    if value is None:
+        raw = (os.environ.get("AICTRL_QWEN_CONSUME_CAP") or "").strip()
+        try:
+            value = float(raw) if raw else DEFAULT_DAILY_CONSUME_CAP
+        except ValueError:
+            value = DEFAULT_DAILY_CONSUME_CAP
+    try:
+        cap = float(value)
+    except (TypeError, ValueError):
+        cap = DEFAULT_DAILY_CONSUME_CAP
+    return max(0.0, round(cap, 4))
+
+
+def _consumed_today(account_id: int, run_date: str) -> float:
+    """账号当天已消耗的积分：优先按 qwen_task_records 的 consumed_points 汇总（与面板同口径），
+    并补上流水里同一天 reason='task' 的负净额中超出记录消耗的部分（例如人工回填的消耗）。"""
+    rec_consumed = db.scalar("SELECT COALESCE(SUM(consumed_points), 0) FROM qwen_task_records "
+                             "WHERE account_id = ? AND run_date = ?", (account_id, run_date)) or 0
+    led_spent = db.scalar("SELECT COALESCE(SUM(CASE WHEN change < 0 THEN -change ELSE 0 END), 0) "
+                          "FROM point_ledgers WHERE account_id = ? AND substr(ts, 1, 10) = ? "
+                          "AND reason = 'task'", (account_id, run_date)) or 0
+    return round(max(float(rec_consumed or 0), float(led_spent or 0)), 4)
+
+
+def _expected_consumption(reward: int, mode: str = DEFAULT_MODE) -> float:
+    """预计单任务消耗：flash 档按基线 0.4 积分；更高价档位（pro / max 等）按价格系数放大。"""
+    factor = 1.0
+    if mode and str(mode).lower() not in ("flash", "standard", ""):
+        factor = 3.0 if str(mode).lower() == "pro" else 5.0
+    return round(EXPECTED_CONSUME_PER_TASK * factor, 4)
 
 
 # ------------------------------------------------------------------ 平台读取
@@ -337,10 +434,16 @@ def _reconcile_today(account_id: int, run_date: str, tasks: list) -> None:
             continue
         reward = int(points or row["reward_points"] or 0)
         consumed = float(row["consumed_points"] or 0)
+        name = str(row["task_name"] or row["task_id"])
+        net = round(reward - consumed, 4)
         save_record(account_id, run_date, row["task_id"], status="done", reward_points=reward,
-                    consumed_points=consumed, net_points=round(reward - consumed, 4),
+                    consumed_points=consumed, net_points=net,
                     finished_at=db.now(), message="平台已确认完成（对账补齐）")
-        _write_ledger(account_id, run_date, row["task_id"], reward - consumed, _quota_cache.get("last"))
+        _write_ledger(account_id, run_date, row["task_id"], net, _quota_cache.get("last"))
+        _sync_action_record(account_id, run_date, row["task_id"], status="done", name=name,
+                            reward=reward, consumed=consumed, net=net,
+                            model=str(row["model"] or ""), session_id=str(row["session_id"] or ""),
+                            message="平台已确认完成（对账补齐）", reconciled=True)
 
 
 _quota_cache: dict = {}
@@ -393,6 +496,12 @@ def run_account(account_id: int, opts: dict | None = None) -> list[dict]:
         return [_unit(base, result="inactive", message="任务中心今天没有可做的积分任务")]
 
     mode = pick_mode(adapter, opts.get("mode"))
+    cap = _consume_cap(opts)
+    consumed_so_far = _consumed_today(account_id, todays)
+    if cap > 0 and consumed_so_far >= cap:
+        return [_unit(base, result="inactive", code="consume_cap",
+                      message=f"今日任务消耗已达上限 {cap:g} 积分（已消耗 {consumed_so_far:g}），停止执行",
+                      detail={"consume_cap": cap, "consumed_today": consumed_so_far})]
     units: list[dict] = []
     for task in chosen:
         task_id = str(task.get("task_id") or "")
@@ -400,6 +509,19 @@ def run_account(account_id: int, opts: dict | None = None) -> list[dict]:
         desc = str(task.get("description") or "")
         reward = task_points(task)
         unit_base = {**base, "target": task_id, "target_name": name}
+        expected_cost = _expected_consumption(reward, mode)
+        if expected_cost >= reward * _UNPROFITABLE_RATIO:
+            units.append(_unit(unit_base, result="inactive", code="not_worthwhile",
+                               message=f"「{name}」预计消耗 {expected_cost:g} 积分 ≥ 奖励 {reward} 积分，不划算，默认不执行",
+                               detail={"expected_consumption_points": expected_cost, "reward_points": reward}))
+            continue
+        if cap > 0 and consumed_so_far + expected_cost > cap:
+            units.append(_unit(unit_base, result="inactive", code="consume_cap",
+                               message=f"今日任务消耗上限 {cap:g} 积分：已消耗 {consumed_so_far:g}，"
+                                       f"预计再消耗 {expected_cost:g} 会超限，停止执行",
+                               detail={"consume_cap": cap, "consumed_today": consumed_so_far,
+                                       "expected_consumption_points": expected_cost}))
+            break
         existing = db.one("SELECT * FROM qwen_task_records WHERE account_id = ? AND run_date = ? AND task_id = ?",
                           (account_id, todays, task_id))
         if existing and existing["session_id"] and existing["status"] != "done":
@@ -456,30 +578,46 @@ def run_account(account_id: int, opts: dict | None = None) -> list[dict]:
         ok, turn_id, error = _wait_session(adapter, session_id)
         consumed = _consumed(adapter, session_id, turn_id)
         if not ok:
+            msg = error or "会话执行失败"
+            net_fail = round(-consumed, 4)
             save_record(account_id, todays, task_id, status="failed", consumed_points=consumed,
-                        net_points=round(-consumed, 4), turn_id=turn_id, finished_at=db.now(),
-                        message=error or "会话执行失败")
+                        net_points=net_fail, turn_id=turn_id, finished_at=db.now(), message=msg)
+            _write_ledger(account_id, todays, task_id, net_fail)
+            _sync_action_record(account_id, todays, task_id, status="failed", name=name,
+                                reward=reward, consumed=consumed, net=net_fail, model=mode,
+                                session_id=session_id, message=msg)
             units.append(_unit(unit_base, result="failed", code="session_failed",
-                               message=f"「{name}」{error or '会话执行失败'}", detail={"model": mode}))
+                               message=f"「{name}」{msg}",
+                               detail={"model": mode, "consumed_points": consumed, "net_points": net_fail}))
             continue
         status, points = _wait_task_done(adapter, task_id)
         if status != "COMPLETED":
+            msg = "会话已完成，平台暂未标记任务完成（可能稍后到账）"
+            net_pending = round(-consumed, 4)
             save_record(account_id, todays, task_id, status="pending", consumed_points=consumed,
-                        net_points=round(reward - consumed, 4), turn_id=turn_id, finished_at=db.now(),
-                        message="会话已完成，平台暂未标记任务完成（可能稍后到账）")
+                        net_points=net_pending, turn_id=turn_id, finished_at=db.now(), message=msg)
+            _write_ledger(account_id, todays, task_id, net_pending)
+            _sync_action_record(account_id, todays, task_id, status="pending", name=name,
+                                reward=reward, consumed=consumed, net=net_pending, model=mode,
+                                session_id=session_id, message=msg)
             units.append(_unit(unit_base, result="failed", code="not_confirmed",
                                message=f"「{name}」会话已完成，平台暂未确认任务完成",
-                               detail={"model": mode, "consumed_points": consumed}))
+                               detail={"model": mode, "consumed_points": consumed, "net_points": net_pending}))
             continue
         reward = int(points or reward)
         net = round(reward - consumed, 4)
         balance = _quota(adapter)
         if balance is not None:
             _quota_cache["last"] = balance
+        done_msg = f"完成，+{reward} 积分，消耗 {consumed:g} 积分（模型 {mode}）"
         save_record(account_id, todays, task_id, status="done", reward_points=reward,
                     consumed_points=consumed, net_points=net, turn_id=turn_id, finished_at=db.now(),
-                    message=f"完成，+{reward} 积分，消耗 {consumed:g} 积分（模型 {mode}）")
+                    message=done_msg)
         _write_ledger(account_id, todays, task_id, net, balance)
+        _sync_action_record(account_id, todays, task_id, status="done", name=name, reward=reward,
+                            consumed=consumed, net=net, model=mode, session_id=session_id,
+                            message=done_msg)
+        consumed_so_far = round(consumed_so_far + consumed, 4)
         units.append(_unit(unit_base, result="ok", gained_points=reward,
                            message=f"「{name}」完成：+{reward} 积分，消耗 {consumed:g} 积分（模型 {mode}）",
                            detail={"model": mode, "consumed_points": consumed, "reward_points": reward,
@@ -536,13 +674,17 @@ def preview(account_id: int, opts: dict | None = None) -> dict:
             return account_preview(a, skip_reason="任务中心今天没有可做的净赚积分任务", warnings=warnings)
         mode = pick_mode(adapter, opts.get("mode"))
         todays = config.today().isoformat()
+        cap = _consume_cap(opts)
+        consumed_today = _consumed_today(account_id, todays)
         existing = {row["task_id"]: row for row in db.all(
             "SELECT * FROM qwen_task_records WHERE account_id = ? AND run_date = ?", (account_id, todays))}
         items = []
+        running_consumed = consumed_today
         for task in chosen:
             task_id = str(task.get("task_id") or "")
             name = str(task.get("name") or task_id)
             reward = task_points(task)
+            expected_cost = _expected_consumption(reward, mode)
             row = existing.get(task_id)
             if row and row["status"] == "done":
                 items.append(preview_item(task_id, name, will_run=False, message="今日该任务已完成（幂等跳过）"))
@@ -551,14 +693,56 @@ def preview(account_id: int, opts: dict | None = None) -> dict:
                 items.append(preview_item(task_id, name, will_run=False,
                                           message="今天已为这个任务发起过会话，等待平台确认完成"))
                 continue
-            items.append(preview_item(
+            worthwhile = expected_cost < reward * _UNPROFITABLE_RATIO
+            if not worthwhile:
+                item = preview_item(
+                    task_id, name, mode=mode, will_run=False, expected_points=0, expected_writes=0,
+                    expected_consumption=f"预计消耗 {expected_cost:g} 积分",
+                    risk="预计消耗接近或超过奖励，默认不执行",
+                    message=f"预计消耗 {expected_cost:g} 积分 ≥ 奖励 {reward} 积分，不划算，默认不执行")
+                item["worthwhile"] = False
+                item["expected_consumption_points"] = expected_cost
+                item["expected_net_points"] = round(reward - expected_cost, 4)
+                items.append(item)
+                continue
+            if cap > 0 and running_consumed + expected_cost > cap:
+                item = preview_item(
+                    task_id, name, mode=mode, will_run=False, expected_points=0, expected_writes=0,
+                    expected_consumption=f"预计消耗 {expected_cost:g} 积分",
+                    risk=f"今日消耗将超过上限 {cap:g} 积分",
+                    message=f"今日任务消耗上限 {cap:g} 积分：已消耗 {running_consumed:g}，"
+                            f"预计再消耗 {expected_cost:g} 会超限，不执行")
+                item["worthwhile"] = True
+                item["expected_consumption_points"] = expected_cost
+                item["expected_net_points"] = round(reward - expected_cost, 4)
+                item["blocked_by"] = "consume_cap"
+                items.append(item)
+                continue
+            running_consumed = round(running_consumed + expected_cost, 4)
+            close = expected_cost >= reward * _WARN_RATIO
+            item = preview_item(
                 task_id, name, mode=mode, will_run=True, expected_points=reward, expected_writes=2,
-                expected_consumption="少量积分（按会话账单回读，flash 档约 0.4 积分 / 任务）",
-                risk="会用最便宜档位真实发起会话，产生少量积分消耗；完成并回读确认后发放任务奖励",
-                message=f"预计 +{reward} 积分：先查任务库存，再发起会话"))
-        skip = "" if any(it["will_run"] for it in items) else "今天选中的任务都已发起过会话或已完成，等待平台确认"
+                expected_consumption=f"预计消耗 {expected_cost:g} 积分（按会话账单回读，flash 档约 0.4 积分 / 任务）",
+                risk="会用最便宜档位真实发起会话，产生少量积分消耗；完成并回读确认后发放任务奖励"
+                     + ("；预计消耗已接近奖励的一半" if close else ""),
+                message=f"预计 +{reward} 积分（预计消耗 {expected_cost:g}，净约 {reward - expected_cost:g}）：先查任务库存，再发起会话")
+            item["worthwhile"] = True
+            item["expected_consumption_points"] = expected_cost
+            item["expected_net_points"] = round(reward - expected_cost, 4)
+            item["close_to_reward"] = close
+            items.append(item)
+        if not any(it["will_run"] for it in items):
+            if any(it.get("blocked_by") == "consume_cap" for it in items):
+                skip = f"今日任务消耗将超过上限（上限 {cap:g}，已消耗 {consumed_today:g}）"
+            elif any(it.get("worthwhile") is False for it in items):
+                skip = "选中的任务预计消耗接近或超过奖励，默认不执行"
+            else:
+                skip = "今天选中的任务都已发起过会话或已完成，等待平台确认"
+        else:
+            skip = ""
         return account_preview(a, items=items, warnings=warnings, skip_reason=skip,
-                               model=mode, remaining=remaining, daily_limit=limit)
+                               model=mode, remaining=remaining, daily_limit=limit,
+                               consume_cap=cap, consumed_today=consumed_today)
     except Exception as e:                              # noqa: BLE001 - 预览失败如实说明，不抛 500
         return account_preview(a, supported=False, skip_reason=f"读取任务中心失败：{type(e).__name__}: {e}",
                                warnings=warnings)
@@ -627,6 +811,14 @@ def overview(account_id: int | None = None, days: int = 7, today: str | None = N
     accounts = [{"id": row["id"], "alias": row["alias"], "status": row["status"], **_account_support(row)}
                 for row in db.all("SELECT id, alias, status, credential_ref FROM accounts "
                                   "WHERE platform = 'qwenwork' AND status != 'deleted' ORDER BY id")]
+    cap = _consume_cap()
+    consumed_today = 0.0
+    if account_id is not None:
+        consumed_today = _consumed_today(int(account_id), today)
+    else:
+        consumed_today = round(sum(_consumed_today(int(row["id"]), today) for row in accounts), 4)
     return {"today": today, "days": days, "since": since,
             "accounts": accounts, "summary": {"today": _sum(today_rows), "window": _sum(out_rows)},
-            "groups": day_list, "records": out_rows}
+            "groups": day_list, "records": out_rows,
+            "consume_gate": {"consume_cap": cap, "consumed_today": consumed_today,
+                             "remaining": None if cap <= 0 else round(max(0.0, cap - consumed_today), 4)}}

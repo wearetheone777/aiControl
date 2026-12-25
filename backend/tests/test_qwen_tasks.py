@@ -183,7 +183,7 @@ def test_run_account_runs_one_task_with_flash_and_records_points(monkeypatch):
     assert row["reward_points"] == 30 and row["consumed_points"] == 0.42
     assert row["net_points"] == pytest.approx(29.58) and row["session_id"] == "sess-1" and row["turn_id"] == "turn-1"
     ledger = db.one("SELECT * FROM point_ledgers WHERE account_id = ? AND reason = 'task'", (account_id,))
-    assert ledger["change"] == 30 and ledger["balance_after"] == 316
+    assert ledger["change"] == pytest.approx(29.58) and ledger["balance_after"] == pytest.approx(316.32)
 
 
 def test_run_account_stops_when_daily_limit_used(monkeypatch):

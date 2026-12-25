@@ -232,6 +232,26 @@ def credits_hourly(request, body: dict):
     return credit_service.hourly(day, account_id)
 
 
+@endpoint("/api/credits/daily-audit")
+def credits_daily_audit(request, body: dict):
+    """每日账目自检（只读）：本地流水净额 vs 平台余额变化，差额超阈值报出。?date=YYYY-MM-DD&account_id=&threshold="""
+    day = (request.query_params.get("date") or "").strip() or None
+    if day:
+        try:
+            day = checkin_board.parse_day(day).isoformat()
+        except ValueError as e:
+            raise ApiError(422, str(e)) from None
+    account_id = query_int(request, "account_id")
+    raw_threshold = (request.query_params.get("threshold") or "").strip()
+    threshold = None
+    if raw_threshold:
+        try:
+            threshold = float(raw_threshold)
+        except ValueError:
+            raise ApiError(422, "threshold 必须是数字") from None
+    return credit_service.daily_audit(day, account_id, threshold)
+
+
 @endpoint("/api/credits/composition")
 def credits_composition(request, body: dict):
     """F127 积分构成：每个账号余额由哪些积分包组成 + 套餐类型（只读；?platform= 过滤，?refresh=1 绕过 60 秒缓存）。"""
