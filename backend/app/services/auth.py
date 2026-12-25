@@ -157,9 +157,11 @@ def update_user(user_id: int, changes: dict) -> dict:
 
 _TRANSFER_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
                     "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
-                    "gateway_keys", "gateway_usage", "account_profiles")
+                    "gateway_keys", "gateway_usage", "account_profiles", "proxies", "qwen_task_records",
+                    "gateway_model_rules", "xhx_task_records", "qoder_rotations")
 _ACCOUNT_CHILD_TABLES = ("account_profiles", "checkin_records", "action_records", "point_ledgers",
-                         "point_expiries", "balance_snapshots", "balance_samples")
+                         "point_expiries", "balance_snapshots", "balance_samples", "qwen_task_records",
+                         "xhx_task_records", "qoder_rotations")
 
 
 def _transfer_data(c, user_id: int, to_user_id: int) -> dict:
@@ -220,13 +222,18 @@ def _purge_data(c, user_id: int) -> dict:
               "WHERE account_id IN (SELECT id FROM accounts WHERE owner_id = ?)", (user_id,))
     summary["custom_platforms"] = delete("DELETE FROM custom_platforms WHERE owner_id = ?", (user_id,))
     summary["settings"] = delete("DELETE FROM settings WHERE owner_id = ?", (user_id,))
+    # proxies / gateway_model_rules 没有 account_id 外键，按 owner_id 直接清；
+    # 此前漏清这 5 张 OWNED_TABLES，用户 purge 后会在这些表留下 owner_id 指向已删用户的孤儿行。
+    summary["proxies"] = delete("DELETE FROM proxies WHERE owner_id = ?", (user_id,))
+    summary["gateway_model_rules"] = delete("DELETE FROM gateway_model_rules WHERE owner_id = ?", (user_id,))
     summary["accounts"] = delete("DELETE FROM accounts WHERE owner_id = ?", (user_id,))
     return summary
 
 
 _ORPHAN_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
                   "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
-                  "settings", "custom_platforms", "gateway_keys", "gateway_usage", "account_profiles")
+                  "settings", "custom_platforms", "gateway_keys", "gateway_usage", "account_profiles",
+                  "proxies", "qwen_task_records", "gateway_model_rules", "xhx_task_records", "qoder_rotations")
 
 
 def orphan_owners() -> list[dict]:
@@ -337,6 +344,19 @@ def create_session(user_id: int, owner_id: int) -> str:
     return token
 
 
+def require_owner_scope(owner_id: int | None) -> int:
+    """multi 模式下校验归属作用域：owner 缺失（None / 0）即拒绝，避免退化成「查全部」。
+
+    single 模式本就无隔离，不校验直接放行。需要用户作用域的读取/写入在取数前调用本守卫，
+    缺归属时抛 AuthError(403) 而不是让 db_scope 在 owner 为 None 时原样返回 SQL（查全部）。
+    """
+    if config.AUTH_MODE != "multi":
+        return int(owner_id or 0)
+    if owner_id is None or int(owner_id) == 0:
+        raise AuthError(403, "缺少有效的用户归属，拒绝访问")
+    return int(owner_id)
+
+
 def resolve_session(token: str):
     """有效会话返回 (user row, owner_id)；无效 / 过期返回 None。"""
     if not token:
@@ -349,7 +369,13 @@ def resolve_session(token: str):
     if str(row["expires_at"]) < config.now().isoformat(timespec="microseconds"):
         db.conn().execute("DELETE FROM sessions WHERE id = ?", (row["id"],))
         return None
-    return row, int(row["owner_id"])
+    owner_id = int(row["owner_id"])
+    if owner_id == 0:
+        # 老会话 owner_id=0 会让普通用户退化成查 owner_id=0 的全局数据（init 后虽空，但语义错误，
+        # 且历史库可能仍有全局行）。缺有效归属即拒绝，不退化成查全部/查全局。
+        db.conn().execute("DELETE FROM sessions WHERE id = ?", (row["id"],))
+        return None
+    return row, owner_id
 
 
 def destroy_session(token: str) -> None:

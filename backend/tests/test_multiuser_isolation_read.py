@@ -1,0 +1,129 @@
+"""条目 1：跨用户数据越权读取回归。
+
+建两个用户各造一份数据（账号/凭据、签到记录、积分流水、任务、任务运行日志），
+验证用户 B 无法通过接口或服务层读到用户 A 的任何数据。多用户系统里越权读取
+比功能 bug 更严重，本文件锁定 db_scope owner 过滤在五类业务数据上都生效。
+"""
+import json
+import os
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+os.environ.setdefault("AICTRL_DATA_DIR", str(_HERE / ".testdata"))
+os.environ.setdefault("AICTRL_SEED", "0")
+
+import pytest
+from starlette.testclient import TestClient
+
+from app import config, db
+from app.db import init_db, reset_data
+from app.main import build_app
+from app.services import auth
+
+
+@pytest.fixture(autouse=True)
+def _force_multi(monkeypatch):
+    monkeypatch.setattr(config, "AUTH_MODE", "multi")
+    monkeypatch.setattr(config, "LOGIN_FAIL_THRESHOLD", 3)
+    monkeypatch.setattr(config, "LOGIN_LOCKOUT_SECONDS", 60)
+
+
+@pytest.fixture()
+def client():
+    auth._failed.clear()
+    auth._locked.clear()
+    init_db()
+    with TestClient(build_app()) as c:
+        reset_data()
+        yield c
+
+
+def _init(c, username="admin", password="Admin@123"):
+    r = c.post("/api/auth/init", json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+def _login(c, username, password):
+    return c.post("/api/auth/login", json={"username": username, "password": password})
+
+
+def _hdr(token):
+    return {"Authorization": "Bearer " + token}
+
+
+def _make_user(c, admin, username, password):
+    r = c.post("/api/admin/users", json={"username": username, "password": password, "role": "user"},
+               headers=_hdr(admin))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _seed_alice_data(c, ta, alice_id):
+    """alice 建账号（含凭据）+ 任务，并直接写签到/积分流水/任务运行日志。"""
+    cred = json.dumps({"points": 100, "mock": True, "secret": "alice-cred"})
+    r = c.post("/api/accounts", json={"platform": "doubao", "alias": "alice-acct", "credential_ref": cred},
+               headers=_hdr(ta))
+    assert r.status_code == 200, r.text
+    acct_id = r.json()["id"]
+    r = c.post("/api/tasks", json={"name": "alice-task", "cron": "0 8 * * *"},
+               headers=_hdr(ta))
+    assert r.status_code == 200, r.text
+    task_id = r.json()["id"]
+    # 直接在 alice 的 owner 作用域里写子表数据（签到/积分流水/任务运行日志）
+    with db.owner_scope(alice_id, write_owner=alice_id):
+        db.insert("checkin_records", {"account_id": acct_id, "checkin_date": "2026-12-25",
+                                      "result": "ok", "gained_points": 10, "points_before": 0,
+                                      "points_after": 10, "streak_days": 1})
+        db.insert("point_ledgers", {"account_id": acct_id, "ts": db.now(), "change": 10,
+                                    "balance_after": 10, "reason": "signin"})
+        db.insert("task_runs", {"task_id": task_id, "status": "success", "kind": "schedule",
+                                 "log": "alice ran", "results_json": "[]"})
+    return acct_id, task_id
+
+
+def test_cross_user_read_blocked_for_all_business_data(client):
+    """B 读不到 A 的账号、凭据、签到、积分流水、任务、任务运行日志。"""
+    admin = _init(client)
+    alice = _make_user(client, admin, "alice", "Alice@123")
+    bob = _make_user(client, admin, "bob", "Bob@123")
+    ta = _login(client, "alice", "Alice@123").json()["token"]
+    tb = _login(client, "bob", "Bob@123").json()["token"]
+    acct_id, task_id = _seed_alice_data(client, ta, alice["id"])
+
+    # --- 接口层：B 的各类读取都拿不到 A 的数据 ---
+    # 账号列表
+    assert client.get("/api/accounts", headers=_hdr(tb)).json() == []
+    # 账号详情（含凭据字段）
+    assert client.get(f"/api/accounts/{acct_id}", headers=_hdr(tb)).status_code == 404
+    # 签到记录
+    assert client.get("/api/checkins", headers=_hdr(tb)).json() in ([], {"items": []}) or \
+        client.get("/api/checkins", headers=_hdr(tb)).json().get("items", []) == []
+    # 积分流水
+    ledger = client.get("/api/credits/ledger", headers=_hdr(tb))
+    assert ledger.status_code == 200
+    assert ledger.json() in ([], {"items": []}) or ledger.json().get("items", []) == []
+    # 任务列表 / 任务详情 / 任务运行日志
+    assert client.get("/api/tasks", headers=_hdr(tb)).json() in ([], {"items": []}) or \
+        client.get("/api/tasks", headers=_hdr(tb)).json().get("items", []) == []
+    assert client.get(f"/api/tasks/{task_id}", headers=_hdr(tb)).status_code == 404
+    assert client.get(f"/api/tasks/{task_id}/runs", headers=_hdr(tb)).status_code == 404
+
+    # --- 服务层：B 的 owner 作用域下直查五类表都查不到 A 的行 ---
+    with db.owner_scope(bob["id"], write_owner=bob["id"]):
+        assert db.all("SELECT id FROM accounts") == []
+        assert db.all("SELECT id FROM checkin_records") == []
+        assert db.all("SELECT id FROM point_ledgers") == []
+        assert db.all("SELECT id FROM tasks") == []
+        assert db.all("SELECT id FROM task_runs") == []
+
+    # 对照：A 自己的 owner 作用域下能读到自己的全部数据
+    with db.owner_scope(alice["id"], write_owner=alice["id"]):
+        assert len(db.all("SELECT id FROM accounts")) == 1
+        assert len(db.all("SELECT id FROM checkin_records")) == 1
+        assert len(db.all("SELECT id FROM point_ledgers")) == 1
+        assert len(db.all("SELECT id FROM tasks")) == 1
+        assert len(db.all("SELECT id FROM task_runs")) == 1
+
+    # 对照：管理员能看到全部
+    assert len(client.get("/api/accounts", headers=_hdr(admin)).json()) == 1
