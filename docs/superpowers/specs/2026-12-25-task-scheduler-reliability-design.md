@@ -1,5 +1,7 @@
 # 任务调度可靠性（2026-12-25）
 
+> 编号标注：本批四条对应 FEATURE-BACKLOG **F175–F178**——定时不重复排队→F175、脏任务数据不打断重载→F176、跨午夜宽限补跑→F177、调度边界（interval/cron/跨天跨月/next_run 重算/时区）→F178（2026-12-25 第九十四轮补登记）。
+
 范围：仅改 `backend/app/services/task_service.py`（路由 `api/tasks.py` 已核实走同一 `run_task`，无需改）。测试新增 `backend/tests/test_task_scheduler_*.py`。
 
 ## 探针结论（复现证据）

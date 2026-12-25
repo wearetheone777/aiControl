@@ -1,5 +1,7 @@
 # 网关与凭据链路审计（2026-12-25）实施计划
 
+> 编号标注：本计划三条合并登记为 FEATURE-BACKLOG **F183**——凭据 owner/identity_claims、网关入参护栏与脱敏、网关摘要日志（2026-12-25 第九十四轮补登记）。
+
 基线：工作树 `.worktrees/feat-gateway-audit-20261225`，分支 `feat/gateway-audit-20261225`，基于 `f46dad4`。
 测试数据目录一律 `backend/tests/.testdata`（模块顶层 `AICTRL_DATA_DIR` 设成该目录），只在工作树内跑 pytest。
 

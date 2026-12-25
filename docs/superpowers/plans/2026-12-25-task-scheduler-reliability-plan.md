@@ -1,5 +1,7 @@
 # 实现计划：任务调度可靠性 4 条
 
+> 编号标注：本计划四条对应 FEATURE-BACKLOG **F175–F178**——重复排队→F175、脏数据→F176、跨午夜补跑→F177、调度边界→F178（2026-12-25 第九十四轮补登记）。
+
 1. 新增 `test_task_scheduler_duplicate.py`（先红）：持锁模拟手动运行，调度 `_job` 不得二次执行、task_runs 只 1 条；`_retry_job` 同理。
 2. 新增 `test_task_scheduler_dirty.py`（先红）：`retry_at=12345` 时 `reload()` 不抛且健康任务仍排期；脏 cron 被跳过；`next_run` 为过期/非法值时 reload 重算为未来时间。
 3. 新增 `test_task_scheduler_catchup.py`（先红）：23:00 任务在次日 00:30 且 `last_run` 为前日时补跑一次；停机 3 天只返回一次；超过 20h 宽限不补；停用/已跑过不补。

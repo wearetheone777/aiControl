@@ -1,5 +1,7 @@
 # 凭据导入判重与账号去重迭代 — 设计稿
 
+> 编号标注：本批四条对应 FEATURE-BACKLOG **F179–F182**——导入判重改用 identity_claims→F179、同账号不同 token 去重替换→F180、uid 边界与空值不误合并→F181、owner 语义落地→F182（2026-12-25 第九十四轮补登记）。
+
 - 日期：2026-12-25
 - 分支：feat/credential-dedup-20251225（基于 dev 5506bc3）
 - 改动范围：backend/app/api/accounts.py（+ 新增测试 backend/tests/test_credential_identity_dedup_import.py）

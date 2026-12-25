@@ -1,5 +1,7 @@
 # 网关与凭据链路审计（2026-12-25）设计稿
 
+> 编号标注：本批三条合并登记为 FEATURE-BACKLOG **F183**——凭据 owner 嵌套黑名单 + identity_claims、网关入参护栏与错误体/用量脱敏、网关请求摘要日志 + http_status 派生字段（2026-12-25 第九十四轮补登记）。
+
 ## 范围
 
 只动 `backend/app/gateway/**` 与新增测试 `backend/tests/test_gateway_audit_*.py`；凭据指纹与 owner 判定的修复落在 `backend/app/adapters/credentials.py`（凭据链路核心模块，不在本批禁动清单内），网关侧的错误体与日志落点全在 `backend/app/gateway/**` 内。
