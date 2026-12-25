@@ -150,7 +150,7 @@ function gatewayModelRules(state) {
     <div class="card-b">
       <p class="hint">模型名支持 * 通配，写 <code data-i18n-skip>workbuddy/*pro*</code> 或裸模型名都认。黑名单可填「积分线」：只在账号积分低于这个数时生效，余额涨回来自动恢复（余额未知按 0 算，照拦）。全池候选都被规则挡住时网关回 400 model_not_allowed，不像 503 那样让客户端误以为上游抖动。</p>
       <div class="table-wrap"><table><thead><tr><th>规则</th><th>模式</th><th>模型</th><th>积分线</th><th>账号</th><th>操作</th></tr></thead>
-        <tbody>${err ? `<tr><td colspan="6">${emptyBlock('模型规则加载失败：' + err, 'alert')}</td></tr>` : (rows || emptyRow(6, '还没有模型规则'))}</tbody></table></div>
+        <tbody>${err ? `<tr><td colspan="6">${emptyBlock('模型规则加载失败：' + err, 'alert')}${retryBlock()}</td></tr>` : (rows || emptyRow(6, '还没有模型规则'))}</tbody></table></div>
     </div>
   </div>`;
 }

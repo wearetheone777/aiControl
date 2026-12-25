@@ -38,7 +38,7 @@ function adminUsersCard(users) {
 
 function adminOrphansCard(orphans) {
   if (orphans && orphans.error) {
-    return `<div class="card"><div class="card-b">${emptyBlock('孤儿数据加载失败：' + orphans.error, 'alert')}</div></div>`;
+    return `<div class="card"><div class="card-b">${emptyBlock('孤儿数据加载失败：' + orphans.error, 'alert')}${retryBlock()}</div></div>`;
   }
   if (!orphans || !orphans.length) return '';
   const rows = orphans.map(o => `<tr>
@@ -125,7 +125,7 @@ async function pageAdmin() {
       API.adminSettings(), API.adminOrphans().catch(err => ({ error: err.message })),
     ]);
   } catch (err) {
-    return `<div class="card"><div class="card-b">${emptyBlock('加载失败：' + err.message, 'alert')}</div></div>`;
+    return `<div class="card"><div class="card-b">${emptyBlock('加载失败：' + err.message, 'alert')}${retryBlock()}</div></div>`;
   }
   return adminUsersCard(users) + adminOrphansCard(orphans)
     + adminAuditCard(logs.items || [], logs.total || 0) + adminSettingsCard(settings);

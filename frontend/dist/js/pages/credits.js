@@ -315,7 +315,7 @@ function creditsPlatformCards(pf) {
 // 24 个桶永远齐（后端补 0），所以没有流水的日子也照样画出坐标轴与 0。
 function creditsHourlyBars(hr) {
   const buckets = hr && Array.isArray(hr.hours) ? hr.hours : [];
-  if (buckets.length !== 24) return emptyBlock('按小时数据读取失败，稍后重试', 'alert');
+  if (buckets.length !== 24) return emptyBlock('按小时数据读取失败，稍后重试', 'alert') + retryBlock();
   const tw = hr.total || {};
   const maxIn = Math.max(1, ...buckets.map(b => Number(b.gained) || 0));
   const maxOut = Math.max(1, ...buckets.map(b => Number(b.spent) || 0));
@@ -804,7 +804,7 @@ async function pageCredits() {
       data-act="credits-trend-scope" data-arg="one"${selected ? '' : ' disabled title="先在下面选中一个账号"'}>当前账号</button>`;
   let trendBody;
   if (trendErr) {
-    trendBody = emptyBlock(`趋势数据加载失败：${trendErr}`, 'alert');
+    trendBody = emptyBlock(`趋势数据加载失败：${trendErr}`, 'alert') + retryBlock();
   } else if (!trend || trend.empty) {
     trendBody = `${emptyBlock('这段时间还没有余额快照：签到或刷新余额后每天会记录一次', 'coins')}
       <div class="cr-empty-actions"><button class="btn sm" type="button" data-act="refresh-credits">${Icon('refresh', 12)}去刷新余额</button></div>`;
@@ -1026,7 +1026,7 @@ function creditsIntraday(hist, scopeLabel, err) {
   const head = `<div class="section-h" style="margin-top:14px"><span>今日余额采样（30 分钟粒度）</span>
       <span class="card-hint">${esc(scopeLabel)} · ${total.length} 个采样点 · 每次观测到余额就记一个 30 分钟桶（保留 30 天）</span></div>`;
   if (err) {
-    return `${head}${emptyBlock('今日余额采样加载失败：' + err, 'alert')}`;
+    return `${head}${emptyBlock('今日余额采样加载失败：' + err, 'alert')}${retryBlock()}`;
   }
   if (!total.length) {
     return `${head}<p class="hint">还没有余额采样：签到 / 刷新余额后每 30 分钟记一个桶（同一桶留最后一个值）。</p>`;

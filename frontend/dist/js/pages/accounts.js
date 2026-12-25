@@ -307,7 +307,7 @@ async function pageAccounts() {
   const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag || _acctEdition;
   const filterBar = `<div class="account-filter">
       <input id="acct-search" type="search" placeholder="搜索账号 / 平台 / 标签…" value="${esc(_acctQuery)}" data-change="acct-search" aria-label="搜索账号">
-      ${groupsErr ? `<span class="hint">${Icon('alert', 13)} 分组 / 标签读取失败：${esc(groupsErr)}</span>` : ''}
+      ${groupsErr ? `<span class="hint">${Icon('alert', 13)} 分组 / 标签读取失败：${esc(groupsErr)} <button class="chip chip-btn" type="button" data-act="retry-page">重试</button></span>` : ''}
       ${groupsList.length ? groupSel : ''}${tagSel}${editionSel}
       ${filters.map(([k, label]) => `<button class="chip chip-btn${_acctFilter === k ? ' active' : ''}" type="button" data-act="filter-accounts" data-arg="${k}">${label}</button>`).join('')}
       ${filtering ? `<button class="btn sm ghost" data-act="clear-account-filter">清除</button>` : ''}
@@ -321,7 +321,7 @@ async function pageAccounts() {
         </span>
         <button class="btn sm ghost" data-act="export-accounts-csv">${Icon('send', 13)}导出 CSV</button>
         <button class="btn sm ghost" data-act="open-trash" title="${trashCount === null ? '回收站数量读取失败：' + esc(trashErr) : '删除的账号在这里恢复或彻底删除'}">${Icon('file', 13)}回收站${trashCount === null ? ' (?)' : (trashCount ? ` (${trashCount})` : '')}</button>
-        ${trashCount === null ? `<span class="hint">${Icon('alert', 13)} 回收站数量读取失败：${esc(trashErr)}</span>` : ''}
+        ${trashCount === null ? `<span class="hint">${Icon('alert', 13)} 回收站数量读取失败：${esc(trashErr)} <button class="chip chip-btn" type="button" data-act="retry-page">重试</button></span>` : ''}
         ${canUseHost() && capOK('local_import') ? `<button class="btn sm" data-act="scan-all">${Icon('sparkles', 13)}发现本机账号</button>` : ''}
         <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button>
       </span></div>
@@ -353,7 +353,8 @@ async function openAccountDetail(id) {
   } catch (err) {
     realPointsPromise.catch(() => {});
     const why = (err && err.message) || '未知错误';
-    openModal('账号详情', emptyBlock('账号详情加载失败：' + why, 'alert'), true);
+    openModal('账号详情', emptyBlock('账号详情加载失败：' + why, 'alert')
+      + `<div class="cr-empty-actions"><button class="btn sm" type="button" data-act="detail" data-id="${id}">重试</button></div>`, true);
     toast('打开账号详情失败：' + why, 'err');
     return;
   }

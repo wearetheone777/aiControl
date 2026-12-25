@@ -22,7 +22,7 @@ async function pageDashboard() {
   const more = e.count > items.length
     ? `<div class="hint" style="text-align:center;padding-top:10px">还有 ${e.count - items.length} 项，见积分中心</div>` : '';
 
-  const todoRows = todosErr ? emptyBlock('待办加载失败：' + todosErr, 'alert') : (todos.items || []).length ? todos.items.map(x => `
+  const todoRows = todosErr ? emptyBlock('待办加载失败：' + todosErr, 'alert') + retryBlock() : (todos.items || []).length ? todos.items.map(x => `
     <div class="row todo ${x.level}">
       ${Icon(TODO_ICON[x.key] || 'bell', 15)}
       <div class="row-main"><b>${esc(x.title)}</b><small>${esc(x.detail)}</small></div>
@@ -33,7 +33,7 @@ async function pageDashboard() {
 
   const balancePoints = (trend?.points || []).map(p => ({ label: p.date.slice(5), value: p.balance, observed: p.observed }));
   const change = trend?.change;
-  const balanceCard = trendErr ? emptyBlock('余额趋势加载失败：' + trendErr, 'alert') : trend && !trend.empty ? `
+  const balanceCard = trendErr ? emptyBlock('余额趋势加载失败：' + trendErr, 'alert') + retryBlock() : trend && !trend.empty ? `
     <div class="chart" id="balance-chart"></div>
     <p class="hint">余额取平台回读到的真实值，${trend.coverage.observed}/${trend.coverage.days} 天有快照${trend.coverage.observed === trend.coverage.days ? '' : '，其余沿用上一次（图上空心点）'}。
       ${change ? `两周内${change > 0 ? '多了 ' + change : '少了 ' + Math.abs(change)} 分。` : ''}</p>`

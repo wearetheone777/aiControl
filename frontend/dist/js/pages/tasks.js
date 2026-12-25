@@ -425,7 +425,8 @@ async function openTaskLogs(id) {
     [runs, tasks] = await Promise.all([API.taskRuns(id), API.tasks()]);
   } catch (err) {
     const why = (err && err.message) || '未知错误';
-    openModal('执行日志', emptyBlock('执行日志加载失败：' + why, 'alert'), true);
+    openModal('执行日志', emptyBlock('执行日志加载失败：' + why, 'alert')
+      + `<div class="cr-empty-actions"><button class="btn sm" type="button" data-act="logs" data-id="${id}">重试</button></div>`, true);
     toast('打开执行日志失败：' + why, 'err');
     return;
   }

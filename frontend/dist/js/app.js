@@ -43,7 +43,7 @@ async function render(page) {
     if (out.after) out.after();
   } catch (err) {
     if (seq !== renderSeq) return;
-    c.innerHTML = `<div class="card">${emptyBlock('加载失败：' + err.message, 'alert')}</div>`;
+    c.innerHTML = `<div class="card">${emptyBlock('加载失败：' + err.message, 'alert')}${retryBlock()}</div>`;
   }
 }
 
@@ -325,6 +325,8 @@ async function previewAndRun(btn, { preview, execute, title, resultTitle, onDone
 }
 
 const ACT = {
+  // 第五轮：错误态里的「重试」——重画当前页（各页的加载失败区块都挂这个动作）
+  'retry-page': () => render(current),
   'preview-cancel': () => { _pendingAutomation = null; closeModal(); },
   'preview-confirm': el => {
     const fn = _pendingAutomation;

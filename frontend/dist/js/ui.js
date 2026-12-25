@@ -74,28 +74,78 @@ function toast(msg, type = 'ok') {
   _toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
-const _onEsc = e => { if (e.key === 'Escape') closeModal(); };
+// 第五轮：弹窗的键盘可达性。打开时把焦点移进弹窗、Tab / Shift+Tab 只在弹窗内循环、关闭后焦点回到触发元素。
+// 之前只绑了 Esc：焦点留在触发按钮上，第一次 Tab 就走到背后页面，关掉弹窗也没人把焦点还回去。
+const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+let _modalReturnFocus = null;
+
+function modalFocusables(dialog) {
+  // 在真浏览器里永远成立；测试里的极简 DOM stub 可能没有 querySelectorAll，此时按「没有可聚焦元素」处理
+  if (!dialog || typeof dialog.querySelectorAll !== 'function') return [];
+  return [...dialog.querySelectorAll(FOCUSABLE_SEL)].filter(el => el.offsetParent !== null || el === document.activeElement);
+}
+
+const _onModalKey = e => {
+  if (e.key === 'Escape') { closeModal(); return; }
+  if (e.key !== 'Tab') return;
+  const dialog = document.querySelector('#modal-root .modal');
+  if (!dialog) return;
+  const items = modalFocusables(dialog);
+  if (!items.length) { e.preventDefault(); return; }
+  const first = items[0], last = items[items.length - 1];
+  if (!dialog.contains(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+};
 // 关闭弹窗时的收尾钩子：弹窗里有没做完的事（进行中的批量签到）靠它停下来；只管当前这一个弹窗
 let _modalOnClose = null;
 const onModalClose = fn => { _modalOnClose = fn; };
 // wide：放宽表格的弹窗（账号详情、执行日志），默认宽度放不下五列
 function openModal(title, body, wide = false) {
   const root = document.getElementById('modal-root');
+  const alreadyOpen = !!root.querySelector('.modal-mask');
+  // 记录触发元素：关闭后把焦点还回去（叠加打开的弹窗只认最外层那个触发元素）
+  if (!alreadyOpen) {
+    const active = document.activeElement;
+    _modalReturnFocus = active && active !== document.body && typeof active.focus === 'function' ? active : null;
+  }
   _modalOnClose = null;
-  root.innerHTML = `<div class="modal-mask"><div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+  root.innerHTML = `<div class="modal-mask"><div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}" tabindex="-1">
     <div class="modal-h"><h3>${esc(title)}</h3><button class="icon-btn" data-close aria-label="关闭">${Icon('x', 16)}</button></div>
     <div class="modal-b">${body}</div></div></div>`;
   const mask = root.firstElementChild;
   mask.addEventListener('mousedown', e => { if (e.target === mask) closeModal(); });
   mask.querySelector('[data-close]').addEventListener('click', closeModal);
-  document.addEventListener('keydown', _onEsc);
+  document.addEventListener('keydown', _onModalKey);
+  // 焦点进入弹窗：优先第一个可聚焦控件，没有就聚焦弹窗本身（Tab 从它开始）
+  const dialog = mask.querySelector('.modal');
+  const first = modalFocusables(dialog)[0];
+  const focusTarget = first || dialog;
+  if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
 }
 function closeModal() {
-  document.getElementById('modal-root').innerHTML = '';
-  document.removeEventListener('keydown', _onEsc);
+  const root = document.getElementById('modal-root');
+  const wasOpen = !!root.querySelector('.modal-mask');
+  root.innerHTML = '';
+  document.removeEventListener('keydown', _onModalKey);
+  const back = _modalReturnFocus;
+  _modalReturnFocus = null;
   const hook = _modalOnClose;
   _modalOnClose = null;
   if (hook) hook();
+  // 焦点还给触发元素；它已经被重绘掉（例如保存后整页刷新）就落到主内容区，不留焦点在 body 上
+  if (wasOpen) {
+    const stillThere = back && (typeof document.contains !== 'function' || document.contains(back));
+    const target = stillThere && typeof back.focus === 'function' ? back : null;
+    if (target) target.focus();
+    else {
+      const content = document.getElementById('content');
+      if (content) {
+        if (content.tabIndex < 0) content.tabIndex = -1;
+        content.focus();
+      }
+    }
+  }
 }
 
 // 头像底色 / 字色跟随主题（暗色模式由 CSS 变量覆盖）
@@ -116,6 +166,9 @@ function statCard(label, ico, tone, value, sub, danger) {
 }
 
 const emptyBlock = (text, ico = 'inbox') => `<div class="empty">${Icon(ico, 28)}<div>${esc(text)}</div></div>`;
+// 第五轮：加载失败不能只是一行红字——统一给一个可点的重试入口（默认重画当前页）
+const retryBlock = (act = 'retry-page') =>
+  `<div class="cr-empty-actions"><button class="btn sm" type="button" data-act="${act}">${Icon('refresh', 12)}重试</button></div>`;
 
 // 备份文件下载：不经过后端二次跳转，直接在前端把 JSON 存成文件
 function downloadJson(name, obj) {
