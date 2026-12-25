@@ -47,3 +47,39 @@ def test_generic_step_returns_failed_when_check_url_rejects():
     # check_url 在请求期拦截回环地址 → 应翻成失败结果，而不是抛 TemplateError（500）
     res = adapter.probe()
     assert res.result == "failed" and res.code == "template_url"
+
+
+import os
+
+os.environ.setdefault("AICTRL_DATA_DIR", os.path.join(os.path.dirname(__file__), ".testdata"))
+os.environ.setdefault("AICTRL_SEED", "0")
+
+from app.db import init_db  # noqa: E402
+from app.api.checkins import run_checkins_stream  # noqa: E402
+from app.web import ApiError  # noqa: E402
+
+
+def _stream_call(body):
+    class _Req:
+        method = "POST"
+        query_params = {}
+        path_params = {}
+        url = type("U", (), {"path": "/"})()
+        state = {}
+    try:
+        run_checkins_stream(_Req(), body)
+    except ApiError as e:
+        return e.status
+    return None
+
+
+def test_checkin_stream_rejects_bool_and_float_ids():
+    init_db()
+    assert _stream_call({"ids": [True]}) == 422
+    assert _stream_call({"ids": [1.5]}) == 422
+
+
+def test_checkin_stream_accepts_int_ids():
+    init_db()
+    # 合法整数 ids 不因校验被拒（账号不存在走 missing 分支，不抛 422）
+    assert _stream_call({"ids": [1, 2]}) is None

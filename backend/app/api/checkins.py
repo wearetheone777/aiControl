@@ -138,10 +138,10 @@ def run_checkins_stream(request, body: dict):
             raise ApiError(422, f"ids 最多 {MAX_STREAM_IDS} 个")
         ids = []
         for value in raw_ids:
-            try:
-                ids.append(int(value))
-            except (TypeError, ValueError):
-                raise ApiError(422, "ids 里只能有整数") from None
+            # bool 是 int 的子类、float 会被 int() 静默截断：都拒绝，只收真正的整数
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ApiError(422, "ids 里只能有整数")
+            ids.append(value)
     else:
         raise ApiError(422, "ids 必须是非空数组")
     ids = list(dict.fromkeys(ids))          # 勾选里重复的只跑一次
