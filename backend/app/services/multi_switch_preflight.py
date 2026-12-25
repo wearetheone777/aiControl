@@ -54,11 +54,23 @@ def _count(c: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
     return int(row[0] or 0) if row is not None else 0
 
 
+def _int(value, default: int = 0) -> int:
+    """脏值保护：老库 / 手工改库里 owner_id、account_id 可能是文本或 NULL，非数字按 default 处理。
+
+    与 db._int_or 同口径。预检是「切 multi 之前唯一的只读诊断」，一条脏行不该让整份报告生不出来——
+    真库上已经见过 int('oops') 抛 ValueError 把 report() 整个打挂，而同一份库 doctor 照常出结论。
+    """
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _users(c: sqlite3.Connection, tables: set[str]) -> list[dict]:
     if "users" not in tables:
         return []
-    return [{"id": int(row["id"]), "username": str(row["username"] or ""), "role": str(row["role"] or ""),
-             "owner_id": int(row["owner_id"] or 0), "disabled": int(row["disabled"] or 0)}
+    return [{"id": _int(row["id"]), "username": str(row["username"] or ""), "role": str(row["role"] or ""),
+             "owner_id": _int(row["owner_id"]), "disabled": _int(row["disabled"])}
             for row in _rows(c, "SELECT id, username, role, owner_id, disabled FROM users ORDER BY id")]
 
 
@@ -69,7 +81,7 @@ def _accounts(c: sqlite3.Connection, tables: set[str]) -> dict:
     rows = _rows(c, "SELECT owner_id, status, COUNT(*) AS n FROM accounts GROUP BY owner_id, status")
     by_owner: dict[int, int] = {}
     for row in rows:
-        owner, count = int(row["owner_id"] or 0), int(row["n"])
+        owner, count = _int(row["owner_id"]), _int(row["n"])
         out["total"] += count
         if owner == 0:
             out["unowned"] += count
@@ -107,7 +119,7 @@ def _owned_tables(c: sqlite3.Connection, tables: set[str]) -> list[dict]:
 
 def _backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
     """四张回填表的存量分解，口径与 db.legacy_backfill_pending() 一致（这里自己算，避免依赖可写连接）。"""
-    owners = {int(row["id"]): int(row["owner_id"] or 0)
+    owners = {_int(row["id"], -1): _int(row["owner_id"])
               for row in _rows(c, "SELECT id, owner_id FROM accounts")} if "accounts" in tables else {}
     detail: dict[str, int] = {}
     no_account = no_owner = 0
@@ -117,7 +129,8 @@ def _backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
         rows = _rows(c, f"SELECT account_id FROM {table} WHERE owner_id = 0")
         detail[table] = len(rows)
         for row in rows:
-            owner = owners.get(int(row["account_id"] or 0))
+            # 脏 account_id 当「账号不存在」（与 db 回填的 no_account 同口径），不抛异常
+            owner = owners.get(_int(row["account_id"], -1))
             if owner is None:
                 no_account += 1
             elif owner == 0:
@@ -137,7 +150,7 @@ def _optional_backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
     out = {"tables": {}, "backfillable": 0, "conflicts": 0}
     if "accounts" not in tables:
         return out
-    owners = {int(row["id"]): int(row["owner_id"] or 0)
+    owners = {_int(row["id"], -1): _int(row["owner_id"])
               for row in _rows(c, "SELECT id, owner_id FROM accounts")}
     for table in OPTIONAL_TABLES:
         if table not in tables:
@@ -153,7 +166,8 @@ def _optional_backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
             if table == "point_ledgers" and not str(row["natural_key"] or ""):
                 info["skipped_no_ref"] += 1
                 continue
-            owner = owners.get(int(row["account_id"] or 0))
+            account_id = _int(row["account_id"], -1)
+            owner = owners.get(account_id)
             if owner is None:
                 info["no_account"] += 1
                 continue
@@ -162,7 +176,7 @@ def _optional_backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
                 continue
             info["backfillable"] += 1
             twin = c.execute(f"SELECT 1 FROM {table} WHERE account_id = ? AND {key} = ? AND owner_id = ? LIMIT 1",
-                             (int(row["account_id"] or 0), row["natural_key"], owner)).fetchone()
+                             (account_id, row["natural_key"], owner)).fetchone()
             if twin is not None:
                 info["conflicts"] += 1
         out["tables"][table] = info

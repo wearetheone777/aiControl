@@ -457,6 +457,24 @@ def _migration(checks: list[dict]) -> None:
                    f"（{detail}；账号已删 {pending['no_account']} / 账号仍无主 {pending['no_owner']}）")
     else:
         message = f"{head}；四张回填表没有待归属的存量行"
+    # 回填「现在真能收掉多少」：四张回填表按 migrate 的口径，point_ledgers（仅 ref_id != ''）与
+    # checkin_records 按 backfill-legacy 的口径。两者都要求「账号 owner_id 已是具体用户」，
+    # 所以账号没落定时这里必须说清：跑回填是空转，得先 assign-owner 把账号归属定下来。
+    four = db.legacy_backfill_collectable() or {"collectable": 0, "no_account": 0, "no_owner": 0}
+    optional = db.optional_backfill_pending() or {"collectable": 0, "no_account": 0, "no_owner": 0}
+    collectable = four["collectable"] + optional["collectable"]
+    stuck_no_owner = four["no_owner"] + optional["no_owner"]
+    stuck_no_account = four["no_account"] + optional["no_account"]
+    if collectable:
+        message += (f"；其中现在可被回填收掉 {collectable} 行"
+                    f"（四张回填表 {four['collectable']} + 可选 point_ledgers / checkin_records "
+                    f"{optional['collectable']}）：跑 python -m app.cli backfill-legacy 看清逐表明细")
+    if stuck_no_owner:
+        message += (f"；账号仍无主 {stuck_no_owner} 行现在收不掉——先给账号定归属"
+                    f"（python -m app.cli assign-owner --account <id> --owner <user_id>），"
+                    f"否则回填一律按 no_owner 跳过（等于空转）")
+    if stuck_no_account:
+        message += f"；账号已删 {stuck_no_account} 行回填永远跳过，只能手工处理"
     if others_total:
         top = "、".join(f"{name} {count}" for name, count in
                         sorted(others.items(), key=lambda item: (-item[1], item[0]))[:5])
@@ -466,7 +484,8 @@ def _migration(checks: list[dict]) -> None:
     if others_total or pending["total"]:
         checks.append(_item("migration", "warn", "数据迁移", message,
                             "single 模式下账号 owner_id 恒为 0，四张回填表按 no_owner 跳过是预期；"
-                            "切 multi 前先给账号定 owner_id 再启动，回填会把它们归到账号属主。"
+                            "切 multi 前先给账号定 owner_id 再启动，回填会把它们归到账号属主；"
+                            "一次改齐账号与子表：python -m app.cli assign-owner --account <id> --owner <用户 id>。"
                             "不在回填范围的 0 号行不会被 migrate 收走：只有创建首位管理员时 initialize() "
                             "才把它们一次性归给该管理员；先跑 python -m app.cli preflight-multi 看会归谁"))
         return
