@@ -427,6 +427,20 @@ def _expiry_items_of(detail: dict) -> list[dict]:
 
 
 def register_expiry(c, account_id: int, detail: dict) -> None:
+    """按「账号属主」绑定写作用域后交给 _register_expiry_locked 落库。
+
+    为什么绑定写在函数内部而不是调用方：本函数的调用方里有本批禁改的无作用域路径——
+    credit_service.sync_expiries 在 ThreadPoolExecutor 里 `with db.tx()` 调本函数，runner 的
+    调度线程同样没有 owner 作用域；原生 `INSERT INTO point_expiries`（不写 owner_id 列）在那里
+    会落 owner_id=0，用户按自己的 owner 过滤时看不到自己的到期条目。绑定下沉到这里才能一次覆盖
+    全部入口，不能指望每个调用方都记得包一层。
+    取不到账号归属时沿用当前作用域——切 None 会让写从「用户本人」退回 owner_id=0。
+    """
+    with account_write_scope(account_id):
+        _register_expiry_locked(c, account_id, detail)
+
+
+def _register_expiry_locked(c, account_id: int, detail: dict) -> None:
     """把平台上报的「即将过期积分」登记进 point_expiries（按到期日整组同步）。
 
     detail 里有到期信息（expiries 列表，或 expire_at）时，该账号的平台上报条目以这一次为准：
@@ -781,14 +795,18 @@ def run_lottery(account_id: int, lottery) -> dict:
     else:
         after = before - cost + gain
     if not config.DRY_RUN:
-        with db.tx() as c:
-            now = db.now()
-            c.execute(_LEDGER_SQL, (account_id, now, after - before, after, "lottery",
-                                    f"lottery:{lottery['id']}:{account_id}:{time.time_ns()}",
-                                    f"{lottery['name']}->{prize}"))
-            c.execute("INSERT INTO lottery_records (lottery_id, account_id, ts, cost_points, won_points, prize) "
-                      "VALUES (?,?,?,?,?,?)",
-                      (lottery["id"], account_id, now, cost, gain, prize))
+        # 抽奖是「某个账号的一次动作」：积分流水与中奖记录都归账号属主。两个调用入口都错得不一样——
+        # runner 的调度线程没有 owner 作用域（原生 INSERT 落 owner_id=0），api/lottery 的管理员会话
+        # owner=None 只会把行写给管理员自己。所以写阶段按账号逐次绑定，行数不变、只改归属。
+        with account_write_scope(a):
+            with db.tx() as c:
+                now = db.now()
+                c.execute(_LEDGER_SQL, (account_id, now, after - before, after, "lottery",
+                                        f"lottery:{lottery['id']}:{account_id}:{time.time_ns()}",
+                                        f"{lottery['name']}->{prize}"))
+                c.execute("INSERT INTO lottery_records (lottery_id, account_id, ts, cost_points, won_points, prize) "
+                          "VALUES (?,?,?,?,?,?)",
+                          (lottery["id"], account_id, now, cost, gain, prize))
     return {"ok": True, "result": res.result, "prize": prize, "cost_points": cost, "won_points": gain,
             "points_before": before, "points_after": after, "message": res.message, "detail": res.detail}
 

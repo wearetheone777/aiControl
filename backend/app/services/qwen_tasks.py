@@ -39,6 +39,8 @@ DEFAULT_MODE = "flash"
 PROMPT_SUFFIX = "\n\n请直接完成任务并给出精简结果（300 字以内），不要向我提问、不要等待确认。"
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
+# 归属：本常量只在 _write_ledger 里使用，那里已用 cs.account_write_scope 逐账号绑定作用域，
+# 所以千问任务的流水不会落 owner_id=0（探针实测：调度线程调用同样归账号属主）。
 
 
 # ------------------------------------------------------------------ 小工具
