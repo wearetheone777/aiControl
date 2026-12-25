@@ -16,6 +16,7 @@ import pytest
 
 from app import cli, config, db
 from app.db import init_db, reset_data
+from app.services import auth
 from app.services import multi_switch_preflight as preflight
 
 
@@ -172,3 +173,62 @@ def test_cli_preflight_missing_database(monkeypatch, capsys, tmp_path):
     assert rc == 2
     assert "找不到数据库" in out
     assert not (tmp_path / "nope.db").exists()      # 不允许顺手建一个空库
+
+
+# ── settings 的全局键不属于「首个管理员会收走」的行（本批修正）──────────────────
+# initialize() 对 settings 明确跳过 gateway_* 与全局共享键：它们的正式归属就是 owner 0，
+# 全库读取（网关、定时备份、云端同步、会话天数）都按 0 号读。以前的预检把这几行也算进
+# 「首个管理员会一次性收走 N 行」，真库副本实测多报 1 行（1022 vs 实际 1021）；切完之后
+# settings 里残留的全局键又让 mode 判成 blocked，risks 打出「严重：**0** 个账号自身 owner_id=0」。
+
+def _settings(key: str, value: str = "1", owner: int = 0) -> None:
+    db.execute("INSERT INTO settings (owner_id, key, value, updated_at) VALUES (?, ?, ?, ?)",
+               (owner, key, value, db.now()))
+
+
+def _rows_owned_by(uid: int) -> int:
+    total = 0
+    for table in db.OWNED_TABLES:
+        columns = {row["name"] for row in db.conn().execute(f"PRAGMA table_info({table})")}
+        if "owner_id" in columns:
+            total += int(db.conn().execute(
+                f"SELECT COUNT(*) FROM {table} WHERE owner_id = ?", (uid,)).fetchone()[0])
+    return total
+
+
+def test_adoption_rows_match_what_initialize_really_takes():
+    """预检报的行数必须等于 initialize() 实际收走的行数——这是它存在的唯一意义。"""
+    account = _account()
+    _expiry(account)
+    _ledger(account)
+    _settings("gateway_state", "{}")          # 全局键：initialize 不动它
+    _settings("checkin_window", "9")          # 普通键：跟着管理员走
+
+    report = preflight.report()
+    zero_before = db.owner_zero_census()["total"]
+
+    assert report["adoption"]["global_settings"] == 1
+    assert report["adoption"]["rows"] == zero_before - 1
+    assert report["adoption"]["tables"]["settings"] == 1
+
+    auth.initialize("root", "test-password-123")
+    uid = int(auth.first_owner_id())
+
+    assert _rows_owned_by(uid) == report["adoption"]["rows"]
+    assert not any("严重" in risk for risk in report["risks"])
+
+
+def test_only_global_settings_left_is_not_blocked():
+    """切完后 settings 的全局键仍固定在 0 号——这是设计，不是「业务数据无主」。"""
+    uid = _user("alice")
+    account = _account(uid)
+    _ledger(account, uid)
+    _settings("session_days", "7")            # 全局键之一
+
+    report = preflight.report()
+
+    assert report["adoption"]["rows"] == 0
+    assert report["adoption"]["global_settings"] == 1
+    assert report["adoption"]["mode"] == "none"
+    assert not any("严重" in risk for risk in report["risks"])
+    assert "全局" in preflight.render(report)

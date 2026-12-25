@@ -185,12 +185,45 @@ def _optional_backfill(c: sqlite3.Connection, tables: set[str]) -> dict:
     return out
 
 
-def _steps(mode: str, accounts: dict, report_rows: int) -> list[str]:
+def _global_setting_keys() -> set[str]:
+    """全局设置键：从 services.auth 借同一份口径，不复制一份（复制的会随 auth 改动漂移）。"""
+    try:
+        from . import auth
+        return set(auth._global_setting_keys())
+    except Exception:                       # 极端情况（循环导入 / 服务不可用）：退回最小已知集合
+        return {"registration_enabled", "session_days", "gateway_state"}
+
+
+def _settings_global_zero(c: sqlite3.Connection, tables: set[str]) -> int:
+    """settings 里 owner_id = 0、但 initialize() **不会**收走的行数（gateway_* 与全局共享键）。
+
+    为什么单算：initialize() 对 settings 只收「非 gateway_*、非全局键」的键，全局键的正式归属就是
+    owner 0（网关设置、定时备份、云端同步、会话天数都按 0 号全库读取）。预检若把它们算进
+    「首个管理员会一次性收走 N 行」，切换前多报（真库副本实测 1022 vs 实际 1021），切换后这几行
+    残留又会让整份报告判成 blocked，并打出「严重：0 个账号自身 owner_id=0」这种自相矛盾的结论。
+    """
+    if "settings" not in tables:
+        return 0
+    columns = _columns(c, "settings")
+    if "owner_id" not in columns or "key" not in columns:
+        return 0
+    shared = _global_setting_keys()
+    count = 0
+    for row in _rows(c, "SELECT key FROM settings WHERE owner_id = 0"):
+        key = str(row["key"] or "")
+        if key.startswith("gateway_") or key in shared:
+            count += 1
+    return count
+
+
+def _steps(mode: str, accounts: dict, report_rows: int, global_settings: int = 0) -> list[str]:
     steps = ["先备份数据目录里的 aicontrol.db、.secret.key 与 migration-state.json（最好先停服务，避免 WAL 没落盘）"]
     if mode == "first_admin":
         steps.append("设置 AUTH_MODE=multi 后马上完成首次管理员初始化（对外监听时先用 AICTRL_SETUP_TOKEN 兜住）："
-                     "这一步会把库里全部 owner_id=0 的行（本次 %d 行）归给该管理员——所以要先想清楚谁是首个管理员"
-                     % report_rows)
+                     "这一步会把库里全部 owner_id=0 的业务行（本次 %d 行）归给该管理员——所以要先想清楚谁是首个管理员"
+                     % report_rows
+                     + ("（另有 %d 行全局设置键固定留在 0 号，不受影响）" % global_settings
+                        if global_settings else ""))
     elif mode == "blocked":
         steps.append("库里已有用户，首次初始化不会再执行（409）：先给 %d 个无主账号定 owner_id，"
                      "并把它们的子表行（签到记录 / 积分流水 / 到期 / 快照 / 通知）一并改成同一归属" % accounts["unowned"])
@@ -205,16 +238,26 @@ def _steps(mode: str, accounts: dict, report_rows: int) -> list[str]:
     return steps
 
 
-def _risks(mode: str, accounts: dict, owned: list[dict], backfill: dict) -> list[str]:
+def _risks(mode: str, accounts: dict, owned: list[dict], backfill: dict,
+           stranded: dict[str, int], adoption_rows: int) -> list[str]:
+    """stranded = 会真的「无主」的 0 号行（已扣掉 settings 的全局键，那两个口径不同）。"""
     risks: list[str] = []
     if mode == "first_admin":
-        risks.append("首个管理员会一次性收走全部 %d 行 owner_id=0 的数据（含 %d 个账号）："
+        risks.append("首个管理员会一次性收走全部 %d 行 owner_id=0 的业务行（含 %d 个账号）："
                      "切完再把账号分给别的用户时，只能手工改归属，且 accounts 与各子表要一起改"
-                     % (sum(item["owner_zero"] or 0 for item in owned), accounts["unowned"]))
+                     % (adoption_rows, accounts["unowned"]))
     if mode == "blocked":
-        risks.append("严重：%d 个账号自身 owner_id=0，而 initialize() 已不能执行——切 multi 后任何普通用户都看不到"
-                     "这些账号的数据，只有管理员能操作" % accounts["unowned"])
-    zero_by_table = {item["table"]: item["owner_zero"] for item in owned if item["owner_zero"]}
+        # 以前这里恒写「N 个账号自身 owner_id=0」：只剩 settings / notifications 这类行时 N = 0，
+        # 报告会打出「严重：0 个账号自身 owner_id=0」——自相矛盾的结论，反而让真的阻断项没人信。
+        parts: list[str] = []
+        if accounts["unowned"]:
+            parts.append("%d 个账号自身 owner_id=0" % accounts["unowned"])
+        others = adoption_rows - accounts["unowned"]
+        if others > 0:
+            parts.append("另有 %d 行业务行 owner_id=0" % others)
+        risks.append("严重：%s，而 initialize() 已不能执行——切 multi 后任何普通用户都看不到这些数据，"
+                     "只有管理员能操作" % "、".join(parts or ["仍有业务行无主"]))
+    zero_by_table = {name: count for name, count in stranded.items() if count}
     invisible = {name: n for name, n in zero_by_table.items() if name not in BACKFILL_TABLES}
     if invisible and mode != "first_admin":
         detail = "、".join(f"{name} {n}" for name, n in sorted(invisible.items()))
@@ -248,10 +291,18 @@ def report() -> dict:
         enabled_admins = [user for user in users if user["role"] == "admin" and not user["disabled"]]
         first_admin = enabled_admins[0]["id"] if enabled_admins else None
         zero_by_table = {item["table"]: item["owner_zero"] or 0 for item in owned}
-        total_zero = sum(zero_by_table.values())
+        # 「会被首个管理员收走」的行必须扣掉 settings 的全局键：initialize() 明确跳过它们，
+        # 而它们的正式归属就是 owner 0（全库读取）。扣完才是切 multi 时真正会变动的行数。
+        global_settings = _settings_global_zero(conn, tables)
+        stranded = dict(zero_by_table)
+        if global_settings:
+            stranded["settings"] = max(stranded.get("settings", 0) - global_settings, 0)
+            if not stranded["settings"]:
+                stranded.pop("settings", None)
+        adoption_rows = sum(stranded.values())
         if not users:
             mode = "first_admin"
-        elif total_zero:
+        elif adoption_rows:
             mode = "blocked"
         else:
             mode = "none"
@@ -261,13 +312,14 @@ def report() -> dict:
             "db_path": str(config.DB_PATH),
             "users": {"total": len(users), "admins": len(enabled_admins), "first_admin_id": first_admin},
             "accounts": accounts,
-            "adoption": {"mode": mode, "target": first_admin, "rows": total_zero,
-                         "tables": {name: count for name, count in zero_by_table.items() if count}},
+            "adoption": {"mode": mode, "target": first_admin, "rows": adoption_rows,
+                         "global_settings": global_settings,
+                         "tables": {name: count for name, count in stranded.items() if count}},
             "owned_tables": owned,
             "backfill": backfill,
             "optional_backfill": _optional_backfill(conn, tables),
-            "steps": _steps(mode, accounts, total_zero),
-            "risks": _risks(mode, accounts, owned, backfill),
+            "steps": _steps(mode, accounts, adoption_rows, global_settings),
+            "risks": _risks(mode, accounts, owned, backfill, stranded, adoption_rows),
         }
     finally:
         conn.close()
@@ -301,6 +353,10 @@ def render(rep: dict) -> str:
         lines.append(f"  owner_id=0 的行：{rep['adoption']['rows']} 行（{detail}）")
     else:
         lines.append("  owner_id=0 的行：0 行")
+    global_settings = rep["adoption"].get("global_settings") or 0
+    if global_settings:
+        lines.append(f"  另有 {global_settings} 行全局设置键（gateway_* / 全局共享键）固定归属 owner 0："
+                     "initialize() 不收走，切 multi 后仍全库可读，不是「数据无主」")
     backfill = rep["backfill"]
     lines += ["", "三、四张回填表的存量分解"]
     if backfill["total"]:
