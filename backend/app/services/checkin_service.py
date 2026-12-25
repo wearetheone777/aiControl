@@ -58,6 +58,32 @@ def last_known_points(account_id: int) -> tuple[bool, int]:
     return (row is not None, int(row["balance_after"]) if row else 0)
 
 
+def account_write_scope(account):
+    """按「账号属主」绑定写作用域（multi）：代操作写出的子表行归属跟随账号，而不是操作人。
+
+    管理员请求的 owner 是 None（读全部），db 层的 owner 重写因此不激活：`db.insert` 会用
+    write_owner（管理员自己）写行、`tx()` 里的原生 SQL 直接落到 owner_id=0——两种都错，
+    用户按自己的 owner 过滤时看不到这些记录与流水。后台线程 / 网关转发这类没有作用域的调用
+    同样落 0。行为同「作用域高风险入口收口批」（8a91e16）的信用 / 登录链路：逐账号绑定。
+
+    account 可以是账号行（sqlite3.Row / dict），也可以是账号 id。取不到归属时原样沿用当前
+    作用域——不能把作用域切丢，否则写会从「用户本人」退回 owner_id=0。
+    """
+    owner = None
+    if config.AUTH_MODE == "multi":
+        if isinstance(account, int) and not isinstance(account, bool):
+            row = db.one("SELECT owner_id FROM accounts WHERE id = ?", (int(account),))
+            owner = int(row["owner_id"] or 0) if row is not None else None
+        elif account is not None:
+            try:
+                owner = int(account["owner_id"] or 0)
+            except (TypeError, KeyError, IndexError, ValueError):
+                owner = None
+    if owner is None:
+        return db.owner_scope(db.current_owner(), write_owner=db.current_write_owner())
+    return db.owner_scope(owner, write_owner=owner)
+
+
 def _calc_streak(account_id: int) -> int:
     """从本地签到记录推算连续天数（适配器没有上报时的兜底）。在客户端自己签过、这里记成"已签"的日子也算。"""
     days = {r[0] for r in db.all(
@@ -189,14 +215,16 @@ def run_checkin(account_id: int) -> dict:
     同一个账号串行执行：refreshToken 是一次性轮换，并发续期会互相作废。
     """
     with account_lock(account_id):
-        out = _run_checkin(account_id)
-        if out.get("platform") == "qoder" and out.get("code") != "rotation":
-            try:
-                from . import qoder_rotation
-                qoder_rotation.record(account_id, out)
-            except Exception:
-                pass              # 轮换记录是附加信息，失败不影响签到结论
-        return out
+        # 管理员（owner=None）/ 后台线程代操作：记录与流水归属必须跟账号属主，不能落管理员或 0
+        with account_write_scope(account_id):
+            out = _run_checkin(account_id)
+            if out.get("platform") == "qoder" and out.get("code") != "rotation":
+                try:
+                    from . import qoder_rotation
+                    qoder_rotation.record(account_id, out)
+                except Exception:
+                    pass              # 轮换记录是附加信息，失败不影响签到结论
+            return out
 
 
 def _run_checkin(account_id: int) -> dict:
@@ -493,11 +521,12 @@ def sync_claim_record(a, day: str, *, result: str = "ok", gained: int = 0,
     # 并发契约（见 docstring）：读 existing → 判定 → 落库整段在 per-account 锁内完成，
     # 同一账号并发调用由 RLock 串行化，不撞 UNIQUE(account_id, checkin_date)。
     with account_lock(account_id):
-        return _sync_claim_record_locked(
-            a, account_id, day, result=result, gained=gained, points_before=points_before,
-            points_after=points_after, streak_days=streak_days, detail=detail, message=message,
-            code=code, channel=channel, started_at=started_at, finished_at=finished_at,
-            expiry_detail=expiry_detail, ledger_ts=ledger_ts, adjust_ts=adjust_ts)
+        with account_write_scope(a):        # 同上：记录 / 流水归属跟随账号属主
+            return _sync_claim_record_locked(
+                a, account_id, day, result=result, gained=gained, points_before=points_before,
+                points_after=points_after, streak_days=streak_days, detail=detail, message=message,
+                code=code, channel=channel, started_at=started_at, finished_at=finished_at,
+                expiry_detail=expiry_detail, ledger_ts=ledger_ts, adjust_ts=adjust_ts)
 
 
 def _sync_claim_record_locked(a, account_id: int, day: str, *, result: str = "ok", gained: int = 0,

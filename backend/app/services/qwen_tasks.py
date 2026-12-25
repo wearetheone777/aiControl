@@ -137,37 +137,42 @@ def build_prompt(task: dict) -> str:
 # ------------------------------------------------------------------ 落库
 def save_record(account_id: int, run_date: str, task_id: str, **fields) -> int:
     """按（账号, 日期, 任务）写一条任务中心记录；已存在就地更新。"""
-    # 只对 message 做脱敏：session_id / turn_id / 任务名要留给面板显示与排查
-    clean = {k: (runlog.redact(v) if isinstance(v, str) and k == "message" else v) for k, v in fields.items()}
-    now = db.now()
-    row = db.one("SELECT id FROM qwen_task_records WHERE account_id = ? AND run_date = ? AND task_id = ?",
-                 (account_id, run_date, task_id))
-    if row:
-        clean["updated_at"] = now
-        db.update("qwen_task_records", row["id"], clean)
-        return int(row["id"])
-    record = {"account_id": account_id, "run_date": run_date, "task_id": task_id,
-              "started_at": now, "created_at": now, "updated_at": now}
-    record.update(clean)
-    return int(db.insert("qwen_task_records", record))
+    # 管理员（owner=None）代操作 / 后台线程触发时，记录归属必须跟着账号属主，不能落管理员或 0
+    with cs.account_write_scope(account_id):
+        # 只对 message 做脱敏：session_id / turn_id / 任务名要留给面板显示与排查
+        clean = {k: (runlog.redact(v) if isinstance(v, str) and k == "message" else v) for k, v in fields.items()}
+        now = db.now()
+        row = db.one("SELECT id FROM qwen_task_records WHERE account_id = ? AND run_date = ? AND task_id = ?",
+                     (account_id, run_date, task_id))
+        if row:
+            clean["updated_at"] = now
+            db.update("qwen_task_records", row["id"], clean)
+            return int(row["id"])
+        record = {"account_id": account_id, "run_date": run_date, "task_id": task_id,
+                  "started_at": now, "created_at": now, "updated_at": now}
+        record.update(clean)
+        return int(db.insert("qwen_task_records", record))
 
 
 def _write_ledger(account_id: int, run_date: str, task_id: str, net: float, balance_after=None) -> None:
     if config.DRY_RUN:
         return
     ref = f"qwen_tasks:{account_id}:{run_date}:{task_id}"
-    if db.one("SELECT id FROM point_ledgers WHERE ref_id = ?", (ref,)):
-        return
-    local = cs.last_known_points(account_id)[1]
-    delta = int(round(net))
-    after = int(round(balance_after)) if balance_after is not None else local + delta
-    db.execute(_LEDGER_SQL, (account_id, db.now(), delta, after, "task", ref,
-                             f"千问办公任务中心 任务 {task_id}"))
-    try:
-        from . import credit_service as credits
-        credits.apply_expiry_rules(account_id)
-    except Exception:
-        pass
+    # 原生 INSERT 不受 db.insert 的 write_owner 保护：管理员 / 后台触发时会落到 owner_id=0，
+    # 这里按账号属主绑定作用域，流水才出现在用户自己的面板里
+    with cs.account_write_scope(account_id):
+        if db.one("SELECT id FROM point_ledgers WHERE ref_id = ?", (ref,)):
+            return
+        local = cs.last_known_points(account_id)[1]
+        delta = int(round(net))
+        after = int(round(balance_after)) if balance_after is not None else local + delta
+        db.execute(_LEDGER_SQL, (account_id, db.now(), delta, after, "task", ref,
+                                 f"千问办公任务中心 任务 {task_id}"))
+        try:
+            from . import credit_service as credits
+            credits.apply_expiry_rules(account_id)
+        except Exception:
+            pass
 
 
 # ------------------------------------------------------------------ 平台读取
