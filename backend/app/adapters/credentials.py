@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from datetime import datetime
+from urllib.parse import unquote
 
 
 class CredentialError(ValueError):
@@ -132,25 +134,41 @@ OWNER_AICONTROL = "aiControl"
 OWNER_EXTERNAL = "external"
 
 
+def _credential_layers(cred: dict) -> tuple:
+    """凭据里可能出现所有权标记的对象层：顶层 + auth / account / extra 三个嵌套段。
+
+    审计补（2026-12-25）：以前只查顶层与 auth，account / extra 层带 external 标记会被
+    白名单误判成 aiControl——嵌套层同样参与黑名单兜底，白名单仍只认顶层或 auth 的显式值。
+    """
+    layers = [cred]
+    for name in ("auth", "account", "extra"):
+        section = cred.get(name)
+        if isinstance(section, dict):
+            layers.append(section)
+    return tuple(layers)
+
+
 def session_owner_of(cred) -> str:
     """凭据的会话归属：只有白名单值 aiControl 才允许 aiControl 续期，其余一律 external。
 
     判定顺序（黑名单兜底 + 白名单默认拒绝）：
     1. 凭据不是字典：external；
-    2. 带 externalSession 标记 / 带 authFile 客户端指针 / 任何嵌套层带 session_owner=external：external；
+    2. 任意一层（顶层 / auth / account / extra）带 externalSession / authFile 标记，或任一层
+       显式写 session_owner=external：external；
     3. 顶层或 auth 段显式写 session_owner=aiControl：aiControl；
     4. 其余（老凭据没这个字段、手工粘贴来源不明）：external —— 不猜是自己的会话。
     """
     if not isinstance(cred, dict):
         return OWNER_EXTERNAL
-    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else {}
-    for source in (cred, auth):
+    layers = _credential_layers(cred)
+    for source in layers:
         if source.get("externalSession") or source.get("authFile"):
             return OWNER_EXTERNAL
-    for source in (cred, auth):
+    for source in layers:
         owner = str(source.get(SESSION_OWNER_KEY) or "").strip()
         if owner == OWNER_EXTERNAL:
             return OWNER_EXTERNAL
+    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else {}
     for source in (cred, auth):
         if str(source.get(SESSION_OWNER_KEY) or "").strip() == OWNER_AICONTROL:
             return OWNER_AICONTROL
@@ -163,16 +181,79 @@ def session_owner_allows_refresh(cred) -> bool:
 
 
 def session_owner_markers(cred) -> dict:
-    """阻止续期的标记摘要（只用于提示，不含令牌）：externalSession / authFile。"""
+    """阻止续期的标记摘要（只用于提示，不含令牌）：externalSession / authFile（任意嵌套层）。"""
     if not isinstance(cred, dict):
         return {}
-    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else {}
     out = {}
-    for source in (cred, auth):
+    for source in _credential_layers(cred):
         if source.get("externalSession"):
             out["externalSession"] = True
         if source.get("authFile"):
             out["authFile"] = True
+    return out
+
+
+# ---------------------------------------------------------------- 身份指纹（跨扁平和嵌套形状）
+# 与 api/accounts 的判重口径一致：能唯一认出一个账号的字段。这里做成纯函数，扁平写法
+# {"accessToken": …, "uid": …} 与客户端 auth 文件的嵌套写法 {"auth": {"accessToken": …}, "account": {"uid": …}}
+# 得到同一组身份，避免同一账号在两种形状之间被认成两个。
+_IDENTITY_KEYS = ("uid", "account_id", "accountId", "user_id", "userId")
+_TOKEN_KEYS = ("accessToken", "access_token", "token")
+_COOKIE_TOKEN_RE = re.compile(r"(?:^|;\s*)(?:raccoon_token|xhx_token)=([^;]+)")
+_JWT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+
+
+def _claim_ok(value: str) -> bool:
+    """太短的值（如 "u1"）容易撞；纯数字的 user_id（如小浣熊 8570327）从 6 位起算身份。"""
+    return len(value) >= 8 or (value.isdigit() and len(value) >= 6)
+
+
+def _identity_sections(cred: dict) -> tuple:
+    sections = [cred]
+    for name in ("auth", "account"):
+        part = cred.get(name)
+        if isinstance(part, dict):
+            sections.append(part)
+    return tuple(sections)
+
+
+def identity_claims(cred) -> set[str]:
+    """从凭据里提取身份指纹集合：uid / userId / account_id 与 token 的 JWT uid。
+
+    扁平写法与嵌套写法（auth / account 段）都给同一组结果；提取不到返回空集合。
+    只读、不联网、不碰账号库。
+    """
+    out: set[str] = set()
+    if not isinstance(cred, dict):
+        return out
+    sections = _identity_sections(cred)
+    for source in sections:
+        for key in _IDENTITY_KEYS:
+            value = str(source.get(key) or "").strip()
+            if value and _claim_ok(value):
+                out.add(value)
+    for source in sections:
+        for key in _TOKEN_KEYS:
+            token = str(source.get(key) or "").strip()
+            if token:
+                uid = jwt_uid(token)
+                if uid and _claim_ok(uid):
+                    out.add(uid)
+    cookie = str(cred.get("cookie") or "")
+    if cookie:
+        for name in ("user_id", "uid"):
+            match = re.search(rf"(?:^|;\s*){name}=([^;]+)", cookie)
+            if match:
+                value = unquote(match.group(1).strip()).strip('"')
+                if value and _claim_ok(value):
+                    out.add(value)
+        token_match = _COOKIE_TOKEN_RE.search(cookie)
+        token = (unquote(token_match.group(1).strip()).strip('"') if token_match
+                 else (cookie.strip() if _JWT_RE.match(cookie.strip()) else ""))
+        if token:
+            uid = jwt_uid(token)
+            if uid and _claim_ok(uid):
+                out.add(uid)
     return out
 
 

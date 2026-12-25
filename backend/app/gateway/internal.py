@@ -197,8 +197,16 @@ def _blocks_to_text(blocks) -> str:
 
 
 def _tool_calls_of(item) -> list:
+    """tool_calls 必须是数组、每个元素是对象：字符串 / 数字元素以前会 AttributeError 500。"""
+    raw = item.get("tool_calls")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise BadRequest("messages[].tool_calls 必须是数组")
     calls = []
-    for call in item.get("tool_calls") or []:
+    for call in raw:
+        if not isinstance(call, dict):
+            raise BadRequest("messages[].tool_calls 的元素必须是对象")
         function = call.get("function") if isinstance(call.get("function"), dict) else {}
         calls.append({"id": call.get("id") or "", "name": function.get("name") or call.get("name") or "",
                       "arguments": function.get("arguments") or call.get("arguments") or ""})
@@ -401,30 +409,88 @@ def effort_of(body: dict, protocol: str) -> str:
     return reader(body) if reader else ""
 
 
+# 审计补（2026-12-25）：入参护栏边界值。模型名最长 200；max_tokens 与 gateway/config._CAPS_LIMITS 的上限一致。
+MAX_MODEL_LENGTH = 200
+MAX_TOKENS_LIMIT = 1_000_000
+
+
+def _clean_model(raw) -> tuple[str, str]:
+    """取模型名并做边界校验：必须是字符串、去首尾空白后非空、≤200 字、不含控制字符与内部空白。
+
+    \"bad\\nmodel\" / NUL / 超长这类值以前会原样发给上游并回显进响应体，现在提前 400。
+    """
+    if not isinstance(raw, str):
+        raise BadRequest("model 必须是字符串")
+    text = raw.strip()
+    if not text:
+        raise BadRequest("缺少 model")
+    if len(text) > MAX_MODEL_LENGTH:
+        raise BadRequest(f"model 太长（上限 {MAX_MODEL_LENGTH} 字）")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise BadRequest("model 含非法字符（空白 / 控制字符）")
+    return split_model(text)
+
+
+def _clean_max_tokens(body: dict) -> int | None:
+    """max_tokens / max_output_tokens 边界校验：只收有限的正整数或有限正浮点（向下取整）。
+
+    以前 Infinity / 1e309 会把 int() 抛 OverflowError 变 500；负数与超大值则静默放行或原样发上游。
+    现在显式给错值一律 BadRequest；没给（缺键 / None）返回 None。
+    """
+    raw = body.get("max_tokens")
+    if raw is None:
+        raw = body.get("max_output_tokens")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise BadRequest("max_tokens 必须是数字")
+    if not math.isfinite(float(raw)):
+        raise BadRequest("max_tokens 必须是有限数字")
+    if raw <= 0:
+        raise BadRequest("max_tokens 必须大于 0")
+    if raw > MAX_TOKENS_LIMIT:
+        raise BadRequest(f"max_tokens 不能超过 {MAX_TOKENS_LIMIT}")
+    return int(raw)
+
+
+def _check_messages_field(body: dict, key: str) -> None:
+    """messages / input 给了非数组（字符串、对象、数字）直接 400，别让归一循环静默变空再报没用户消息。"""
+    value = body.get(key)
+    if value is not None and not isinstance(value, list):
+        raise BadRequest(f"{key} 必须是数组")
+
+
 def normalize(body: dict, protocol: str, headers=None) -> ChatRequest:
     """入口请求 → 内部格式。协议不认识或没有用户内容时抛 BadRequest。
 
     headers 是入站请求头：F45 用它在客户端没带显式会话标识时找会话线索（X-Session-Id 等）。
     推理档位（effort）由 effort_of 归一；认不出的值当作没指定，不让请求失败。
+    审计补：model / max_tokens / messages / tools / tool_calls 的边界值都在这里 400（带 BadRequest），
+    不让坏形状掉进 500。
     """
     if protocol not in PROTOCOLS:
         raise BadRequest(f"不支持的协议：{protocol}")
     if not isinstance(body, dict):
         raise BadRequest("请求体必须是 JSON 对象")
+    if protocol == "codex":
+        _check_messages_field(body, "input")
+    else:
+        _check_messages_field(body, "messages")
+    if body.get("tools") is not None and not isinstance(body.get("tools"), list):
+        raise BadRequest("tools 必须是数组")
     messages = {"openai": _messages_from_openai, "anthropic": _messages_from_anthropic,
                 "codex": _messages_from_codex}[protocol](body)
     messages = [m for m in messages if m.content or m.tool_calls or m.role == "system"]
     if not any(m.role in ("user", "tool") for m in messages):
         raise BadRequest("请求里没有用户消息")
-    model, pool = split_model(body.get("model") or "")
-    if not model:
-        raise BadRequest("缺少 model")
-    max_tokens = body.get("max_tokens") or body.get("max_output_tokens")
+    model, pool = _clean_model(body.get("model"))
+    max_tokens = _clean_max_tokens(body)
     temperature = body.get("temperature")
     return ChatRequest(
         model=model, pool=pool, messages=messages, tools=_tools_of(body, protocol),
-        temperature=float(temperature) if isinstance(temperature, (int, float)) and not isinstance(temperature, bool) else None,
-        max_tokens=int(max_tokens) if isinstance(max_tokens, (int, float)) and not isinstance(max_tokens, bool) and max_tokens > 0 else None,
+        temperature=float(temperature) if isinstance(temperature, (int, float)) and not isinstance(temperature, bool)
+        and math.isfinite(float(temperature)) else None,
+        max_tokens=max_tokens,
         stream=bool(body.get("stream")), session_key=session_key_of(body, messages),
         session_hint=("" if explicit_session_of(body) else session_hint_of(body, messages, headers)),
         protocol=protocol, raw=body, effort=effort_of(body, protocol))

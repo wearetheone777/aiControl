@@ -104,9 +104,12 @@ def _owner_of(key) -> int | None:
 
 
 def _error(protocol: str, message: str, code: str, status: int) -> Response:
+    # 审计补（2026-12-25）：错误体统一过脱敏——上游把 Authorization / Bearer / JWT 原文回进
+    # 错误文字时，不把凭据回显给调用方；普通文案（invariant 等）不受影响。截断防超长回显。
+    safe = runlog.redact(str(message or ""))[:500]
     if protocol == "anthropic":
-        return JSONResponse({"type": "error", "error": {"type": code, "message": message}}, status_code=status)
-    return JSONResponse(internal.error_body(message, code, status), status_code=status)
+        return JSONResponse({"type": "error", "error": {"type": code, "message": safe}}, status_code=status)
+    return JSONResponse(internal.error_body(safe, code, status), status_code=status)
 
 
 def pool_order(req: internal.ChatRequest, key=None) -> list[str]:
@@ -152,6 +155,9 @@ async def count_tokens(request):
         body = await _json(request)
     except Refused as e:                 # 请求体不是合法 JSON：和另外三条路由一样回 400，不是 500
         return _error("anthropic", e.message, e.code, e.status)
+    if not isinstance(body, dict):
+        # 审计补：数组 / 标量 JSON 以前这里 body.get 会 AttributeError 500
+        return _error("anthropic", "请求体必须是 JSON 对象", "invalid_request", 400)
     text = json.dumps(body.get("messages") or [], ensure_ascii=False)
     return JSONResponse({"input_tokens": max(1, len(text) // 3)})
 
@@ -199,15 +205,40 @@ def _model_list(key=None) -> list[dict]:
 
 
 # ---------------------------------------------------------------- 主流程
+def _summary(trace_id: str, protocol: str, req, response) -> None:
+    """审计补（2026-12-25）：每次网关请求写一条运行日志摘要，便于按 trace 定位。
+
+    只写元数据：trace / 协议 / 模型（redact 后）/ HTTP 状态 / 命中的池 / 耗时。
+    绝不写请求体、Authorization、Cookie、消息正文；日志写失败吞掉，不影响响应。
+    """
+    try:
+        status = int(getattr(response, "status_code", 0) or 0)
+        ms = 0
+        if req is not None:
+            ms = int((time.monotonic() - getattr(req, "_started", time.monotonic())) * 1000)
+        model = runlog.redact(str(getattr(req, "model", "") or ""))[:80] if req is not None else ""
+        hit_pool = str(getattr(req, "_pool", "") or getattr(req, "pool", "") or "") if req is not None else ""
+        account = getattr(req, "_account_id", None) if req is not None else None
+        runlog.info("gateway", f"trace={trace_id} proto={protocol} model={model or '-'} "
+                               f"pool={hit_pool or '-'} account={account if account is not None else '-'} "
+                               f"status={status} ms={ms}")
+    except Exception:
+        pass
+
+
 async def _dispatch(request, protocol: str) -> Response:
     """每个调用方请求一个 trace：换号重试的多次上游尝试共用它，响应头 X-AIC-Trace 也带同一个值，
     面板「失败诊断」和请求日志按 trace 就能把一条请求的多次尝试串起来（P0-1）。"""
     trace_id = secrets.token_hex(4)
+    if hasattr(request, "scope"):
+        request.scope["_gateway_req"] = None
     response = await _dispatch_traced(request, protocol, trace_id)
+    req = request.scope.get("_gateway_req") if hasattr(request, "scope") else None
     try:
         response.headers["X-AIC-Trace"] = trace_id
     except (AttributeError, TypeError):
         pass
+    _summary(trace_id, protocol, req, response)
     return response
 
 
@@ -219,6 +250,9 @@ async def _dispatch_traced(request, protocol: str, trace_id: str) -> Response:
         req.trace_id = trace_id
         req.client_ip = client_ip_of(request)
         req.user_agent = str(request.headers.get("user-agent") or "")[:200]
+        req._started = time.monotonic()
+        if hasattr(request, "scope"):
+            request.scope["_gateway_req"] = req
     except internal.BadRequest as e:
         return _error(protocol, str(e), "invalid_request", 400)
     except keys.KeyAuthError as e:
@@ -375,6 +409,9 @@ async def _attempt(upstream, pool_name: str, account_id: int, req, protocol: str
     推理 token 预算与单请求总超时在这里读取一次，透传给非流式 / 流式两条路径。
     """
     acc = internal.Accumulator()
+    # 审计补：留给 _summary 写诊断摘要（命中的池 / 账号），失败换号时记录最后一次尝试
+    req._pool = pool_name
+    req._account_id = account_id
     timeout = float(gw.get("gateway_timeout_seconds") or 180)
     effort_default = str(gw.get("gateway_reasoning_effort_default") or "")
     if effort_default and not req.effort and getattr(upstream, "supports_reasoning_effort", False):

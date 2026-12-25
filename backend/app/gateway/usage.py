@@ -29,7 +29,8 @@ def record(pool: str, model: str, account_id, key_id, protocol: str, stream: boo
            owner_id: int | None = None, trace_id: str = "", client_ip: str = "", user_agent: str = "") -> None:
     usage = usage or {}
     data = {
-        "ts": db.now(), "pool": pool, "model": model, "account_id": account_id, "key_id": key_id,
+        # 审计补（2026-12-25）：model 是调用方可控字符串（可能被塞进密钥形态），落库前同样过脱敏
+        "ts": db.now(), "pool": pool, "model": runlog.redact(str(model or ""))[:80], "account_id": account_id, "key_id": key_id,
         "protocol": protocol, "stream": 1 if stream else 0, "status": status, "code": str(code or "")[:40],
         "error": runlog.redact(str(error or ""))[:300],      # F95 补：上游回的错误文字可能带着请求地址
         "input_tokens": int(usage.get("input") or 0), "output_tokens": int(usage.get("output") or 0),
@@ -252,6 +253,8 @@ def _log_item(r, accounts: dict, keys: dict) -> dict:
             "key_id": key_id,
             "key": (keys.get(int(key_id)) or f"#{key_id}") if key_id is not None else "",
             "protocol": r["protocol"], "stream": bool(r["stream"]), "status": r["status"],
+            # 审计补（2026-12-25）：http_status 从纯数字错误码派生（如 code="429" → 429），否则 0
+            "http_status": int(r["code"]) if str(r["code"] or "").isdigit() and str(r["code"]).isdigit() else 0,
             "code": r["code"], "error": r["error"],
             "input_tokens": int(r["input_tokens"] or 0), "output_tokens": int(r["output_tokens"] or 0),
             "reasoning_tokens": reasoning, "reasoning_estimated": estimated,
