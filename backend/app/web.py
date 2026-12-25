@@ -245,15 +245,21 @@ class TokenMiddleware:
         self.token = token.encode()
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope["path"]
+        is_api = path.startswith("/api/")
+        # multi 模式下官方抽奖页的 /app 入口也要先过会话鉴权（它不走 @endpoint，不能裸奔）
+        official_app = config.AUTH_MODE == "multi" and (path == "/app" or path.startswith("/app/"))
+        if not is_api and not official_app:
             await self.app(scope, receive, send)
             return
 
-        path = scope["path"]
         headers = dict(scope.get("headers") or [])
 
         if config.AUTH_MODE == "multi":
-            if path in _PUBLIC_API or path == INBOUND_PATH:
+            if is_api and (path in _PUBLIC_API or path == INBOUND_PATH):
                 await self.app(scope, receive, send)
                 return
             header = headers.get(b"authorization", b"").decode("latin-1")
@@ -275,6 +281,10 @@ class TokenMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # single 模式只校验 /api/（/app 官方页仍按原行为直接放行，不要求面板令牌）
+        if not is_api:
+            await self.app(scope, receive, send)
+            return
         official_proxy = path.startswith("/api/dumate/") or path.startswith("/api/dumate-anonymous/")
         if path != "/api/health" and not official_proxy and path != INBOUND_PATH:
             supplied = headers.get(b"x-aic-token", b"")

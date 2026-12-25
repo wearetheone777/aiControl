@@ -16,6 +16,7 @@ import calendar
 import json
 import threading
 import time as time_module
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 
 from .. import config, db
@@ -27,6 +28,33 @@ _EARN_REASONS = ("signin", "checkin", "claim", "growth", "task")
 
 def _today() -> str:
     return config.today().isoformat()
+
+
+def _account_owner(account_id: int) -> int:
+    """账号属主 owner_id（multi 模式）；single 模式不做归属隔离，返回 0。"""
+    if config.AUTH_MODE != "multi":
+        return 0
+    row = db.one("SELECT owner_id FROM accounts WHERE id = ?", (int(account_id),))
+    if not row or row["owner_id"] is None:
+        return 0
+    try:
+        return int(row["owner_id"])
+    except (TypeError, ValueError):
+        return 0
+
+
+@contextmanager
+def _account_scope(account_id: int):
+    """把子表写入切到「账号属主」作用域：管理员触发同步时也不会把别人的子表行写成管理员的。
+
+    single 模式不切换，保持原行为；multi 下按 accounts.owner_id 绑定，账号属主缺失按 0（不跨 owner）。
+    """
+    if config.AUTH_MODE != "multi":
+        yield
+        return
+    owner = _account_owner(account_id)
+    with db.owner_scope(owner, write_owner=owner):
+        yield
 
 
 # ---------------------------------------------------------------- 余额快照
@@ -83,12 +111,14 @@ def snapshot(account_id: int, balance, source: str = "checkin", c=None) -> bool:
         return False
     day, now = _today(), db.now()
     if c is not None:
-        _upsert(c, account_id, day, value, source, now)
-        _sample_upsert(c, account_id, value, source, now)
+        with _account_scope(account_id):
+            _upsert(c, account_id, day, value, source, now)
+            _sample_upsert(c, account_id, value, source, now)
         return True
-    with db.tx() as own:
-        _upsert(own, account_id, day, value, source, now)
-        _sample_upsert(own, account_id, value, source, now)
+    with _account_scope(account_id):
+        with db.tx() as own:
+            _upsert(own, account_id, day, value, source, now)
+            _sample_upsert(own, account_id, value, source, now)
     return True
 
 
@@ -617,19 +647,20 @@ def record_expiry_sync_failure(account_id: int, item: dict) -> None:
     detail = {"name": "积分到期同步", "message": runlog.redact(message), "retry_after": 0,
               "retryable": False}
     try:
-        existing = db.one("SELECT id, attempts FROM action_records WHERE account_id = ? AND checkin_date = ? "
-                          "AND action = 'expiry_sync' AND target = ''", (account_id, todays))
-        if existing:
-            db.update("action_records", existing["id"], {
-                "result": result, "attempts": (existing["attempts"] or 1) + 1, "code": code,
-                "detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False),
-                "finished_at": now})
-        else:
-            db.insert("action_records", {
-                "account_id": int(account_id), "checkin_date": todays, "action": "expiry_sync", "target": "",
-                "result": result, "gained_points": 0, "writes": 0, "attempts": 1, "code": code,
-                "detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False),
-                "started_at": now, "finished_at": now})
+        with _account_scope(account_id):
+            existing = db.one("SELECT id, attempts FROM action_records WHERE account_id = ? AND checkin_date = ? "
+                              "AND action = 'expiry_sync' AND target = ''", (account_id, todays))
+            if existing:
+                db.update("action_records", existing["id"], {
+                    "result": result, "attempts": (existing["attempts"] or 1) + 1, "code": code,
+                    "detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False),
+                    "finished_at": now})
+            else:
+                db.insert("action_records", {
+                    "account_id": int(account_id), "checkin_date": todays, "action": "expiry_sync", "target": "",
+                    "result": result, "gained_points": 0, "writes": 0, "attempts": 1, "code": code,
+                    "detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False),
+                    "started_at": now, "finished_at": now})
     except Exception:                                   # noqa: BLE001 - 记失败日志本身不能再打断主流程
         pass
 
@@ -665,37 +696,38 @@ def sync_package_expiries(account_id: int, packages: list[dict]) -> dict:
             continue
         label = str(pkg.get("source") or pkg.get("name") or "")[:120]
         items.append({"ref": _pkg_ref(pkg), "points": points, "expire_at": end_time, "label": label})
-    existing = {row["ref_id"]: row for row in db.all(
-        "SELECT * FROM point_expiries WHERE account_id = ? AND ref_id LIKE ?",
-        (account_id, WB_PKG_REF_PREFIX + "%"))}
     seen, inserted, updated, removed = set(), 0, 0, 0
-    with db.tx() as c:
-        for it in items:
-            seen.add(it["ref"])
-            row = existing.get(it["ref"])
-            if row:
-                old_label = row["label"] if "label" in row.keys() else ""
-                if (int(row["points"]) != it["points"] or str(row["expire_at"]) != it["expire_at"]
-                        or str(old_label or "") != it["label"]):
+    with _account_scope(account_id):
+        existing = {row["ref_id"]: row for row in db.all(
+            "SELECT * FROM point_expiries WHERE account_id = ? AND ref_id LIKE ?",
+            (account_id, WB_PKG_REF_PREFIX + "%"))}
+        with db.tx() as c:
+            for it in items:
+                seen.add(it["ref"])
+                row = existing.get(it["ref"])
+                if row:
+                    old_label = row["label"] if "label" in row.keys() else ""
+                    if (int(row["points"]) != it["points"] or str(row["expire_at"]) != it["expire_at"]
+                            or str(old_label or "") != it["label"]):
+                        try:
+                            c.execute("UPDATE point_expiries SET points = ?, expire_at = ?, label = ? WHERE id = ?",
+                                      (it["points"], it["expire_at"], it["label"], row["id"]))
+                            updated += 1
+                        except Exception:               # 撞上 (account_id, expire_at, points) 唯一约束时跳过
+                            pass
+                else:
                     try:
-                        c.execute("UPDATE point_expiries SET points = ?, expire_at = ?, label = ? WHERE id = ?",
-                                  (it["points"], it["expire_at"], it["label"], row["id"]))
-                        updated += 1
-                    except Exception:               # 撞上 (account_id, expire_at, points) 唯一约束时跳过
+                        c.execute("INSERT INTO point_expiries "
+                                  "(account_id, points, expire_at, notified_flags, status, source, ref_id, label) "
+                                  "VALUES (?,?,?,'{}','pending','reported',?,?)",
+                                  (account_id, it["points"], it["expire_at"], it["ref"], it["label"]))
+                        inserted += 1
+                    except Exception:
                         pass
-            else:
-                try:
-                    c.execute("INSERT INTO point_expiries "
-                              "(account_id, points, expire_at, notified_flags, status, source, ref_id, label) "
-                              "VALUES (?,?,?,'{}','pending','reported',?,?)",
-                              (account_id, it["points"], it["expire_at"], it["ref"], it["label"]))
-                    inserted += 1
-                except Exception:
-                    pass
-        for ref, row in existing.items():
-            if ref not in seen:
-                c.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
-                removed += 1
+            for ref, row in existing.items():
+                if ref not in seen:
+                    c.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
+                    removed += 1
     return {"account_id": int(account_id), "synced": len(items), "inserted": inserted,
             "updated": updated, "removed": removed}
 
@@ -803,7 +835,13 @@ def sync_expiries(account_ids: list[int] | None = None, *, auto: bool = False,
         run_rows = [row for row in rows if not maintenance.is_demo_account(row)]
 
     def one(row):
-        with db.owner_scope(owner, write_owner=write_owner):
+        if config.AUTH_MODE == "multi":
+            # 管理员触发时 owner 可能是 None（读全部）：子表行归属必须跟着「账号属主」走
+            account_owner = int(row["owner_id"] or 0)
+            scope = db.owner_scope(account_owner, write_owner=account_owner)
+        else:
+            scope = db.owner_scope(owner, write_owner=write_owner)
+        with scope:
             aid = int(row["id"])
             item = {"account_id": aid, "alias": row["alias"] or f"#{aid}", "platform": row["platform"]}
             balance = None

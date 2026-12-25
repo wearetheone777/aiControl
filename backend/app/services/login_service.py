@@ -30,7 +30,7 @@ from ..logins.trae import TraeLoginFlow
 from ..logins.installation import install_id
 from ..logins.workbuddy import WorkBuddyLoginFlow
 from ..logins.workbuddy_qr import WorkBuddyQrFlow
-from . import checkin_service as cs, credential_service as creds, device, runlog
+from . import auth, checkin_service as cs, credential_service as creds, device, runlog
 from . import host as host_service
 
 DUMATE_CONSOLE_URL = "https://console.bce.baidu.com/"
@@ -216,6 +216,12 @@ def start(platform: str, options: dict | None = None, account_id: int | None = N
                 "host": "", "callback": "", "cookie_urls": [],
                 "qr": getattr(flow, "qr", ""), "qr_status": getattr(flow, "state", "")}
     in_app = in_app_login()
+    if in_app and config.AUTH_MODE == "multi":
+        # 应用内登录的落库发生在巡检线程 / 宿主报回线程，没有请求上下文：
+        # 发起时必须已有有效写归属（管理员是 write_owner=管理员 id），缺失直接拒绝，不捕获 (None, None) 落到 owner_id=0。
+        write_owner = db.write_owner()
+        if write_owner is None or int(write_owner) <= 0:
+            raise LoginError("多用户模式下缺少有效的用户归属，拒绝发起应用内登录")
     flow = build(in_app=in_app)
     try:
         flow.start()
@@ -270,6 +276,9 @@ def status(session_id: str) -> dict:
 def _write_account(flow, result: dict) -> dict:
     """拿到凭据的结论写进账号（覆盖指定账号 / 同身份账号，或新建），带上一次测试连接的结果。
     响应里不带回凭据：它只进加密存储。"""
+    if config.AUTH_MODE == "multi":
+        # 落库入口守卫：没有有效写归属（None / 0）一律 403，绝不把账号写成 owner_id=0
+        auth.require_owner_scope(db.write_owner())
     cred_json = json.dumps(result.pop("credential"), ensure_ascii=False)
     credential = creds.credential_fields(cred_json, default_owner=creds.OWNER_AICONTROL)
     name = flow.alias or result.get("label") or registry.platform_name(flow.platform)

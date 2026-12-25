@@ -75,11 +75,9 @@ def _owner() -> int:
 
 
 def get(key: str) -> dict | None:
+    # 没有活动用户作用域时 _owner() 落到 0（只允许看全局行）；始终带 owner_id 条件，绝不跨 owner 取行。
     owner = _owner()
-    if owner == 0 and db.current_write_owner() is None:
-        row = db.one("SELECT * FROM custom_platforms WHERE key = ?", (key,))
-    else:
-        row = db.one("SELECT * FROM custom_platforms WHERE key = ? AND owner_id = ?", (key, owner))
+    row = db.one("SELECT * FROM custom_platforms WHERE key = ? AND owner_id = ?", (key, owner))
     if not row:
         return None
     return {"key": row["key"], "name": row["name"], "note": row["note"],
@@ -88,7 +86,8 @@ def get(key: str) -> dict | None:
 
 
 def template_for(key: str) -> dict | None:
-    row = db.one("SELECT template FROM custom_platforms WHERE key = ?", (key,))
+    # 与 get 同一口径：按当前作用域 owner 取模板，无作用域只取全局 owner=0 行
+    row = db.one("SELECT template FROM custom_platforms WHERE key = ? AND owner_id = ?", (key, _owner()))
     return db.loads(row["template"], {}) if row else None
 
 
@@ -171,10 +170,11 @@ def public(key: str) -> dict:
 
 
 def _visible_rows() -> list:
-    """面板里当前用户能管理的自定义平台：管理员看自己的，普通用户看自己的，single 看全部。"""
+    """面板里当前用户能管理的自定义平台：管理员看自己的，普通用户看自己的，single 看全部。
+
+    无活动作用域时 _owner() 为 0，只返回全局 owner=0 的行（不跨 owner 返回所有平台）。
+    """
     owner = _owner()
-    if owner == 0 and db.current_write_owner() is None:
-        return rows()
     return db.all("SELECT * FROM custom_platforms WHERE owner_id = ? ORDER BY name COLLATE NOCASE", (owner,))
 
 

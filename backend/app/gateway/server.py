@@ -73,7 +73,9 @@ def authorize(request) -> dict | None:
         if config.AUTH_MODE != "multi" and gw.listen_is_loopback() and not keys.has_any():
             return None                      # 只监听本机且没建过 Key：零门槛
         raise keys.KeyAuthError(401, "缺少网关 Key：在 Authorization: Bearer 里带上面板生成的 Key")
-    return keys.verify(token)
+    key = keys.verify(token)
+    _owner_of(key)       # multi 下缺归属立即 403 拒绝；single 校验并按既定口径回落 0
+    return key
 
 
 def client_ip_of(request) -> str:
@@ -97,10 +99,29 @@ def client_ip_of(request) -> str:
 
 
 def _owner_of(key) -> int | None:
-    if not key:
-        return None
-    value = key.get("owner_id") if isinstance(key, dict) else key["owner_id"]
-    return int(value) if value is not None else None
+    """网关 Key 的归属 owner_id。
+
+    multi 模式下 Key 必须有有效归属（>0）：缺失即 Refused(403, missing_owner)，不再回落 None
+    （None 会让用量记录 / 告警写入退化成无归属或查全部）；single 模式按既定口径回落 owner 0。
+    """
+    value = None
+    if isinstance(key, dict):
+        value = key.get("owner_id")
+    elif key is not None:
+        try:
+            value = key["owner_id"]
+        except (KeyError, IndexError, TypeError):
+            value = None
+    if value is not None and str(value).strip() != "":
+        try:
+            owner = int(value)
+        except (TypeError, ValueError):
+            owner = 0
+        if owner > 0:
+            return owner
+    if config.AUTH_MODE == "multi":
+        raise Refused(403, "网关 Key 缺少有效的用户归属，拒绝访问", "missing_owner")
+    return 0
 
 
 def _error(protocol: str, message: str, code: str, status: int) -> Response:
