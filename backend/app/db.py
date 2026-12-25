@@ -531,6 +531,130 @@ def pending_columns() -> list[str]:
     return out
 
 
+# 存量无主行回填（本批）：这四张表里 owner_id = 0 的历史行按 account_id 归给账号属主。
+# 口径与取舍见 docs/superpowers/specs/2026-12-25-legacy-backfill-design.md。
+_BACKFILL_TABLES = ("point_expiries", "balance_snapshots", "balance_samples", "account_profiles")
+_BACKFILL_MARK = "legacy_owner_backfill:"
+# point_expiries.status 的实际流转：checkin_service.check_expiries 里 pending → notified → expired
+_EXPIRY_STATUS_RANK = {"pending": 0, "notified": 1, "expired": 2}
+
+
+def _ts_key(value) -> str:
+    """时间列比较键：空值当最早，合并时不会盖掉有值的行（ISO 字符串可直接比大小）。"""
+    return str(value or "")
+
+
+def _int_or(value, default: int = 0) -> int:
+    """脏值保护：老库 / 手工改库留下的非数字余额、分数、文件数一律按 default 处理，不让迁移抛 ValueError。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _backfill_twin(t, table: str, row, owner: int):
+    """找同一账号、同一天然键上的属主行；没有返回 None。
+
+    天然键按表的真实口径显式写死（不从 DDL 反射）：老库的唯一键可能含 owner_id 甚至没有唯一键，
+    反射出来的口径反而对不上；显式天然键在两种库形态下都成立。
+    point_expiries 非空 ref 用 (account_id, ref_id)（幂等键 pkg:/wbpkg:/rule:）；
+    ref_id 为空的是旧版本行，不受部分唯一索引管，只有 (account_id, expire_at, points) 全同才算同一笔
+    ——逐包积分允许同账号同日多笔不同分数，分数不同就不判重。
+    """
+    if table == "point_expiries":
+        ref = str(row["ref_id"] or "")
+        if ref:
+            return t.execute("SELECT * FROM point_expiries WHERE account_id = ? AND ref_id = ? "
+                             "AND owner_id = ? ORDER BY id LIMIT 1",
+                             (int(row["account_id"]), ref, owner)).fetchone()
+        return t.execute("SELECT * FROM point_expiries WHERE account_id = ? AND ref_id = '' "
+                         "AND expire_at = ? AND points = ? AND owner_id = ? ORDER BY id LIMIT 1",
+                         (int(row["account_id"]), row["expire_at"], row["points"], owner)).fetchone()
+    col = {"balance_snapshots": "day", "balance_samples": "bucket", "account_profiles": "client_key"}[table]
+    return t.execute(f"SELECT * FROM {table} WHERE account_id = ? AND {col} = ? AND owner_id = ? "
+                     f"ORDER BY id LIMIT 1", (int(row["account_id"]), row[col], owner)).fetchone()
+
+
+def _merge_backfill_row(t, table: str, twin, row) -> bool:
+    """把 0 号行合并进属主行（属主行 id / owner_id 不变），返回是否改动了属主行。
+
+    保留的是「有效值 / 较新者」：到期行并提醒状态、余额行与绑定行按时间列取较新者。
+    0 号行随后由调用方删除，被删 id 记进审计——不是丢数据，是把同一笔的两份合成一份。
+    """
+    if table == "point_expiries":
+        flags = loads(twin["notified_flags"], {})
+        if not isinstance(flags, dict):
+            flags = {}
+        other = loads(row["notified_flags"], {})
+        if isinstance(other, dict):
+            for key, value in other.items():
+                flags[key] = bool(flags.get(key)) or bool(value)      # 提醒过的不再重发
+        # 状态取更靠后的一档；相等时保留属主行原值（未知状态值也原样留住，不擅自改写）
+        keep_status, new_status = str(twin["status"] or "pending"), str(row["status"] or "pending")
+        status = (new_status if _EXPIRY_STATUS_RANK.get(new_status, 0) > _EXPIRY_STATUS_RANK.get(keep_status, 0)
+                  else keep_status)
+        points = (_int_or(twin["points"]) or _int_or(row["points"]))    # 属主行是当前写路径在更新的那份
+        label = str(twin["label"] or "") or str(row["label"] or "")
+        t.execute("UPDATE point_expiries SET points = ?, notified_flags = ?, status = ?, label = ? "
+                  "WHERE id = ?", (points, json.dumps(flags, ensure_ascii=False), status, label, int(twin["id"])))
+        return True
+    if table in ("balance_snapshots", "balance_samples"):
+        if _ts_key(row["ts"]) > _ts_key(twin["ts"]):
+            t.execute(f"UPDATE {table} SET balance = ?, source = ?, ts = ? WHERE id = ?",
+                      (_int_or(row["balance"], _int_or(twin["balance"])), row["source"], row["ts"],
+                       int(twin["id"])))
+            return True
+        return False
+    # account_profiles：绑定信息取 updated_at 较新者；created_at 取更早的非空值（首次绑定时间不该被推后）
+    stamps = [str(value) for value in (twin["created_at"], row["created_at"]) if value]
+    created = min(stamps) if stamps else twin["created_at"]
+    if _ts_key(row["updated_at"]) > _ts_key(twin["updated_at"]):
+        t.execute("UPDATE account_profiles SET uid = ?, snapshot_dir = ?, files = ?, created_at = ?, "
+                  "updated_at = ? WHERE id = ?",
+                  (row["uid"], row["snapshot_dir"], _int_or(row["files"], _int_or(twin["files"])), created,
+                   row["updated_at"], int(twin["id"])))
+        return True
+    if created != twin["created_at"]:
+        t.execute("UPDATE account_profiles SET created_at = ? WHERE id = ?", (created, int(twin["id"])))
+    return False
+
+
+def _backfill_owner_rows(t) -> dict[str, dict]:
+    """把四张表里 owner_id = 0 的存量行按 account_id 归给账号属主，返回逐表统计（供审计）。
+
+    跳过条件（不猜）：账号不存在（归属无可判定）、账号自己仍无主（不能把行归给 0 冒充收口）。
+    两种都只在统计里出现、行原地保留。
+    """
+    owners = {int(item["id"]): _int_or(item["owner_id"]) for item in t.execute("SELECT id, owner_id FROM accounts")}
+    stats: dict[str, dict] = {}
+    for table in _BACKFILL_TABLES:
+        info = {"backfilled": 0, "merged": 0, "merged_ids": [], "no_account": 0, "no_account_ids": [],
+                "no_owner": 0, "no_owner_ids": []}
+        for row in t.execute(f"SELECT * FROM {table} WHERE owner_id = 0 ORDER BY id").fetchall():
+            row_id = int(row["id"])
+            owner = owners.get(int(row["account_id"]))
+            if owner is None:
+                info["no_account"] += 1
+                info["no_account_ids"].append(row_id)
+                continue
+            if owner == 0:
+                info["no_owner"] += 1
+                info["no_owner_ids"].append(row_id)
+                continue
+            twin = _backfill_twin(t, table, row, owner)
+            if twin is None:
+                t.execute(f"UPDATE {table} SET owner_id = ? WHERE id = ? AND owner_id = 0", (owner, row_id))
+                info["backfilled"] += 1
+            else:
+                _merge_backfill_row(t, table, twin, row)
+                t.execute(f"DELETE FROM {table} WHERE id = ? AND owner_id = 0", (row_id,))
+                info["merged"] += 1
+                info["merged_ids"].append(row_id)
+        if info["backfilled"] or info["merged"] or info["no_account"] or info["no_owner"]:
+            stats[table] = info
+    return stats
+
+
 def migrate() -> list[str]:
     """给已有的表补上新增的列，返回实际补了哪些列（"表.列"）。幂等，每次启动都跑。"""
     applied = []
@@ -643,6 +767,53 @@ def migrate() -> list[str]:
                           (now(), target, str(admin["username"] or ""), "gateway_keys_owner_adopt_admin",
                            json.dumps({"to_owner": target, "ids": orphan_ids, "count": len(orphan_ids)}), ""))
             applied.append(f"gateway_keys.owner_adopt_admin:{len(orphan_ids)}")
+    # 存量无主行回填：point_expiries / balance_snapshots / balance_samples / account_profiles 里
+    # owner_id = 0 的历史行按 account_id 归给 accounts.owner_id（新写入已由 f7666a9 / a9e45f5 堵住，
+    # 这里补的是那之前写进去的存量行）。设计见 docs/superpowers/specs/2026-12-25-legacy-backfill-design.md。
+    # 为什么不裸 UPDATE：这四张表的现值唯一键都不含 owner_id，改归属本身不会撞键；但老库 / 手工改过的库
+    # 可能把唯一键写成含 owner_id，point_expiries 的 ref_id = '' 行又不受部分唯一索引管——两种情形下
+    # 同一账号同一天然键可以同时有 0 号行与属主行，裸 UPDATE 会把「用户看不到」换成「用户看到两份」。
+    # 合并口径：保留属主行当基底（id 不变、用户已经能看到它），把 0 号行里更新 / 更完整的信息并进去，
+    # 再删 0 号行，被删 id 全部写进审计（可回退）；不同天然键的 0 号行只转移归属，不合并、不删除。
+    # 幂等：回填完候选集为空 → 第二次进来不写审计、不改数据、applied 不再追加。
+    # 跳过条件：账号不存在（归属无可判定）、账号自己仍无主（不把行归给 0 冒充收口）、
+    # 以及正处于 owner 作用域内（tx() 的连接代理会给 UPDATE 补 owner 条件，可能静默改 0 行，
+    # 与上面 gateway_keys 迁移同一守卫口径）。
+    # 注意：本模块自己定义了 all()（通用查询），这里必须用集合比较，别写成内置 all(...)
+    if set(_BACKFILL_TABLES) <= tables and not _scope_active():
+        stats: dict[str, dict] = {}
+        try:
+            with tx() as t:
+                stats = _backfill_owner_rows(t)
+                changed = {name: info for name, info in stats.items()
+                           if info["backfilled"] or info["merged"]}
+                if changed:
+                    t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
+                              "VALUES (?, ?, ?, ?, ?, ?)",
+                              (now(), None, "system", "legacy_orphan_backfill",
+                               json.dumps({"tables": stats, "auth_mode": config.AUTH_MODE,
+                                           "skipped": sum(info["no_account"] + info["no_owner"]
+                                                          for info in stats.values())},
+                                          ensure_ascii=False), ""))
+            changed = {name: info for name, info in stats.items() if info["backfilled"] or info["merged"]}
+            for name, info in changed.items():
+                applied.append(f"{_BACKFILL_MARK}{name}={info['backfilled']}+{info['merged']}m")
+            if not changed:
+                skipped = sum(info["no_account"] + info["no_owner"] for info in stats.values())
+                if skipped:
+                    # 只有「账号已删 / 账号仍无主」的行：数据不动，也不刷审计，只让 doctor 看到还有多少条待处理
+                    applied.append(f"{_BACKFILL_MARK}skipped={skipped}")
+        except (sqlite3.Error, ValueError) as exc:
+            # 未知的旧唯一约束 / 脏数据形态：整批已回滚（数据一行没动），只记一条失败审计，不让启动链挂掉。
+            try:
+                with tx() as t:
+                    t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
+                              "VALUES (?, ?, ?, ?, ?, ?)",
+                              (now(), None, "system", "legacy_orphan_backfill_failed",
+                               json.dumps({"error": str(exc)}, ensure_ascii=False), ""))
+            except Exception:
+                pass
+            applied.append(f"{_BACKFILL_MARK}conflict")
     if "notifications" in tables:
         c.execute("CREATE INDEX IF NOT EXISTS ix_notifications_dedup ON notifications(dedup_key)")
     if "balance_snapshots" in tables:
