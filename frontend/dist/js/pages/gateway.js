@@ -8,7 +8,8 @@ let _reqOffset = 0;
 let _failFilter = { key_id: '', account_id: '', trace: '' };   // P0-1 失败诊断筛选
 const REQ_PAGE = 25;
 // P0-1 估算成本：金额很小（一次几分之一美分），小金额多留两位小数
-const fmtCost = v => { const n = Number(v || 0); return '$' + (Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4)); };
+// 成本符号跟随后端 pricing.currency()（默认 USD；CNY 用 ¥），不再固定写 $
+const fmtCost = (v, cur) => { const n = Number(v || 0); const sym = String(cur || 'USD').toUpperCase() === 'CNY' ? '¥' : '$'; return sym + (Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4)); };
 const pct = v => `${(Number(v || 0) * 100).toFixed(1)}%`;
 
 function gatewayHead(state) {
@@ -236,10 +237,12 @@ function gatewayPoolHealth(state) {
     const bal = a.balance == null ? '<span class="muted">—</span>'
       : `<span class="${a.low_balance ? 'neg' : ''}">${a.balance}</span>${a.low_balance
         ? `<small class="muted"> &lt; ${a.keep_balance}</small>` : ''}`;
+    // 与用量表同一小数位（fmtPct 1 位小数）：后端 ok_rate 是 4 位小数比例，不再取整丢失精度
     const rate = a.ok_rate == null ? '<span class="muted">—</span>'
-      : `${Math.round(a.ok_rate * 100)}% <small class="muted">${a.ok}/${a.calls}${a.avg_ms ? ' · ' + a.avg_ms + ' ms' : ''}</small>`;
+      : `${fmtPct(a.ok_rate * 100, 1)} <small class="muted">${a.ok}/${a.calls}${a.avg_ms ? ' · ' + a.avg_ms + ' ms' : ''}</small>`;
+    const failErr = a.last_failure ? String(a.last_failure.error || '') : '';
     const fail = a.last_failure
-      ? `<span class="neg">${esc(a.last_failure.code || '失败')}</span> <small class="muted">${esc(a.last_failure.error || '')} · ${fmtDT(a.last_failure.ts)}</small>`
+      ? `<span class="neg">${esc(a.last_failure.code || '失败')}</span> <small class="muted"><span class="clamp2"${failErr ? ` title="${esc(failErr)}"` : ''}>${esc(failErr)}</span> · ${fmtDT(a.last_failure.ts)}</small>`
       : '<span class="muted">—</span>';
     const ops = [];
     if (a.cooling || (a.model_cooling || []).length) ops.push(`<button class="btn sm ghost" type="button" data-act="gw-revive"
@@ -324,7 +327,7 @@ function gatewayUsage(state) {
         <td class="num muted">${r.calls}</td><td class="num muted">${r.input_tokens || 0}</td>
         <td class="num muted">${r.output_tokens}</td><td class="num muted">${reasonCell(r)}</td>
         <td class="num muted">${latency(r, 'p50_ms')}</td><td class="num muted">${latency(r, 'p95_ms')}</td>
-        <td class="num muted" title="${esc(currency)}">${fmtCost(r.cost)}${unpriced(r)}</td>
+        <td class="num muted" title="${esc(currency)}">${fmtCost(r.cost, currency)}${unpriced(r)}</td>
         <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(9, '还没有请求')}</tbody></table></div></div>`;
   const pz = state.pricing || { overrides: {} };
   return `<div class="card">
@@ -338,7 +341,7 @@ function gatewayUsage(state) {
         <span>入词<b>${t.input_tokens}</b><small>缓存命中 ${t.cached_tokens}</small></span>
         <span>出词<b>${t.output_tokens}</b><small>credits ${t.credits}</small></span>
         <span>推理<b>${t.reasoning_tokens || 0}</b><small>占出词 ${pct(t.reasoning_share)}${t.reasoning_estimated_calls ? ` · 估算 ${t.reasoning_estimated_calls} 次` : ''}</small></span>
-        <span>估算成本<b>${fmtCost(t.cost)}</b><small>${esc(currency)} · 按价格目录${t.unpriced_calls ? ` · 未定价 ${t.unpriced_calls} 次` : ''}</small></span>
+        <span>估算成本<b>${fmtCost(t.cost, currency)}</b><small>${esc(currency)} · 按价格目录${t.unpriced_calls ? ` · 未定价 ${t.unpriced_calls} 次` : ''}</small></span>
         <span>P50 / P95<b>${t.p50_ms} / ${t.p95_ms} ms</b><small>首字 ${t.p50_ttft_ms} / ${t.p95_ttft_ms} ms</small></span>
       </div>
       <div class="grid-2" style="margin-top:14px">${table('按池', state.by_pool, 'pool')}${table('按模型', state.by_model, 'model')}</div>
@@ -606,7 +609,7 @@ async function pageGateway() {
         renderChart(root, merged.daily.map(d => ({ label: d.date.slice(5), value: Number(d[key] || 0) })),
           { unit: cost ? (merged.currency || 'USD') + ' 估算成本' : (metric === 'tokens' ? '出词 tokens' : '次请求'),
             tip: p => cost
-              ? `<b>${fmtCost(p.value)}</b> ${esc(merged.currency || 'USD')} · ${esc(p.label)}`
+              ? `<b>${fmtCost(p.value, merged.currency || 'USD')}</b> ${esc(merged.currency || 'USD')} · ${esc(p.label)}`
               : `<b>${p.value}</b> ${metric === 'tokens' ? 'tokens' : '次'} · ${esc(p.label)}` });
       } else if (root) {
         root.innerHTML = '';

@@ -338,7 +338,11 @@ function groupSummary(group) {
 // 汇总里"几点补跑"：和同步接口那句话（执行完成：…，N 项将于 HH:MM 补跑）同一个口径
 const retryTime = ev => fmtDT(ev.retry_at).slice(11);
 
+let _taskStreamActive = false;      // 任务立即执行流进行中：拦截再次触发（防双击重开中断上一条流）
 async function runTaskStream(id, name = '') {
+  if (_taskStreamActive) return toast('任务正在执行中，请等在跑的这一次结束', 'err');
+  _taskStreamActive = true;
+  try {
   const heading = n => (n ? `任务「${n}」 · 立即执行` : '任务 · 立即执行');
   const leftovers = { wait: 'skip', run: 'unknown' };     // 没跑到 / 断开时正在跑的行：收场时标清楚，不留「等待中」「执行中」
   const logsButton = `<button class="btn sm" data-act="logs" data-id="${id}">${Icon('file', 14)}执行日志</button>`;
@@ -409,6 +413,7 @@ async function runTaskStream(id, name = '') {
       view.finish({ headline: `出错：${ev.message}`, toast: ev.message, toastType: 'err', leftovers });
     }
   });
+  } finally { _taskStreamActive = false; }
 }
 
 // ---------------------------------------------------------------- 执行日志
@@ -448,7 +453,7 @@ function resultsTable(units) {
       <td>${esc(label)}${u.attempts > 1 ? `<span class="muted" title="当天第 ${u.attempts} 次运行"> ×${u.attempts}</span>` : ''}</td>
       <td>${u.skipped ? tag('skipped', '已有结论，未重复执行') : resultTag(u)}</td>
       <td class="${points.startsWith('+') ? 'pos' : points.startsWith('-') ? 'neg' : 'muted'}">${points}</td>
-      <td class="wrap">${esc(u.message)}</td>
+      <td class="wrap">${u.message ? `<span class="clamp3" title="${esc(u.message)}">${esc(u.message)}</span>` : '—'}</td>
     </tr>`;
   }).join('');
   return `<div class="table-wrap"><table>

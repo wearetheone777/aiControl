@@ -368,6 +368,26 @@ function crUnknownExpiry(details) {
   }
   return { pkgs, points };
 }
+// 本地流水 CSV 导出参数：与页面当前筛选一致（仅当前账号时带 account_id，选了时间窗时带 days）。
+// 后端 /api/credits/ledger.csv 已支持这两个参数（days 校验 0..3650），不传就是全部账号全部时间。
+function creditsLedgerCsvParams() {
+  const out = {};
+  if (!_creditsLedgerAll && _creditsSel) out.account_id = _creditsSel;
+  if (_creditsLedgerTime !== 'all') {
+    const days = Number(_creditsLedgerTime);
+    if (Number.isInteger(days) && days >= 0 && days <= 3650) out.days = days;
+  }
+  return out;
+}
+
+// 导出按钮的提示：写清这次导出的范围与时间窗，并说明导出的是全量流水表（不受页面最近 500 条限制）
+function creditsLedgerCsvHint() {
+  const p = creditsLedgerCsvParams();
+  const scope = p.account_id ? `账号 #${p.account_id}` : '全部账号';
+  const time = p.days ? `近 ${p.days} 天` : '全部时间';
+  return `导出 CSV：${scope} · ${time}（变动后余额(本地流水累计)列与流水表一致；导出当前筛选的全部记录，不受页面最近 500 条限制）`;
+}
+
 function crNoteText(x) {
   if (!x.note) return '—';
   if (x.reason === 'signin') return `签到奖励 · ${x.note}`;
@@ -886,7 +906,7 @@ async function pageCredits() {
     return `<tr>
       <td class="num muted">${fmtDT(x.ts)}</td>
       <td>${acct}</td>
-      <td>${esc(crNoteText(x))}</td>
+      <td class="cr-note"${crNoteText(x) === '—' ? '' : ` title="${esc(crNoteText(x))}"`}><span class="clamp2">${esc(crNoteText(x))}</span></td>
       <td>${tag(cls, name)}</td>
       <td class="${x.change >= 0 ? 'pos' : 'neg'}">${x.change >= 0 ? '+' : ''}${x.change}</td>
       <td class="num">${x.balance_after}</td>
@@ -947,7 +967,7 @@ async function pageCredits() {
       <div class="card-h cr-h"><span class="card-title">本地记账流水 · ${esc(selName)}</span>
         <span class="card-hint">签到 / 成长 / 任务奖励 / 抽奖 / 余额校准的本地记录（不是平台逐笔流水；最多取最近 500 条）</span>
         <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">${ledgerScopeCtl}
-          <button class="btn sm" data-act="export-ledger-csv">${Icon('send', 13)}导出 CSV</button></span></div>
+          <button class="btn sm" data-act="export-ledger-csv" title="${esc(creditsLedgerCsvHint())}">${Icon('send', 13)}导出 CSV</button></span></div>
       <div class="card-b" style="padding-top:8px">
         <div class="cr-filters">
           <div class="cr-filter-row"><span class="cr-filter-label">类型</span>${typeChips}</div>
@@ -957,7 +977,7 @@ async function pageCredits() {
               value="${esc(_creditsLedgerQ)}" aria-label="搜索流水"></div>
         </div>
         <div class="table-wrap"><table>
-          <thead><tr><th>时间</th><th>账号</th><th>说明</th><th>类型</th><th>变动</th><th>余额</th></tr></thead>
+          <thead><tr><th>时间</th><th>账号</th><th>说明</th><th>类型</th><th>变动</th><th title="本地流水累计的余额（不是平台实时余额）；导出 CSV 列名：变动后余额(本地流水累计)">变动后余额(本地流水累计)</th></tr></thead>
           <tbody>${ledgerBody}</tbody>
         </table></div>
         <div class="cr-ledger-foot">

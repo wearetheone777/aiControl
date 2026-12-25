@@ -17,7 +17,7 @@ async function openTrash() {
     <div class="table-wrap"><table><thead><tr><th>账号</th><th>删除时间</th><th>可恢复</th><th></th></tr></thead>
     <tbody>${rows || '<tr><td colspan="4" class="muted" style="text-align:center;padding:18px">回收站是空的</td></tr>'}</tbody></table></div></div>
     <p class="hint">删除的账号保留 30 天，到期后自动彻底删除。恢复会回到删除前的状态；彻底删除会连带签到记录与积分流水，不可恢复。</p>
-    ${items.length ? `<div class="form-foot"><button class="btn ghost danger" data-act="trash-purge-all">${Icon('x', 13)}清空回收站</button>
+    ${items.length ? `<div class="form-foot"><button class="btn ghost danger" data-act="trash-purge-all" data-trash-count="${items.length}">${Icon('x', 13)}清空回收站</button>
       <button class="btn" data-act="close-modal">关闭</button></div>` : ''}`, true);
 }
 const TIER_SHORT = { B: '待实装', C: '需浏览器 / GUI', D: '待验证', none: '无签到机制' };
@@ -59,7 +59,7 @@ function checkinResultSection(recs) {
       <td>${tag(r.result)}${r.attempts > 1 ? `<span class="muted" title="当天第 ${r.attempts} 次运行"> ×${r.attempts}</span>` : ''}</td>
       <td class="${g > 0 ? 'pos' : 'muted'}">${g > 0 ? '+' + g : '—'}</td>
       <td class="num muted">${r.points_before}<span class="arrow">${Icon('arrow', 12)}</span><b class="after">${r.points_after}</b><span class="ck-delta ${diff > 0 ? 'pos' : diff < 0 ? 'neg' : 'muted'}">${diffText}</span></td>
-      <td class="wrap ck-reason" data-i18n-skip>${esc(d.message || '—')}</td>
+      <td class="wrap ck-reason" data-i18n-skip>${d.message ? `<span class="clamp2" title="${esc(d.message)}">${esc(d.message)}</span>` : '—'}</td>
       <td>${channelChip(r.channel, d)}</td>
     </tr>`;
   }).join('');
@@ -188,7 +188,11 @@ function bpRow(a, state, r) {
 // 走 /api/checkins/run-stream：每完成一个账号推一条，边跑边出结果，不用等全部跑完。
 // ids 省略 = 全部启用的账号（顶栏「立即签到」用）。点「停止」或关掉弹窗就不再跑后面的账号
 // （正在跑的那个会跑完）；结束后刷新当前页的今日状态
+let _batchStreamActive = false;    // 批量签到流进行中：双击入口/重复触发会重开弹窗并中断上一条流，这里直接拦截
 async function batchCheckinStream(ids, label = '批量签到') {
+  if (_batchStreamActive) return toast('批量签到正在进行中，请等这一批跑完', 'err');
+  _batchStreamActive = true;
+  try {
   const view = openProgress({
     title: label, label, row: bpRow,
     hint: '逐个账号签到，账号之间按「错峰」设置等待',
@@ -213,6 +217,7 @@ async function batchCheckinStream(ids, label = '批量签到') {
       });
     }
   });
+  } finally { _batchStreamActive = false; }
 }
 
 async function pageAccounts() {
@@ -237,9 +242,9 @@ async function pageAccounts() {
     const tier = a.real || !TIER_SHORT[a.tier] ? '' : ` · ${TIER_SHORT[a.tier]}`;
     // 指定过通道的账号在名字下面标出来：经客户端签的用的是客户端里当前登录的账号，和凭据无关
     const via = a.channel ? `<small>经${esc(CHANNEL_NAME[a.channel] || a.channel)}</small>` : '';
-    // 分组 / 标签 / 账号名是用户自己起的名字：英文界面下也不翻译（data-i18n-skip）
-    const grp = a.group_name ? `<span class="chip" data-i18n-skip title="分组">${esc(a.group_name)}</span> ` : '';
-    const tg = (a.tags || []).map(t => `<span class="chip" data-i18n-skip title="标签">${esc(t)}</span> `).join('');
+    // 分组 / 标签 / 账号名是用户自己起的名字：英文界面下也不翻译（data-i18n-skip）；title 写全名，截断后悬停可看
+    const grp = a.group_name ? `<span class="chip" data-i18n-skip title="分组：${esc(a.group_name)}">${esc(a.group_name)}</span> ` : '';
+    const tg = (a.tags || []).map(t => `<span class="chip" data-i18n-skip title="标签：${esc(t)}">${esc(t)}</span> `).join('');
     const meta = (grp || tg) ? `<small class="acct-meta">${grp}${tg}</small>` : '';
     const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
     const person = `${a.username ? '<span class="acct-uname">@' + esc(a.username) + '</span> · ' : ''}${esc(a.platform_name || a.platform)}${esc(tier)}`;
@@ -756,11 +761,11 @@ async function openCredentialEditor(id) {
   const p = _platforms.find(x => x.key === a.platform);
   const other = canUseHost() ? `，或者用浏览器登录${capOK('local_import') ? ' / 本机客户端导入' : ''}覆盖` : '';
   openModal(`更新凭据 · ${a.alias}`, `
-    <p class="hint">已保存的凭据不会回显：在下面重新填写${other}。</p>
+    <p class="hint">已保存的凭据不会回显：在下面重新填写${other}。保存会覆盖该账号已保存的凭据。</p>
     ${loginOptionsBox(p, a.id)}
     <div class="form-grid" id="add-cred">${credentialFields(p)}</div>
     <div class="form-foot stick"><button class="btn" data-act="close-modal">取消</button>
-      <button class="btn primary" data-act="save-credential" data-id="${a.id}" data-platform="${esc(a.platform)}">${Icon('check', 14)}保存并测试</button></div>`);
+      <button class="btn primary" data-act="save-credential" data-id="${a.id}" data-alias="${esc(a.alias)}" data-platform="${esc(a.platform)}">${Icon('check', 14)}保存并测试</button></div>`);
 }
 
 async function probeAccount(id) {
@@ -797,6 +802,7 @@ async function scanLocal(btn) {
 async function importLocal(btn) {
   const platform = btn.closest('.local-import').dataset.platform;
   const target = btn.dataset.target;
+  if (target && !confirm(`用本机客户端当前登录态覆盖账号 #${target} 已保存的凭据？原凭据会被替换且无法找回。`)) return;
   const body = { platform, source: btn.dataset.source, ...(target ? { account_id: target } : {}) };
   try {
     await withLoading(btn, () => API.importLocal(body));
@@ -847,6 +853,7 @@ async function scanBrowserImport(btn) {
 
 async function importBrowserAccount(btn) {
   const target = btn.dataset.target || btn.dataset.account || '';
+  if (target && !confirm(`用本机浏览器登录态覆盖账号 #${target} 已保存的凭据？原凭据会被替换且无法找回。`)) return;
   const body = { profile_id: btn.dataset.id, edition: btn.dataset.edition || '' };
   if (target) body.account_id = +target;
   try {
@@ -1104,6 +1111,9 @@ async function saveCredential(btn) {
   catch (err) { return toast(err.message, 'err'); }
   if (!credential) return toast('请填写凭据，或用「从本机客户端导入」', 'err');
   const id = +btn.dataset.id;
+  // 覆盖已有凭据不可找回：先二次确认，取消就不发请求
+  const who = btn.dataset.alias ? `「${btn.dataset.alias}」` : `账号 #${id}`;
+  if (!confirm(`用新填写的凭据覆盖${who}已保存的凭据？原凭据会被替换且无法找回，保存后会立即测试新凭据。`)) return;
   try {
     await withLoading(btn, () => API.updateAccount(id, { credential_ref: credential }));
     closeModal();
