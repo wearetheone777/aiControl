@@ -1015,11 +1015,13 @@ def report_message(now: datetime | None = None) -> dict:
 
     # F22：今天已签账号里最长的连登（1 天不算连登，不出这一行）
     streak = db.one(
-        "SELECT a.alias, r.streak_days FROM checkin_records r JOIN accounts a ON a.id = r.account_id "
+        "SELECT a.alias, r.streak_days, r.detail_json FROM checkin_records r JOIN accounts a ON a.id = r.account_id "
         "WHERE r.checkin_date = ? AND r.result IN ('ok', 'already') AND r.streak_days > 0 "
         "ORDER BY r.streak_days DESC, r.id ASC LIMIT 1", (today,))
     if streak and int(streak["streak_days"] or 0) > 1:
-        lines.append(f"最长连登：{streak['alias']} 连续 {int(streak['streak_days'])} 天")
+        streak_source = (db.loads(streak["detail_json"], {}) or {}).get("streak_source", "")
+        label = "累计打卡" if streak_source == "platform_checkin" else "连续"
+        lines.append(f"最长连登：{streak['alias']} {label} {int(streak['streak_days'])} 天")
 
     # F22：最近一次要跑的任务（有等待补跑的优先说补跑）
     upcoming = []

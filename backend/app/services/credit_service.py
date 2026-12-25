@@ -113,6 +113,44 @@ def latest_balance(account_id: int) -> int | None:
     return _safe_balance(row["balance"]) if row else None
 
 
+def codearts_points_detail(account_id: int, days: int = 30, limit: int = 30) -> dict:
+    """CodeArts 平台真实积分详情（只读回落）：经 balance() 读平台真实余额与当日到期明细。
+
+    CodeArts 适配器没有 points_detail 重写，积分中心此前只显示本地流水。这里在 service 层
+    组装 points / total / used / expiring / expire_at，让账号详情与积分中心显示平台真实值。
+    余额拿不到时如实返回 ok=false，不拿本地流水冒充平台流水。
+    """
+    from . import channel_service
+    try:
+        days = max(1, min(int(days or 30), 365))
+    except (TypeError, ValueError):
+        days = 30
+    try:
+        limit = max(1, min(int(limit or 30), 100))
+    except (TypeError, ValueError):
+        limit = 30
+    row = db.one("SELECT * FROM accounts WHERE id = ? AND status != 'deleted'", (account_id,))
+    if row is None:
+        return {"ok": False, "supported": True, "code": "no_account", "balance": None,
+                "error": "账号不存在", "days": days, "limit": limit}
+    adapter = channel_service.http_adapter(row)
+    result = adapter.balance()
+    fetched = config.now().isoformat(timespec="seconds")
+    if result.result != "ok":
+        return {"ok": False, "supported": True, "code": result.code or result.result,
+                "balance": None, "error": result.message or "CodeArts 余额查询失败",
+                "fetched_at": fetched, "days": days, "limit": limit}
+    detail = result.detail or {}
+    points = int(result.points_after or detail.get("points") or 0)
+    balance = {"points": points,
+               "total": int(detail.get("total") or 0),
+               "used": int(detail.get("used") or 0),
+               "expiring": int(detail.get("expiring") or 0),
+               "expire_at": str(detail.get("expire_at") or "")}
+    return {"ok": True, "supported": True, "days": days, "limit": limit, "fetched_at": fetched,
+            "balance": balance, "balance_source": "codearts_stats", "message": result.message}
+
+
 def _window(days: int) -> list[str]:
     today = config.today()
     return [(today - timedelta(days=back)).isoformat() for back in range(days - 1, -1, -1)]

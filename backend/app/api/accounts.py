@@ -514,6 +514,10 @@ def account_points(request, body: dict):
     if getattr(adapter, "channel", "") == "mock" or adapter.__class__.__name__ == "MockAdapter":
         return {"ok": False, "supported": False,
                 "message": "演示账号没有真实平台积分明细，积分中心显示的是本地记账流水"}
+    # CodeArts 没有 points_detail 重写：走 service 层回落，读平台真实余额与当日到期明细
+    if row["platform"] == "codearts":
+        from ..services import credit_service as credits
+        return credits.codearts_points_detail(account_id, days=days, limit=limit)
     method = getattr(adapter, "points_detail", None)
     if not callable(method):
         return {"ok": False, "supported": False,

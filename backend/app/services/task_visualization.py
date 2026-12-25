@@ -295,6 +295,8 @@ def _xhx_block(days: int) -> dict:
                                      "manual": a.get("manual") or 0, "failed": a.get("failed") or 0,
                                      "total": a.get("total") or 0,
                                      "streak_days": a.get("streak_days") or 0,
+                                     "streak_source": a.get("streak_source") or "",
+                                     "daily_points_streak": a.get("daily_points_streak") or 0,
                                      "last_run": a.get("last_run") or ""},
                          "tasks": today_tasks.get(aid, []), "history": hist,
                          "last_run": _last_run(_latest_task(all_xhx_tasks))})
