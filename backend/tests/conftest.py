@@ -56,6 +56,25 @@ def _reset_expiry_sync_throttle():
 
 
 @pytest.fixture(autouse=True)
+def _reset_process_level_state():
+    """进程级节流 / 持久化幂等状态在每个用例前后清空。
+
+    checkins_api._expire_last 不重置会让 test_api 之后同进程跑的 test_notify 被 60 秒节流挡成 429；
+    动作幂等表现在落库，也要清掉，避免上一个用例的 request_id 在下一个用例里命中缓存。
+    """
+    from app.api import actions as actions_api
+    from app.api import checkins as checkins_api
+
+    def reset():
+        checkins_api._expire_last = 0.0
+        actions_api.clear_idempotency()
+
+    reset()
+    yield
+    reset()
+
+
+@pytest.fixture(autouse=True)
 def _forbid_real_db_path():
     """测试进程绝不允许把 config.DB_PATH 绑到真实账号库 backend/data/aicontrol.db。"""
     from app import config

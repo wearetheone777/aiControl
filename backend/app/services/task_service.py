@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from datetime import datetime, time, timedelta
+from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -45,6 +47,77 @@ _task_locks: dict[int, threading.Lock] = {}
 _locks_guard = threading.Lock()
 # 调度器 reload 与执行线程收尾回写 tasks(last_run / retry_at) 共用同一把状态锁，避免互相覆盖
 _state_lock = threading.RLock()
+
+
+# ------------------------------------------------------------------ 跨进程文件锁
+# 进程内锁（threading）只在单进程内互斥；uvicorn 多 worker、桌面端与命令行实例共用同一个数据目录时，
+# 两个进程各自挂一遍调度器会把同一个任务同时跑两遍。这里用 OS 级排他文件锁做跨进程互斥：
+# 进程活着就一直持有，进程崩溃 / 退出由操作系统自动释放，不会留下死锁文件。
+def _try_os_lock(handle) -> bool:
+    if os.name == "nt":
+        import msvcrt
+        try:
+            handle.seek(0)
+            if handle.read(1) == b"":
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    import fcntl
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _release_os_lock(handle) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def _try_acquire_file_lock(path):
+    """跨进程非阻塞文件锁：拿到返回打开的文件句柄（持有到 _release_file_lock），拿不到返回 None。"""
+    try:
+        handle = open(path, "a+b")
+    except OSError:
+        return None
+    if _try_os_lock(handle):
+        return handle
+    try:
+        handle.close()
+    except OSError:
+        pass
+    return None
+
+
+def _release_file_lock(handle) -> None:
+    if handle is None:
+        return
+    _release_os_lock(handle)
+    try:
+        handle.close()
+    except OSError:
+        pass
+
+
+def _scheduler_leader_lock_path() -> Path:
+    return Path(config.DATA_DIR) / ".scheduler-leader.lock"
+
+
+def _task_file_lock_path(task_id: int) -> Path:
+    return Path(config.DATA_DIR) / f".task-{int(task_id)}.lock"
 
 
 class TaskBusy(RuntimeError):
@@ -374,12 +447,18 @@ def run_task(task_id: int, kind: str = "schedule", step: int = 0, wait: bool = F
     lock = _task_lock(task_id)
     if not lock.acquire(wait):
         raise TaskBusy(task_id)
+    # 同一任务同一时刻只允许一个进程执行（进程内锁 + 跨进程文件锁两层）
+    file_lock = _try_acquire_file_lock(_task_file_lock_path(task_id))
+    if file_lock is None:
+        lock.release()
+        raise TaskBusy(task_id)
     try:
         # 后台调度线程没有请求上下文；按任务自己的 owner 执行，避免跨用户操作账号、
         # 也避免记录落到 owner_id=0 让用户看不到。
         with db.owner_scope(int(task["owner_id"] or 0)):
             return _run(task, kind, step, progress)
     finally:
+        _release_file_lock(file_lock)
         lock.release()
 
 
@@ -589,6 +668,25 @@ class Scheduler:
         self.sched = BackgroundScheduler(timezone=config.TIMEZONE)
         self._running = False
         self._shut_down = False
+        self._leader_handle = None
+
+    def _try_become_leader(self) -> bool:
+        """跨进程主实例选举：拿到 .scheduler-leader.lock 的进程才执行定时 / 补跑触发。
+
+        非主实例照常 start / reload（面板能查到完整作业清单），只是触发时跳过；
+        主实例退出后锁自动释放，下一次触发由最先抢到的进程接管。
+        """
+        if self._leader_handle is not None:
+            return True
+        handle = _try_acquire_file_lock(_scheduler_leader_lock_path())
+        if handle is None:
+            return False
+        self._leader_handle = handle
+        return True
+
+    def _release_leader_lock(self) -> None:
+        handle, self._leader_handle = self._leader_handle, None
+        _release_file_lock(handle)
 
     def start(self):
         with _state_lock:
@@ -602,6 +700,7 @@ class Scheduler:
             recover_interrupted_runs()
             self.sched.start()
             self._running = True
+        self._try_become_leader()
 
     def shutdown(self):
         with _state_lock:
@@ -609,6 +708,7 @@ class Scheduler:
                 self.sched.shutdown(wait=False)
                 self._running = False
                 self._shut_down = True
+        self._release_leader_lock()
 
     def running(self) -> bool:
         """调度器是否已启动（加锁只读；接口层不再触碰 _running）。"""
@@ -852,8 +952,11 @@ class Scheduler:
                     pass    # 本来就没有待执行的补跑
 
     def catch_up(self) -> list[int]:
-        """启动时补跑错过的任务（在调度线程里立即执行，不阻塞启动）。"""
+        """启动时补跑错过的任务（在调度线程里立即执行，不阻塞启动）。只有主实例才补跑。"""
         if not self._running:
+            return []
+        if not self._try_become_leader():
+            runlog.info("scheduler", "本进程不是调度主实例，跳过启动补跑")
             return []
         due = missed_tasks()
         for task_id in due:
@@ -864,6 +967,9 @@ class Scheduler:
     def _job(self, task_id: int):
         task = db.one("SELECT enabled, name FROM tasks WHERE id = ?", (task_id,))
         if task and task["enabled"]:
+            if not self._try_become_leader():
+                runlog.info("task", f"任务「{task['name']}」本次定时触发由其他实例执行，跳过")
+                return
             try:
                 run_task(task_id, wait=False)
             except TaskBusy:
@@ -873,6 +979,9 @@ class Scheduler:
     def _retry_job(self, task_id: int):
         task = db.one("SELECT enabled, retry_step, name FROM tasks WHERE id = ?", (task_id,))
         if task and task["enabled"]:
+            if not self._try_become_leader():
+                runlog.info("task", f"任务「{task['name']}」本次补跑触发由其他实例执行，跳过")
+                return
             try:
                 run_task(task_id, kind="retry", step=task["retry_step"] or 1, wait=False)
             except TaskBusy:
