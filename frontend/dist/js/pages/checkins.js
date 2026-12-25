@@ -144,7 +144,13 @@ function ckReason(x) {
   const messages = [];
   if (x.message) messages.push(x.message);
   for (const item of (x.failed || [])) if (item && !messages.includes(item)) messages.push(item);
-  if (!messages.length && !x.retry_at) return '';
+  // 签到之后顺手抽的每日免费抽奖：单独一行，和签到状态消息分开看
+  const lot = x.detail && x.detail.lottery;
+  const lotLine = lot && lot.result
+    ? `<div class="ck-reason-line ck-lottery-line"><span class="ck-reason-label">抽奖</span>
+      <span class="ck-reason-text">${esc(lot.message || '')}${lot.won_points > 0 ? `（+${ckN(lot.won_points)} 积分）` : ''}</span></div>`
+    : '';
+  if (!messages.length && !x.retry_at && !lotLine) return '';
   const bad = x.state === 'failed';
   const retry = x.retry_at
     ? `<div class="ck-retry-line">${Icon('refresh', 12)}<span>下次重试</span><b>${esc(fmtDT(x.retry_at))}</b></div>` : '';
@@ -154,6 +160,7 @@ function ckReason(x) {
       ${messages.length ? `<span class="ck-reason-text">${esc(messages[0])}</span>` : ''}
     </div>
     ${messages.slice(1).map(m => `<div class="ck-reason-extra">${esc(m)}</div>`).join('')}
+    ${lotLine}
     ${retry}
   </div>`;
 }
@@ -167,6 +174,9 @@ function ckDetails(x) {
     ['started_at', x.started_at || '—'], ['finished_at', x.finished_at || '—'],
     ['streak_days', x.streak_days], ['streak_source', x.streak_source || '—'],
     ['retry_after', x.retry_after], ['checkin_after', x.checkin_after || '—'],
+    ['lottery', (x.detail && x.detail.lottery)
+      ? `${x.detail.lottery.result || '—'}${x.detail.lottery.won_points ? ' +' + x.detail.lottery.won_points : ''}${x.detail.lottery.message ? '：' + x.detail.lottery.message : ''}`
+      : '—'],
   ];
   let raw = '';
   try { raw = JSON.stringify(x.detail || {}, null, 2); } catch (_) { raw = String(x.detail || ''); }

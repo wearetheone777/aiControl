@@ -1184,6 +1184,7 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 .ck-reason-label{font-size:11px;font-weight:600;color:var(--text-3);flex:none}
 .ck-reason-bad .ck-reason-label{color:var(--danger)}
 .ck-reason-text{word-break:break-word;min-width:0}
+.ck-lottery-line .ck-reason-text{color:var(--accent)}
 .ck-reason-extra{color:var(--text-2);font-size:12px;word-break:break-word}
 .ck-detail{margin-top:9px;font-size:12px}
 .ck-detail summary{cursor:pointer;color:var(--text-2);user-select:none;width:fit-content}

@@ -20,7 +20,7 @@ from datetime import datetime, time, timedelta
 from .. import config, db
 from ..adapters import registry
 from ..adapters.base import (GROWTH_ITEMS, OK_RESULTS, SETTLED_RESULTS, TERMINAL_RESULTS, UNSUPPORTED,
-                             AdapterResult)
+                             WRITE_UNKNOWN_CODE, AdapterResult)
 from ..adapters.factory import REAL_ADAPTERS
 from . import channel_service, runlog
 from . import checkin_service as cs
@@ -294,6 +294,11 @@ def _lottery(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict]:
         target, name = str(lot["id"]), f"{lot['name']}（#{lot['id']}）"
         row = rows.get(target)
         if row and row["result"] in SETTLED_RESULTS and not force:
+            units.append(_from_record(a, row, skipped=True))
+            continue
+        if row and not force and row["result"] == "failed" and str(row["code"] or "") == WRITE_UNKNOWN_CODE:
+            # 抽奖写请求发出去了但没拿到可确认结果（超时 / 5xx）：可能已经抽掉了，免费次数不能
+            # 耗在重试上。沿用 NO_RETRY_CODES 的口径——当天不再自动重发，记录原样保留。
             units.append(_from_record(a, row, skipped=True))
             continue
         r = cs.run_lottery(a["id"], lot)

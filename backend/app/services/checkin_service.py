@@ -224,8 +224,88 @@ def run_checkin(account_id: int) -> dict:
                     qoder_rotation.record(account_id, out)
                 except Exception:
                     pass              # 轮换记录是附加信息，失败不影响签到结论
-            return out
+            return _with_daily_lottery(account_id, out)
 
+
+# 跟着每日签到自动跑的免费抽奖：只收「平台托管次数、抽一次不花本地积分」的平台。
+# 本地奖池（cost_points > 0）不在白名单里——自动抽就等于替用户花积分。
+DAILY_FREE_LOTTERY_PLATFORMS = ("badazi",)
+
+
+def _lottery_summary(units: list[dict]) -> dict:
+    """把 runner 的抽奖动作结果压成签到明细里那一行（结果 / 中奖分 / 奖品 / 跳过数）。"""
+    live = [unit for unit in units if not unit.get("skipped")]
+    drawn = [unit for unit in live if unit.get("result") == "ok"]
+    won = sum(int(unit.get("gained_points") or 0) for unit in units)
+    if not live:
+        # 当天已经有记录：抽成功的报「跳过」，失败 / 结果未知的原样报出来（并注明不再重发）
+        waiting = [unit for unit in units if unit.get("result") not in ("ok", "already")]
+        if waiting:
+            result = str(waiting[0].get("result") or "failed")
+            message = "；".join(str(unit.get("message") or "") for unit in waiting)
+        else:
+            result, message = "skipped", "今天已经抽过，跳过"
+    elif drawn:
+        result = "ok" if len(drawn) == len(live) else "partial"
+        message = "；".join(str(unit.get("message") or "") for unit in drawn)
+    else:
+        result = str(live[0].get("result") or "failed")
+        message = "；".join(str(unit.get("message") or "") for unit in live)
+    prize = ""
+    if drawn:
+        detail = drawn[0].get("detail")
+        prize = str(detail.get("prize") or "") if isinstance(detail, dict) else ""
+    return {"result": result, "message": runlog.redact(message), "won_points": won,
+            "draws": len(drawn), "skipped": len(units) - len(live),
+            "failed": sum(1 for unit in live if unit.get("result") != "ok"), "prize": prize,
+            "targets": [{"lottery_id": unit.get("target"), "result": unit.get("result"),
+                          "won_points": int(unit.get("gained_points") or 0),
+                          "message": runlog.redact(str(unit.get("message") or ""))} for unit in units]}
+
+
+def daily_free_lottery(account_id: int, platform: str) -> dict | None:
+    """签到之后的每日免费抽奖：直接复用 runner 的 lottery 动作（同一个幂等键、同一套记账）。
+
+    不需要抽的时候返回 None，什么都不写：平台不在白名单、dry_run、该平台没有启用中的抽奖活动。
+    抽奖失败只回到摘要里，绝不抛出——签到结论由签到自己决定。
+    """
+    if platform not in DAILY_FREE_LOTTERY_PLATFORMS or config.DRY_RUN:
+        return None
+    if db.one("SELECT 1 FROM lotteries WHERE platform = ? AND enabled = 1 LIMIT 1", (platform,)) is None:
+        return None
+    from . import runner                       # 延迟导入：runner 依赖本模块
+    try:
+        units = runner.run_action(account_id, "lottery")
+    except Exception as e:                     # noqa: BLE001 - 抽奖是附加步骤，任何异常都不许冒到签到
+        return {"result": "failed", "message": runlog.redact(f"{type(e).__name__}: {e}"),
+                "won_points": 0, "draws": 0, "skipped": 0, "failed": 1, "prize": "", "targets": []}
+    return _lottery_summary(list(units or []))
+
+
+def _with_daily_lottery(account_id: int, out: dict) -> dict:
+    """签到收尾：签上了（ok / already）就顺手把当天的免费抽奖抽掉。
+
+    只写两处：返回值里的 lottery 摘要，和当天签到记录 detail_json 的同名字段。
+    签到自己的 result / gained_points / points_before / points_after / message 一律不动，
+    抽奖的失败也不进 detail.failed —— 抽奖与签到分别归类，抽奖失败不许把签到弄成失败。
+    """
+    if out.get("result") not in ("ok", "already"):
+        return out
+    summary = daily_free_lottery(account_id, str(out.get("platform") or ""))
+    if summary is None:
+        return out
+    out["lottery"] = summary
+    try:
+        rec = db.one("SELECT id, detail_json FROM checkin_records WHERE account_id = ? AND checkin_date = ?",
+                     (account_id, config.today().isoformat()))
+        if rec is not None:
+            detail = db.loads(rec["detail_json"], {}) or {}
+            detail["lottery"] = summary
+            db.update("checkin_records", rec["id"],
+                      {"detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False)})
+    except Exception as e:                     # noqa: BLE001 - 明细写失败不影响签到结论
+        runlog.exception("task", f"签到明细写入抽奖结果失败：{type(e).__name__}: {e}")
+    return out
 
 def _run_checkin(account_id: int) -> dict:
     a = get_account(account_id)
@@ -790,20 +870,25 @@ def run_lottery(account_id: int, lottery) -> dict:
                 "points_before": before, "detail": res.detail}
     prize = res.detail.get("prize", res.message)
     gain = int(res.gained_points or 0)
-    if managed and res.points_after:
-        after = res.points_after
-    else:
-        after = before - cost + gain
+    reported = res.points_after if (managed and res.points_after) else None
+    after = reported if reported is not None else before - cost + gain
     if not config.DRY_RUN:
+        # 「抽奖」这一条只算抽到的分：平台回读余额里可能夹着别的原因造成的变化（例如当天另发的
+        # 每日登录积分），把它算成抽奖收益会让这一条对不上——多出来的部分单独记一条 adjust，
+        # 流水链末尾仍然等于平台真实余额（口径同 runner._save）。
+        booked = after - before if reported is None else gain
         # 抽奖是「某个账号的一次动作」：积分流水与中奖记录都归账号属主。两个调用入口都错得不一样——
         # runner 的调度线程没有 owner 作用域（原生 INSERT 落 owner_id=0），api/lottery 的管理员会话
         # owner=None 只会把行写给管理员自己。所以写阶段按账号逐次绑定，行数不变、只改归属。
         with account_write_scope(a):
             with db.tx() as c:
-                now = db.now()
-                c.execute(_LEDGER_SQL, (account_id, now, after - before, after, "lottery",
-                                        f"lottery:{lottery['id']}:{account_id}:{time.time_ns()}",
+                now, stamp = db.now(), time.time_ns()
+                c.execute(_LEDGER_SQL, (account_id, now, booked, before + booked, "lottery",
+                                        f"lottery:{lottery['id']}:{account_id}:{stamp}",
                                         f"{lottery['name']}->{prize}"))
+                if reported is not None and reported != before + booked:
+                    c.execute(_LEDGER_SQL, (account_id, now, reported - before - booked, reported, "adjust",
+                                            f"lottery-adjust:{lottery['id']}:{account_id}:{stamp}", "余额校准"))
                 c.execute("INSERT INTO lottery_records (lottery_id, account_id, ts, cost_points, won_points, prize) "
                           "VALUES (?,?,?,?,?,?)",
                           (lottery["id"], account_id, now, cost, gain, prize))
