@@ -27,7 +27,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from .. import config
-from .base import AdapterResult
+from .base import AdapterResult, write_result_unknown
 from .credentials import CredentialError, timestamp
 from .http import NETWORK_RETRY_AFTER, HttpAdapter, NetworkError, Reply
 from .local import cookie_header, doubao_internal_username
@@ -508,11 +508,24 @@ class DoubaoAdapter(HttpAdapter):
             if writes >= max_writes:
                 failures.append(f"已达本次写请求上限（{max_writes}），其余任务奖励没领")
                 break
-            reply = self._post(CLAIM_PATH, {"task_id": task["task_id"]})
+            task_id = task["task_id"]
+            try:
+                reply = self._post(CLAIM_PATH, {"task_id": task_id})
+            except NetworkError as e:
+                # 领奖是多步写流程：这一步结果未知就停手，不拿后面的任务接着写（口径 S3 + S4）
+                return write_result_unknown("豆包任务领奖", writes=writes + 1,
+                                            detail={"task_id": task_id, "claimed": list(notes),
+                                                    "network_error": str(e)[:120]})
             writes += 1
             if _auth_lost(reply):
                 return AdapterResult(result="no_session", session_valid=False, code=_label(reply), writes=writes,
                                      message=f"登录态已失效（领奖返回 {_label(reply)}），请重新登录豆包网页版后更新 Cookie")
+            if reply.status >= 500:
+                # 服务端 5xx：平台可能已经领了，只是响应丢了。结果未知，停止后续领取，当天不自动重发
+                return write_result_unknown("豆包任务领奖", writes=writes,
+                                            detail={"task_id": task_id, "claimed": list(notes),
+                                                    "http_status": reply.status},
+                                            reason=f"HTTP {reply.status}")
             if _ok(reply):
                 gained += task["reward"]
                 notes.append(f"「{task['title']}」+{task['reward']} 积分" if task["reward"] else f"「{task['title']}」已领取")

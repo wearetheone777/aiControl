@@ -155,10 +155,15 @@ def _claim_receipt(body) -> tuple[bool, str]:
     return False, message or "平台未回执到账状态，不能算签到成功"
 
 
-def _idempotent_key(uid: str, stamp_ms: int) -> str:
-    """领取幂等键。IAM uid 里带冒号（iam::xxx:user:yyy），直接拼进 idempotentKey
-    会被平台判参数非法（HTTP 400 / PROMPTCENTER.00000001）；改用摘要。"""
-    seed = hashlib.sha1(f"{uid}|{stamp_ms}".encode("utf-8")).hexdigest()[:16]
+def _idempotent_key(uid: str, stamp_ms: int, campaign: str = "") -> str:
+    """领取幂等键：按「账号 + 日期 + 活动」稳定派生（口径 S5）。
+
+    IAM uid 里带冒号（iam::xxx:user:yyy），直接拼进 idempotentKey 会被平台判参数非法
+    （HTTP 400 / PROMPTCENTER.00000001）；改用摘要。活动必须进种子：漏了它，同一天两个
+    不同活动会派生出同一个键，平台按 idempotentKey 去重时第二个领取被当成重复请求。
+    同一活动 + 同一天 + 同一账号的结果稳定，跨轮补跑 / 401 后重放都复用同一个键。
+    """
+    seed = hashlib.sha1(f"{uid}|{stamp_ms}|{campaign}".encode("utf-8")).hexdigest()[:16]
     return f"claim_{seed}"
 
 
@@ -551,7 +556,7 @@ class CodeArtsAdapter(HttpAdapter):
                 # 幂等键按「账号 + 当天 + 活动」稳定：同一请求 401 刷新重试、跨轮重放都复用同一个 key，
                 # 平台凭它去重（不能把毫秒时间戳拼进去，否则每次自动补跑都变成新请求）
                 body = {"campaignId": cid, "channel": "IDE",
-                        "idempotentKey": _idempotent_key(uid, int(time.strftime("%Y%m%d")))}
+                        "idempotentKey": _idempotent_key(uid, int(time.strftime("%Y%m%d")), cid)}
                 try:
                     reply = self._request_signed("POST", OPS_CLAIM_PATH, body=body)
                 except NetworkError as e:
