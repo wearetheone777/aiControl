@@ -525,10 +525,11 @@ async function expRescan(btn) {
       // 先把 WorkBuddy 逐包「平台奖励积分」的精确到期 / 来源标签同步进来（失败不拦着后面的过期检查）
       try { await API.expirySync(); } catch (_) {}
       const r = await API.expireCheck(false);
-      if (r && r.ok) toast('已重新扫描到期积分');
-      else toast('扫描失败', 'err');
-      await expRefresh();
-    } catch (err) { toast(err.message, 'err'); }
+      if (r && r.ok) { toast('已重新扫描到期积分'); await expRefresh(); return; }
+      // 失败要带后端给的原因，不能只写「扫描失败」；没给原因也要说清
+      const why = (r && (r.message || r.error)) || '后端未返回失败原因';
+      toast('扫描失败：' + why, 'err');
+    } catch (err) { toast('扫描失败：' + ((err && err.message) || '请求异常'), 'err'); }
   });
 }
 

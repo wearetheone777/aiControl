@@ -413,7 +413,17 @@ async function runTaskStream(id, name = '') {
 
 // ---------------------------------------------------------------- 执行日志
 async function openTaskLogs(id) {
-  const [runs, tasks] = await Promise.all([API.taskRuns(id), API.tasks()]);
+  // 先上加载态，失败给错误态 + 带原因 toast，别静默无反应
+  openModal('执行日志', `<div class="empty"><span class="spinner"></span><div>正在读取执行日志…</div></div>`, true);
+  let runs, tasks;
+  try {
+    [runs, tasks] = await Promise.all([API.taskRuns(id), API.tasks()]);
+  } catch (err) {
+    const why = (err && err.message) || '未知错误';
+    openModal('执行日志', emptyBlock('执行日志加载失败：' + why, 'alert'), true);
+    toast('打开执行日志失败：' + why, 'err');
+    return;
+  }
   const task = tasks.find(t => t.id === id);
   const body = runs.length ? runs.map((r, i) => {
     const secs = r.finished_at ? ((new Date(r.finished_at) - new Date(r.started_at)) / 1000).toFixed(1) : '—';

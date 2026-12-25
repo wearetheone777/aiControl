@@ -250,7 +250,7 @@ async function pageAccounts() {
     const b = acctBits(a);
     return `<tr>
       <td><input class="acct-check" type="checkbox" data-acct-check="${a.id}"${_acctSel.has(a.id) ? ' checked' : ''} aria-label="选择 ${esc(a.alias)}"></td>
-      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b data-i18n-skip>${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div></div></td>
+      <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b data-i18n-skip title="${esc(a.alias)}">${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div></div></td>
       <td>${b.status}</td>
       <td>${a.today_gained > 0 ? `<span class="pos">+${a.today_gained}</span>` : '<span class="muted">—</span>'}</td>
       <td class="num muted">${fmtNum(a.points_before)}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${fmtNum(a.points_after)}</b></td>
@@ -265,7 +265,7 @@ async function pageAccounts() {
       <div class="acct-card-h">
         <input class="acct-check" type="checkbox" data-acct-check="${a.id}"${_acctSel.has(a.id) ? ' checked' : ''} aria-label="选择 ${esc(a.alias)}">
         ${avatar(a.alias, a.platform)}
-        <div class="acct-card-name"><b data-i18n-skip>${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div>
+        <div class="acct-card-name"><b data-i18n-skip title="${esc(a.alias)}">${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div>
       </div>
       <div>${b.status}</div>
       <div class="acct-card-stats">
@@ -331,12 +331,23 @@ function streakText(a) {
 }
 
 async function openAccountDetail(id) {
+  // 点开先给加载态：要串 8 个接口，慢的时候别让用户以为点了没反应；失败给错误态 + 带原因 toast
+  openModal('账号详情', `<div class="empty"><span class="spinner"></span><div>正在读取账号详情…</div></div>`, true);
   // 平台实时积分要打平台接口、可能很慢：单独发起，不挡首屏——弹窗先用本地数据画出来（含最近签到结果），
   // 实时积分回来后再补摘要和「平台真实积分」那一段
   const realPointsPromise = API.accountPoints(id, 30).catch(() => null);
-  const [accts, recs, actions, catalog, proxies, campaigns, invites, community] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null), API.accountCommunity(id).catch(() => null)]);
+  let accts, recs, actions, catalog, proxies, campaigns, invites, community;
+  try {
+    [accts, recs, actions, catalog, proxies, campaigns, invites, community] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null), API.accountCommunity(id).catch(() => null)]);
+  } catch (err) {
+    realPointsPromise.catch(() => {});
+    const why = (err && err.message) || '未知错误';
+    openModal('账号详情', emptyBlock('账号详情加载失败：' + why, 'alert'), true);
+    toast('打开账号详情失败：' + why, 'err');
+    return;
+  }
   const a = accts.find(x => x.id === id);
-  if (!a) { realPointsPromise.catch(() => {}); return toast('账号不存在', 'err'); }
+  if (!a) { realPointsPromise.catch(() => {}); closeModal(); return toast('账号不存在', 'err'); }
   const rows = recs.map(r => {
     const detail = r.detail_json || {};
     // 经客户端通道的日子标出通道，并给一个看留证截图的入口

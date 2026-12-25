@@ -3,22 +3,26 @@ const TODO_ICON = { no_session: 'user', restricted: 'alert', not_run: 'tasks', c
   retry_pending: 'clock', expire: 'coins', cred_expiring: 'refresh', no_channel: 'bell' };
 
 async function pageDashboard() {
+  // 待办 / 余额趋势失败要单独记下来：失败不能被当成「一切正常」或「还没有快照」的空态
+  let todosErr = '', trendErr = '';
+  const errMsg = err => (err && err.message) || '请求失败';
   const [d, todos, trend] = await Promise.all([
-    API.dashboard(), API.todos().catch(() => ({ items: [], count: 0, issues: 0 })),
-    API.creditTrend(null, 14).catch(() => null)]);
+    API.dashboard(),
+    API.todos().catch(err => { todosErr = errMsg(err); return { items: [], count: 0, issues: 0 }; }),
+    API.creditTrend(null, 14).catch(err => { trendErr = errMsg(err); return null; })]);
   const t = d.today, e = d.expiring;
   const items = e.items || [];
   const expRows = items.length ? items.map(x => `
     <div class="row">
       ${avatar(x.alias, String(x.account_id))}
-      <div class="row-main"><b>${esc(x.alias)}</b><small>${esc(x.expire_at)} 过期${x.estimated ? '（按平台规则估算）' : ''}</small></div>
+      <div class="row-main"><b title="${esc(x.alias)}">${esc(x.alias)}</b><small>${esc(x.expire_at)} 过期${x.estimated ? '（按平台规则估算）' : ''}</small></div>
       <span class="pts${x.days_left <= 3 ? ' danger' : ''}">${x.points}<small>积分</small></span>
       ${tag(x.level, x.days_left + ' 天后')}
     </div>`).join('') : emptyBlock('暂无即将过期的积分', 'check');
   const more = e.count > items.length
     ? `<div class="hint" style="text-align:center;padding-top:10px">还有 ${e.count - items.length} 项，见积分中心</div>` : '';
 
-  const todoRows = (todos.items || []).length ? todos.items.map(x => `
+  const todoRows = todosErr ? emptyBlock('待办加载失败：' + todosErr, 'alert') : (todos.items || []).length ? todos.items.map(x => `
     <div class="row todo ${x.level}">
       ${Icon(TODO_ICON[x.key] || 'bell', 15)}
       <div class="row-main"><b>${esc(x.title)}</b><small>${esc(x.detail)}</small></div>
@@ -29,7 +33,7 @@ async function pageDashboard() {
 
   const balancePoints = (trend?.points || []).map(p => ({ label: p.date.slice(5), value: p.balance, observed: p.observed }));
   const change = trend?.change;
-  const balanceCard = trend && !trend.empty ? `
+  const balanceCard = trendErr ? emptyBlock('余额趋势加载失败：' + trendErr, 'alert') : trend && !trend.empty ? `
     <div class="chart" id="balance-chart"></div>
     <p class="hint">余额取平台回读到的真实值，${trend.coverage.observed}/${trend.coverage.days} 天有快照${trend.coverage.observed === trend.coverage.days ? '' : '，其余沿用上一次（图上空心点）'}。
       ${change ? `两周内${change > 0 ? '多了 ' + change : '少了 ' + Math.abs(change)} 分。` : ''}</p>`
@@ -41,8 +45,8 @@ async function pageDashboard() {
         ${statCard('账号总数', 'user', '', d.accounts.total, `启用中 ${d.accounts.active}`)}
         ${statCard('今日签到成功', 'tasks', 'ok', t.success, `已签到 ${t.already} · 失败 ${t.failed}`)}
         ${statCard('今日获得积分', 'coins', 'accent', '+' + fmtInt(t.gained_points, '0'), `流水累计 ${t.ledger_points}`)}
-        ${statCard('待处理', 'alert', todos.count ? 'warn' : 'ok', todos.count,
-          todos.count ? `共 ${todos.issues} 件事 · 7 天内过期 ${e.points_7d} 分` : '一切正常')}
+        ${statCard('待处理', 'alert', todosErr ? 'warn' : (todos.count ? 'warn' : 'ok'), todosErr ? '—' : todos.count,
+          todosErr ? esc('待办读取失败：' + todosErr) : (todos.count ? `共 ${todos.issues} 件事 · 7 天内过期 ${e.points_7d} 分` : '一切正常'), !!todosErr)}
       </div>` : '';
   const trendCard = `<div class="card">
           <div class="card-h"><span class="card-title">近 7 日签到趋势</span><span class="card-hint">成功次数</span></div>
