@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -141,21 +142,58 @@ def generate(label: str, kind: str = "sub", daily_limit: int = 0, allow_accounts
     return db.insert("gateway_keys", row), key
 
 
-def public(row) -> dict:
-    return {"id": row["id"], "label": row["label"], "kind": row["kind"], "hint": row["key_hint"],
-            "enabled": bool(row["enabled"]), "daily_limit": int(row["daily_limit"] or 0),
-            "allow_accounts": db.loads(row["allow_accounts"], []),
-            "models": db.loads(_column(row, "models", "[]"), []),
-            "pool_scope": db.loads(_column(row, "pool_scope", "[]"), []),
-            "expires_at": _column(row, "expires_at", None),
-            "expired": _is_expired(row),
-            "total_limit": int(_column(row, "total_limit", 0) or 0),
-            "created_at": db.iso(row["created_at"]), "last_used": db.iso(row["last_used"]),
-            "master": row["kind"] == MASTER}
+def _owner_names() -> dict[int, str]:
+    """owner_id → 用户名。一次取全表给列表用，避免每行一次查询。
+
+    用户表不是 OWNED_TABLES 成员，作用域内查询不会被改写成只查自己；取不到（极老库 / 手工建的库
+    没有 users 表）就返回空映射——归属解析不出来按「归属缺失」处理，不让整张 Key 列表跟着 500。
+    """
+    try:
+        rows = db.all("SELECT id, username FROM users")
+    except sqlite3.Error:
+        return {}
+    return {int(r["id"]): str(r["username"] or "") for r in rows}
+
+
+def _owner_of(row, owners: dict[int, str] | None = None) -> tuple[int, str | None]:
+    """行上的 owner_id 与解析到的用户名；解析不到名字即为归属缺失（owner_id = 0 或指向已删用户）。"""
+    try:
+        owner_id = int(_column(row, "owner_id", 0) or 0)
+    except (TypeError, ValueError):
+        owner_id = 0
+    names = owners if owners is not None else _owner_names()
+    return owner_id, (names.get(owner_id) or None)
+
+
+def public(row, owners: dict[int, str] | None = None) -> dict:
+    """面板 / 接口输出的 Key 视图。
+
+    多用户下追加归属三字段（owner_id / owner_name / owner_missing）：管理员要能看出每条 Key 属于谁、
+    哪条 Key 归属缺失（这类 Key 走网关一律 403 missing_owner，面板不能让它看起来像正常的）。
+    单用户下 owner_id = 0 是唯一合法归属，不加任何字段——既有前端读到的键集合保持不变。
+    """
+    out = {"id": row["id"], "label": row["label"], "kind": row["kind"], "hint": row["key_hint"],
+           "enabled": bool(row["enabled"]), "daily_limit": int(row["daily_limit"] or 0),
+           "allow_accounts": db.loads(row["allow_accounts"], []),
+           "models": db.loads(_column(row, "models", "[]"), []),
+           "pool_scope": db.loads(_column(row, "pool_scope", "[]"), []),
+           "expires_at": _column(row, "expires_at", None),
+           "expired": _is_expired(row),
+           "total_limit": int(_column(row, "total_limit", 0) or 0),
+           "created_at": db.iso(row["created_at"]), "last_used": db.iso(row["last_used"]),
+           "master": row["kind"] == MASTER}
+    if config.AUTH_MODE == "multi":
+        owner_id, owner_name = _owner_of(row, owners)
+        out["owner_id"] = owner_id
+        out["owner_name"] = owner_name
+        out["owner_missing"] = owner_name is None
+    return out
 
 
 def list_keys() -> list[dict]:
-    return [public(r) for r in db.all("SELECT * FROM gateway_keys ORDER BY id")]
+    rows = db.all("SELECT * FROM gateway_keys ORDER BY id")
+    owners = _owner_names() if config.AUTH_MODE == "multi" else None
+    return [public(r, owners) for r in rows]
 
 
 def get(key_id: int) -> dict | None:
