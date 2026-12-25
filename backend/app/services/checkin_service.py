@@ -65,6 +65,13 @@ LEGACY_POINTS_AFTER_UNKNOWN_NOTE = ("这条签到记录写入时还没接平台�
                                     "点「刷新余额」即可补记平台真实余额")
 # 签到后余额的口径：签到响应 / 平台实时余额接口 / 没有写请求时沿用签到前读数 / 未知
 POINTS_AFTER_BASES = ("reported", "balance_api", "unchanged", "unknown")
+# 商汤豌豆荚：经官方桌面客户端点「领取积分」时把「点之前那次余额」记在当天记录里。
+# 平台把发放反映过来可能比回读窗口慢，下一次重跑只看到 already —— 没有这份基线，
+# 那笔到账就会从记录里消失（2026-12-26 #41：余额 11002→11302，记录却是已签 +0）。
+DESKTOP_CLAIM_KEY = "desktop_claim"
+LATE_CREDIT_KEY = "late_credit_backfill"
+# 每日积分额度兜底（平台没给 quota 时用来挡住「期间自己在别处买了积分」的误判）
+LATE_CREDIT_DEFAULT_QUOTA = 300
 
 
 def points_after_of(detail: dict, before, after, result: str) -> tuple[int | None, str]:
@@ -136,6 +143,76 @@ def backfill_points_after(account_id: int, points, source: str = "balance_api") 
     from . import credit_service as credits
     credits.snapshot(account_id, value, source)
     return True
+
+
+def backfill_late_credit(account_id: int, day: str, *, points: int, baseline: int, apply: bool = False) -> dict:
+    """把「客户端领取迟到到账」补记进某账号某天的签到记录（历史数据修复，幂等，只动这一条）。
+
+    只认一种证据组合（缺一条就 refused，宁可留着也不凭猜改历史）：
+      · 当天 balance_samples 同时出现过 baseline 与 baseline+points；
+      · 这条记录的 points_after 已经是 baseline+points（说明它就是到账之后读的那次）。
+    幂等：detail 里写了 late_credit_backfill 就不再改；流水靠 signin:{账号}:{日期} 唯一引用，
+    原来那条与到账完全对应的 adjust（余额校准）改口径为 signin 而不是再加一条，合计不变。
+    """
+    points, baseline = int(points or 0), int(baseline or 0)
+    if points <= 0 or baseline <= 0:
+        return {"status": "refused", "reason": "bad_args"}
+    a = get_account(account_id, include_trashed=True)
+    rec = db.one("SELECT * FROM checkin_records WHERE account_id = ? AND checkin_date = ?", (account_id, str(day)))
+    if a is None or rec is None:
+        return {"status": "no_record", "account_id": account_id, "day": str(day)}
+    detail = db.loads(rec["detail_json"], {}) or {}
+    if detail.get(LATE_CREDIT_KEY):
+        return {"status": "already_backfilled", "record_id": rec["id"], "gained": int(rec["gained_points"] or 0)}
+    if rec["result"] not in ("already", "failed") or int(rec["gained_points"] or 0) != 0:
+        return {"status": "refused", "reason": "not_a_zero_gain_record", "record_id": rec["id"]}
+    after_target = baseline + points
+    if int(rec["points_after"] or 0) != after_target:
+        return {"status": "refused", "reason": "points_after_mismatch", "record_id": rec["id"],
+                "points_after": int(rec["points_after"] or 0), "expected": after_target}
+    samples = [int(r["balance"]) for r in db.all(
+        "SELECT balance FROM balance_samples WHERE account_id = ? AND substr(ts, 1, 10) = ? ORDER BY ts, id",
+        (account_id, str(day)[:10]))]
+    if baseline not in samples or after_target not in samples:
+        return {"status": "refused", "reason": "evidence_missing", "record_id": rec["id"],
+                "balance_samples": samples}
+    signin_ref = f"signin:{account_id}:{day}"
+    ledger_hit = db.one("SELECT id FROM point_ledgers WHERE account_id = ? AND ref_id = ?", (account_id, signin_ref))
+    reclassify = None
+    if ledger_hit is None:
+        row = db.one("SELECT id FROM point_ledgers WHERE account_id = ? AND reason = 'adjust' AND change = ? "
+                     "AND balance_after = ? AND substr(ts, 1, 10) = ? ORDER BY id DESC LIMIT 1",
+                     (account_id, points, after_target, str(day)[:10]))
+        reclassify = int(row["id"]) if row is not None else None
+    before = {"result": rec["result"], "gained_points": int(rec["gained_points"] or 0),
+              "points_before": int(rec["points_before"] or 0), "points_after": int(rec["points_after"] or 0),
+              "channel": str(rec["channel"] or ""), "attempts": int(rec["attempts"] or 0)}
+    after = {"result": "ok", "gained_points": points, "points_before": baseline, "points_after": after_target,
+             "channel": "cdp"}
+    plan = {"status": "planned", "record_id": int(rec["id"]), "account_id": account_id, "day": str(day),
+            "before": before, "after": after, "balance_samples": samples,
+            "ledger_reclassify": reclassify, "ledger_signin_ref": signin_ref}
+    if not apply:
+        return plan
+    new_detail = dict(detail)
+    new_detail.update(channel="cdp", granted=True, source="platform_client", source_label="平台客户端领取")
+    if not new_detail.get("status"):
+        new_detail["status"] = "claimed"
+    new_detail[LATE_CREDIT_KEY] = {
+        "points": points, "baseline": baseline, "points_after": after_target, "backfilled_at": db.now(),
+        "evidence": {"baseline": baseline, "points_after": after_target, "balance_samples": samples,
+                     "record_attempts": before["attempts"], "record_finished_at": str(rec["finished_at"] or ""),
+                     "ledger": ("reclassified" if reclassify else ("existing_signin" if ledger_hit else "none"))}}
+    with account_write_scope(a):
+        with db.tx() as c:
+            c.execute("UPDATE checkin_records SET result = 'ok', gained_points = ?, points_before = ?, "
+                      "points_after = ?, channel = 'cdp', detail_json = ? WHERE id = ?",
+                      (points, baseline, after_target,
+                       json.dumps(runlog.redact_deep(new_detail), ensure_ascii=False), rec["id"]))
+            if reclassify:
+                c.execute("UPDATE point_ledgers SET reason = 'signin', ref_id = ?, note = ? WHERE id = ?",
+                          (signin_ref, registry.platform_name(a["platform"]), reclassify))
+    return {**plan, "status": "applied"}
 
 
 def account_write_scope(account):
@@ -473,7 +550,11 @@ def _run_checkin(account_id: int) -> dict:
     # 商汤小浣熊：HTTP 发放 granted=false 且今日仍可领取时，改经官方桌面客户端点「领取积分」
     # （客户端自己完成验证；跨账号由 _client_session 备份/切号/校验/还原）。到账才算签到成功。
     if a["platform"] == "xiaohuanxiong" and res.result == "failed" and str(res.code or "") == "manual_claim":
-        res = _xhx_desktop_claim(adapter, res)
+        res = _xhx_desktop_claim(adapter, res, points_before)
+    # 商汤豌豆荚：当天点过客户端领取、平台稍后才记账 —— 平台这次回 already 时把这笔到账补进记录，
+    # 不能只写「已签 +0」而把余额实际涨的 300 丢掉（2026-12-26 #41）。
+    if a["platform"] == "xiaohuanxiong" and res.result == "already":
+        res, points_before = _settle_late_credit(res, existing, reported, points_before)
     if res.result == "no_session":
         return no_session(res)
     if res.result == "restricted":
@@ -574,7 +655,81 @@ def _run_checkin(account_id: int) -> dict:
             "streak_source": detail["streak_source"]}
 
 
-def _xhx_desktop_claim(adapter, res):
+def _desktop_claim_quota(detail: dict) -> int:
+    """每日积分额度（detail 里 daily_points / points）：迟到到账的合理上界，挡住别处到账的误判。"""
+    for key in ("daily_points", "points"):
+        value = (detail or {}).get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return int(round(value))
+    return LATE_CREDIT_DEFAULT_QUOTA
+
+
+def _late_credit_baseline(existing) -> tuple[int | None, dict]:
+    """当天这条记录里「我们点过客户端领取、当时没到账」的基线余额与锚点。
+
+    优先用 desktop_claim.baseline_points（本次修复起每次点领取都会写）；
+    旧记录（本修复之前写的）只有 desktop 块：瞬时失败码 + 该记录的签到前读数就是基线。
+    """
+    if existing is None:
+        return None, {}
+    detail = db.loads(existing["detail_json"], {}) or {}
+    anchor = detail.get(DESKTOP_CLAIM_KEY)
+    if isinstance(anchor, dict):
+        baseline = anchor.get("baseline_points")
+        if isinstance(baseline, int) and not isinstance(baseline, bool):
+            return baseline, anchor
+    desktop = detail.get("desktop")
+    if isinstance(desktop, dict) and str(desktop.get("code") or ""):
+        from . import xhx_desktop
+        if str(desktop.get("code")) in xhx_desktop.TRANSIENT_CODES:
+            try:
+                before = int(existing["points_before"] or 0)
+            except (TypeError, ValueError):
+                before = 0
+            if before > 0:
+                return before, {"at": str(existing["finished_at"] or ""), "code": str(desktop.get("code"))}
+    return None, {}
+
+
+def _settle_late_credit(res, existing, reported, points_before: int):
+    """平台回 already，但当天我们自己点过客户端领取、余额比那次基线高 → 把这次 already 还原成「本次到账」。
+
+    为什么需要：客户端点「领取积分」后只在回读窗口内确认，平台稍后才记账时当次会被判
+    claim_timeout；下一次重跑平台已是 claimed，旧实现按 already 落库并把 points_before 抬到
+    到账之后的余额，+300 就从记录里消失了（2026-12-26 #41：11002→11302 却写「已签 +0」）。
+    与 #43 的口径一致：ok / gained=本次到账 / before=点领取之前那次读数 / channel=cdp。
+    """
+    if res.result != "already":
+        return res, points_before
+    if not isinstance(reported, (int, float)) or isinstance(reported, bool):
+        return res, points_before          # 平台余额没读到：算不出到账量，宁可保持 already
+    baseline, anchor = _late_credit_baseline(existing)
+    if not baseline:
+        return res, points_before
+    quota = int(anchor.get("quota") or 0) or _desktop_claim_quota(res.detail)
+    delta = int(round(float(reported))) - int(baseline)
+    if delta <= 0 or delta > quota:
+        return res, points_before
+    from ..adapters.base import AdapterResult
+    old = db.loads(existing["detail_json"], {}) or {}
+    detail = dict(res.detail or {})
+    if isinstance(old.get("desktop"), dict) and "desktop" not in detail:
+        detail["desktop"] = old["desktop"]          # 保留那次客户端领取的结果，排错要看
+    detail.update(granted=True, channel="cdp", source="platform_client", source_label="平台客户端领取")
+    if not detail.get("status"):
+        detail["status"] = "claimed"
+    detail[DESKTOP_CLAIM_KEY] = {**anchor, "confirmed": True}
+    detail["desktop_late_credit"] = {
+        "baseline_points": int(baseline), "points": int(round(float(reported))), "gained": delta,
+        "claim_at": str(anchor.get("at") or existing["finished_at"] or ""),
+        "claim_code": str(anchor.get("code") or ""), "settled_at": db.now()}
+    message = (f"经官方桌面客户端领取每日积分 +{delta}"
+               "（点「领取积分」时回读未到账，平台稍后才记账；按平台余额把本次到账补进记录）")
+    return (AdapterResult(result="ok", gained_points=delta, points_after=int(round(float(reported))),
+                          message=message, detail=detail), int(baseline))
+
+
+def _xhx_desktop_claim(adapter, res, points_before=None):
     """HTTP 发放返回 granted=false 且今日仍 claimable 时，改经官方桌面客户端点「领取积分」。
 
     以前这条兜底只写在「小浣熊每日任务」动作（services/xhx_tasks.py）里，
@@ -595,6 +750,14 @@ def _xhx_desktop_claim(adapter, res):
                    "message": f"接管客户端出错：{type(e).__name__}: {e}"}
     detail = dict(res.detail or {})
     detail["desktop"] = {key: outcome.get(key) for key in ("ok", "code", "points", "message")}
+    # 点领取之前那次的余额基线：随当天记录落库，下一次重跑撞到 already 时靠它把到账算回来
+    detail[DESKTOP_CLAIM_KEY] = {
+        "at": db.now(),
+        "baseline_points": points_before if isinstance(points_before, int) and not isinstance(points_before, bool) else None,
+        "quota": _desktop_claim_quota(detail),
+        "code": str(outcome.get("code") or ""),
+        "confirmed": bool(outcome.get("ok")),
+    }
     if info.get("credential_update"):
         detail["credential_update"] = info["credential_update"]     # 客户端续期的新令牌回写账号库
     if info.get("restore_error"):
