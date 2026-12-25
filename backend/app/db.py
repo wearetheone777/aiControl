@@ -551,7 +551,10 @@ def owner_zero_census() -> dict | None:
     这个漏计还会让自检显示「没有待归属的存量行」，把仍有 0 号行的库误判成已收口。
 
     表或列不存在（老库 / 还没建表）时跳过该表，不抛异常；整体读不到 sqlite_master 返回 None。
+    库文件不存在时同样返回 None：判断在开连接之前，不建空库（见 _db_file_missing）。
     """
+    if _db_file_missing():
+        return None
     c = conn()
     try:
         tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -575,8 +578,11 @@ def legacy_backfill_pending() -> dict | None:
     """只读：四张归属表里仍 owner_id = 0 的存量行按「账号已删 / 账号仍无主」分解（doctor 用）。
 
     判定与 _backfill_owner_rows 同口径（账号不存在 = no_account，账号自己 owner_id = 0 = no_owner），
-    但这里只发 SELECT：不改一行、不写审计、不触发迁移。表或列还不存在的老库返回 None。
+    但这里只发 SELECT：不改一行、不写审计、不触发迁移。表或列还不存在的老库返回 None；
+    库文件不存在同样返回 None（判断在开连接之前，不建空库）。
     """
+    if _db_file_missing():
+        return None
     c = conn()
     try:
         owners = {int(row["id"]): _int_or(row["owner_id"])
@@ -688,6 +694,17 @@ def _int_or(value, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _db_file_missing() -> bool:
+    """库文件不存在？只读诊断 / dry-run 在**打开连接之前**用它判，避免顺手建出一个空库。
+
+    为什么必须判在 conn() 之前：conn() 是 sqlite3.connect(config.DB_PATH)，文件不存在时 SQLite 直接
+    建库，随后的 PRAGMA journal_mode = WAL 还会带出 -wal / -shm。一个「只报数、不改库」的 dry-run
+    因此会在磁盘上留下三个文件，既违背口径，也会让下一次真跑对着空库报「没有待归属的行」。
+    口径与 assign_account_owner 的既有守卫完全一致（同一份 config、同一套 TOCTOU 前提）。
+    """
+    return not Path(config.DB_PATH).exists()
 
 
 def _backfill_twin(t, table: str, row, owner: int):
@@ -1009,6 +1026,11 @@ def run_optional_backfill(table: str, apply: bool = False) -> dict:
         # 作用域连接会给 UPDATE 补 owner 条件，可能静默改 0 行：整步跳过，离开作用域再跑
         out["skipped"] = "owner_scope"
         return out
+    if _db_file_missing():
+        # dry-run 与 --apply 都要判：库根本不在时谈不上「写」，更不能先建一个空库再报 missing_table
+        # （那会把「库不在这里」误报成「这张表还没有」）。口径与 assign_account_owner 一致。
+        out["skipped"] = "missing_db"
+        return out
     if not apply:
         if not _table_present(conn(), table):
             out["skipped"] = "missing_table"
@@ -1096,10 +1118,11 @@ def _account_brief(row) -> dict:
 def find_accounts(ref) -> list[dict]:
     """按「整数 id → 别名精确 → 别名前缀」解析账号；返回候选列表（多于一个 = 前缀歧义，由调用方决定）。
 
-    只读、不猜：解析不到返回空列表，命中多个原样返回全部候选。
+    只读、不猜：解析不到返回空列表，命中多个原样返回全部候选。库文件不存在同样返回空列表
+    （判断在开连接之前，不建空库）。
     """
     text = str(ref if ref is not None else "").strip()
-    if not text:
+    if not text or _db_file_missing():
         return []
     c = conn()
     try:
@@ -1299,8 +1322,11 @@ def optional_backfill_pending() -> dict | None:
     """只读：可选回填两表（point_ledgers 仅 ref_id != ''、checkin_records）里有多少能收掉。
 
     判定与 run_optional_backfill 的 dry-run 完全同口径（账号已删 / 账号仍无主 / 无天然键都收不掉），
-    这里只发 SELECT：不改一行、不写审计、不触发迁移。整体读不到 accounts 时返回 None。
+    这里只发 SELECT：不改一行、不写审计、不触发迁移。整体读不到 accounts 时返回 None；
+    库文件不存在同样返回 None（判断在开连接之前，不建空库）。
     """
+    if _db_file_missing():
+        return None
     c = conn()
     try:
         owners = {_int_or(row["id"], -1): _int_or(row["owner_id"])
