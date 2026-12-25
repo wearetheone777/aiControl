@@ -423,6 +423,12 @@ python -m app.cli doctor                             # ⑦ 看「数据迁移」
 三项必须完全相等**（契约测试：`backend/tests/test_cli_exit_codes_and_counts.py`），所以第 4 步看到的分解
 就是第 5 步真跑的结果；预检第五节的「转移 / 并入已有属主行 / 同批互并」与同一份库上真跑的数字也一致。
 
+只读的 `db.optional_backfill_pending()`（`doctor` 的只读重算用它）自 2026-12-26 起也按这三项报数：
+`backfilled` / `merged_into_owner` / `same_batch_dup`，而 `conflicts` **保留为两种合并的合计**
+（= 真跑的 `merged`，语义不变，旧读取方不用改）。`doctor` 的 `数据迁移` 项在可选两表有合并时会把这三分
+写进结论，`next_steps` 的 `backfill-legacy` 一步也直接给「并入已有属主行 A / 同批互并 B」——
+不必再跳到预检第五节凑数。
+
 ### 10.3 审计 detail 的新增字段（纯加法，2026-12-26）
 
 `legacy_ledger_backfill` / `legacy_checkin_backfill` / `account_owner_assign` 三条成功审计的 `detail`
@@ -435,6 +441,12 @@ python -m app.cli doctor                             # ⑦ 看「数据迁移」
 `tables` 取数照旧）。`exit_code` 记的是**这一步 / 这个账号**的码：`backfill-legacy --step all` 与多账号
 `assign-owner` 的命令级退出码取各步最严重值（`3 > 2 > 1 > 0`），所以单步审计里写 `0`、整条命令返回
 `1` 是正常可解释的（例如另一张表还有账号仍无主的行）。
+
+多账号 `assign-owner` 时，文本输出（非 `--json`）末尾会再打一行，把这件事说在命令旁边：
+`本次共 N 个账号：码 0 的 a 个 / 码 1 的 b 个 …；命令级退出码取最严重值（3 > 2 > 1 > 0），所以是 X。`
+`审计按账号分开记：改动过的账号各一条 account_owner_assign，每条 detail.exit_code 是它自己的码`
+（dry-run 时这句写「加 `--apply` 后」，因为 dry-run 不写审计）。**`--json` 的结构一个键都没加**：
+顶层仍是 `apply` / `exit_code` / `results`，只有单账号时才把结论摊平到顶层。
 
 ### 10.4 doctor 给出的下一步
 
