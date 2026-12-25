@@ -288,8 +288,13 @@ function gatewayPoolHealth(state) {
 }
 
 function gatewayKeys(keys) {
+  // 归属可见性（multi 后端下发 owner_id / owner_name / owner_missing）：管理员要能看出这条 Key 是谁的、
+  // 哪条没有可用属主。single 模式后端不下发这三个字段，两个分支都不渲染，外观与改动前一致。
+  // 用户名是用户数据，标 data-i18n-skip 免得和界面文字撞车被翻译掉。
+  const ownerChip = k => k.owner_missing ? tag('failed', '归属缺失')
+    : (k.owner_name ? `<span class="chip">归属 <b data-i18n-skip>${esc(k.owner_name)}</b></span>` : '');
   const row = k => `<div class="channel">
-    <div class="row-main"><b><span data-i18n-skip>${esc(k.label)}</span>${k.master ? tag('accent', '主 Key') : ''}${k.enabled ? '' : tag('gray', '已禁用')}${k.expired ? tag('failed', '已过期') : ''}</b>
+    <div class="row-main"><b><span data-i18n-skip>${esc(k.label)}</span>${k.master ? tag('accent', '主 Key') : ''}${k.enabled ? '' : tag('gray', '已禁用')}${k.expired ? tag('failed', '已过期') : ''}</b>${ownerChip(k)}
       <small><code>${esc(k.hint)}</code> · ${k.daily_limit ? '每天 ' + k.daily_limit + ' 次' : '不限请求数'}
         · ${k.allow_accounts.length ? '限定 ' + k.allow_accounts.length + ' 个账号' : '全部账号'}
         · ${k.total_limit ? '总计 ' + k.total_limit + ' 次' : '不限总量'}
@@ -305,6 +310,7 @@ function gatewayKeys(keys) {
     <div class="card-h"><span class="card-title">网关 Key</span><span class="card-hint">与面板令牌分开；调用方带 Authorization: Bearer &lt;Key&gt;</span>
       <button class="btn sm primary card-h-actions" data-act="gw-new-key">${Icon('zap', 14)}生成 Key</button></div>
     <div class="card-b">${keys.length ? keys.map(row).join('') : emptyBlock('还没有 Key：只监听本机时可以不建，工具直接连就行', 'link')}
+      ${keys.some(k => k.owner_missing) ? '<p class="hint">带「归属缺失」的 Key 没有可用属主：网关调用会返回 403 missing_owner，管理员应把它归给具体用户（或删除后重新生成）。</p>' : ''}
       <p class="hint">Key 只在生成那一次显示，库里存的是哈希。主 Key 不限账号；子 Key 可以设每日请求数与账号白名单。
         监听地址改成非环回后必须至少有一个启用的 Key。</p></div>
   </div>`;

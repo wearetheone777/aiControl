@@ -3,6 +3,20 @@
 
 const ROLE_NAME = { admin: '管理员', user: '普通用户' };
 const AUDIT = { limit: 50, offset: 0, username: '', action: '' };
+// 与归属相关的审计动作给可读文案；没登记的动作照旧只显示动作码（筛选与排障都按码走）。
+// 中文写在这里、英文登记在 js/i18n-en.js（零构建面板的既有 i18n 口径）。
+const AUDIT_ACTION_LABEL = {
+  gateway_keys_owner_adopt_admin: '网关 Key 归属回填（归给管理员）',
+  legacy_orphan_backfill: '存量无主行回填',
+  legacy_orphan_backfill_failed: '存量无主行回填失败',
+};
+// 可读名 + 灰色动作码：只给中文名的话管理员就没法按动作码搜索了
+function auditActionCell(action) {
+  const code = action || '—';
+  const label = AUDIT_ACTION_LABEL[code];
+  if (!label) return `<span data-i18n-skip>${esc(code)}</span>`;
+  return `${label} <small class="muted" data-i18n-skip>${esc(code)}</small>`;
+}
 
 function adminUsersCard(users) {
   const rows = (users || []).map(u => `<tr>
@@ -70,7 +84,7 @@ function adminAuditCard(logs, total) {
   const rows = items.map(l => `<tr>
     <td class="muted">${esc(fmtDT(l.ts))}</td>
     <td><b>${esc(l.username || '—')}</b></td>
-    <td>${esc(l.action || '—')}</td>
+    <td>${auditActionCell(l.action)}</td>
     <td><div class="cell-inline"><span>${esc(l.detail || '')}</span></div></td>
     <td class="muted">${esc(l.ip || '—')}</td>
   </tr>`).join('');
