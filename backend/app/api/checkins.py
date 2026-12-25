@@ -17,7 +17,7 @@ from ..services import checkin_board
 from ..services import export_service
 from ..services import result_state
 from ..services import runlog
-from ..web import ApiError, endpoint, query_int, request_owner
+from ..web import ApiError, endpoint, query_int, query_limit, query_offset, request_owner
 
 MAX_STREAM_IDS = 200           # 批量签到一次最多选多少个账号
 EXPIRE_CHECK_INTERVAL = 60.0   # 过期检查（可能发通知）的两次触发最短间隔（秒）
@@ -37,7 +37,9 @@ def _claim_expire_check_slot() -> None:
 @endpoint("/api/checkins")
 def list_checkins(request, body: dict):
     account_id = query_int(request, "account_id")
-    # F132 补：可选 ?date=YYYY-MM-DD 只取某天；不带 date 时行为与原来完全一致（最近 500 条）
+    limit = query_limit(request, 500, 500)
+    offset = query_offset(request)
+    # F132 补：可选 ?date=YYYY-MM-DD 只取某天；不带 date 时行为与原来完全一致（默认最近 500 条）
     date_value = (request.query_params.get("date") or "").strip()
     if date_value:
         try:
@@ -47,8 +49,8 @@ def list_checkins(request, body: dict):
     only_date = date_value or None
     rows = db.all("SELECT * FROM checkin_records WHERE (? IS NULL OR checkin_date = ?) "
                   "AND (? IS NULL OR account_id = ?) "
-                  "ORDER BY checkin_date DESC, id DESC LIMIT 500",
-                  (only_date, only_date, account_id, account_id))
+                  "ORDER BY checkin_date DESC, id DESC LIMIT ? OFFSET ?",
+                  (only_date, only_date, account_id, account_id, limit, offset))
     return [checkin_json(r) for r in rows]
 
 
@@ -164,8 +166,10 @@ def run_checkins_stream(request, body: dict):
 @endpoint("/api/credits/ledger")
 def list_ledger(request, body: dict):
     account_id = query_int(request, "account_id")
+    limit = query_limit(request, 500, 500)
+    offset = query_offset(request)
     rows = db.all("SELECT * FROM point_ledgers WHERE (? IS NULL OR account_id = ?) "
-                  "ORDER BY id DESC LIMIT 500", (account_id, account_id))
+                  "ORDER BY id DESC LIMIT ? OFFSET ?", (account_id, account_id, limit, offset))
     return [ledger_json(r) for r in rows]
 
 

@@ -61,12 +61,12 @@
 - Modify: `backend/app/api/checkins.py`
 - Create: `backend/tests/test_adapter_write_convergence_pagination.py`
 
-- [ ] Step 1: 写失败测试：/api/checkins 与 /api/credits/ledger 的 limit/offset、默认 500、超上限钳制、非法参数 422、过滤兼容。
-- [ ] Step 2: 运行新测试确认失败。
-- [ ] Step 3: 实现 `list_checkins` / `list_ledger` 分页。
-- [ ] Step 4: 跑新测试 + `test_api.py` + `test_checkin_board.py` + `test_api_contract_paging.py` + `test_api_boundary_errors.py`。
-- [ ] Step 5: `magpie quota --json` 检查余量。
-- [ ] Step 6: 提交 `feat(api): checkins 与 credits/ledger 列表支持 limit/offset 分页`。
+- [x] Step 1: 写失败测试：/api/checkins 与 /api/credits/ledger 的 limit/offset、默认 500、超上限钳制、非法参数 422、过滤兼容。
+- [x] Step 2: 运行新测试确认失败。
+- [x] Step 3: 实现 `list_checkins` / `list_ledger` 分页。
+- [x] Step 4: 跑新测试 + `test_api.py` + `test_checkin_board.py` + `test_api_contract_paging.py` + `test_api_boundary_errors.py`。
+- [x] Step 5: `magpie quota --json` 检查余量。
+- [x] Step 6: 提交 `feat(api): checkins 与 credits/ledger 列表支持 limit/offset 分页`。
 
 ### Task 5: 收尾验证与合回
 
