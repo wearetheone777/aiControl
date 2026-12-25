@@ -1,5 +1,7 @@
 # 前端面板第二轮体验与健壮性迭代 · 设计稿（2026-12-25）
 
+> 编号标注：本批五条对应 FEATURE-BACKLOG **F184–F188**——待办/余额趋势失败态与空态区分→F184、账号详情/任务执行日志弹窗加载态与失败态→F185、长文本截断与可读性→F186、窄屏 1024/768 适配→F187、到期页重新扫描失败原因透传→F188（2026-12-25 第九十五轮补登记，提交 1f14190）。
+
 范围：只改 `frontend/dist/js/pages/**` 与 `frontend/dist/css/app.css`；不改 `ui.js` / `i18n*.js` / `app.js` / 后端 / 既有测试与文档；测试只新增 `backend/tests/test_frontend_pass2_*.py`。
 工作树：`.worktrees/feat-frontend-pass2-20251225`（分支 `feat/frontend-pass2-20251225`，基于 dev `b59d148`）。
 

@@ -1,5 +1,7 @@
 # 前端面板第二轮 · 实施计划（2026-12-25）
 
+> 编号标注：本批五条对应 FEATURE-BACKLOG **F184–F188**——F184 待办/余额趋势失败态与空态区分、F185 账号详情/任务执行日志弹窗加载态与失败态、F186 长文本截断与可读性、F187 窄屏 1024/768 适配、F188 到期页重新扫描失败原因透传（2026-12-25 第九十五轮补登记，提交 1f14190）。
+
 工作树：`.worktrees/feat-frontend-pass2-20251225`，分支 `feat/frontend-pass2-20251225`。
 测试：`backend/tests/test_frontend_pass2_states.py`（条目一）、`test_frontend_pass2_layout.py`（条目二 + 条目三）、`test_frontend_pass2_feedback.py`（条目四）。
 运行方式（仅工作树内）：`AICTRL_DATA_DIR=<worktree>/backend/tests/.testdata python -m pytest backend/tests/test_frontend_pass2_*.py -q`。
