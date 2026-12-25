@@ -676,22 +676,33 @@ class WorkBuddyAdapter(HttpAdapter):
 
     # ---- 成长中心的请求骨架 ----
     def _g_call(self, method: str, path: str, body: dict | None = None, benign: tuple[int, ...] = (),
-                extra_headers: dict | None = None):
+                extra_headers: dict | None = None, write: bool = False):
         """成长中心的一次请求。
 
-        401 且续期成功时原样重发一次（被拒的那一次服务端没有处理过，不算重试写操作）。之后仍然 401 / 403、
-        渠道拦截、账号受限、会话被下线，都抛 _Stop 终止本轮；benign 里的状态码是调用方预料之中的，交给它判断。
-        extra_headers 给小程序通道这类只多一个请求头的场景（参与签名/鉴权的头由 _headers 统一给）。
+        只读请求 401 且同步到客户端新令牌时重试；写请求（write=True）401 只同步不重发，返回
+        cooldown/auth_refreshed 并终止本轮。写请求网络异常按结果未知处理（不自动重试）。
+        之后仍然 401 / 403、渠道拦截、账号受限、会话被下线，都抛 _Stop 终止本轮；benign 里的状态码是
+        调用方预料之中的，交给它判断。extra_headers 给小程序通道这类只多一个请求头的场景。
         """
         url = self.endpoint + path
         for _attempt in range(3):
             headers = self._headers()      # 续期后 accessToken 变了，每次都要重新拼请求头
             if extra_headers:
                 headers.update(extra_headers)
-            reply = self.send(method, url, headers, body) if body is not None else self.send(method, url, headers)
+            try:
+                reply = self.send(method, url, headers, body) if body is not None else self.send(method, url, headers)
+            except NetworkError as e:
+                if write:
+                    raise _Stop(write_result_unknown("WorkBuddy 成长中心写请求", writes=max(self._item_writes, 1),
+                                                     detail={"network_error": str(e)[:120]})) from None
+                raise
             if reply.status != 401:
                 break
             if self._sync_from_client():
+                if write:
+                    raise _Stop(AdapterResult(result="cooldown", code="auth_refreshed", retry_after=300,
+                                              writes=max(self._item_writes, 1),
+                                              message="WorkBuddy 登录凭据已从客户端同步续期，未自动重发成长中心写请求（避免重复领取），稍后重试"))
                 continue
             break
         if reply.status not in benign:
@@ -718,19 +729,26 @@ class WorkBuddyAdapter(HttpAdapter):
         """发一个会改变平台状态的请求。今日写请求额度已用完时返回 None，不发请求。"""
         if self._writes_left <= 0:
             return None
-        reply = self._g_call("POST", path, body, benign, extra_headers)
         self._writes_left -= 1
         self.writes += 1
         self._item_writes += 1
-        return reply
+        return self._g_call("POST", path, body, benign, extra_headers, write=True)
 
     @staticmethod
-    def _failed(reply, label: str) -> AdapterResult:
-        """一个接口没成功：限流和服务端异常稍后重试，其余按失败（同一轮里不再重试这个写操作）。"""
+    def _failed(reply, label: str, write: bool = False) -> AdapterResult:
+        """一个接口没成功：限流和服务端异常稍后重试，其余按失败（同一轮里不再重试这个写操作）。
+
+        write=True 的写请求遇 5xx 时保留既有 cooldown 结果（测试锁定），但打上结果未知标记并提示确认；
+        429 是平台明确限流，不算结果未知。
+        """
         code = str(reply.business_code() or reply.status)
         if reply.status == 429 or reply.status >= 500:
-            return AdapterResult(result="cooldown", code=code, retry_after=60 if reply.status == 429 else 300,
-                                 message=f"{label}失败（HTTP {reply.status}），稍后自动重试")
+            result = AdapterResult(result="cooldown", code=code, retry_after=60 if reply.status == 429 else 300,
+                                   message=f"{label}失败（HTTP {reply.status}），稍后自动重试")
+            if write and reply.status >= 500:
+                result.detail.update(write_result="unknown", confirm_required=True)
+                result.message += "；结果未知，请到平台确认"
+            return result
         return AdapterResult(result="failed", code=code, message=f"{label}失败：{reply.error(120)}")
 
     def _capped(self) -> AdapterResult:
@@ -785,7 +803,7 @@ class WorkBuddyAdapter(HttpAdapter):
         if reply is None:
             return self._capped()
         if reply.status == 429 or reply.status >= 500:
-            return self._failed(reply, f"领任务奖「{title}」")
+            return self._failed(reply, f"领任务奖「{title}」", write=True)
         if not reply.business_ok() or not isinstance(reply.body, dict):
             self._failures.append(f"「{title}」{reply.error(100)}")
             return None
@@ -854,7 +872,7 @@ class WorkBuddyAdapter(HttpAdapter):
         if reply is None:
             return self._capped()
         if reply.status == 429 or reply.status >= 500:
-            return self._failed(reply, "接任务单")
+            return self._failed(reply, "接任务单", write=True)
         results = dig(reply.body, "results") if reply.business_ok() else None
         if not isinstance(results, list):
             results = [{"task_code": code, "status": "ok" if reply.business_ok() else "error"} for code in batch]
@@ -984,7 +1002,7 @@ class WorkBuddyAdapter(HttpAdapter):
             if reply is None:
                 return self._outcome(self._capped())
             if reply.status == 429 or reply.status >= 500:
-                return self._outcome(self._failed(reply, f"领活动奖励「{item['title']}」"))
+                return self._outcome(self._failed(reply, f"领活动奖励「{item['title']}」", write=True))
             if not reply.ok or not reply.business_ok():
                 self._failures.append(f"「{item['title']}」{reply.error(100)}")
                 continue
@@ -1020,7 +1038,7 @@ class WorkBuddyAdapter(HttpAdapter):
             if reply is None:
                 return self._outcome(self._capped())
             if reply.status == 429 or reply.status >= 500:
-                return self._outcome(self._failed(reply, f"领{label}"))
+                return self._outcome(self._failed(reply, f"领{label}", write=True))
             if reply.status in (400, 403, 404) or not reply.ok:
                 self._failures.append(f"「{label}」{reply.error(100)}")
                 continue
@@ -1056,12 +1074,12 @@ class WorkBuddyAdapter(HttpAdapter):
         if agree is None:
             return self._outcome(self._capped())
         if agree.status == 429 or agree.status >= 500:
-            return self._outcome(self._failed(agree, "同意 Buddy 协议"))
+            return self._outcome(self._failed(agree, "同意 Buddy 协议", write=True))
         first = self._g_write(GROWTH_BASE + "/buddy/first", {})
         if first is None:
             return self._outcome(self._capped())
         if first.status == 429 or first.status >= 500:
-            return self._outcome(self._failed(first, "领养 Buddy"))
+            return self._outcome(self._failed(first, "领养 Buddy", write=True))
         message = _text(first.dig("msg") or first.dig("message"))
         low = message.lower()
         if first.status == 400 and ("first_buddy" in low or "task not completed" in low):
@@ -1102,7 +1120,7 @@ class WorkBuddyAdapter(HttpAdapter):
             return self._outcome(AdapterResult(result="already", message="能量已不够开 Buddy 盲盒"))
         self._g_check(opened)
         if opened.status == 429 or opened.status >= 500:
-            return self._outcome(self._failed(opened, "开 Buddy 盲盒"))
+            return self._outcome(self._failed(opened, "开 Buddy 盲盒", write=True))
         if not opened.ok:
             return self._outcome(AdapterResult(
                 result="failed", code=str(opened.business_code() or opened.status),
@@ -1163,7 +1181,7 @@ class WorkBuddyAdapter(HttpAdapter):
                 self._note(f"领旅行礼物 +{_int(reward)} 积分")
                 state = "idle"      # 确认领到之后才允许派出
             elif claim.status == 429 or claim.status >= 500:
-                return self._outcome(self._failed(claim, "领旅行礼物"))
+                return self._outcome(self._failed(claim, "领旅行礼物", write=True))
             else:
                 # 没领到就不派 Buddy，免得覆盖还没领的礼物
                 return self._outcome(AdapterResult(
@@ -1192,7 +1210,7 @@ class WorkBuddyAdapter(HttpAdapter):
                                                     message="还没有领养 Buddy：在 WorkBuddy 里领养一次之后才会自动派出"))
             self._g_check(depart)
             if depart.status == 429 or depart.status >= 500:
-                return self._outcome(self._failed(depart, "派 Buddy"))
+                return self._outcome(self._failed(depart, "派 Buddy", write=True))
             if not depart.business_ok():
                 return self._outcome(AdapterResult(
                     result="failed", code=str(depart.business_code() or depart.status),
@@ -1306,7 +1324,7 @@ class WorkBuddyAdapter(HttpAdapter):
                 continue
             self._g_check(reply)
             if reply.status == 429 or reply.status >= 500:
-                return self._outcome(self._failed(reply, f"连登兑换「{label}」"))
+                return self._outcome(self._failed(reply, f"连登兑换「{label}」", write=True))
             if not reply.ok:
                 self._failures.append(f"「{label}」{message or reply.error(100)}")
                 continue
@@ -1348,7 +1366,7 @@ class WorkBuddyAdapter(HttpAdapter):
             return self._outcome(AdapterResult(result="already", message="抽奖机会已用完"))
         self._g_check(draw)
         if draw.status == 429 or draw.status >= 500:
-            return self._outcome(self._failed(draw, "开盲盒"))
+            return self._outcome(self._failed(draw, "开盲盒", write=True))
         if not draw.ok:
             return self._outcome(AdapterResult(
                 result="failed", code=str(draw.business_code() or draw.status),

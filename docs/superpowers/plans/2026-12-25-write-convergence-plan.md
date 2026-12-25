@@ -48,12 +48,12 @@
 - Modify: `backend/app/adapters/generic.py`、`workbuddy.py`
 - Create: `backend/tests/test_adapter_write_convergence_generic_growth.py`
 
-- [ ] Step 1: 写失败测试：Generic checkin 网络 → write_result_unknown；500 保持 failed/500 + 未知标记；probe 网络保持 cooldown；WorkBuddy 旅行领奖 500 保持 cooldown + 未知标记 + UI 非成功；成长写 401 同步不重发；成长写超时 → write_result_unknown。
-- [ ] Step 2: 运行新测试确认失败。
-- [ ] Step 3: 实现 generic `_step` 写 checkin 网络/5xx 标记；workbuddy `_failed(write=)`、`_g_call(write=)`、`_g_write` 计数与写 401/网络口径。
-- [ ] Step 4: 跑新测试 + `test_custom.py` + `test_growth.py` + `test_adapter_malformed_replies.py` + `test_growth_center.py`。
-- [ ] Step 5: `magpie quota --json` 检查余量。
-- [ ] Step 6: 提交 `fix(adapters): Generic/WorkBuddy 成长中心写请求未知语义与成长写 401 不重发`。
+- [x] Step 1: 写失败测试：Generic checkin 网络 → write_result_unknown；500 保持 failed/500 + 未知标记；probe 网络保持 cooldown；WorkBuddy 旅行领奖 500 保持 cooldown + 未知标记 + UI 非成功；成长写 401 同步不重发；成长写超时 → write_result_unknown。
+- [x] Step 2: 运行新测试确认失败。
+- [x] Step 3: 实现 generic `_step` 写 checkin 网络/5xx 标记；workbuddy `_failed(write=)`、`_g_call(write=)`、`_g_write` 计数与写 401/网络口径。
+- [x] Step 4: 跑新测试 + `test_custom.py` + `test_growth.py` + `test_adapter_malformed_replies.py` + `test_growth_center.py`。
+- [x] Step 5: `magpie quota --json` 检查余量。
+- [x] Step 6: 提交 `fix(adapters): Generic/WorkBuddy 成长中心写请求未知语义与成长写 401 不重发`。
 
 ### Task 4: 列表接口分页（条目 4）
 

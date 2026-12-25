@@ -37,9 +37,9 @@ from datetime import datetime
 from urllib.parse import urlencode, urlsplit
 
 from .. import config
-from .base import AdapterResult
+from .base import AdapterResult, write_result_unknown
 from .credentials import load
-from .http import HttpAdapter, _NO_BODY, dig
+from .http import HttpAdapter, NetworkError, _NO_BODY, dig
 
 ALLOWED_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 ALLOWED_STEPS = ("probe", "checkin", "balance")
@@ -366,6 +366,7 @@ class GenericAdapter(HttpAdapter):
             return AdapterResult(result="no_entry", code="no_entry",
                                  message=f"{self.platform_name} 没有配置{'签到' if name == 'checkin' else '余额' if name == 'balance' else '登录态检查'}接口")
         method = str(step.get("method", "GET")).upper()
+        is_write = name == "checkin" and method not in ("GET", "HEAD")
         try:
             url = check_url(self.template.get("base_url", "").rstrip("/") + str(render(step["path"], self.ctx)))
         except TemplateError as e:
@@ -379,7 +380,14 @@ class GenericAdapter(HttpAdapter):
             url += ("&" if "?" in url else "?") + urlencode({k: "" if v is None else v for k, v in query.items()})
         body = render(step["body"], self.ctx) if isinstance(step.get("body"), dict) else _NO_BODY
         form = render(step["form"], self.ctx) if isinstance(step.get("form"), dict) else None
-        reply = self.send(method, url, headers, body, form)
+        try:
+            reply = self.send(method, url, headers, body, form)
+        except NetworkError as e:
+            if is_write:
+                # 自定义平台幂等性未知：网络超时/中断不自动重试，明确告知结果未知
+                return write_result_unknown(f"{self.platform_name} 签到", writes=1,
+                                            detail={"network_error": str(e)[:120]})
+            raise
 
         # 浏览器兜底的两种"响应形状"：质询页 / HTML。先判它们，避免把登录页当成
         # "没有等到的成功标志"，也让 runner 知道改走浏览器还有戏
@@ -419,6 +427,12 @@ class GenericAdapter(HttpAdapter):
             return AdapterResult(result="failed", code=str(reply.status), message=f"平台说没成功：{text}",
                                  detail=detail)
         if not status_ok:
+            if is_write and reply.status >= 500:
+                # 既有测试锁定 ("failed", "500")：保留结果码，同时打上结果未知标记并提示到平台确认
+                detail.update(write_result="unknown", confirm_required=True)
+                return AdapterResult(result="failed", code=str(reply.status),
+                                     message=f"HTTP {reply.status}：{text}；结果未知，请到平台确认后再决定是否重试",
+                                     detail=detail, writes=1)
             return AdapterResult(result="failed", code=str(reply.status), message=f"HTTP {reply.status}：{text}",
                                  detail=detail)
         if step.get("success") is not None and not _all(step["success"], reply.body):
