@@ -27,7 +27,7 @@ _write_owner_var: contextvars.ContextVar[int | None] = contextvars.ContextVar("a
 # 需要按 owner 隔离的业务表（认证三张表除外）
 OWNED_TABLES = frozenset((
     "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples", "action_records",
-    "tasks", "task_runs", "lotteries", "lottery_records", "notifications", "settings", "custom_platforms",
+    "tasks", "task_runs", "lottery_records", "notifications", "settings", "custom_platforms",
     "gateway_keys", "gateway_usage", "account_profiles", "proxies", "qwen_task_records", "gateway_model_rules",
     "xhx_task_records", "qoder_rotations",
 ))
@@ -577,6 +577,14 @@ def migrate() -> list[str]:
         applied.append("point_expiries.drop_unique")
     # 索引放在补列之后建：老库的 notifications 表一开始没有 dedup_key 列
     tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    # 归属语义修正：lotteries 是全平台共享的抽奖活动配置（seed 启动建 owner=0 行），
+    # 此前误放进 OWNED_TABLES 按 owner 隔离，普通用户看不到平台抽奖配置、用户间互相隔离。
+    # 移出 OWNED_TABLES 后，把历史 owner≠0 的行统一为 0（全局口径），保留用户已配的抽奖活动不丢。
+    if "lotteries" in tables and c.execute(
+        "SELECT COUNT(*) FROM lotteries WHERE owner_id != 0").fetchone()[0]:
+        with tx() as t:
+            t.execute("UPDATE lotteries SET owner_id = 0 WHERE owner_id != 0")
+        applied.append("lotteries.owner_global")
     if "notifications" in tables:
         c.execute("CREATE INDEX IF NOT EXISTS ix_notifications_dedup ON notifications(dedup_key)")
     if "balance_snapshots" in tables:

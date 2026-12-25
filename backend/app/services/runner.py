@@ -273,7 +273,10 @@ def _expiry_sync_after_balance(a, unit: dict, opts: dict | None = None) -> None:
 
 
 def _lottery(a, opts: dict, rows: dict, todays: str, force: bool) -> list[dict]:
-    """定时抽奖：给该账号所在平台每个启用中的抽奖活动各抽一次（每天每个活动一次）。"""
+    """定时抽奖：给该账号所在平台每个启用中的抽奖活动各抽一次（每天每个活动一次）。
+
+    lotteries 是全平台共享配置（已移出 OWNED_TABLES），按平台查启用中的活动对所有用户一致。
+    """
     wanted = opts.get("lottery_id")
     if wanted is not None:
         found = db.one("SELECT * FROM lotteries WHERE id = ?", (int(wanted),))

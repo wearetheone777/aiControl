@@ -41,6 +41,7 @@ def _get_lottery(lottery_id: int):
 
 @endpoint("/api/lottery", methods=("GET", "POST"))
 def lotteries(request, body: dict):
+    # lotteries 是全平台共享配置（已移出 OWNED_TABLES），所有用户看到同一份抽奖活动
     if request.method == "GET":
         seed.ensure_platform_lotteries()      # 有百度搭子等真实账号时自动补上平台抽奖活动
         return [_out(r) for r in db.all("SELECT * FROM lotteries ORDER BY id")]

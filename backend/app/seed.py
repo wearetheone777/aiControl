@@ -36,7 +36,10 @@ XHX_DAILY_TASK = {"name": "小浣熊每日任务", "cron": "25 8 * * *"}
 
 
 def ensure_platform_lotteries() -> list[int]:
-    """给已有真实账号的平台补齐平台抽奖配置（幂等，只补缺失的）。返回新建的活动 id。"""
+    """给已有真实账号的平台补齐平台抽奖配置（幂等，只补缺失的）。返回新建的活动 id。
+
+    lotteries 是全平台共享配置（已移出 OWNED_TABLES），这里建的行 owner_id 恒为 0（全局）。
+    """
     created = []
     now = db.now()
     for platform, name, cost in _PLATFORM_LOTTERIES:
