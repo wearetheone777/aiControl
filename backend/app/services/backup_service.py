@@ -347,6 +347,21 @@ def _clear() -> None:
         db.execute("UPDATE gateway_usage SET key_id = NULL WHERE key_id IS NOT NULL")
 
 
+def _pre_restore_snapshot(summary: dict) -> None:
+    """replace 模式清空任何表之前，先写一份自动备份快照到 backups/，作为还原失败 / 清空后的回退点。
+
+    备份负载只携带账号 / 设置 / 自定义平台 / 网关，不携带签到与积分流水历史，
+    replace 清空后这些历史无法从本次备份恢复；快照让操作者能在清空后用「导入还原」回退到还原前状态。
+    快照写失败不阻断还原（仅把错误记进 summary，还原本身照常进行）。
+    """
+    try:
+        info = auto_backup()
+        summary["pre_restore_snapshot"] = info["filename"]
+    except Exception as e:  # noqa: BLE001 - 快照失败不能阻断还原
+        summary["pre_restore_snapshot"] = None
+        summary["snapshot_error"] = str(e)
+
+
 def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
     """还原备份。mode=replace 先清空，mode=merge 只补本机没有的。"""
     if mode not in ("merge", "replace"):
@@ -363,10 +378,13 @@ def _import_payload(payload: dict, mode: str) -> dict:
                "custom_platforms": 0, "custom_platforms_skipped": 0, "unreadable": 0,
                # F55：Key 按哈希去重；池成员 = Key 的账号白名单条数，对不上账号的不猜、计为跳过
                "gateway_keys": 0, "gateway_keys_skipped": 0, "gateway_settings": 0, "gateway_settings_skipped": 0,
-               "gateway_routes": 0, "pool_members": 0, "pool_members_skipped": 0}
+               "gateway_routes": 0, "pool_members": 0, "pool_members_skipped": 0,
+               # 还原前安全快照：replace 模式清空前写一份自动备份，作为回退点
+               "pre_restore_snapshot": None}
     has_gateway = "gateway_keys" in payload or "gateway_settings" in payload
 
     if mode == "replace":
+        _pre_restore_snapshot(summary)
         _clear()
     from ..services import custom_service, proxy_service
 
