@@ -401,6 +401,39 @@ def trash_purge_all(request, body: dict):
             "purged": len(removed["accounts"]), "removed": removed.get("removed", {})}
 
 
+@endpoint("/api/accounts/credential-expiry", methods=("GET", "POST"))
+def credential_expiry(request, body: dict):
+    """凭据到期前瞻：GET 纯只读分类（已失效/即将到期/正常）；POST 默认也只读。
+
+    只有显式传 JSON 布尔 ``auto_renew: true`` 才会对支持续期的账号用库内 refreshToken 自动续期
+    （失败按 1h→2h→4h→8h→12h 退避留痕，绝不重登）；``notify: true`` 显式发送到既有通知渠道。
+    """
+    from ..services import credential_watch
+
+    try:
+        threshold_raw = request.query_params.get("threshold_hours")
+        if request.method == "POST":
+            for flag in ("auto_renew", "notify"):
+                if flag in body and not isinstance(body[flag], bool):
+                    raise ValueError(f"{flag} 必须是布尔值（只有 true 才会开启）")
+            threshold_raw = body.get("threshold_hours", threshold_raw)
+            account_id = body.get("account_id")
+            if account_id is not None and (isinstance(account_id, bool) or not isinstance(account_id, int)):
+                raise ValueError("account_id 必须是整数")
+            auto_renew = body.get("auto_renew", False)
+            notify = body.get("notify", False)
+        else:
+            account_id = query_int(request, "account_id")
+            auto_renew = False
+            notify = False
+        threshold = (credential_watch.effective_threshold_hours(float(threshold_raw))
+                     if threshold_raw is not None and threshold_raw != "" else None)
+        return credential_watch.run(threshold_hours=threshold, auto_renew=auto_renew, notify=notify,
+                                    account_id=account_id, request=request)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+
+
 @endpoint("/api/accounts/{account_id}", methods=("GET", "PUT", "DELETE"))
 def account_detail(request, body: dict):
     account_id = path_int(request, "account_id")

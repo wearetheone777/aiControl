@@ -1,0 +1,626 @@
+"""凭据到期前瞻：只读检查「已失效 / 即将到期 / 正常」三类账号，可选显式执行自动续期与通知。
+
+红线：
+- 默认只读：不发网络请求、不改账号状态、不写凭据、不写动作记录、不发通知。
+- 只有显式 ``auto_renew=True`` 才调用既有 ``credential_service.refresh_account``（库内 refreshToken 换新 accessToken），
+  绝不走登录流程、不索要密码 / 验证码。
+- 绝不把 accessToken / refreshToken / Cookie 原文放进返回值、日志或通知；所有文本经 ``runlog.redact`` 脱敏。
+"""
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timedelta, timezone
+
+from .. import config, db, security
+from ..adapters import registry
+from ..adapters.credentials import (jwt_exp, session_owner_allows_refresh, timestamp)
+
+DEFAULT_THRESHOLD_HOURS = 72.0
+MIN_THRESHOLD_HOURS = 1.0
+MAX_THRESHOLD_HOURS = 24.0 * 30
+NO_SESSION_LOOKBACK_HOURS = 24
+
+# 适配器实现了 ``refresh`` / ``_refresh_manual`` 的平台（还要再看凭据里有没有 refresh_token 与续期归属）
+_REFRESH_CAPABLE_PLATFORMS = frozenset({
+    "minimax", "trae", "qoder", "workbuddy", "youdao", "codearts", "officeace",
+})
+
+_LABELS = {"expired": "已失效", "expiring_soon": "即将到期", "ok": "正常"}
+
+
+def _now(now: datetime | None = None) -> datetime:
+    current = now or config.now()
+    return current.replace(tzinfo=None) if current.tzinfo is not None else current
+
+
+def _now_ts(now: datetime | None = None) -> float:
+    current = _now(now)
+    # 本地 naive datetime 的 timestamp() 按本地时区解释，与配置时区一致
+    return current.timestamp()
+
+
+def _parse_ts(value) -> float:
+    """秒 / 毫秒 / ISO → Unix 秒；不带时区的 ISO 按本地时间解释。"""
+    if value is None or isinstance(value, bool) or value == "":
+        return 0.0
+    if isinstance(value, (int, float)):
+        return timestamp(value)
+    text = str(value).strip()
+    if not text:
+        return 0.0
+    try:
+        num = float(text)
+        return timestamp(num)
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.timestamp()
+
+
+def _iso(ts: float | None) -> str | None:
+    if not ts:
+        return None
+    return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def _iso_local(value) -> str | None:
+    if not value:
+        return None
+    ts = _parse_ts(value)
+    return _iso(ts) if ts else str(value)
+
+
+def _hours_left(ts: float | None, now_ts: float) -> float | None:
+    if not ts:
+        return None
+    return round((ts - now_ts) / 3600.0, 2)
+
+
+def effective_threshold_hours(threshold_hours=None) -> float:
+    if threshold_hours is not None:
+        try:
+            value = float(threshold_hours)
+        except (TypeError, ValueError):
+            raise ValueError("threshold_hours 必须是数字") from None
+    else:
+        raw = os.environ.get("AICTRL_CRED_EXPIRY_THRESHOLD_HOURS")
+        try:
+            value = float(raw) if raw else DEFAULT_THRESHOLD_HOURS
+        except ValueError:
+            value = DEFAULT_THRESHOLD_HOURS
+    if not (MIN_THRESHOLD_HOURS <= value <= MAX_THRESHOLD_HOURS):
+        raise ValueError(f"threshold_hours 要在 {int(MIN_THRESHOLD_HOURS)} 到 {int(MAX_THRESHOLD_HOURS)} 之间")
+    return value
+
+
+def _load_cred(a) -> tuple[dict | None, str]:
+    if not a["credential_ref"]:
+        return None, "missing"
+    try:
+        plain = security.decrypt(a["credential_ref"])
+        cred = json.loads(plain) if plain else None
+    except Exception:
+        return None, "invalid"
+    if not isinstance(cred, dict):
+        return None, "invalid"
+    return cred, "ok"
+
+
+def _pick_layers(cred: dict, *keys):
+    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else {}
+    for source in (auth, cred):
+        for key in keys:
+            value = source.get(key)
+            if value is not None and value != "":
+                return value, key
+    return None, ""
+
+
+def _extract_access_exp(cred: dict) -> tuple[float | None, str]:
+    value, key = _pick_layers(cred, "expiresAtMs", "expiresAt", "expires_at", "expiration")
+    ts = _parse_ts(value) if value is not None else 0.0
+    if ts:
+        return ts, key or "expiresAt"
+    token = _pick_layers(cred, "accessToken", "access_token", "token", "securityToken", "security_token")[0]
+    exp = jwt_exp(token) if isinstance(token, str) else 0.0
+    if exp:
+        return exp, "jwt_access"
+    # 部分 Cookie 型平台（如商汤 raccoon_token）登录态 token 就放在 Cookie 里，是 JWT 也能读出 exp
+    cookie = _pick_layers(cred, "cookie", "Cookie")[0]
+    if isinstance(cookie, str):
+        for part in cookie.split(";"):
+            if "=" not in part:
+                continue
+            _, _, val = part.strip().partition("=")
+            exp = jwt_exp(val)
+            if exp:
+                return exp, "jwt_cookie"
+    return None, ""
+
+
+def _extract_refresh_exp(cred: dict) -> tuple[float | None, str]:
+    value, key = _pick_layers(cred, "refreshExpiresAt", "refresh_expires_at")
+    ts = _parse_ts(value) if value is not None else 0.0
+    if ts:
+        return ts, key
+    token = _pick_layers(cred, "refreshToken", "refresh_token")[0]
+    exp = jwt_exp(token) if isinstance(token, str) else 0.0
+    return (exp, "jwt_refresh") if exp else (None, "")
+
+
+def _has_refresh_token(cred: dict) -> bool:
+    value = _pick_layers(cred, "refreshToken", "refresh_token")[0]
+    return bool(isinstance(value, str) and value.strip())
+
+
+def _is_officeace_cloud(cred: dict) -> bool:
+    if str(cred.get("mode") or "").strip().lower() == "cloud":
+        return True
+    return bool(_pick_layers(cred, "security_token", "securityToken")[0])
+
+
+def renew_capability_for(a, cred: dict | None = None) -> tuple[str, str]:
+    """返回 (renew_capability, block_reason)：
+
+    - ``auto``：平台支持 HTTP 续期、凭据有 refresh_token，且续期归属允许 aiControl 刷新；
+    - ``local_sync``：只能从官方客户端本地 authFile 重读已续好的 token（千问办公）；
+    - ``client_managed``：平台/凭据本有 refresh_token，但会话归客户端或外部工具管，aiControl 不抢轮换；
+    - ``unsupported``：平台不支持续期，或当前凭据形状（PAT / AK/SK / Cookie）不支持。
+    """
+    from . import channel_service
+
+    platform = str(a["platform"] or "")
+    if not a["credential_ref"] or cred is None:
+        return "unsupported", "未设置有效凭据"
+    if platform == "qwenwork":
+        return "local_sync", "千问办公 token 由官方客户端续期，aiControl 不自动刷新 refreshToken"
+    if platform not in _REFRESH_CAPABLE_PLATFORMS:
+        return "unsupported", f"{registry.platform_name(platform)}不支持凭据自动续期"
+
+    token = str(_pick_layers(cred, "accessToken", "access_token", "token")[0] or "")
+    if platform == "qoder" and token.startswith("pt-"):
+        return "unsupported", "Qoder PAT（pt-）凭据不支持续期，失效需重新生成 PAT"
+    if platform == "officeace" and not _is_officeace_cloud(cred):
+        return "unsupported", "OfficeAce 本地 Cookie 会话不支持自动续期"
+    if not _has_refresh_token(cred):
+        if platform == "codearts":
+            return "unsupported", "CodeArts AK/SK 长期凭据无需续期（非 OAuth 临时凭据）"
+        return "unsupported", "凭据里没有 refreshToken / refresh_token，无法自动续期"
+    if platform == "workbuddy" and not session_owner_allows_refresh(cred):
+        return "client_managed", "WorkBuddy 会话未标记 session_owner=aiControl（外部导入或客户端会话），只读复用不轮换"
+    if not channel_service.refresh_allowed_for(a):
+        return "client_managed", "当前会话由客户端正在使用或与客户端快照共享（或外部托管），aiControl 不抢轮换"
+    return "auto", ""
+
+
+def _recent_no_sessions(now_dt: datetime, account_ids: list[int]) -> dict[int, dict]:
+    if not account_ids:
+        return {}
+    cutoff = (now_dt - timedelta(hours=NO_SESSION_LOOKBACK_HOURS)).isoformat()
+    # db.all 在 multi 模式下自动带 owner 隔离；accounts 的 id 列表来自当前作用域查询
+    marks = ",".join("?" for _ in account_ids)
+    rows = db.all(
+        f"SELECT account_id, started_at, code, result FROM checkin_records "
+        f"WHERE result = 'no_session' AND started_at >= ? AND account_id IN ({marks}) "
+        f"ORDER BY started_at DESC, id DESC", (cutoff, *account_ids))
+    latest: dict[int, dict] = {}
+    for r in rows:
+        aid = int(r["account_id"])
+        if aid not in latest:
+            latest[aid] = {"started_at": str(r["started_at"] or ""), "code": str(r["code"] or "")}
+    return latest
+
+
+def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_hours: float) -> tuple[str, str, str]:
+    """返回 (state, reason_code, reason_text)。"""
+    platform = str(a["platform"] or "")
+    renewable = info["renewable"]
+    access_exp = info["_access_exp"]
+    refresh_exp = info["_refresh_exp"]
+
+    if cred_state == "missing":
+        return "expired", "no_credential", "账号未设置凭据，需要重新登录或导入凭据"
+    if cred_state == "invalid":
+        return "expired", "invalid_credential", "凭据无法解析（格式损坏），需要重新登录或更新凭据"
+    if a["status"] == "expired":
+        # CodeArts/OfficeAce 临时 access 过期可能触发误标，但库明确标 expired 时优先按已失效提醒
+        return "expired", "account_status_expired", "账号当前已被标记为登录失效（expired）"
+    if refresh_exp and refresh_exp <= now_ts:
+        return "expired", "refresh_expired", "续期令牌本身已过期，无法自动换新，必须人工重新登录"
+
+    # 最近 24h 内的 no_session 且凭据在那之后没换过 → 服务端已判死（非单纯本地时间戳问题）
+    if recent_ns:
+        issued_str = a["credential_issued_at"] if "credential_issued_at" in a.keys() else ""
+        ns_ts = _parse_ts(recent_ns["started_at"])
+        issued_ts = _parse_ts(issued_str)
+        newer_than_ns = issued_ts and ns_ts and issued_ts > ns_ts
+        if not newer_than_ns and not (renewable and refresh_exp and refresh_exp > now_ts):
+            return "expired", "recent_no_session", f"最近 {NO_SESSION_LOOKBACK_HOURS} 小时内签到返回登录失效（HTTP {recent_ns['code'] or '401'}），之后未更新凭据"
+
+    if renewable:
+        if access_exp and access_exp <= now_ts:
+            return "expiring_soon", "access_expired_renewable", "accessToken 已过期，但 refreshToken 仍在有效期内，自动续期即可恢复"
+        if refresh_exp and (refresh_exp - now_ts) <= threshold_hours * 3600:
+            return "expiring_soon", "refresh_expiring_soon", f"续期令牌将在 {threshold_hours:g} 小时阈值内到期，建议提前续期"
+        # 注意：MiniMax 等平台的 accessToken 只有 12 小时寿命，比阈值（默认 72h）还短；
+        # 对可自动续期的账号不能拿 access 剩余时间 ≤ 阈值来判即将到期，否则刚续完又会立刻误报。
+        # 可续期账号只在「refresh 快到期 / access 已过期 / 凭据年龄到龄」时提示续期，其余时间保持 ok。
+        issued_ts = _parse_ts(a["credential_issued_at"] if "credential_issued_at" in a.keys() else None)
+        age_days = ((now_ts - issued_ts) / 86400.0) if issued_ts else 0.0
+        if age_days >= 15:
+            return "expiring_soon", "age_due_renewable", f"凭据已满 15 天（{round(age_days, 1)} 天）未换，建议提前续期保持 refreshToken 新鲜"
+        return "ok", "renewable_ok", "凭据在有效期内（可自动续期；access 到期可自动换新）"
+
+    # 不可由 aiControl 自动续期：看 access / 会话本身到期时间
+    if access_exp:
+        left_h = (access_exp - now_ts) / 3600.0
+        if left_h <= 0:
+            return "expired", "access_expired", "登录凭据已过期（该类型不支持 aiControl 自动续期），需要重新登录或更新凭据"
+        if left_h <= threshold_hours:
+            return "expiring_soon", "access_expiring_soon", f"登录凭据将在 {round(left_h, 1):g} 小时后过期（不支持自动续期），请提前处理"
+    return "ok", "ok", "凭据未到期" if access_exp else "凭据有效期未标明（无法推断到期时刻），当前无失效记录"
+
+
+def _next_step_for(state: str, info: dict, a) -> tuple[str, str]:
+    cap = info["renew_capability"]
+    reason = info["renew_block_reason"]
+    if state == "ok":
+        return "none", "无需处理"
+    if state == "expired":
+        if cap == "auto":
+            return "relogin", "续期令牌已过期或刷新被拒，需在对应平台/客户端人工重新登录后更新凭据（本工具绝不自动重登）"
+        if cap == "local_sync":
+            return "relogin", "token 由官方千问办公客户端续期：请先确认官方客户端已登录刷新，再「测试连接」或重新导入；若客户端也已登出需人工重登"
+        return "relogin", f"需人工重新登录或更新凭据（{reason}）"
+    # expiring_soon
+    if info["renewable"]:
+        return "renew", "可开启自动续期（auto_renew=true 或 POST /api/accounts/{id}/refresh）用库内 refreshToken 提前换新"
+    if cap == "local_sync":
+        return "sync_client", f"打开官方千问办公客户端保持登录续期后再同步凭据（{reason}）"
+    if cap == "client_managed":
+        return "none", f"由持有该会话的客户端/外部工具自行续期（{reason}）"
+    return "relogin", f"不支持自动续期（{reason}），到期前请提前在平台重新登录并更新凭据"
+
+
+def inspect_credentials(threshold_hours=None, now=None, account_id: int | None = None) -> dict:
+    """只读检查：返回「已失效 / 即将到期 / 正常」三类账号列表与面板可读字段。
+
+    不写库、不改状态、不发网络请求、不发通知。
+    """
+    threshold = effective_threshold_hours(threshold_hours)
+    now_dt = _now(now)
+    now_ts = now_dt.timestamp()
+
+    sql = "SELECT * FROM accounts WHERE status != 'deleted' AND status != 'disabled'"
+    params: tuple = ()
+    if account_id is not None:
+        sql += " AND id = ?"
+        params = (int(account_id),)
+    sql += " ORDER BY id"
+    rows = list(db.all(sql, params))
+    ids = [int(r["id"]) for r in rows]
+    ns_map = _recent_no_sessions(now_dt, ids)
+
+    items = []
+    for a in rows:
+        cred, cred_state = _load_cred(a)
+        access_exp = refresh_exp = None
+        access_src = refresh_src = ""
+        cap, block_reason = renew_capability_for(a, cred)
+        if cred is not None:
+            access_exp, access_src = _extract_access_exp(cred)
+            refresh_exp, refresh_src = _extract_refresh_exp(cred)
+
+        info = {
+            "renew_capability": cap, "renewable": cap == "auto", "renew_block_reason": block_reason,
+            "_access_exp": access_exp, "_refresh_exp": refresh_exp,
+        }
+        ns = ns_map.get(int(a["id"]))
+        state, reason_code, reason_text = _state_for(a, cred, cred_state, info, ns, now_ts, threshold)
+
+        # 有效凭据过期时间：可续期时优先看 refresh exp；否则看 access exp
+        if cap == "auto" and refresh_exp:
+            eff_exp, eff_source = refresh_exp, refresh_src
+        else:
+            eff_exp, eff_source = access_exp, access_src
+
+        account_id_val = int(a["id"])
+        next_action, action_label = _next_step_for(state, info, a)
+        retry_at = a["renew_retry_at"] if "renew_retry_at" in a.keys() else None
+        retry_dt = datetime.fromisoformat(str(retry_at).replace("Z", "+00:00")).replace(tzinfo=None) if retry_at else None
+        deferred = bool(retry_dt and retry_dt > now_dt)
+
+        items.append({
+            "account_id": account_id_val,
+            "alias": a["alias"],
+            "platform": a["platform"],
+            "platform_name": registry.platform_name(a["platform"]),
+            "account_status": a["status"],
+            "state": state,
+            "kind": state,
+            "category_label": _LABELS[state],
+            "reason_code": reason_code,
+            "reason": reason_text,
+            "expiry_known": bool(eff_exp),
+            "expiry_source": eff_source or "unknown",
+            "access_expires_at": _iso(access_exp),
+            "access_expires_in_hours": _hours_left(access_exp, now_ts),
+            "refresh_expires_at": _iso(refresh_exp),
+            "refresh_expires_in_hours": _hours_left(refresh_exp, now_ts),
+            "refresh_expiry_known": bool(refresh_exp),
+            "effective_expires_at": _iso(eff_exp),
+            "expires_in_hours": _hours_left(eff_exp, now_ts),
+            "credential_issued_at": a["credential_issued_at"] if "credential_issued_at" in a.keys() else None,
+            "renew_capability": cap,
+            "renewable": info["renewable"],
+            "renew_block_reason": block_reason,
+            "renew_fail_count": int(a["renew_fail_count"] or 0) if "renew_fail_count" in a.keys() else 0,
+            "renew_retry_at": str(retry_at) if retry_at else None,
+            "retry_deferred": deferred,
+            "last_no_session_at": _iso_local(ns["started_at"]) if ns else None,
+            "last_no_session_code": ns["code"] if ns else "",
+            "next_action": next_action,
+            "action_label": action_label,
+            "next_step": action_label,
+            "renew_attempt": None,
+        })
+
+    summary = {"total": len(items), "expired": 0, "expiring_soon": 0, "ok": 0,
+               "renewable": sum(1 for i in items if i["renewable"])}
+    for item in items:
+        summary[item["state"]] += 1
+    return {
+        "ok": True,
+        "mode": "readonly",
+        "generated_at": _iso(now_ts),
+        "threshold_hours": threshold,
+        "summary": summary,
+        "items": items,
+        "platform_capability_summary": capability_matrix(),
+    }
+
+
+def capability_matrix() -> dict:
+    """平台续期能力与有效期可推断性的静态说明（面板可展示，附代码依据）。"""
+    return {
+        "minimax": {"platform_name": "MiniMax", "auto_refresh_supported": True,
+                    "access_expiry_inferable": True, "refresh_expiry_inferable": False,
+                    "note": "有 refreshToken 且归属允许时可用 refresh_account 续；access 看 expiresAtMs（12 小时），refresh 为非 JWT 无法从凭据读期限"},
+        "trae": {"platform_name": "Trae（国内/国际）", "auto_refresh_supported": True,
+                 "access_expiry_inferable": True, "refresh_expiry_inferable": False,
+                 "note": "access JWT 含 exp；refresh_token 为不透明轮换串（非 JWT），需设备私钥签名且不与客户端共享会话"},
+        "qoder": {"platform_name": "Qoder（国内/国际）", "auto_refresh_supported": True,
+                  "access_expiry_inferable": False, "refresh_expiry_inferable": False,
+                  "note": "dt- 设备令牌非 JWT，凭据通常无 expires_at 时 access 不可推断（JWT 或显式 expires_at 时可推断）；PAT（pt-）不支持续期"},
+        "workbuddy": {"platform_name": "WorkBuddy", "auto_refresh_supported": True,
+                      "access_expiry_inferable": True, "refresh_expiry_inferable": True,
+                      "note": "仅 session_owner=aiControl 的独立会话可由 aiControl 续（refresh JWT 30 天）；客户端会话 / 外部导入会话由持有方续"},
+        "youdao": {"platform_name": "LobsterAI（有道龙虾）", "auto_refresh_supported": True,
+                   "access_expiry_inferable": True, "refresh_expiry_inferable": True,
+                   "note": "凭据带 refreshToken 时可续；access/refresh 为 JWT 时可读 exp"},
+        "codearts": {"platform_name": "CodeArts", "auto_refresh_supported": True,
+                     "access_expiry_inferable": True, "refresh_expiry_inferable": True,
+                     "note": "OAuth 临时 STS 凭据（带 refresh_token）可续（expires_at 可推断，refresh JWT 约 30 天）；长期 AK/SK 无需续期"},
+        "officeace": {"platform_name": "OfficeAce", "auto_refresh_supported": True,
+                      "access_expiry_inferable": True, "refresh_expiry_inferable": True,
+                      "note": "仅华为云 OAuth 云端模式（security_token + refresh_token）可续；本地 oc_sid Cookie 模式不可续且期限不透明"},
+        "qwenwork": {"platform_name": "千问办公 QwenWork", "auto_refresh_supported": False,
+                     "access_expiry_inferable": True, "refresh_expiry_inferable": False,
+                     "note": "不支持 HTTP refreshToken 刷新；仅能从官方客户端 authFile 只读重读客户端已续好的 token，客户端也失效时必须人工重登"},
+        "cookie_and_session_platforms": {
+            "platforms": ["doubao", "badazi", "modelscope", "mirasim", "loomy", "xiaohuanxiong", "zcode",
+                          "mimo", "longcat", "meoo", "tokenharbor", "river", "lingxi"],
+            "platform_name": "Cookie / 会话 token / API Key 平台", "auto_refresh_supported": False,
+            "access_expiry_inferable": False, "refresh_expiry_inferable": False,
+            "note": "必须人工更新凭据；仅当 token / Cookie 内嵌 JWT 或显式 expiresAt/expires_at 时可推断到期，纯 Cookie / API Key 无法推断",
+        },
+    }
+
+
+
+# ---------------------------------------------------------------- 显式自动续期与通知
+ACTION_RENEW = "credential_renew"
+
+
+def _record_action(account_id: int, ok: bool, result: str, code: str, message: str, now_dt: datetime) -> None:
+    """把一次续期尝试写进 action_records（同日同账号原地更新 attempts，遵守表唯一约束）。"""
+    from . import runlog
+
+    todays = now_dt.date().isoformat()
+    stamp = now_dt.isoformat(timespec="microseconds")
+    detail = {"message": runlog.redact(str(message or ""))[:300], "ok": bool(ok),
+              "trigger": "credential_expiry_watch"}
+    detail_json = json.dumps(runlog.redact_deep(detail), ensure_ascii=False)
+    existing = db.one(
+        "SELECT id, attempts FROM action_records WHERE account_id = ? AND checkin_date = ? AND action = ? AND target = ''",
+        (int(account_id), todays, ACTION_RENEW))
+    if existing:
+        db.update("action_records", int(existing["id"]), {
+            "result": result, "code": str(code or "")[:40], "attempts": int(existing["attempts"] or 1) + 1,
+            "detail_json": detail_json, "finished_at": stamp})
+    else:
+        db.insert("action_records", {
+            "account_id": int(account_id), "checkin_date": todays, "action": ACTION_RENEW, "target": "",
+            "result": result, "gained_points": 0, "writes": 0, "attempts": 1,
+            "code": str(code or "")[:40], "detail_json": detail_json,
+            "started_at": stamp, "finished_at": stamp})
+
+
+def _should_attempt(item: dict) -> bool:
+    if not item["renewable"]:
+        return False
+    if item["refresh_expires_in_hours"] is not None and item["refresh_expires_in_hours"] <= 0:
+        return False
+    if item["state"] == "expiring_soon":
+        return True
+    return item["state"] == "expired" and item["reason_code"] in ("account_status_expired", "recent_no_session")
+
+
+def build_alert_message(report: dict) -> dict:
+    """把报告里的「已失效 / 即将到期」汇总成一条可发送的通知内容（纯函数构造，不发送）。"""
+    from . import notifier, runlog
+
+    expired = [i for i in report["items"] if i["state"] == "expired"]
+    soon = [i for i in report["items"] if i["state"] == "expiring_soon"]
+    total_bad = len(expired) + len(soon)
+    level = "critical" if expired else "warn"
+    title = f"凭据到期前瞻：{len(expired)} 个已失效、{len(soon)} 个即将到期" if total_bad else "凭据到期前瞻：全部正常"
+    lines = [f"检查范围：{report['summary']['total']} 个账号（阈值 {report['threshold_hours']:g} 小时）"]
+    for label, group in (("已失效", expired), ("即将到期", soon)):
+        if not group:
+            continue
+        lines.append(f"【{label}】")
+        for item in group[:10]:
+            hrs = item.get("expires_in_hours")
+            left_txt = f"，剩 {hrs} 小时" if hrs is not None and hrs > 0 else (f"，已过期 {abs(hrs)} 小时" if hrs is not None else "")
+            step = runlog.redact(str(item["action_label"] or ""))[:120]
+            lines.append(f"· {item['alias']}（{item['platform_name']}）：{runlog.redact(item['reason'])}{left_txt} → {step}")
+        if len(group) > 10:
+            lines.append(f"· 另有 {len(group) - 10} 个{label}账号，详见接口 /api/accounts/credential-expiry")
+    msg = notifier.message(title, lines, level)
+    return {"title": title, "lines": lines, "text": notifier.plain(msg), "level": level}
+
+
+def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
+        account_id: int | None = None, now=None, request=None) -> dict:
+    """执行一次凭据到期前瞻检查：默认纯只读；auto_renew=True 显式续期；notify=True 发通知。"""
+    from . import credential_service, notifier, runlog
+
+    if not isinstance(auto_renew, bool) or not isinstance(notify, bool):
+        raise ValueError("auto_renew 与 notify 必须是布尔值（只有显式 true 才会执行续期或发送通知）")
+    base = inspect_credentials(threshold_hours=threshold_hours, now=now, account_id=account_id)
+    threshold = base["threshold_hours"]
+    now_dt = _now(now)
+
+    attempts_by_id: dict[int, dict] = {}
+    renewed = failed = deferred = attempted = 0
+
+    if auto_renew:
+        for item in list(base["items"]):
+            if not _should_attempt(item):
+                continue
+            aid = item["account_id"]
+            fresh = db.one("SELECT renew_retry_at FROM accounts WHERE id = ?", (aid,))
+            retry_raw = fresh["renew_retry_at"] if fresh else item.get("renew_retry_at")
+            retry_dt = None
+            if retry_raw:
+                try:
+                    retry_dt = datetime.fromisoformat(str(retry_raw).replace("Z", "+00:00"))
+                    retry_dt = retry_dt.replace(tzinfo=None) if retry_dt.tzinfo is not None else retry_dt
+                except ValueError:
+                    retry_dt = None
+            if retry_dt is not None and retry_dt > now_dt:
+                deferred += 1
+                attempts_by_id[aid] = {
+                    "attempted": False, "ok": None, "skipped": "backoff",
+                    "code": "renew_backoff", "retry_at": retry_dt.isoformat(timespec="seconds"),
+                    "message": f"处于续期失败退避期，到 {retry_dt.isoformat(timespec='seconds')} 前不再自动重试",
+                }
+                continue
+
+            attempted += 1
+            try:
+                res = credential_service.refresh_account(aid)
+            except Exception as exc:
+                res = {"ok": False, "result": "failed", "code": "exception",
+                       "message": f"续期调用异常（{type(exc).__name__}）：{exc}"}
+
+            ok = bool(res.get("ok"))
+            msg = runlog.redact(str(res.get("message") or ""))[:300]
+            code = str(res.get("code") or "")
+            if ok:
+                renewed += 1
+                db.update("accounts", aid, {"renew_fail_count": 0, "renew_retry_at": None})
+                _record_action(aid, True, "ok", code or "0", msg or "续期成功", now_dt)
+                runlog.info("credential", f"凭据前瞻续期成功：账号 #{aid}（{item['alias']}）")
+            else:
+                failed += 1
+                row = db.one("SELECT renew_fail_count FROM accounts WHERE id = ?", (aid,))
+                count = int((row["renew_fail_count"] if row else 0) or 0) + 1
+                retry_after_dt = now_dt + timedelta(seconds=credential_service.renew_backoff_seconds(count))
+                db.update("accounts", aid, {"renew_fail_count": count,
+                                            "renew_retry_at": retry_after_dt.isoformat(timespec="seconds")})
+                res_result = str(res.get("result") or "failed")
+                if res_result not in ("no_session", "failed", "cooldown"):
+                    res_result = "failed"
+                _record_action(aid, False, res_result, code, f"第 {count} 次失败：{msg}", now_dt)
+                runlog.warn("credential", f"凭据前瞻续期失败（第 {count} 次，退避至 {retry_after_dt.isoformat(timespec='seconds')}）："
+                                          f"账号 #{aid}（{item['alias']}）：{msg}")
+                if count >= credential_service.RENEW_FAIL_NOTIFY_THRESHOLD or res_result == "no_session":
+                    try:
+                        fail_msg = notifier.message(
+                            f"凭据自动续期{'被拒' if res_result == 'no_session' else '连续失败'}：{item['alias']}",
+                            [f"{item['alias']}（{item['platform_name']}）自动续期未成功（第 {count} 次），已设置退避避免反复重试。",
+                             f"原因：{msg or '未返回原因'}",
+                             "若为续期被拒请到平台重新登录后更新凭据（系统不会自动重登）。"],
+                            "critical" if res_result == "no_session" else "warn")
+                        notifier.emit("cred_expiring", fail_msg, account_id=aid,
+                                      dedup_key=f"cred_expiry_renew_fail|{aid}|{count if count < 3 else 'many'}|{res_result}")
+                    except Exception:
+                        pass
+            attempts_by_id[aid] = {"attempted": True, "ok": ok, "skipped": "", "code": code, "message": msg}
+
+        try:
+            from . import auth
+            auth.audit("credential.renew_batch",
+                       f"凭据前瞻自动续期：尝试 {attempted}，成功 {renewed}，失败 {failed}，退避跳过 {deferred}",
+                       user=getattr(getattr(request, "state", None), "user", None) if request is not None else None,
+                       ip=auth.ip_of(request) if request is not None else "")
+        except Exception:
+            pass
+
+        report = inspect_credentials(threshold_hours=threshold, now=now, account_id=account_id)
+        for item in report["items"]:
+            att = attempts_by_id.get(item["account_id"])
+            if att is not None:
+                item["renew_attempt"] = att
+                row = db.one("SELECT renew_fail_count, renew_retry_at FROM accounts WHERE id = ?", (item["account_id"],))
+                item["renew_fail_count"] = int(row["renew_fail_count"] or 0) if row else 0
+                item["renew_retry_at"] = str(row["renew_retry_at"]) if row and row["renew_retry_at"] else None
+    else:
+        report = base
+
+    report["mode"] = "auto_renew" if auto_renew else "readonly"
+    report["auto_renew"] = auto_renew
+    report["notify"] = notify
+    summary = report["summary"]
+    summary.update({"renew_attempted": attempted, "renewed": renewed, "renew_failed": failed, "renew_deferred": deferred})
+    summary["expired"] = sum(1 for i in report["items"] if i["state"] == "expired")
+    summary["expiring_soon"] = sum(1 for i in report["items"] if i["state"] == "expiring_soon")
+    summary["ok"] = sum(1 for i in report["items"] if i["state"] == "ok")
+
+    report["notification_preview"] = build_alert_message(report)
+    report["notify_result"] = None
+    if notify:
+        targets = [i for i in report["items"] if i["state"] in ("expired", "expiring_soon")]
+        sent_ok = deduped = notify_failed = 0
+        for item in targets:
+            hrs = item.get("expires_in_hours")
+            bucket = "gone" if item["state"] == "expired" else ("24h" if hrs is not None and hrs <= 24 else "soon")
+            msg = notifier.message(
+                f"{'登录凭据已失效' if item['state'] == 'expired' else '登录凭据即将到期'}：{item['alias']}",
+                [f"{item['alias']}（{item['platform_name']}）：{runlog.redact(item['reason'])}",
+                 f"下一步：{runlog.redact(item['action_label'])}"],
+                "critical" if item["state"] == "expired" else "warn")
+            try:
+                r = notifier.emit("cred_expiring", msg, account_id=item["account_id"],
+                                  dedup_key=f"cred_expiry_watch|{item['account_id']}|{item['state']}|{bucket}")
+                st = r.get("status")
+                if r.get("sent") or st == "sent":
+                    sent_ok += 1
+                elif st == "deduped":
+                    deduped += 1
+                else:
+                    notify_failed += 1
+            except Exception as exc:
+                notify_failed += 1
+                runlog.warn("credential", f"凭据前瞻通知发送异常：账号 #{item['account_id']}（{type(exc).__name__}）")
+        report["notify_result"] = {"attempted": len(targets), "sent": sent_ok, "deduped": deduped, "failed": notify_failed}
+
+    return report
