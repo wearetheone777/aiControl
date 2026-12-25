@@ -108,6 +108,7 @@ function expFilter(items) {
 }
 function expRel(days) {
   const d = Number(days);
+  if (!Number.isFinite(d)) return '—';
   if (d < 0) return `已过期 ${-d} 天`;
   if (d === 0) return '今天到期';
   if (d === 1) return '明天到期';
@@ -115,6 +116,7 @@ function expRel(days) {
 }
 function expDayRel(days) {
   const d = Number(days);
+  if (!Number.isFinite(d)) return '—';
   if (d < 0) return `已过期 ${-d} 天`;
   if (d === 0) return '今天';
   if (d === 1) return '明天';

@@ -899,7 +899,7 @@ async function pageCredits() {
   const erows = exp.map(x => `<tr>
       <td><div class="cell-person">${avatar(x.alias, x.platform)}<div><b data-i18n-skip>${esc(x.alias)}</b><small>${esc(x.platform_name || x.platform)}</small></div></div></td>
       <td class="num" style="font-weight:600;color:${tone(x.level)}">${x.points}</td>
-      <td class="num muted">${x.expire_at}${x.estimated ? `<span class="chip" style="margin-left:6px" title="平台没报过期日，按该平台公开的积分时效规则估算">估算</span>` : ''}</td>
+      <td class="num muted">${esc(x.expire_at)}${x.estimated ? `<span class="chip" style="margin-left:6px" title="平台没报过期日，按该平台公开的积分时效规则估算">估算</span>` : ''}</td>
       <td>${tag(x.level, x.days_left + ' 天')}</td>
       <td class="muted">${Object.keys(x.notified_flags || {}).length ? `<span class="chip">${Icon('bell', 12)}已提醒</span>` : '未提醒'}</td>
     </tr>`).join('');

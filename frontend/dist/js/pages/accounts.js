@@ -253,8 +253,8 @@ async function pageAccounts() {
       <td><div class="cell-person">${avatar(a.alias, a.platform)}<div><b data-i18n-skip>${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div></div></td>
       <td>${b.status}</td>
       <td>${a.today_gained > 0 ? `<span class="pos">+${a.today_gained}</span>` : '<span class="muted">—</span>'}</td>
-      <td class="num muted">${a.points_before ?? '—'}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${a.points_after ?? '—'}</b></td>
-      <td class="muted">累计 <b>${a.total_days}</b><span class="sep">·</span>${streakText(a)}</td>
+      <td class="num muted">${fmtNum(a.points_before)}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${fmtNum(a.points_after)}</b></td>
+      <td class="muted">累计 <b>${fmtInt(a.total_days)}</b><span class="sep">·</span>${streakText(a)}</td>
       <td>${tag(b.ok ? 'ok' : 'none', b.ok + ' 成功')}${b.fail ? tag('failed', b.fail + ' 失败') : ''}</td>
       <td style="text-align:right;white-space:nowrap">${b.actions}</td>
     </tr>`;
@@ -270,8 +270,8 @@ async function pageAccounts() {
       <div>${b.status}</div>
       <div class="acct-card-stats">
         <span>今日获得 <b class="${a.today_gained > 0 ? 'pos' : 'muted'}">${a.today_gained > 0 ? '+' + a.today_gained : '—'}</b></span>
-        <span>积分 <b>${a.points_before ?? '—'}</b><span class="arrow">${Icon('arrow', 12)}</span><b class="after">${a.points_after ?? '—'}</b></span>
-        <span>累计 <b>${a.total_days}</b> 天 · ${streakText(a)}</span>
+        <span>积分 <b>${fmtNum(a.points_before)}</b><span class="arrow">${Icon('arrow', 12)}</span><b class="after">${fmtNum(a.points_after)}</b></span>
+        <span>累计 <b>${fmtInt(a.total_days)}</b> 天 · ${streakText(a)}</span>
         <span>${tag(b.ok ? 'ok' : 'none', b.ok + ' 成功')}${b.fail ? tag('failed', b.fail + ' 失败') : ''}</span>
       </div>
       <div class="acct-card-foot">${b.actions}</div>
@@ -320,7 +320,7 @@ async function pageAccounts() {
 
 // 连续天数：平台报了才叫"连续"，本机数出来的只能叫"本期累计"，别把两者混成一个说法
 function streakText(a) {
-  const n = a.streak_days ?? 0;
+  const n = fmtInt(a.streak_days ?? 0, '0');
   if (a.streak_source === 'platform_checkin') {
     return `<span title="平台侧累计打卡天数（小浣熊社区日历真值）">累计打卡 <b>${n}</b></span>`;
   }
@@ -427,9 +427,9 @@ async function openAccountDetail(id) {
     <div class="summary" data-role="acct-detail" data-id="${a.id}">
       ${avatar(a.alias, a.platform)}
       <div class="summary-grid">
-        <div><span data-role="rp-label">当前积分</span><b data-role="rp-value">${a.points_after ?? 0}</b></div>
-        <div><span>${streakLabel(a.streak_source, '连续签到')}</span><b>${a.streak_days} 天</b></div>
-        <div><span>累计签到</span><b>${a.total_days} 天</b></div>
+        <div><span data-role="rp-label">当前积分</span><b data-role="rp-value">${fmtNum(a.points_after, '0')}</b></div>
+        <div><span>${streakLabel(a.streak_source, '连续签到')}</span><b>${fmtInt(a.streak_days)} 天</b></div>
+        <div><span>累计签到</span><b>${fmtInt(a.total_days)} 天</b></div>
         <div><span>成功 / 失败</span><b>${(a.success_list || []).length} / ${(a.fail_list || []).length}</b></div>
       </div>
     </div>

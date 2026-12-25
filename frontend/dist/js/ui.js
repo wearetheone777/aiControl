@@ -56,10 +56,11 @@ function tickCountdowns() {
 setInterval(tickCountdowns, 30000);
 
 const pad = n => String(n).padStart(2, '0');
-const fmtDT = s => {
+function fmtDT(s) {
   const d = s ? new Date(s) : null;
-  return d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` : '—';
-};
+  if (!d || Number.isNaN(d.getTime())) return '—';
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 let _toastTimer;
 function toast(msg, type = 'ok') {
@@ -284,6 +285,29 @@ const fmtBytes = n => {
   do { x /= 1024; i += 1; } while (x >= 1024 && i < units.length - 1);
   return (x >= 100 ? x.toFixed(0) : x.toFixed(1)) + ' ' + units[i];
 };
+
+// 脏值兜底（2026-12-25 健壮性批次）：余额 / 积分 / 天数 / 百分比 / 计数。
+// 缺失（null / undefined / 空串 / 布尔）、非有限数（NaN / ±Infinity）一律回落到占位符，
+// 绝不把 undefined / NaN / Infinity 显示到界面上；超大有限数照常显示（不出现 Infinity 字样）。
+function fmtNum(value, placeholder = '—') {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return placeholder;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return placeholder;
+  return String(Math.round(n * 100) / 100);
+}
+function fmtInt(value, placeholder = '—') {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return placeholder;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return placeholder;
+  return String(Math.trunc(n));
+}
+function fmtPct(value, digits = 1, placeholder = '—') {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return placeholder;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return placeholder;
+  const f = Math.pow(10, Math.max(0, Math.min(4, digits | 0)));
+  return String(Math.round(n * f) / f) + '%';
+}
 
 // ---- 口径展示对齐（2026-12-25）：签到天数口径 / 签到来源 / CodeArts 余额明细 ----
 // 签到天数口径：platform_checkin = 平台侧累计打卡天数（小浣熊社区日历 / 资产真值）；

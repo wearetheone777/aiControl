@@ -11,7 +11,7 @@ async function pageDashboard() {
   const expRows = items.length ? items.map(x => `
     <div class="row">
       ${avatar(x.alias, String(x.account_id))}
-      <div class="row-main"><b>${esc(x.alias)}</b><small>${x.expire_at} 过期${x.estimated ? '（按平台规则估算）' : ''}</small></div>
+      <div class="row-main"><b>${esc(x.alias)}</b><small>${esc(x.expire_at)} 过期${x.estimated ? '（按平台规则估算）' : ''}</small></div>
       <span class="pts${x.days_left <= 3 ? ' danger' : ''}">${x.points}<small>积分</small></span>
       ${tag(x.level, x.days_left + ' 天后')}
     </div>`).join('') : emptyBlock('暂无即将过期的积分', 'check');
@@ -40,7 +40,7 @@ async function pageDashboard() {
   const statsHtml = show('stats') ? `<div class="stats wide">
         ${statCard('账号总数', 'user', '', d.accounts.total, `启用中 ${d.accounts.active}`)}
         ${statCard('今日签到成功', 'tasks', 'ok', t.success, `已签到 ${t.already} · 失败 ${t.failed}`)}
-        ${statCard('今日获得积分', 'coins', 'accent', '+' + t.gained_points, `流水累计 ${t.ledger_points}`)}
+        ${statCard('今日获得积分', 'coins', 'accent', '+' + fmtInt(t.gained_points, '0'), `流水累计 ${t.ledger_points}`)}
         ${statCard('待处理', 'alert', todos.count ? 'warn' : 'ok', todos.count,
           todos.count ? `共 ${todos.issues} 件事 · 7 天内过期 ${e.points_7d} 分` : '一切正常')}
       </div>` : '';
