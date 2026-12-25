@@ -12,10 +12,10 @@ from datetime import date, timedelta
 
 from .. import config, db
 
-LEDGER_COLUMNS = ("时间", "账号", "平台", "类型", "变动", "变动后余额", "关联单号", "说明")
+LEDGER_COLUMNS = ("时间", "账号", "平台", "类型", "变动", "变动后余额(本地流水累计)", "关联单号", "说明")
 CHECKIN_COLUMNS = ("日期", "账号", "平台", "结果", "获得积分", "签到前", "签到后", "连签天数", "尝试次数", "结果码")
 ACCOUNT_COLUMNS = ("ID", "别名", "平台", "状态", "分组", "标签", "签到通道", "创建时间", "最近签到时间",
-                   "今日结果", "今日获得积分")
+                   "今日结果", "今日获得积分", "今日到期积分")
 TASK_RUN_COLUMNS = ("运行ID", "任务ID", "任务名称", "类型", "状态", "补跑次数", "开始时间", "结束时间",
                     "计划补跑", "结果数", "未完成数", "积分合计", "日志")
 _DONE_RESULTS = ("ok", "already", "inactive", "unsupported")
@@ -125,6 +125,14 @@ def accounts_csv() -> str:
         "r.finished_at AS today_finished_at, a.credential_issued_at "
         "FROM accounts a LEFT JOIN checkin_records r ON r.account_id = a.id AND r.checkin_date = ? "
         "ORDER BY a.id", (today,))
+    # 今日到期积分：point_expiries 中 expire_at = 今天的 points 合计（与面板到期口径一致，
+    # 只计今天到期的，明天及以后的不计）；无到期记录的账号记 0。
+    expiry_map = {
+        row["account_id"]: int(row["exp"] or 0)
+        for row in db.all(
+            "SELECT account_id, SUM(points) AS exp FROM point_expiries "
+            "WHERE expire_at = ? GROUP BY account_id", (today,))
+    }
     out = []
     for r in rows:
         tags = db.loads(r["tags"], [])
@@ -135,7 +143,8 @@ def accounts_csv() -> str:
         out.append([r["id"], r["alias"], _platform_name(r["platform"]), r["status"], r["group_name"] or "",
                     "、".join(str(t) for t in tags) if isinstance(tags, list) else "",
                     r["channel"] or "", db.iso(r["created_at"]), db.iso(r["last_checkin_at"]),
-                    today_result or "", today_gained if today_gained is not None else ""])
+                    today_result or "", today_gained if today_gained is not None else "",
+                    expiry_map.get(r["id"], 0)])
     return _csv(ACCOUNT_COLUMNS, out)
 
 
