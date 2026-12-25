@@ -351,8 +351,8 @@ def test_replace_import_only_clears_the_importing_owners_rows(monkeypatch):
 
     with db.owner_scope(None):
         assert sorted(a["alias"] for a in db.all("SELECT alias FROM accounts")) == ["alice的号", "bob的号"]
-        # 备份里没有流水：bob 的流水被清掉了，alice 的还在
-        assert [int(r["change"]) for r in db.all("SELECT change FROM point_ledgers")] == [5]
+        # 范围扩展后 bob 自己的流水随备份携带并还原为 7；alice 的流水原样保留为 5
+        assert sorted(int(r["change"]) for r in db.all("SELECT change FROM point_ledgers")) == [5, 7]
         assert sorted((int(r["owner_id"]), int(json.loads(r["value"]))) for r in db.all(
             "SELECT owner_id, value FROM settings WHERE key = 'expire_warn_days'")) == [(11, 11), (22, 22)]
         assert gw.get("gateway_enabled") is True

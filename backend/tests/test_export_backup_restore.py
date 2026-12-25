@@ -43,27 +43,30 @@ def _seed_full():
     return acc
 
 
-def test_backup_payload_excludes_tasks_and_history():
+def test_backup_payload_includes_tasks_and_history():
+    """2026-12-25 范围扩展：备份负载携带 tasks 与签到 / 积分流水历史（v2 格式）。"""
     _seed_full()
     envelope = backup_service.export("pw", include_credentials=True)
     payload = backup_service._decrypt(envelope, "pw")
-    # ② 备份不含 tasks（任务定义）与签到/流水历史
-    assert "tasks" not in payload
-    assert "checkin_records" not in payload
-    assert "point_ledgers" not in payload
+    assert envelope["version"] == 2 and envelope["compression"] == "zlib"
+    assert payload["tasks"] and payload["checkin_records"] and payload["point_ledgers"]
+    assert payload["counts"]["tasks"] == len(payload["tasks"])
+    assert payload["counts"]["checkin_records"] == len(payload["checkin_records"])
+    assert payload["counts"]["point_ledgers"] == len(payload["point_ledgers"])
 
 
-def test_replace_restore_clears_history_not_carried_by_backup():
+def test_replace_restore_keeps_carried_history():
+    """范围扩展后：replace 清空只发生在携带表上，备份携带的历史表按备份原样恢复。"""
     _seed_full()
     envelope = backup_service.export("pw", include_credentials=True)
     before_checkin = db.scalar("SELECT COUNT(*) FROM checkin_records")
     before_ledger = db.scalar("SELECT COUNT(*) FROM point_ledgers")
     assert before_checkin > 0 and before_ledger > 0
     out = backup_service.import_backup(envelope, "pw", "replace")
-    # ① 备份不携带签到/流水历史，replace 清空后永久丢失（结论性复现）
-    assert db.scalar("SELECT COUNT(*) FROM checkin_records") == 0
-    assert db.scalar("SELECT COUNT(*) FROM point_ledgers") == 0
-    # 但备份携带的账号被还原
+    assert db.scalar("SELECT COUNT(*) FROM checkin_records") == before_checkin
+    assert db.scalar("SELECT COUNT(*) FROM point_ledgers") == before_ledger
+    assert out["verify"]["ok"] is True
+    # 备份携带的账号被还原
     assert db.scalar("SELECT COUNT(*) FROM accounts") == out["accounts"]
 
 

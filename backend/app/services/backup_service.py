@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
+import zlib
 from datetime import date
 from pathlib import Path
 
@@ -28,8 +30,15 @@ from ..services import credential_service
 from ..services import settings as st
 
 FORMAT = "aictrl-backup"
-VERSION = 1
+VERSION = 2
+# v1：只带账号 / 设置 / 自定义平台（后期加网关），不含历史表；v2：携带历史表（签到 / 积分流水 / 任务等）
+SUPPORTED_VERSIONS = (1, 2)
+COMPRESSION = "zlib"
 ITERATIONS = 200_000
+log = logging.getLogger(__name__)
+
+# 旧格式备份（不含任何历史表键）还原时给用户的提示
+HISTORY_NOTE = "这是旧格式备份，不含历史表（签到 / 积分流水 / 任务等）；replace 还原会保留本机历史数据"
 # 备份里带的设置：文本项 + 密钥项 + 数值项 + 事件开关。密钥解密后备份里是明文，靠口令加密保护。
 # F104 的云端同步设置不带走：它是这台设备的部署配置（新设备本来就要先填同步配置才拉得到备份），
 # 同步口令更不该出现在用它加密的备份里。
@@ -37,6 +46,48 @@ SETTING_KEYS = tuple(key for key in (*st.TEXT_KEYS, *st.SECRET_KEYS, *st.RANGES,
                                      # F43 补 HTTPDNS（DoH）的开关；地址与地址族在 TEXT_KEYS 里已经带上
                                      "httpdns_enabled")
                     if key not in st.SYNC_KEYS)
+
+# 随备份搬运的历史表（按还原插入顺序：父表在前）。
+# columns 与 schema 对齐（不含 id / owner_id，避免新机器 id 冲突与跨 owner 串数据）；
+# account_fk：account_id 按账号 id 映射改写；parent：父表外键（task_runs.task_id → tasks.id）；
+# tasks 导出时带源 id，供 task_runs 映射到本机新 id。
+HISTORY_TABLES = (
+    {"name": "tasks",
+     "columns": ("name", "cron", "enabled", "adapter_actions", "options_json", "last_run", "next_run",
+                 "retry_at", "retry_step", "created_at"),
+     "account_fk": False, "parent": None},
+    {"name": "checkin_records",
+     "columns": ("account_id", "checkin_date", "result", "gained_points", "points_before", "points_after",
+                 "streak_days", "detail_json", "started_at", "finished_at", "attempts", "code", "channel"),
+     "account_fk": True, "parent": None},
+    {"name": "point_ledgers",
+     "columns": ("account_id", "ts", "change", "balance_after", "reason", "ref_id", "note"),
+     "account_fk": True, "parent": None},
+    {"name": "point_expiries",
+     "columns": ("account_id", "points", "expire_at", "notified_flags", "status", "source", "ref_id",
+                 "label"),
+     "account_fk": True, "parent": None},
+    {"name": "balance_snapshots",
+     "columns": ("account_id", "day", "balance", "source", "ts"),
+     "account_fk": True, "parent": None},
+    {"name": "balance_samples",
+     "columns": ("account_id", "ts", "bucket", "balance", "source"),
+     "account_fk": True, "parent": None},
+    {"name": "action_records",
+     "columns": ("account_id", "checkin_date", "action", "target", "result", "gained_points", "writes",
+                 "attempts", "code", "detail_json", "started_at", "finished_at"),
+     "account_fk": True, "parent": None},
+    {"name": "task_runs",
+     "columns": ("task_id", "status", "kind", "step", "log", "results_json", "started_at", "finished_at",
+                 "retry_at"),
+     "account_fk": False, "parent": "tasks"},
+    {"name": "qoder_rotations",
+     "columns": ("run_date", "device_key", "account_id", "status", "result", "code", "message",
+                 "attempts", "created_at", "updated_at"),
+     "account_fk": True, "parent": None},
+)
+HISTORY_TABLE_NAMES = tuple(spec["name"] for spec in HISTORY_TABLES)
+HISTORY_TABLE_BY_NAME = {spec["name"]: spec for spec in HISTORY_TABLES}
 
 
 class BackupError(ValueError):
@@ -168,7 +219,7 @@ def plan(include_credentials: bool = True) -> dict:
             "gateway_keys": len(gateway_keys), "gateway_routes": _routes_count(gateway_settings),
             "gateway_settings": len(gateway_settings),
             "pool_members": sum(len(k["allow_accounts"]) for k in gateway_keys),
-            "proxies": len(proxies)}
+            "proxies": len(proxies), "history": _history_counts()}
 
 
 def _custom_rows() -> list[dict]:
@@ -177,26 +228,121 @@ def _custom_rows() -> list[dict]:
             for r in db.all("SELECT * FROM custom_platforms ORDER BY key")]
 
 
+def _history_rows() -> dict:
+    """按表声明导出历史表原样行（带源 id 供父表映射；不含 owner_id，由本机写入作用域决定）。"""
+    out = {}
+    for spec in HISTORY_TABLES:
+        rows = []
+        for row in db.all(f"SELECT * FROM {spec['name']} ORDER BY id"):
+            item = {"id": row["id"]}
+            for col in spec["columns"]:
+                item[col] = row[col]
+            rows.append(item)
+        out[spec["name"]] = rows
+    return out
+
+
+def _history_counts() -> dict:
+    return {spec["name"]: int(db.scalar(f"SELECT COUNT(*) FROM {spec['name']}") or 0) for spec in HISTORY_TABLES}
+
+
+def _carried_history(payload: dict) -> tuple[str, ...]:
+    """payload 实际携带了哪些历史表（旧格式一个都没有）。"""
+    return tuple(name for name in HISTORY_TABLE_NAMES if name in payload)
+
+
+def _pack(payload: dict) -> bytes:
+    return zlib.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8"), 6)
+
+
+def _unpack(raw: bytes, compression) -> dict:
+    """按信封声明的压缩方式解包；缺省按明文 JSON（旧格式 / 手工重封的信封）。"""
+    if compression in (None, "", "none"):
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as e:
+            raise BackupError("备份内容已损坏") from e
+    if compression != COMPRESSION:
+        raise BackupError(f"备份压缩格式不认识：{compression}")
+    try:
+        return json.loads(zlib.decompress(raw).decode("utf-8"))
+    except (zlib.error, ValueError, UnicodeDecodeError) as e:
+        raise BackupError("备份内容已损坏") from e
+
+
+def _table_schema(table: str) -> dict:
+    """PRAGMA table_info 得到历史表列的类型 / 必填约束（id / owner_id 不参与备份校验）。"""
+    rows = db.conn().execute(f"PRAGMA table_info({table})").fetchall()
+    out = {}
+    for row in rows:
+        name = row["name"]
+        if name in ("id", "owner_id"):
+            continue
+        kind = (row["type"] or "").upper()
+        required = bool(row["notnull"]) and row["dflt_value"] is None and not row["pk"]
+        out[name] = {"int": kind.startswith("INT"), "required": required}
+    return out
+
+
+def _validate_history_payload(payload: dict) -> None:
+    """扩展后的历史表结构与类型校验：缺表 / 非数组 / 缺必填 / 类型错都在清表之前拒绝。"""
+    carried = _carried_history(payload)
+    if not carried:
+        return
+    missing = [name for name in HISTORY_TABLE_NAMES if name not in payload]
+    if missing:
+        raise BackupError("备份内容不完整：历史表缺失（" + "、".join(missing) + "）")
+    for name in HISTORY_TABLE_NAMES:
+        rows = payload[name]
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise BackupError(f"备份内容不完整：{name} 不是对象数组")
+        schema = _table_schema(name)
+        for i, row in enumerate(rows):
+            label = f"{name} 第 {i + 1} 行"
+            for col, meta in schema.items():
+                if col not in row:
+                    if meta["required"]:
+                        raise BackupError(f"备份内容不完整：{label}缺少字段 {col}")
+                    continue
+                value = row[col]
+                if value is None:
+                    if meta["required"] or meta["int"]:
+                        raise BackupError(f"备份内容不完整：{label}的 {col} 为空")
+                    continue
+                if meta["int"]:
+                    if isinstance(value, bool) or not isinstance(value, int):
+                        raise BackupError(f"备份内容不完整：{label}的 {col} 不是整数")
+                elif not isinstance(value, str):
+                    raise BackupError(f"备份内容不完整：{label}的 {col} 不是文本")
+            if name == "tasks" and (isinstance(row.get("id"), bool) or not isinstance(row.get("id"), int)):
+                raise BackupError(f"备份内容不完整：{label}缺少整数 id")
+
+
 def export(passphrase: str, include_credentials: bool = True) -> dict:
     """导出备份信封（可直接 JSON 落盘）。凭据解密后放进明文负载，再由口令加密。
 
     include_credentials=False（F81）：账号只导平台 / 别名 / 状态等元数据（凭据留空），通知密钥类
     设置也不导，用来在不带 token 的前提下搬运账号清单、阈值设置与自定义平台；还原后这些账号要重填凭据。
+    v2 起负载同时携带历史表（签到 / 积分流水 / 到期 / 余额快照 / 动作记录 / 任务 / 运行记录 / Qoder 轮换），
+    并用 zlib 压缩后再加密以控制体积；旧格式（v1）备份仍可被识别与还原。
     """
     salt = os.urandom(16)
     accounts = _account_rows(include_credentials)
     proxies = _proxy_rows(include_credentials)
     gateway_keys, gateway_settings = _gateway_key_rows(include_credentials), _gateway_settings_rows(include_credentials)
+    history = _history_rows()
     payload = {"accounts": accounts, "proxies": proxies, "settings": _settings_rows(include_credentials),
                "custom_platforms": _custom_rows(), "includes_credentials": bool(include_credentials),
                # F55：老备份没有这两项，导入时按空处理
                "gateway_keys": gateway_keys, "gateway_settings": gateway_settings,
-               "counts": {"accounts": len(accounts), "proxies": len(proxies)}}
-    token = Fernet(_derive(passphrase, salt, ITERATIONS)).encrypt(
-        json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+               "history_included": True,
+               "counts": {"accounts": len(accounts), "proxies": len(proxies),
+                          **{name: len(rows) for name, rows in history.items()}},
+               **history}
+    token = Fernet(_derive(passphrase, salt, ITERATIONS)).encrypt(_pack(payload))
     return {"format": FORMAT, "version": VERSION, "created_at": db.now(),
             "kdf": {"name": "pbkdf2-sha256", "iterations": ITERATIONS, "salt": base64.b64encode(salt).decode()},
-            "cipher": "fernet", "token": token.decode(),
+            "cipher": "fernet", "compression": COMPRESSION, "token": token.decode(),
             "summary": {"accounts": len(accounts), "credentials": bool(include_credentials),
                         "proxies": len(proxies),
                         "settings": len(payload["settings"]),
@@ -204,22 +350,32 @@ def export(passphrase: str, include_credentials: bool = True) -> dict:
                         "gateway_keys": len(gateway_keys), "gateway_routes": _routes_count(gateway_settings),
                         "gateway_settings": len(gateway_settings),
                         "pool_members": sum(len(k["allow_accounts"]) for k in gateway_keys),
-                        "unreadable": sum(1 for a in accounts if a["unreadable"])}}
+                        "unreadable": sum(1 for a in accounts if a["unreadable"]),
+                        "history": {name: len(rows) for name, rows in history.items()},
+                        "history_total": sum(len(rows) for rows in history.values())}}
+
+
+def _envelope_version(envelope: dict) -> int:
+    raw = envelope.get("version")
+    try:
+        return int(raw or 0)
+    except (TypeError, ValueError):
+        raise BackupError(f"备份版本不认识：{raw}") from None
 
 
 def _decrypt(envelope: dict, passphrase: str) -> dict:
     if not isinstance(envelope, dict) or envelope.get("format") != FORMAT:
         raise BackupError("这不是 aiControl 的备份文件")
-    if int(envelope.get("version") or 0) != VERSION:
+    if _envelope_version(envelope) not in SUPPORTED_VERSIONS:
         raise BackupError(f"备份版本不认识：{envelope.get('version')}")
     kdf = envelope.get("kdf") or {}
     try:
         salt = base64.b64decode(kdf.get("salt") or "")
         raw = Fernet(_derive(passphrase, salt, int(kdf.get("iterations") or ITERATIONS))).decrypt(
             (envelope.get("token") or "").encode())
-        payload = json.loads(raw.decode("utf-8"))
     except (InvalidToken, ValueError, TypeError) as e:
         raise BackupError("备份口令不对，或文件已损坏") from e
+    payload = _unpack(raw, envelope.get("compression"))
     if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
         raise BackupError("备份内容不完整")
     return payload
@@ -229,7 +385,8 @@ _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 def _check_payload_shape(payload: dict) -> None:
-    """还原前整份校验负载结构：accounts / custom_platforms 的条目必须是对象，settings 必须是对象。
+    """还原前整份校验负载结构：accounts / custom_platforms 的条目必须是对象，settings 必须是对象；
+    扩展后的历史表逐表逐行校验（缺表 / 非数组 / 缺必填 / 类型错都要挡下）。
 
     避免畸形 / 损坏的备份在 preview / import 时对非 dict 条目调 .get() 抛 AttributeError（500），
     也让 replace 模式在清空任何表之前就因结构不对被挡下（回 422），不会出现"清了一半才崩"。
@@ -243,6 +400,15 @@ def _check_payload_shape(payload: dict) -> None:
     custom = payload.get("custom_platforms")
     if custom is not None and (not isinstance(custom, list) or any(not isinstance(row, dict) for row in custom)):
         raise BackupError("备份内容不完整：custom_platforms 缺失或含非对象条目")
+    # 代理 / 网关 Key：顶层类型错直接拒绝；条目里的非对象行沿用导入循环的逐行跳过（宽松兼容旧备份）
+    if payload.get("proxies") is not None and not isinstance(payload.get("proxies"), list):
+        raise BackupError("备份内容不完整：proxies 不是数组")
+    if payload.get("gateway_keys") is not None and not isinstance(payload.get("gateway_keys"), list):
+        raise BackupError("备份内容不完整：gateway_keys 不是数组")
+    gateway_settings = payload.get("gateway_settings")
+    if gateway_settings is not None and not isinstance(gateway_settings, dict):
+        raise BackupError("备份内容不完整：gateway_settings 不是对象")
+    _validate_history_payload(payload)
 
 
 def _valid_setting_value(key: str, value):
@@ -287,6 +453,8 @@ def preview(envelope: dict, passphrase: str) -> dict:
     payload = _auto_payload(envelope) if isinstance(envelope, dict) and envelope.get("mode") == "local_key" \
         else _decrypt(envelope, passphrase)
     _check_payload_shape(payload)
+    carried_history = _carried_history(payload)
+    legacy = not carried_history
     accounts = [a for a in payload["accounts"] if a.get("platform") and a.get("alias")]
     known = {(r["platform"], r["alias"]) for r in db.all("SELECT platform, alias FROM accounts")}
     local_platforms = {r["key"] for r in db.all("SELECT key FROM custom_platforms")} | set(registry.PLATFORMS)
@@ -325,37 +493,79 @@ def preview(envelope: dict, passphrase: str) -> dict:
         # 备份里的账号引用了本机没有、备份里也没有的平台：还原后这些账号签不了，先说清楚
         "missing_platforms": sorted({a["platform"] for a in accounts} - local_platforms
                                     - {row["key"] for row in platforms}),
+        "legacy_format": legacy, "history_included": bool(carried_history),
+        "history_tables": {name: len(payload[name]) for name in carried_history},
+        "history_note": HISTORY_NOTE if legacy else "",
+        "current_history": _history_counts(),
         "current": {"accounts": db.scalar("SELECT COUNT(*) FROM accounts"),
                     "settings": len(settings_keys), "custom_platforms": len(local_platforms - set(registry.PLATFORMS)),
                     "gateway_keys": db.scalar("SELECT COUNT(*) FROM gateway_keys")},
     }
 
 
-def _clear() -> None:
-    """replace 模式：清空与凭据相关的表（抽奖记录保留，只把账号引用置空）。
+# replace 模式的清表顺序：子表在前（先删引用方再删 accounts / tasks）
+CLEAR_ORDER = ("task_runs", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots",
+               "balance_samples", "action_records", "qoder_rotations", "tasks", "accounts", "proxies",
+               "settings", "custom_platforms", "gateway_keys")
+
+
+def _protected_account_ids(carried: set[str]) -> set[int]:
+    """未随本次 payload 携带、却通过外键引用 accounts(id) 的表里被引用的账号 id。
+
+    旧格式备份（不含历史表）做 replace 时，这些账号不能删：否则要么触发 FOREIGN KEY 失败，
+    要么让被要求「原样保留」的历史行悬空。用 sqlite 自己的外键元数据发现引用表，不写死清单。
+    """
+    c = db.conn()
+    tables = [row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    protected: set[int] = set()
+    for table in tables:
+        if table in carried or table in ("accounts", "lottery_records", "sqlite_sequence"):
+            continue
+        for fk in c.execute(f"PRAGMA foreign_key_list({table})").fetchall():
+            if fk["table"] != "accounts":
+                continue
+            col = fk["from"]
+            for row in c.execute(f"SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL"):
+                try:
+                    protected.add(int(row[0]))
+                except (TypeError, ValueError):
+                    continue
+    return protected
+
+
+def _clear(payload: dict) -> set[int]:
+    """replace 模式：只清空本次 payload 实际携带的表，未携带的表一条不删（旧格式备份保留本机历史）。
 
     全部走 db.execute（带 owner 重写），不对连接直接 execute：多用户下只清当前用户自己的行，
     普通用户的覆盖导入不会把别人的账号、流水和设置一起清掉；single 模式和管理员不受影响。
+    返回被保留下来（未携带表仍在引用）的账号 id，供导入时就地更新同 (platform, alias) 的账号。
     """
+    carried = {key for key in ("accounts", "proxies", "settings", "custom_platforms", "gateway_keys",
+                              *HISTORY_TABLE_NAMES) if key in payload}
+    protected = _protected_account_ids(carried)
     with db.tx():
-        for table in ("checkin_records", "action_records", "point_ledgers", "point_expiries",
-                      "balance_snapshots", "balance_samples", "qoder_rotations", "accounts", "proxies",
-                      "settings", "custom_platforms", "gateway_keys"):
-            db.execute(f"DELETE FROM {table}")
+        for table in CLEAR_ORDER:
+            if table not in carried:
+                continue
+            if table == "accounts" and protected:
+                marks = ",".join("?" * len(protected))
+                db.execute(f"DELETE FROM accounts WHERE id NOT IN ({marks})", tuple(sorted(protected)))
+            else:
+                db.execute(f"DELETE FROM {table}")
+        # 抽奖记录 / 用量记录保留，只把引用置空
         db.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id IS NOT NULL")
-        # 用量记录保留，key_id 置空（与 keys.delete 一致）
         db.execute("UPDATE gateway_usage SET key_id = NULL WHERE key_id IS NOT NULL")
+    return protected
 
 
 def _pre_restore_snapshot(summary: dict) -> None:
-    """replace 模式清空任何表之前，先写一份自动备份快照到 backups/，作为还原失败 / 清空后的回退点。
+    """replace 模式清空任何表之前，先写一份带 auto-safety- 前缀的本机密钥快照，作为回退点。
 
-    备份负载只携带账号 / 设置 / 自定义平台 / 网关，不携带签到与积分流水历史，
-    replace 清空后这些历史无法从本次备份恢复；快照让操作者能在清空后用「导入还原」回退到还原前状态。
+    快照不进自动备份的份数 / 总大小清理（见 prune_backups），用户随时能用「导入还原」回到还原前状态。
     快照写失败不阻断还原（仅把错误记进 summary，还原本身照常进行）。
     """
     try:
-        info = auto_backup()
+        info = _write_safety_snapshot()
         summary["pre_restore_snapshot"] = info["filename"]
     except Exception as e:  # noqa: BLE001 - 快照失败不能阻断还原
         summary["pre_restore_snapshot"] = None
@@ -380,12 +590,21 @@ def _import_payload(payload: dict, mode: str) -> dict:
                "gateway_keys": 0, "gateway_keys_skipped": 0, "gateway_settings": 0, "gateway_settings_skipped": 0,
                "gateway_routes": 0, "pool_members": 0, "pool_members_skipped": 0,
                # 还原前安全快照：replace 模式清空前写一份自动备份，作为回退点
-               "pre_restore_snapshot": None}
+               "pre_restore_snapshot": None,
+               # 历史表还原计数；legacy_format = 旧格式备份（不带历史表，本机历史原样保留）
+               "history": {name: 0 for name in HISTORY_TABLE_NAMES}, "history_skipped": 0,
+               "legacy_format": False,
+               # 还原后逐表行数核对结果
+               "verify": None, "verify_mismatches": []}
     has_gateway = "gateway_keys" in payload or "gateway_settings" in payload
+    carried_history = _carried_history(payload)
+    legacy = not carried_history
+    summary["legacy_format"] = legacy
+    preserved_account_ids: set[int] = set()
 
     if mode == "replace":
         _pre_restore_snapshot(summary)
-        _clear()
+        preserved_account_ids = _clear(payload) or set()
     from ..services import custom_service, proxy_service
 
     proxy_ids = {row["label"]: row["id"] for row in db.all("SELECT id, label FROM proxies")}
@@ -428,11 +647,6 @@ def _import_payload(payload: dict, mode: str) -> dict:
             continue
         source_id = item.get("id")
         source_id = source_id if isinstance(source_id, int) and not isinstance(source_id, bool) else None
-        if (platform, alias) in known:
-            summary["accounts_skipped"] += 1
-            if source_id is not None:
-                id_map[source_id] = known[(platform, alias)]
-            continue
         # 导出时就解不开的凭据不写回：留空，面板上显示"未配置凭据"，而不是存一段注定签不了的密文
         unreadable = bool(item.get("unreadable"))
         credential = "" if unreadable else str(item.get("credential") or "")
@@ -447,6 +661,18 @@ def _import_payload(payload: dict, mode: str) -> dict:
         if credential and item.get("credential_issued_at"):
             # 备份里带了凭据写入时刻就沿用（老备份没有这个字段，用刚才的"现在"）
             row["credential_issued_at"] = item["credential_issued_at"]
+        if (platform, alias) in known:
+            existing_id = known[(platform, alias)]
+            if mode == "replace" and existing_id in preserved_account_ids:
+                # 账号被未携带表（旧格式时的历史表等）引用而保留下来：就地覆盖为备份内容，id 不变，外键不悬空
+                db.update("accounts", existing_id, row)
+                summary["accounts"] += 1
+                summary["unreadable"] += int(unreadable)
+            else:
+                summary["accounts_skipped"] += 1
+            if source_id is not None:
+                id_map[source_id] = existing_id
+            continue
         new_id = db.insert("accounts", row)
         known[(platform, alias)] = new_id
         if source_id is not None:
@@ -493,12 +719,28 @@ def _import_payload(payload: dict, mode: str) -> dict:
         summary["settings"] += 1
 
     _import_gateway(payload.get("gateway_keys"), payload.get("gateway_settings"), mode, id_map, summary)
+    _import_history(payload, mode, id_map, summary)
 
     custom_service.refresh()
     summary["ok"] = True
+    _verify_restore(payload, mode, summary)
+    history_part = ""
+    if carried_history:
+        detail = "、".join(f"{name} {summary['history'][name]}" for name in carried_history
+                             if summary["history"][name])
+        history_part = f"，历史数据 +{sum(summary['history'].values())} 条" + (f"（{detail}）" if detail else "")
+        if summary["history_skipped"]:
+            history_part += f"（跳过 {summary['history_skipped']} 条）"
+    elif legacy:
+        history_part = "；" + HISTORY_NOTE
+    mismatch_part = ""
+    if summary["verify_mismatches"]:
+        mismatch_part = "；行数核对不一致：" + "、".join(
+            f"{m['table']} 备份 {m['expected']} 行 / 库内 {m['actual']} 行" for m in summary["verify_mismatches"])
     summary["message"] = (f"还原完成：账号 +{summary['accounts']}"
                           + (f"（跳过 {summary['accounts_skipped']}）" if summary["accounts_skipped"] else "")
                           + f"，设置 {summary['settings']} 项，自定义平台 {summary['custom_platforms']} 个"
+                          + history_part
                           + (f"，出站代理 {summary['proxies']} 个" if summary["proxies"] else "")
                           + (f"，网关 Key {summary['gateway_keys']} 个"
                              + (f"（跳过 {summary['gateway_keys_skipped']}）" if summary["gateway_keys_skipped"] else "")
@@ -508,8 +750,111 @@ def _import_payload(payload: dict, mode: str) -> dict:
                           + (f"；{summary['pool_members_skipped']} 条 Key 的账号白名单在备份里对不上账号，没有带过来"
                              if summary["pool_members_skipped"] else "")
                           + (f"；其中 {summary['unreadable']} 个账号的凭据在导出的机器上就解不开，要重新填写"
-                             if summary["unreadable"] else ""))
+                             if summary["unreadable"] else "")
+                          + mismatch_part)
     return summary
+
+
+def _import_history(payload: dict, mode: str, id_map: dict, summary: dict) -> None:
+    """还原历史表：tasks 先建并记 task_map；账号外键表经 id_map 改写 account_id；task_runs 经 task_map 改写 task_id。
+
+    replace 模式表已被 _clear 清空，直接插入；merge 模式先载入现有行签名去重，同一份备份导入多次不重复。
+    找不到父行（账号 / 任务未还原）的行跳过并计入 history_skipped，不猜。
+    """
+    carried = _carried_history(payload)
+    if not carried:
+        return
+    task_map: dict[int, int] = {}
+    seen: dict[str, set] = {}
+    task_by_sig: dict[tuple, int] = {}
+
+    def signature(name: str, data: dict) -> tuple:
+        return tuple(data.get(col) for col in HISTORY_TABLE_BY_NAME[name]["columns"])
+
+    for name in HISTORY_TABLE_NAMES:
+        if name not in payload:
+            continue
+        spec = HISTORY_TABLE_BY_NAME[name]
+        if mode == "merge":
+            seen[name] = set()
+            for row in db.all(f"SELECT * FROM {name}"):
+                sig = tuple(row[col] for col in spec["columns"])
+                seen[name].add(sig)
+                if name == "tasks":
+                    task_by_sig[sig] = row["id"]
+        else:
+            seen[name] = set()
+        inserted = 0
+        active_tasks: dict[tuple, int] = dict(task_by_sig) if name == "tasks" else {}
+        for raw in payload[name]:
+            data = {col: raw[col] for col in spec["columns"] if col in raw}
+            if spec["account_fk"]:
+                source_account = raw.get("account_id")
+                local_account = id_map.get(source_account) if isinstance(source_account, int) else None
+                if local_account is None:
+                    summary["history_skipped"] += 1
+                    continue
+                data["account_id"] = local_account
+            if spec["parent"] == "tasks":
+                source_task = raw.get("task_id")
+                local_task = task_map.get(source_task) if isinstance(source_task, int) else None
+                if local_task is None:
+                    summary["history_skipped"] += 1
+                    continue
+                data["task_id"] = local_task
+            sig = signature(name, data)
+            if name == "tasks":
+                source_id = raw.get("id")
+                source_id = source_id if isinstance(source_id, int) and not isinstance(source_id, bool) else None
+                if sig in seen[name]:
+                    if source_id is not None and sig in active_tasks:
+                        task_map[source_id] = active_tasks[sig]
+                    summary["history_skipped"] += 1
+                    continue
+            elif sig in seen[name]:
+                summary["history_skipped"] += 1
+                continue
+            try:
+                new_id = db.insert(name, data)
+            except db.sqlite3.IntegrityError:
+                summary["history_skipped"] += 1
+                continue
+            seen[name].add(sig)
+            inserted += 1
+            if name == "tasks":
+                active_tasks[sig] = new_id
+                source_id = raw.get("id")
+                if isinstance(source_id, int) and not isinstance(source_id, bool):
+                    task_map[source_id] = new_id
+        summary["history"][name] = inserted
+        if name == "tasks":
+            task_by_sig = active_tasks
+
+
+def _verify_restore(payload: dict, mode: str, summary: dict) -> None:
+    """还原后逐表核对行数：accounts 不丢备份里的账号（>=）；携带的历史表 replace 必须相等、merge 只需 >=。
+
+    不一致写 warning 日志与 summary.verify / verify_mismatches，并在 message 里带出来，不静默放过。
+    """
+    carried = _carried_history(payload)
+    checks = [("accounts", len(payload.get("accounts") or []), False)]
+    checks += [(name, len(payload[name]), True) for name in carried]
+    tables: dict[str, dict] = {}
+    mismatches: list[dict] = []
+    for table, expected, strict in checks:
+        actual = int(db.scalar(f"SELECT COUNT(*) FROM {table}") or 0)
+        ok = (actual == expected) if (strict and mode == "replace") else (actual >= expected)
+        tables[table] = {"expected": expected, "actual": actual, "ok": ok}
+        if not ok:
+            mismatches.append({"table": table, "expected": expected, "actual": actual})
+    summary["verify"] = {"ok": not mismatches, "mode": mode, "tables": tables}
+    summary["verify_mismatches"] = mismatches
+    if mismatches:
+        detail = "、".join(f"{m['table']} 备份 {m['expected']} 行 / 库内 {m['actual']} 行" for m in mismatches)
+        log.warning("备份还原行数核对不一致（%s）：%s", mode, detail)
+    else:
+        log.info("备份还原行数核对通过（%s）：%s", mode,
+                 "、".join(f"{table}={info['actual']}" for table, info in tables.items()))
 
 
 def _import_gateway(key_rows, settings_values, mode: str, id_map: dict, summary: dict) -> None:
@@ -581,6 +926,10 @@ def filename(now: str | None = None) -> str:
 BACKUP_DIRNAME = "backups"
 AUTO_KEEP_DEFAULT = 7
 AUTO_KEEP_MAX = 60
+# 还原前安全快照独立前缀（仍以 auto- 开头：restore_auto / list_backups 都能识别），不参与自动备份清理
+SAFETY_PREFIX = "auto-safety-"
+# 普通自动备份总大小上限（字节）：按份数保留后仍超过它就从最旧的普通自动备份开始删
+AUTO_TOTAL_BYTES_MAX = 512 * 1024 * 1024
 
 
 def backups_dir() -> Path:
@@ -589,40 +938,72 @@ def backups_dir() -> Path:
 
 
 def _auto_envelope() -> dict:
-    """用本机密钥加密的一份完整备份（与口令备份同格式，token 用 Fernet(本机密钥) 加密）。"""
+    """用本机密钥加密的一份完整备份（同格式，token = security.encrypt(base64(zlib(json)))）。"""
     from .. import config
     accounts = _account_rows()
     proxies = _proxy_rows(True)
     gateway_keys, gateway_settings = _gateway_key_rows(True), _gateway_settings_rows()
+    history = _history_rows()
     payload = {"accounts": accounts, "proxies": proxies, "settings": _settings_rows(), "custom_platforms": _custom_rows(),
                "gateway_keys": gateway_keys, "gateway_settings": gateway_settings,
-               "counts": {"accounts": len(accounts), "proxies": len(proxies)}}
-    token = security.encrypt(json.dumps(payload, ensure_ascii=False))
+               "history_included": True,
+               "counts": {"accounts": len(accounts), "proxies": len(proxies),
+                          **{name: len(rows) for name, rows in history.items()}},
+               **history}
+    token = security.encrypt(base64.b64encode(_pack(payload)).decode("ascii"))
     return {"format": FORMAT, "version": VERSION, "created_at": db.now(), "mode": "local_key",
-            "kdf": {"name": "local-secret-key"}, "cipher": "fernet", "token": token,
+            "kdf": {"name": "local-secret-key"}, "cipher": "fernet", "compression": COMPRESSION,
+            "token": token,
             "summary": {"accounts": len(accounts), "settings": len(payload["settings"]),
                         "proxies": len(proxies),
                         "custom_platforms": len(payload["custom_platforms"]),
                         "gateway_keys": len(gateway_keys), "gateway_routes": _routes_count(gateway_settings),
                         "gateway_settings": len(gateway_settings),
                         "pool_members": sum(len(k["allow_accounts"]) for k in gateway_keys),
-                        "unreadable": sum(1 for a in accounts if a["unreadable"])}}
+                        "unreadable": sum(1 for a in accounts if a["unreadable"]),
+                        "history": {name: len(rows) for name, rows in history.items()},
+                        "history_total": sum(len(rows) for rows in history.values())}}
 
 
-def auto_backup(now: str | None = None) -> dict:
-    """写一份自动备份到 backups/，并按保留份数清理旧文件。返回新文件名与清理结果。"""
-    from .. import config
+def _backup_stamp(now: str | None) -> str:
     digits = "".join(ch for ch in str(now or db.now()) if ch.isdigit())[:14]
-    stamp = f"{digits[:8]}-{digits[8:14]}" if len(digits) >= 14 else digits
+    return f"{digits[:8]}-{digits[8:14]}" if len(digits) >= 14 else digits
+
+
+def _is_safety_name(name: str) -> bool:
+    return name.startswith(SAFETY_PREFIX)
+
+
+def _write_auto_file(now: str | None, safety: bool = False) -> dict:
     folder = backups_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    name = f"auto-{stamp}.json"
+    stamp = _backup_stamp(now)
+    prefix = SAFETY_PREFIX if safety else "auto-"
+    name = f"{prefix}{stamp}.json"
+    if safety:
+        n = 2
+        while (folder / name).exists():          # 同一秒多次 replace 还原不让快照互相覆盖
+            name = f"{prefix}{stamp}-{n}.json"
+            n += 1
     target = folder / name
     envelope = _auto_envelope()
     target.write_text(json.dumps(envelope, ensure_ascii=False), encoding="utf-8")
-    removed = prune_backups(auto_keep())
-    return {"filename": name, "path": str(target), "size": target.stat().st_size,
-            "accounts": envelope["summary"]["accounts"], "removed": removed}
+    return {"filename": name, "path": str(target), "size": target.stat().st_size, "envelope": envelope}
+
+
+def auto_backup(now: str | None = None) -> dict:
+    """写一份自动备份到 backups/，并按保留份数 / 总大小清理普通自动备份（安全快照不清理）。"""
+    info = _write_auto_file(now, safety=False)
+    removed = prune_backups(auto_keep(), AUTO_TOTAL_BYTES_MAX)
+    return {"filename": info["filename"], "path": info["path"], "size": info["size"],
+            "accounts": info["envelope"]["summary"]["accounts"], "removed": removed}
+
+
+def _write_safety_snapshot(now: str | None = None) -> dict:
+    """replace 还原清表前写一份 auto-safety- 前缀的本机密钥快照；不参与自动备份清理，可当回退点。"""
+    info = _write_auto_file(now, safety=True)
+    removed = prune_backups(auto_keep(), AUTO_TOTAL_BYTES_MAX)
+    return {"filename": info["filename"], "path": info["path"], "size": info["size"], "removed": removed}
 
 
 def auto_keep() -> int:
@@ -634,20 +1015,45 @@ def auto_keep() -> int:
     return max(1, min(value, AUTO_KEEP_MAX))
 
 
-def prune_backups(keep: int) -> list[str]:
-    """只保留最近 keep 份自动备份；手动放进来的文件不动。"""
+def prune_backups(keep: int, max_bytes: int | None = None) -> list[str]:
+    """只保留最近 keep 份普通自动备份（不含 auto-safety-* 安全快照），并限制总大小。
+
+    - 安全快照（还原前回退点）永远不删，也不计入自动备份份数；
+    - max_bytes 缺省取模块常量 AUTO_TOTAL_BYTES_MAX（调用时读取，便于测试覆盖）；传 0 表示不限大小；
+      超过上限时从最旧的普通自动备份开始删，keep >= 1 时至少保留最新 1 份；
+    - 手动放进来的其它文件不动。
+    """
     folder = backups_dir()
     if not folder.is_dir():
         return []
-    files = sorted((p for p in folder.glob("auto-*.json") if p.is_file()),
+    files = sorted((p for p in folder.glob("auto-*.json") if p.is_file() and not _is_safety_name(p.name)),
                    key=lambda p: p.name, reverse=True)
     removed = []
-    for old in files[keep:]:
+    for old in files[max(keep, 0):]:
         try:
             old.unlink()
             removed.append(old.name)
         except OSError:
             pass
+    remaining = [p for p in files[:max(keep, 0)] if p.exists()]
+    if max_bytes is None:
+        max_bytes = AUTO_TOTAL_BYTES_MAX
+    if max_bytes and max_bytes > 0 and keep >= 1:
+        sizes = {}
+        for p in remaining:
+            try:
+                sizes[p.name] = p.stat().st_size
+            except OSError:
+                sizes[p.name] = 0
+        total = sum(sizes.values())
+        while total > max_bytes and len(remaining) > 1:
+            oldest = remaining.pop()
+            try:
+                oldest.unlink()
+                removed.append(oldest.name)
+            except OSError:
+                pass
+            total -= sizes.get(oldest.name, 0)
     return removed
 
 
@@ -661,20 +1067,34 @@ def list_backups() -> list[dict]:
             size = p.stat().st_size
         except OSError:
             size = 0
-        out.append({"filename": p.name, "size": size, "created_at": p.name[5:20]})
+        m = _AUTO_NAME_RE.match(p.name)
+        created_at = f"{m.group(1)}-{m.group(2)}" if m else p.name[5:20]
+        out.append({"filename": p.name, "size": size, "created_at": created_at,
+                    "safety": _is_safety_name(p.name)})
     return out
 
 
+_AUTO_NAME_RE = re.compile(r"^auto-(?:safety-)?(\d{8})-(\d{6})")
+
+
 def _auto_payload(envelope: dict) -> dict:
-    """解开一份自动备份（本机密钥或口令二选一）。"""
+    """解开一份自动备份（本机密钥或口令二选一）；兼容旧的无压缩信封与新的 zlib 压缩信封。"""
     if not isinstance(envelope, dict) or envelope.get("format") != FORMAT:
         raise BackupError("这不是 aiControl 的备份文件")
-    if int(envelope.get("version") or 0) != VERSION:
+    if _envelope_version(envelope) not in SUPPORTED_VERSIONS:
         raise BackupError(f"备份版本不认识：{envelope.get('version')}")
     if envelope.get("mode") == "local_key":
         try:
             plain = security.decrypt(str(envelope.get("token") or "")) or ""
-            payload = json.loads(plain)
+            compression = envelope.get("compression")
+            if compression in (None, "", "none"):
+                payload = json.loads(plain)
+            else:
+                if compression != COMPRESSION:
+                    raise BackupError(f"备份压缩格式不认识：{compression}")
+                payload = _unpack(base64.b64decode(plain), COMPRESSION)
+        except BackupError:
+            raise
         except (ValueError, TypeError):
             raise BackupError("自动备份解不开：数据目录换了机器、没有带上 .secret.key？") from None
         if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
