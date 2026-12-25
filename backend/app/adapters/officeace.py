@@ -23,6 +23,7 @@ from .credentials import CredentialError, load, pick
 from .http import JsonClient, NetworkError
 from . import huawei_oauth as ho
 from . import magpie_bridge as bridge
+from . import refresh_guard
 
 DEFAULT_BASE = "https://127.0.0.1:3004"
 CURRENT_PATH = "/api/subscription/current"
@@ -162,6 +163,8 @@ class OfficeAceAdapter(BaseAdapter):
 
     def _prepare_cloud(self) -> None:
         self._load_cloud_fields()
+        self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
+                                                  self.credential)
         if not (self.ak and self.sk and self.security_token):
             raise CredentialError("缺少华为云临时凭据（ak / sk / security_token）")
         if not self._synced:
@@ -196,26 +199,40 @@ class OfficeAceAdapter(BaseAdapter):
             return False
         if self._refresh_done and not force:
             return True
+        # 同一账号并发只刷新一次：refresh_token 一次性轮换，两个线程各刷一次会把对方刚换到的令牌作废
+        # 只合并同一时刻的在途刷新（不启用 stale 复用：刷新失败后旧 refresh_token 仍须按服务端结果报错）
+        outcome = refresh_guard.single_flight(self._refresh_key, self._refresh_remote)
+        if not outcome.get("ok"):
+            self._refresh_error = outcome.get("error")
+            return False
+        update = outcome.get("update") or {}
+        self.cred = {**self.cred, **update}
+        self.credential_update = {**self.credential_update, **update}
+        self._refresh_done = True
+        self._refresh_error = None
+        self._load_cloud_fields()
+        return True
+
+    def _refresh_remote(self) -> dict:
+        """真正向华为云 STS 换令牌；单飞保证同一账号只有一个线程执行这里。"""
+        current = self.refresh_token
         try:
-            new = ho.refresh_huawei_token(self.http, refresh_token=self.refresh_token,
+            new = ho.refresh_huawei_token(self.http, refresh_token=current,
                                           client_id=self.oauth_client, code_verifier=self.code_verifier,
                                           dpop_private_key_jwk=self.dpop_jwk)
         except ho.RefreshError as e:
-            self._refresh_error = e
             fresh = bridge.adopt_from_magpie("officeace", self.cred)
-            if fresh and fresh.get("refresh_token") and fresh.get("refresh_token") != self.refresh_token:
+            if fresh and fresh.get("refresh_token") and fresh.get("refresh_token") != current:
                 self.cred = {**self.cred, **fresh}
-                self.credential_update = {**self.credential_update, **fresh}
                 self._load_cloud_fields()
                 try:
                     new = ho.refresh_huawei_token(self.http, refresh_token=self.refresh_token,
                                                   client_id=self.oauth_client, code_verifier=self.code_verifier,
                                                   dpop_private_key_jwk=self.dpop_jwk)
                 except ho.RefreshError as e2:
-                    self._refresh_error = e2
-                    return False
+                    return {"ok": False, "error": e2}
             else:
-                return False
+                return {"ok": False, "error": e}
         update = {
             "ak": new.get("access_key_id") or self.ak,
             "sk": new.get("secret_access_key") or self.sk,
@@ -228,17 +245,12 @@ class OfficeAceAdapter(BaseAdapter):
         }
         if self.magpie_key:
             update["magpie_key"] = self.magpie_key
-        self.cred = {**self.cred, **update}
-        self.credential_update = {**self.credential_update, **update}
-        self._refresh_done = True
-        self._refresh_error = None
-        self._load_cloud_fields()
         if self.magpie_key:
             try:
-                bridge.mirror_to_magpie("officeace", self.cred)
+                bridge.mirror_to_magpie("officeace", {**self.cred, **update})
             except Exception:
                 pass
-        return True
+        return {"ok": True, "update": update}
 
     # ---- 本地只读（保留旧行为）
     def _client(self) -> httpx.Client:

@@ -28,6 +28,7 @@ from .credentials import CredentialError, pick, timestamp
 from .http import HttpAdapter, NetworkError, Reply
 from . import huawei_oauth as ho
 from . import magpie_bridge as bridge
+from . import refresh_guard
 from ..gateway.upstreams.codearts import HOST, sign_request
 
 OPS_DELIVERY_PATH = "/v1/ops/delivery"
@@ -276,6 +277,8 @@ class CodeArtsAdapter(HttpAdapter):
     def prepare(self) -> None:
         super().prepare()
         self._load_fields()
+        self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
+                                                  self.credential)
         if not (self.ak and self.sk):
             raise CredentialError("缺少 ak / sk（华为云长期密钥或 OAuth 临时凭据）")
         # 账号稳定标识：优先凭据里指定的 uid，否则用 AK 前缀；只用于派生客户端指纹，不参与签名
@@ -313,33 +316,49 @@ class CodeArtsAdapter(HttpAdapter):
         self._load_fields()
 
     def _refresh_token_now(self, force: bool = False) -> bool:
-        """用一次性 refresh_token 换新 STS 临时凭据；成功后挂 credential_update 并回写 magpie。"""
+        """用一次性 refresh_token 换新 STS 临时凭据；成功后挂 credential_update 并回写 magpie。
+
+        同一账号并发只刷新一次：refresh_token 一次性轮换，各刷一次会把对方刚换到的令牌作废。
+        """
         if not self.refresh_token:
             self._refresh_error = ho.RefreshError("凭据没有 refresh_token，只能重新登录", permanent=True)
             return False
         if self._refresh_done and not force:
             return True
+        # 只合并同一时刻的在途刷新（不启用 stale 复用：刷新失败后旧 refresh_token 仍须按服务端结果报错）
+        outcome = refresh_guard.single_flight(self._refresh_key, self._refresh_remote)
+        if not outcome.get("ok"):
+            self._refresh_error = outcome.get("error")
+            return False
+        update = outcome.get("update") or {}
+        self.cred = {**self.cred, **update}
+        self.credential_update = {**self.credential_update, **update}
+        self._refresh_done = True
+        self._refresh_error = None
+        self._load_fields()
+        return True
+
+    def _refresh_remote(self) -> dict:
+        """真正向华为云 STS 换令牌；单飞保证同一账号只有一个线程执行这里。"""
+        current = self.refresh_token
         try:
-            new = ho.refresh_huawei_token(self.http, refresh_token=self.refresh_token,
+            new = ho.refresh_huawei_token(self.http, refresh_token=current,
                                           client_id=self.oauth_client, code_verifier=self.code_verifier,
                                           dpop_private_key_jwk=self.dpop_jwk)
         except ho.RefreshError as e:
-            self._refresh_error = e
             # magpie 可能刚好也续期并写了新令牌：再读一次文件，变了就换用它的重试一次
             fresh = bridge.adopt_from_magpie("codearts", self.cred)
-            if fresh and fresh.get("refresh_token") and fresh.get("refresh_token") != self.refresh_token:
+            if fresh and fresh.get("refresh_token") and fresh.get("refresh_token") != current:
                 self.cred = {**self.cred, **fresh}
-                self.credential_update = {**self.credential_update, **fresh}
                 self._load_fields()
                 try:
                     new = ho.refresh_huawei_token(self.http, refresh_token=self.refresh_token,
                                                   client_id=self.oauth_client, code_verifier=self.code_verifier,
                                                   dpop_private_key_jwk=self.dpop_jwk)
                 except ho.RefreshError as e2:
-                    self._refresh_error = e2
-                    return False
+                    return {"ok": False, "error": e2}
             else:
-                return False
+                return {"ok": False, "error": e}
         update = {
             "ak": new.get("access_key_id") or self.ak,
             "sk": new.get("secret_access_key") or self.sk,
@@ -352,17 +371,12 @@ class CodeArtsAdapter(HttpAdapter):
         }
         if self.magpie_key:
             update["magpie_key"] = self.magpie_key
-        self.cred = {**self.cred, **update}
-        self.credential_update = {**self.credential_update, **update}
-        self._refresh_done = True
-        self._refresh_error = None
-        self._load_fields()
         if self.magpie_key:
             try:
-                bridge.mirror_to_magpie("codearts", self.cred)
+                bridge.mirror_to_magpie("codearts", {**self.cred, **update})
             except Exception:
                 pass
-        return True
+        return {"ok": True, "update": update}
 
     def _request_signed(self, method: str, path: str, query: str = "", body: dict | None = None) -> Reply:
         """签名请求；鉴权失败且还能续期时换新令牌重试一次（STS 临时凭据约 1 小时过期）。"""

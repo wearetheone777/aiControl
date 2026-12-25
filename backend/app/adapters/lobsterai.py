@@ -17,6 +17,7 @@ import time
 import uuid
 from urllib.parse import quote
 
+from . import refresh_guard
 from .base import AdapterResult, write_result_unknown
 from .credentials import CredentialError, expiry_detail, jwt_exp, nested, pick
 from .http import NETWORK_RETRY_AFTER, HttpAdapter, NetworkError, Reply
@@ -118,6 +119,8 @@ class LobsterAiAdapter(HttpAdapter):
         # 同一个实例会被 probe / balance / checkin 各 prepare 一次：这次运行里续期过、或被拒过，就不再重复
         self._refreshed = getattr(self, "_refreshed", False)
         self._refresh_rejected = getattr(self, "_refresh_rejected", False)
+        self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
+                                                  self.credential)
         self.version, self.version_trusted = self._version()
         # accessToken 距过期不足 7 天（或读不出过期时间）时先续期，免得签到发到一半登录态过期
         if self.refresh_token and self.expires_at - time.time() < REFRESH_THRESHOLD:
@@ -236,10 +239,25 @@ class LobsterAiAdapter(HttpAdapter):
     def _refresh(self) -> bool:
         """用 refreshToken 换新的 accessToken 和 refreshToken；新凭据通过 credential_update 带回 runner。
 
-        客户端正在登录这个账号时不做续期，避免与客户端抢轮换令牌。
+        客户端正在登录这个账号时不做续期，避免与客户端抢轮换令牌；同一账号并发走进程内单飞。
         """
         if not self.allow_refresh or not self.refresh_token or self._refresh_rejected:
             return False
+        # 只合并同一时刻的在途刷新（不启用 stale 复用：刷新失败后旧 refreshToken 仍须按服务端结果报错）
+        outcome = refresh_guard.single_flight(self._refresh_key, self._refresh_remote)
+        if not outcome.get("ok"):
+            if outcome.get("rejected"):
+                self._refresh_rejected = True
+            return False
+        self.token = outcome["accessToken"]
+        self.refresh_token = outcome["refreshToken"]
+        self.expires_at = outcome["expiresAt"]
+        self._refreshed = True
+        self.credential_update = {"accessToken": self.token, "refreshToken": self.refresh_token}
+        return True
+
+    def _refresh_remote(self) -> dict:
+        """真正请求刷新端点；单飞保证同一账号只有一个线程执行这里。"""
         now_ms = str(int(time.time() * 1000))
         headers = {"Content-Type": "application/json", "Accept": "application/json",
                    "User-Agent": f"LobsterAI/{self.version}"}
@@ -251,21 +269,17 @@ class LobsterAiAdapter(HttpAdapter):
             data = body.get("data") if isinstance(body.get("data"), dict) else {}
             token = str(data.get("accessToken") or "")
             if token:
-                self.token = token
                 # 服务端没回新的 refreshToken 时沿用旧的
-                self.refresh_token = str(data.get("refreshToken") or self.refresh_token)
-                self.expires_at = jwt_exp(self.token)
-                self._refreshed = True
-                self.credential_update = {"accessToken": self.token, "refreshToken": self.refresh_token}
-                return True
+                return {"ok": True, "accessToken": token,
+                        "refreshToken": str(data.get("refreshToken") or self.refresh_token),
+                        "expiresAt": jwt_exp(token)}
             # 合法 JSON 成功信封却没给 token：按服务端明确拒绝处理
-            self._refresh_rejected = True
-            return False
+            return {"ok": False, "rejected": True}
         if reply.ok and body is not None:
             # 合法 JSON 但业务码非 0 / 缺 token：refreshToken 已失效，再试也不会成功
-            self._refresh_rejected = True
+            return {"ok": False, "rejected": True}
         # 非 JSON 的 200 错误页属于畸形响应，不永久标记 refreshToken 被拒绝
-        return False
+        return {"ok": False, "rejected": False}
 
     def _refresh_manual(self) -> AdapterResult:
         if self._refreshed:
