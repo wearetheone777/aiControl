@@ -18,10 +18,19 @@ function runlogQuery() {
   return '?' + q.toString();
 }
 
+// 第四轮：超长消息默认折叠成 3 行，悬浮 title 看全文，点「展开全文」看完整内容（短消息保持原样）
+const RL_MSG_CLIP = 220;
+function runlogMsg(m) {
+  const text = String(m ?? '');
+  if (text.length <= RL_MSG_CLIP) return `<span class="rl-msg">${esc(text)}</span>`;
+  return `<span class="rl-msg" title="${esc(text)}"><span class="rl-clip">${esc(text.slice(0, RL_MSG_CLIP))}…</span><span class="rl-full" hidden>${esc(text)}</span>
+    <button class="chip chip-btn rl-more" type="button" data-act="rl-toggle">展开全文</button></span>`;
+}
+
 function runlogLine(x) {
   const [tone, label] = RL_TAG[x.level] || ['gray', x.level];
   return `<div class="rl-line"><span class="rl-time">${esc(x.time)}</span>${tag(tone, label)}
-    <span class="rl-src" title="${esc(x.source)}">${esc(x.source)}</span><span class="rl-msg">${esc(x.message)}</span></div>`;
+    <span class="rl-src" title="${esc(x.source)}">${esc(x.source)}</span>${runlogMsg(x.message)}</div>`;
 }
 
 function runlogListHtml(r) {
@@ -69,13 +78,25 @@ async function pageRunlog() {
 // 只重画列表区和页脚：自动刷新、改筛选、输关键词都走这里，搜索框不丢焦点
 async function refreshRunlogList() {
   const seq = ++_rlSeq;
+  const body = document.getElementById('rl-body');
+  // 列表区不在（首次打开或上一次是错误 / 加载态）时先给加载态，别让用户以为点击没反应
+  if (body && !body.querySelector('.rl-list')) {
+    body.innerHTML = '<div class="empty"><span class="spinner"></span><div>正在读取运行日志…</div></div>';
+  }
   try {
     const r = await API.get('/api/runlog' + runlogQuery());
     if (seq !== _rlSeq || !document.getElementById('rl-body') || current !== 'runlog') return;
     const sticky = runlogAtBottom();      // 重画前先记下是否贴着底部
     document.getElementById('rl-body').innerHTML = runlogListHtml(r);
     runlogScroll(sticky);
-  } catch (err) { toast(err.message, 'err'); }
+  } catch (err) {
+    if (seq !== _rlSeq || !document.getElementById('rl-body') || current !== 'runlog') return;
+    // 失败不保留陈旧列表：换成错误态 + 重试入口
+    const why = err.message || '加载失败';
+    document.getElementById('rl-body').innerHTML = `${emptyBlock('运行日志加载失败：' + why, 'alert')}
+      <div class="cr-empty-actions"><button class="btn sm" type="button" data-act="rl-refresh">${Icon('refresh', 12)}重试</button></div>`;
+    toast('刷新运行日志失败：' + why, 'err');
+  }
 }
 
 

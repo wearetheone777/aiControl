@@ -671,6 +671,16 @@ const ACT = {
   'edit-credential': el => openCredentialEditor(+el.dataset.id),
   'close-modal': () => closeModal(),
   'rl-level': el => runlogLevel(el),
+  // 运行日志超长消息的折叠 / 展开：切换截断块与全文块的 hidden，并更新按钮文字
+  'rl-toggle': el => {
+    const box = el.closest('.rl-msg');
+    if (!box) return;
+    const clip = box.querySelector('.rl-clip'), full = box.querySelector('.rl-full');
+    if (!clip || !full) return;
+    const open = full.hidden === false;
+    full.hidden = open; clip.hidden = !open;
+    el.textContent = open ? '展开全文' : '收起';
+  },
   'rl-refresh': el => runlogRefresh(el),
   'rl-copy': () => runlogCopy(),
   'rl-open': el => runlogOpen(el),

@@ -132,6 +132,7 @@ function gatewaySettings(state) {
 // F122 账号级模型规则：哪些账号能用 / 不能用哪些模型（参考 workbuddy2api-panel 的「模型规则」视图）
 function gatewayModelRules(state) {
   const data = state.modelRules || { rules: [], accounts: [] };
+  const err = state.modelRulesErr || '';
   const rows = data.rules.map(rule => `<tr>
       <td><b>${esc(rule.name)}</b>${rule.enabled ? '' : ' ' + tag('gray', '已停用')}${rule.note
         ? `<small class="muted" style="display:block">${esc(rule.note)}</small>` : ''}</td>
@@ -149,7 +150,7 @@ function gatewayModelRules(state) {
     <div class="card-b">
       <p class="hint">模型名支持 * 通配，写 <code data-i18n-skip>workbuddy/*pro*</code> 或裸模型名都认。黑名单可填「积分线」：只在账号积分低于这个数时生效，余额涨回来自动恢复（余额未知按 0 算，照拦）。全池候选都被规则挡住时网关回 400 model_not_allowed，不像 503 那样让客户端误以为上游抖动。</p>
       <div class="table-wrap"><table><thead><tr><th>规则</th><th>模式</th><th>模型</th><th>积分线</th><th>账号</th><th>操作</th></tr></thead>
-        <tbody>${rows || emptyRow(6, '还没有模型规则')}</tbody></table></div>
+        <tbody>${err ? `<tr><td colspan="6">${emptyBlock('模型规则加载失败：' + err, 'alert')}</td></tr>` : (rows || emptyRow(6, '还没有模型规则'))}</tbody></table></div>
     </div>
   </div>`;
 }
@@ -587,6 +588,7 @@ function gatewayFailures(state) {
 }
 
 async function pageGateway() {
+  let modelRulesErr = '';
   const [state, usage, requests, health, failures, pricing, clients, modelRules] = await Promise.all([
     API.gateway(), API.gatewayUsage(_usageDays),
     API.gatewayRequests({ limit: REQ_PAGE, offset: _reqOffset, ..._reqFilter }),
@@ -595,9 +597,9 @@ async function pageGateway() {
       account_id: _failFilter.account_id, trace: _failFilter.trace }),
     API.gatewayPricing(),
     canUseAdminApi() ? API.gatewayClients() : Promise.resolve(null),
-    API.gatewayModelRules().catch(() => ({ rules: [], accounts: [] })),
+    API.gatewayModelRules().catch(err => { modelRulesErr = (err && err.message) || '加载失败'; return { rules: [], accounts: [] }; }),
   ]);
-  const merged = { ...state, ...usage, requests, health, failures, pricing, clients, modelRules };
+  const merged = { ...state, ...usage, requests, health, failures, pricing, clients, modelRules, modelRulesErr };
   return { html: gatewayHead(state) + (canUseAdminApi() ? gatewayClientsCard(merged) : '') + (canUseAdminApi() ? gatewaySettings(state) : '')
     + gatewayModelRules(merged) + gatewayPools(state) + gatewayPoolHealth(merged) + gatewayKeys(state.keys) + gatewayUsage(merged)
     + gatewayFailures(merged) + gatewayRequests(merged), after: () => {

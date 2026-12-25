@@ -65,7 +65,7 @@ function eventsCard(cfg) {
 
 // F42 补：cooldownMinutes 是关联冷却时长（设置项 proxy_group_cooldown_minutes，分钟）。它不在 notify-form 里，
 // 所以单独给一个保存按钮，不跟着「保存通知设置」走
-function proxyCard(list, cooldownMinutes) {
+function proxyCard(list, cooldownMinutes, err) {
   const rows = (list || []).map(p => {
     const expiry = p.days_left == null ? ''
       : p.days_left < 0 ? tag('failed', '已过期')
@@ -89,7 +89,10 @@ function proxyCard(list, cooldownMinutes) {
       <span class="card-h-actions" style="display:flex;gap:6px">
         <button class="btn sm" data-act="import-proxies">${Icon('file', 14)}批量导入</button>
         <button class="btn sm primary" data-act="new-proxy">${Icon('zap', 14)}新建代理</button></span></div>
-    <div class="card-b">${rows || emptyBlock('还没有代理。新建后在账号详情里绑定到具体账号。', 'link')}
+    <div class="card-b">${err
+      ? `${emptyBlock('代理池加载失败：' + err, 'alert')}
+        <div class="cr-empty-actions"><button class="btn sm" type="button" data-act="go" data-arg="settings">${Icon('refresh', 12)}重试</button></div>`
+      : (rows || emptyBlock('还没有代理。新建后在账号详情里绑定到具体账号。', 'link'))}
       <p class="hint">代理只接管 HTTP 接口、网关上游与官方抽奖代理；依赖本机客户端窗口或浏览器配置的通道仍使用该客户端的网络。停用或到期后，绑定账号自动回退直连。</p>
       ${AUTH.mode === 'multi' && !isAdmin() ? '' : `
     <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:14px">
@@ -302,7 +305,7 @@ const SAMPLE_TEMPLATE = {
   },
 };
 
-function platformCard(list) {
+function platformCard(list, err) {
   const row = p => `<div class="channel">
     <div class="row-main"><b><span data-i18n-skip>${esc(p.name)}</span><span class="chip mono" style="margin-left:6px">${esc(p.key)}</span>
       ${p.accounts ? tag('accent', p.accounts + ' 个账号') : tag('gray', '没有账号')}</b>
@@ -316,7 +319,10 @@ function platformCard(list) {
     <div class="card-h"><span class="card-title">自定义平台</span>
       <span class="card-hint">用请求模板接自建签到站、New API 中转站</span>
       <button class="btn sm primary card-h-actions" data-act="new-platform">${Icon('zap', 14)}新建平台</button></div>
-    <div class="card-b">${list.length ? list.map(row).join('') : emptyBlock('还没有自定义平台', 'link')}
+    <div class="card-b">${err
+      ? `${emptyBlock('自定义平台加载失败：' + err, 'alert')}
+        <div class="cr-empty-actions"><button class="btn sm" type="button" data-act="go" data-arg="settings">${Icon('refresh', 12)}重试</button></div>`
+      : (list.length ? list.map(row).join('') : emptyBlock('还没有自定义平台', 'link'))}
       <p class="hint">模板只允许 https，且不能指向本机或链路本地地址（内网自建服务可以）。凭据字段决定「添加账号」里要填什么，
         模板里的 <code>{字段}</code> 就从那里取值，另有 <code>{today}</code> / <code>{ts}</code> / <code>{unix}</code>。
         余额字段 <code>points</code> 可以不写，会按常见字段名（quota、balance、credits 等）自动认，配完先点「测试」核对。</p></div>
@@ -524,6 +530,8 @@ async function runPlatformTest(btn) {
 // 备份：口令加密的账号 / 设置 / 自定义平台快照，可在另一台机器还原
 let _backupFile = null;
 let _autoBackups = null;
+// 第四轮：设置页四块接口失败要区分「确实为空」与「加载失败」，失败原因记在这里给卡片用
+const _settingsErrs = { proxies: '', custom: '', autoBackup: '', sync: '' };
 
 function autoBackupBox() {
   const info = _autoBackups || { files: [], keep: 7, time: '' };
@@ -538,8 +546,11 @@ function autoBackupBox() {
       <label class="field">每天备份时间<input id="auto-backup-time" type="time" value="${esc(info.time || '')}"></label>
       <label class="field">保留最近几份<input id="auto-backup-keep" type="number" min="1" max="60" step="1" value="${info.keep || 7}"></label>
     </div>
-    <div class="form-foot" style="margin-top:8px"><span class="hint">${info.files && info.files.length ? `已有 ${info.files.length} 份自动备份` : '还没有自动备份'}</span>
-      <span style="display:flex;gap:8px"><button class="btn sm" data-act="save-auto-backup">${Icon('check', 13)}保存设置</button>
+    <div class="form-foot" style="margin-top:8px"><span class="hint">${_settingsErrs.autoBackup
+      ? '自动备份列表加载失败：' + esc(_settingsErrs.autoBackup)
+      : (info.files && info.files.length ? `已有 ${info.files.length} 份自动备份` : '还没有自动备份')}</span>
+      <span style="display:flex;gap:8px">${_settingsErrs.autoBackup
+        ? `<button class="btn sm" type="button" data-act="go" data-arg="settings">${Icon('refresh', 13)}重试</button>` : ''}<button class="btn sm" data-act="save-auto-backup">${Icon('check', 13)}保存设置</button>
         <button class="btn sm" data-act="run-auto-backup">${Icon('send', 13)}立即备份</button></span></div>
     ${rows ? `<div class="table-wrap" style="margin-top:10px"><table>
       <thead><tr><th>自动备份文件</th><th>大小</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}`;
@@ -570,6 +581,8 @@ function syncBox() {
     ? `上次同步：${esc(String(c.last_at).replace('T', ' ').slice(0, 16))} · ${esc(c.last_result || '')}`
     : '还没有同步过';
   return `<div class="section-h"><span>云端同步（WebDAV / S3）</span></div>
+    ${_settingsErrs.sync ? `${emptyBlock('云端同步配置加载失败：' + _settingsErrs.sync, 'alert')}
+      <div class="cr-empty-actions"><button class="btn sm" type="button" data-act="go" data-arg="settings">${Icon('refresh', 12)}重试</button></div>` : ''}
     <p class="hint">每天自动备份之后，再把一份口令加密的备份上传到自己的 WebDAV 目录或 S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS）。换一台设备填同样的地址和同步口令，就能在下面列出云端的备份并还原。只动自己上传的 aicontrol-sync- 开头的文件，别的东西不读不删。</p>
     <div class="form-grid">
       <label class="field">同步后端<select id="sync-backend">
@@ -861,14 +874,18 @@ function storageCard(info) {
 async function pageSettings() {
   const [cfg, notes, catalog, , custom, caps, storageInfo, proxies] = await Promise.all([
     API.notifyConfig(), API.notifications(_noteFilter), getActions(true), getPlatforms(),
-    API.customPlatforms().catch(() => []),
+    API.customPlatforms().then(list => { _settingsErrs.custom = ''; return list; })
+      .catch(err => { _settingsErrs.custom = err.message || '加载失败'; return []; }),
     // 旧后端没有这个接口：没有桌面能力卡片也不影响这一页的其他部分
     // 能力探测、存储占用、定时自动备份、云端同步的接口多用户下仅管理员：普通用户不去请求（对应的卡片本来就不显示）
     canUseAdminApi() ? API.capabilities().catch(() => null) : null,
     canUseAdminApi() ? API.storage().catch(() => null) : null,
-    API.proxies().catch(() => [])]);
-  _autoBackups = canUseAdminApi() ? await API.autoBackups().then(r => r.data).catch(() => null) : null;
-  _syncConfig = canUseAdminApi() ? await API.syncConfig().then(r => r.data).catch(() => null) : null;
+    API.proxies().then(list => { _settingsErrs.proxies = ''; return list; })
+      .catch(err => { _settingsErrs.proxies = err.message || '加载失败'; return []; })]);
+  _autoBackups = canUseAdminApi() ? await API.autoBackups().then(r => { _settingsErrs.autoBackup = ''; return r.data; })
+    .catch(err => { _settingsErrs.autoBackup = err.message || '加载失败'; return null; }) : null;
+  _syncConfig = canUseAdminApi() ? await API.syncConfig().then(r => { _settingsErrs.sync = ''; return r.data; })
+    .catch(err => { _settingsErrs.sync = err.message || '加载失败'; return null; }) : null;
   const real = _platforms.filter(p => p.real);
   const pending = _platforms.filter(p => p.verified && !p.real);
   const rest = _platforms.filter(p => !p.verified);
@@ -886,8 +903,8 @@ async function pageSettings() {
     ${notesTable(notes, cfg.channels)}
     ${appearanceCard()}
     ${desktopCard(caps)}
-    ${platformCard(custom)}
-    ${proxyCard(proxies, cfg.proxy_group_cooldown_minutes)}
+    ${platformCard(custom, _settingsErrs.custom)}
+    ${proxyCard(proxies, cfg.proxy_group_cooldown_minutes, _settingsErrs.proxies)}
     ${canUseAdminApi() ? dnsCard(cfg) : ''}
     ${backupCard()}
     ${canUseAdminApi() ? diagCard() : ''}   // 诊断包的接口多用户下仅管理员

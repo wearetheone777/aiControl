@@ -749,10 +749,10 @@ async function pageCredits() {
     trend30 = _creditsTrendDays === 30 ? trend : await creditsTrendData(trendScope, trendAcct, 30);
   } catch (err) { trendErr = err.message || '加载失败'; }
   // F128 今日余额采样（30 分钟粒度）：只读，失败不影响趋势图
-  let intraday = null;
+  let intraday = null, intradayErr = '';
   try {
     intraday = await API.creditsBalanceHistory({ days: 1, ...(trendAcct ? { account_id: trendAcct } : {}) });
-  } catch (err) { intraday = { empty: true, total: [] }; }
+  } catch (err) { intraday = { empty: true, total: [] }; intradayErr = (err && err.message) || '加载失败'; }
   // F133 一天以内按小时：该日 0–23 时每小时的签到得分 / 获得 / 消耗 / 笔数（只读，失败只影响这一块）
   let hourly = null;
   try {
@@ -838,7 +838,7 @@ async function pageCredits() {
         <span class="card-h-actions cr-ctl">${flowCtl}</span></div>
       ${flowBody}
       ${!trendErr && trend ? creditsTrendAccounts(trend.accounts) : ''}
-      ${creditsIntraday(intraday, trendScope === 'one' && selected ? selected.a.alias : '全站')}
+      ${creditsIntraday(intraday, trendScope === 'one' && selected ? selected.a.alias : '全站', intradayErr)}
     </div>
   </div>`;
   const compositionCard = `<div class="card" id="cr-composition-card">
@@ -1021,10 +1021,13 @@ function creditsTrendAccounts(rows) {
       <tbody>${trs}</tbody></table></div>`;
 }
 
-function creditsIntraday(hist, scopeLabel) {
+function creditsIntraday(hist, scopeLabel, err) {
   const total = (hist && hist.total) || [];
   const head = `<div class="section-h" style="margin-top:14px"><span>今日余额采样（30 分钟粒度）</span>
       <span class="card-hint">${esc(scopeLabel)} · ${total.length} 个采样点 · 每次观测到余额就记一个 30 分钟桶（保留 30 天）</span></div>`;
+  if (err) {
+    return `${head}${emptyBlock('今日余额采样加载失败：' + err, 'alert')}`;
+  }
   if (!total.length) {
     return `${head}<p class="hint">还没有余额采样：签到 / 刷新余额后每 30 分钟记一个桶（同一桶留最后一个值）。</p>`;
   }

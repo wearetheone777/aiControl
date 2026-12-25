@@ -941,7 +941,7 @@ button.cr-mix-leg:hover{border-color:var(--line-2);background:var(--surface-2)}
 .rl-line:hover{background:var(--surface-2)}
 .rl-time{color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums}
 .rl-src{color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rl-msg{color:var(--text);white-space:pre-wrap;word-break:break-word;min-width:0}
+.rl-msg{color:var(--text);white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;min-width:0}
 @media (max-width:600px){.rl-line{grid-template-columns:auto 1fr;gap:2px 8px}.rl-src{grid-column:2;justify-self:end}.rl-msg{grid-column:1 / -1}}
 /* F78 首页卡片排序：六块放进同一个网格，带 wide 的占满整行；设置页的排序列表 */
 .dash-grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px}
@@ -1252,3 +1252,21 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 .growth-hist-h { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; font-weight: 600; }
 .growth-hist-h .hint { margin: 0; font-weight: 400; }
 .tv-hist .growth-hist-h { width: 100%; }
+
+
+/* 前端第四轮（2026-12-25）：长文本截断 / 运行日志折叠 / 流水说明 / 账号 chip / 执行日志折行 */
+.clamp2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;word-break:break-word}
+.clamp3{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;word-break:break-word}
+.rl-clip{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;word-break:break-word}
+.rl-full{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.rl-full[hidden]{display:none}
+.rl-clip[hidden]{display:none}
+.rl-more{height:20px;padding:0 6px;font-size:11px;margin-left:6px}
+.log{overflow-wrap:anywhere;word-break:break-word}
+.cr-note{max-width:360px;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+.acct-meta .chip{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:860px){.cr-note{max-width:240px}}
+/* 768 实测（gateway 页 810 > 768）：.channel 里的表格容器是 flex 子项，必须允许收缩，表格才能在自己的横向滚动框里滚 */
+.channel>div:not(.row-main){min-width:0}
+/* 提示文字里的长无空格串（路径 / URL / trace）也要折行，不把卡片撑宽 */
+.hint{overflow-wrap:anywhere}

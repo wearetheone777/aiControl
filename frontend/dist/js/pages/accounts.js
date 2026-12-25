@@ -221,9 +221,13 @@ async function batchCheckinStream(ids, label = '批量签到') {
 }
 
 async function pageAccounts() {
+  // 第四轮：分组 / 标签、回收站数量失败要区分「确实为空」与「读取失败」，不能静默吞成空 / 0
+  let groupsErr = '', trashErr = '';
   const [accts, groups, trashCount] = await Promise.all([
-    API.accounts(), API.accountGroups().catch(() => ({ groups: [], tags: [] })),
-    API.trashList().then(t => t.length).catch(() => 0), getCapabilities()]);
+    API.accounts(),
+    API.accountGroups().catch(err => { groupsErr = (err && err.message) || '加载失败'; return { groups: [], tags: [] }; }),
+    API.trashList().then(t => t.length).catch(err => { trashErr = (err && err.message) || '加载失败'; return null; }),
+    getCapabilities()]);
   // 清理已经不存在的勾选（账号被删 / 换页后）
   const alive = new Set(accts.map(a => a.id));
   [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
@@ -303,6 +307,7 @@ async function pageAccounts() {
   const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag || _acctEdition;
   const filterBar = `<div class="account-filter">
       <input id="acct-search" type="search" placeholder="搜索账号 / 平台 / 标签…" value="${esc(_acctQuery)}" data-change="acct-search" aria-label="搜索账号">
+      ${groupsErr ? `<span class="hint">${Icon('alert', 13)} 分组 / 标签读取失败：${esc(groupsErr)}</span>` : ''}
       ${groupsList.length ? groupSel : ''}${tagSel}${editionSel}
       ${filters.map(([k, label]) => `<button class="chip chip-btn${_acctFilter === k ? ' active' : ''}" type="button" data-act="filter-accounts" data-arg="${k}">${label}</button>`).join('')}
       ${filtering ? `<button class="btn sm ghost" data-act="clear-account-filter">清除</button>` : ''}
@@ -315,7 +320,8 @@ async function pageAccounts() {
           <button class="chip chip-btn${_acctView === 'cards' ? ' active' : ''}" type="button" data-act="acct-view" data-arg="cards">卡片</button>
         </span>
         <button class="btn sm ghost" data-act="export-accounts-csv">${Icon('send', 13)}导出 CSV</button>
-        <button class="btn sm ghost" data-act="open-trash" title="删除的账号在这里恢复或彻底删除">${Icon('file', 13)}回收站${trashCount ? ` (${trashCount})` : ''}</button>
+        <button class="btn sm ghost" data-act="open-trash" title="${trashCount === null ? '回收站数量读取失败：' + esc(trashErr) : '删除的账号在这里恢复或彻底删除'}">${Icon('file', 13)}回收站${trashCount === null ? ' (?)' : (trashCount ? ` (${trashCount})` : '')}</button>
+        ${trashCount === null ? `<span class="hint">${Icon('alert', 13)} 回收站数量读取失败：${esc(trashErr)}</span>` : ''}
         ${canUseHost() && capOK('local_import') ? `<button class="btn sm" data-act="scan-all">${Icon('sparkles', 13)}发现本机账号</button>` : ''}
         <button class="btn primary sm" data-act="add-account">${Icon('user', 14)}添加账号</button>
       </span></div>
