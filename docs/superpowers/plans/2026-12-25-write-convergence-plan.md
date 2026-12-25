@@ -35,12 +35,12 @@
 - Modify: `backend/app/adapters/session_quota.py`
 - Create: `backend/tests/test_adapter_write_convergence_community.py`
 
-- [ ] Step 1: 写失败测试：consent 503/超时、makeup 超时、reward 500、draw 中途超时 → write_result_unknown、停止后续步骤、detail step/writes/notes/draws；业务 4xx 仍走 draw_failed/既有语义；重试按最新资产不重复抽。
-- [ ] Step 2: 运行新测试确认失败。
-- [ ] Step 3: 实现 `_community_call` 返回 status、`_community_write` 分类、`_community_checkin` 各写点统一早退与 detail 汇总。
-- [ ] Step 4: 跑新测试 + `test_session_quota.py` + `test_xhx_tasks.py` + `test_s_fix_services.py`。
-- [ ] Step 5: `magpie quota --json` 检查余量。
-- [ ] Step 6: 提交 `fix(adapters): 小浣熊社区多步写结果未知时停止后续步骤并标记待确认`。
+- [x] Step 1: 写失败测试：consent 503/超时、makeup 超时、reward 500、draw 中途超时 → write_result_unknown、停止后续步骤、detail step/writes/notes/draws；业务 4xx 仍走 draw_failed/既有语义；重试按最新资产不重复抽。
+- [x] Step 2: 运行新测试确认失败。
+- [x] Step 3: 实现 `_community_call` 返回 status、`_community_write` 分类、`_community_checkin` 各写点统一早退与 detail 汇总。
+- [x] Step 4: 跑新测试 + `test_session_quota.py` + `test_xhx_tasks.py` + `test_s_fix_services.py`。
+- [x] Step 5: `magpie quota --json` 检查余量。
+- [x] Step 6: 提交 `fix(adapters): 小浣熊社区多步写结果未知时停止后续步骤并标记待确认`。
 
 ### Task 3: Generic 与 WorkBuddy 成长中心写口径（条目 3）
 
