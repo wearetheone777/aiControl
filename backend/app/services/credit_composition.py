@@ -60,6 +60,14 @@ def _fetch(row, adapter=None) -> dict:
     if not data.get("ok"):
         item.update(ok=False, code=data.get("code", ""), error=data.get("error") or "读取积分构成失败")
         return item
+    try:
+        return _compose(item, data, row)
+    except (TypeError, ValueError, KeyError) as e:
+        item.update(ok=False, error=f"积分包数据异常：{type(e).__name__}")
+        return item
+
+
+def _compose(item: dict, data: dict, row) -> dict:
     packages = [p for p in (data.get("packages") or []) if isinstance(p, dict)]
     names = [p.get("name") for p in packages if p.get("name")]
     plan, evidence = classify_plan(names)

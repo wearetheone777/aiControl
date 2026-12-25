@@ -16,6 +16,7 @@ from ..services import auth
 from ..services import checkin_board
 from ..services import export_service
 from ..services import result_state
+from ..services import runlog
 from ..web import ApiError, endpoint, query_int, request_owner
 
 MAX_STREAM_IDS = 200           # 批量签到一次最多选多少个账号
@@ -80,7 +81,7 @@ def run_checkins(request, body: dict):
             row = db.one("SELECT alias, platform FROM accounts WHERE id = ?", (account_id,))
             results.append({"account_id": account_id, "alias": row["alias"] if row else "",
                             "platform": row["platform"] if row else "", "result": "failed",
-                            "message": f"{type(e).__name__}: {e}"})
+                            "message": runlog.redact(f"{type(e).__name__}: {e}")})
     ok = sum(1 for r in results if r.get("result") in OK_RESULTS)
     return {"ok": ok > 0, "message": f"签到完成：成功{ok}/{len(results)}", "data": results}
 
@@ -119,7 +120,7 @@ def _stream_events(queue: list[dict], owner_id: int | None, write_owner: int | N
                           "state": state["state"], "state_kind": state["kind"], "state_text": state["text"],
                           "retry_at": state["retry_at"]}
             except Exception as e:          # 单个账号出错不影响后面的账号
-                result = {"ok": False, "result": "failed", "message": f"{type(e).__name__}: {e}"}
+                result = {"ok": False, "result": "failed", "message": runlog.redact(f"{type(e).__name__}: {e}")}
         if "state" not in result:              # 账号不存在 / 执行抛错：同样按七态给一个失败徽标
             state = result_state.describe(result["result"], "", 0)
             result = {**result, "state": state["state"], "state_kind": state["kind"],

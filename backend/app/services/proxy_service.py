@@ -214,7 +214,11 @@ def for_account(a) -> str | None:
         proxy_id = None
     if not proxy_id:
         return None
-    row = db.one("SELECT * FROM proxies WHERE id = ? AND enabled = 1", (int(proxy_id),))
+    try:
+        proxy_id = int(proxy_id)
+    except (TypeError, ValueError):
+        return None          # 脏 proxy_id（手工改库 / 异常写入）按未绑定处理，回落直连
+    row = db.one("SELECT * FROM proxies WHERE id = ? AND enabled = 1", (proxy_id,))
     if not row:
         return None
     days = _days_left(row["expires_at"])

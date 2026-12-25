@@ -567,8 +567,12 @@ def missed_tasks(now: datetime | None = None) -> list[int]:
             None, datetime.combine(now.date(), time.min, tzinfo=trigger.timezone))
         while fired is not None and fired.replace(tzinfo=None) <= now:
             local_fired = fired.replace(tzinfo=None)
-            ran_after = (task["last_run"] is not None
-                         and datetime.fromisoformat(task["last_run"].replace("T", " ")) >= local_fired)
+            ran_after = False
+            if task["last_run"] is not None:
+                try:                                    # 脏 last_run 当作没跑过，照常补跑，不阻断启动
+                    ran_after = datetime.fromisoformat(str(task["last_run"]).replace("T", " ")) >= local_fired
+                except (TypeError, ValueError):
+                    ran_after = False
             if not ran_after and (now - local_fired).total_seconds() <= MISFIRE_GRACE:
                 due.append(task["id"])
                 break
