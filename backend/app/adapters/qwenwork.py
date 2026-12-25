@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 import platform
 import sys
+import time
 from urllib.parse import urlencode
 
 from .base import UNSUPPORTED, AdapterResult
@@ -297,8 +298,59 @@ class QwenWorkAdapter(HttpAdapter):
     def task_center_session(self, session_id: str):
         return self._web_call("GET", f"/api/chat-sessions/{session_id}")
 
-    def task_center_events(self, session_id: str, limit: int = 200):
-        return self._web_call("GET", f"/api/chat-sessions/{session_id}/events", {"offset": 0, "limit": limit})
+    def task_center_events(self, session_id: str, limit: int = 200, *, max_pages: int = 25,
+                           max_events: int = 5000, deadline_seconds: float = 8.0):
+        """读取会话事件并按 total 合并后续分页，返回合并后的 Reply（items 包含所有已读页）。
+
+        平台事件流里 session/update 增量事件占绝大多数，长任务 result/prompt_response 常落在第 200 条之后
+        （实测 total=247 时完成信号在第 246 条）。只读第 1 页会把已完成会话误判成超时失败。
+        为避免一次轮询被大事件流拖慢或陷入死循环，受 max_pages / max_events / deadline_seconds 三重上限约束，
+        空页、后续页 HTTP 非 2xx 也立即停止；判定口径仍由 _session_finished 原样执行，不放宽为成功。
+        """
+        try:
+            page_size = max(1, min(200, int(limit)))
+        except (TypeError, ValueError):
+            page_size = 200
+        max_pages = max(1, int(max_pages))
+        max_items = max(page_size, int(max_events))
+        deadline = max(0.0, float(deadline_seconds))
+        path = f"/api/chat-sessions/{session_id}/events"
+        started = time.monotonic()
+
+        reply = self._web_call("GET", path, {"offset": 0, "limit": page_size})
+        if not reply.ok or not isinstance(reply.body, dict):
+            return reply
+        body = dict(reply.dict)
+        items = list(body.get("items") or [])
+        if not items:
+            return reply
+        total_num = _num(body.get("total"))
+        offset = len(items)
+        pages = 1
+        while pages < max_pages and offset < max_items:
+            if total_num is not None and offset >= total_num:
+                break
+            if total_num is None and offset < page_size:
+                break
+            if time.monotonic() - started >= deadline:
+                break
+            extra = self._web_call("GET", path, {"offset": offset, "limit": page_size})
+            if not extra.ok or not isinstance(extra.body, dict):
+                break
+            page_items = list(extra.dict.get("items") or [])
+            if not page_items:
+                break
+            items.extend(page_items)
+            offset += len(page_items)      # 按实际返回条数推进：服务端忽略 offset 重复返回时也不会死循环
+            pages += 1
+            extra_total = _num(extra.dict.get("total"))
+            if extra_total is not None and (total_num is None or extra_total > total_num):
+                total_num = extra_total
+        body["items"] = items[:max_items]
+        if total_num is not None:
+            body["total"] = int(total_num)
+        reply.body = body
+        return reply
 
     def task_center_billing(self, session_id: str, turn_id: str):
         return self._web_call("GET", f"/user/billings/sessions/{session_id}/turns/{turn_id}/details")
