@@ -109,7 +109,18 @@ def _recent_days(today: date) -> list[dict]:
     return out
 
 
-def _item(account, rec) -> dict:
+def _balance_api_snapshots(day: str) -> dict:
+    """当天由余额接口读到的真值（source=balance_api）：账号 id → {balance, ts}。
+
+    只认 balance_api 这一种来源。旧版本把「没取到」写成 0 并标 reported，那类 0 分不清真假，
+    一律不用——宁可继续显示未知，也不拿 0 冒充平台余额。
+    """
+    rows = db.all("SELECT account_id, balance, ts FROM balance_snapshots WHERE day = ? AND source = ?",
+                  (day, "balance_api"))
+    return {int(row["account_id"]): {"balance": row["balance"], "ts": row["ts"]} for row in rows}
+
+
+def _item(account, rec, fallback: dict | None = None) -> dict:
     if not isinstance(account, dict):
         account = dict(account)
     tags = db.loads(account.get("tags") or "[]", [])
@@ -148,6 +159,19 @@ def _item(account, rec) -> dict:
     after = int(rec["points_after"] or 0)
     # 「签到后余额」：平台没给时为 None，不当 0；delta 只在前后都已知时算
     after_value, after_basis = cs.points_after_of(detail, before, after, result)
+    note = ""
+    if after_value is None and result in ("ok", "already") and isinstance(fallback, dict):
+        # 记录未知、但这天余额接口读到过真值（例如先点了「刷新余额」）：显示平台真值并注明读数时刻
+        try:
+            value = int(fallback.get("balance"))
+        except (TypeError, ValueError):
+            value = None
+        if value is not None:
+            after_value, after_basis = value, "balance_api"
+            stamp = str(fallback.get("ts") or "")
+            note = f"签到记录写入时没取到余额；此处是 {stamp[11:16] or '当天'} 平台实时余额接口的读数"
+    if after_value is None:
+        note = cs.points_after_note(detail)
     return {
         **base, "record_id": rec["id"], "has_record": True, "state": state_of(result),
         "result": result, "code": code,
@@ -157,7 +181,7 @@ def _item(account, rec) -> dict:
         "points_before": before, "points_after": after_value,
         "delta": (after_value - before) if after_value is not None else None,
         "points_known": after_value is not None, "points_after_basis": after_basis,
-        "points_note": "" if after_value is not None else cs.points_after_note(detail),
+        "points_note": note,
         "streak_days": int(rec["streak_days"] or 0),
         "streak_source": str(detail.get("streak_source") or ""),
         "attempts": int(rec["attempts"] or 1),
@@ -177,6 +201,8 @@ def board(day: str | None = None) -> dict:
 
     recs = db.all("SELECT * FROM checkin_records WHERE checkin_date = ?", (date_s,))
     by_account = {rec["account_id"]: rec for rec in recs}
+    # 当天余额接口读到的真值：一条查询预取，逐账号判断（不给每个账号各发一条 SQL）
+    snapshots = _balance_api_snapshots(date_s)
     accounts = db.all(
         "SELECT id, platform, alias, credential_ref, status, channel, group_name, tags, credential_issued_at "
         "FROM accounts ORDER BY id")
@@ -190,7 +216,7 @@ def board(day: str | None = None) -> dict:
         if rec is not None and target == today and cs.stale_failure(row, rec):
             rec = None
         row["username"] = _username_of(row)
-        items.append(_item(row, rec))
+        items.append(_item(row, rec, snapshots.get(row["id"])))
     # 外键在正常情况下不会出现孤儿记录；真遇到了也列出来，不悄悄丢掉
     for account_id, rec in by_account.items():
         items.append(_item({"id": account_id, "platform": "", "alias": f"#{account_id}",

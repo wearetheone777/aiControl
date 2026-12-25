@@ -465,11 +465,20 @@ class MiniMaxAdapter(HttpAdapter):
         if total is None:
             total = _num(summary.get("total_remains_credit")) if summary.get("total_remains_credit") else None
 
-        details_reply, failed = self._request_checked("GET", CREDITS_PATH, params={"page_size": 100})
-        if failed:
-            return failed
-        body = details_reply.dict if isinstance(details_reply.body, dict) else {}
-        rows = body.get("details") if isinstance(body.get("details"), list) else []
+        details_reply, details_failed = self._request_checked("GET", CREDITS_PATH, params={"page_size": 100})
+        # 会员摘要已经给出真余额：积分明细只是附加信息（逐包金额 / 到期日）。明细接口偶发 5xx / 429 时
+        # 不能把整次读余额判成失败——一个附加请求失败就让看板把真实余额显示成「未知」，代价太大。
+        details_note = ""
+        body: dict = {}
+        if details_failed is not None:
+            if total is None:                       # 摘要也没给：这次确实读不到余额，照实失败
+                return details_failed
+            details_note = " ".join(x for x in (str(details_failed.code or ""),
+                                                str(details_failed.message or "")) if x)
+            rows: list = []
+        else:
+            body = details_reply.dict if isinstance(details_reply.body, dict) else {}
+            rows = body.get("details") if isinstance(body.get("details"), list) else []
         packages: list[dict] = []
         for row in rows:
             if not isinstance(row, dict):
@@ -515,6 +524,9 @@ class MiniMaxAdapter(HttpAdapter):
         active = [p for p in packages if p["left"] > 0]
         if active:
             message += f"，{len(active)} 个未用完的积分包"
+        if details_note:
+            detail["details_error"] = details_note
+            message += "（积分明细接口暂时不可用，只报总余额）"
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message=message, detail=detail)
 

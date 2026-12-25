@@ -59,6 +59,10 @@ def last_known_points(account_id: int) -> tuple[bool, int]:
 
 
 POINTS_AFTER_UNKNOWN_NOTE = "平台未在签到响应里返回余额，实时余额接口也没有取到"
+# 老记录的说明：写入时（2026-12-26 01:27 前的版本）根本没有调实时余额接口，不能沿用上面那句
+# 「实时余额接口也没有取到」——那是谎报，会把排查直接带偏（#38 / #48 就这样被误判成接口坏了）。
+LEGACY_POINTS_AFTER_UNKNOWN_NOTE = ("这条签到记录写入时还没接平台实时余额接口（旧版本），签到后余额没有采集；"
+                                    "点「刷新余额」即可补记平台真实余额")
 # 签到后余额的口径：签到响应 / 平台实时余额接口 / 没有写请求时沿用签到前读数 / 未知
 POINTS_AFTER_BASES = ("reported", "balance_api", "unchanged", "unknown")
 
@@ -86,8 +90,52 @@ def points_after_of(detail: dict, before, after, result: str) -> tuple[int | Non
 
 def points_after_note(detail: dict) -> str:
     """「签到后余额未知」的原因文案（看板 points_note）：优先用记录里写的，老记录给默认说明。"""
-    note = str((detail or {}).get("points_unknown_reason") or "").strip()
-    return note or POINTS_AFTER_UNKNOWN_NOTE
+    detail = detail if isinstance(detail, dict) else {}
+    note = str(detail.get("points_unknown_reason") or "").strip()
+    if note:
+        return note
+    # 没有 points_after_known 键 = 老版本写的记录：那时余额接口一次都没被调用过，不能照抄新口径的文案
+    return POINTS_AFTER_UNKNOWN_NOTE if "points_after_known" in detail else LEGACY_POINTS_AFTER_UNKNOWN_NOTE
+
+
+def backfill_points_after(account_id: int, points, source: str = "balance_api") -> bool:
+    """平台实时余额接口读到了真值：把当天那条「签到后余额未知」的签到记录补记成真实余额。
+
+    为什么需要：签到记录是终态（ok / already），当天不会再重跑，老版本写下的「未知」就永远没有机会
+    被改正；而平台余额接口一直是好的（2026-12-26 直连取证：#38 = 6240.561、#48 = 15869.831）。
+    只填空缺、不覆盖已知值：已有真值的记录（平台在签到响应里给了、或此前已补记过）一律不动。
+    补记完同时写一条 source=source（默认 balance_api）的当天余额快照，看板与趋势按它取真值——
+    区别于旧版本把「没取到」写成 0 的那类 reported 快照。
+    """
+    if points is None or isinstance(points, bool):
+        return False
+    try:
+        value = int(round(float(points)))
+    except (TypeError, ValueError):
+        return False
+    a = get_account(account_id)
+    if not a:
+        return False
+    rec = db.one("SELECT * FROM checkin_records WHERE account_id = ? AND checkin_date = ?",
+                 (account_id, config.today().isoformat()))
+    if rec is None or rec["result"] not in ("ok", "already"):
+        return False
+    detail = db.loads(rec["detail_json"], {}) or {}
+    known, _basis = points_after_of(detail, rec["points_before"], rec["points_after"], rec["result"])
+    if known is not None:
+        return False
+    detail.pop("points_unknown_reason", None)
+    detail["points_after_known"] = True
+    detail["points_after_basis"] = source
+    detail["points_after_backfilled"] = True
+    detail["points_after_observed_at"] = db.now()
+    with account_write_scope(a):
+        db.update("checkin_records", rec["id"], {
+            "points_after": value,
+            "detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False)})
+    from . import credit_service as credits
+    credits.snapshot(account_id, value, source)
+    return True
 
 
 def account_write_scope(account):
@@ -440,6 +488,7 @@ def _run_checkin(account_id: int) -> dict:
     # 「没拿到」绝不能当 0：平台不返回余额时写 0 会算出 -15470 这种假跌幅（2026-12-26 用户报的缺陷）。
     points_after, after_basis = res.points_after, "reported"
     after_bal = None
+    after_bal_failure: dict = {}
     if points_after is None:
         if res.result not in ("ok", "already") or (
                 res.result == "already" and isinstance(reported, (int, float))):
@@ -452,6 +501,11 @@ def _run_checkin(account_id: int) -> dict:
             got = after_bal.detail.get("points") if after_bal.result == "ok" else None
             if isinstance(got, (int, float)) and not isinstance(got, bool):
                 points_after, after_basis = int(round(got)), "balance_api"
+            if after_bal.result != "ok":
+                # 这次余额接口为什么没取到要留住：否则「未知」永远只有一句笼统的文案，
+                # 下次排查又得从头猜（2026-12-26 就是因为没留证据，把好接口当成了坏的）。
+                after_bal_failure = {"result": after_bal.result, "code": str(after_bal.code or ""),
+                                     "message": runlog.redact(after_bal.message)}
     if points_after is None:
         after_basis = "unknown"
     # 列是 NOT NULL：未知时写占位 0，靠 detail 里的 points_after_known=false 表达未知（不改表结构）
@@ -471,8 +525,14 @@ def _run_checkin(account_id: int) -> dict:
     detail["points_before_known"] = isinstance(reported, (int, float)) and not isinstance(reported, bool)
     detail["points_after_known"] = points_after is not None
     detail["points_after_basis"] = after_basis
+    if after_bal_failure:
+        detail["balance_api"] = after_bal_failure
     if points_after is None:
-        detail["points_unknown_reason"] = POINTS_AFTER_UNKNOWN_NOTE
+        reason = POINTS_AFTER_UNKNOWN_NOTE
+        if after_bal_failure:
+            code = after_bal_failure.get("code") or after_bal_failure.get("result") or ""
+            reason = f"{reason}（{code}：{after_bal_failure.get('message') or '未给出原因'}）"
+        detail["points_unknown_reason"] = reason
 
     with db.tx() as c:
         rec_id = _write_record(a, existing, todays, started, res, detail, gained, points_before, points_after_value,

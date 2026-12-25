@@ -253,9 +253,28 @@ def _balance_sync(a, row, todays: str, only_pending: bool, opts: dict | None = N
     if not _capable(adapter, "balance_sync"):
         return _unit(a, "balance_sync", result=UNSUPPORTED, code="unsupported",
                      message=f"{adapter.platform_name} 没有余额接口，按本地流水记账")
-    unit = _store(a, row, todays, "balance_sync", "", ACTION_NAMES["balance_sync"], adapter.balance())
+    res = adapter.balance()
+    unit = _store(a, row, todays, "balance_sync", "", ACTION_NAMES["balance_sync"], res)
+    _heal_unknown_points_after(a, res)
     _expiry_sync_after_balance(a, unit, opts)
     return unit
+
+
+def _heal_unknown_points_after(a, res) -> None:
+    """刷新余额读到真值后，把当天那条「签到后余额未知」的签到记录补记成平台真值。
+
+    2026-12-26 取证：#38 / #48 显示「未知」不是余额接口坏（直连 HTTP 200，摘要里 6240.561 / 15869.831），
+    而是 00:32 那批老版本记录没取过余额、又写成占位 0；签到记录是终态、当天不会再重跑，
+    所以除了这条读余额的路，没有别的地方能把它改正。补记只填空缺、不覆盖已知值，
+    失败只记日志——刷新余额本身的结论不受影响。
+    """
+    if res.result != "ok":
+        return
+    points = res.points_after if res.points_after is not None else (res.detail or {}).get("points")
+    try:
+        cs.backfill_points_after(a["id"], points, "balance_api")
+    except Exception as e:                              # noqa: BLE001 - 补记是附加动作，失败不影响余额结论
+        runlog.exception("task", f"补记签到后余额失败：{type(e).__name__}: {e}")
 
 
 def _expiry_sync_after_balance(a, unit: dict, opts: dict | None = None) -> None:
