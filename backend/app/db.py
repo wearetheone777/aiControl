@@ -1051,6 +1051,303 @@ def run_optional_backfill(table: str, apply: bool = False) -> dict:
     return out
 
 
+# ── 账号归属批量工具（切多用户的前置步骤）──────────────────────────────────────
+# 为什么需要它：回填按「行的 account_id → 账号的 owner_id」归位，账号自身 owner_id = 0 时记 no_owner
+# 跳过，于是账号归属没落定之前跑回填是空转；而只改 accounts.owner_id 又不会带着子表走——owner_scope
+# 按各表自己的 owner_id 过滤，用户照样看不到自己的历史。这里把「账号 + 它的全部归属行」一次改齐。
+# 设计见 docs/superpowers/specs/2026-12-25-assign-owner-batch-tool-design.md。
+#
+# 表口径：OWNED_TABLES 里真正带 account_id 的那批（显式列出，不从 DDL 反射：
+# 报告与测试都要能一眼看清口径）。accounts 自身按 id 改，不在这份名单里。
+OWNED_ACCOUNT_TABLES = (
+    "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
+    "action_records", "lottery_records", "gateway_usage", "account_profiles",
+    "qwen_task_records", "xhx_task_records", "qoder_rotations",
+)
+# 同库里有 owner_id、但归属不跟账号走的表：报告里要解释清楚为什么不改（别让调用方以为漏改）
+OWNED_ACCOUNT_EXCLUDED = {
+    "settings": "全局 / 用户级配置，行没有 account_id",
+    "custom_platforms": "用户自建平台配置，行没有 account_id",
+    "notifications": "按用户扇出的通知（系统广播 / 日报是每人一份），行没有 account_id",
+    "tasks": "任务编排按用户归属，行没有 account_id",
+    "task_runs": "任务执行记录随任务，行没有 account_id",
+    "proxies": "设备级代理池，行没有 account_id",
+    "gateway_keys": "网关 Key 的 pool_scope 存账号 id 数组，改它等于改别人的可用池（属配置决策）",
+    "gateway_model_rules": "模型规则的 accounts 存账号 id 数组，同上属配置决策",
+}
+_ASSIGN_AUDIT_OK = "account_owner_assign"
+_ASSIGN_AUDIT_FAIL = "account_owner_assign_failed"
+
+
+def assign_owner_result(apply: bool = False) -> dict:
+    """assign-owner 的结果骨架：dry-run / apply / 跳过都返回同一套键（调用方不必按情形分支）。"""
+    return {"apply": bool(apply), "skipped": "", "error": "", "changed": False,
+            "account": None, "owner": None, "tables": {}, "total_candidates": 0,
+            "total_changed": 0, "already": 0, "conflicts": {},
+            "excluded": dict(OWNED_ACCOUNT_EXCLUDED), "audit_action": _ASSIGN_AUDIT_OK}
+
+
+def _account_brief(row) -> dict:
+    return {"id": _int_or(row["id"]), "alias": str(row["alias"] or ""),
+            "platform": str(row["platform"] or ""), "status": str(row["status"] or ""),
+            "owner_id": _int_or(row["owner_id"])}
+
+
+def find_accounts(ref) -> list[dict]:
+    """按「整数 id → 别名精确 → 别名前缀」解析账号；返回候选列表（多于一个 = 前缀歧义，由调用方决定）。
+
+    只读、不猜：解析不到返回空列表，命中多个原样返回全部候选。
+    """
+    text = str(ref if ref is not None else "").strip()
+    if not text:
+        return []
+    c = conn()
+    try:
+        tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "accounts" not in tables:
+            return []
+        rows = c.execute("SELECT id, alias, platform, status, owner_id FROM accounts ORDER BY id").fetchall()
+    except sqlite3.Error:
+        return []
+    if text.lstrip("-").isdigit():
+        hit = [row for row in rows if _int_or(row["id"], -1) == int(text)]
+        if hit:
+            return [_account_brief(row) for row in hit]
+    exact = [row for row in rows if str(row["alias"] or "") == text]
+    if exact:
+        return [_account_brief(row) for row in exact]
+    return [_account_brief(row) for row in rows if str(row["alias"] or "").startswith(text)]
+
+
+def _assign_bucket() -> dict:
+    return {"total": 0, "candidates": 0, "changed": 0, "already": 0, "conflicts": []}
+
+
+def _assign_plan(c, account_id: int, target: int) -> tuple[dict[str, dict], dict[str, list[int]]]:
+    """算出「会改哪些表的哪些行」：返回逐表统计 + 待改的 id 名单（dry-run 与 apply 共用同一段判定）。"""
+    plan: dict[str, dict] = {}
+    moves: dict[str, list[int]] = {}
+    row = c.execute("SELECT id, owner_id FROM accounts WHERE id = ?", (int(account_id),)).fetchone()
+    info = _assign_bucket()
+    if row is not None:
+        info["total"] = 1
+        if _int_or(row["owner_id"]) == int(target):
+            info["already"] = 1
+        else:
+            info["candidates"] = 1
+    plan["accounts"] = info
+    tables = {item["name"] for item in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    for table in OWNED_ACCOUNT_TABLES:
+        info = _assign_bucket()
+        plan[table] = info
+        moves[table] = []
+        if table not in tables:
+            continue
+        columns = {item["name"] for item in c.execute(f"PRAGMA table_info({table})")}
+        if "owner_id" not in columns or "account_id" not in columns:
+            continue
+        rows = c.execute(f"SELECT id, owner_id FROM {table} WHERE account_id = ? ORDER BY id",
+                         (int(account_id),)).fetchall()
+        info["total"] = len(rows)
+        moving = [_int_or(item["id"]) for item in rows if _int_or(item["owner_id"]) != int(target)]
+        info["already"] = len(rows) - len(moving)
+        if table == "qoder_rotations" and moving:
+            # 唯一键含 owner_id：目标名下已有同 (run_date, device_key) 行时改过去会撞约束，
+            # 这些行留在 0 号并计入 conflicts（不拿整批事务去撞约束）
+            for row_id in list(moving):
+                natural = c.execute("SELECT run_date, device_key FROM qoder_rotations WHERE id = ?",
+                                    (row_id,)).fetchone()
+                twin = c.execute("SELECT 1 FROM qoder_rotations WHERE run_date = ? AND device_key = ? "
+                                 "AND owner_id = ? LIMIT 1",
+                                 (natural["run_date"], natural["device_key"], int(target))).fetchone()
+                if twin is not None:
+                    info["conflicts"].append(row_id)
+                    moving.remove(row_id)
+        info["candidates"] = len(moving)
+        moves[table] = moving
+    return plan, moves
+
+
+def _assign_report(out: dict, plan: dict[str, dict]) -> None:
+    out["tables"] = {name: {"total": info["total"], "candidates": info["candidates"],
+                            "changed": info["changed"], "already": info["already"],
+                            "conflicts": list(info["conflicts"])}
+                     for name, info in plan.items()}
+    out["total_candidates"] = sum(info["candidates"] for info in plan.values())
+    out["total_changed"] = sum(info["changed"] for info in plan.values())
+    out["already"] = sum(info["already"] for info in plan.values())
+    out["conflicts"] = {name: list(info["conflicts"]) for name, info in plan.items() if info["conflicts"]}
+    out["changed"] = bool(out["total_changed"])
+
+
+def assign_account_owner(account_id: int, owner_id: int, apply: bool = False,
+                         include_deleted: bool = False) -> dict:
+    """把账号自身与它在全部归属表里的行一次性改到 owner_id 名下。
+
+    **默认 apply=False 即 dry-run：只报「会改哪些表的哪些行」，不写库、不写审计、不建库文件。**
+    --apply 才在同一个事务里改数据 + 写一条审计（account_owner_assign），异常整批回滚，
+    只写一条 account_owner_assign_failed。
+
+    跳过条件（不猜）：库文件不存在 / 账号不存在 / 别名前缀歧义（CLI 层）/ 账号在回收站且没带
+    include_deleted / 目标用户不存在（users 表为空也算）/ 目标 owner 写 0 / 处于 owner 作用域内。
+    幂等：候选集就是「owner_id != 目标」的行，第二次进来 candidates = 0，不写审计。
+    """
+    out = assign_owner_result(apply)
+    if _scope_active():
+        # 作用域连接会给 UPDATE 补 owner 条件，可能静默改 0 行：整步跳过，离开作用域再跑
+        out["skipped"] = "owner_scope"
+        return out
+    if not Path(config.DB_PATH).exists():
+        # dry-run 也不该顺手建一个空库：库不存在直接报 missing_db，由调用方提示路径
+        out["skipped"] = "missing_db"
+        return out
+    c = conn()
+    try:
+        account = c.execute("SELECT id, alias, platform, status, owner_id FROM accounts WHERE id = ?",
+                            (int(account_id),)).fetchone()
+    except sqlite3.Error as exc:
+        out["skipped"] = "failed"
+        out["error"] = str(exc)
+        return out
+    if account is None:
+        out["skipped"] = "no_account"
+        out["account"] = {"id": int(account_id)}
+        return out
+    out["account"] = _account_brief(account)
+    if str(account["status"] or "") == "deleted" and not include_deleted:
+        out["skipped"] = "deleted_account"
+        return out
+    if _int_or(owner_id) == 0:
+        out["skipped"] = "global_owner"
+        return out
+    try:
+        user = c.execute("SELECT id, username FROM users WHERE id = ?", (int(owner_id),)).fetchone()
+    except sqlite3.Error:
+        user = None
+    if user is None:
+        out["skipped"] = "no_user"
+        return out
+    out["owner"] = {"id": _int_or(user["id"]), "username": str(user["username"] or "")}
+
+    if not apply:
+        plan, _moves = _assign_plan(c, int(account_id), int(owner_id))
+        _assign_report(out, plan)
+        return out
+
+    try:
+        with tx() as t:
+            plan, moves = _assign_plan(t, int(account_id), int(owner_id))
+            if plan["accounts"]["candidates"]:
+                cur = t.execute("UPDATE accounts SET owner_id = ? WHERE id = ? AND owner_id != ?",
+                                (int(owner_id), int(account_id), int(owner_id)))
+                plan["accounts"]["changed"] = max(cur.rowcount or 0, 0)
+            for table, ids in moves.items():
+                if not ids:
+                    continue
+                marks = ", ".join("?" * len(ids))
+                cur = t.execute(f"UPDATE {table} SET owner_id = ? WHERE account_id = ? AND owner_id != ? "
+                                f"AND id IN ({marks})",
+                                (int(owner_id), int(account_id), int(owner_id), *ids))
+                plan[table]["changed"] = max(cur.rowcount or 0, 0)
+            _assign_report(out, plan)
+            if out["total_changed"]:
+                detail = {"account_id": int(account_id), "alias": out["account"]["alias"],
+                          "from_owner": out["account"]["owner_id"], "to_owner": int(owner_id),
+                          "auth_mode": config.AUTH_MODE, "include_deleted": bool(include_deleted),
+                          "tables": {name: info["changed"] for name, info in plan.items()},
+                          "total": out["total_changed"], "already": out["already"],
+                          "conflicts": out["conflicts"]}
+                t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
+                          "VALUES (?, ?, ?, ?, ?, ?)",
+                          (now(), None, "system", _ASSIGN_AUDIT_OK,
+                           json.dumps(detail, ensure_ascii=False), ""))
+    except (sqlite3.Error, ValueError) as exc:
+        # 未知的旧唯一约束 / 脏数据形态：整批已回滚（一行没改），只记一条失败审计，便于事后核对
+        failed = assign_owner_result(apply)
+        failed["account"] = out["account"]
+        failed["owner"] = out["owner"]
+        failed["skipped"] = "failed"
+        failed["error"] = str(exc)
+        try:
+            with tx() as t:
+                t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
+                          "VALUES (?, ?, ?, ?, ?, ?)",
+                          (now(), None, "system", _ASSIGN_AUDIT_FAIL,
+                           json.dumps({"account_id": int(account_id), "to_owner": int(owner_id),
+                                       "error": str(exc)}, ensure_ascii=False), ""))
+        except Exception:
+            pass
+        return failed
+    return out
+
+
+def legacy_backfill_collectable() -> dict | None:
+    """只读：四张回填表里「现在就能被 migrate 收掉」的 0 号行（doctor 用，不触发迁移）。
+
+    口径与 _backfill_owner_rows 一致：账号不存在（no_account）与账号自身仍无主（no_owner）都收不掉，
+    collectable = total - no_account - no_owner。
+    """
+    pending = legacy_backfill_pending()
+    if pending is None:
+        return None
+    out = dict(pending)
+    out["collectable"] = max(pending["total"] - pending["no_account"] - pending["no_owner"], 0)
+    return out
+
+
+def optional_backfill_pending() -> dict | None:
+    """只读：可选回填两表（point_ledgers 仅 ref_id != ''、checkin_records）里有多少能收掉。
+
+    判定与 run_optional_backfill 的 dry-run 完全同口径（账号已删 / 账号仍无主 / 无天然键都收不掉），
+    这里只发 SELECT：不改一行、不写审计、不触发迁移。整体读不到 accounts 时返回 None。
+    """
+    c = conn()
+    try:
+        owners = {_int_or(row["id"], -1): _int_or(row["owner_id"])
+                  for row in c.execute("SELECT id, owner_id FROM accounts")}
+        tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.Error:
+        return None
+    out = {"tables": {}, "candidates": 0, "collectable": 0, "conflicts": 0,
+           "skipped_no_ref": 0, "no_account": 0, "no_owner": 0}
+    for table in OPTIONAL_BACKFILL_TABLES:
+        if table not in tables:
+            continue
+        key = "ref_id" if table == "point_ledgers" else "checkin_date"
+        columns = {row["name"] for row in c.execute(f"PRAGMA table_info({table})")}
+        if "owner_id" not in columns or "account_id" not in columns or key not in columns:
+            continue
+        info = {"candidates": 0, "collectable": 0, "conflicts": 0,
+                "skipped_no_ref": 0, "no_account": 0, "no_owner": 0}
+        rows = c.execute(f"SELECT id, account_id, {key} AS natural_key FROM {table} "
+                         f"WHERE owner_id = 0 ORDER BY id").fetchall()
+        info["candidates"] = len(rows)
+        seen: set[tuple] = set()
+        for row in rows:
+            natural = str(row["natural_key"] or "")
+            if table == "point_ledgers" and not natural:
+                info["skipped_no_ref"] += 1
+                continue
+            account_id = _int_or(row["account_id"], -1)
+            owner = owners.get(account_id)
+            if owner is None:
+                info["no_account"] += 1
+                continue
+            if owner == 0:
+                info["no_owner"] += 1
+                continue
+            info["collectable"] += 1
+            twin = c.execute(f"SELECT 1 FROM {table} WHERE account_id = ? AND {key} = ? AND owner_id = ? "
+                             f"LIMIT 1", (account_id, row["natural_key"], owner)).fetchone()
+            if twin is not None or (account_id, natural) in seen:
+                info["conflicts"] += 1
+            seen.add((account_id, natural))
+        out["tables"][table] = info
+        for name in ("candidates", "collectable", "conflicts", "skipped_no_ref", "no_account", "no_owner"):
+            out[name] += info[name]
+    return out
+
+
 def migrate() -> list[str]:
     """给已有的表补上新增的列，返回实际补了哪些列（"表.列"）。幂等，每次启动都跑。"""
     applied = []

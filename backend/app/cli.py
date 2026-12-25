@@ -11,6 +11,9 @@
   python -m app.cli doctor [--json]                                  运行环境自检（fail 时退出码非 0）
   python -m app.cli preflight-multi [--json]                         单模式 → 多用户切换预检（只读，不改库）
   python -m app.cli backfill-legacy [--step ...] [--apply] [--json]   存量 0 号行可选回填（默认 dry-run 只报数）
+  python -m app.cli assign-owner --account <id|别名|前缀> --owner <user_id> [--apply]
+                                                                     把账号在全部归属表里的行一起改到目标用户名下
+                                                                     （默认 dry-run 只报「会改哪些表的哪些行」）
   python -m app.cli expiring [--days N] [--json]                     列出即将过期的积分（默认全部，按到期日排序）
   python -m app.cli adopt <账号ID> [--file 文件] [--dir 目录 ...]     把外部工具（如 wb2api）里同一账号还有效的登录态导入账号库与快照
   python -m app.cli names [--platform doubao] [--json]               抓取并保存平台昵称（豆包走账号资料接口）
@@ -157,6 +160,80 @@ def cmd_backfill_legacy(args) -> int:
     return 0
 
 
+def cmd_assign_owner(args) -> int:
+    """账号归属批量工具：默认 dry-run 只报「会改哪些表的哪些行」，--apply 才写库。
+
+    为什么需要它：回填按「行的 account_id → 账号的 owner_id」归位，账号自身 owner_id = 0 时跳过，
+    所以账号归属没落定之前跑回填是空转；而只改 accounts.owner_id 不会带着子表走。
+    与 preflight-multi / backfill-legacy 一样跳过 db.init_db()：那是会跑 migrate 的写入口，dry-run 不该写库。
+    设计见 docs/superpowers/specs/2026-12-25-assign-owner-batch-tool-design.md。
+    """
+    if not Path(config.DB_PATH).exists():
+        print(f"找不到数据库：{config.DB_PATH}\n用 AICTRL_DATA_DIR 指向要处理的数据目录。")
+        return 2
+    results = []
+    for ref in args.account:
+        matches = db.find_accounts(ref)
+        if not matches:
+            item = db.assign_owner_result(args.apply)
+            item.update({"account_ref": str(ref), "skipped": "no_account",
+                         "error": f"找不到账号：{ref}（可用 ID / 别名 / 别名前缀）"})
+            results.append(item)
+            continue
+        if len(matches) > 1:
+            item = db.assign_owner_result(args.apply)
+            item.update({"account_ref": str(ref), "skipped": "ambiguous_account",
+                         "candidates": matches,
+                         "error": f"{ref} 命中 {len(matches)} 个账号，请写全 ID"})
+            results.append(item)
+            continue
+        result = db.assign_account_owner(matches[0]["id"], args.owner, apply=args.apply,
+                                        include_deleted=args.include_deleted)
+        result["account_ref"] = str(ref)
+        results.append(result)
+
+    if args.json:
+        out = {"apply": bool(args.apply), "results": results}
+        if len(results) == 1:
+            out.update(results[0])      # 单账号时把结论摊平，脚本不用多剥一层
+        emit(out)
+    else:
+        if not args.apply:
+            print("dry-run：只报数，未写库；确认无误后加 --apply 才执行。")
+        for result in results:
+            account = result.get("account") or {}
+            label = f"#{account.get('id', '?')} {account.get('alias', '')}".strip()
+            if result["skipped"]:
+                extra = ""
+                if result.get("candidates"):
+                    extra = "（候选：" + "、".join(f"#{item['id']} {item['alias']}"
+                                                  for item in result["candidates"]) + "）"
+                elif result.get("error"):
+                    extra = f"（{result['error']}）"
+                print(f"[{label or result.get('account_ref', '')}] 跳过：{result['skipped']}{extra}")
+                continue
+            owner = result["owner"]
+            print(f"[{label}] owner {result['account']['owner_id']} → {owner['id']}（{owner['username']}）")
+            for table, info in result["tables"].items():
+                if not (info["total"] or info["candidates"]):
+                    continue
+                action = "已改" if args.apply else "将改"
+                conflicts = f" / 冲突跳过 {len(info['conflicts'])}" if info["conflicts"] else ""
+                print(f"  {table:<22} 共 {info['total']} 行：{action} {info['candidates']}"
+                      f" / 已是目标 {info['already']}{conflicts}")
+            if result["conflicts"]:
+                for table, ids in result["conflicts"].items():
+                    print(f"  {table} 冲突跳过 id：" + ", ".join(str(item) for item in ids)
+                          + "（目标名下已有同天然键行，留在 0 号待人工处理）")
+            if args.apply and result["changed"]:
+                print(f"  审计已写入：{result['audit_action']}（共 {result['total_changed']} 行）")
+        print("\n不涉及（与账号无关，不随账号改归属）：" + "、".join(sorted(db.OWNED_ACCOUNT_EXCLUDED))
+              + "；原因见 --json 的 excluded。")
+        if not args.apply:
+            print("下一步：确认上方逐表行数后加 --apply 执行；跑完用 python -m app.cli preflight-multi 复核。")
+    return 0 if all(not item["skipped"] for item in results) else 1
+
+
 def cmd_doctor(args) -> int:
     report = doctor.run()
     if args.json:
@@ -280,6 +357,14 @@ def main(argv=None) -> int:
     p.add_argument("--apply", action="store_true", help="真正写库（默认 dry-run 只报数）")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_backfill_legacy)
+    p = sub.add_parser("assign-owner", help="把账号在全部归属表里的行一起改到目标用户名下（默认 dry-run）")
+    p.add_argument("--account", action="append", required=True,
+                   help="账号 ID / 别名 / 别名前缀，可重复（批量给多个账号定同一归属）")
+    p.add_argument("--owner", type=int, required=True, help="目标用户 ID（users.id）")
+    p.add_argument("--include-deleted", action="store_true", help="连回收站账号一起处理")
+    p.add_argument("--apply", action="store_true", help="真正写库（默认 dry-run 只报数）")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(fn=cmd_assign_owner)
     p = sub.add_parser("adopt", help="导入外部工具里同账号还有效的 WorkBuddy 登录态")
     p.add_argument("account_id", type=int)
     p.add_argument("--file", help="外部登录态文件（wb2api auths JSON / 导出 JSON）；不给就扫 --dir 与 workbuddy_auth_dirs")
@@ -297,7 +382,7 @@ def main(argv=None) -> int:
 
     args = parser.parse_args(argv)
     # 预检与可选回填的 dry-run 必须纯读：init_db() 会跑 migrate（写库 / 可能回填）
-    if args.command not in ("preflight-multi", "backfill-legacy"):
+    if args.command not in ("preflight-multi", "backfill-legacy", "assign-owner"):
         db.init_db()
     return args.fn(args)
 
