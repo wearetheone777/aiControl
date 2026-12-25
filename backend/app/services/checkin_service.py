@@ -478,10 +478,36 @@ def sync_claim_record(a, day: str, *, result: str = "ok", gained: int = 0,
     ref=signin:{account_id}:{day} 幂等写 signin 流水，余额和本地流水对不上时补一条
     adjust 校准（流水链末尾始终等于平台读数）；写当天余额快照并登记到期。
     当天已有 ok 记录时，后来的 already / 失败重跑不会把它降级或把 gained 归零。
+
+    并发契约：本函数自带 per-account 串行化——读 existing、判定与落库整段持有
+    account_lock(account_id)（RLock，与生产路径 xhx_tasks.run_account /
+    checkin_service.run_checkin 同一把锁，可重入：调用方已持锁时直接复用，不会死锁）。
+    因此同一账号同一时刻只允许一个 sync_claim_record 落库，不会撞
+    UNIQUE(account_id, checkin_date) 抛 IntegrityError，也不会重复记账。
+    注意：锁只在进程内有效，跨进程/多实例部署时本函数不保证互斥（SQLite 写事务
+    只兜底单库，多库场景需由调度层保证同账号串行）。
     """
     if config.DRY_RUN:
         return {"dry_run": True}
     account_id = int(a["id"])
+    # 并发契约（见 docstring）：读 existing → 判定 → 落库整段在 per-account 锁内完成，
+    # 同一账号并发调用由 RLock 串行化，不撞 UNIQUE(account_id, checkin_date)。
+    with account_lock(account_id):
+        return _sync_claim_record_locked(
+            a, account_id, day, result=result, gained=gained, points_before=points_before,
+            points_after=points_after, streak_days=streak_days, detail=detail, message=message,
+            code=code, channel=channel, started_at=started_at, finished_at=finished_at,
+            expiry_detail=expiry_detail, ledger_ts=ledger_ts, adjust_ts=adjust_ts)
+
+
+def _sync_claim_record_locked(a, account_id: int, day: str, *, result: str = "ok", gained: int = 0,
+                              points_before: int | None = None, points_after: int | None = None,
+                              streak_days: int = 0, detail: dict | None = None,
+                              message: str = "", code: str = "", channel: str = "",
+                              started_at: str | None = None, finished_at: str | None = None,
+                              expiry_detail: dict | None = None,
+                              ledger_ts: str | None = None, adjust_ts: str | None = None) -> dict:
+    """sync_claim_record 的锁内实现：整段持有 account_lock，判定与落库不可被同账号并发穿插。"""
     platform_name = registry.platform_name(a["platform"])
     day = str(day)
     now = db.now()

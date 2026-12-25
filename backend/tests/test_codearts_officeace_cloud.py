@@ -152,8 +152,13 @@ def test_officeace_cloud_probe_balance_signature_headers():
     assert headers["x-subscription-type"] == "v2" and headers["x-security-token"] == "HST_ST"
     assert fake.requests[0][1] == "officeace.cn-southwest-2.huaweicloud-agentarts.com"
     bal = adapter.balance()
-    assert bal.result == "ok" and bal.points_after == 660
-    assert bal.detail["total_points"] == 700 and round(bal.detail["used_points"], 3) == 39.53
+    # 批次六条目 2：已过期赠分包不计入可用余额口径。
+    # SUB_BODY 里「每日签到有礼 50 分」的 expired_time=2026-12-24T23:59:59Z，
+    # 在 2026-12-25 已过期：平台对过期包的剩余点数不再可用，应从 total/remaining
+    # 中剔除（否则面板会把不可用的 50 分计入余额，用户去用会被平台拒绝）。
+    # 因此期望值为 650/610（350 套餐剩余 + 300 新用户福利剩余），而非过期前的 700/660。
+    assert bal.result == "ok" and bal.points_after == 610
+    assert bal.detail["total_points"] == 650 and round(bal.detail["used_points"], 3) == 39.53
     assert bal.detail["plan"] == "个人体验版" and len(bal.detail["packages"]) == 3
 
 
