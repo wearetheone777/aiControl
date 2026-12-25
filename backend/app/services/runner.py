@@ -455,7 +455,7 @@ def check_action_options(action: str, opts) -> None:
     if not isinstance(opts, dict):
         raise ValueError("动作的 options 必须是对象")
     allowed = {"growth": {"items"}, "lottery": {"lottery_id"}, "balance_sync": {"expiry"},
-               "qwen_tasks": {"max_tasks", "min_reward", "mode"},
+               "qwen_tasks": {"max_tasks", "min_reward", "mode", "consume_cap"},
                "xhx_tasks": {"tasks"}}.get(action, set())
     unknown = set(opts) - allowed
     if unknown:
@@ -485,3 +485,8 @@ def check_action_options(action: str, opts) -> None:
                 raise ValueError("min_reward 要是不小于 0 的整数")
         if "mode" in opts and (not isinstance(opts["mode"], str) or not opts["mode"].strip()):
             raise ValueError("mode 要是非空的模型档位名（如 flash）")
+        if "consume_cap" in opts:
+            value = opts["consume_cap"]
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or value != value or value in (float("inf"), float("-inf")) or value < 0):
+                raise ValueError("consume_cap 必须是不小于 0 的数字（0 = 不限；单位：积分 / 账号 / 天）")

@@ -279,3 +279,17 @@ def test_daily_audit_api_and_qwen_overview_consume_gate():
         assert "consumed_today" in ov["consume_gate"]
         assert any(a["id"] == qid for a in ov["accounts"])
 
+# ---------------------------------------------------------------- D. runner 选项校验（受控小改动）
+def test_runner_qwen_options_accept_consume_cap_and_reject_invalid():
+    # 从任务编排传 consume_cap 能通过校验
+    runner.check_action_options("qwen_tasks", {"max_tasks": 2, "min_reward": 30, "mode": "flash",
+                                               "consume_cap": 5.0})
+    runner.check_action_options("qwen_tasks", {"consume_cap": 0})          # 0 = 不限
+    runner.check_action_options("qwen_tasks", {"consume_cap": 12})         # 正整数也可以
+    # 非法值被拒：负数 / 布尔 / 字符串 / None
+    for bad in ({"consume_cap": -1}, {"consume_cap": True}, {"consume_cap": "5"},
+                {"consume_cap": None}, {"consume_cap": float("nan")}, {"consume_cap": float("inf")}):
+        with pytest.raises(ValueError):
+            runner.check_action_options("qwen_tasks", bad)
+
+
