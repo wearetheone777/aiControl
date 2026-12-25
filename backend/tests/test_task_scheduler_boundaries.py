@@ -73,6 +73,13 @@ def test_interval_vs_cron_min_gap_is_one_minute():
         ts.validate_cron("")                    # 空表达式被拒绝
 
 
+def test_non_string_cron_is_rejected_cleanly():
+    """脏值（整数 / None / 列表）校验时抛 ValueError，让接口回 422 而不是 500。"""
+    for bad in (123, None, ["0 8 * * *"], {"x": 1}):
+        with pytest.raises(ValueError):
+            ts.validate_cron(bad)
+
+
 def config_tz():
     from zoneinfo import ZoneInfo
     return ZoneInfo(config.TIMEZONE)

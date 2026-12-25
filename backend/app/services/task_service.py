@@ -545,6 +545,8 @@ def _write_back_locked(run_id: int, task_id: int, status: str, units, retry_at, 
 
 
 def validate_cron(cron: str) -> CronTrigger:
+    if not isinstance(cron, str):
+        raise ValueError(f"cron 表达式无效: {cron!r}（必须是字符串）")
     try:
         return CronTrigger.from_crontab(cron, timezone=config.TIMEZONE)
     except (ValueError, TypeError) as e:
