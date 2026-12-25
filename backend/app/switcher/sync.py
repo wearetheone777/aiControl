@@ -410,11 +410,17 @@ def _qoder_key(local_state: bytes) -> bytes:
 # ---------------------------------------------------------------- 账号绑定
 
 def bind_account(account_id: int, key: str, uid: str) -> None:
-    """把账号库里的一条记录绑定到"客户端 × 快照 uid"（account_profiles 表）。"""
+    """把账号库里的一条记录绑定到"客户端 × 快照 uid"（account_profiles 表）。
+
+    account_profiles 是按 owner 隔离的表：自动切号 / 后台同步线程没有请求作用域，原生 INSERT
+    会直接落 owner_id=0（谁都看不到，切换链路自己却认这条绑定）。这里按「账号属主」绑写作用域，
+    与签到 / 积分链路同一口径；取不到归属时沿用当前作用域，不切 None。
+    """
+    from ..services import checkin_service as cs        # 函数内导入：避免 switcher ↔ services 的模块级循环
     now = db.now()
     root = profiles.root_for(key)
     files = profiles.read_meta(key, uid).get("files", 0)
-    with db.tx() as c:
+    with cs.account_write_scope(account_id), db.tx() as c:
         c.execute("INSERT INTO account_profiles (account_id, client_key, uid, snapshot_dir, files, "
                   "created_at, updated_at) VALUES (?,?,?,?,?,?,?) "
                   "ON CONFLICT(account_id, client_key) DO UPDATE SET uid = excluded.uid, "

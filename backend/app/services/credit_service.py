@@ -30,29 +30,39 @@ def _today() -> str:
     return config.today().isoformat()
 
 
-def _account_owner(account_id: int) -> int:
-    """账号属主 owner_id（multi 模式）；single 模式不做归属隔离，返回 0。"""
+def _account_owner(account_id: int) -> int | None:
+    """账号属主 owner_id（multi 模式）；single 模式不做归属隔离，返回 None（不切作用域）。
+
+    None 专门表示「取不到归属」——账号行不存在、或 owner_id 读不出来。账号存在但 owner_id=0
+    是老库里真正的全局账号，照样返回 0，不能被当前作用域覆盖。
+    """
     if config.AUTH_MODE != "multi":
-        return 0
+        return None
     row = db.one("SELECT owner_id FROM accounts WHERE id = ?", (int(account_id),))
-    if not row or row["owner_id"] is None:
-        return 0
+    if row is None:
+        return None
     try:
-        return int(row["owner_id"])
+        return int(row["owner_id"] or 0)
     except (TypeError, ValueError):
-        return 0
+        return None
 
 
 @contextmanager
 def _account_scope(account_id: int):
     """把子表写入切到「账号属主」作用域：管理员触发同步时也不会把别人的子表行写成管理员的。
 
-    single 模式不切换，保持原行为；multi 下按 accounts.owner_id 绑定，账号属主缺失按 0（不跨 owner）。
+    single 模式不切换，保持原行为；multi 下按 accounts.owner_id 绑定。取不到归属（账号行不存在）
+    时沿用当前作用域——不能切成 None，否则写会从「用户本人」退回 owner_id=0。
+    口径与 checkin_service.account_write_scope 一致。
     """
     if config.AUTH_MODE != "multi":
         yield
         return
     owner = _account_owner(account_id)
+    if owner is None:
+        with db.owner_scope(db.current_owner(), write_owner=db.current_write_owner()):
+            yield
+        return
     with db.owner_scope(owner, write_owner=owner):
         yield
 
@@ -924,10 +934,11 @@ def apply_expiry_rules(account_id: int | None = None) -> dict:
                              (a["id"],)) or 0
         if not rule or reported:
             # 没有规则，或平台自己报了过期日：估算条目一律不留，避免和真实数据混着算
-            for row in db.all("SELECT id, expire_at, points FROM point_expiries WHERE account_id = ? AND source = 'rule'",
-                              (a["id"],)):
-                db.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
-                removed.append({"account_id": a["id"], "expire_at": row["expire_at"], "points": row["points"]})
+            with _account_scope(a["id"]):
+                for row in db.all("SELECT id, expire_at, points FROM point_expiries WHERE account_id = ? "
+                                  "AND source = 'rule'", (a["id"],)):
+                    db.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
+                    removed.append({"account_id": a["id"], "expire_at": row["expire_at"], "points": row["points"]})
             continue
         groups: dict[str, int] = {}
         for r in db.all("SELECT ts, change FROM point_ledgers WHERE account_id = ? AND change > 0 AND reason IN "
@@ -942,14 +953,17 @@ def apply_expiry_rules(account_id: int | None = None) -> dict:
                 groups[exp.isoformat()] = groups.get(exp.isoformat(), 0) + int(r["change"])
         for exp_day, points in sorted(groups.items()):
             ref = f"rule:{a['id']}:{exp_day}"
-            row = db.one("SELECT * FROM point_expiries WHERE ref_id = ?", (ref,))
-            if row:
-                if row["points"] != points:
-                    db.update("point_expiries", row["id"], {"points": points})
-            else:
-                db.insert("point_expiries", {"account_id": a["id"], "points": points, "expire_at": exp_day,
-                                             "notified_flags": "{}", "status": "pending",
-                                             "source": "rule", "ref_id": ref})
+            # 无作用域线程（调度 / 待办 / 日报前置）也会直接调到这里：写入必须按账号属主归属，
+            # 否则估算条目落 owner_id=0，用户按自己的 owner 过滤时看不见（实测 1 行）。
+            with _account_scope(a["id"]):
+                row = db.one("SELECT * FROM point_expiries WHERE ref_id = ?", (ref,))
+                if row:
+                    if row["points"] != points:
+                        db.update("point_expiries", row["id"], {"points": points})
+                else:
+                    db.insert("point_expiries", {"account_id": a["id"], "points": points, "expire_at": exp_day,
+                                                 "notified_flags": "{}", "status": "pending",
+                                                 "source": "rule", "ref_id": ref})
             if exp_day >= today.isoformat():
                 estimated.append({"account_id": a["id"], "alias": a["alias"], "expire_at": exp_day, "points": points,
                                   "kind": rule.get("kind"), "note": rule.get("note", "")})

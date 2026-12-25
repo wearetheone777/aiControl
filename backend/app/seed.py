@@ -119,24 +119,48 @@ def retire_demos() -> int:
     return changed
 
 
+def _seed_owner() -> int | None:
+    """出厂数据（示例账号 / 默认任务）该归谁。
+
+    single 模式下 0 就是唯一归属，行为与历史完全一致。multi 模式下 accounts / tasks 都是
+    按 owner 隔离的用户资源，写出厂数据只能归「第一个启用的管理员」——还没有管理员就返回
+    None，这一轮不写：seed 的门槛是「库里一条账号都没有」，管理员建好、还没加账号时下次
+    启动仍会进来补。（归 0 的结果是谁都看不见、调度器却每天照跑，那才是真正的坏数据。）
+    """
+    if config.AUTH_MODE != "multi":
+        return 0
+    row = db.one("SELECT id FROM users WHERE role = 'admin' AND disabled = 0 ORDER BY id LIMIT 1")
+    return int(row["id"]) if row else None
+
+
 def seed() -> None:
-    """已有账号则不重复写入。"""
+    """首次启动的出厂数据：示例账号、默认任务、演示抽奖。已有账号则不重复写入。
+
+    归属口径（见 docs/superpowers/specs/2026-12-25-orphan-owner-core-design.md）：
+    - lotteries 是全平台共享配置（不在 OWNED_TABLES 里），恒为 owner 0，对所有用户一致；
+    - accounts / tasks 是用户自己的资源，不是设备配置：single 归 0，multi 归第一个管理员，
+      没有管理员就整块跳过。两处原生 INSERT 都显式写 owner_id——启动线程没有请求作用域，
+      交给 db 层补的话会落默认值 0。
+    """
     if db.scalar("SELECT COUNT(*) FROM accounts"):
         return
+    owner = _seed_owner()
     now = db.now()
     with db.tx() as c:
-        for platform, alias, cred in SAMPLES:
-            c.execute("INSERT INTO accounts (platform, alias, status, credential_ref, credential_issued_at, created_at)"
-                      " VALUES (?,?,?,?,?,?)",
-                      (platform, alias, "active", json.dumps(cred, ensure_ascii=False), now, now))
-        for name, cron, actions in (
-            ("每日全平台签到", config.DEFAULT_MORNING_CRON,
-             [*DEFAULT_CHECKIN_ACTIONS, DAILY_LOTTERY_ACTION]),
-            ("午间补跑 + 过期检查", config.DEFAULT_MAKEUP_CRON,
-             [{"platform": "all", "action": "checkin"}, {"platform": "all", "action": "expire_check"}]),
-        ):
-            c.execute("INSERT INTO tasks (name, cron, enabled, adapter_actions, created_at) VALUES (?,?,1,?,?)",
-                      (name, cron, json.dumps(actions, ensure_ascii=False), now))
+        if owner is not None:
+            for platform, alias, cred in SAMPLES:
+                c.execute("INSERT INTO accounts (platform, alias, status, credential_ref, credential_issued_at, "
+                          "created_at, owner_id) VALUES (?,?,?,?,?,?,?)",
+                          (platform, alias, "active", json.dumps(cred, ensure_ascii=False), now, now, owner))
+            for name, cron, actions in (
+                ("每日全平台签到", config.DEFAULT_MORNING_CRON,
+                 [*DEFAULT_CHECKIN_ACTIONS, DAILY_LOTTERY_ACTION]),
+                ("午间补跑 + 过期检查", config.DEFAULT_MAKEUP_CRON,
+                 [{"platform": "all", "action": "checkin"}, {"platform": "all", "action": "expire_check"}]),
+            ):
+                c.execute("INSERT INTO tasks (name, cron, enabled, adapter_actions, created_at, owner_id) "
+                          "VALUES (?,?,1,?,?,?)",
+                          (name, cron, json.dumps(actions, ensure_ascii=False), now, owner))
         # 演示抽奖挂在没有真实适配器的平台上（CodeArts 接入真实适配器后换到 ima）：只用于演示/测试
         c.execute("INSERT INTO lotteries (platform, name, cost_points, enabled, prizes, created_at) VALUES (?,?,?,?,?,?)",
                   ("ima", "ima 每日抽奖", 10, 1, json.dumps(_DEMO_LOTTERY, ensure_ascii=False), now))

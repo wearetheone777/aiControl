@@ -130,7 +130,10 @@ def _save(a, existing, todays: str, action: str, target: str, name: str, res, at
     gained, writes = int(res.gained_points or 0), int(res.writes or 0)
     has_ledger, local = cs.last_known_points(a["id"])
     reported = res.points_after if res.points_after else None
-    with db.tx() as c:
+    # 归属：动作记录 / 流水 / 到期条目都属于「账号属主」。调度线程、以及 owner=0 的老任务
+    # 都没有可用作用域，直接写会落 owner_id=0（用户看不到，调度器却照跑）；这里按账号绑写作用域，
+    # 口径同 checkin_service.account_write_scope（取不到归属时沿用当前作用域，不切 None）。
+    with cs.account_write_scope(a), db.tx() as c:
         if ledger and not config.DRY_RUN:
             now = db.now()
             if gained > 0:
@@ -162,7 +165,8 @@ def _save(a, existing, todays: str, action: str, target: str, name: str, res, at
     if ledger and not config.DRY_RUN:
         # 有进账就多出一批会过期的积分：按平台规则补估算条目（只算这一个账号）
         from . import credit_service as credits
-        credits.apply_expiry_rules(a["id"])
+        with cs.account_write_scope(a):
+            credits.apply_expiry_rules(a["id"])
 
 
 def _store(a, existing, todays: str, action: str, target: str, name: str, res, *, ledger: bool = True) -> dict:
