@@ -103,28 +103,102 @@ def _count_word(sql: str, pattern: str) -> int:
     return len(re.findall(rf"\b{pattern}\b", _strip_literals(sql), re.I))
 
 
-def _table_alias(sql: str) -> dict[str, str]:
-    """表名 → SQL 里实际用的名字（别名优先）。同一张表出现多次直接拒绝。"""
-    found: dict[str, str] = {}
-    for m in _TABLE_REF.finditer(sql):
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[(),.=]|\S")
+# 子句关键字：只有出现在这些子句里的标识符才可能是列名（表名在 FROM/JOIN/INTO/UPDATE 处识别）
+_CLAUSE_KEYWORDS = {
+    "select": "SELECT", "from": "FROM", "join": "FROM", "into": "INTO", "set": "SET",
+    "values": "VALUES", "where": "WHERE", "on": "ON", "group": "GROUP", "order": "ORDER",
+    "having": "HAVING", "limit": "LIMIT", "offset": "LIMIT", "returning": "RETURNING",
+    "conflict": "CONFLICT", "union": "UNSUPPORTED", "except": "UNSUPPORTED", "intersect": "UNSUPPORTED",
+}
+_COLUMN_CLAUSES = {"SELECT", "SET", "WHERE", "ON", "GROUP", "ORDER", "HAVING", "RETURNING"}
+
+
+def _table_refs(sql: str) -> list[tuple[str, str, int, int]]:
+    """FROM/JOIN 后面识别到的受管辖表：[(表名, 实际引用名, 表名起止位置)]。
+
+    在 _strip_literals 后的等长掩码文本上匹配，字符串字面量里的 "FROM accounts" 不会被误认成表。
+    """
+    text = _strip_literals(sql)
+    out: list[tuple[str, str, int, int]] = []
+    for m in _TABLE_REF.finditer(text):
         table = m.group(2).lower()
         alias = (m.group(3) or table).lower()
         if alias in _ALIAS_STOP:
             alias = table
+        out.append((table, alias, m.start(2), m.end(2)))
+    return out
+
+
+def _table_alias(sql: str) -> dict[str, str]:
+    """表名 → SQL 里实际用的名字（别名优先）。同一张表出现多次直接拒绝。"""
+    found: dict[str, str] = {}
+    for table, alias, _start, _end in _table_refs(sql):
         if table in found:
             raise ValueError(f"owner 作用域下同一张表不能出现多次：{table}")
         found[table] = alias
     return found
 
 
-def _unrecognized(sql: str, known: set[str]) -> str | None:
-    """检查 SQL 里是否出现了没被 FROM/JOIN 识别到的业务表。"""
-    text = _strip_literals(sql).lower()
+def _unrecognized(sql: str, tables: dict[str, str]) -> str | None:
+    """检查 SQL 里是否有没被表位置识别到的受管辖表引用。
+
+    表名和列名可能同名（gateway_model_rules 的 accounts 列 vs accounts 表），所以不能全文扫单词：
+    - 表位置（_HEAD 目标表、FROM/JOIN 捕获的表名）命中即放行；
+    - 引号 / 方括号 / 反引号包起来的表名、schema 限定（main.accounts）一律拒绝；
+    - 非表位置只有「列上下文」放行（列名在 SELECT/SET/WHERE/ON/GROUP/ORDER/HAVING/RETURNING、
+      INSERT 列清单、ON CONFLICT 列清单、或「已识别表/别名.列名」）；
+    - 其余上下文（逗号连接、未知位置）一律 fail-closed。
+    """
+    text = _strip_literals(sql)
+    lower = text.lower()
+    aliases = set(tables) | set(tables.values())
+    spans: list[tuple[int, int]] = []
+    head = _HEAD.match(text)
+    if head:
+        spans.append((head.start(1), head.end(1)))
+    for _table, _alias, start, end in _table_refs(sql):
+        spans.append((start, end))
+
+    # 引号 / 方括号 / 反引号包起来的受管辖表名无法安全重写，一律拒绝
     for name in OWNED_TABLES:
-        if name in known:
-            continue
-        if re.search(rf"\b{re.escape(name)}\b", text):
+        if re.search(rf'["`\[]\s*{re.escape(name)}\s*["`\]]', lower):
             return name
+
+    tokens = [(m.group(0).lower(), m.start(), m.end()) for m in _WORD.finditer(lower)]
+    clause = "HEAD"
+    clause_depth: dict[str, int] = {}
+    depth = 0
+    for index, (word, start, end) in enumerate(tokens):
+        if word == "(":
+            depth += 1
+            continue
+        if word == ")":
+            depth = max(depth - 1, 0)
+            continue
+        if word in _CLAUSE_KEYWORDS:
+            clause = _CLAUSE_KEYWORDS[word]
+            if clause in ("INTO", "CONFLICT"):
+                clause_depth[clause] = depth
+            continue
+        if word not in OWNED_TABLES:
+            continue
+        if any(s <= start and end <= e for s, e in spans):
+            continue                                       # 已识别的表位置
+        if index > 0 and tokens[index - 1][0] == ".":
+            prefix = tokens[index - 2][0] if index > 1 else ""
+            if prefix in aliases:
+                continue                                   # 别名.列名
+            return word                                    # schema.表 或未知限定
+        if index + 1 < len(tokens) and tokens[index + 1][0] == ".":
+            if word in aliases:
+                continue                                   # 表名.列名
+            return word
+        if clause in _COLUMN_CLAUSES:
+            continue
+        if clause in ("INTO", "CONFLICT") and depth > clause_depth.get(clause, 0):
+            continue                                       # INSERT / ON CONFLICT 的列清单
+        return word
     return None
 
 
@@ -152,11 +226,11 @@ def rewrite(sql: str, params: tuple = ()) -> tuple[str, tuple]:
     if head_table in OWNED_TABLES:
         tables = {head_table: head_table, **tables}
     if not tables:
-        name = _unrecognized(stripped, set())
+        name = _unrecognized(stripped, {})
         if name:
             raise ValueError(f"owner 作用域下无法识别的业务表引用：{name}")
         return sql, params  # 没有业务表（如 SELECT 1、认证表查询），原样
-    name = _unrecognized(stripped, set(tables))
+    name = _unrecognized(stripped, tables)
     if name:
         raise ValueError(f"owner 作用域下无法识别的业务表引用：{name}")
 

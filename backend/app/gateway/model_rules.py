@@ -114,6 +114,16 @@ def _row(row) -> dict:
     return item
 
 
+def _require_write_scope() -> None:
+    """写规则前过归属守卫：multi 模式下缺用户归属（None / 0）直接 403，不落成 owner_id=0 的行。
+
+    single 模式无隔离，守卫直接放行（require_owner_scope 的口径）。读路径不加强制守卫：
+    网关转发在无作用域的事件循环里调用 blocked_rule，要能读到全部规则。
+    """
+    from ..services import auth
+    auth.require_owner_scope(db.write_owner())
+
+
 def list_rules() -> list[dict]:
     return [_row(row) for row in db.all("SELECT * FROM gateway_model_rules ORDER BY id")]
 
@@ -126,6 +136,7 @@ def get(rule_id: int) -> dict:
 
 
 def create(body: dict) -> dict:
+    _require_write_scope()
     data = _clean(body)
     now = db.now()
     rule_id = db.insert("gateway_model_rules", {
@@ -136,6 +147,7 @@ def create(body: dict) -> dict:
 
 
 def update(rule_id: int, body: dict) -> dict:
+    _require_write_scope()
     current = get(rule_id)
     data = _clean(body, current)
     db.update("gateway_model_rules", int(rule_id), {
@@ -146,12 +158,14 @@ def update(rule_id: int, body: dict) -> dict:
 
 
 def remove(rule_id: int) -> None:
+    _require_write_scope()
     get(rule_id)
     db.execute("DELETE FROM gateway_model_rules WHERE id = ?", (int(rule_id),))
 
 
 def apply(rule_id: int, account_ids, action: str = "attach") -> dict:
     """把规则挂到一批账号上 / 摘下来；attach 幂等（已在上面不重复加）。"""
+    _require_write_scope()
     rule = get(rule_id)
     ids = _clean_accounts(account_ids if isinstance(account_ids, list) else [])
     action = str(action or "attach").strip().lower()

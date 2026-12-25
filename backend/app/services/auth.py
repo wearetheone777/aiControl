@@ -155,10 +155,11 @@ def update_user(user_id: int, changes: dict) -> dict:
     return public_user(get_user(user_id))
 
 
-_TRANSFER_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
-                    "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
-                    "gateway_keys", "gateway_usage", "account_profiles", "proxies", "qwen_task_records",
-                    "gateway_model_rules", "xhx_task_records", "qoder_rotations")
+# 归属表口径唯一来源是 db.OWNED_TABLES：转移 / 孤儿扫描 / 首管理员回填都按它派生，
+# 避免新增受管辖表时某处集合漏登记（曾漏过 proxies / qwen_task_records / gateway_model_rules /
+# xhx_task_records / qoder_rotations 五张）。
+_OWNED_TABLES = tuple(sorted(db.OWNED_TABLES))
+_TRANSFER_TABLES = tuple(t for t in _OWNED_TABLES if t not in ("settings", "custom_platforms"))
 _ACCOUNT_CHILD_TABLES = ("account_profiles", "checkin_records", "action_records", "point_ledgers",
                          "point_expiries", "balance_snapshots", "balance_samples", "qwen_task_records",
                          "xhx_task_records", "qoder_rotations")
@@ -230,10 +231,18 @@ def _purge_data(c, user_id: int) -> dict:
     return summary
 
 
-_ORPHAN_TABLES = ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
-                  "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
-                  "settings", "custom_platforms", "gateway_keys", "gateway_usage", "account_profiles",
-                  "proxies", "qwen_task_records", "gateway_model_rules", "xhx_task_records", "qoder_rotations")
+_ORPHAN_TABLES = _OWNED_TABLES
+
+
+def _global_setting_keys() -> set[str]:
+    """整台设备 / 网关共享的设置键（settings 表里 owner_id=0 是它们的正式归属）。"""
+    shared = {"registration_enabled", "session_days", "gateway_state"}
+    try:
+        from . import settings as settings_service
+        shared |= set(settings_service.GLOBAL_KEYS) | set(settings_service.SYNC_KEYS)
+    except Exception:
+        pass
+    return shared
 
 
 def orphan_owners() -> list[dict]:
@@ -484,12 +493,22 @@ def initialize(username: str, password: str, ip: str = "") -> dict:
                         "VALUES (?, ?, ?, 'admin', 0, 0, ?)", (username, digest, salt, db.now()))
         uid = int(cur.lastrowid)
         c.execute("UPDATE users SET owner_id = ? WHERE id = ?", (uid, uid))
-        # 老库里所有业务数据的 owner_id 默认 0 → 归给第一位管理员
-        for table in ("accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
-                      "action_records", "tasks", "task_runs", "lotteries", "lottery_records", "notifications",
-                      "settings", "custom_platforms", "gateway_keys", "gateway_usage", "account_profiles"):
+        # 老库里所有业务数据的 owner_id 默认 0 → 归给第一位管理员（全部归属表都覆盖）
+        for table in _OWNED_TABLES:
+            if table == "settings":
+                continue
             if _column_exists(c, table, "owner_id"):
                 c.execute(f"UPDATE {table} SET owner_id = ? WHERE owner_id = 0", (uid,))
+        # settings 里整台设备 / 网关共享的全局配置键固定归属 owner 0，不能跟着业务数据划给管理员
+        # （否则网关设置、定时备份、云端同步、HTTPDNS、入站密钥等全局读取会读不到，普通用户也看不到）。
+        if _column_exists(c, "settings", "owner_id"):
+            shared = _global_setting_keys()
+            keys = [row["key"] for row in c.execute(
+                "SELECT DISTINCT key FROM settings WHERE owner_id = 0").fetchall()]
+            for key in keys:
+                if str(key).startswith("gateway_") or str(key) in shared:
+                    continue
+                c.execute("UPDATE settings SET owner_id = ? WHERE owner_id = 0 AND key = ?", (uid, key))
     user = get_user(uid)
     token = create_session(uid, uid)
     audit("init", f"初始化管理员 {username}", ip=ip)
