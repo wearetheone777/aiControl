@@ -173,12 +173,36 @@ def _host(checks: list[dict], include_host: bool) -> None:
 
 
 def _notify(checks: list[dict]) -> None:
+    """通知渠道：**读失败不等于没配置**。
+
+    以前渠道列表用一次列表推导读完，任何一个渠道的 configured() 抛异常就让整份列表落空，
+    随后按「configured = []」继续往下走——同一次自检里出现两条 key 都叫 notify 的检查项，
+    一条说「渠道配置读取失败」，紧接着一条说「没有配置任何通知渠道」并建议去配一个：
+    结论自相矛盾，还把真问题（配置读不出来）藏成「用户没配」。
+    这里逐渠道捕获：读到的照常算「已配置」，读不到的单独报一条并明说「不代表没配置」。
+    别的检查项（_host / _backups / _gateway）遇到读失败都是「记一条并 return」，口径与之一致。
+    """
+    configured: list[str] = []
+    broken: list[str] = []
     try:
-        configured = [ch.name for ch in notifier.CHANNELS if ch.configured()]
-    except Exception as e:
-        checks.append(_item("notify", "warn", "通知渠道", f"渠道配置读取失败：{type(e).__name__}: {e}", ""))
-        configured = []
-    if not configured:
+        channels = list(notifier.CHANNELS)
+    except Exception as e:                     # 渠道列表本身都读不出来：同样只报「读取失败」
+        channels = []
+        broken.append(f"渠道列表（{type(e).__name__}）")
+    for channel in channels:
+        name = str(getattr(channel, "name", "") or type(channel).__name__)
+        try:
+            if channel.configured():
+                configured.append(name)
+        except Exception as e:
+            broken.append(f"{name}（{type(e).__name__}）")
+    if broken:
+        checks.append(_item("notify", "warn", "通知渠道",
+                            f"{len(broken)} 个渠道配置读取失败：{'、'.join(broken[:3])}"
+                            + (f"；其余 {len(configured)} 个已配置" if configured else "")
+                            + "。读不到的渠道不代表没配置，先把配置修好再判断要不要加渠道",
+                            "到「通知与平台」核对这些渠道的必填项是否齐全（缺键 / 类型不对都会读失败），改完重跑 doctor"))
+    elif not configured:
         checks.append(_item("notify", "warn", "通知渠道", "没有配置任何通知渠道",
                             "签到失败、登录失效和日报都不会推送到手机/邮箱；在「通知与平台」里至少配一个"))
     else:
@@ -468,7 +492,9 @@ def _migration(checks: list[dict]) -> dict:
     # checkin_records 按 backfill-legacy 的口径。两者都要求「账号 owner_id 已是具体用户」，
     # 所以账号没落定时这里必须说清：跑回填是空转，得先 assign-owner 把账号归属定下来。
     four = db.legacy_backfill_collectable() or {"collectable": 0, "no_account": 0, "no_owner": 0}
-    optional = db.optional_backfill_pending() or {"collectable": 0, "no_account": 0, "no_owner": 0}
+    optional = db.optional_backfill_pending() or {
+        "collectable": 0, "no_account": 0, "no_owner": 0,
+        "backfilled": 0, "merged_into_owner": 0, "same_batch_dup": 0}
     collectable = four["collectable"] + optional["collectable"]
     stuck_no_owner = four["no_owner"] + optional["no_owner"]
     stuck_no_account = four["no_account"] + optional["no_account"]
@@ -479,6 +505,14 @@ def _migration(checks: list[dict]) -> dict:
                     f"（四张回填表 {four['collectable']} + 可选 point_ledgers / checkin_records "
                     f"{optional['collectable']}）：可选两表用 python -m app.cli backfill-legacy 看清逐表明细；"
                     f"四张回填表由启动时 migrate() 收（backfill-legacy 看不到它们，逐表看 preflight-multi 第三节）")
+    # 「收掉」的行里混着两种合并：并进库里已有属主行（0 号行内容不保留）与同批互并（彼此是同一笔）。
+    # 以前这个数字只有一个合计，读结论的人会把「合并 7」误读成「7 条不同流水被丢掉」；
+    # 三分口径与 run_optional_backfill / preflight 第五节一致，只在这里补一句分解。
+    optional_merged = int(optional.get("conflicts") or 0)
+    if optional_merged:
+        message += (f"；可选两表这 {optional.get('collectable', 0)} 行里：转移 {optional.get('backfilled', 0)} / "
+                    f"并入已有属主行 {optional.get('merged_into_owner', 0)}（0 号行的内容不保留，属主行才是现行那份）/ "
+                    f"同批互并 {optional.get('same_batch_dup', 0)}（彼此是同一笔，最终同样落在属主名下）")
     if stuck_no_owner:
         message += (f"；账号仍无主 {stuck_no_owner} 行现在收不掉——先给账号定归属"
                     f"（用本报告 next_steps 里带库里真实 id 的 assign-owner 命令），"
@@ -600,8 +634,13 @@ def _next_steps(facts: dict) -> list[dict]:
         for table, info in (optional.get("tables") or {}).items():
             if not int(info.get("collectable") or 0):
                 continue
-            moved = int(info["collectable"]) - int(info.get("conflicts") or 0)
-            pieces.append("%s：可转移 %d / 合并 %d" % (table, moved, int(info.get("conflicts") or 0)))
+            merged = int(info.get("conflicts") or 0)
+            moved = int(info["collectable"]) - merged
+            piece = "%s：可转移 %d / 合并 %d" % (table, moved, merged)
+            if merged:      # 有合并才展开：纯转移时不必多写，读的人也不会以为有坑
+                piece += "（并入已有属主行 %d / 同批互并 %d）" % (
+                    int(info.get("merged_into_owner") or 0), int(info.get("same_batch_dup") or 0))
+            pieces.append(piece)
         steps.append(_step(
             "backfill_optional",
             "看可选回填两张表（point_ledgers / checkin_records）会做什么（默认 dry-run，只报数）",
@@ -609,7 +648,7 @@ def _next_steps(facts: dict) -> list[dict]:
             db.backfill_exit_code(optional),
             "；".join(pieces)
             + "；无天然键跳过 %d 行保持不动（正常）" % int(optional.get("skipped_no_ref") or 0)
-            + "；同批互并的条数由 preflight-multi 第五节给出",
+            + "；同批互并的行并进本批先被转走的那条，最终同样落在属主名下（不是留在 0 号）",
             "预期退出码 0 = 能收的都收掉；1 = 有账号仍无主 / 账号已删的行没处理；"
             "2 = 库文件不存在；3 = 整批失败（回滚，一行没动）。确认后 --apply 按 runbook 第 5 节执行"))
     four = facts.get("four") or {}

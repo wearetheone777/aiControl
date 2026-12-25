@@ -1396,6 +1396,15 @@ def optional_backfill_pending() -> dict | None:
     判定与 run_optional_backfill 的 dry-run 完全同口径（账号已删 / 账号仍无主 / 无天然键都收不掉），
     这里只发 SELECT：不改一行、不写审计、不触发迁移。整体读不到 accounts 时返回 None；
     库文件不存在同样返回 None（判断在开连接之前，不建空库）。
+
+    2026-12-26 起把「能收掉」的行按写入侧的三分口径拆开（纯加法，`conflicts` 语义不变）：
+      · `backfilled`：本批会被转走的行；
+      · `merged_into_owner`：并进库里**已有**属主行（0 号行的内容不保留，属主行才是现行那份）；
+      · `same_batch_dup`：同批同天然键的第二条及以后，并进本批先被转走的那条（彼此其实是同一笔）；
+      · `conflicts`（既有）：上面两种合并的**合计** = merged_into_owner + same_batch_dup；
+      · `collectable`（既有）：全部能处理的 0 号行 = backfilled + conflicts。
+    三个新字段与同库真跑 run_optional_backfill 的 backfilled / merged-same_batch_dup / same_batch_dup
+    逐项相等（tests/test_count_align_and_hints.py 锁定），与 preflight-multi 第五节同口径。
     """
     if _db_file_missing():
         return None
@@ -1407,6 +1416,7 @@ def optional_backfill_pending() -> dict | None:
     except sqlite3.Error:
         return None
     out = {"tables": {}, "candidates": 0, "collectable": 0, "conflicts": 0,
+           "backfilled": 0, "merged_into_owner": 0, "same_batch_dup": 0,
            "skipped_no_ref": 0, "no_account": 0, "no_owner": 0}
     for table in OPTIONAL_BACKFILL_TABLES:
         if table not in tables:
@@ -1416,11 +1426,15 @@ def optional_backfill_pending() -> dict | None:
         if "owner_id" not in columns or "account_id" not in columns or key not in columns:
             continue
         info = {"candidates": 0, "collectable": 0, "conflicts": 0,
+                "backfilled": 0, "merged_into_owner": 0, "same_batch_dup": 0,
                 "skipped_no_ref": 0, "no_account": 0, "no_owner": 0}
         rows = c.execute(f"SELECT id, account_id, {key} AS natural_key FROM {table} "
                          f"WHERE owner_id = 0 ORDER BY id").fetchall()
         info["candidates"] = len(rows)
-        seen: set[tuple] = set()
+        # 本批已被「转走」的天然键（对应 _optional_backfill_rows 的 carriers）：只有真会被转走的行才进这里。
+        # 别把「库里已有属主行」的 0 号行也记进来：同一天然键的 twin 在只读期间不变，三条同键 + 属主行
+        # 会被错记成同批互并（真跑是 0 条）。见 tests/test_count_align_and_hints.py 的形态 D。
+        carriers: set[tuple] = set()
         for row in rows:
             natural = str(row["natural_key"] or "")
             if table == "point_ledgers" and not natural:
@@ -1437,11 +1451,20 @@ def optional_backfill_pending() -> dict | None:
             info["collectable"] += 1
             twin = c.execute(f"SELECT 1 FROM {table} WHERE account_id = ? AND {key} = ? AND owner_id = ? "
                              f"LIMIT 1", (account_id, row["natural_key"], owner)).fetchone()
-            if twin is not None or (account_id, natural) in seen:
-                info["conflicts"] += 1
-            seen.add((account_id, natural))
+            # 三分口径与 run_optional_backfill 一致，判定顺序也必须同写入侧：先看「本批是否已转走同键的
+            # 0 号行」（那一行随后成了属主行），再看库里本来是否就有属主行。
+            # conflicts 仍是合计（既有读取方与锁定测试都按它取值），只是不再把两种合并挤成一个数。
+            if (account_id, natural) in carriers:
+                info["same_batch_dup"] += 1
+            elif twin is not None:
+                info["merged_into_owner"] += 1
+            else:
+                info["backfilled"] += 1
+                carriers.add((account_id, natural))
+            info["conflicts"] = info["merged_into_owner"] + info["same_batch_dup"]
         out["tables"][table] = info
-        for name in ("candidates", "collectable", "conflicts", "skipped_no_ref", "no_account", "no_owner"):
+        for name in ("candidates", "collectable", "conflicts", "backfilled", "merged_into_owner",
+                     "same_batch_dup", "skipped_no_ref", "no_account", "no_owner"):
             out[name] += info[name]
     return out
 

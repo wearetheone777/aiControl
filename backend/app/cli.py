@@ -215,6 +215,23 @@ def cmd_backfill_legacy(args) -> int:
     return code
 
 
+def _assign_owner_code_hint(results: list, code: int, applied: bool) -> str:
+    """多账号时把「命令级一个码」与「审计里逐账号的码」的差别说清（--json 不走这里）。
+
+    为什么要有它：命令级退出码取各账号的最严重值（3 > 2 > 1 > 0），而审计 account_owner_assign
+    是逐账号一条、detail.exit_code 是它自己的码。只看命令级的 1 会以为每个账号都失败，
+    只看审计里的 0 又会以为整批都成功。这件事以前只写在 runbook 10.3，CLI 使用者还得去翻手册。
+    只陈述事实：dry-run 不写审计，所以「加 --apply 后」才是将来的形态。
+    """
+    codes = [db.owner_assign_exit_code(item) for item in results]
+    spread = "、".join(f"码 {value} 的 {codes.count(value)} 个" for value in (3, 2, 1, 0) if value in codes)
+    audit = ("改动过的账号各一条 account_owner_assign，每条 detail.exit_code 是它自己的码"
+             if applied else
+             "加 --apply 后，改动过的账号各一条 account_owner_assign，每条 detail.exit_code 是它自己的码")
+    return (f"本次共 {len(results)} 个账号：{spread}；命令级退出码取最严重值（3 > 2 > 1 > 0），所以是 {code}。"
+            f"审计按账号分开记：{audit}——不要用命令级 {code} 反推每个账号的结果。")
+
+
 def cmd_assign_owner(args) -> int:
     """账号归属批量工具：默认 dry-run 只报「会改哪些表的哪些行」，--apply 才写库。
 
@@ -289,6 +306,8 @@ def cmd_assign_owner(args) -> int:
             print("下一步：确认上方逐表行数后加 --apply 执行；跑完用 python -m app.cli preflight-multi 复核。")
         if code != EXIT_OK:
             print(f"\n结论：{_EXIT_TEXT[code]}（退出码 {code}）")
+        if len(results) > 1:      # 单账号没有码差异可讲，也不给既有输出添噪音
+            print(f"\n{_assign_owner_code_hint(results, code, bool(args.apply))}")
     return code
 
 
