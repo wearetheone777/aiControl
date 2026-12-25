@@ -542,6 +542,35 @@ def last_migration_state() -> dict | None:
     return {"at": str(data.get("at") or ""), "applied": [str(item) for item in data["applied"]]}
 
 
+def owner_zero_census() -> dict | None:
+    """只读：**全部**归属表里 owner_id = 0 的行数（doctor 用），与四张回填表的 pending 口径分开。
+
+    为什么需要它：legacy_backfill_pending() 只统计 _BACKFILL_TABLES 四张表，doctor 若把那个数字
+    说成「库里还有多少行 0 号行」，会漏掉 notifications / point_ledgers / checkin_records 这些
+    「仍受 owner 隔离、但 migrate 不会回填」的表（真库实测 561 vs 1022）。四张回填表清空后
+    这个漏计还会让自检显示「没有待归属的存量行」，把仍有 0 号行的库误判成已收口。
+
+    表或列不存在（老库 / 还没建表）时跳过该表，不抛异常；整体读不到 sqlite_master 返回 None。
+    """
+    c = conn()
+    try:
+        tables = {row["name"] for row in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.Error:
+        return None
+    counts: dict[str, int] = {}
+    for table in sorted(OWNED_TABLES):
+        if table not in tables:
+            continue
+        try:
+            columns = {row["name"] for row in c.execute(f"PRAGMA table_info({table})")}
+            if "owner_id" not in columns:
+                continue
+            counts[table] = int(c.execute(f"SELECT COUNT(*) FROM {table} WHERE owner_id = 0").fetchone()[0])
+        except sqlite3.Error:
+            continue
+    return {"tables": counts, "total": sum(counts.values())}
+
+
 def legacy_backfill_pending() -> dict | None:
     """只读：四张归属表里仍 owner_id = 0 的存量行按「账号已删 / 账号仍无主」分解（doctor 用）。
 

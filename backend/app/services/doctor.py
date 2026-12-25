@@ -443,13 +443,32 @@ def _migration(checks: list[dict]) -> None:
         checks.append(_item("migration", "warn", "数据迁移", head,
                             "读不到归属表：数据库还没初始化过？先启动一次服务或跑 python -m app.cli doctor"))
         return
+    # 四张回填表之外，还有一批「同样按 owner 隔离、但 migrate 不会回填」的表
+    # （notifications / point_ledgers / checkin_records / action_records / task_runs / 账号自身 …）。
+    # 以前只报四表合计，既漏计（真库实测 561 vs 1022），也会在四表清空后把仍有 0 号行的库报成
+    # 「没有待归属的存量行」——把没收口当成已收口。这里两个口径一起给：分解仍按四表，总数按全库。
+    census = db.owner_zero_census() or {"tables": {}, "total": 0}
+    others = {name: count for name, count in census["tables"].items()
+              if count and name not in pending["tables"]}
+    others_total = sum(others.values())
     if pending["total"]:
         detail = "、".join(f"{name} {count}" for name, count in pending["tables"].items() if count)
-        message = (f"{head}；库里仍有 {pending['total']} 行 owner_id=0 待归属"
+        message = (f"{head}；四张回填表仍有 {pending['total']} 行 owner_id=0 待归属"
                    f"（{detail}；账号已删 {pending['no_account']} / 账号仍无主 {pending['no_owner']}）")
+    else:
+        message = f"{head}；四张回填表没有待归属的存量行"
+    if others_total:
+        top = "、".join(f"{name} {count}" for name, count in
+                        sorted(others.items(), key=lambda item: (-item[1], item[0]))[:5])
+        more = " 等" if len(others) > 5 else ""
+        message += (f"；全部归属表合计 {census['total']} 行 owner_id=0"
+                    f"（另有 {others_total} 行不在回填范围：{top}{more}）")
+    if others_total or pending["total"]:
         checks.append(_item("migration", "warn", "数据迁移", message,
-                            "single 模式下账号 owner_id 恒为 0，这些行按 no_owner 跳过是预期；"
-                            "切 multi 前先给账号定 owner_id 再启动，回填会把它们归到账号属主"))
+                            "single 模式下账号 owner_id 恒为 0，四张回填表按 no_owner 跳过是预期；"
+                            "切 multi 前先给账号定 owner_id 再启动，回填会把它们归到账号属主。"
+                            "不在回填范围的 0 号行不会被 migrate 收走：只有创建首位管理员时 initialize() "
+                            "才把它们一次性归给该管理员；先跑 python -m app.cli preflight-multi 看会归谁"))
         return
     checks.append(_item("migration", "ok", "数据迁移", f"{head}；没有待归属的存量行", ""))
 
