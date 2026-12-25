@@ -563,8 +563,10 @@ def missed_tasks(now: datetime | None = None) -> list[int]:
             trigger = validate_cron(task["cron"])
         except ValueError:
             continue
+        # 扫描起点 = now - 宽限期（而不是当天 0 点）：23:00 的任务次日 00:30 才开机，仍在宽限期内，应补
+        start = now - timedelta(seconds=MISFIRE_GRACE)
         fired = trigger.get_next_fire_time(
-            None, datetime.combine(now.date(), time.min, tzinfo=trigger.timezone))
+            None, start.replace(tzinfo=trigger.timezone))
         while fired is not None and fired.replace(tzinfo=None) <= now:
             local_fired = fired.replace(tzinfo=None)
             ran_after = False
@@ -642,9 +644,17 @@ class Scheduler:
                         id=f"task_{task['id']}", replace_existing=True,
                         misfire_grace_time=MISFIRE_GRACE, coalesce=True)
                     next_run = job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
-                except ValueError:
+                except (ValueError, TypeError):
                     next_run = None
-                retry_at = self._restore_retry(task)
+                except Exception:
+                    # 单条脏任务（库被手工改坏等）不能打断整轮重载：跳过它，其余任务照常排期
+                    next_run = None
+                    runlog.exception("scheduler", f"任务 {task['id']} 排期失败，跳过")
+                try:
+                    retry_at = self._restore_retry(task)
+                except Exception:
+                    retry_at = None
+                    runlog.exception("scheduler", f"任务 {task['id']} 补跑恢复失败，跳过")
             changes = {"next_run": next_run}
             if retry_at != task["retry_at"]:
                 # 只在补跑确实作废时清掉它：正在运行的任务可能刚写上新的补跑时间，不能被这里盖掉
@@ -800,11 +810,11 @@ class Scheduler:
     def _restore_retry(self, task) -> str | None:
         """把库里记着的待补跑重新挂上调度：还是今天的就接着补（已经过点的立即补），别的日期遗留的作废。"""
         raw = task["retry_at"]
-        if not raw:
+        if not raw or not isinstance(raw, str):
             return None
         try:
             at = datetime.fromisoformat(raw.replace(" ", "T"))
-        except ValueError:
+        except (TypeError, ValueError):
             return None
         if at.date() != config.today():
             return None
@@ -850,14 +860,21 @@ class Scheduler:
         return due
 
     def _job(self, task_id: int):
-        task = db.one("SELECT enabled FROM tasks WHERE id = ?", (task_id,))
+        task = db.one("SELECT enabled, name FROM tasks WHERE id = ?", (task_id,))
         if task and task["enabled"]:
-            run_task(task_id, wait=True)
+            try:
+                run_task(task_id, wait=False)
+            except TaskBusy:
+                # 手动「立即执行」或上一轮还在跑：定时这一次跳过，不排队，免得结束后再跑一遍
+                runlog.info("task", f"任务「{task['name']}」正在运行，本次定时触发跳过")
 
     def _retry_job(self, task_id: int):
-        task = db.one("SELECT enabled, retry_step FROM tasks WHERE id = ?", (task_id,))
+        task = db.one("SELECT enabled, retry_step, name FROM tasks WHERE id = ?", (task_id,))
         if task and task["enabled"]:
-            run_task(task_id, kind="retry", step=task["retry_step"] or 1, wait=True)
+            try:
+                run_task(task_id, kind="retry", step=task["retry_step"] or 1, wait=False)
+            except TaskBusy:
+                runlog.info("task", f"任务「{task['name']}」正在运行，本次补跑触发跳过")
     def list_jobs(self):
         with _state_lock:
             return self._jobs_locked()
