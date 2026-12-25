@@ -680,12 +680,12 @@ def test_report_api_without_channels(client):
 def test_report_job_follows_settings(client):
     def jobs():
         return {j["id"]: j["next_run"] for j in client.get("/api/tasks/jobs/now").json()["jobs"]}
-    # F16 起还有常驻的凭据巡视作业；这里只关心日报作业跟着设置走
-    assert list(jobs()) == ["cred_patrol", "report"] and "T21:30:00" in jobs()["report"]
+    # F16 起还有常驻的凭据巡视作业，另有每日凭据到期前瞻作业；这里只关心日报作业跟着设置走
+    assert list(jobs()) == ["cred_patrol", "credential_watch", "report"] and "T21:30:00" in jobs()["report"]
     assert client.put("/api/notify/config", json={"daily_report_time": "9:5"}).json()["daily_report_time"] == "09:05"
     assert "T09:05:00" in jobs()["report"]
     client.put("/api/notify/config", json={"notify_events": ["expire"]})
-    assert list(jobs()) == ["cred_patrol"]                       # 日报作业撤了，巡视作业还在
+    assert list(jobs()) == ["cred_patrol", "credential_watch"]   # 日报作业撤了，巡视与到期前瞻作业还在
 
 
 def test_old_expire_fields_are_kept_in_expire_check_response(client, hook):

@@ -769,6 +769,7 @@ class Scheduler:
         self._restore_gateway_probe()
         self._restore_notify_retry()
         self._restore_credential_patrol()
+        self._restore_credential_watch()
 
     def _restore_credential_patrol(self):
         """F16：每 N 小时（默认 6，0 = 关闭）巡视一遍凭据，续期令牌满 15 天的主动续一次。
@@ -803,6 +804,75 @@ class Scheduler:
             (runlog.warn if (check["reauth"] or check["urgent"]) else runlog.info)(
                 "credential", f"登录态体检：待重登 {check['reauth']} 个，续期令牌 {check['window_days']} 天内到期 "
                               f"{check['renew_soon']} 个（其中 {check['urgent']} 个 3 天内）")
+
+    # 凭据到期前瞻每日只读巡检：默认 07:30（在 08:00 全平台签到前先报一次），
+    # 只看不续；只有 AICTRL_CREDENTIAL_WATCH_AUTO_RENEW=1 显式开启才续期。
+    CREDENTIAL_WATCH_CRON = "30 7 * * *"
+
+    def _restore_credential_watch(self) -> str | None:
+        """凭据到期前瞻（credential_watch）的每日常驻作业：只读盘点 + 告警，默认不续期。
+
+        与 cred_patrol（按令牌年龄主动续期）分开：本作业只调 credential_watch.run，
+        auto_renew 由环境变量 AICTRL_CREDENTIAL_WATCH_AUTO_RENEW 严格等于 "1" 才打开；
+        不写用户任务表、不参与补跑阶梯，对所有 owner 的账号只读盘点一遍。
+        """
+        raw = os.environ.get("AICTRL_CREDENTIAL_WATCH_CRON", self.CREDENTIAL_WATCH_CRON).strip()
+        if raw.lower() in ("off", "0", "disabled"):
+            return None
+        try:
+            trigger = validate_cron(raw or self.CREDENTIAL_WATCH_CRON)
+        except ValueError:
+            trigger = validate_cron(self.CREDENTIAL_WATCH_CRON)
+        try:
+            job = self.sched.add_job(self._credential_watch_job, trigger, id="credential_watch",
+                                     replace_existing=True, misfire_grace_time=MISFIRE_GRACE, coalesce=True)
+        except Exception:
+            runlog.exception("scheduler", "凭据到期前瞻作业排期失败，跳过")
+            return None
+        return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
+
+    @staticmethod
+    def _credential_watch_auto_renew() -> bool:
+        """只有显式设置 AICTRL_CREDENTIAL_WATCH_AUTO_RENEW=1 才开启续期（"true" 不算，防误开）。"""
+        return os.environ.get("AICTRL_CREDENTIAL_WATCH_AUTO_RENEW", "").strip() == "1"
+
+    @staticmethod
+    def _credential_watch_job():
+        """每日凭据到期前瞻：只读盘点 + 通知（dedup_key 去重）；显式开启时才会续期。
+
+        任何异常都只记日志，不向调度线程抛出，避免拖垮其它作业。
+        """
+        auto_renew = Scheduler._credential_watch_auto_renew()
+        try:
+            from . import credential_watch
+            with db.owner_scope(None):
+                out = credential_watch.run(auto_renew=auto_renew, notify=True)
+            summary = out.get("summary") or {}
+            notify = out.get("notify_result") or {}
+            mode = "自动续期" if auto_renew else "只读"
+            tail = ""
+            if auto_renew:
+                tail = (f"，续期尝试 {summary.get('renew_attempted', 0)} / 成功 {summary.get('renewed', 0)}"
+                        f" / 失败 {summary.get('renew_failed', 0)} / 退避跳过 {summary.get('renew_deferred', 0)}")
+            level = runlog.warn if (summary.get("expired") or summary.get("expiring_soon")) else runlog.info
+            level("credential",
+                  f"凭据到期前瞻（{mode}）：共 {summary.get('total', 0)} 个账号，已失效 {summary.get('expired', 0)}，"
+                  f"即将到期 {summary.get('expiring_soon', 0)}，正常 {summary.get('ok', 0)}；"
+                  f"通知 {notify.get('sent', 0)} 条（去重 {notify.get('deduped', 0)}）{tail}")
+            try:
+                from . import auth
+                auth.audit("credential.watch", json.dumps({
+                    "auto_renew": auto_renew, "mode": out.get("mode", "readonly"),
+                    "total": summary.get("total", 0), "expired": summary.get("expired", 0),
+                    "expiring_soon": summary.get("expiring_soon", 0), "ok": summary.get("ok", 0),
+                    "notify": notify, "threshold_hours": out.get("threshold_hours"),
+                }, ensure_ascii=False))
+            except Exception:
+                pass
+        except Exception:
+            runlog.exception("scheduler", "凭据到期前瞻巡检出错；不打断调度线程，下一轮再试")
+            return None
+        return None
 
     def _restore_notify_retry(self) -> str | None:
         """F24：通知瞬时失败的 5 分钟后自动重发，由这个常驻作业按表里排好的 retry_at 执行。"""
