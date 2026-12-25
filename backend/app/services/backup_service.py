@@ -32,7 +32,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
-from .. import db, security
+from .. import config, db, security
 from ..services import credential_service
 from ..services import settings as st
 
@@ -564,29 +564,84 @@ def _protected_account_ids(carried: set[str]) -> set[int]:
     return protected
 
 
-def _clear(payload: dict) -> set[int]:
-    """replace 模式：只清空本次 payload 实际携带的表，未携带的表一条不删（旧格式备份保留本机历史）。
+def _scope_delete(table: str, target_owner: int, keep_ids: tuple[int, ...] = ()) -> tuple[str, tuple]:
+    """清库语句：multi 下必须显式限定 owner_id = 还原者，single / 无作用域照旧整表。
 
-    全部走 db.execute（带 owner 重写），不对连接直接 execute：多用户下只清当前用户自己的行，
-    普通用户的覆盖导入不会把别人的账号、流水和设置一起清掉；single 模式和管理员不受影响。
-    返回被保留下来（未携带表仍在引用）的账号 id，供导入时就地更新同 (platform, alias) 的账号。
+    为什么不能只靠 db.execute 的 owner 重写：db_scope 只在 _owner_var 非 None 时激活，
+    而管理员作用域正是 owner=None（读全部）+ write_owner=管理员——整条重写链不激活，
+    DELETE 于是没有 owner 条件，一次管理员 replace 就把所有用户的数据清空（本条目修的就是这个）。
+    """
+    parts: list[str] = []
+    params: tuple = ()
+    if keep_ids:
+        parts.append(f"id NOT IN ({','.join('?' * len(keep_ids))})")
+        params += tuple(keep_ids)
+    if config.AUTH_MODE == "multi":
+        parts.append("owner_id = ?")
+        params += (int(target_owner),)
+    sql = f"DELETE FROM {table}"
+    return (sql + " WHERE " + " AND ".join(parts) if parts else sql), params
+
+
+def _scope_null_column(table: str, column: str, target_owner: int) -> tuple[str, tuple]:
+    """把残留引用置空（抽奖记录 / 网关用量）：同样只能动还原者自己的行。"""
+    where = f"{column} IS NOT NULL"
+    params: tuple = ()
+    if config.AUTH_MODE == "multi":
+        where += " AND owner_id = ?"
+        params = (int(target_owner),)
+    return f"UPDATE {table} SET {column} = NULL WHERE {where}", params
+
+
+def _owner_rows(table: str, columns: str, target_owner: int) -> list:
+    """按还原者 owner 取本机已有行（merge 去重的判据）；single / 无作用域取全表，行为不变。
+
+    multi 下管理员是「读全部」：不显式限定就会把别的 owner 的同名行当成「本机已有」，
+    merge 时跳过而让还原结果缺项（别人的 key 挡住自己的还原）。
+    """
+    if config.AUTH_MODE == "multi":
+        return db.all(f"SELECT {columns} FROM {table} WHERE owner_id = ?", (int(target_owner),))
+    return db.all(f"SELECT {columns} FROM {table}")
+
+
+def _preserved_owners(cleared: dict[str, int], target_owner: int) -> list[int]:
+    """清库之后仍留在库里的其它 owner：还原记录里的审计信息，说明这一操作没有动到他们。"""
+    if config.AUTH_MODE != "multi" or not cleared:
+        return []
+    owners: set[int] = set()
+    for table, count in cleared.items():
+        if not count:
+            continue
+        for row in db.all(f"SELECT DISTINCT owner_id FROM {table} WHERE owner_id <> ?", (int(target_owner),)):
+            owners.add(int(row["owner_id"]))
+    return sorted(owners)
+
+
+def _clear(payload: dict, target_owner: int) -> tuple[set[int], dict[str, int]]:
+    """replace 模式：只清空本次 payload 实际携带的表 + 只清还原者自己的 owner 范围。
+
+    - 未携带的表一条不删（旧格式备份保留本机历史）；
+    - multi 下清库范围收敛到 owner_id = 还原者：还原出来的行本来就归还原者，别人的数据不陪葬
+      （设计稿 §3 方案 a；整机重装场景里全库都属于还原者，行为等价于清全库）；
+    - single 模式 / 无作用域仍是整表清空，行为不变。
+    返回 (被未携带表引用而保留的账号 id, 各表清掉的行数)；前者供导入时就地更新同 (platform, alias) 的账号。
     """
     carried = {key for key in ("accounts", "proxies", "settings", "custom_platforms", "gateway_keys",
                               *HISTORY_TABLE_NAMES) if key in payload}
     protected = _protected_account_ids(carried)
+    cleared: dict[str, int] = {}
     with db.tx():
         for table in CLEAR_ORDER:
             if table not in carried:
                 continue
-            if table == "accounts" and protected:
-                marks = ",".join("?" * len(protected))
-                db.execute(f"DELETE FROM accounts WHERE id NOT IN ({marks})", tuple(sorted(protected)))
-            else:
-                db.execute(f"DELETE FROM {table}")
+            keep = tuple(sorted(protected)) if table == "accounts" and protected else ()
+            sql, params = _scope_delete(table, target_owner, keep)
+            cleared[table] = max(int(db.execute(sql, params).rowcount or 0), 0)
         # 抽奖记录 / 用量记录保留，只把引用置空
-        db.execute("UPDATE lottery_records SET account_id = NULL WHERE account_id IS NOT NULL")
-        db.execute("UPDATE gateway_usage SET key_id = NULL WHERE key_id IS NOT NULL")
-    return protected
+        for table, column in (("lottery_records", "account_id"), ("gateway_usage", "key_id")):
+            sql, params = _scope_null_column(table, column, target_owner)
+            db.execute(sql, params)
+    return protected, cleared
 
 
 def _pre_restore_snapshot(summary: dict) -> None:
@@ -642,13 +697,22 @@ def _import_payload(payload: dict, mode: str) -> dict:
     legacy = not carried_history
     summary["legacy_format"] = legacy
     preserved_account_ids: set[int] = set()
-
+    cleared: dict[str, int] = {}
     if mode == "replace":
         _pre_restore_snapshot(summary)
-        preserved_account_ids = _clear(payload) or set()
+        preserved_account_ids, cleared = _clear(payload, target_owner)
+    # 还原记录里的审计块：这次清了谁的、清了哪些表多少行、库里还留着哪些别的 owner。
+    # 管理员 replace 曾经是「静默整机清库」，现在默认只清还原者自己那部分，且写清楚做了什么。
+    summary["scope"] = {"mode": "owner" if config.AUTH_MODE == "multi" else "all", "owner": target_owner,
+                        "cleared": cleared, "preserved_owners": _preserved_owners(cleared, target_owner)}
+    if cleared:
+        log.info("备份 replace 还原清库范围（owner %s / %s）：%s；库内其它 owner：%s", target_owner,
+                 summary["scope"]["mode"],
+                 "、".join(f"{table} {count}" for table, count in cleared.items() if count) or "无",
+                 summary["scope"]["preserved_owners"] or "无")
     from ..services import custom_service, proxy_service
 
-    proxy_ids = {row["label"]: row["id"] for row in db.all("SELECT id, label FROM proxies")}
+    proxy_ids = {row["label"]: row["id"] for row in _owner_rows("proxies", "id, label", target_owner)}
     proxy_source_ids: dict[int, int] = {}
     for item in payload.get("proxies") or []:
         if not isinstance(item, dict):
@@ -679,7 +743,8 @@ def _import_payload(payload: dict, mode: str) -> dict:
         summary["proxies"] += 1
 
     # (平台, 别名) → 本机账号 id。备份里的账号 id → 本机 id 另记在 id_map，给网关 Key 的账号白名单改写用
-    known = {(r["platform"], r["alias"]): r["id"] for r in db.all("SELECT id, platform, alias FROM accounts")}
+    known = {(r["platform"], r["alias"]): r["id"]
+             for r in _owner_rows("accounts", "id, platform, alias", target_owner)}
     id_map: dict = {}
     for item in payload["accounts"]:
         platform = str(item.get("platform") or "")
@@ -721,11 +786,12 @@ def _import_payload(payload: dict, mode: str) -> dict:
         summary["accounts"] += 1
         summary["unreadable"] += int(unreadable)
 
+    existing_platform_keys = {r["key"] for r in _owner_rows("custom_platforms", "key", target_owner)}
     for row in payload.get("custom_platforms") or []:
         key = str(row.get("key") or "")
         if not key:
             continue
-        if db.one("SELECT key FROM custom_platforms WHERE key = ?", (key,)):
+        if key in existing_platform_keys:
             if mode == "merge":
                 summary["custom_platforms_skipped"] += 1
                 continue
@@ -741,7 +807,7 @@ def _import_payload(payload: dict, mode: str) -> dict:
                     json.dumps(row.get("template") or {}, ensure_ascii=False), db.now(), db.now()))
         summary["custom_platforms"] += 1
 
-    existing_settings = {r["key"] for r in db.all("SELECT key FROM settings")}
+    existing_settings = {r["key"] for r in _owner_rows("settings", "key", target_owner)}
     for key, value in (payload.get("settings") or {}).items():
         if key not in SETTING_KEYS:
             continue
@@ -762,7 +828,7 @@ def _import_payload(payload: dict, mode: str) -> dict:
         summary["settings"] += 1
 
     _import_gateway(payload.get("gateway_keys"), payload.get("gateway_settings"), mode, id_map, summary)
-    _import_history(payload, mode, id_map, summary)
+    _import_history(payload, mode, id_map, summary, target_owner)
 
     custom_service.refresh()
     summary["ok"] = True
@@ -798,10 +864,11 @@ def _import_payload(payload: dict, mode: str) -> dict:
     return summary
 
 
-def _import_history(payload: dict, mode: str, id_map: dict, summary: dict) -> None:
+def _import_history(payload: dict, mode: str, id_map: dict, summary: dict, target_owner: int) -> None:
     """还原历史表：tasks 先建并记 task_map；账号外键表经 id_map 改写 account_id；task_runs 经 task_map 改写 task_id。
 
     replace 模式表已被 _clear 清空，直接插入；merge 模式先载入现有行签名去重，同一份备份导入多次不重复。
+    去重签名只取还原者 owner 自己的行：管理员 merge 时别人的同名记录不该算作「已有」。
     找不到父行（账号 / 任务未还原）的行跳过并计入 history_skipped，不猜。
     """
     carried = _carried_history(payload)
@@ -820,7 +887,7 @@ def _import_history(payload: dict, mode: str, id_map: dict, summary: dict) -> No
         spec = HISTORY_TABLE_BY_NAME[name]
         if mode == "merge":
             seen[name] = set()
-            for row in db.all(f"SELECT * FROM {name}"):
+            for row in _owner_rows(name, "*", target_owner):
                 sig = tuple(row[col] for col in spec["columns"])
                 seen[name].add(sig)
                 if name == "tasks":
@@ -884,8 +951,13 @@ def _verify_restore(payload: dict, mode: str, summary: dict) -> None:
     checks += [(name, len(payload[name]), True) for name in carried]
     tables: dict[str, dict] = {}
     mismatches: list[dict] = []
+    target_owner = int((summary.get("scope") or {}).get("owner") or 0)
+    multi = config.AUTH_MODE == "multi"
     for table, expected, strict in checks:
-        actual = int(db.scalar(f"SELECT COUNT(*) FROM {table}") or 0)
+        # multi 下按还原者 owner 计数：管理员作用域「读全部」，数全表会把别人的行算进核对结果
+        actual = int(db.scalar(f"SELECT COUNT(*) FROM {table} WHERE owner_id = ?" if multi
+                               else f"SELECT COUNT(*) FROM {table}",
+                               (target_owner,) if multi else ()) or 0)
         ok = (actual == expected) if (strict and mode == "replace") else (actual >= expected)
         tables[table] = {"expected": expected, "actual": actual, "ok": ok}
         if not ok:
