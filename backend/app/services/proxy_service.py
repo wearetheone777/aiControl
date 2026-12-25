@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import secrets
+import threading
 import time
 from datetime import date
 from urllib.parse import urlsplit, urlunsplit
@@ -20,6 +22,83 @@ PROBE_TIMEOUT = 10.0
 # F42 补 关联冷却：账号被平台判为受限时，同平台、同出口的兄弟账号在网关选号里避让多久（分钟）；0 = 关闭
 GROUP_COOLDOWN_KEY = "proxy_group_cooldown_minutes"
 DEFAULT_GROUP_COOLDOWN_MINUTES = 30
+
+# ---------------------------------------------------------------- 运行期代理健康（进程内）
+# 连续失败达到阈值后临时摘除（回落直连），冷却到期或一次成功即重新纳入；不写表、不改老库结构。
+FAIL_THRESHOLD = 3
+FAIL_COOLDOWN = 60.0
+_health: dict[int, dict] = {}
+_leases: dict[int, dict] = {}
+_shared_logged: set[tuple[int, int]] = set()
+_lock = threading.RLock()
+
+
+def _log(message: str) -> None:
+    """代理运行期诊断出口：只写结论字段，经 runlog 统一脱敏。"""
+    runlog.info("proxy", message)
+
+
+def _reset_health() -> None:
+    """测试用：清空进程内代理健康 / 租约 / 共享日志去重状态。"""
+    with _lock:
+        _health.clear()
+        _leases.clear()
+        _shared_logged.clear()
+
+
+def _decrypt_url(row) -> str | None:
+    """解密并校验代理 URL；加密值损坏或地址是脏值（缺 scheme / 端口非数字 / 带路径）时返回 None。
+
+    校验通过返回原串（不归一化改写），保持既有代理地址与凭据编码原样传给 httpx。
+    """
+    try:
+        raw = str(security.decrypt(row["url_ref"]) or "").strip()
+    except Exception:
+        return None
+    try:
+        clean_url(raw)
+    except ValueError:
+        return None
+    return raw or None
+
+
+def _is_down(proxy_id: int, now: float | None = None) -> bool:
+    with _lock:
+        state = _health.get(int(proxy_id))
+        if not state:
+            return False
+        return float(state.get("down_until") or 0.0) > (time.time() if now is None else now)
+
+
+def report_result(proxy_id: int, ok: bool, error: str = "") -> dict:
+    """记录一次经该代理发出的请求结果：连续失败达阈值则临时摘除，成功则清零并恢复。
+
+    日志在锁外写（写日志前要查一次可用数量，会碰数据库，不在持锁时做 I/O）。
+    """
+    pid = int(proxy_id)
+    now = time.time()
+    notice = ""
+    with _lock:
+        state = _health.setdefault(pid, {"fails": 0, "down_until": 0.0, "last_error": "", "last_ok_at": 0.0})
+        was_down = float(state.get("down_until") or 0.0) > now
+        if ok:
+            state.update({"fails": 0, "down_until": 0.0, "last_error": "", "last_ok_at": now})
+            if was_down:
+                notice = f"代理 #{pid} 已恢复，重新纳入可用池（可用 {{count}} 个）"
+        else:
+            state["fails"] = int(state.get("fails") or 0) + 1
+            state["last_error"] = runlog.redact(str(error or ""))[:200]
+            if state["fails"] >= FAIL_THRESHOLD and not was_down:
+                state["down_until"] = now + FAIL_COOLDOWN
+                notice = (f"代理 #{pid} 连续失败 {state['fails']} 次，临时摘除 {int(FAIL_COOLDOWN)} 秒"
+                          f"（可用 {{count}} 个）")
+        snapshot = dict(state)
+    if notice:
+        try:
+            _log(notice.format(count=available_count()))
+        except Exception:
+            _log(notice.format(count="?"))
+    return snapshot
 
 
 def clean_url(value) -> str:
@@ -207,7 +286,7 @@ def bind_account(account_id: int, proxy_id) -> int | None:
 
 
 def for_account(a) -> str | None:
-    """账号当前应走的代理 URL；未绑定、代理停用或已过期时返回 None（直连）。"""
+    """账号当前应走的代理 URL；未绑定、代理停用 / 已过期 / URL 脏值 / 连续失败摘除中时返回 None（直连）。"""
     try:
         proxy_id = a["proxy_id"]
     except (KeyError, IndexError, TypeError):
@@ -224,10 +303,114 @@ def for_account(a) -> str | None:
     days = _days_left(row["expires_at"])
     if days is not None and days < 0:
         return None
-    try:
-        return security.decrypt(row["url_ref"]) or None
-    except Exception:
+    url = _decrypt_url(row)
+    if not url:
         return None
+    if _is_down(proxy_id):
+        return None
+    return url
+
+
+def _usable_proxy_row(row, now: float | None = None) -> bool:
+    """一行代理此刻能不能被选中：启用、未过期、URL 可解析、未在摘除冷却期。"""
+    if not row["enabled"]:
+        return False
+    days = _days_left(row["expires_at"])
+    if days is not None and days < 0:
+        return False
+    if _decrypt_url(row) is None:
+        return False
+    return not _is_down(int(row["id"]), now)
+
+
+def available_count() -> int:
+    """当前可用代理数量（诊断用：不含停用、过期、脏 URL、摘除冷却中的）。"""
+    rows = db.all("SELECT * FROM proxies ORDER BY id")
+    return sum(1 for row in rows if _usable_proxy_row(row))
+
+
+def available_proxies() -> dict:
+    """代理池可用性诊断：总数 / 可用数 / 可用 id / 摘除中的代理 / 被多账号共享的代理数。"""
+    rows = db.all("SELECT * FROM proxies ORDER BY id")
+    now = time.time()
+    usable_ids, down = [], []
+    for row in rows:
+        pid = int(row["id"])
+        if _is_down(pid, now):
+            state = _health.get(pid) or {}
+            down.append({"id": pid, "label": row["label"], "fails": int(state.get("fails") or 0),
+                         "until": float(state.get("down_until") or 0.0),
+                         "last_error": state.get("last_error") or ""})
+            continue
+        if _usable_proxy_row(row, now):
+            usable_ids.append(pid)
+    usage = proxy_usage_map()
+    shared_count = sum(1 for item in usage.values() if item["shared"])
+    return {"total": len(rows), "usable": len(usable_ids), "usable_ids": usable_ids,
+            "down": down, "shared_count": shared_count}
+
+
+def proxy_usage(proxy_id: int) -> dict:
+    """一个代理被哪些账号绑定（用于标注共享语义：带会话 Cookie 的代理被多账号共用会互相干扰）。"""
+    pid = int(proxy_id)
+    rows = db.all("SELECT id FROM accounts WHERE proxy_id = ? ORDER BY id", (pid,))
+    ids = [int(row["id"]) for row in rows]
+    return {"accounts": ids, "count": len(ids), "shared": len(ids) > 1}
+
+
+def proxy_usage_map() -> dict[int, dict]:
+    rows = db.all("SELECT id, proxy_id FROM accounts WHERE proxy_id IS NOT NULL ORDER BY id")
+    grouped: dict[int, list[int]] = {}
+    for row in rows:
+        try:
+            pid = int(row["proxy_id"])
+        except (TypeError, ValueError):
+            continue
+        grouped.setdefault(pid, []).append(int(row["id"]))
+    return {pid: {"accounts": ids, "count": len(ids), "shared": len(ids) > 1} for pid, ids in grouped.items()}
+
+
+def note_shared_usage(proxy_id) -> bool:
+    """共享代理诊断：某代理被多个账号绑定时，每个计数档只写一次结论日志，避免每次请求刷屏。"""
+    try:
+        pid = int(proxy_id)
+    except (TypeError, ValueError):
+        return False
+    usage = proxy_usage(pid)
+    if not usage["shared"]:
+        return False
+    marker = (pid, usage["count"])
+    with _lock:
+        if marker in _shared_logged:
+            return False
+        _shared_logged.add(marker)
+    _log(f"代理 #{pid} 正被 {usage['count']} 个账号共用（共享语义：带会话 Cookie 的代理可能互相干扰）")
+    return True
+
+
+def lease(proxy_id: int, account_id) -> str | None:
+    """显式独占租约：同一代理同一时刻只租给一个账号；返回释放凭证，已被占用返回 None。"""
+    pid = int(proxy_id)
+    owner = int(account_id) if account_id is not None else 0
+    with _lock:
+        held = _leases.get(pid)
+        if held and held["owner"] != owner:
+            return None
+        token = secrets.token_hex(8)
+        _leases[pid] = {"owner": owner, "token": token, "at": time.time()}
+        return token
+
+
+def release(token: str | None) -> bool:
+    """释放一个租约；凭证不存在返回 False。"""
+    if not token:
+        return False
+    with _lock:
+        for pid, held in list(_leases.items()):
+            if held["token"] == token:
+                _leases.pop(pid, None)
+                return True
+    return False
 
 
 # ---------------------------------------------------------------- F42 补 关联冷却（按出口分组）

@@ -440,12 +440,44 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     return adapter
 
 
+def _wire_proxy_health(client, proxy_id: int) -> None:
+    """给 HTTP 适配器客户端的 request 包一层：请求成败回报给代理健康状态（不改变返回值 / 异常形态）。"""
+    original = getattr(client, "request", None)
+    if not callable(original) or getattr(client, "_aic_proxy_health_pid", None) == proxy_id:
+        return
+
+    def wrapped(*args, **kwargs):
+        try:
+            reply = original(*args, **kwargs)
+        except Exception as e:
+            proxy_service.report_result(proxy_id, False, f"{type(e).__name__}: {e}")
+            raise
+        proxy_service.report_result(proxy_id, True)
+        return reply
+
+    try:
+        client.request = wrapped
+        client._aic_proxy_health_pid = proxy_id
+    except (AttributeError, TypeError):
+        pass          # 客户端对象不允许挂属性（只读 / __slots__）：不接线，退回原有行为
+
+
 def _apply_account_proxy(adapter, a) -> None:
-    """HTTP 适配器按账号绑定代理；客户端 / 浏览器通道由各自宿主网络配置决定。"""
+    """HTTP 适配器按账号绑定代理；客户端 / 浏览器通道由各自宿主网络配置决定。
+
+    同一代理被多个账号绑定时按共享语义使用，并在运行日志标注一次，提醒带会话 Cookie 的代理可能互相干扰。
+    """
     url = proxy_service.for_account(a)
     client = getattr(adapter, "http", None)
     if url and client is not None and hasattr(client, "set_proxy"):
         client.set_proxy(url)
+        try:
+            proxy_id = int(a["proxy_id"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            proxy_id = None
+        if proxy_id is not None:
+            _wire_proxy_health(client, proxy_id)
+            proxy_service.note_shared_usage(proxy_id)
 
 
 def describe(a) -> dict:
