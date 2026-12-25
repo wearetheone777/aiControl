@@ -1054,13 +1054,21 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
             return self._with_balance(AdapterResult(result="already", message="今日每日积分已到账（已领取）", detail=detail))
         if self.dry_run:
             return AdapterResult(result="dry_run", message="dry_run：今日每日积分未到账，未发起领取", detail=detail)
-        reply = self.send("POST", self.BASE + self.GRANT_PATH, self._client_headers("desktop-windows"), {})
-        data, error, lost, code = self._unpack(reply)
-        if lost and self._sync_from_client():
+        try:
             reply = self.send("POST", self.BASE + self.GRANT_PATH, self._client_headers("desktop-windows"), {})
-            data, error, lost, code = self._unpack(reply)
+        except NetworkError as e:
+            return write_result_unknown("小浣熊每日积分发放", writes=1, detail={"network_error": str(e)[:120]})
+        data, error, lost, code = self._unpack(reply)
         if lost:
+            if self._sync_from_client():
+                # 写请求收口：401/403 只同步桌面端新令牌，不重发发放（避免重复发放/重复计数）
+                return AdapterResult(result="cooldown", code="auth_refreshed", retry_after=300, writes=1,
+                                     message="小浣熊每日积分登录凭据已从桌面端同步续期，未自动重发发放请求（避免重复发放），稍后自动确认",
+                                     detail={**detail, "step": "daily_grant"})
             return self._lost(error, code or "401")
+        if reply.status >= 500:
+            return write_result_unknown("小浣熊每日积分发放", writes=1, detail={"http_status": reply.status},
+                                        reason=f"HTTP {reply.status}")
         if error:
             return AdapterResult(result="failed", code=code or "failed", message=error)
         granted = data.get("granted") is True
@@ -1129,10 +1137,11 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
                 "Referer": f"{self.COMMUNITY}/{self.WINTER_CODE}", "Origin": self.COMMUNITY, "User-Agent": UA}
 
     def _community_call(self, method: str, path: str, body=None):
-        """调社区接口，返回 (data | None, 错误文案 | None, 是否会话失效, 业务码 / HTTP 码)。"""
+        """调社区接口，返回 (data | None, 错误文案 | None, 是否会话失效, 业务码 / HTTP 码, HTTP 状态码)。"""
         url = self.COMMUNITY + self.COMMUNITY_API + path
         headers = self._community_headers()
         reply = self.send(method, url, headers) if body is None else self.send(method, url, headers, body)
+        status = reply.status
         payload = reply.dict
         biz = str(payload.get("biz_code") or "").strip()
         message = str(payload.get("message") or payload.get("details") or "").strip()
@@ -1140,21 +1149,36 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         if (reply.status in (401, 403) or biz.startswith("AUTH_") or biz == "authorization_empty"
                 or "invalid token" in low or "code(200003)" in low):
             out = str(reply.status) if reply.status in (401, 403) else (biz or str(reply.status))
-            return None, f"小浣熊社区会话已失效（{biz or reply.status}：{message or 'authorization failed'}）", True, out
+            return None, f"小浣熊社区会话已失效（{biz or reply.status}：{message or 'authorization failed'}）", True, out, status
         if not reply.ok:
-            return None, f"小浣熊社区接口失败（HTTP {reply.status}：{message or reply.error()}）", False, str(reply.status)
+            return None, f"小浣熊社区接口失败（HTTP {reply.status}：{message or reply.error()}）", False, str(reply.status), status
         if not payload:
-            return None, "小浣熊社区接口返回的不是 JSON 对象", False, ""
+            return None, "小浣熊社区接口返回的不是 JSON 对象", False, "", status
         if biz not in ("", "success"):
-            return None, f"小浣熊社区接口返回错误（{biz}：{message or '未知错误'}）", False, biz
-        return payload.get("data"), None, False, biz
+            return None, f"小浣熊社区接口返回错误（{biz}：{message or '未知错误'}）", False, biz, status
+        return payload.get("data"), None, False, biz, status
 
     def _community(self, method: str, path: str, body=None):
-        """社区请求；会话失效时先试桌面端落盘的新令牌（和办公接口同一套同步逻辑），再判定。"""
-        data, error, lost, code = self._community_call(method, path, body)
-        if lost and self._sync_from_client():
-            data, error, lost, code = self._community_call(method, path, body)
+        """社区只读请求；会话失效时先试桌面端落盘的新令牌再重试一次。写请求走 _community_write。"""
+        data, error, lost, code, _status = self._community_call(method, path, body)
+        if lost and method.upper() in ("GET", "HEAD") and self._sync_from_client():
+            data, error, lost, code, _status = self._community_call(method, path, body)
         return data, error, lost, code
+
+    def _community_write(self, path: str, body=None):
+        """社区写请求（POST）统一收口。
+
+        返回 (data, error, lost, code, outcome)：
+          outcome="done"           拿到可判定的业务响应（含 4xx / 业务码错误，交给调用方按原语义处理）
+          outcome="auth_refreshed" 401/403 且已从桌面端同步新令牌：不重发，调用方返回 cooldown/auth_refreshed
+          outcome="lost"           401/403 且没有可同步的新令牌：调用方按会话失效返回 no_session
+        """
+        data, error, lost, code, _status = self._community_call("POST", path, body)
+        if lost:
+            if self._sync_from_client():
+                return data, error, lost, "auth_refreshed", "auth_refreshed"
+            return data, error, lost, code, "lost"
+        return data, error, lost, code, "done"
 
     def _winter_case(self, today: str) -> dict:
         """今日活动案例（公开接口，读不到返回空对象，不阻塞打卡同步）。"""
@@ -1213,6 +1237,11 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         def day_checked(day) -> bool:
             return str((day or {}).get("status") or "").lower().startswith("checked")
 
+        def auth_refreshed(step: str) -> AdapterResult:
+            return AdapterResult(result="cooldown", code="auth_refreshed", retry_after=300, writes=writes,
+                                 message=f"小浣熊社区登录凭据已从桌面端同步续期，未自动重发{step}请求（避免重复操作），稍后自动重试",
+                                 detail={**detail, "notes": notes, "step": step})
+
         # 1) 活动规则：未同意先同意（首次参与前提；写请求）
         consent, error, lost, code = self._community("GET", "/winter/consent")
         if lost:
@@ -1225,9 +1254,11 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
                 would_write = True
                 notes.append("尚未同意活动规则（未发起 POST winter/consent）")
             else:
-                data, error, lost, code = self._community("POST", "/winter/consent", {"accepted": True})
+                data, error, lost, code, outcome = self._community_write("/winter/consent", {"accepted": True})
                 writes += 1
-                if lost:
+                if outcome == "auth_refreshed":
+                    return auth_refreshed("同意规则")
+                if outcome == "lost" or lost:
                     return self._lost(error, code or "401")
                 if error:
                     return AdapterResult(result="failed", code=code or "failed", message=error, writes=writes)
@@ -1312,10 +1343,12 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
                     would_write = True
                     notes.append(f"补签 {date} 未执行（{'dry_run' if self.dry_run else '写请求额度用完'}）")
                     continue
-                data, error, lost, code = self._community(
-                    "POST", f"/activities/{self.WINTER_CODE}/checkin/makeup", {"target_date": date})
+                data, error, lost, code, outcome = self._community_write(
+                    f"/activities/{self.WINTER_CODE}/checkin/makeup", {"target_date": date})
                 writes += 1
-                if lost:
+                if outcome == "auth_refreshed":
+                    return auth_refreshed(f"补签 {date}")
+                if outcome == "lost" or lost:
                     return self._lost(error, code or "401")
                 if error:
                     notes.append(f"补签 {date} 失败：{error}")
@@ -1349,9 +1382,11 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
                     would_write = True
                     notes.append(f"累计奖励「{name}」未领取（{'dry_run' if self.dry_run else '写请求额度用完'}）")
                     continue
-                data, error, lost, code = self._community("POST", f"/winter/checkin/rewards/{rid}/claim")
+                data, error, lost, code, outcome = self._community_write(f"/winter/checkin/rewards/{rid}/claim")
                 writes += 1
-                if lost:
+                if outcome == "auth_refreshed":
+                    return auth_refreshed(f"领取累计奖励「{name}」")
+                if outcome == "lost" or lost:
                     return self._lost(error, code or "401")
                 if error:
                     notes.append(f"领取累计奖励「{name}」失败：{error}")
@@ -1374,10 +1409,12 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
                         notes.append(draw_error)
                         break
                     drew = True
-                    drawn, error, lost, code = self._community(
-                        "POST", f"/activities/{self.WINTER_CODE}/lottery/draw", {"request_id": str(uuid.uuid4())})
+                    drawn, error, lost, code, outcome = self._community_write(
+                        f"/activities/{self.WINTER_CODE}/lottery/draw", {"request_id": str(uuid.uuid4())})
                     writes += 1
-                    if lost:
+                    if outcome == "auth_refreshed":
+                        return auth_refreshed("转盘抽奖")
+                    if outcome == "lost" or lost:
                         return self._lost(error, code or "401")
                     if error:
                         draw_error = error

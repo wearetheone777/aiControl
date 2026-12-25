@@ -526,8 +526,9 @@ class WorkBuddyAdapter(HttpAdapter):
             reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
             blocked = refusal_kind(reply)
             if not blocked and reply.status in (401, 403) and self._sync_from_client():
-                reply = self.send("POST", self.endpoint + CLAIM_PATH, self._headers(), {})
-                blocked = refusal_kind(reply)
+                # 写请求收口：401/403 只同步客户端新令牌，不重发领取（避免平台已处理后重复领取）
+                return AdapterResult(result="cooldown", code="auth_refreshed", retry_after=300, writes=1,
+                                     message="WorkBuddy 登录凭据已从客户端同步续期，但未自动重发签到领取（避免重复领取），稍后自动确认")
         except NetworkError as e:
             return write_result_unknown("WorkBuddy 签到领取", writes=1, detail={"network_error": str(e)[:120]})
         if blocked:

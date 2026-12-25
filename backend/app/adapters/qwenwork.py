@@ -247,8 +247,14 @@ class QwenWorkAdapter(HttpAdapter):
 
     def _web_call(self, method: str, path: str, params: dict | None = None, json_body=None,
                   csrf: bool = False):
-        """网页端接口：token 模式 401/403 时从本机客户端重读新 token 再试一次；Cookie 模式只有 Cookie 一条路。"""
+        """网页端接口：只读 GET/HEAD 在 401/403 同步客户端新 token 后重试；写请求只同步不重发。
+
+        写请求返回原始 401/403 Reply（调用方 services/qwen_tasks.py 仍按 401 判登录失效并中止本轮），
+        同时在对象上附 result="cooldown" / code="auth_refreshed" / retry_after 与 credential_update，
+        与其它适配器写请求 401 只续期不重发的口径一致。
+        """
         url = self._web_url(path, params)
+        read_only = method.upper() in ("GET", "HEAD")
         def once():
             headers = self._web_headers(json_body is not None, csrf)
             if json_body is None:
@@ -256,7 +262,14 @@ class QwenWorkAdapter(HttpAdapter):
             return self.send(method, url, headers, json_body)
         reply = once()
         if reply.status in (401, 403) and self._sync_from_client():
-            reply = once()
+            if read_only:
+                reply = once()
+            else:
+                reply.result = "cooldown"
+                reply.code = "auth_refreshed"
+                reply.retry_after = 300
+                reply.message = "千问办公登录凭据已从客户端同步续期，未自动重发写请求（避免重复提交）"
+                reply.credential_update = dict(self.credential_update)
         return reply
 
     def task_center_tasks(self):
