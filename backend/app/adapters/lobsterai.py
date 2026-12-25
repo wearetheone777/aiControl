@@ -55,6 +55,20 @@ def _int(value) -> int:
         return 0
 
 
+def _code_ok(body: dict) -> bool:
+    """信封业务码零值口径（与 Reply.business_ok / F160 一致）：缺 code 按 0；空串/null/false/非零失败。"""
+    if "code" not in body:
+        return True
+    code = body.get("code")
+    if code is None or isinstance(code, bool):
+        return False
+    if isinstance(code, (int, float)):
+        return code == 0
+    if isinstance(code, str):
+        return code.strip() in ("0", "00")
+    return False
+
+
 def _credits(data: dict) -> float:
     """签到响应里发放了多少积分；可能嵌在 result 里，找不到按 0 算。"""
     for key in CREDIT_KEYS:
@@ -142,10 +156,17 @@ class LobsterAiAdapter(HttpAdapter):
         return self.send(method, HOST + path, self._headers(), json_body=body)
 
     def _call(self, what: str, method: str, path: str, body: dict | None = None) -> dict:
-        """统一出口：鉴权失败先续期一次再重试；其余失败带着翻好的结果冒泡。成功返回信封里的 data。"""
+        """统一出口：只读请求鉴权失败可续期重试；写请求已发出不重发；其余失败带着翻好的结果冒泡。"""
         reply = self._request(method, path, body)
-        if reply.status in (401, 403) and self._refresh():
-            reply = self._request(method, path, body)
+        if reply.status in (401, 403):
+            refreshed = self._refresh()
+            if refreshed and method.upper() in ("GET", "HEAD"):
+                reply = self._request(method, path, body)
+            elif refreshed:
+                # 写请求已经发出：只续期并带回新凭据，不自动重发（避免重复提交）
+                raise _ApiFailure(AdapterResult(
+                    result="cooldown", code="auth_refreshed", retry_after=NETWORK_RETRY_AFTER,
+                    message=f"{what}请求被鉴权拒绝，已续期凭据但未自动重发写请求（避免重复提交），稍后由补跑复核"))
         if reply.status in (401, 403):
             raise _ApiFailure(self._no_session(reply.status, what))
         if reply.status == 429 or reply.status >= 500:
@@ -155,15 +176,16 @@ class LobsterAiAdapter(HttpAdapter):
         if not reply.ok:
             raise _ApiFailure(AdapterResult(result="failed", code=str(reply.status),
                                             message=f"{what}失败（HTTP {reply.status}：{reply.error()}）"))
-        # 信封里缺 code 按 0 算；有 code 但不是数字（含 null）按失败处理，和参考实现一致
-        raw = reply.dict.get("code", 0)
-        code = _int(raw)
-        if str(raw).strip() not in ("", str(code)):
-            code = -1
-        if code != 0:
-            raise _ApiFailure(AdapterResult(result="failed", code=str(code),
-                                            message=f"{what}失败（code={code}：{reply.error()}）"))
-        data = reply.dict.get("data")
+        if not isinstance(reply.body, dict) or not reply.body:
+            raise _ApiFailure(AdapterResult(
+                result="failed", code="bad_response",
+                message=f"{what}响应不是有效的 JSON 对象（HTTP {reply.status}），可能是登录页或错误页"))
+        if not _code_ok(reply.body):
+            raw = reply.body.get("code")
+            code = "bad_code" if raw is None or raw == "" or isinstance(raw, bool) else str(raw)
+            raise _ApiFailure(AdapterResult(result="failed", code=code,
+                                            message=f"{what}失败（code={raw}：{reply.error()}）"))
+        data = reply.body.get("data")
         return data if isinstance(data, dict) else {}
 
     def _slot(self) -> dict:
@@ -210,20 +232,25 @@ class LobsterAiAdapter(HttpAdapter):
         reply = self.send("POST", HOST + REFRESH_PATH, headers, {
             "refreshToken": self.refresh_token, "firstKeyfrom": now_ms, "latestKeyfrom": now_ms,
             "version": "0.1.0", "uuid": str(uuid.uuid4())})
-        code = _int(reply.dict.get("code", 0)) if reply.ok else None
-        data = reply.dict.get("data") if isinstance(reply.dict.get("data"), dict) else {}
-        token = str(data.get("accessToken") or "") if code == 0 else ""
-        if token:
-            self.token = token
-            # 服务端没回新的 refreshToken 时沿用旧的
-            self.refresh_token = str(data.get("refreshToken") or self.refresh_token)
-            self.expires_at = jwt_exp(self.token)
-            self._refreshed = True
-            self.credential_update = {"accessToken": self.token, "refreshToken": self.refresh_token}
-            return True
-        if code is not None:
-            # 服务端明确答复但不给换：refreshToken 已失效，再试也不会成功
+        body = reply.body if isinstance(reply.body, dict) and reply.body else None
+        if reply.ok and body is not None and _code_ok(body):
+            data = body.get("data") if isinstance(body.get("data"), dict) else {}
+            token = str(data.get("accessToken") or "")
+            if token:
+                self.token = token
+                # 服务端没回新的 refreshToken 时沿用旧的
+                self.refresh_token = str(data.get("refreshToken") or self.refresh_token)
+                self.expires_at = jwt_exp(self.token)
+                self._refreshed = True
+                self.credential_update = {"accessToken": self.token, "refreshToken": self.refresh_token}
+                return True
+            # 合法 JSON 成功信封却没给 token：按服务端明确拒绝处理
             self._refresh_rejected = True
+            return False
+        if reply.ok and body is not None:
+            # 合法 JSON 但业务码非 0 / 缺 token：refreshToken 已失效，再试也不会成功
+            self._refresh_rejected = True
+        # 非 JSON 的 200 错误页属于畸形响应，不永久标记 refreshToken 被拒绝
         return False
 
     def _refresh_manual(self) -> AdapterResult:
@@ -285,8 +312,14 @@ class LobsterAiAdapter(HttpAdapter):
             return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起签到")
 
         path = f"/api/client-activities/{quote(act.code, safe='')}/actions/check_in"
-        data = self._call("签到", "POST", path, {"configRevision": act.revision,
-                                                 "idempotencyKey": str(uuid.uuid4()), "payload": {}})
+        try:
+            data = self._call("签到", "POST", path, {"configRevision": act.revision,
+                                                     "idempotencyKey": str(uuid.uuid4()), "payload": {}})
+        except _ApiFailure as e:
+            # 写请求已发出：失败结果也要带回（之前这里没接住会抛到适配器外），并如实记一次写请求
+            if not e.result.writes:
+                e.result.writes = 1
+            return e.result
         granted = _credits(data)
         # 复核：再查一次上下文，只有 claimedToday / claimedDays 确实变了才算签到成功
         confirmed, unverified, streak = granted > 0, False, act.streak

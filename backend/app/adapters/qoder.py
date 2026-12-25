@@ -58,6 +58,18 @@ def _amount(campaign) -> float:
     return _number(benefit.get("amount")) if isinstance(benefit, dict) else 0.0
 
 
+def campaign_rows(payload) -> tuple[list | None, str]:
+    """校验活动列表形状：返回 (活动数组, 错误说明)。非数组不算「没有活动」。"""
+    if not isinstance(payload, dict):
+        return None, "响应不是 JSON 对象"
+    if "campaigns" not in payload:
+        return None, "响应缺少 campaigns 字段（可能是错误页或接口变更）"
+    rows = payload.get("campaigns")
+    if not isinstance(rows, list):
+        return None, f"campaigns 字段不是数组（实际为 {type(rows).__name__}）"
+    return [c for c in rows if isinstance(c, dict)], ""
+
+
 def _day(value) -> str:
     """秒级时间戳 → YYYY-MM-DD（UTC+8，和活动的开窗时刻同一口径）；不是数 / 非正数返回空串。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
@@ -112,7 +124,9 @@ def _opens_at(hour: int, minute: int) -> str:
 def select_campaigns(payload, now: float) -> dict:
     """把活动列表分成：发币活动 / 进行中的 / 可领取的 / 本窗口已领的。"""
     rows = payload.get("campaigns") if isinstance(payload, dict) else None
-    benefit = [c for c in (rows or []) if isinstance(c, dict) and c.get("actionType") == "CLAIM_BENEFIT"]
+    if not isinstance(rows, list):
+        rows = []
+    benefit = [c for c in rows if isinstance(c, dict) and c.get("actionType") == "CLAIM_BENEFIT"]
     active = []
     for c in benefit:
         start, end = c.get("startAt"), c.get("endAt")
@@ -182,6 +196,23 @@ class QoderAdapter(HttpAdapter):
         return AdapterResult(result="failed", code="pat_exchange",
                              message=f"PAT 兑换失败：HTTP {reply.status} {reply.error(100)}")
 
+    def _ensure_token(self) -> AdapterResult | None:
+        """accessToken 已知过期或缺失时先续期；续不了就在发业务请求前短路。"""
+        if self.pat:
+            return None
+        if not self.token:
+            if self.refresh_token and self.allow_refresh and self._refresh():
+                return None
+            return AdapterResult(result="no_session", session_valid=False, code="no_credential",
+                                 message="Qoder 凭据缺少 accessToken，且无法用 refresh_token 续期；请重新登录后更新凭据")
+        if self.expires_at and self.expires_at <= time.time():
+            if self.refresh_token and self.allow_refresh and self._refresh():
+                return None
+            return AdapterResult(result="no_session", session_valid=False, code="expired",
+                                 message=f"Qoder accessToken 已过期（expires_at={int(self.expires_at)}），未发送请求；"
+                                         "请打开对应版本的 Qoder 桌面端重新登录后更新凭据")
+        return None
+
     def _headers(self) -> dict:
         headers = {**BASE_HEADERS, "Authorization": f"Bearer {self.auth_token}"}
         for key, name in _RISK_HEADERS:
@@ -237,6 +268,9 @@ class QoderAdapter(HttpAdapter):
         failure = self._exchange_pat()
         if failure is not None:
             return None, failure
+        failure = self._ensure_token()
+        if failure is not None:
+            return None, failure
         reply = self._campaigns()
         if reply.status == 401:
             if self.pat:
@@ -255,12 +289,20 @@ class QoderAdapter(HttpAdapter):
             return failure
         if reply.status in (401, 403):
             return self._auth_error(reply)
-        if not (reply.ok and isinstance(reply.body, dict)):
+        if reply.ok and not isinstance(reply.body, dict):
+            return AdapterResult(result="failed", code="bad_response",
+                                 message=f"活动列表响应不是 JSON 对象（HTTP {reply.status}：{reply.error(100)}），"
+                                         "可能是登录页/风控页，未当作正常数据")
+        if not reply.ok:
             return AdapterResult(result="cooldown", code=str(reply.status), retry_after=300,
                                  message=f"活动列表查询失败（HTTP {reply.status} {reply.error(100)}），稍后自动重试")
+        rows, shape_error = campaign_rows(reply.body)
+        if shape_error:
+            return AdapterResult(result="failed", code="bad_shape",
+                                 message=f"活动列表响应格式异常：{shape_error}；未当作无活动处理")
         return AdapterResult(result="ok", message=f"登录态正常（{self.platform_name}）",
                              detail={**expiry_detail(self.expires_at), "edition": self.edition,
-                                     "campaigns": len(reply.body.get("campaigns") or [])})
+                                     "campaigns": len(rows)})
 
     def _nothing_to_claim(self, picked: dict) -> AdapterResult:
         """没有可领取的活动：区分"没到点 / 还没下发 / 今天确实没有"。"""
@@ -299,6 +341,9 @@ class QoderAdapter(HttpAdapter):
             if reply.status == 429 or reply.status >= 500:
                 failures.append(f"{key}: HTTP {reply.status}")
                 continue
+            if reply.ok and not isinstance(reply.body, dict):
+                failures.append(f"{key}: 响应不是 JSON 对象（可能是错误页）")
+                continue
             data = reply.dict.get("data") if isinstance(reply.dict.get("data"), dict) else reply.dict
             if reply.ok and isinstance(data, dict) and data.get("status") == "CLAIMED":
                 total += _amount(data) or _amount(campaign)
@@ -325,10 +370,18 @@ class QoderAdapter(HttpAdapter):
             return self._auth_error(reply)
         if reply.status == 429 or reply.status >= 500:
             return self._rate_limited(reply)
-        if not (reply.ok and isinstance(reply.body, dict)):
+        if reply.ok and not isinstance(reply.body, dict):
+            return AdapterResult(result="failed", code="bad_response",
+                                 message=f"活动列表响应不是 JSON 对象（HTTP {reply.status}：{reply.error(120)}），"
+                                         "可能是登录页/风控页，未发起领取")
+        if not reply.ok:
             return AdapterResult(result="failed", code=str(reply.status),
                                  message=f"查询活动失败：HTTP {reply.status} {reply.error(120)}")
-        picked = select_campaigns(reply.body, time.time())
+        rows, shape_error = campaign_rows(reply.body)
+        if shape_error:
+            return AdapterResult(result="failed", code="bad_shape",
+                                 message=f"活动列表响应格式异常：{shape_error}，未发起领取")
+        picked = select_campaigns({"campaigns": rows}, time.time())
         if picked["todo"]:
             if self.dry_run:
                 amount = int(round(sum(_amount(c) for c in picked["todo"])))
@@ -345,6 +398,9 @@ class QoderAdapter(HttpAdapter):
         放进 detail（全 0 的桶不算）。真实返回样例见 tests/test_adapters.py 的 QD_USAGE_*。
         """
         failure = self._exchange_pat()
+        if failure is not None:
+            return failure
+        failure = self._ensure_token()
         if failure is not None:
             return failure
         reply = self.send("GET", self.base + USAGE_PATH, self._headers())
@@ -388,12 +444,19 @@ class QoderAdapter(HttpAdapter):
             return {"ok": False, "supported": True, "error": failure.message}
         if reply.status in (401, 403):
             return {"ok": False, "supported": True, "error": self._auth_error(reply).message}
-        if not (reply.ok and isinstance(reply.body, dict)):
+        if reply.ok and not isinstance(reply.body, dict):
+            return {"ok": False, "supported": True,
+                    "error": f"活动列表响应不是 JSON 对象（HTTP {reply.status}：{reply.error(100)}），"
+                             "可能是登录页/风控页"}
+        if not reply.ok:
             return {"ok": False, "supported": True,
                     "error": f"活动列表查询失败（HTTP {reply.status} {reply.error(100)}）"}
+        rows_in, shape_error = campaign_rows(reply.body)
+        if shape_error:
+            return {"ok": False, "supported": True, "error": f"活动列表响应格式异常：{shape_error}"}
         now = time.time()
         rows = []
-        for c in (reply.body.get("campaigns") or []):
+        for c in rows_in:
             if not isinstance(c, dict):
                 continue
             start, end = c.get("startAt"), c.get("endAt")

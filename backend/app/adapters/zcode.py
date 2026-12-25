@@ -95,11 +95,26 @@ def _os_category() -> str:
 
 
 def body_ok(body, status: int = 200) -> bool:
-    """业务成功：2xx 且（code 缺省 / 0 / 200）且 success !== false；空 body 不算成功。"""
+    """业务成功：2xx 且（code 缺省 / 零值 / 平台特有 200）且 success 不为假；空 body 不算成功。"""
     if not isinstance(body, dict) or not body or not (200 <= status < 300):
         return False
     code = body.get("code")
-    return (code is None or str(code) in ("0", "200")) and body.get("success") is not False
+    if code is None:
+        code_ok = True
+    elif isinstance(code, bool):
+        code_ok = False
+    elif isinstance(code, (int, float)):
+        code_ok = code == 0
+    else:
+        code_ok = str(code).strip() in ("0", "00", "200")
+    if not code_ok:
+        return False
+    success = body.get("success")
+    if success is False:
+        return False
+    if isinstance(success, str) and success.strip().lower() in ("false", "0", "no"):
+        return False
+    return True
 
 
 def business_ok(reply) -> bool:

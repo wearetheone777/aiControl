@@ -41,6 +41,50 @@ def _num(value) -> float | None:
     return number if number == number and number not in (float("inf"), float("-inf")) else None
 
 
+def _network_failure(exc) -> tuple[str, str]:
+    """把网络异常分成超时 / TLS / DNS / 连接被拒 / 连接失败 / 其它，便于 UI 显示可读原因。"""
+    raw = str(exc)
+    low = raw.lower()
+    if "timeout" in low or "timed out" in low:
+        return "timeout", f"OfficeAce 云端接口网络超时（{raw}）"
+    if any(mark in low for mark in ("ssl", "tls", "certificate", "cert_verify", "handshake")):
+        return "tls_error", f"OfficeAce 云端接口 TLS 握手或证书校验失败（{raw}）"
+    if any(mark in low for mark in ("getaddrinfo", "name or service not known", "nodename nor servname",
+                                    "no address associated", "dns", "[errno 11001]", "[errno 11002]", "enotfound")):
+        return "dns_error", f"OfficeAce 云端接口 DNS 解析失败（{raw}）"
+    if any(mark in low for mark in ("refused", "econnrefused", "[errno 10061]")):
+        return "connect_refused", f"OfficeAce 云端接口连接被拒绝（{raw}）"
+    if getattr(exc, "connect", False) or "connecterror" in low:
+        # 通用连接失败沿用既有 code=network（既有调用方/测试按它判网络冷却），但消息保留连接失败细节
+        return "network", f"OfficeAce 云端接口连接失败（{raw}）"
+    return "network", f"OfficeAce 云端接口网络错误（{raw}）"
+
+
+_LOCAL_KEYS = ("totalCredits", "usedCredits", "unlimitedCredits", "planName", "planId", "bonusSkus")
+
+
+def _local_shape_error(data) -> str:
+    if not isinstance(data, dict):
+        return "响应不是 JSON 对象"
+    if not any(key in data for key in _LOCAL_KEYS):
+        return "响应缺少订阅字段（可能是错误页或接口变更）"
+    if "bonusSkus" in data and data.get("bonusSkus") is not None and not isinstance(data.get("bonusSkus"), list):
+        return f"bonusSkus 字段不是数组（实际为 {type(data.get('bonusSkus')).__name__}）"
+    return ""
+
+
+def _cloud_shape_error(data) -> str:
+    if not isinstance(data, dict):
+        return "响应不是 JSON 对象"
+    if "skus" not in data and "bonus_skus" not in data:
+        return "响应缺少 skus / bonus_skus 字段（可能是错误页或接口变更）"
+    for key in ("skus", "bonus_skus"):
+        value = data.get(key)
+        if value is not None and not isinstance(value, list):
+            return f"{key} 字段不是数组（实际为 {type(value).__name__}）"
+    return ""
+
+
 def _day_of(value) -> str:
     """ISO 时间串 → YYYY-MM-DD；认不出或 9999 年占位返回空串。"""
     match = re.search(r"(\d{4})-(\d{2})-(\d{2})", str(value or ""))
@@ -246,6 +290,15 @@ class OfficeAceAdapter(BaseAdapter):
             result.detail.setdefault("credential_update", dict(self.credential_update))
         return result
 
+    def _cloud_expired_failure(self) -> AdapterResult | None:
+        """云端临时凭据已知过期且续期没成功：发请求前短路，别拿过期签名打平台。"""
+        expires_at = self.cred.get("expires_at") or self.cred.get("expiresAt")
+        expires = ho.parse_timestamp(expires_at)
+        if expires is None or expires > time.time():
+            return None
+        return AdapterResult(result="no_session", session_valid=False, code="expired",
+                             message=f"OfficeAce 华为云临时凭据已过期（expires_at={expires_at}），未发送请求；请重新登录/导入")
+
     def _call(self):
         status, body, text, err = self._get(CURRENT_PATH)
         if err is None and status in (401, 403) and self._sync_from_client():
@@ -268,7 +321,8 @@ class OfficeAceAdapter(BaseAdapter):
         unlimited = data.get("unlimitedCredits") is True
         remaining = None if unlimited else (max(0.0, total - used) if total is not None else None)
         packages: list[dict] = []
-        for sku in data.get("bonusSkus") or []:
+        bonus_skus = data.get("bonusSkus") if isinstance(data.get("bonusSkus"), list) else []
+        for sku in bonus_skus:
             if not isinstance(sku, dict):
                 continue
             granted = _num(sku.get("points")) or 0.0
@@ -292,35 +346,48 @@ class OfficeAceAdapter(BaseAdapter):
                                      project_id=self.project_id)
 
     def _cloud_request(self, method: str, path: str, body: str = ""):
-        """签名请求；401/403 且凭据可续期时刷新一次重试。返回 (status, body|None, text)。"""
+        """签名请求；401/403 且凭据可续期时刷新一次（只对只读请求重发）。
+
+        返回 (status, body|None, text, 网络失败或 None)；网络失败是 (code, 可读消息)。
+        """
         url = ho.OFFICEACE_SUBSCRIPTION_BASE + path
+        self._cloud_last_refreshed = False
         for attempt in range(2):
             headers = self._cloud_headers(method, url, body)
             try:
                 reply = self.http.request(method, url, headers)
             except NetworkError as e:
-                return 0, None, f"网络不可达：{e}"
+                failure = _network_failure(e)
+                return 0, None, failure[1], failure
             status = int(getattr(reply, "status", 0) or 0)
             text = getattr(reply, "text", "") or ""
             data = reply.body if isinstance(reply.body, (dict, list)) else None
             if status in (401, 403) and attempt == 0 and self.allow_refresh and self.refresh_token \
                     and not self._refresh_done and not ho.is_officeace_no_package(status, text):
                 if self._refresh_token_now():
-                    continue
-            return status, data, text
-        return status, data, text
+                    self._cloud_last_refreshed = True
+                    if method.upper() in ("GET", "HEAD"):
+                        continue
+                    return status, data, text, None
+            return status, data, text, None
+        return status, data, text, None
 
     def _cloud_subscription(self):
-        status, data, text = self._cloud_request("GET", ho.OFFICEACE_SUBSCRIPTION_PATH)
+        status, data, text, net_failure = self._cloud_request("GET", ho.OFFICEACE_SUBSCRIPTION_PATH)
         if status == 0:
-            return None, AdapterResult(result="cooldown", code="network", retry_after=300,
-                                       message="OfficeAce 云端订阅接口不可达，稍后自动重试")
+            code, message = net_failure or ("network", "OfficeAce 云端订阅接口网络错误")
+            return None, AdapterResult(result="cooldown", code=code, retry_after=300,
+                                       message=f"{message}，稍后自动重试")
         if status in (401, 403):
             return None, AdapterResult(result="no_session", session_valid=False, code=str(status),
                                        message="OfficeAce 华为云临时凭据失效，请重新登录/导入")
         if status != 200 or not isinstance(data, dict):
             return None, AdapterResult(result="failed", code=str(status),
                                        message=f"OfficeAce 订阅接口失败（HTTP {status}：{(text or '')[:80]}）")
+        shape_error = _cloud_shape_error(data)
+        if shape_error:
+            return None, AdapterResult(result="failed", code="bad_response",
+                                       message=f"OfficeAce 订阅响应格式异常：{shape_error}")
         return data, None
 
     def _cloud_summary(self, data: dict) -> dict:
@@ -328,12 +395,14 @@ class OfficeAceAdapter(BaseAdapter):
         total = used = remaining = 0.0
         plan = ""
         now = time.time()
-        for sku in data.get("skus") or []:
+        skus = data.get("skus") if isinstance(data.get("skus"), list) else []
+        for sku in skus:
             if not isinstance(sku, dict):
                 continue
             name = str(sku.get("sku_name") or "套餐")
             is_trial = str(sku.get("sku_code") or "").endswith(".trial")
-            for q in sku.get("quotas") or []:
+            quotas = sku.get("quotas") if isinstance(sku.get("quotas"), list) else []
+            for q in quotas:
                 if not isinstance(q, dict) or q.get("sku_attr_code") != "officeace_points":
                     continue
                 t = _num(q.get("sku_value")) or 0.0
@@ -356,7 +425,8 @@ class OfficeAceAdapter(BaseAdapter):
                     "expire_at": _day_of(exp_raw), "start_at": "",
                     "package_type": name, "source": "OfficeAce", "product": "", "unit": "积分",
                     "status": "expired" if expired else ("active" if left > 0 else "exhausted")})
-        for bonus in data.get("bonus_skus") or []:
+        bonus_skus = data.get("bonus_skus") if isinstance(data.get("bonus_skus"), list) else []
+        for bonus in bonus_skus:
             if not isinstance(bonus, dict):
                 continue
             points = _num(bonus.get("points")) or 0.0
@@ -389,6 +459,9 @@ class OfficeAceAdapter(BaseAdapter):
         except CredentialError as e:
             return AdapterResult(result="failed", code="no_credential", message=str(e))
         if self.mode == "cloud":
+            expired = self._cloud_expired_failure()
+            if expired:
+                return self._with_update(expired)
             data, failed = self._cloud_subscription()
             if failed:
                 return self._with_update(failed)
@@ -401,6 +474,10 @@ class OfficeAceAdapter(BaseAdapter):
         data, failed = self._call()
         if failed:
             return self._with_update(failed)
+        shape_error = _local_shape_error(data)
+        if shape_error:
+            return self._with_update(AdapterResult(result="failed", code="bad_response",
+                                                   message=f"OfficeAce 订阅响应格式异常：{shape_error}"))
         info = self._summary(data)
         plan = info["plan"]
         return self._with_update(AdapterResult(
@@ -414,6 +491,9 @@ class OfficeAceAdapter(BaseAdapter):
         except CredentialError as e:
             return AdapterResult(result="failed", code="no_credential", message=str(e))
         if self.mode == "cloud":
+            expired = self._cloud_expired_failure()
+            if expired:
+                return self._with_update(expired)
             data, failed = self._cloud_subscription()
             if failed:
                 return self._with_update(failed)
@@ -422,6 +502,10 @@ class OfficeAceAdapter(BaseAdapter):
             data, failed = self._call()
             if failed:
                 return self._with_update(failed)
+            shape_error = _local_shape_error(data)
+            if shape_error:
+                return self._with_update(AdapterResult(result="failed", code="bad_response",
+                                                       message=f"OfficeAce 订阅响应格式异常：{shape_error}"))
             info = self._summary(data)
         packages = info["packages"]
         remaining = info["remaining"]
@@ -456,16 +540,24 @@ class OfficeAceAdapter(BaseAdapter):
                                  message="OfficeAce 没有每日签到，只有订阅积分（只读）")
         if self.dry_run:
             return AdapterResult(result="dry_run", message="dry_run：今日 OfficeAce 签到未发起领取")
-        status, data, text = self._cloud_request("POST", ho.OFFICEACE_BONUS_CLAIM_PATH)
+        expired = self._cloud_expired_failure()
+        if expired:
+            return self._with_update(expired)
+        status, data, text, net_failure = self._cloud_request("POST", ho.OFFICEACE_BONUS_CLAIM_PATH)
         body_text = (text or "").strip()
         if status == 0:
-            return self._with_update(AdapterResult(result="cooldown", code="network", retry_after=300,
-                                                   message="OfficeAce 云端签到接口不可达，稍后自动重试"))
+            code, message = net_failure or ("network", "OfficeAce 云端签到接口网络错误")
+            return self._with_update(AdapterResult(result="cooldown", code=code, retry_after=300,
+                                                   message=f"{message}，稍后自动重试"))
         if ho.is_officeace_no_package(status, body_text):
             return self._with_update(AdapterResult(
                 result="inactive", code="no_package",
                 message="未订购套餐：账号需先在 OfficeAce 客户端开通个人体验版后才能参加每日签到"))
         if status in (401, 403):
+            if getattr(self, "_cloud_last_refreshed", False):
+                return self._with_update(AdapterResult(
+                    result="cooldown", code="auth_refreshed", retry_after=60,
+                    message="OfficeAce 临时凭据已过期并已续期，但未自动重发签到请求（避免重复提交），稍后自动重试"))
             return self._with_update(AdapterResult(result="no_session", session_valid=False, code=str(status),
                                                    message="OfficeAce 华为云临时凭据失效，请重新登录/导入"))
         if status == 429:

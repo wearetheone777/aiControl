@@ -201,10 +201,20 @@ def _label(reply: Reply) -> str:
 
 
 def _code(reply: Reply) -> int:
-    """信封里的业务码：正常是 code，个别接口回 status_code；读不出来按 -1 算。"""
+    """信封里的业务码：正常是 code，个别接口回 status_code；读不出来按 -1 算。
+
+    布尔值（false 是 False 不是 0）与小数码不算业务码零值；字符串 "0"/"00"、0.0 仍认可。
+    """
+    raw = reply.dict.get("code", reply.dict.get("status_code", -1))
+    if isinstance(raw, bool) or raw is None:
+        return -1
+    if isinstance(raw, float):
+        if raw != raw or raw in (float("inf"), float("-inf")) or not raw.is_integer():
+            return -1
+        return int(raw)
     try:
-        return int(reply.dict.get("code", reply.dict.get("status_code", -1)))
-    except (TypeError, ValueError):
+        return int(raw)
+    except (TypeError, ValueError, OverflowError):
         return -1
 
 

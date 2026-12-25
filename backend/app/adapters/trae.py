@@ -142,7 +142,9 @@ def _exchange_values(reply) -> tuple[str, str]:
 
 
 def _exchange_error(reply) -> tuple[str, str]:
-    error = (reply.dict.get("ResponseMetadata") or {}).get("Error") or {}
+    meta = reply.dict.get("ResponseMetadata")
+    error = meta.get("Error") if isinstance(meta, dict) else None
+    error = error if isinstance(error, dict) else {}
     code = str(error.get("Code") or reply.dict.get("code") or "")
     data = error.get("Data") if isinstance(error.get("Data"), dict) else {}
     message = (error.get("Message") or data.get("__Message.error") or reply.dict.get("message") or reply.error(100))
@@ -202,6 +204,49 @@ def _int(value) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
     return int(round(value))
+
+
+def _biz_code(body) -> int:
+    """业务码：认数字零值（0 / 0.0）与字符串 "0" / "00"；false、空串、小数码、非整数都按 -1（失败）。"""
+    if not isinstance(body, dict) or "code" not in body:
+        return -1
+    raw = body.get("code")
+    if isinstance(raw, bool) or raw is None:
+        return -1
+    if isinstance(raw, (int, float)):
+        if raw != raw or raw in (float("inf"), float("-inf")):
+            return -1
+        if isinstance(raw, float) and not raw.is_integer():
+            return -1
+        return int(raw)
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return -1
+        try:
+            return int(text)
+        except ValueError:
+            return -1
+    return -1
+
+
+def _flag(value):
+    """严格布尔解析：True/False、0/1、"true"/"false"/"1"/"0"；其它（含缺失、列表）返回 None。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        if value == 1:
+            return True
+        if value == 0:
+            return False
+        return None
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "1"):
+            return True
+        if text in ("false", "0"):
+            return False
+    return None
 
 
 def _reward(payload: dict) -> int:
@@ -345,16 +390,15 @@ class TraeAdapter(HttpAdapter):
         return headers
 
     def _status(self) -> _Status:
-        """请求体固定为空 JSON；查询不通时 checked_in 为 None。"""
+        """请求体固定为空 JSON；查询不通、响应不是 JSON 对象或 checked_in 类型异常时 checked_in 为 None。"""
         reply = self.send("POST", self.host + STATUS_PATH, self._headers(), {})
-        try:
-            code = int(reply.dict.get("code", -1))
-        except (TypeError, ValueError):
-            code = -1
+        body = reply.dict if reply.ok else {}
+        code = _biz_code(reply.dict)
         if not reply.ok:
             return _Status(None, 0, None, code, reply.status)
-        return _Status(bool(reply.dict.get("checked_in", False)), _reward(reply.dict),
-                       reply.dict.get("enable"), code, reply.status)
+        checked = _flag(body.get("checked_in")) if "checked_in" in body else None
+        enable = _flag(body.get("enable")) if "enable" in body else None
+        return _Status(checked, _reward(body), enable, code, reply.status)
 
     def _device_material(self) -> dict | None:
         """续期签名材料：凭据里带的设备私钥对优先；旧凭据没有时按 device_id 从本机客户端找。"""
@@ -444,6 +488,18 @@ class TraeAdapter(HttpAdapter):
             return True
         return False
 
+    def _ensure_live_token(self) -> AdapterResult | None:
+        """accessToken 已知过期时先同步客户端 / 续期；仍不可用就短路，不发任何业务请求。"""
+        if not self.expires_at or self.expires_at > time.time():
+            return None
+        if self._sync_from_client() or self._refresh():
+            if not self.expires_at or self.expires_at > time.time():
+                return None
+        hint = "；自动续期被拒绝" if self._refresh_rejected else ""
+        return AdapterResult(result="no_session", session_valid=False, code="expired",
+                             message=f"Trae accessToken 已过期（expires_at={int(self.expires_at)}），未发送请求{hint}；"
+                                     "请用浏览器登录或从本机客户端重新导入")
+
     def _live_status(self) -> _Status:
         status = self._status()
         if self._auth_failed(status):
@@ -467,6 +523,9 @@ class TraeAdapter(HttpAdapter):
         if self.intl:
             # 国际版（host *.trae.ai / edition=intl）不套用国内站接口：探测也不发请求，如实说明
             return AdapterResult(result="unsupported", code="intl", message=self.INT_POSTURE)
+        failed = self._ensure_live_token()
+        if failed:
+            return failed
         status = self._live_status()
         if self._auth_failed(status):
             return self._no_session(status.code or status.http)
@@ -487,10 +546,13 @@ class TraeAdapter(HttpAdapter):
     def _checkin(self) -> AdapterResult:
         if self.intl:
             return AdapterResult(result="inactive", code="intl", message="Trae 国际版没有每日签到活动")
+        failed = self._ensure_live_token()
+        if failed:
+            return failed
         before = self._live_status()
         if self._auth_failed(before):
             return self._no_session(before.code or before.http)
-        # 状态查询本身不通（HTTP 异常 / 非 JSON）：先不发领取，等下一轮
+        # 状态查询本身不通（HTTP 异常 / 非 JSON / checked_in 类型异常）：先不发领取，等下一轮
         if before.checked_in is None:
             return AdapterResult(result="cooldown", code=str(before.code or before.http),
                                  retry_after=_STATUS_RETRY_AFTER,
@@ -509,12 +571,13 @@ class TraeAdapter(HttpAdapter):
             return AdapterResult(result="dry_run", message="dry_run：今日未签到，未发起领取")
 
         reply = self.send("POST", self.host + CLAIM_PATH, self._headers(), {})
-        if (reply.status in (401, 403) or reply.dict.get("code") in AUTH_FAIL_CODES) and self._refresh():
-            reply = self.send("POST", self.host + CLAIM_PATH, self._headers(), {})
-        try:
-            code = int(reply.dict.get("code", -1))
-        except (TypeError, ValueError):
-            code = -1
+        code = _biz_code(reply.dict)
+        if reply.status in (401, 403) or code in AUTH_FAIL_CODES:
+            if self._refresh():
+                # 写请求已经发出：只续期并带回新凭据，不自动重发领取（避免重复领取）
+                return AdapterResult(result="cooldown", code="auth_refreshed", retry_after=120,
+                                     message="领取请求被鉴权拒绝，已续期凭据但未自动重发领取请求（避免重复领取），稍后自动复核")
+            return self._no_session(code if code in AUTH_FAIL_CODES else reply.status)
         if code == 0:
             # claim 的 code=0 可能是假成功：当日已签过的账号对任何设备号都回 0。
             # 真领到以同一个设备号回查 checked_in 是否翻转为准。
@@ -542,6 +605,9 @@ class TraeAdapter(HttpAdapter):
         if self.intl:
             # 国内站的余额路径在 growsg-normal.trae.ai 上回 404（#31 实测）：国际版不发请求，给出明确说明
             return AdapterResult(result="unsupported", code="intl", message=self.INT_POSTURE)
+        failed = self._ensure_live_token()
+        if failed:
+            return failed
         reply = self.send("POST", self.host + ENTITLE_PATH, self._headers(), {"require_usage": True})
         points = _balance_points(reply) if reply.ok else None
         if points is None:
