@@ -14,7 +14,7 @@ TDD：先写失败测试看到 RED，再实现，最后全绿。
 - [x] 7. 跑新测试确认 GREEN（5 passed）；受影响主题 179 passed。
 - [x] 8. 全量 `python -m pytest tests -q` → 2118 passed / 2 failed（`test_deploy_template` 已知 WSL bash；`test_codearts_officeace_cloud` 610≠660 在主目录未改动 HEAD 上同样失败，既有基线项，非本批引入）。
 - [x] 9. 更新 `docs/FEATURE-BACKLOG.md`（F154–F157）与 `docs/ITERATION.md` 基线。
-- [ ] 10. 本地 commit，fast-forward 合回 dev，不 push。
+- [x] 10. 本地 commit，fast-forward 合回 dev，不 push。
 
 ## 验收
 - 4 条各带回归；全量仅已知环境失败 + 既有基线失败；受保护对象未触碰。
