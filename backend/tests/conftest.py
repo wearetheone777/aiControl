@@ -1,10 +1,27 @@
 """pytest 配置：无论从哪个目录启动，都把 backend/ 放进 sys.path，保证 `import app` 可用。"""
+import os
 import sys
 from pathlib import Path
 
 _BACKEND = str(Path(__file__).resolve().parents[1])
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
+
+# 测试进程必须在测试数据目录里启动：个别测试模块在 import app.* 之后才设置 AICTRL_DATA_DIR，
+# 而 app.config 在首次导入时就把 DATA_DIR / DB_PATH 固定下来。这里在任何测试模块导入之前先兜底，
+# 避免从主目录跑 pytest 时（主目录存在真实 backend/data/aicontrol.db）把 DB_PATH 绑到真实账号库。
+_TESTS_DIR = Path(__file__).resolve().parent
+_REAL_DATA_DIR = (_TESTS_DIR.parent / "data").resolve()
+_ENV_DATA_DIR = os.environ.get("AICTRL_DATA_DIR", "").strip()
+_env_is_real = False
+if _ENV_DATA_DIR:
+    try:
+        _env_is_real = Path(_ENV_DATA_DIR).resolve() == _REAL_DATA_DIR
+    except OSError:
+        _env_is_real = True
+if not _ENV_DATA_DIR or _env_is_real:
+    os.environ["AICTRL_DATA_DIR"] = str(_TESTS_DIR / ".testdata")
+os.environ.setdefault("AICTRL_SEED", "0")
 
 import pytest  # noqa: E402
 
@@ -36,6 +53,19 @@ def _reset_expiry_sync_throttle():
     credit_service.reset_expiry_sync_state()
     yield
     credit_service.reset_expiry_sync_state()
+
+
+@pytest.fixture(autouse=True)
+def _forbid_real_db_path():
+    """测试进程绝不允许把 config.DB_PATH 绑到真实账号库 backend/data/aicontrol.db。"""
+    from app import config
+
+    real_db = (config.BASE_DIR / "data" / "aicontrol.db").resolve()
+    current = Path(config.DB_PATH).resolve()
+    if current == real_db:
+        pytest.fail(f"测试进程的 config.DB_PATH 指向真实账号库 {real_db}；"
+                    "请检查 conftest 的 AICTRL_DATA_DIR 兜底与测试模块的环境设置")
+    yield
 
 
 @pytest.fixture(autouse=True)

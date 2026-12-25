@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import contextvars
 from contextlib import contextmanager
+from pathlib import Path
 
 from . import config
 
@@ -596,14 +597,21 @@ def reset_data() -> None:
     AICTRL_ALLOW_DATA_RESET=1。
     """
     default_dir = (config.BASE_DIR / "data").resolve()
+    default_db = default_dir / "aicontrol.db"
     try:
         target = config.DATA_DIR.resolve()
     except OSError:
         target = default_dir
-    if target == default_dir and os.getenv("AICTRL_ALLOW_DATA_RESET") != "1":
+    # 连接实际用的是 config.DB_PATH（db.conn）；测试若只 monkeypatch 了 DATA_DIR 到临时目录、
+    # DB_PATH 却仍指向默认库，单看 DATA_DIR 会误放行，所以两处都必须拦截。
+    try:
+        db_target = Path(config.DB_PATH).resolve()
+    except OSError:
+        db_target = default_db
+    if (target == default_dir or db_target == default_db) and os.getenv("AICTRL_ALLOW_DATA_RESET") != "1":
         raise RuntimeError(
             "拒绝清空默认数据目录（真实账号库）：reset_data() 只用于测试，请先设 AICTRL_DATA_DIR 指向临时目录；"
-            "确实要清空演示库请显式设 AICTRL_ALLOW_DATA_RESET=1")
+            "config.DB_PATH 指向默认库同样拒绝，确实要清空演示库请显式设 AICTRL_ALLOW_DATA_RESET=1")
     with tx() as c:
         for table in TABLES:
             c.execute(f"DELETE FROM {table}")

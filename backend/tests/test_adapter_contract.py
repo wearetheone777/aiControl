@@ -1,7 +1,14 @@
 """适配器/API 契约健壮性回归（2026-12-25）：本地回放，不打真实接口。"""
-import pytest
+import os
 
-from app.adapters.http import Reply
+# 必须在导入 app 之前把数据目录指向测试目录：本文件先导入 app.adapters.http，它会连带导入
+# app.config 并在导入期固定 DB_PATH；晚于导入再设会绑定到 backend/data/aicontrol.db（真实库）。
+os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
+os.environ["AICTRL_SEED"] = "0"
+
+import pytest  # noqa: E402
+
+from app.adapters.http import Reply  # noqa: E402
 
 
 @pytest.mark.parametrize("body", [{"code": 0}, {"code": 0.0}, {"code": "0"}, {"code": "00"}, {}])
@@ -48,11 +55,6 @@ def test_generic_step_returns_failed_when_check_url_rejects():
     res = adapter.probe()
     assert res.result == "failed" and res.code == "template_url"
 
-
-import os
-
-os.environ.setdefault("AICTRL_DATA_DIR", os.path.join(os.path.dirname(__file__), ".testdata"))
-os.environ.setdefault("AICTRL_SEED", "0")
 
 from app.db import init_db  # noqa: E402
 from app.api.checkins import run_checkins_stream  # noqa: E402
