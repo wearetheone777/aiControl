@@ -45,6 +45,14 @@
 - 作用域内读 `point_expiries` 会带上 owner 条件：存量 `owner_id=0` 的行读不到，可能出现
   「同账号同到期日两条（一条 0、一条属主）」。这是存量迁移问题，本批不处理，已在汇报里列为待登记。
 
-## 写入量（用 plan 第 5 步实测后回填）
+## 写入量（实测，tmp_probe_writes.py：3 用户 × 2 账号，同一份数据）
 
-见汇报正文「改前改后写入次数对比」。
+| 指标 | 基线 c23fdc5 | 本批 a9e45f5 | 变化 |
+|------|--------------|---------------|------|
+| 写语句（INSERT+UPDATE+DELETE） | 54 | 54 | 0（无写放大） |
+| INSERT | 42 | 42 | 0 |
+| UPDATE | 12 | 12 | 0 |
+| SELECT | 84 | 96 | +12（bind_account 每账号 1 条、apply_expiry_rules 每账号 1 条，全走主键 / 索引） |
+| 缓冲后仍有的无主行 | account_profiles 6 / tasks 0（本数据 seed 早退）/ point_ledgers 12 / action_records 6 / point_expiries 6 | 0 | 归零 |
+
+结论：归属改造只增加按主键查 owner 的 SELECT，不增加任何写语句、也没有按用户扇出。
