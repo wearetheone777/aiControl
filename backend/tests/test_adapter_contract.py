@@ -35,3 +35,15 @@ def test_loomy_summary_accepts_code_envelope_without_success():
     info, error = adapter._summary()
     assert error is None and info is not None
     assert info["remaining"] == 5100
+
+
+
+from app.adapters.generic import GenericAdapter
+
+
+def test_generic_step_returns_failed_when_check_url_rejects():
+    template = {"base_url": "https://127.0.0.1/api", "steps": {"probe": {"method": "GET", "path": "/u"}}}
+    adapter = GenericAdapter(credential=json.dumps({"token": "t"}), template=template)
+    # check_url 在请求期拦截回环地址 → 应翻成失败结果，而不是抛 TemplateError（500）
+    res = adapter.probe()
+    assert res.result == "failed" and res.code == "template_url"
