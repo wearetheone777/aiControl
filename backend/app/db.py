@@ -39,6 +39,11 @@ def owner_scope(owner_id: int | None, write_owner: int | None = None):
 
     owner_id=None 表示不过滤（管理员读全部）。write_owner 给 INSERT 用：管理员
     owner_id=None 但 write_owner=管理员自己的 id，这样新建的账号/任务仍有明确归属。
+
+    write_owner 的作用范围（别以为是空操作）：
+    - 显式给出时（含显式 0 = 写全局行），db.insert 与**原生 SQL INSERT** 都按它写 owner_id；
+    - 不给（None）时不接管归属：原生 INSERT 仍落表默认值 owner_id=0，只影响管理员「读全部」；
+    - 只对 INSERT 生效。SELECT / UPDATE / DELETE 在管理员作用域里仍是读/改全部，不加 owner 条件。
     """
     token = _owner_var.set(owner_id)
     wtoken = _write_owner_var.set(write_owner if write_owner is not None else owner_id)
@@ -656,6 +661,60 @@ def reset_data() -> None:
             c.execute(f"DELETE FROM {table}")
 
 
+# 原生 INSERT 的 write_owner 注入（条目：write_owner 对原生 SQL 是空操作）。
+# db_scope.rewrite 只在 _owner_var 非 None 时激活——管理员「读全部」的作用域是 owner_scope(None, write_owner=管理员)，
+# 整条重写链路不激活，于是原生 INSERT 落到表默认值 owner_id=0：调用方以为指定了归属，其实没生效，
+# 而 multi 下 owner=0 的行谁都读不到。这里在写入口补上这一处，只补 INSERT；读/改/删仍是管理员全量口径。
+# 语句头：INSERT [OR XXX] INTO <table> 之后剩下的部分（列清单 + VALUES ...）
+_INSERT_HEAD = re.compile(r"^INSERT\s+(?:OR\s+\w+\s+)?INTO\s+(?P<table>[A-Za-z_]\w*)\s*(?P<rest>.*)$",
+                          re.I | re.S)
+# 单行 VALUES 形态：<列清单> VALUES <值清单> <尾巴>
+_INSERT_BODY = re.compile(r"^\((?P<cols>[^()]*)\)\s*VALUES\s*\((?P<values>[^()]*)\)(?P<tail>.*)$",
+                          re.I | re.S)
+
+
+def _write_owner_insert(sql: str, params: tuple) -> tuple[str, tuple]:
+    """显式 write_owner 时给原生单行 INSERT 补 owner_id 列；不适用就原样返回。
+
+    改动的边界（与 owner_scope 的 docstring 一致）：
+    - 只认 multi 模式 + owner=None（管理员读全部）+ write_owner 显式给出（含显式 0）；其余交给 db_scope 既有路径。
+    - 语句自己列了 owner_id（全局设置 / 全局自定义平台 / 显式归属）一律不动。
+    - 受管辖的表 + 解析不了的 INSERT 形态（多行 VALUES / VALUES 之后还有占位符 / 函数调用等）一律 ValueError：
+      宁可让写路径报错，也不能又是一次「以为指定了归属、其实落到 0」的静默失效。
+    """
+    if config.AUTH_MODE != "multi" or _owner_var.get() is not None:
+        return sql, params
+    owner = _write_owner_var.get()
+    if owner is None:
+        return sql, params                        # 没声明写入归属：不接管（保持表默认值 0）
+    head = _INSERT_HEAD.match(sql)
+    if not head or head.group("table").lower() not in OWNED_TABLES:
+        return sql, params                        # 不是 INSERT，或不受管辖的表
+    body = _INSERT_BODY.match(head.group("rest").strip())
+    if not body:
+        raise ValueError(f"owner 作用域下无法确定归属的 INSERT（只支持单行 VALUES 写法）：{head.group('table')}")
+    if "owner_id" in [c.strip().lower() for c in body.group("cols").split(",")]:
+        return sql, params                        # 语句自己写了归属，不覆盖
+    from .db_scope import _strip_literals
+    tail = body.group("tail")
+    if tail.lstrip().startswith(","):
+        raise ValueError("owner 作用域下不支持多行 VALUES 的 INSERT")
+    if "?" in _strip_literals(tail):
+        raise ValueError("owner 作用域下不支持 VALUES 之后还有占位符的 INSERT")
+    # 保留原前缀（含 INSERT OR REPLACE / OR IGNORE）：只往列清单里补 owner_id
+    prefix = sql[:head.start("table")]
+    new_sql = (f"{prefix}{head.group('table')} ({body.group('cols')}, owner_id) "
+               f"VALUES ({body.group('values')}, ?){tail}")
+    return new_sql, tuple(params) + (owner,)
+
+
+def _scope_sql(sql: str, params: tuple) -> tuple[str, tuple]:
+    """所有写入口（db.execute / tx() 代理）的统一入口：先补 write_owner，再交给 db_scope 重写。"""
+    sql, params = _write_owner_insert(sql, params)
+    from .db_scope import rewrite
+    return rewrite(sql, params)
+
+
 class _ScopedConnection:
     """tx() 里 yield 的连接代理：multi 模式下所有 execute 都经过 owner 重写。
 
@@ -666,15 +725,13 @@ class _ScopedConnection:
         object.__setattr__(self, "_conn", conn)
 
     def execute(self, sql, params=()):
-        from .db_scope import rewrite
-        sql, params = rewrite(sql, tuple(params))
+        sql, params = _scope_sql(sql, tuple(params))
         return self._conn.execute(sql, params)
 
     def executemany(self, sql, seq):
-        from .db_scope import rewrite
         out = []
         for params in seq:
-            s, p = rewrite(sql, tuple(params))
+            s, p = _scope_sql(sql, tuple(params))
             out.append((s, p))
         for s, p in out:
             self._conn.execute(s, p)
@@ -698,8 +755,7 @@ def tx():
 
 
 def _exec(sql: str, params: tuple):
-    from .db_scope import rewrite
-    sql, params = rewrite(sql, tuple(params))
+    sql, params = _scope_sql(sql, params)
     return conn().execute(sql, params)
 
 
