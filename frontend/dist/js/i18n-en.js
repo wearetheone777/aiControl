@@ -449,6 +449,7 @@ window.AIC_I18N_EN = {
     "只读取这台电脑上已登录客户端的登录态，不改动客户端文件；已导入过的凭据会自动跳过。": "Only reads the saved sessions of clients logged in on this computer and never changes client files; credentials that were already imported are skipped.",
     "读取这台电脑上已登录客户端的登录态（只读，不改客户端文件）": "Read saved sessions of clients logged in on this computer (read-only, client files are not changed)",
     "从浏览器登录态导入": "Import from browser session",
+    "已从浏览器登录态导入": "Imported from browser session",
     "从浏览器登录态导入 · 千问办公": "Import from browser session · QwenWork",
     "直接读取本机 Chrome / Edge 里已登录的网页登录态（只读，不需要装扩展；浏览器运行时要先关掉）": "Read the signed-in web session from local Chrome / Edge (read-only, no extension needed; close the browser if it is running)",
     "扫描本机浏览器": "Scan local browsers",
@@ -703,6 +704,20 @@ window.AIC_I18N_EN = {
     "已打卡": "Checked in",
     "待打卡": "Not checked in",
     "累计打卡": "Total check-ins",
+    "当日到期额度": "Expiring today",
+    "余额口径": "Balance breakdown",
+    "平台累计": "Platform total",
+    "平台累计打卡天数": "Platform cumulative check-in days",
+    "平台侧累计打卡天数": "Platform cumulative check-in days",
+    "平台侧累计打卡天数（小浣熊社区日历真值）": "Platform cumulative check-in days (Xiaohuanxiong community calendar)",
+    "平台客户端": "Platform client",
+    "平台客户端领取": "Claimed via platform client",
+    "平台客户端回读已到账": "Already credited (read back from platform client)",
+    "HTTP 每日积分发放": "HTTP daily points grant",
+    "平台已到账": "Already credited by platform",
+    "HTTP 领取失败": "HTTP claim failed",
+    "这次签到 / 每日积分的来源": "Source of this check-in / daily points",
+    "当日到期额度：平台返回的 package_credit_expiring_amount（签到所得当日额度次日过期）": "Expiring today: package_credit_expiring_amount returned by the platform (points from today's check-in expire tomorrow)",
     "剩余抽奖": "Draws left",
     "坚果余额": "Nuts balance",
     "抽奖奖品": "Prize",
@@ -5522,6 +5537,14 @@ window.AIC_I18N_EN = {
     [
       "^连续 (\\d+) 天$",
       "$1-day streak"
+    ],
+    [
+      "^累计打卡 (\\d+) 天$",
+      "$1 total check-ins"
+    ],
+    [
+      "^本机连续打卡 (\\d+) 天$",
+      "$1-day local streak"
     ],
     [
       "^另有 (\\d+) 项，点右上角「查看全部」看完整列表$",

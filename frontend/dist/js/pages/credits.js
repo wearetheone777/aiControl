@@ -262,7 +262,7 @@ function creditsSelectedCard(x) {
       <div class="backup-nums">
         <span>本地已知余额<b>${a.points_after ?? 0}</b><small>${a.balance_source === 'snapshot' ? '平台快照' : a.balance_source === 'ledger' ? '本地流水推算' : '暂无记录'}</small></span>
         <span>今日签到<b>${esc(crTodayLabel(a))}${a.today_gained ? ' · +' + a.today_gained : ''}</b><small>${(a.success_list || []).length} 成功 / ${(a.fail_list || []).length} 失败</small></span>
-        <span>${a.streak_source === 'local' ? '本期累计' : '连续签到'}<b>${a.streak_days ?? 0} 天</b><small>${a.streak_source === 'local' ? '本机按签到记录数' : '平台上报'}</small></span>
+        <span>${streakLabel(a.streak_source, '连续签到')}<b>${a.streak_days ?? 0} 天</b><small>${a.streak_source === 'platform_checkin' ? '平台累计打卡天数' : (a.streak_source === 'local' || a.streak_source === 'local_daily_points') ? '本机按签到记录数' : '平台上报'}</small></span>
         <span>累计签到<b>${a.total_days ?? 0} 天</b><small>账号 #${a.id}</small></span>
       </div>
     </div>

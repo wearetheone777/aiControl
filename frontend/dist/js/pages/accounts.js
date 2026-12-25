@@ -22,14 +22,14 @@ async function openTrash() {
 }
 const TIER_SHORT = { B: '待实装', C: '需浏览器 / GUI', D: '待验证', none: '无签到机制' };
 // 签到通道：账号可以指定走哪条；'' 是自动（HTTP 优先，必要时按开关回退到本机客户端）
-const CHANNEL_NAME = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击', browser: '浏览器', mock: '演示', none: '通道不可用' };
+const CHANNEL_NAME = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击', browser: '浏览器', mock: '演示', platform_client: '平台客户端', none: '通道不可用' };
 
 // 签到记录的通道标签：老记录（加列之前写入的）没有通道信息，如实写"未记录"，
 // 不拿账号现在的通道设置去冒充当时的通道
 function channelChip(channel, detail) {
   const key = channel || (detail && detail.channel) || '';
-  if (!key) return '<span class="chip ck-unknown" title="这条记录写入时还没有采集通道">未记录</span>';
-  return `<span class="chip" title="这次签到走的通道">${esc(CHANNEL_NAME[key] || key)}</span>`;
+  if (!key) return '<span class="chip ck-unknown" title="这条记录写入时还没有采集通道">未记录</span>' + signinSourceChip(detail);
+  return `<span class="chip" title="这次签到走的通道">${esc(CHANNEL_NAME[key] || key)}</span>` + signinSourceChip(detail);
 }
 
 // 账号详情顶部的"最近签到结果"：最近一次的结果徽标 / 签到时间 / 获得积分 / 积分变化 / 原因 / 通道，
@@ -45,6 +45,7 @@ function checkinResultSection(recs) {
   const delta = after - before;
   const deltaText = delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : '±0';
   const gained = Number(latest.gained_points) || 0;
+  const balanceNote = checkinBalanceSummary(detail);
   const reason = detail.message || '';
   const recent = recs.slice(0, 14);
   const hasLegacy = recent.some(r => !(r.channel || (r.detail_json || {}).channel));
@@ -73,6 +74,7 @@ function checkinResultSection(recs) {
         <div><span>积分变化</span><b>${esc(before)}<span class="arrow">${Icon('arrow', 12)}</span>${esc(after)}<span class="ck-delta ${delta > 0 ? 'pos' : delta < 0 ? 'neg' : 'muted'}">（${deltaText}）</span></b></div>
         <div><span>通道</span><b>${channelChip(latest.channel, detail)}</b></div>
       </div>
+      ${balanceNote ? `<div class="ck-msg"><span class="ck-label">余额口径</span>${balanceNote}</div>` : ''}
       ${reason ? `<div class="ck-msg"><span class="ck-label">失败 / 提示原因</span><p data-i18n-skip>${esc(reason)}</p></div>` : ''}
     </div>
     <div class="table-wrap" style="margin-top:8px"><table>
@@ -319,9 +321,13 @@ async function pageAccounts() {
 // 连续天数：平台报了才叫"连续"，本机数出来的只能叫"本期累计"，别把两者混成一个说法
 function streakText(a) {
   const n = a.streak_days ?? 0;
-  return a.streak_source === 'local'
-    ? `<span title="平台没有上报连续天数，这是本机按签到记录数出来的">本期 <b>${n}</b></span>`
-    : `连续 <b>${n}</b>`;
+  if (a.streak_source === 'platform_checkin') {
+    return `<span title="平台侧累计打卡天数（小浣熊社区日历真值）">累计打卡 <b>${n}</b></span>`;
+  }
+  if (a.streak_source === 'local' || a.streak_source === 'local_daily_points') {
+    return `<span title="平台没有上报连续天数，这是本机按签到记录数出来的">本期 <b>${n}</b></span>`;
+  }
+  return `连续 <b>${n}</b>`;
 }
 
 async function openAccountDetail(id) {
@@ -334,7 +340,7 @@ async function openAccountDetail(id) {
   const rows = recs.map(r => {
     const detail = r.detail_json || {};
     // 经客户端通道的日子标出通道，并给一个看留证截图的入口
-    const via = detail.channel ? `<span class="chip" title="这次动作经的通道">${esc(CHANNEL_NAME[detail.channel] || detail.channel)}</span>` : '';
+    const via = (detail.channel ? `<span class="chip" title="这次动作经的通道">${esc(CHANNEL_NAME[detail.channel] || detail.channel)}</span>` : '') + signinSourceChip(detail);
     const shot = detail.screenshot ? `<button class="btn sm ghost" data-act="shot" data-arg="${esc(detail.screenshot)}">${Icon('file', 12)}截图</button>` : '';
     return `<tr>
       <td class="num muted">${r.checkin_date}</td>
@@ -422,7 +428,7 @@ async function openAccountDetail(id) {
       ${avatar(a.alias, a.platform)}
       <div class="summary-grid">
         <div><span data-role="rp-label">当前积分</span><b data-role="rp-value">${a.points_after ?? 0}</b></div>
-        <div><span>${a.streak_source === 'local' ? '本期累计' : '连续签到'}</span><b>${a.streak_days} 天</b></div>
+        <div><span>${streakLabel(a.streak_source, '连续签到')}</span><b>${a.streak_days} 天</b></div>
         <div><span>累计签到</span><b>${a.total_days} 天</b></div>
         <div><span>成功 / 失败</span><b>${(a.success_list || []).length} / ${(a.fail_list || []).length}</b></div>
       </div>

@@ -284,3 +284,52 @@ const fmtBytes = n => {
   do { x /= 1024; i += 1; } while (x >= 1024 && i < units.length - 1);
   return (x >= 100 ? x.toFixed(0) : x.toFixed(1)) + ' ' + units[i];
 };
+
+// ---- 口径展示对齐（2026-12-25）：签到天数口径 / 签到来源 / CodeArts 余额明细 ----
+// 签到天数口径：platform_checkin = 平台侧累计打卡天数（小浣熊社区日历 / 资产真值）；
+// local / local_daily_points = 本机按签到记录或每日积分任务数出来的，只叫「本期累计」；
+// 其余（reported）才是平台上报的连签天数。
+function streakLabel(source, fallback) {
+  if (source === 'platform_checkin') return '累计打卡';
+  if (source === 'local' || source === 'local_daily_points') return '本期累计';
+  return fallback || '连签天数';
+}
+
+// 签到来源标注：小浣熊每日积分经桌面客户端领取时 channel=cdp、detail.source=platform_client；
+// 优先用后端落库的 source_label（后端 xhx_tasks 还会写「平台客户端回读已到账」），缺了按 source 兜底；
+// 没有来源信息（老记录）不显示。
+const SIGNIN_SOURCE_NAME = {
+  platform_client: '平台客户端领取',
+  http_grant: 'HTTP 每日积分发放',
+  platform_already: '平台已到账',
+  http_failed: 'HTTP 领取失败',
+};
+function signinSourceLabel(detail) {
+  const d = detail || {};
+  if (d.source_label) return String(d.source_label);
+  return SIGNIN_SOURCE_NAME[d.source] || '';
+}
+function signinSourceChip(detail) {
+  const label = signinSourceLabel(detail);
+  if (!label) return '';
+  const src = detail && detail.source ? String(detail.source) : '';
+  return `<span class="chip" data-signin-source="${esc(src)}" title="这次签到 / 每日积分的来源">${esc(label)}</span>`;
+}
+
+// CodeArts 等余额回读带 total / used / points(剩余) / expiring(当日到期额度，次日过期) 的账单口径：
+// 只在 detail 里真有这些字段时显示，别的平台不显示空行；数字最多两位小数。
+function checkinBalanceSummary(detail) {
+  const d = detail || {};
+  const num = v => (v === null || v === undefined || v === '' || typeof v === 'boolean' || !Number.isFinite(Number(v))) ? null : Number(v);
+  const fmt = v => String(Math.round(v * 100) / 100);
+  const total = num(d.total), used = num(d.used), remain = num(d.points), expiring = num(d.expiring);
+  if (total === null && used === null && expiring === null) return '';
+  const parts = [];
+  if (remain !== null) parts.push(`<span>剩余 <b>${fmt(remain)}</b></span>`);
+  if (total !== null) parts.push(`<span>总额 <b>${fmt(total)}</b></span>`);
+  if (used !== null) parts.push(`<span>已用 <b>${fmt(used)}</b></span>`);
+  if (expiring !== null) parts.push(`<span title="当日到期额度：平台返回的 package_credit_expiring_amount（签到所得当日额度次日过期）">当日到期额度 <b>${fmt(expiring)}</b></span>`);
+  if (d.expire_at) parts.push(`<span>到期 <b>${esc(d.expire_at)}</b></span>`);
+  return `<div class="ck-balance-note">${parts.join('<span class="sep">·</span>')}</div>`;
+}
+

@@ -16,6 +16,14 @@ function xhxStatusTag(status) {
   return tag(tone, label);
 }
 
+// 打卡天数口径：platform_checkin 是平台侧累计打卡天数（社区日历 / 资产真值），叫「累计打卡」；
+// 没同步过社区记录才退回本机每日积分连续天数（local_daily_points），叫「本机连续打卡」，不冒充平台累计。
+function xhxStreakLabel(a) {
+  const n = a.streak_days || 0;
+  if (a.streak_source === 'platform_checkin') return `累计打卡 ${n} 天`;
+  return `本机连续打卡 ${n} 天`;
+}
+
 function xhxTaskRows(tasks, accountId) {
   return (tasks || []).map(t => {
     const detail = t.detail || {};
@@ -60,7 +68,7 @@ async function pageXhxTasks() {
     ? `<div class="qt-accts">${accounts.map(a => `<span class="qt-acct">
         <b data-i18n-skip>${esc(a.alias)}</b>
         ${tag(a.status === 'active' ? 'ok' : 'gray', a.status === 'active' ? '启用中' : '未启用')}
-        <span class="hint">今日 +${a.today_points || 0} · 余额 ${a.balance ?? '—'} · 累计打卡 ${a.streak_days || 0} 天</span>
+        <span class="hint">今日 +${a.today_points || 0} · 余额 ${a.balance ?? '—'} · ${xhxStreakLabel(a)}</span>
         <button class="btn sm" data-act="xhx-run" data-id="${a.id}">立即执行</button>
       </span>`).join('')}</div>`
     : emptyBlock('还没有办公小浣熊账号', 'user');
@@ -92,7 +100,7 @@ async function pageXhxTasks() {
     return `<div class="card xhx-acct">
       <div class="card-h">
         <span class="card-title" data-i18n-skip>${esc(a.alias)}</span>
-        <span class="card-hint">今日 +${a.today_points || 0} 积分 · 余额 ${a.balance ?? '—'} · 累计打卡 ${a.streak_days || 0} 天 · 最近 ${a.last_run ? fmtDT(a.last_run) : '—'}</span>
+        <span class="card-hint">今日 +${a.today_points || 0} 积分 · 余额 ${a.balance ?? '—'} · ${xhxStreakLabel(a)} · 最近 ${a.last_run ? fmtDT(a.last_run) : '—'}</span>
         <button class="btn sm" data-act="xhx-run" data-id="${a.id}">立即执行</button>
       </div>
       <div class="card-b">

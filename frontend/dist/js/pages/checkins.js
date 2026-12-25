@@ -13,7 +13,7 @@ let _ckLastToday = '';
 const _ckCache = new Map();   // 日期 -> {at, data}
 const CK_CACHE_MS = 10000;
 const CK_CHANNEL = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击',
-  browser: '浏览器', mock: '演示', none: '通道不可用' };
+  browser: '浏览器', mock: '演示', platform_client: '平台客户端', none: '通道不可用' };
 const CK_STATE_KEYS = ['failed', 'success', 'already', 'no_activity', 'not_run'];
 const CK_STATE_NAME = { success: '签到成功', already: '已签', failed: '未成功',
   no_activity: '无活动', not_run: '未参与' };
@@ -72,7 +72,7 @@ function ckFilter(rows) {
     const hay = [x.username, x.username ? '@' + x.username : '', x.alias, x.platform, x.platform_name,
       '#' + x.account_id, x.result, x.code,
       x.message, (x.failed || []).join(' '), x.group_name, (x.tags || []).join(' '),
-      CK_CHANNEL[x.channel] || ''].join(' ').toLowerCase();
+      CK_CHANNEL[x.channel] || '', signinSourceLabel(x.detail)].join(' ').toLowerCase();
     return hay.includes(q);
   });
 }
@@ -104,9 +104,9 @@ function ckRawChips(x) {
 function ckChannelChip(x) {
   if (!x.has_record) return '<span class="chip ck-muted-chip">—</span>';
   if (!x.channel) {
-    return `<span class="chip ck-muted-chip" title="这条记录写入时还没有采集通道">未记录</span>`;
+    return `<span class="chip ck-muted-chip" title="这条记录写入时还没有采集通道">未记录</span>` + signinSourceChip(x.detail);
   }
-  return `<span class="chip">${esc(CK_CHANNEL[x.channel] || x.channel)}</span>`;
+  return `<span class="chip">${esc(CK_CHANNEL[x.channel] || x.channel)}</span>` + signinSourceChip(x.detail);
 }
 function ckFacts(x) {
   if (!x.has_record) {
@@ -115,10 +115,12 @@ function ckFacts(x) {
   const gain = Number(x.gained_points) || 0;
   const delta = Number(x.delta) || 0;
   const streak = Number(x.streak_days) || 0;
-  const streakSource = x.streak_source === 'local'
-    ? `<span class="chip ck-muted-chip" title="按本机签到记录推算">本机统计</span>`
-    : (x.streak_source === 'reported'
-      ? `<span class="chip ck-muted-chip" title="平台上报的连签天数">平台上报</span>` : '');
+  const streakSource = x.streak_source === 'platform_checkin'
+    ? `<span class="chip ck-muted-chip" title="平台侧累计打卡天数">平台累计</span>`
+    : (x.streak_source === 'local' || x.streak_source === 'local_daily_points'
+      ? `<span class="chip ck-muted-chip" title="按本机签到记录推算">本机统计</span>`
+      : (x.streak_source === 'reported'
+        ? `<span class="chip ck-muted-chip" title="平台上报的连签天数">平台上报</span>` : ''));
   const deltaCls = delta > 0 ? 'pos' : delta < 0 ? 'neg' : 'muted';
   const attempts = Number(x.attempts) || 0;
   return `<div class="ck-facts">
@@ -129,7 +131,7 @@ function ckFacts(x) {
         <span class="ck-delta ${deltaCls}">${ckSigned(delta)}</span></div></div>
     <div class="ck-fact"><span class="ck-fact-label">通道</span>
       <div class="ck-fact-value">${ckChannelChip(x)}</div></div>
-    <div class="ck-fact"><span class="ck-fact-label">连签天数</span>
+    <div class="ck-fact"><span class="ck-fact-label">${streakLabel(x.streak_source, '连签天数')}</span>
       <div class="ck-fact-value">${ckN(streak)} 天 ${streakSource}</div></div>
     <div class="ck-fact"><span class="ck-fact-label">尝试次数</span>
       <div class="ck-fact-value${attempts > 1 ? ' ck-attempts-multi' : ''}">× ${ckN(attempts || 1)}</div></div>
@@ -160,7 +162,8 @@ function ckDetails(x) {
   const fields = [
     ['username', x.username || '—'], ['alias', x.alias || '—'],
     ['record_id', x.record_id], ['result', x.result], ['code', x.code || '—'],
-    ['channel', x.channel || '—'], ['attempts', x.attempts],
+    ['channel', x.channel || '—'], ['source', (x.detail && x.detail.source) || '—'],
+    ['source_label', (x.detail && x.detail.source_label) || '—'], ['attempts', x.attempts],
     ['started_at', x.started_at || '—'], ['finished_at', x.finished_at || '—'],
     ['streak_days', x.streak_days], ['streak_source', x.streak_source || '—'],
     ['retry_after', x.retry_after], ['checkin_after', x.checkin_after || '—'],
