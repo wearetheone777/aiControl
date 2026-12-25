@@ -1,5 +1,7 @@
 # 前端口径展示对齐 + i18n 补齐 实施计划（2026-12-25）
 
+> 编号：F165。
+
 ## 前置
 - 工作树：`.worktrees/feat-fe-docs-panel-copy-20261225`（分支 `feat/fe-docs-panel-copy-20261225`），已 reset 到 dev HEAD `c3d6317` 并保留上一轮未提交草稿；旧草稿临时脚本 `.check_*.py` / `.scan_i18n.py` 不提交并清理。
 - 红线：不改 `backend/app/**`、`backend/app/api/accounts.py`、`backend/app/services/export_service.py`；只提交本地，不 push。

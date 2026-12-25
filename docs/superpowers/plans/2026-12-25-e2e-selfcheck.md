@@ -1,5 +1,7 @@
 # 跨接口口径自检 Implementation Plan
 
+> 编号：F158（自检脚本）/ F159（契约回归）。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 新增只读跨接口口径自检脚本与 pytest 契约回归，把已修复口径锁成护栏、把仍存在的口径差固化为 xfail 并汇报。

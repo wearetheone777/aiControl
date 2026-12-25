@@ -1,5 +1,7 @@
 # 前端口径展示对齐 + i18n 补齐设计（2026-12-25）
 
+> 编号：F165（前端口径展示三处对齐 + i18n + 契约测试）。
+
 范围：`frontend/dist/js/**`、`docs/**`、`backend/tests/**`（新增契约测试）。不改 `backend/app/**`，不动 `api/accounts.py` / `services/export_service.py`。
 
 ## 1. 小浣熊打卡天数口径：累计打卡 ≠ 连续

@@ -1,5 +1,7 @@
 # aiControl 跨接口口径自检与契约回归设计（2026-12-25）
 
+> 编号：F158（只读自检脚本 `scripts/selfcheck.py`）/ F159（契约回归 `backend/tests/test_e2e_contracts.py`）。
+
 ## 1. 目标
 
 在不修改既有实现、不重启 8123 服务的前提下，新增：

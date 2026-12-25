@@ -1,5 +1,7 @@
 # 适配器与 API 契约健壮性迭代 实施计划
 
+> 编号：F160–F164（原自标编号撞号已重排，逐条对照见设计稿 E1/E2/E4/E5/E6；旧→新映射见 docs/ITERATION.md 第九十二轮）。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans（本任务由主控内联执行，逐任务勾选）。
 
 **Goal:** 修复 5 个适配器/API 契约健壮性缺陷（业务码字符串容错、Loomy 信封口径、模板地址请求期异常、批量签到 ids 校验、badazi 业务码口径统一），每个条目配回归测试。
@@ -31,7 +33,7 @@
 - [ ] **Step 2: 跑测试确认失败**（已确认 RED：`{"code":"0"}`、`{"code":"00"}` 判 False）
 - [ ] **Step 3: 最小实现**（已实现：`Reply.business_ok` 归一化零值口径）
 - [ ] **Step 4: 跑测试确认通过**（已确认 GREEN：9 passed）
-- [ ] **Step 5: 提交**（已提交：`fix(adapters): business_ok 认字符串业务码 0（F150）`）
+- [ ] **Step 5: 提交**（已提交：`fix(adapters): business_ok 认字符串业务码 0（F160）`）
 
 ## Task 2: E2 Loomy `_call` 信封判定与 `_invites_call` 一致
 
@@ -47,7 +49,7 @@
 - [ ] **Step 2: 跑测试确认失败**（已确认 RED：`_call` 要求 `success is True`，`{"code":"0"}` 返回 error）
 - [ ] **Step 3: 最小实现**（已实现：`_call` 成功判定与 `_invites_call` 同口径，`success:false` / 非 JSON 仍失败）
 - [ ] **Step 4: 跑测试确认通过**（已确认 GREEN：10 passed；既有 `test_loomy.py` 仅剩既有环境失败 `test_loomy_is_registered_with_checkin_and_balance`）
-- [ ] **Step 5: 提交**（已提交：`fix(adapters): loomy _call 信封判定与 _invites_call 同口径（F151）`）
+- [ ] **Step 5: 提交**（已提交：`fix(adapters): loomy _call 信封判定与 _invites_call 同口径（F161）`）
 
 ## Task 3: E4 `GenericAdapter._step` 请求期 `check_url` 异常兜底
 
@@ -101,7 +103,7 @@ Expected: PASS。
 
 ```bash
 git add backend/app/adapters/generic.py backend/tests/test_adapter_contract.py
-git commit -m "fix(adapters): 通用模板请求期地址校验异常兜底（F153）"
+git commit -m "fix(adapters): 通用模板请求期地址校验异常兜底（F162）"
 ```
 
 ## Task 4: E5 `/api/checkins/run-stream` 的 ids 元素校验
@@ -170,7 +172,7 @@ Expected: PASS。
 
 ```bash
 git add backend/app/api/checkins.py backend/tests/test_adapter_contract.py
-git commit -m "fix(api): 批量签到流式接口 ids 元素校验（F154）"
+git commit -m "fix(api): 批量签到流式接口 ids 元素校验（F163）"
 ```
 
 ## Task 5: E6 `badazi._succeeded` 业务码口径与 `Reply.business_ok` 统一
@@ -223,7 +225,7 @@ Expected: PASS。
 
 ```bash
 git add backend/app/adapters/badazi.py backend/tests/test_adapter_contract.py
-git commit -m "fix(adapters): badazi _succeeded 复用 business_ok 零值口径（F155）"
+git commit -m "fix(adapters): badazi _succeeded 复用 business_ok 零值口径（F164）"
 ```
 
 ---
@@ -232,5 +234,5 @@ git commit -m "fix(adapters): badazi _succeeded 复用 business_ok 零值口径�
 
 - [ ] 跑受影响主题测试：`python -m pytest tests/test_adapter_contract.py tests/test_adapters.py tests/test_loomy.py tests/test_checkin_stream.py tests/test_custom.py tests/test_badazi*.py -q`
 - [ ] 跑全量：`python -m pytest tests -q`（预期仅 `tests/test_deploy_template.py::test_install_script_syntax_and_wiring` 环境性失败；`tests/test_loomy.py::test_loomy_is_registered_with_checkin_and_balance` 为既有环境失败，基线提交上同样失败）
-- [ ] `docs/FEATURE-BACKLOG.md` 登记 F150–F155（若该文件正被他人改动冲突，则只在汇报中给出待登记条目，不强改）
+- [ ] `docs/FEATURE-BACKLOG.md` 登记 F160–F164（若该文件正被他人改动冲突，则只在汇报中给出待登记条目，不强改）
 - [ ] 将 `feat/adapter-contract-robustness-20261225` 合回本地 `dev`（fast-forward 优先；冲突手工解并说明），只提交本地不 push
