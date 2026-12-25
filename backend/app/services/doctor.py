@@ -24,7 +24,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from .. import config, db, security
 from ..channels import evidence
 from ..gateway import config as gateway_config
-from . import host, notifier
+from . import checkin_service as cs, host, notifier
 
 MIN_FREE_BYTES = 200 * 1024 * 1024
 SCREENSHOT_WARN_BYTES = 500 * 1024 * 1024
@@ -258,21 +258,40 @@ def _tasks(checks: list[dict]) -> None:
                             + ("等" if len(waiting) > 3 else ""),
                             "确认服务持续运行；补跑时间写在数据库里，重启后不会丢"))
     try:
-        active = int(db.scalar("SELECT COUNT(*) FROM accounts WHERE status = 'active'") or 0)
-        # 分子必须与分母同一个集合：以前只按 checkin_date 数，回收站（软删除）账号当天签过到，
-        # 就会打出「2/1 个活跃账号今天已有结论」这种自相矛盾的读数，也把已删账号的历史算成今天的覆盖率。
-        # 用 IN 子查询而不是 JOIN：外侧仍是单表，owner 作用域改写不会因为多表列名歧义出问题。
-        done = int(db.scalar(
-            "SELECT COUNT(DISTINCT account_id) FROM checkin_records WHERE checkin_date = ? "
-            "AND result IN ('ok', 'already', 'inactive') "
-            "AND account_id IN (SELECT id FROM accounts WHERE status = 'active')",
-            (config.today().isoformat(),)) or 0)
-    except Exception:
-        active = done = 0
+        # 分子与分母严格是同一人群（同一批 status='active' 账号）：
+        # 1) 先取出分母账号集合（单表查询，无子查询——db_scope.rewrite 禁止子查询，
+        #    旧写法在 multi 普通用户 owner_scope 下抛 ValueError 被吞掉，导致 today 项消失）；
+        # 2) 再取当天全部签到记录，只在分母集合内匹配，并排除换凭据前的过期失败（与看板同口径）。
+        accounts = db.all("SELECT id, credential_issued_at FROM accounts WHERE status = 'active'")
+        active = len(accounts)
+        acct_by_id = {row["id"]: row for row in accounts}
+        done_ids: set = set()
+        if accounts:
+            for rec in db.all("SELECT account_id, result, finished_at FROM checkin_records WHERE checkin_date = ?",
+                              (config.today().isoformat(),)):
+                aid = rec["account_id"]
+                if aid not in acct_by_id or aid in done_ids:
+                    continue
+                if cs.stale_failure(acct_by_id[aid], rec):
+                    continue
+                # 当天已跑出真实结论（ok / already / inactive / unsupported / failed / cooldown 等）都算已有结论；
+                # 「无签到接口（unsupported）」也是明确结论，不能漏掉，否则与看板「无活动 / 已出结论」口径不一致。
+                if rec["result"]:
+                    done_ids.add(aid)
+        done = len(done_ids)
+    except Exception as exc:
+        checks.append(_item("today", "warn", "今日签到",
+                            f"今日签到数据读取失败：{type(exc).__name__}",
+                            f"{exc}"[:200] + "；请检查数据库连接与 checkin_records / accounts 表结构"))
+        return
     if active:
         checks.append(_item("today", "ok" if done else "warn", "今日签到",
                             f"{done}/{active} 个活跃账号今天已有结论" if done else f"{active} 个活跃账号今天还没有结论",
-                            "" if done else "如果任务还没到点可以忽略；到点后仍为空，检查任务是否启用"))
+                            ("口径：分母与分子都是同一批 status='active' 活跃账号；分子是今天已有有效签到结论的人数"
+                             "（含成功/已签/无活动/不支持签到/失败冷却等当天结论，不含换凭据前的过期失败与回收站账号）。"
+                             + ("" if done == active else "未出结论的活跃账号如任务还没到点可忽略，到点后仍无结论请检查任务是否启用"))
+                            if done else
+                            "口径：分母为 status='active' 活跃账号；如果任务还没到点可以忽略；到点后仍为空，检查任务是否启用"))
 
 
 def _gateway(checks: list[dict]) -> None:
@@ -613,7 +632,7 @@ def _next_steps(facts: dict) -> list[dict]:
         else:
             shown = targets[:5]
             accounts = " ".join(f"--account {item['id']}" for item in shown)
-            note = "预期退出码 0 = 每个账号都解析成功；某个账号歧义 / 不存在时为 1。"
+            note = "预期退出码 0 = 每个账号都解析成功；某个账号歧义 / 不存在或 --owner 不合法时为 4（参数错）；回收站账号未带 --include-deleted 时为 1。"
             if len(targets) > len(shown):
                 note += "另有 %d 个无主账号，逐表核对后再逐个加 --account 参数。" % (len(targets) - len(shown))
             if live and parked:

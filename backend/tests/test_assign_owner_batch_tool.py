@@ -341,7 +341,7 @@ def test_cli_json_shape_and_ambiguity_exit_code(capsys):
     owner_id = _user()
 
     code = cli.main(["assign-owner", "--account", "工作", "--owner", str(owner_id), "--json"])
-    assert code == 1                       # 前缀命中两个：报歧义，不猜
+    assert code == cli.EXIT_INVALID_ARG == 4    # 前缀命中两个：账号引用写错/歧义属参数错，返回 4
     payload = json.loads(capsys.readouterr().out)
     assert payload["skipped"] == "ambiguous_account"
     assert {item["id"] for item in payload["candidates"]} == {first, second}

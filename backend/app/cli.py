@@ -42,18 +42,25 @@ EXIT_OK = db.EXIT_OK                    # 该做的都做了，或压根没有�
 EXIT_SKIPPED = db.EXIT_SKIPPED          # 有「该处理却没处理」的行（账号仍无主 / 账号已删 / 处于 owner 作用域）
 EXIT_MISSING_DB = db.EXIT_MISSING_DB    # 库文件不存在（不建空库）
 EXIT_FAILED = db.EXIT_FAILED            # 至少一步整批失败（异常回滚，数据一行没动）
+# assign-owner 专用：参数错 / 用法错（0/1/2/3 语义不变；backfill-legacy 不使用 4）
+EXIT_INVALID_ARG = 4
 _EXIT_TEXT = {
     EXIT_OK: "没有需要处理的行，或全部处理完成",
     EXIT_SKIPPED: "有该处理却没处理的行（账号仍无主 / 账号已删 / 处于 owner 作用域）",
     EXIT_MISSING_DB: "库文件不存在（没有建空库）",
     EXIT_FAILED: "有步骤整批失败（异常回滚，数据一行没动）",
+    EXIT_INVALID_ARG: "参数错：命令参数不合法或账号/目标引用无法解析（先修正命令再重试）",
 }
+# --json 输出随附的退出码含义表（脚本自描述，不必翻 --help）
+EXIT_CODES_MAP = {str(code): text for code, text in _EXIT_TEXT.items()}
 # --help 与文档共用这一份文案：改这里就是改对外契约
-EXIT_CODES_HELP = """退出码（脚本可判，backfill-legacy 与 assign-owner 同一套）：
+EXIT_CODES_HELP = """退出码（脚本可判；backfill-legacy 用 0/1/2/3，assign-owner 另用 4 表示参数错）：
   0  没有需要处理的行，或全部处理完成
   1  有该处理却没处理的行：账号仍无主 / 账号已删 / 处于 owner 作用域（部分成功也算 1，脚本应重跑或先修归属）
   2  库文件不存在（不会顺手建空库；用 AICTRL_DATA_DIR 指向正确的数据目录）
   3  有步骤整批失败（异常回滚，数据一行没动）：--json 里 skipped="failed" 并带 error
+  4  assign-owner 参数错：--owner 非整数或 <=0 / 缺必需参数 / 未知参数 / --account 为空 /
+     账号引用不存在或前缀歧义 / 目标用户 ID 不存在（先修正命令；审计里逐账号 detail.exit_code 仍为 0-3）
 设计：docs/superpowers/specs/2026-12-26-cli-exit-and-count-design.md
 用法手册：docs/MULTI-SWITCH-RUNBOOK.md 第 10 节"""
 
@@ -162,13 +169,26 @@ def _backfill_exit_code(results: dict) -> int:
     return max(codes) if codes else EXIT_OK
 
 
-def _assign_owner_exit_code(results: list) -> int:
-    """与 _backfill_exit_code 同一套码：failed → 3，其余 skipped（歧义 / 无账号 / 无用户…）→ 1。
+# 参数错（命令级退出码 4）：账号/目标引用本身不合法，脚本应先修命令；
+# 注意 skipped 字符串值保持原样（no_account / ambiguous_account / no_user / global_owner），只改命令级退出码映射。
+_ASSIGN_ARG_ERROR_SKIPS = frozenset(("no_account", "ambiguous_account", "no_user", "global_owner",
+                                     "invalid_argument", "invalid_account_ref"))
 
-    历史口径是「任何 skipped → 1」，本批保留（既有脚本与测试都按它）；只把「整批失败」从 1 里拆出来，
-    让「失败」和「有东西没处理」在脚本侧可区分。
+
+def _assign_item_exit_code(item: dict) -> int:
+    """单个账号在 assign-owner 命令层的码：参数错 → 4；其余沿用 db.owner_assign_exit_code 的 0/1/2/3。"""
+    if str(item.get("skipped") or "") in _ASSIGN_ARG_ERROR_SKIPS:
+        return EXIT_INVALID_ARG
+    return db.owner_assign_exit_code(item)
+
+
+def _assign_owner_exit_code(results: list) -> int:
+    """命令级退出码取各账号最严重值（4 > 3 > 2 > 1 > 0）。
+
+    参数错（4）优先报出（命令本身需要修正）；整批失败 3、缺库 2、业务性跳过 1 与 0 语义不变。
+    审计里逐账号 detail.exit_code 仍是 db.owner_assign_exit_code 的 0/1/2/3（库层单一事实源不动）。
     """
-    codes = [db.owner_assign_exit_code(item) for item in results]
+    codes = [_assign_item_exit_code(item) for item in results]
     return max(codes) if codes else EXIT_OK
 
 
@@ -223,12 +243,12 @@ def _assign_owner_code_hint(results: list, code: int, applied: bool) -> str:
     只看审计里的 0 又会以为整批都成功。这件事以前只写在 runbook 10.3，CLI 使用者还得去翻手册。
     只陈述事实：dry-run 不写审计，所以「加 --apply 后」才是将来的形态。
     """
-    codes = [db.owner_assign_exit_code(item) for item in results]
-    spread = "、".join(f"码 {value} 的 {codes.count(value)} 个" for value in (3, 2, 1, 0) if value in codes)
-    audit = ("改动过的账号各一条 account_owner_assign，每条 detail.exit_code 是它自己的码"
+    codes = [_assign_item_exit_code(item) for item in results]
+    spread = "、".join(f"码 {value} 的 {codes.count(value)} 个" for value in (4, 3, 2, 1, 0) if value in codes)
+    audit = ("改动过的账号各一条 account_owner_assign，每条 detail.exit_code 是它自己的码（0-3）"
              if applied else
-             "加 --apply 后，改动过的账号各一条 account_owner_assign，每条 detail.exit_code 是它自己的码")
-    return (f"本次共 {len(results)} 个账号：{spread}；命令级退出码取最严重值（3 > 2 > 1 > 0），所以是 {code}。"
+             "加 --apply 后，改动过的账号各一条 account_owner_assign，每条 detail.exit_code 是它自己的码（0-3）")
+    return (f"本次共 {len(results)} 个账号：{spread}；命令级退出码取最严重值（4 > 3 > 2 > 1 > 0），所以是 {code}。"
             f"审计按账号分开记：{audit}——不要用命令级 {code} 反推每个账号的结果。")
 
 
@@ -244,29 +264,44 @@ def cmd_assign_owner(args) -> int:
         print(f"找不到数据库：{config.DB_PATH}\n用 AICTRL_DATA_DIR 指向要处理的数据目录。")
         return EXIT_MISSING_DB
     results = []
+    invalid_owner = args.owner is None or int(args.owner) <= 0
     for ref in args.account:
-        matches = db.find_accounts(ref)
+        text = str(ref if ref is not None else "").strip()
+        if not text:
+            item = db.assign_owner_result(args.apply)
+            item.update({"account_ref": str(ref), "skipped": "invalid_account_ref",
+                         "error": "--account 不能为空（需要账号 ID / 别名 / 别名前缀）"})
+            results.append(item)
+            continue
+        if invalid_owner:
+            item = db.assign_owner_result(args.apply)
+            item.update({"account_ref": text, "skipped": "global_owner",
+                         "error": f"--owner 必须是正整数用户 ID（收到 {args.owner!r}）"})
+            results.append(item)
+            continue
+        matches = db.find_accounts(text)
         if not matches:
             item = db.assign_owner_result(args.apply)
-            item.update({"account_ref": str(ref), "skipped": "no_account",
-                         "error": f"找不到账号：{ref}（可用 ID / 别名 / 别名前缀）"})
+            item.update({"account_ref": text, "skipped": "no_account",
+                         "error": f"找不到账号：{text}（可用 ID / 别名 / 别名前缀）"})
             results.append(item)
             continue
         if len(matches) > 1:
             item = db.assign_owner_result(args.apply)
-            item.update({"account_ref": str(ref), "skipped": "ambiguous_account",
+            item.update({"account_ref": text, "skipped": "ambiguous_account",
                          "candidates": matches,
-                         "error": f"{ref} 命中 {len(matches)} 个账号，请写全 ID"})
+                         "error": f"{text} 命中 {len(matches)} 个账号，请写全 ID"})
             results.append(item)
             continue
         result = db.assign_account_owner(matches[0]["id"], args.owner, apply=args.apply,
                                         include_deleted=args.include_deleted)
-        result["account_ref"] = str(ref)
+        result["account_ref"] = text
         results.append(result)
 
     code = _assign_owner_exit_code(results)
     if args.json:
-        out = {"apply": bool(args.apply), "exit_code": code, "results": results}
+        out = {"apply": bool(args.apply), "exit_code": code, "exit_code_meaning": _EXIT_TEXT.get(code, ""),
+               "exit_codes": EXIT_CODES_MAP, "results": results}
         if len(results) == 1:
             out.update(results[0])      # 单账号时把结论摊平，脚本不用多剥一层
         emit(out)
@@ -411,13 +446,30 @@ def cmd_names(args) -> int:
     return 0
 
 
+class _CliArgumentError(Exception):
+    """argparse 参数错（不直接 SystemExit）：由 main() 按子命令决定退出码。"""
+
+    def __init__(self, message: str, usage: str = ""):
+        super().__init__(message)
+        self.message = message
+        self.usage = usage
+
+
+class _CliParser(argparse.ArgumentParser):
+    """把 argparse 的参数错转成异常：assign-owner 要返回专用退出码 4，其余子命令保持 SystemExit(2)。"""
+
+    def error(self, message):
+        raise _CliArgumentError(message, self.format_usage())
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):     # Windows 控制台默认 GBK，统一成 UTF-8 免得中文报错
         try:
             stream.reconfigure(encoding="utf-8")
         except (AttributeError, ValueError):
             pass
-    parser = argparse.ArgumentParser(prog="python -m app.cli", description="aiControl 命令行：导入登录态、签到")
+    argv_list = list(sys.argv[1:] if argv is None else argv)
+    parser = _CliParser(prog="python -m app.cli", description="aiControl 命令行：导入登录态、签到")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("scan", help="列出本机可导入的登录态")
     p.add_argument("platform", choices=local.PLATFORMS)
@@ -475,7 +527,22 @@ def main(argv=None) -> int:
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_names)
 
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv_list)
+    except _CliArgumentError as exc:
+        if "assign-owner" in argv_list:
+            if "--json" in argv_list:
+                emit({"apply": "--apply" in argv_list, "exit_code": EXIT_INVALID_ARG,
+                      "exit_code_meaning": _EXIT_TEXT[EXIT_INVALID_ARG],
+                      "exit_codes": EXIT_CODES_MAP,
+                      "error_kind": "invalid_argument", "error": exc.message})
+            else:
+                sys.stderr.write(exc.usage or "")
+                sys.stderr.write(f"参数错：{exc.message}\n{EXIT_CODES_HELP}\n")
+            return EXIT_INVALID_ARG
+        sys.stderr.write(exc.usage or "")
+        sys.stderr.write(f"{parser.prog}: error: {exc.message}\n")
+        raise SystemExit(2) from None
     # 预检与可选回填的 dry-run 必须纯读：init_db() 会跑 migrate（写库 / 可能回填）
     if args.command not in ("preflight-multi", "backfill-legacy", "assign-owner"):
         db.init_db()

@@ -232,9 +232,14 @@ def test_doctor_next_step_reports_same_batch_without_sending_user_to_preflight()
 
 # ── 条目 2：多账号 assign-owner 的码差异提示 ─────────────────────────────────
 def test_assign_owner_multi_account_prints_code_split(capsys):
+    """多账号码分布提示：用业务性跳过（回收站账号未带 --include-deleted，码 1）+ 正常账号（码 0）锁文案。
+    账号引用写错（不存在/歧义）自本批起是参数错码 4，不再用「不存在的号」制造码 1。"""
     owner_id = _user()
     first = _account(0, "甲账号")
-    code = cli.main(["assign-owner", "--account", str(first), "--account", "不存在的号",
+    trashed = _insert("accounts", {"platform": "demo", "alias": "回收站账号", "status": "deleted",
+                                   "created_at": db.now(), "credential_ref": "", "owner_id": 0,
+                                   "deleted_at": db.now(), "deleted_prev_status": "active"})
+    code = cli.main(["assign-owner", "--account", str(first), "--account", str(trashed),
                      "--owner", str(owner_id)])
     out = capsys.readouterr().out
 
@@ -247,7 +252,10 @@ def test_assign_owner_multi_account_prints_code_split(capsys):
 def test_assign_owner_multi_account_apply_wording(capsys):
     owner_id = _user()
     first = _account(0, "甲账号")
-    code = cli.main(["assign-owner", "--account", str(first), "--account", "不存在的号",
+    trashed = _insert("accounts", {"platform": "demo", "alias": "回收站账号", "status": "deleted",
+                                   "created_at": db.now(), "credential_ref": "", "owner_id": 0,
+                                   "deleted_at": db.now(), "deleted_prev_status": "active"})
+    code = cli.main(["assign-owner", "--account", str(first), "--account", str(trashed),
                      "--owner", str(owner_id), "--apply"])
     out = capsys.readouterr().out
 
@@ -264,14 +272,17 @@ def test_assign_owner_single_account_keeps_output_quiet(capsys):
 
 
 def test_assign_owner_json_structure_unchanged(capsys):
+    """--json 顶层自本批起按契约新增 exit_codes / exit_code_meaning（标注退出码 4），
+    其余既有键（apply / exit_code / results）与单账号摊平结构不变；results 项不加新键。"""
     owner_id = _user()
     first = _account(0, "甲账号")
     code = cli.main(["assign-owner", "--account", str(first), "--account", "不存在的号",
                      "--owner", str(owner_id), "--json"])
     payload = json.loads(capsys.readouterr().out)
 
-    assert code == cli.EXIT_SKIPPED
-    assert set(payload) == {"apply", "exit_code", "results"}
+    assert code == cli.EXIT_INVALID_ARG == 4     # 账号引用不存在属参数错
+    assert set(payload) == {"apply", "exit_code", "exit_code_meaning", "exit_codes", "results"}
+    assert "4" in payload["exit_codes"]
     base = set(db.assign_owner_result(False))
     for item in payload["results"]:
         assert set(item) - base == {"account_ref"}

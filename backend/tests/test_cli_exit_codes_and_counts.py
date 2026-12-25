@@ -169,7 +169,7 @@ def test_assign_owner_exit_codes_aligned_with_backfill(monkeypatch, capsys):
     assert cli.main(["assign-owner", "--account", str(first), "--owner", str(owner_id)]) == cli.EXIT_OK
     capsys.readouterr()
 
-    assert cli.main(["assign-owner", "--account", "工作", "--owner", str(owner_id), "--json"]) == cli.EXIT_SKIPPED
+    assert cli.main(["assign-owner", "--account", "工作", "--owner", str(owner_id), "--json"]) == cli.EXIT_INVALID_ARG
     capsys.readouterr()
 
     def boom(*_args, **_kwargs):

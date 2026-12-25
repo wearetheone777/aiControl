@@ -13,6 +13,10 @@
 概览数字由逐账号行现算，分类之和等于覆盖账号数；账本净增取 point_ledgers 当天 change 合计（与 /api/dashboard 同口径）。
 失败原因原文取 detail_json.message（缺失时回落到 detail_json.failed 第一条），并原样带回 detail 供展开诊断；
 通道列是空串时回落到 detail.channel（早期客户端通道写在 detail 里），仍为空由前端显示「未记录」。
+
+余额口径：无签到接口（result=unsupported）或本次明确无成功写请求的行，签到后余额沿用签到前读数，
+points_after_basis="unchanged"、delta=0，并附 points_change_kind="unchanged" / points_change_label="余额未变"；
+正常前后差值行 points_change_kind="delta"（"积分变动"），余额取不到的行为 "unknown"（"余额未知"）。
 """
 from __future__ import annotations
 
@@ -26,6 +30,9 @@ from . import checkin_service as cs
 
 NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry")
 SUMMARY_STATES = ("success", "already", "failed", "no_activity", "not_run")
+# 明确不可能发出签到写请求、且结果码不属于「写请求已发出但结果未知」的结果：余额不会因本次动作改变
+NO_WRITE_RESULTS = ("unsupported", "inactive", "no_entry", "cooldown", "device_rejected",
+                    "restricted", "channel_blocked")
 
 
 def parse_day(value: str | None) -> date:
@@ -120,6 +127,38 @@ def _balance_api_snapshots(day: str) -> dict:
     return {int(row["account_id"]): {"balance": row["balance"], "ts": row["ts"]} for row in rows}
 
 
+def _points_after_of(detail: dict, before, after, result: str, code: str = "") -> tuple[int | None, str]:
+    """看板口径的签到后余额与 basis（在 cs.points_after_of 之上补齐「无写请求 → unchanged」）。
+
+    规则：
+      · result == "unsupported"（且未声明 writes > 0）：适配器没有签到接口或本通道只读，本次零写请求，
+        一律按签到前读数显示 unchanged——不受老记录 basis='' 或新记录 points_after_known=False 干扰。
+      · 其它明确无写请求的结果（inactive / cooldown / …，排除 code=write_result_unknown）：
+        cs.points_after_of 判成未知时同样沿用签到前读数；若返回 basis=''（老记录 before=0 等边界）补成 unchanged。
+      · ok / already 等正常路径完全沿用 cs.points_after_of 的判定，不改写真值或真未知。
+    """
+    after_value, basis = cs.points_after_of(detail, before, after, result)
+    no_write = result == "unsupported" or (result in NO_WRITE_RESULTS and code != "write_result_unknown")
+    try:
+        writes = int((detail or {}).get("writes") or 0) if isinstance(detail, dict) else 0
+    except (TypeError, ValueError):
+        writes = 0
+    has_writes = writes > 0
+    if no_write and not has_writes and result != "already":
+        # already 保留 cs.points_after_of 原逻辑（平台已签过、本次无新写请求，但老记录占位 0 仍按未知处理）
+        return int(before or 0), "unchanged"
+    return after_value, basis
+
+
+def _change_meta(after_value: int | None, after_basis: str) -> tuple[str, str]:
+    """给看板 / 调用方一个直接的展示口径：余额未变（unchanged）/ 积分变动（delta）/ 余额未知（unknown）。"""
+    if after_value is None or after_basis == "unknown":
+        return "unknown", "余额未知"
+    if after_basis == "unchanged":
+        return "unchanged", "余额未变"
+    return "delta", "积分变动"
+
+
 def _item(account, rec, fallback: dict | None = None) -> dict:
     if not isinstance(account, dict):
         account = dict(account)
@@ -141,6 +180,7 @@ def _item(account, rec, fallback: dict | None = None) -> dict:
             "code": "", "message": "", "failed": [], "detail": {}, "channel": "",
             "gained_points": 0, "points_before": None, "points_after": None, "delta": None,
             "points_known": False, "points_after_basis": "", "points_note": "",
+            "points_change_kind": "", "points_change_label": "",
             "streak_days": 0, "streak_source": "", "attempts": 0,
             "started_at": None, "finished_at": None, "retry_after": 0, "retry_at": None,
             "retry_seconds": 0, "state_kind": "", "state_text": "", "checkin_after": None,
@@ -158,7 +198,7 @@ def _item(account, rec, fallback: dict | None = None) -> dict:
     before = int(rec["points_before"] or 0)
     after = int(rec["points_after"] or 0)
     # 「签到后余额」：平台没给时为 None，不当 0；delta 只在前后都已知时算
-    after_value, after_basis = cs.points_after_of(detail, before, after, result)
+    after_value, after_basis = _points_after_of(detail, before, after, result, code)
     note = ""
     if after_value is None and result in ("ok", "already") and isinstance(fallback, dict):
         # 记录未知、但这天余额接口读到过真值（例如先点了「刷新余额」）：显示平台真值并注明读数时刻
@@ -172,6 +212,7 @@ def _item(account, rec, fallback: dict | None = None) -> dict:
             note = f"签到记录写入时没取到余额；此处是 {stamp[11:16] or '当天'} 平台实时余额接口的读数"
     if after_value is None:
         note = cs.points_after_note(detail)
+    change_kind, change_label = _change_meta(after_value, after_basis)
     return {
         **base, "record_id": rec["id"], "has_record": True, "state": state_of(result),
         "result": result, "code": code,
@@ -182,6 +223,7 @@ def _item(account, rec, fallback: dict | None = None) -> dict:
         "delta": (after_value - before) if after_value is not None else None,
         "points_known": after_value is not None, "points_after_basis": after_basis,
         "points_note": note,
+        "points_change_kind": change_kind, "points_change_label": change_label,
         "streak_days": int(rec["streak_days"] or 0),
         "streak_source": str(detail.get("streak_source") or ""),
         "attempts": int(rec["attempts"] or 1),

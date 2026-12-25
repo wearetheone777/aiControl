@@ -13,7 +13,7 @@
 | `python -m app.cli doctor` | 环境自检，`数据迁移` 一项会报「全部归属表合计还有多少 0 号行」 | — | 只读检查（但会跑 `init_db()` 补齐老库缺列） |
 
 > 两个写命令（`assign-owner` / `backfill-legacy`）的退出码是脚本契约——`0` 完成 / `1` 有该处理却没处理的行 /
-> `2` 缺库 / `3` 整批失败——口径见第 10 节，`--help` 的 epilog 里也是同一份文案。
+> `2` 缺库 / `3` 整批失败 / `4` `assign-owner` 参数错——口径见第 10 节，`--help` 的 epilog 里也是同一份文案。
 >
 > 本文所有数字都来自 **2026-12-25 线上库的只读副本**（`aicontrol.db` 1,036,288 字节 + `-wal` 3,485,552 字节）
 > 在隔离目录里实跑，**线上库一行未动**。你的库数字会不同，但「该看到什么形状」是同一套。
@@ -393,15 +393,22 @@ python -m app.cli doctor                             # ⑦ 看「数据迁移」
 
 ### 10.1 退出码
 
-`backfill-legacy` 与 `assign-owner` 共用一套码（`--help` 的 epilog 是同一份文案；改这一节之前先改实现里的
-`cli.EXIT_CODES_HELP`，两边是同一份契约）：
+`backfill-legacy` 与 `assign-owner` 共用 `0/1/2/3` 四个码；**`assign-owner` 另用 `4` 表示参数错 / 用法错**
+（`backfill-legacy` 不使用 `4`）。`--help` 的 epilog 是同一份文案；改这一节之前先改实现里的
+`cli.EXIT_CODES_HELP`，两边是同一份契约：
 
 | 码 | 含义 | `backfill-legacy` 何时出现 | `assign-owner` 何时出现 |
 |---|---|---|---|
 | `0` | 没有需要处理的行，或全部处理完成 | 无失败，且没有 `no_owner` / `no_account` 行、没有 `owner_scope` | 没有任何 `skipped` |
-| `1` | 有「该处理却没处理」的行 | 有 `no_owner` / `no_account`（账号仍无主 / 账号已删），或整步 `owner_scope`；**部分成功也算 1** | 任一账号 `skipped`（歧义 / 无账号 / 无目标用户 / 回收站未带 `--include-deleted` …） |
+| `1` | 有「该处理却没处理」的行 | 有 `no_owner` / `no_account`（账号仍无主 / 账号已删），或整步 `owner_scope`；**部分成功也算 1** | 业务性跳过：回收站账号未带 `--include-deleted`（`deleted_account`）、处于 owner 作用域（`owner_scope`） |
 | `2` | 库文件不存在 | `AICTRL_DATA_DIR` 指错、库还没建；**不会顺手建空库** | 同左 |
 | `3` | 有步骤整批失败（异常回滚，数据一行没动） | 任一表 `skipped="failed"`（`--json` 里带 `error`，审计里是 `legacy_*_backfill_failed`） | 任一账号 `skipped="failed"`（审计 `account_owner_assign_failed`） |
+| `4` | **参数错 / 用法错**（仅 `assign-owner`） | 不适用 | `--owner` 非整数或 `<=0`（`global_owner`）、缺必需参数、未知参数、`--account` 为空（`invalid_account_ref`）、账号引用不存在（`no_account`）或前缀歧义（`ambiguous_account`）、目标用户 ID 不存在（`no_user`）。`--json` 时参数解析失败也输出合法 JSON（`error_kind="invalid_argument"`、`exit_code=4`、`exit_codes` 全表） |
+
+多账号混合时命令级退出码取最严重值：`4 > 3 > 2 > 1 > 0`（有参数错先报 4，提示先修正命令；
+其它可解析账号照常输出结果）。审计里逐账号 `detail.exit_code` 仍是 `db.owner_assign_exit_code` 的 `0-3`
+（库层单一事实源不变），所以多账号文本末尾的「码 N 的 X 个」与审计码分布按 4/3/2/1/0 展开、
+并注明审计侧为 0-3。`--json` 顶层自本批起带 `exit_code_meaning` 与 `exit_codes`（0-4 含义表）两个纯加法键。
 
 两条**不算阻断**、只报数的情形（否则线上库每次合法运行都会返回 1，脚本反而失去判据）：
 
