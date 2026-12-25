@@ -618,6 +618,31 @@ def migrate() -> list[str]:
         with tx() as t:
             t.execute("UPDATE lotteries SET owner_id = 0 WHERE owner_id != 0")
         applied.append("lotteries.owner_global")
+    # 遗留归属收口：multi 下 owner_id = 0 的 gateway_keys 既没有属主也没有出路——面板看不出归属缺失
+    # （keys.public() 不带 owner 字段），网关入口 server._owner_of() 一律 403 missing_owner，用户重试
+    # 也永远好不了；而 owner_id = 0 本身不带任何属主线索（表里没有 created_by / 账号外键，导出也不带 owner）。
+    # 口径：归给「id 最小的启用管理员」——与 initialize() 把老数据回填给第一位管理员的既有口径同构，
+    # 这些 Key 立刻恢复可用，管理员能在面板看到并接管。只改 owner_id：不碰 key_hash、不删行。
+    # 幂等：迁移后该表 owner_id = 0 归零，下次进来直接 no-op。
+    # 可回退：同一事务里写一条 audit_logs（detail 带被迁移的 id 列表与目标 owner），
+    # 回退即 UPDATE gateway_keys SET owner_id = 0 WHERE id IN (detail.ids)。
+    # 跳过条件：single 模式（0 是唯一合法归属）、库里没有启用管理员（不能把无主 Key 塞给普通用户）、
+    # 以及调用时正处于 owner 作用域内（tx() 的连接代理会给 UPDATE 补 owner 条件，可能静默改 0 行）。
+    if ("users" in tables and "gateway_keys" in tables and config.AUTH_MODE == "multi"
+            and not _scope_active()):
+        admin = c.execute("SELECT id, username FROM users WHERE role = 'admin' AND disabled = 0 "
+                          "ORDER BY id LIMIT 1").fetchone()
+        orphan_ids = [int(row["id"]) for row in
+                      c.execute("SELECT id FROM gateway_keys WHERE owner_id = 0 ORDER BY id")]
+        if admin and orphan_ids:
+            target = int(admin["id"])
+            with tx() as t:
+                t.execute("UPDATE gateway_keys SET owner_id = ? WHERE owner_id = 0", (target,))
+                t.execute("INSERT INTO audit_logs (ts, user_id, username, action, detail, ip) "
+                          "VALUES (?, ?, ?, ?, ?, ?)",
+                          (now(), target, str(admin["username"] or ""), "gateway_keys_owner_adopt_admin",
+                           json.dumps({"to_owner": target, "ids": orphan_ids, "count": len(orphan_ids)}), ""))
+            applied.append(f"gateway_keys.owner_adopt_admin:{len(orphan_ids)}")
     if "notifications" in tables:
         c.execute("CREATE INDEX IF NOT EXISTS ix_notifications_dedup ON notifications(dedup_key)")
     if "balance_snapshots" in tables:
