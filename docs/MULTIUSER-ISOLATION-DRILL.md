@@ -427,5 +427,6 @@ python tools/verify_multiuser_isolation.py --git-ref 8d783b3 --backend docker   
 用长期没删的 `backend/tests/.testdata` 跑则是 1 failed / 3024 passed / 5 xfailed，失败的是
 `test_multiuser.py::test_admin_user_errors_are_status_codes`，和隔离无关：`reset_data()` 只 `DELETE` 各表、不重置 `sqlite_sequence`，
 `users.id` 是 `AUTOINCREMENT`，这个库里管理员的 id 一路涨到恰好 9999，用例里写死的「删 9999 → 404」撞上「不能删除自己」的 422。
-该用例单跑通过、全新库全绿，序列已经越过 9999，本地不会再撞。想根治可以让那条用例取一个撞不上的 id，或在 `reset_data()` 里重置序列——
-两者都超出本轮范围，没有动。
+该用例单跑通过、全新库全绿，序列已经越过 9999，本地不会再撞。**第三轮已根治**（回归 `backend/tests/test_reset_data_sequence.py`，先红后绿）：
+`reset_data()` 现在连 `sqlite_sequence` 里各业务表的自增计数一起清，清库后新行和全新库一样从 1 开始编号；
+那条用例的断言没有动。

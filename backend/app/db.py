@@ -1626,6 +1626,15 @@ def reset_data() -> None:
     with tx() as c:
         for table in TABLES:
             c.execute(f"DELETE FROM {table}")
+        # 自增计数一起归零：AUTOINCREMENT 的计数存在 sqlite_sequence 里，只 DELETE 行它不会清，
+        # 反复跑下来 users.id 一路累积；清库后新行理应和全新库一样从 1 开始编号。
+        # 这两句是清库自身的维护语句，直接走原连接，不经 owner 作用域改写。
+        # sqlite_sequence 在建出第一张 AUTOINCREMENT 表时才有，库还没建表就不动它。
+        raw = conn()
+        has_sequence = raw.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").fetchone()
+        if has_sequence:
+            raw.execute(f"DELETE FROM sqlite_sequence WHERE name IN ({','.join('?' * len(TABLES))})", tuple(TABLES))
 
 
 # 原生 INSERT 的 write_owner 注入（条目：write_owner 对原生 SQL 是空操作）。
