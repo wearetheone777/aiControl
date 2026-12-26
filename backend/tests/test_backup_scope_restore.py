@@ -166,8 +166,11 @@ def test_include_credentials_false_still_carries_history_without_credentials():
     assert payload["accounts"][0]["credential"] == ""
     for table in HISTORY:
         assert len(payload[table]) == int(db.scalar(f"SELECT COUNT(*) FROM {table}"))
-    raw = json.dumps(envelope, ensure_ascii=False)
-    assert "t-1" not in raw
+    # 校验明文凭据不出现在任何解密后的敏感字段里（不对 Fernet 随机 base64 密文做子串匹配，
+    # 随机密文有约 1% 概率天然包含 "t-1" 造成假阳性失败）
+    cred_values = [a.get("credential") or "" for a in payload["accounts"]]
+    assert all("t-1" not in v for v in cred_values)
+    assert not any(isinstance(v, str) and "t-1" in v for v in (payload.get("settings") or {}).values())
 
 
 def test_replace_restore_overwrites_local_history_with_backup_rows():

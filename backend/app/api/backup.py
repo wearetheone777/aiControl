@@ -51,6 +51,7 @@ def export_backup(request, body: dict):
     return {"ok": True, "message": f"已导出：账号 {summary['accounts']} 个、设置 {summary['settings']} 项、"
                                    f"自定义平台 {summary['custom_platforms']} 个、网关 Key {summary['gateway_keys']} 个、"
                                    f"模型路由 {summary['gateway_routes']} 条"
+                                   + f"；历史与任务记录 {summary.get('history_total', 0)} 条（v2）"
                                    + (f"；{unreadable} 个账号的凭据在本机解不开（数据目录换过机器？），"
                                       "还原后要重新填写" if unreadable else ""),
             "data": {"file": envelope, "filename": backup_service.filename()}}

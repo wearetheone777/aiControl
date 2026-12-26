@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -446,6 +447,65 @@ def cmd_names(args) -> int:
     return 0
 
 
+def _backup_passphrase(args) -> str:
+    pw = getattr(args, "passphrase", None)
+    if pw is None or pw == "":
+        pw = os.environ.get("AICTRL_BACKUP_PASSPHRASE", "")
+    if not pw:
+        raise ValueError("请通过 --passphrase 或环境变量 AICTRL_BACKUP_PASSPHRASE 提供备份口令")
+    return str(pw)
+
+
+def cmd_backup_export(args) -> int:
+    """导出 v2 口令加密备份到指定文件（含账号、设置、网关与历史/任务表及 sha256 清单）。"""
+    from .services import backup_service
+    try:
+        pw = _backup_passphrase(args)
+        envelope = backup_service.export(pw, include_credentials=not args.no_credentials)
+        out_path = Path(args.output).expanduser().resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8")
+        size = out_path.stat().st_size
+    except (backup_service.BackupError, ValueError, OSError) as e:
+        if args.json:
+            emit({"ok": False, "error": str(e)})
+        else:
+            sys.stderr.write(f"备份导出失败：{e}\n")
+        return 1
+    info = {"ok": True, "path": str(out_path), "size": size, "version": envelope["version"],
+            "tables": envelope.get("tables"), "summary": envelope.get("summary")}
+    if args.json:
+        emit(info)
+    else:
+        print(f"已导出 v{info['version']} 备份：{info['path']}（{size} 字节）")
+    return 0
+
+
+def cmd_backup_import(args) -> int:
+    """从备份文件还原（先校验 manifest → replace 前自动写安全快照 → 单事务执行）。"""
+    from .services import backup_service
+    try:
+        pw = _backup_passphrase(args)
+        path = Path(args.file).expanduser().resolve()
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+        summary = backup_service.import_backup(envelope, pw, args.mode)
+    except (backup_service.BackupError, ValueError, OSError) as e:
+        if args.json:
+            emit({"ok": False, "error": str(e), "mode": args.mode})
+        else:
+            sys.stderr.write(f"备份还原失败：{e}\n")
+        return 1
+    out = dict(summary)
+    out["ok"] = bool(summary.get("ok", True))
+    if args.json:
+        emit(out)
+    else:
+        print(out.get("message") or "还原完成")
+        if summary.get("pre_restore_snapshot"):
+            print(f"还原前安全快照：{summary['pre_restore_snapshot']}")
+    return 0
+
+
 class _CliArgumentError(Exception):
     """argparse 参数错（不直接 SystemExit）：由 main() 按子命令决定退出码。"""
 
@@ -526,6 +586,18 @@ def main(argv=None) -> int:
     p.add_argument("--platform", default="", help="只刷新某个平台（默认全部）")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_names)
+    p = sub.add_parser("backup-export", help="导出 v2 口令加密完整备份（含历史与任务）到文件")
+    p.add_argument("--output", required=True, help="备份文件保存路径（.json）")
+    p.add_argument("--passphrase", default=None, help="备份口令（也可设环境变量 AICTRL_BACKUP_PASSPHRASE）")
+    p.add_argument("--no-credentials", action="store_true", help="不导出账号凭据与通知密钥")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(fn=cmd_backup_export)
+    p = sub.add_parser("backup-import", help="还原备份文件（校验 manifest，replace 前自动写安全快照）")
+    p.add_argument("--file", required=True, help="备份文件路径（.json）")
+    p.add_argument("--passphrase", default=None, help="备份口令（也可设环境变量 AICTRL_BACKUP_PASSPHRASE）")
+    p.add_argument("--mode", choices=("merge", "replace"), default="merge", help="merge 只补缺失（默认）/ replace 覆盖备份携带表")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(fn=cmd_backup_import)
 
     try:
         args = parser.parse_args(argv_list)

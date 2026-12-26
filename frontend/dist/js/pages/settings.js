@@ -651,8 +651,9 @@ async function loadSyncFiles() {
 
 function backupCard() {
   return `<div class="card">
-    <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台 + 网关 Key / 模型路由</span></div>
+    <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台 + 网关 Key / 模型路由</span> <span class="chip mono">v2 · SHA-256</span></div>
     <div class="card-b">
+      <p class="hint"><span>签到记录</span> + <span>任务</span> <span class="mono">· v2 · 8+1 tables · zlib · SHA-256</span></p>
       ${AUTH.mode === 'multi' && !isAdmin() ? '' : autoBackupBox()}   // 定时自动备份仅管理员可用
       ${AUTH.mode === 'multi' && !isAdmin() ? '' : syncBox()}      // 云端同步仅管理员可用
       <div class="section-h"><span>口令备份（跨机器搬运）</span></div>
@@ -667,6 +668,7 @@ function backupCard() {
         <label class="check"><input type="radio" name="bk-mode" value="merge" checked><span><b>只补本机没有的</b><small>同名账号、已有设置、同一把网关 Key 保留本机版本</small></span></label>
         <label class="check"><input type="radio" name="bk-mode" value="replace"><span><b>覆盖还原</b><small>先清空本机账号、设置、自定义平台与网关 Key</small></span></label>
       </div>
+      <p class="hint"><span>覆盖还原</span> <span class="mono">→</span> <span>历史快照</span> <span class="mono">auto-safety-* × 20 · atomic tx · v1 keep uncarried</span></p>
       <div id="bk-preview"></div>
       <div class="form-foot"><span class="hint" id="bk-file-hint">${_backupFile ? '已选文件：' + esc(_backupFile.name || '备份文件') : '还没选文件。'}</span>
         <span style="display:flex;gap:8px"><button class="btn" data-act="preview-backup">先看内容</button>
@@ -747,7 +749,14 @@ function backupSummary(info) {
   const credNote = info.includes_credentials === false
     ? '不含凭据'
     : `含凭据${info.accounts_with_credentials ? '（' + info.accounts_with_credentials + ' 个）' : ''}`;
+  const verNote = info.legacy_format
+    ? 'v1 · legacy (keep history)'
+    : 'v2 · manifest' + (info.manifest_verified ? ' · SHA-256 OK' : '');
+  const histHtml = info.history_included && info.history_tables
+    ? `<p class="hint mono">tables: ${Object.entries(info.history_tables).map(([k, n]) => esc(k) + '=' + n).join(' · ')}</p>`
+    : (info.history_note ? `<p class="hint">${esc(info.history_note)}</p>` : '');
   return `<div class="backup-nums">
+    <span>格式<b class="sm">${esc(verNote)}</b><small>v${esc(String(info.version ?? ''))}</small></span>
     <span>账号<b>${info.accounts}</b><small>新增 ${info.accounts_new} · 同名 ${info.accounts_same} · ${credNote}</small></span>
     <span>设置<b>${info.settings}</b><small>本机没有的 ${info.settings_new}</small></span>
     <span>自定义平台<b>${info.custom_platforms}</b><small>新增 ${info.custom_platforms_new}</small></span>
@@ -755,7 +764,7 @@ function backupSummary(info) {
     <span>池成员<b>${info.pool_members ?? 0}</b><small>子 Key 的账号白名单 · 对不上账号 ${info.pool_members_unmatched ?? 0}</small></span>
     <span>导出时间<b class="sm">${esc((info.created_at || '').slice(0, 16).replace('T', ' ')) || '—'}</b>
       <small>${info.missing_platforms.length ? '缺平台：' + info.missing_platforms.join('、') : '平台齐全'}</small></span>
-  </div>${info.includes_credentials === false ? `<p class="hint">${Icon('alert', 14)} 这份备份不含账号凭据（也没有通知密钥）：还原后这些账号要重新填写凭据。${info.gateway_keys ? '网关 Key 按禁用状态还原，确认无误后在网关页逐个重新启用。' : ''}</p>` : ''}${info.pool_members_unmatched ? `<p class="hint">${Icon('alert', 14)} 有 ${info.pool_members_unmatched} 条 Key 的账号白名单在备份里对不上账号（账号不在备份里，或缺平台 / 别名），还原时会跳过这几条。</p>` : ''}${info.unreadable_credentials ? `<p class="hint">${Icon('alert', 14)} 有 ${info.unreadable_credentials} 个账号的凭据在导出的机器上就解不开（多半是数据目录换过机器、没带上 .secret.key），还原后这些账号要重新填写凭据。</p>` : ''}`;
+  </div>${info.includes_credentials === false ? `<p class="hint">${Icon('alert', 14)} 这份备份不含账号凭据（也没有通知密钥）：还原后这些账号要重新填写凭据。${info.gateway_keys ? '网关 Key 按禁用状态还原，确认无误后在网关页逐个重新启用。' : ''}</p>` : ''}${info.pool_members_unmatched ? `<p class="hint">${Icon('alert', 14)} 有 ${info.pool_members_unmatched} 条 Key 的账号白名单在备份里对不上账号（账号不在备份里，或缺平台 / 别名），还原时会跳过这几条。</p>` : ''}${info.unreadable_credentials ? `<p class="hint">${Icon('alert', 14)} 有 ${info.unreadable_credentials} 个账号的凭据在导出的机器上就解不开（多半是数据目录换过机器、没带上 .secret.key），还原后这些账号要重新填写凭据。</p>` : ''}` + histHtml;
 }
 
 // ---------------------------------------------------------------- 桌面能力（通道层）

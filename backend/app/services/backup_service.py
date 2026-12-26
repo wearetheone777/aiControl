@@ -20,6 +20,7 @@ summary 里的 source_owners / owner_note 用来把「这份备份原属谁」�
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -95,6 +96,17 @@ HISTORY_TABLES = (
 )
 HISTORY_TABLE_NAMES = tuple(spec["name"] for spec in HISTORY_TABLES)
 HISTORY_TABLE_BY_NAME = {spec["name"]: spec for spec in HISTORY_TABLES}
+
+# 既定口径：v2 必须完整迁移的 8 张历史/任务表（HISTORY_TABLES 额外兼容既有 qoder_rotations）。
+REQUIRED_V2_TABLES = (
+    "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots",
+    "balance_samples", "action_records", "tasks", "task_runs",
+)
+# v2 正式导出的表清单：5 张配置/凭据/网关 Key 表 + 9 张历史表
+EXPORT_TABLES = ("accounts", "proxies", "settings", "custom_platforms", "gateway_keys") + HISTORY_TABLE_NAMES
+# manifest 覆盖 EXPORT_TABLES 全部表，外加字典形态的 gateway_settings（按 JSON 规范化字节做 sha256）
+_MANIFEST_ORDER = ["accounts", "proxies", "settings", "custom_platforms", "gateway_keys",
+                   *HISTORY_TABLE_NAMES, "gateway_settings"]
 
 
 class BackupError(ValueError):
@@ -282,6 +294,87 @@ def _carried_history(payload: dict) -> tuple[str, ...]:
     return tuple(name for name in HISTORY_TABLE_NAMES if name in payload)
 
 
+def _canonical_bytes(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _sha256_of(value) -> str:
+    return hashlib.sha256(_canonical_bytes(value)).hexdigest()
+
+
+def _entry_count(value) -> int:
+    return len(value) if isinstance(value, (list, dict)) else 0
+
+
+def _build_manifest(payload: dict) -> dict:
+    sections = {k: payload.get(k) if payload.get(k) is not None else ({} if k == "gateway_settings" else [])
+                for k in _MANIFEST_ORDER}
+    return {
+        "algorithm": "sha256",
+        "counts": {k: _entry_count(v) for k, v in sections.items()},
+        "sha256": {k: _sha256_of(v) for k, v in sections.items()},
+    }
+
+
+def _validate_manifest(payload: dict, manifest: dict, envelope_tables=None) -> list[str]:
+    """严格校验 v2 manifest：算法、键集合、行数与每段 sha256 全部匹配，返回已核对段名。"""
+    if not isinstance(manifest, dict) or manifest.get("algorithm") != "sha256":
+        raise BackupError("备份清单不完整或校验算法不认识（manifest.algorithm 必须是 sha256）")
+    counts, digests = manifest.get("counts"), manifest.get("sha256")
+    if not isinstance(counts, dict) or not isinstance(digests, dict):
+        raise BackupError("备份清单不完整：缺少 counts 或 sha256")
+    expected_keys = set(_MANIFEST_ORDER)
+    if set(counts) != expected_keys or set(digests) != expected_keys:
+        missing = sorted(expected_keys - set(counts) | expected_keys - set(digests))
+        raise BackupError("备份清单不完整：清单表项不齐（" + "、".join(missing[:6]) + "）")
+    for table in REQUIRED_V2_TABLES:
+        if table not in payload or not isinstance(payload[table], list):
+            raise BackupError(f"备份缺少 v2 必需表 {table}")
+    for key in _MANIFEST_ORDER:
+        value = payload.get(key)
+        if key in ("settings", "gateway_settings"):
+            value = {} if value is None else value
+            if not isinstance(value, dict):
+                raise BackupError(f"备份清单校验失败：{key} 类型不正确")
+        else:
+            if value is None and key not in payload:
+                raise BackupError(f"备份缺少清单声明的表 {key}")
+            value = value or []
+            if not isinstance(value, list):
+                raise BackupError(f"备份清单校验失败：{key} 类型不正确")
+        if (isinstance(counts[key], bool) or not isinstance(counts[key], int)
+                or counts[key] != len(value)):
+            raise BackupError(f"备份校验失败：{key} 行数与清单不符（清单 {counts[key]} / 实际 {len(value)}）")
+        digest = digests[key]
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or _sha256_of(value) != digest:
+            raise BackupError(f"备份校验失败：{key} 的 sha256 不匹配（内容已损坏或被篡改）")
+    if envelope_tables is not None:
+        if not isinstance(envelope_tables, list) or any(not isinstance(t, str) for t in envelope_tables):
+            raise BackupError("备份表清单 tables 格式不正确")
+        for t in REQUIRED_V2_TABLES:
+            if t not in envelope_tables:
+                raise BackupError(f"备份表清单 tables 缺少 {t}")
+    return list(_MANIFEST_ORDER)
+
+
+def _validate_envelope_manifest(envelope: dict, payload: dict) -> bool:
+    """信封顶层带 manifest 的正式备份在解密后强校验；返回是否执行了 manifest 校验。
+
+    顶层 manifest / tables 是权威清单（正式导出与自动备份必写）；若有人解出 payload 改行后
+    重新封成不带顶层 manifest 的裸信封，则按无 manifest 路径做结构校验并标 manifest_verified=False。
+    """
+    manifest = envelope.get("manifest")
+    if manifest is None:
+        return False
+    if "manifest" in payload and payload["manifest"] != manifest:
+        raise BackupError("备份清单校验失败：负载内嵌 manifest 与信封 manifest 不一致")
+    if "tables" in payload and isinstance(payload["tables"], list) and envelope.get("tables") is not None:
+        if payload["tables"] != envelope.get("tables"):
+            raise BackupError("备份表清单校验失败：负载内嵌 tables 与信封 tables 不一致")
+    _validate_manifest(payload, manifest, envelope.get("tables"))
+    return True
+
+
 def _pack(payload: dict) -> bytes:
     return zlib.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8"), 6)
 
@@ -366,14 +459,16 @@ def export(passphrase: str, include_credentials: bool = True) -> dict:
                "custom_platforms": _custom_rows(), "includes_credentials": bool(include_credentials),
                # F55：老备份没有这两项，导入时按空处理
                "gateway_keys": gateway_keys, "gateway_settings": gateway_settings,
-               "history_included": True,
+               "version": VERSION, "tables": list(EXPORT_TABLES), "history_included": True,
                "counts": {"accounts": len(accounts), "proxies": len(proxies),
                           **{name: len(rows) for name, rows in history.items()}},
                **history}
+    payload["manifest"] = _build_manifest(payload)
     token = Fernet(_derive(passphrase, salt, ITERATIONS)).encrypt(_pack(payload))
     return {"format": FORMAT, "version": VERSION, "created_at": db.now(),
             "kdf": {"name": "pbkdf2-sha256", "iterations": ITERATIONS, "salt": base64.b64encode(salt).decode()},
             "cipher": "fernet", "compression": COMPRESSION, "token": token.decode(),
+            "tables": list(EXPORT_TABLES), "manifest": payload["manifest"],
             "summary": {"accounts": len(accounts), "credentials": bool(include_credentials),
                         "proxies": len(proxies),
                         "settings": len(payload["settings"]),
@@ -388,10 +483,15 @@ def export(passphrase: str, include_credentials: bool = True) -> dict:
 
 def _envelope_version(envelope: dict) -> int:
     raw = envelope.get("version")
+    if isinstance(raw, bool) or raw is None:
+        raise BackupError(f"备份版本不认识：{raw}")
     try:
-        return int(raw or 0)
+        version = int(raw)
     except (TypeError, ValueError):
         raise BackupError(f"备份版本不认识：{raw}") from None
+    if isinstance(raw, str) and raw.strip() != str(version):
+        raise BackupError(f"备份版本不认识：{raw}")
+    return version
 
 
 def _decrypt(envelope: dict, passphrase: str) -> dict:
@@ -440,6 +540,25 @@ def _check_payload_shape(payload: dict) -> None:
     if gateway_settings is not None and not isinstance(gateway_settings, dict):
         raise BackupError("备份内容不完整：gateway_settings 不是对象")
     _validate_history_payload(payload)
+    if "version" in payload and payload["version"] not in (1, 2):
+        raise BackupError(f"备份内容版本不认识：{payload.get('version')}")
+
+
+def _check_envelope_and_payload(envelope: dict, payload: dict) -> tuple[int, bool]:
+    """解密后的整份校验：信封版本 vs payload.version、manifest（若有）与历史表结构。
+
+    返回 (信封版本, 是否已核对 manifest)。在写安全快照与清表之前调用。
+    """
+    if not isinstance(envelope, dict) or envelope.get("format") != FORMAT:
+        raise BackupError("这不是 aiControl 的备份文件")
+    version = _envelope_version(envelope)
+    if version not in SUPPORTED_VERSIONS:
+        raise BackupError(f"备份版本不认识：{envelope.get('version')}")
+    if "version" in payload and payload["version"] != version:
+        raise BackupError(f"备份版本与内容版本不一致（信封 {version} / 内容 {payload.get('version')}）")
+    manifest_ok = _validate_envelope_manifest(envelope, payload)
+    _check_payload_shape(payload)
+    return version, manifest_ok
 
 
 def _valid_setting_value(key: str, value):
@@ -477,15 +596,19 @@ def _valid_setting_value(key: str, value):
     return False, None
 
 
+def _carried_config_tables(payload: dict) -> list[str]:
+    return [k for k in ("accounts", "proxies", "settings", "custom_platforms", "gateway_keys") if k in payload]
+
+
 def preview(envelope: dict, passphrase: str) -> dict:
     """导入前看清备份里有什么、与本机差多少。只解密比对，不写任何表。"""
     from ..adapters import registry
 
     payload = _auto_payload(envelope) if isinstance(envelope, dict) and envelope.get("mode") == "local_key" \
         else _decrypt(envelope, passphrase)
-    _check_payload_shape(payload)
+    version, manifest_ok = _check_envelope_and_payload(envelope, payload)
     carried_history = _carried_history(payload)
-    legacy = not carried_history
+    legacy = version == 1 or not carried_history
     accounts = [a for a in payload["accounts"] if a.get("platform") and a.get("alias")]
     known = {(r["platform"], r["alias"]) for r in db.all("SELECT platform, alias FROM accounts")}
     local_platforms = {r["key"] for r in db.all("SELECT key FROM custom_platforms")} | set(registry.PLATFORMS)
@@ -506,7 +629,10 @@ def preview(envelope: dict, passphrase: str) -> dict:
         "pool_members": len(members),
         # 对不上备份里任何一个账号的白名单：还原时会跳过
         "pool_members_unmatched": sum(1 for old in members if old not in backup_ids),
-        "created_at": envelope.get("created_at"), "version": envelope.get("version"),
+        "created_at": envelope.get("created_at"), "version": version,
+        "tables": (list(envelope.get("tables")) if isinstance(envelope.get("tables"), list)
+                   else list(carried_history) if carried_history else _carried_config_tables(payload)),
+        "manifest_verified": manifest_ok,
         "accounts": len(accounts),
         "accounts_new": sum(1 for a in accounts if (a["platform"], str(a["alias"]).strip()) not in known),
         "accounts_same": sum(1 for a in accounts if (a["platform"], str(a["alias"]).strip()) in known),
@@ -617,7 +743,7 @@ def _preserved_owners(cleared: dict[str, int], target_owner: int) -> list[int]:
     return sorted(owners)
 
 
-def _clear(payload: dict, target_owner: int) -> tuple[set[int], dict[str, int]]:
+def _clear(payload: dict, target_owner: int, in_tx: bool = False) -> tuple[set[int], dict[str, int]]:
     """replace 模式：只清空本次 payload 实际携带的表 + 只清还原者自己的 owner 范围。
 
     - 未携带的表一条不删（旧格式备份保留本机历史）；
@@ -630,7 +756,8 @@ def _clear(payload: dict, target_owner: int) -> tuple[set[int], dict[str, int]]:
                               *HISTORY_TABLE_NAMES) if key in payload}
     protected = _protected_account_ids(carried)
     cleared: dict[str, int] = {}
-    with db.tx():
+    from contextlib import nullcontext
+    with (nullcontext() if in_tx else db.tx()):
         for table in CLEAR_ORDER:
             if table not in carried:
                 continue
@@ -645,29 +772,88 @@ def _clear(payload: dict, target_owner: int) -> tuple[set[int], dict[str, int]]:
 
 
 def _pre_restore_snapshot(summary: dict) -> None:
-    """replace 模式清空任何表之前，先写一份带 auto-safety- 前缀的本机密钥快照，作为回退点。
+    """replace 模式清表之前先写 auto-safety- 本机密钥快照；写失败抛 BackupError 中止还原，不动原库。
 
-    快照不进自动备份的份数 / 总大小清理（见 prune_backups），用户随时能用「导入还原」回到还原前状态。
-    快照写失败不阻断还原（仅把错误记进 summary，还原本身照常进行）。
+    快照不占普通自动备份的 keep / 总大小额度（见 prune_backups），但为避免无限覆盖还原撑满磁盘，
+    安全快照自身按 SAFETY_KEEP_MAX 份保留最近 N 份（默认 20）。
     """
     try:
         info = _write_safety_snapshot()
-        summary["pre_restore_snapshot"] = info["filename"]
-    except Exception as e:  # noqa: BLE001 - 快照失败不能阻断还原
+    except Exception as e:  # noqa: BLE001 - 任何写盘/加密失败都不得继续破坏性还原
         summary["pre_restore_snapshot"] = None
         summary["snapshot_error"] = str(e)
+        raise BackupError(f"还原前安全快照写入失败，已取消本次还原（原库未改动）：{e}") from None
+    summary["pre_restore_snapshot"] = info["filename"]
+    try:
+        prune_safety_snapshots(SAFETY_KEEP_MAX)
+    except Exception:  # noqa: BLE001 - 清理超量旧快照失败不影响本次已落盘的回退点
+        log.warning("清理超量安全快照失败", exc_info=True)
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def _restore_tx():
+    """还原专用单事务：直接在当前线程 SQLite 连接上 BEGIN IMMEDIATE。
+
+    不用 db.tx() 是因为 db.tx() 不可嵌套，而 _clear 内部还有事务块（in_tx=True 时跳过）；
+    其余 db.execute / db.insert / db.update 在 isolation_level=None 的连接上会直接加入当前事务，
+    任一未预期异常都会 rollback 整次还原，不留「清了一半」的库。
+    """
+    c = db.conn()
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        yield c
+    except BaseException:
+        c.rollback()
+        raise
+    c.commit()
 
 
 def import_backup(envelope: dict, passphrase: str, mode: str = "merge") -> dict:
-    """还原备份。mode=replace 先清空，mode=merge 只补本机没有的。"""
+    """还原备份：先解密与整份校验 →（replace 时）写安全快照 → 单事务覆盖/合并。
+
+    mode=replace 只覆盖备份携带的表，mode=merge 只补本机没有的；v1 备份绝不触碰未携带的历史表。
+    """
     if mode not in ("merge", "replace"):
         raise BackupError("mode 只能是 merge 或 replace")
     if isinstance(envelope, dict) and envelope.get("mode") == "local_key":
-        return _import_payload(_auto_payload(envelope), mode)
-    return _import_payload(_decrypt(envelope, passphrase), mode)
+        payload = _auto_payload(envelope)
+        version, manifest_ok = _envelope_version(envelope), _validate_envelope_manifest(envelope, payload)
+        _check_payload_shape(payload)
+    else:
+        payload = _decrypt(envelope, passphrase)
+        version, manifest_ok = _check_envelope_and_payload(envelope, payload)
+    snapshot_name = None
+    if mode == "replace":
+        # 安全快照必须在开启写事务前落盘：既避开写锁，又确保快照拍到的是提交态的原库
+        snap_summary = {}
+        _pre_restore_snapshot(snap_summary)
+        snapshot_name = snap_summary["pre_restore_snapshot"]
+    try:
+        with _restore_tx():
+            summary = _import_payload(payload, mode, version=version, manifest_verified=manifest_ok,
+                                      in_tx=True)
+            summary["pre_restore_snapshot"] = snapshot_name
+            return summary
+    except BackupError:
+        try:
+            custom_service.refresh()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    except Exception as e:  # noqa: BLE001 - 事务已回滚，转成可识别的 BackupError（API 422）
+        log.warning("备份还原失败已整体回滚：%s", e, exc_info=True)
+        try:
+            custom_service.refresh()
+        except Exception:  # noqa: BLE001
+            pass
+        raise BackupError(f"备份还原失败，已回滚且原库未改动：{e}") from None
 
 
-def _import_payload(payload: dict, mode: str) -> dict:
+def _import_payload(payload: dict, mode: str, version: int = 2, manifest_verified: bool = False,
+                    in_tx: bool = False) -> dict:
     _check_payload_shape(payload)
     summary = {"mode": mode, "accounts": 0, "accounts_skipped": 0, "proxies": 0, "proxies_skipped": 0,
                "settings": 0, "settings_skipped": 0,
@@ -679,7 +865,7 @@ def _import_payload(payload: dict, mode: str) -> dict:
                "pre_restore_snapshot": None,
                # 历史表还原计数；legacy_format = 旧格式备份（不带历史表，本机历史原样保留）
                "history": {name: 0 for name in HISTORY_TABLE_NAMES}, "history_skipped": 0,
-               "legacy_format": False,
+               "legacy_format": False, "backup_version": version, "manifest_verified": manifest_verified,
                # 备份里记录的源 owner（导出时的归属）与「原属别人」的提示；不参与归属改写
                "source_owners": [], "owner_note": "",
                # 还原后逐表行数核对结果
@@ -694,13 +880,13 @@ def _import_payload(payload: dict, mode: str) -> dict:
         log.info("备份还原归属改写：%s", summary["owner_note"])
     has_gateway = "gateway_keys" in payload or "gateway_settings" in payload
     carried_history = _carried_history(payload)
-    legacy = not carried_history
+    legacy = version == 1 or not carried_history
     summary["legacy_format"] = legacy
     preserved_account_ids: set[int] = set()
     cleared: dict[str, int] = {}
     if mode == "replace":
-        _pre_restore_snapshot(summary)
-        preserved_account_ids, cleared = _clear(payload, target_owner)
+        # 安全快照已在进入写事务前写好（见 import_backup），这里只执行同事务清表
+        preserved_account_ids, cleared = _clear(payload, target_owner, in_tx=in_tx)
     # 还原记录里的审计块：这次清了谁的、清了哪些表多少行、库里还留着哪些别的 owner。
     # 管理员 replace 曾经是「静默整机清库」，现在默认只清还原者自己那部分，且写清楚做了什么。
     summary["scope"] = {"mode": "owner" if config.AUTH_MODE == "multi" else "all", "owner": target_owner,
@@ -1008,6 +1194,86 @@ def _import_gateway(key_rows, settings_values, mode: str, id_map: dict, summary:
     _import_gateway_settings(settings_values, mode, summary)
 
 
+def _clean_gw_setting(key: str, value):
+    """网关设置单项纯校验（与 gateway.config.update 的规则一致），不自行开事务。"""
+    import ipaddress
+    from ..gateway import config as gw
+    if key not in gw.KEYS:
+        raise ValueError(f"不认识网关设置：{key}")
+    if key == "gateway_enabled":
+        if not isinstance(value, bool):
+            raise ValueError("gateway_enabled 必须是布尔值")
+        return value
+    if key == "gateway_strategy":
+        if value not in gw.STRATEGIES:
+            raise ValueError(f"gateway_strategy 不认识：{value}")
+        return value
+    if key == "gateway_pool_order":
+        if not isinstance(value, list):
+            raise ValueError("gateway_pool_order 要是数组")
+        pools = [str(p).strip().lower() for p in value if str(p).strip()]
+        if not pools:
+            raise ValueError("gateway_pool_order 不能为空")
+        return pools
+    if key == "gateway_model_routes":
+        if not isinstance(value, dict):
+            raise ValueError("gateway_model_routes 要是对象")
+        routes = {}
+        for model, target in value.items():
+            name = str(model).strip()
+            if not name or target is None:
+                continue
+            if isinstance(target, dict):
+                pool = str(target.get("pool") or "").strip().lower()
+                upstream = str(target.get("model") or "").strip()
+                caps = gw.clean_route_caps(target["caps"] if "caps" in target else target)
+                if not pool and not upstream and not caps:
+                    continue
+                if pool and pool not in gw.KNOWN_POOLS:
+                    raise ValueError(f"模型路由「{name}」的池不认识：{pool}")
+                routes[name] = ({"pool": pool} if pool else {}) | ({"model": upstream} if upstream else {}) | caps
+            else:
+                pool = str(target).strip().lower()
+                if not pool:
+                    continue
+                if pool not in gw.KNOWN_POOLS:
+                    raise ValueError(f"模型路由「{name}」的池不认识：{pool}")
+                routes[name] = pool
+        return routes
+    if key == "gateway_extra_headers":
+        return gw.clean_extra_headers(value)
+    if key == "gateway_cross_domain":
+        if value not in gw.CROSS_DOMAIN:
+            raise ValueError(f"gateway_cross_domain 不认识：{value}")
+        return value
+    if key == "gateway_reasoning_effort_default":
+        if not isinstance(value, str) or value.strip().lower() not in gw.REASONING_EFFORT_CHOICES:
+            raise ValueError("gateway_reasoning_effort_default 不合法")
+        return value.strip().lower()
+    if key in ("gateway_ip_allowlist", "gateway_ip_blacklist"):
+        if not isinstance(value, list):
+            raise ValueError(f"{key} 要是 IP / CIDR 字符串数组")
+        networks = []
+        for item in value:
+            text = str(item).strip()
+            if not text:
+                continue
+            try:
+                net = (str(ipaddress.ip_network(text, strict=False)) if "/" in text
+                       else str(ipaddress.ip_address(text)))
+            except ValueError:
+                raise ValueError(f"IP 不合法：{text}") from None
+            if net not in networks:
+                networks.append(net)
+        return networks
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
+        raise ValueError(f"{key} 要是整数")
+    low, high = gw.RANGES[key]
+    if not low <= int(value) <= high:
+        raise ValueError(f"{key} 超出范围")
+    return int(value)
+
+
 def _import_gateway_settings(settings_values, mode: str, summary: dict) -> None:
     from ..gateway import config as gw
     if not isinstance(settings_values, dict) or db.current_owner() is not None:
@@ -1020,10 +1286,13 @@ def _import_gateway_settings(settings_values, mode: str, summary: dict) -> None:
             summary["gateway_settings_skipped"] += 1
             continue
         try:
-            gw.update({key: value})      # 与面板保存同一套校验；备份里的值不合法就只跳过这一项
+            cleaned = _clean_gw_setting(key, value)   # 与 gw.update 同一套校验，但不自开事务（外层统一事务）
         except ValueError:
             summary["gateway_settings_skipped"] += 1
             continue
+        db.execute("INSERT INTO settings (owner_id, key, value, updated_at) VALUES (0, ?, ?, ?) "
+                   "ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                   (key, json.dumps(cleaned, ensure_ascii=False), db.now()))
         summary["gateway_settings"] += 1
         if key == "gateway_model_routes":
             summary["gateway_routes"] = len(value) if isinstance(value, dict) else 0
@@ -1045,6 +1314,8 @@ AUTO_KEEP_MAX = 60
 SAFETY_PREFIX = "auto-safety-"
 # 普通自动备份总大小上限（字节）：按份数保留后仍超过它就从最旧的普通自动备份开始删
 AUTO_TOTAL_BYTES_MAX = 512 * 1024 * 1024
+# 安全快照保留上限（份）：不占普通自动备份的 keep / 512MB 额度，同时防止无限覆盖还原把磁盘撑满
+SAFETY_KEEP_MAX = 20
 
 
 def backups_dir() -> Path:
@@ -1061,12 +1332,14 @@ def _auto_envelope() -> dict:
     history = _history_rows()
     payload = {"accounts": accounts, "proxies": proxies, "settings": _settings_rows(), "custom_platforms": _custom_rows(),
                "gateway_keys": gateway_keys, "gateway_settings": gateway_settings,
-               "history_included": True,
+               "version": VERSION, "tables": list(EXPORT_TABLES), "history_included": True,
                "counts": {"accounts": len(accounts), "proxies": len(proxies),
                           **{name: len(rows) for name, rows in history.items()}},
                **history}
+    payload["manifest"] = _build_manifest(payload)
     token = security.encrypt(base64.b64encode(_pack(payload)).decode("ascii"))
     return {"format": FORMAT, "version": VERSION, "created_at": db.now(), "mode": "local_key",
+            "tables": list(EXPORT_TABLES), "manifest": payload["manifest"],
             "kdf": {"name": "local-secret-key"}, "cipher": "fernet", "compression": COMPRESSION,
             "token": token,
             "summary": {"accounts": len(accounts), "settings": len(payload["settings"]),
@@ -1119,6 +1392,23 @@ def _write_safety_snapshot(now: str | None = None) -> dict:
     info = _write_auto_file(now, safety=True)
     removed = prune_backups(auto_keep(), AUTO_TOTAL_BYTES_MAX)
     return {"filename": info["filename"], "path": info["path"], "size": info["size"], "removed": removed}
+
+
+def prune_safety_snapshots(keep: int = SAFETY_KEEP_MAX) -> list[str]:
+    """只清理超出 keep 份的最旧安全快照（按文件名时间戳排序），不动最近 keep 份与普通自动备份。"""
+    folder = backups_dir()
+    if not folder.is_dir():
+        return []
+    files = sorted((p for p in folder.glob(f"{SAFETY_PREFIX}*.json") if p.is_file()),
+                   key=lambda p: p.name, reverse=True)
+    removed = []
+    for old in files[max(keep, 0):]:
+        try:
+            old.unlink()
+            removed.append(old.name)
+        except OSError:
+            pass
+    return removed
 
 
 def auto_keep() -> int:
@@ -1234,7 +1524,5 @@ def restore_auto(filename: str, mode: str = "replace") -> dict:
     if not isinstance(envelope, dict):
         raise BackupError("自动备份内容不是对象，文件可能已损坏")
     if envelope.get("mode") == "local_key":
-        payload = _auto_payload(envelope)
-        summary = _import_payload(payload, mode)
-        return summary
+        return import_backup(envelope, "", mode)
     raise BackupError("这份自动备份不是本机密钥加密的，请用口令导入")
