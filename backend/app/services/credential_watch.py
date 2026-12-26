@@ -11,10 +11,11 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from .. import config, db, security
 from ..adapters import registry
-from ..adapters.credentials import (jwt_exp, session_owner_allows_refresh, timestamp)
+from ..adapters.credentials import (jwt_exp, session_owner_allows_refresh, session_owner_markers, timestamp)
 
 DEFAULT_THRESHOLD_HOURS = 72.0
 MIN_THRESHOLD_HOURS = 1.0
@@ -27,6 +28,17 @@ _REFRESH_CAPABLE_PLATFORMS = frozenset({
 })
 
 _LABELS = {"expired": "已失效", "expiring_soon": "即将到期", "ok": "正常"}
+# 客户端托管型账号：令牌由客户端续，aiControl 只读同步（不代刷 refreshToken）
+_CLIENT_NAMES = {"minimax": "MiniMax Code 客户端"}
+
+
+def _renew_owner(cap: str) -> str:
+    """谁负责续期：机器可读，避免只靠文案判断（renewable 只表示「aiControl 能不能自动续」）。"""
+    if cap == "auto":
+        return "aiControl"
+    if cap in ("client_managed", "local_sync"):
+        return "client"
+    return "none"
 
 
 def _now(now: datetime | None = None) -> datetime:
@@ -122,6 +134,44 @@ def _pick_layers(cred: dict, *keys):
     return None, ""
 
 
+def _authfile_path(cred: dict) -> str:
+    """凭据里的客户端 auth 文件路径（顶层优先，其次 auth / account / extra 层）。"""
+    direct = cred.get("authFile")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    for name in ("auth", "account", "extra"):
+        section = cred.get(name)
+        if isinstance(section, dict):
+            value = section.get("authFile")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
+def _client_snapshot(platform: str, cred: dict) -> tuple[dict | None, float]:
+    """只读客户端 auth 文件，返回 (文件里的凭据快照, 文件 mtime)。
+
+    客户端托管型账号的真身令牌在客户端文件里（客户端一直轮换），库内那份只是上次同步的快照，
+    可能落后一整天。读不到文件时返回 (None, 0)，调用方必须降级到库内值并用「不确定」口径。
+    """
+    path = _authfile_path(cred)
+    if not path:
+        return None, 0.0
+    try:
+        target = Path(path)
+        if not target.is_file():
+            return None, 0.0
+        mtime = target.stat().st_mtime
+        if platform == "minimax":
+            from ..adapters import local
+            data = local.read_minimax(target)
+        else:
+            data = json.loads(target.read_text(encoding="utf-8", errors="ignore") or "{}")
+        return (data if isinstance(data, dict) and data else None), (mtime if isinstance(data, dict) and data else 0.0)
+    except Exception:
+        return None, 0.0
+
+
 def _extract_access_exp(cred: dict) -> tuple[float | None, str]:
     value, key = _pick_layers(cred, "expiresAtMs", "expiresAt", "expires_at", "expiration")
     ts = _parse_ts(value) if value is not None else 0.0
@@ -182,6 +232,12 @@ def renew_capability_for(a, cred: dict | None = None) -> tuple[str, str]:
         return "local_sync", "千问办公 token 由官方客户端续期，aiControl 不自动刷新 refreshToken"
     if platform not in _REFRESH_CAPABLE_PLATFORMS:
         return "unsupported", f"{registry.platform_name(platform)}不支持凭据自动续期"
+    markers = session_owner_markers(cred)
+    if markers.get("authFile"):
+        client = _CLIENT_NAMES.get(platform) or f"{registry.platform_name(platform)} 客户端"
+        # 语义分层：renewable 仍是「aiControl 能不能自动续」（False），但令牌理论上可续，续的人是客户端
+        return "client_managed", (f"这份登录态由 {client} 持有并自动续期（库内是本机 auth 文件的只读快照），"
+                                  f"aiControl 只读同步、不代刷 refreshToken")
 
     token = str(_pick_layers(cred, "accessToken", "access_token", "token")[0] or "")
     if platform == "qoder" and token.startswith("pt-"):
@@ -217,6 +273,36 @@ def _recent_no_sessions(now_dt: datetime, account_ids: list[int]) -> dict[int, d
     return latest
 
 
+def _client_managed_state(info: dict, now_ts: float) -> tuple[str, str, str]:
+    """客户端托管型账号的状态：以客户端 auth 文件为准，库内值只当「上次同步值」。
+
+    这类账号的 accessToken 寿命通常只有十几小时，客户端会自己换新，所以「快照临期」不等于
+    「账号要过期」；只有文件里的令牌也过期（客户端没在跑/已退出）或读不到文件时才提示确认。
+    """
+    access_exp = info["_access_exp"]
+    read = bool(info.get("_client_snapshot_read"))
+    from_client = bool(info.get("_access_from_client"))
+    if access_exp is None:
+        if read:
+            return "ok", "client_managed_ok", "由客户端续期，aiControl 只读同步（客户端文件里的令牌没有可读的到期时间）"
+        return "ok", "client_managed_unknown", ("由客户端续期，aiControl 只读同步（读不到客户端 auth 文件，"
+                                                "无法推断客户端令牌的到期时间）")
+    left_h = (access_exp - now_ts) / 3600.0
+    if left_h <= 0:
+        if from_client:
+            return "expiring_soon", "client_token_expired", (f"客户端 auth 文件里的令牌已过期 {abs(left_h):.1f} 小时："
+                                                              "客户端下次启动会自动续期；若客户端已退出登录，需本人重登")
+        hint = "读不到客户端 auth 文件，可能只是陈年快照；" if not read else "客户端文件里没有可读的到期时间；"
+        return "expiring_soon", "client_snapshot_stale", (f"库内上次同步值显示令牌已过期 {abs(left_h):.1f} 小时（{hint}"
+                                                           "先确认客户端已登录，再点「测试连接」同步）")
+    if from_client:
+        return "ok", "client_managed_ok", (f"由客户端续期，客户端文件里的令牌还剩约 {left_h:.1f} 小时"
+                                            "（到期由客户端自动换新，aiControl 只读同步）")
+    hint = "读不到客户端 auth 文件，可能滞后；" if not read else "客户端文件里没有可读的到期时间；"
+    return "ok", "client_snapshot_ok", (f"按库内上次同步值还剩约 {left_h:.1f} 小时（{hint}"
+                                        "确认客户端登录后点「测试连接」同步）")
+
+
 def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_hours: float) -> tuple[str, str, str]:
     """返回 (state, reason_code, reason_text)。"""
     platform = str(a["platform"] or "")
@@ -231,7 +317,8 @@ def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_ho
     if a["status"] == "expired":
         # CodeArts/OfficeAce 临时 access 过期可能触发误标，但库明确标 expired 时优先按已失效提醒
         return "expired", "account_status_expired", "账号当前已被标记为登录失效（expired）"
-    if refresh_exp and refresh_exp <= now_ts:
+    # 客户端托管型账号的库内 refresh 令牌只是快照（客户端早就换过），不能据此判死
+    if refresh_exp and refresh_exp <= now_ts and info["renew_capability"] != "client_managed":
         return "expired", "refresh_expired", "续期令牌本身已过期，无法自动换新，必须人工重新登录"
 
     # 最近 24h 内的 no_session 且凭据在那之后没换过 → 服务端已判死（非单纯本地时间戳问题）
@@ -239,9 +326,15 @@ def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_ho
         issued_str = a["credential_issued_at"] if "credential_issued_at" in a.keys() else ""
         ns_ts = _parse_ts(recent_ns["started_at"])
         issued_ts = _parse_ts(issued_str)
-        newer_than_ns = issued_ts and ns_ts and issued_ts > ns_ts
+        snapshot_ts = info.get("_client_snapshot_ts") or 0.0
+        # 客户端文件比 401 更新 = 客户端后来自己续上了，不能再判死
+        newer_than_ns = ((issued_ts and ns_ts and issued_ts > ns_ts)
+                         or (snapshot_ts and ns_ts and snapshot_ts > ns_ts))
         if not newer_than_ns and not (renewable and refresh_exp and refresh_exp > now_ts):
             return "expired", "recent_no_session", f"最近 {NO_SESSION_LOOKBACK_HOURS} 小时内签到返回登录失效（HTTP {recent_ns['code'] or '401'}），之后未更新凭据"
+
+    if info["renew_capability"] == "client_managed" and info.get("_client_pointer"):
+        return _client_managed_state(info, now_ts)
 
     if renewable:
         if access_exp and access_exp <= now_ts:
@@ -267,11 +360,22 @@ def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_ho
     return "ok", "ok", "凭据未到期" if access_exp else "凭据有效期未标明（无法推断到期时刻），当前无失效记录"
 
 
-def _next_step_for(state: str, info: dict, a) -> tuple[str, str]:
+def _next_step_for(state: str, info: dict, a, reason_code: str = "") -> tuple[str, str]:
     cap = info["renew_capability"]
     reason = info["renew_block_reason"]
     if state == "ok":
+        if cap == "client_managed" and info.get("_client_pointer"):
+            return "none", "由客户端续期，aiControl 只读同步（无需处理）"
         return "none", "无需处理"
+    if cap == "client_managed":
+        if not info.get("_client_pointer"):
+            # 外部工具收编 / 客户端快照共享（没有本机 auth 文件指针）：保持原口径，不假装能替它同步
+            return "none", f"由持有该会话的客户端/外部工具自行续期（{reason}）"
+        if reason_code in ("no_credential", "invalid_credential"):
+            return "relogin", f"库内凭据指针缺失或损坏，需重新从客户端导入（{reason}）"
+        return "sync_from_client", ("由客户端（MiniMax Code 等）自动续期，aiControl 只读同步："
+                                    "先在客户端确认已登录且已完成续期，再点「测试连接」读取最新令牌；"
+                                    "客户端也已退出登录时才需本人重登")
     if state == "expired":
         if cap == "auto":
             return "relogin", "续期令牌已过期或刷新被拒，需在对应平台/客户端人工重新登录后更新凭据（本工具绝不自动重登）"
@@ -283,8 +387,6 @@ def _next_step_for(state: str, info: dict, a) -> tuple[str, str]:
         return "renew", "可开启自动续期（auto_renew=true 或 POST /api/accounts/{id}/refresh）用库内 refreshToken 提前换新"
     if cap == "local_sync":
         return "sync_client", f"打开官方千问办公客户端保持登录续期后再同步凭据（{reason}）"
-    if cap == "client_managed":
-        return "none", f"由持有该会话的客户端/外部工具自行续期（{reason}）"
     return "relogin", f"不支持自动续期（{reason}），到期前请提前在平台重新登录并更新凭据"
 
 
@@ -313,13 +415,29 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
         access_exp = refresh_exp = None
         access_src = refresh_src = ""
         cap, block_reason = renew_capability_for(a, cred)
+        snapshot_read = snapshot_from_client = False
+        snapshot_ts = 0.0
         if cred is not None:
             access_exp, access_src = _extract_access_exp(cred)
             refresh_exp, refresh_src = _extract_refresh_exp(cred)
+        if cred is not None and cap == "client_managed":
+            snapshot, snapshot_ts = _client_snapshot(str(a["platform"] or ""), cred)
+            if snapshot is not None:
+                snapshot_read = True
+                snap_access, snap_src = _extract_access_exp(snapshot)
+                snap_refresh, snap_refresh_src = _extract_refresh_exp(snapshot)
+                if snap_access:
+                    access_exp, access_src, snapshot_from_client = snap_access, f"authfile_{snap_src or 'access'}", True
+                if snap_refresh:
+                    refresh_exp, refresh_src = snap_refresh, f"authfile_{snap_refresh_src or 'refresh'}"
 
         info = {
             "renew_capability": cap, "renewable": cap == "auto", "renew_block_reason": block_reason,
+            "renew_owner": _renew_owner(cap),
             "_access_exp": access_exp, "_refresh_exp": refresh_exp,
+            "_client_snapshot_read": snapshot_read, "_access_from_client": snapshot_from_client,
+            "_client_snapshot_ts": snapshot_ts,
+            "_client_pointer": bool(_authfile_path(cred or {})),
         }
         ns = ns_map.get(int(a["id"]))
         state, reason_code, reason_text = _state_for(a, cred, cred_state, info, ns, now_ts, threshold)
@@ -335,7 +453,7 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             eff_exp, eff_source = access_exp, access_src
 
         account_id_val = int(a["id"])
-        next_action, action_label = _next_step_for(state, info, a)
+        next_action, action_label = _next_step_for(state, info, a, reason_code)
         retry_at = a["renew_retry_at"] if "renew_retry_at" in a.keys() else None
         retry_dt = datetime.fromisoformat(str(retry_at).replace("Z", "+00:00")).replace(tzinfo=None) if retry_at else None
         deferred = bool(retry_dt and retry_dt > now_dt)
@@ -363,6 +481,9 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "expires_in_hours": _hours_left(eff_exp, now_ts),
             "credential_issued_at": a["credential_issued_at"] if "credential_issued_at" in a.keys() else None,
             "renew_capability": cap,
+            "renew_owner": info["renew_owner"],
+            "client_snapshot_used": snapshot_from_client,
+            "client_snapshot_at": _iso(snapshot_ts) if snapshot_ts else None,
             "renewable": info["renewable"],
             "renew_block_reason": block_reason,
             "renew_fail_count": int(a["renew_fail_count"] or 0) if "renew_fail_count" in a.keys() else 0,

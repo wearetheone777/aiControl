@@ -283,6 +283,25 @@ def _externally_managed(credential) -> bool:
         return False
 
 
+def _client_pointer(credential) -> bool:
+    """凭据是不是本机客户端 auth 文件 / 外部会话的只读指针（任意嵌套层）。
+
+    MiniMax Code / Trae / Qoder 这类客户端会持续轮换 refreshToken，库里那份只是指针快照；
+    aiControl 代刷会和客户端互相作废（2026-12-22 事故）。旧实现只把 authFile 当 WorkBuddy 的
+    白名单条件，非 WorkBuddy 平台漏判成可续期（凭据到期接口因此把 #38 报成 auto）。
+    """
+    try:
+        parsed = credential
+        if isinstance(parsed, str):
+            try:
+                parsed = json.loads(parsed or "{}")
+            except ValueError:
+                return False
+        return bool(credentials_owner.session_owner_markers(parsed))
+    except Exception:
+        return False
+
+
 def _workbuddy_whitelist_ok(platform: str, credential_text: str) -> bool:
     """WorkBuddy 专属白名单：只有显式 session_owner=aiControl 且无外管/客户端指针的凭据才可刷新。
 
@@ -308,6 +327,8 @@ def refresh_allowed_for(a) -> bool:
     has_credential = bool(credential)
     if not has_credential:
         return True
+    if _client_pointer(credential):
+        return False
     if not _workbuddy_whitelist_ok(a["platform"], credential):
         return False
     if _externally_managed(credential):
@@ -330,7 +351,8 @@ def build(a, dry_run: bool = False):
         nonlocal allow_refresh
         if allow_refresh is None:
             allow_refresh = (not has_credential or (
-                _workbuddy_whitelist_ok(platform, credential)
+                not _client_pointer(credential)
+                and _workbuddy_whitelist_ok(platform, credential)
                 and not _externally_managed(credential)
                 and not switcher_sync.account_is_client_managed(a)
                 and not switcher_sync.account_shares_client_session(a)))

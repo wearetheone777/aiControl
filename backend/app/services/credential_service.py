@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from .. import config, db, security
 from ..adapters.base import AdapterResult
 from ..adapters.credentials import (OWNER_AICONTROL, OWNER_EXTERNAL, days_left, jwt_exp,
-                                    session_owner_of, timestamp)
+                                    session_owner_markers, session_owner_of, timestamp)
 from . import channel_service, checkin_service as cs
 
 
@@ -112,6 +112,13 @@ def refresh_account(account_id: int) -> dict:
         if not a:
             raise LookupError(account_id)
         if a["credential_ref"] and not channel_service.refresh_allowed_for(a):
+            if (session_owner_markers(_load(a) or {}) or {}).get("authFile"):
+                # 客户端托管的 authFile 指针：点了也不真发 refresh，明确告诉用户该去客户端续、我们只同步
+                return _public(AdapterResult(
+                    result="no_entry", code="refresh_managed_by_client",
+                    message="这份登录态由本机客户端（如 MiniMax Code）持有并自动续期，aiControl 只读同步、"
+                            "不代刷 refreshToken；请在客户端确认已登录后点「测试连接」重新读取最新令牌，"
+                            "客户端也已退出时才需本人重登"))
             why = ("外部 / 导入的会话，只读不刷新" if session_owner(a) != OWNER_AICONTROL
                    else "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话")
             return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
@@ -142,6 +149,11 @@ def _can_refresh(cred: dict) -> bool:
     return any(source.get(key) for source in (cred, auth) for key in ("refresh_token", "refreshToken"))
 
 
+def _client_managed_cred(cred: dict) -> bool:
+    """客户端 auth 文件指针型凭据：令牌由客户端轮换，库内只是上次同步的快照。"""
+    return bool((session_owner_markers(cred) or {}).get("authFile"))
+
+
 def _refresh_expiry(cred: dict) -> int:
     """续期令牌自己的到期时间（JWT 里读 exp）。续期令牌一失效，账号就得重新登录。"""
     auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else {}
@@ -163,7 +175,8 @@ def credential_status(a) -> dict:
     if cred is None:
         return out
     out["edition"] = cred.get("edition") or None
-    out["renewable"] = _can_refresh(cred)
+    # 托管账号的「续期」归客户端：不能被算成 aiControl 可自动续期，也不能按库内快照报过期
+    out["renewable"] = _can_refresh(cred) and not _client_managed_cred(cred)
     auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
     # 过期时间优先看凭据里记下的（秒 / 毫秒 / ISO 都认）；没有再从 JWT 里读
     expires_at = timestamp(auth.get("expiresAt") or auth.get("expires_at"))
@@ -185,6 +198,8 @@ def expiry_risk_detail(a) -> dict | None:
     cred = _load(a)
     if cred is None:
         return None
+    if _client_managed_cred(cred):
+        return None          # 客户端自己轮换令牌：库内快照的到期时间不能拿来报警
     if _can_refresh(cred):
         refresh_days = credential_status(a)["refresh_expires_in_days"]
         return {"days_left": refresh_days, "kind": "refresh"} if refresh_days is not None else None
