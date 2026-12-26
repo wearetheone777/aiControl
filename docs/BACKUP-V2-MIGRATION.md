@@ -91,7 +91,7 @@
 - `POST /api/backup/plan`、`/export`、`/preview`、`/import`、`/auto`、`/auto/restore` 的请求体字段完全不变（`passphrase`、`include_credentials`、`file`、`mode`、`filename`）。
 - 响应新增字段（老前端忽略即可）：
   - `/export`：`data.file` 新增 `tables`、`manifest`（v2 正式格式）；message 追加历史与任务总条数。
-  - `/preview`：`data` 新增 `tables`、`manifest_verified`（原有 `version`、`legacy_format`、`history_included`、`history_tables`、`history_note` 继续返回）。
+  - `/preview`：`data` 新增 `tables`、`manifest_verified`，并补齐 `backup_version`（`preview` 原有 `version` 与 `import` 返回的 `backup_version` 在数值上**完全相同**，均等于信封版本号 1 或 2；保留 `version` 不破坏既有调用方，新增 `backup_version` 让前端和脚本无需按接口区分字段名）。
   - `/import` 与 `/auto/restore`：返回体新增 `backup_version`、`manifest_verified`（原有 `ok`、`message`、`pre_restore_snapshot`、`verify`、`history` 等保持不变）。
 - 错误行为：坏包/坏口令/校验失败统一 422（`BackupError`），还原中途异常整体回滚后也返回 422 而非 500。
 
@@ -119,3 +119,28 @@ python -m app.cli backup-import --file D:\backup\aicontrol-v2.json --passphrase 
   1. 备份 v2 信封表清单与 manifest（每表行数 + SHA-256）及内嵌交叉一致性校验。
   2. 还原前强校验 + 安全快照失败阻断 + 单事务原子还原（异常整体回滚、网关设置去嵌套事务）。
   3. 备份 v2 CLI 子命令（backup-export / backup-import）与面板 v2 预览/历史保留说明。
+
+
+## 8. INTEGER 亲和性与小数积分校验口径（2026-12-26 补丁）
+
+### 8.1 为什么不是「四舍五入成整数」
+生产库中 `point_ledgers.change` / `balance_after` 的 DDL 声明类型是 `INTEGER`，但 SQLite 的 INTEGER 类型亲和性允许写入 REAL，历史记账真实落库了浮点小数（实测 203 行中各 6 行 REAL：`-1.04`、`-1.3819`、`-0.8478`、`0.1248`、`0.351`、`0.3029`；余额 `55.96`、`26.6181` 等）。原 `_validate_history_payload` 见到 INTEGER 列强制 `isinstance(value, int)`，导致真实导出信封 `preview` 直接 422，而且即便绕过校验也绝不能四舍五入（改账）。
+
+### 8.2 逐列白名单口径
+- **数值类 INTEGER 列**（接受 `int` 或有限 `float`，包含 `6.0` 整值浮点与真实小数；拒绝 `bool`、`NaN`、`±Inf`、字符串；`None` 按列是否必填决定，必填列拒绝 `None`）：
+  - `point_ledgers`: `change`、`balance_after`
+  - `checkin_records`: `gained_points`、`points_before`、`points_after`
+  - `point_expiries`: `points`
+  - `balance_snapshots`: `balance`
+  - `balance_samples`: `balance`
+  - `action_records`: `gained_points`
+- **严格整数白名单 `STRICT_INT_COLUMNS`**（必须 `int` 且非 `bool`，连整值浮点 `6.0` 也不放行——外键列若传浮点会匹配不到 `id_map` 键）：
+  - 外键：`account_id`（7 张引用表）、`task_runs.task_id`（以及 `tasks.id` 主键校验）
+  - 计数/状态/步号/重试/开关：`tasks.enabled`、`tasks.retry_step`、`checkin_records.streak_days`、`checkin_records.attempts`、`action_records.writes`、`action_records.attempts`、`task_runs.step`、`qoder_rotations.attempts`
+- 生产库只读逐列核对（`typeof(col)`）：上述 10 个数值列中仅 `point_ledgers.change`（6/203 REAL）与 `point_ledgers.balance_after`（6/203 REAL）出现浮点，其余 8 个数值列当前全为 integer；白名单外 16 个严格整数列全部全为 integer。
+
+### 8.3 生产信封改前/改后实测（同一份导出文件，只读临时副本）
+- 用生产库只读 immutable 副本导出（`include_credentials=False`，避免触碰生产 `.secret.key` 解密 token）的同一份 `prod_envelope.json`：
+  - 改前 `POST /api/backup/preview`：**422**，`{"detail":"备份内容不完整：point_ledgers 第 196 行的 change 不是整数"}`。
+  - 改后 `POST /api/backup/preview`：**200**，`version=2, backup_version=2, manifest_verified=True, legacy_format=False`。
+  - 改后在临时副本执行 `replace`：**200**、`verify.ok=True`，还原后 6 行浮点与源库 `SELECT` 值逐位 `==` 相等、`type is float`（`EXACT_EQUAL = True`）。生产主库全程只读（`mode=ro&immutable=1`），未做任何还原。

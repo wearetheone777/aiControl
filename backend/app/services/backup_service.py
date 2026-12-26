@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import logging
 import os
 import re
@@ -394,6 +395,33 @@ def _unpack(raw: bytes, compression) -> dict:
         raise BackupError("备份内容已损坏") from e
 
 
+# 历史表中声明为 INTEGER、但语义上必须是整数（外键 id / 计数 / 次数 / 状态标志 / 步号）的列白名单。
+# 这些列不接受浮点（尤其 account_id / task_id 若变成 1.5 无法映射到目标 id）；
+# 不在此白名单内的其余 INTEGER 列均为积分/余额数值列，按 SQLite INTEGER 亲和性的真实口径接受 int 或 finite float
+#（例如 point_ledgers.change = -1.04、balance_after = 55.96 等历史真实小数值，原样迁移不做四舍五入）。
+STRICT_INT_COLUMNS = frozenset({
+    ("tasks", "enabled"), ("tasks", "retry_step"),
+    ("checkin_records", "account_id"), ("checkin_records", "streak_days"), ("checkin_records", "attempts"),
+    ("point_ledgers", "account_id"),
+    ("point_expiries", "account_id"),
+    ("balance_snapshots", "account_id"),
+    ("balance_samples", "account_id"),
+    ("action_records", "account_id"), ("action_records", "writes"), ("action_records", "attempts"),
+    ("task_runs", "task_id"), ("task_runs", "step"),
+    ("qoder_rotations", "account_id"), ("qoder_rotations", "attempts"),
+})
+
+
+def _is_valid_int_value(value, strict: bool) -> bool:
+    if isinstance(value, bool):
+        return False
+    if strict:
+        return isinstance(value, int)
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
+
+
 def _table_schema(table: str) -> dict:
     """PRAGMA table_info 得到历史表列的类型 / 必填约束（id / owner_id 不参与备份校验）。"""
     rows = db.conn().execute(f"PRAGMA table_info({table})").fetchall()
@@ -434,8 +462,10 @@ def _validate_history_payload(payload: dict) -> None:
                         raise BackupError(f"备份内容不完整：{label}的 {col} 为空")
                     continue
                 if meta["int"]:
-                    if isinstance(value, bool) or not isinstance(value, int):
-                        raise BackupError(f"备份内容不完整：{label}的 {col} 不是整数")
+                    strict = (name, col) in STRICT_INT_COLUMNS
+                    if not _is_valid_int_value(value, strict):
+                        kind_msg = "不是整数" if strict else "不是数值（需为整数或有限小数）"
+                        raise BackupError(f"备份内容不完整：{label}的 {col} {kind_msg}")
                 elif not isinstance(value, str):
                     raise BackupError(f"备份内容不完整：{label}的 {col} 不是文本")
             if name == "tasks" and (isinstance(row.get("id"), bool) or not isinstance(row.get("id"), int)):
@@ -629,7 +659,7 @@ def preview(envelope: dict, passphrase: str) -> dict:
         "pool_members": len(members),
         # 对不上备份里任何一个账号的白名单：还原时会跳过
         "pool_members_unmatched": sum(1 for old in members if old not in backup_ids),
-        "created_at": envelope.get("created_at"), "version": version,
+        "created_at": envelope.get("created_at"), "version": version, "backup_version": version,
         "tables": (list(envelope.get("tables")) if isinstance(envelope.get("tables"), list)
                    else list(carried_history) if carried_history else _carried_config_tables(payload)),
         "manifest_verified": manifest_ok,

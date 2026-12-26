@@ -345,3 +345,104 @@ def test_cli_export_and_import_roundtrip(tmp_path):
     # 错误口令：非 0 退出码，不抛栈崩掉调用方，库不变
     rc_bad = cli.main(["backup-import", "--file", str(target), "--passphrase", "bad-pw", "--mode", "replace"])
     assert rc_bad != 0
+
+
+# ---------------------------------------------------------------- 浮点积分/余额校验（INTEGER 亲和性允许 REAL）
+FLOAT_LEDGER_PAIRS = (
+    (-1.04, 55.96),
+    (-1.3819, 26.6181),
+    (-0.8478, 25.7703),
+    (0.1248, 56.0848),
+    (0.351, 56.4358),
+    (23.1551, 26.0732),
+)
+
+
+def test_float_point_ledgers_preview_200_and_exact_restore(client):
+    a = db.insert("accounts", {"platform": "doubao", "alias": "浮点积分号", "status": "active",
+                               "credential_ref": "", "created_at": db.now()})
+    for idx, (chg, bal) in enumerate(FLOAT_LEDGER_PAIRS):
+        db.insert("point_ledgers", {"account_id": a, "ts": f"2026-12-2{idx}T10:00:00",
+                                    "change": chg, "balance_after": bal, "reason": "consume",
+                                    "ref_id": f"flt-{idx}", "note": "真实小数流水"})
+    db.insert("checkin_records", {"account_id": a, "checkin_date": "2026-12-26", "result": "ok",
+                                  "gained_points": 10, "points_before": 0, "points_after": 10,
+                                  "streak_days": 1, "attempts": 1, "code": "", "channel": "http",
+                                  "detail_json": "{}", "started_at": db.now(), "finished_at": db.now()})
+
+    env = backup_service.export(PW)
+    r_prev = client.post("/api/backup/preview", json={"file": env, "passphrase": PW})
+    assert r_prev.status_code == 200, r_prev.text
+    body = r_prev.json()
+    pdata = body.get("data", body)
+    assert pdata["manifest_verified"] is True
+    assert pdata["version"] == 2 and pdata["backup_version"] == 2
+
+    # 还原进另一个全新库形态：先 replace 清空再插入，逐位核对 6 行小数（严格 ==，不用 approx）
+    r_imp = client.post("/api/backup/import",
+                        json={"file": env, "passphrase": PW, "mode": "replace"})
+    assert r_imp.status_code == 200, r_imp.text
+    rows = db.all("SELECT change, balance_after FROM point_ledgers ORDER BY ref_id")
+    assert len(rows) == len(FLOAT_LEDGER_PAIRS)
+    got = [(row["change"], row["balance_after"]) for row in rows]
+    assert got == list(FLOAT_LEDGER_PAIRS), (got, list(FLOAT_LEDGER_PAIRS))
+    for (chg, bal), (want_chg, want_bal) in zip(got, FLOAT_LEDGER_PAIRS):
+        assert type(chg) is float and type(bal) is float
+        assert chg == want_chg and bal == want_bal
+
+    # 非有限浮点 / bool / 字符串 / NULL 等非数值仍必须拒绝，且原库不动
+    for bad_val in (True, False, float("nan"), float("inf"), float("-inf"), "1.04", object()):
+        if isinstance(bad_val, object) and not isinstance(bad_val, (bool, float, str)):
+            continue
+        payload = backup_service._decrypt(env, PW)
+        payload["point_ledgers"][0]["change"] = bad_val
+        # 重建清单使 sha/counts 与篡改后内容一致，确保是在验「类型」而不是被 sha 提前挡下
+        payload["manifest"] = backup_service._build_manifest(payload)
+        env_bad = _reseal_like_export(env, payload, manifest_from=payload)
+        with pytest.raises(backup_service.BackupError):
+            backup_service.import_backup(env_bad, PW, "replace")
+        assert len(db.all("SELECT change FROM point_ledgers")) == len(FLOAT_LEDGER_PAIRS)
+
+    # 非必填数值列（若有 NULL 允许）走 meta["required"] 口径；必填 int 列传 None 拒绝
+    payload = backup_service._decrypt(env, PW)
+    payload["point_ledgers"][0]["change"] = None
+    payload["manifest"] = backup_service._build_manifest(payload)
+    env_null = _reseal_like_export(env, payload, manifest_from=payload)
+    with pytest.raises(backup_service.BackupError):
+        backup_service.import_backup(env_null, PW, "replace")
+    assert len(db.all("SELECT change FROM point_ledgers")) == len(FLOAT_LEDGER_PAIRS)
+
+
+def test_other_numeric_int_columns_accept_float_and_strict_int_rejects_float():
+    """gained_points / balance / points 等数值列接受有限小数；外键与计数字段仍严格整数。"""
+    a = db.insert("accounts", {"platform": "doubao", "alias": "多表浮点号", "status": "active",
+                               "credential_ref": "", "created_at": db.now()})
+    db.insert("checkin_records", {"account_id": a, "checkin_date": "2026-12-26", "result": "ok",
+                                  "gained_points": 21.4454, "points_before": 10.5, "points_after": 31.9454,
+                                  "streak_days": 2, "attempts": 1, "code": "", "channel": "http",
+                                  "detail_json": "{}", "started_at": db.now(), "finished_at": db.now()})
+    db.insert("point_expiries", {"account_id": a, "points": 12.75, "expire_at": "2027-01-31",
+                                 "notified_flags": "{}", "status": "pending", "source": "reported",
+                                 "ref_id": "pe-f", "label": "积分"})
+    db.insert("balance_snapshots", {"account_id": a, "day": "2026-12-26", "balance": 21.4454,
+                                    "source": "api", "ts": db.now()})
+    db.insert("balance_samples", {"account_id": a, "ts": db.now(), "bucket": "2026-12-26T12:00",
+                                  "balance": 21.4454, "source": "api"})
+    db.insert("action_records", {"account_id": a, "checkin_date": "2026-12-26", "action": "sign",
+                                 "target": "", "result": "ok", "gained_points": 1.25, "writes": 1,
+                                 "attempts": 1, "code": "", "detail_json": "{}",
+                                 "started_at": db.now(), "finished_at": db.now()})
+    env = backup_service.export(PW)
+    info = backup_service.preview(env, PW)
+    assert info["backup_version"] == info["version"] == 2 and info["manifest_verified"] is True
+    backup_service.import_backup(env, PW, "replace")
+    assert db.one("SELECT gained_points FROM checkin_records")["gained_points"] == 21.4454
+    assert db.one("SELECT balance FROM balance_snapshots")["balance"] == 21.4454
+    assert db.one("SELECT points FROM point_expiries")["points"] == 12.75
+
+    # 严格整数白名单：attempts / streak_days 等即使是整值 float 1.0 也拒绝（避免 bool/float 混进计数与外键）
+    payload = backup_service._decrypt(env, PW)
+    payload["checkin_records"][0]["attempts"] = 1.5
+    payload["manifest"] = backup_service._build_manifest(payload)
+    with pytest.raises(backup_service.BackupError):
+        backup_service.import_backup(_reseal_like_export(env, payload, manifest_from=payload), PW, "replace")
