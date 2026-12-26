@@ -37,6 +37,31 @@ def run_qwen_task_center(request, body: dict):
     return {"ok": ok > 0, "message": f"千问任务中心：完成 {ok}/{len(units)}", "data": units}
 
 
+@endpoint("/api/qwenwork/task-center/reconcile", methods=("POST",))
+def reconcile_qwen_task_center(request, body: dict):
+    """手工触发迟到对账（奖励 + 消耗侧，只读平台 GET，不发起任务、不消耗积分）。"""
+    account_id = body.get("account_id")
+    if account_id is None or isinstance(account_id, bool):
+        raise ApiError(422, "account_id 必须提供")
+    try:
+        account_id = int(account_id)
+    except (TypeError, ValueError):
+        raise ApiError(422, "account_id 必须是整数") from None
+    days = body.get("days")
+    if days is not None:
+        if isinstance(days, bool):
+            raise ApiError(422, "days 必须是正整数")
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            raise ApiError(422, "days 必须是正整数") from None
+        if not 1 <= days <= 90:
+            raise ApiError(422, "days 必须在 1~90 之间")
+    out = qwen_tasks.reconcile_account(account_id, days)
+    action_preview.audit_run(request, f"千问任务对账（账号 #{account_id}）：补正 {out.get('reconciled', 0)} 条")
+    return out
+
+
 @endpoint("/api/qwenwork/task-center/run-all", methods=("POST",))
 def run_qwen_task_center_all(request, body: dict):
     """对全部千问办公账号依次执行今天任务（每个账号最多 3 个，逐个账号串行）。"""

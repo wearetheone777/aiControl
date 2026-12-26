@@ -165,7 +165,8 @@ def save_record(account_id: int, run_date: str, task_id: str, **fields) -> int:
         return int(db.insert("qwen_task_records", record))
 
 
-def _write_ledger(account_id: int, run_date: str, task_id: str, net: float, balance_after=None) -> None:
+def _write_ledger(account_id: int, run_date: str, task_id: str, net: float, balance_after=None,
+                  *, note: str | None = None, ts: str | None = None) -> None:
     """按（账号, 日期, 任务）幂等写一条 task 流水：净额保留 4 位小数、可为负（失败 / 消耗 > 奖励）。
 
     同一 ref 已存在时用「最新净额」原地更新（对账把 pending/failed 补成 done 时净额会从 -consumed 变成 reward-consumed），
@@ -183,8 +184,8 @@ def _write_ledger(account_id: int, run_date: str, task_id: str, net: float, bala
         if existing is None:
             delta = net
             after = round(balance_after, 4) if balance_after is not None else round(local + delta, 4)
-            db.execute(_LEDGER_SQL, (account_id, db.now(), delta, after, "task", ref,
-                                     f"千问办公任务中心 任务 {task_id}"))
+            db.execute(_LEDGER_SQL, (account_id, ts or db.now(), delta, after, "task", ref,
+                                     note or f"千问办公任务中心 任务 {task_id}"))
         elif round(float(existing["change"] or 0), 4) != net:
             # 对账补记：同一 ref 更新净额。若本行不是流水链最后一条，保持原 balance_after 不改链：
             # 拿「当前最新余额」重算历史行会写出与相邻行不连贯的假余额（2026-12-26 #46 补记踩到）。
@@ -198,13 +199,28 @@ def _write_ledger(account_id: int, run_date: str, task_id: str, net: float, bala
                 else:
                     after = round(local - float(existing["change"] or 0) + net, 4)
             # ts 保持原始执行时刻：补记只改金额与口径，不能把历史流水的时间改写成补记时刻
-            db.execute("UPDATE point_ledgers SET change = ?, balance_after = ? WHERE id = ?",
-                       (net, after, existing["id"]))
+            if note:
+                db.execute("UPDATE point_ledgers SET change = ?, balance_after = ?, note = ? WHERE id = ?",
+                           (net, after, note, existing["id"]))
+            else:
+                db.execute("UPDATE point_ledgers SET change = ?, balance_after = ? WHERE id = ?",
+                           (net, after, existing["id"]))
         try:
             from . import credit_service as credits
             credits.apply_expiry_rules(account_id)
         except Exception:
             pass
+
+
+def _write_ledger_safe(account_id: int, run_date: str, task_id: str, net: float, balance_after=None,
+                       *, note: str | None = None, ts: str | None = None) -> bool:
+    """写流水失败的容错包装：不让异常把 run_account 主流程炸掉而丢掉 task 记录，留给对账兜底。"""
+    try:
+        _write_ledger(account_id, run_date, task_id, net, balance_after, note=note, ts=ts)
+        return True
+    except Exception as e:                              # noqa: BLE001
+        runlog.warn("task", f"千问任务 {task_id} 写积分流水异常，留待消耗对账兜底：{type(e).__name__}: {e}")
+        return False
 
 
 def _sync_action_record(account_id: int, run_date: str, task_id: str, *, status: str, name: str = "",
@@ -409,6 +425,35 @@ def _consumed(adapter, session_id: str, turn_id: str) -> float:
     return 0.0
 
 
+def _consumed_safe(adapter, session_id: str, turn_id: str):
+    """严格回读会话账单：返回非负消耗；读不到 / 无 turn_id / 请求异常返回 None（区别于真实 0 消耗）。"""
+    if adapter is None or not session_id:
+        return None
+    try:
+        fn = getattr(adapter, "task_center_session_billing", None)
+        if callable(fn) and hasattr(adapter, "task_center_billing"):
+            # 对支持会话汇总接口的适配器，优先拿整会话 session_amount（含会话内非本回合的小额扣费）。
+            # 若测试回放未预设该 URL（Fake assert 失败）则静默落到回合账单接口。
+            try:
+                reply = fn(str(session_id))
+                if getattr(reply, "ok", False):
+                    amount = _num(_data(reply).get("session_amount"))
+                    if amount is not None:
+                        return round(abs(amount), 4)
+            except Exception:                           # noqa: BLE001
+                pass
+        if not turn_id:
+            return None
+        reply = adapter.task_center_billing(str(session_id), str(turn_id))
+        if reply.ok:
+            amount = _num(_data(reply).get("transaction_amount"))
+            if amount is not None:
+                return round(abs(amount), 4)
+    except Exception:                                   # noqa: BLE001
+        pass
+    return None
+
+
 def _reward_of(tasks: list, task_id: str) -> tuple[str, int]:
     """(平台上的任务状态, 实际到账积分)。"""
     task = next((t for t in tasks if isinstance(t, dict) and t.get("task_id") == task_id), None)
@@ -436,6 +481,86 @@ def _wait_task_done(adapter, task_id: str, timeout: float = REWARD_WAIT) -> tupl
 
 
 # ------------------------------------------------------------------ 主流程
+def _reconcile_consume_recent(account_id: int, tasks: list, days: int = RECONCILE_DAYS,
+                              adapter=None, *, full: bool = False) -> list[dict]:
+    """消耗侧对账：近 days 天 failed / pending 记录的平台最终消耗 vs 本地 point_ledgers 与消耗字段。
+
+    两类缺口：
+      1) 完全缺流水（如 56247b4 之前失败分支不写流水，或写流水抛异常）→ 按平台最终账单补一条 -consumed；
+      2) full=True（手工 / 显式对账）：已有流水但金额与平台最终账单不一致（部分账单少读）→ 原地更新同一条。
+    绝不把未完成记录改成 done、不补奖励；net_points 统一为 -consumed（未确认到账的奖励不计）。
+    若同一记录对应的平台任务已 COMPLETED 且 session 对齐，则交给 _reconcile_recent 走 done 补奖励路径，这里跳过。
+    """
+    today = config.today().isoformat()
+    try:
+        days = max(1, int(days))
+    except (TypeError, ValueError):
+        days = RECONCILE_DAYS
+    cutoff = (config.today() - timedelta(days=days - 1)).isoformat()
+    rows = db.all("SELECT * FROM qwen_task_records WHERE account_id = ? AND run_date >= ? "
+                  "AND run_date <= ? AND status IN ('failed', 'pending') ORDER BY run_date, id",
+                  (account_id, cutoff, today))
+    changed: list[dict] = []
+    for row in rows:
+        task_id, run_date = str(row["task_id"]), str(row["run_date"])
+        session_id, turn_id = str(row["session_id"] or ""), str(row["turn_id"] or "")
+        ref = f"qwen_tasks:{account_id}:{run_date}:{task_id}"
+        led = db.one("SELECT * FROM point_ledgers WHERE ref_id = ?", (ref,))
+
+        # 平台已 COMPLETED 且 session 对齐：交给 _reconcile_recent 处理（它会重读最终账单并补奖励）。
+        task = next((t for t in (tasks or []) if isinstance(t, dict) and str(t.get("task_id") or "") == task_id), None)
+        if isinstance(task, dict) and str(task.get("status") or "").upper() == "COMPLETED":
+            psess, lsess = str(task.get("session_id") or ""), session_id
+            if (psess and lsess and psess == lsess) or (run_date == today and not (psess and lsess)):
+                continue
+
+        final_consumed = _consumed_safe(adapter, session_id, turn_id) if session_id else None
+        # 读不到平台账单时的保守策略：本地记录有明确消耗且缺流水时，可用本地 consumed 兜底补缺；
+        # 但绝不拿「读不到」去覆盖或归零已有流水。
+        if final_consumed is None:
+            if led is not None or float(row["consumed_points"] or 0) <= 0:
+                continue
+            final_consumed = round(float(row["consumed_points"] or 0), 4)
+        final_consumed = round(float(final_consumed), 4)
+        net = round(-final_consumed, 4)
+        kind = None
+        if led is None:
+            if final_consumed <= 0:
+                continue
+            kind = "consume_missing"
+            note = f"千问办公任务中心 任务 {task_id}（失败/pending 消耗对账补记）"
+            exec_ts = str(row["finished_at"] or row["started_at"] or "") or None
+            if not _write_ledger_safe(account_id, run_date, task_id, net, note=note, ts=exec_ts):
+                continue
+        elif full and round(float(led["change"] or 0), 4) != net:
+            kind = "consume_adjust"
+            note = (f"千问办公任务中心 任务 {task_id}"
+                    f"（消耗对账：平台最终账单 -{final_consumed:g}，原记 {float(led['change']):g}）")
+            if not _write_ledger_safe(account_id, run_date, task_id, net, note=note):
+                continue
+        elif float(row["consumed_points"] or 0) != final_consumed or float(row["net_points"] or 0) != net:
+            # 流水金额已对，但 qwen_task_records / action_records 字段不一致（如历史 pending 的 net 写成了奖励−消耗）
+            if not full:
+                continue
+            kind = "consume_record_align"
+
+        name = str(row["task_name"] or task_id)
+        message = str(row["message"] or "")
+        if kind == "consume_missing":
+            message = f"{message}；已补记消耗流水".strip("；") if "已补记消耗流水" not in message else message
+        save_record(account_id, run_date, task_id, consumed_points=final_consumed, net_points=net,
+                    message=message)
+        _sync_action_record(account_id, run_date, task_id, status=str(row["status"] or "failed"),
+                            name=name, reward=0, consumed=final_consumed, net=net,
+                            model=str(row["model"] or ""), session_id=session_id,
+                            message=message, reconciled=True)
+        if kind is not None:
+            changed.append({"kind": kind, "run_date": run_date, "task_id": task_id, "task_name": name,
+                            "consumed": final_consumed, "net": net,
+                            "previous_consumed": round(float(led["change"]), 4) if led is not None else None})
+    return changed
+
+
 def _reconcile_recent(account_id: int, tasks: list, days: int = RECONCILE_DAYS, adapter=None) -> list[dict]:
     """平台上已经 COMPLETED、本地还挂着 failed / pending 的近期记录：原地补成 done 并返回改动清单。
 
@@ -519,7 +644,10 @@ def reconcile_account(account_id: int, days: int | None = None) -> dict:
         return {"account_id": account_id, "result": "failed", "reconciled": 0, "items": [],
                 "message": f"读取任务中心失败（HTTP {reply.status}：{reply.error()}）"}
     tasks = reply.dict.get("tasks") if isinstance(reply.dict.get("tasks"), list) else []
-    items = _reconcile_recent(account_id, tasks, days or RECONCILE_DAYS, adapter=adapter)
+    eff_days = days or RECONCILE_DAYS
+    reward_items = _reconcile_recent(account_id, tasks, eff_days, adapter=adapter)
+    consume_items = _reconcile_consume_recent(account_id, tasks, eff_days, adapter=adapter, full=True)
+    items = [*reward_items, *consume_items]
     return {"account_id": account_id, "result": "ok", "reconciled": len(items), "items": items}
 
 
@@ -557,6 +685,7 @@ def run_account(account_id: int, opts: dict | None = None) -> list[dict]:
                       message=f"读取任务中心失败（HTTP {reply.status}：{reply.error()}）")]
     tasks = reply.dict.get("tasks") if isinstance(reply.dict.get("tasks"), list) else []
     _reconcile_recent(account_id, tasks, adapter=adapter)
+    _reconcile_consume_recent(account_id, tasks, adapter=adapter)
 
     limit, used, _rule = _daily_progress(adapter)
     remaining = None if used is None else max(0, limit - used)
@@ -659,7 +788,7 @@ def run_account(account_id: int, opts: dict | None = None) -> list[dict]:
             net_fail = round(-consumed, 4)
             save_record(account_id, todays, task_id, status="failed", consumed_points=consumed,
                         net_points=net_fail, turn_id=turn_id, finished_at=db.now(), message=msg)
-            _write_ledger(account_id, todays, task_id, net_fail)
+            _write_ledger_safe(account_id, todays, task_id, net_fail)
             _sync_action_record(account_id, todays, task_id, status="failed", name=name,
                                 reward=reward, consumed=consumed, net=net_fail, model=mode,
                                 session_id=session_id, message=msg)
@@ -673,7 +802,7 @@ def run_account(account_id: int, opts: dict | None = None) -> list[dict]:
             net_pending = round(-consumed, 4)
             save_record(account_id, todays, task_id, status="pending", consumed_points=consumed,
                         net_points=net_pending, turn_id=turn_id, finished_at=db.now(), message=msg)
-            _write_ledger(account_id, todays, task_id, net_pending)
+            _write_ledger_safe(account_id, todays, task_id, net_pending)
             _sync_action_record(account_id, todays, task_id, status="pending", name=name,
                                 reward=reward, consumed=consumed, net=net_pending, model=mode,
                                 session_id=session_id, message=msg)

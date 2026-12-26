@@ -355,6 +355,10 @@ class QwenWorkAdapter(HttpAdapter):
     def task_center_billing(self, session_id: str, turn_id: str):
         return self._web_call("GET", f"/user/billings/sessions/{session_id}/turns/{turn_id}/details")
 
+    def task_center_session_billing(self, session_id: str):
+        """整个会话的最终账单汇总（GET /user/billings/sessions/{sid} → session_amount + 各回合明细）。"""
+        return self._web_call("GET", f"/user/billings/sessions/{session_id}")
+
     def task_center_quota(self):
         return self._web_call("GET", "/user/v2/quota")
 
