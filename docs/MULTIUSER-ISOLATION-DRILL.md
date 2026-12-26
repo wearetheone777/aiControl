@@ -4,6 +4,7 @@
 > 本文 = 只读盘点 + 演练方法 + 修复前后对照 + 复现步骤。演练全程不碰真实账号、不出网、不调宿主级功能、不读写 `backend/data/`。
 > 它现在也是 pytest 里的一条自检，默认全量就带着，不依赖 Docker：`cd backend && python -m pytest tests -m isolation -q`（§7.1）。
 > 记录按 AGENTS.md 文档约定：没做的验证写「未验证」（§8）。
+> §9 是第二轮的 **owner 作用域接线审计**：把全部入口逐类判定，列出设计允许的全局读 / 写；那一轮没有确认新的跨用户读写漏洞，没有代码改动。
 
 ## 1. 结论
 
@@ -232,8 +233,10 @@ B 被 purge，C 先 keep 删除再把数据转交给 A，注册用户被 purge�
 ## 6. 已知口径与观察（本轮未改）
 
 1. **抽奖活动配置全平台共享**。`lotteries` 已移出 `OWNED_TABLES`，`backend/app/api/lottery.py:44` 的注释写明「所有用户看到同一份抽奖活动」。
-   演练里 A 的 `/api/lottery` 看得到 B 建的活动（记为已知口径）；用户被删除后他建的活动配置仍留在表里。任何用户都能改 / 删共享的活动配置，
-   删活动会连带删掉所有人的抽奖记录（`api/lottery.py:76`）。如果这是不想要的，需要产品层面决定归属模型——会改数据格式，按约定先问再动。
+   演练里 A 的 `/api/lottery` 看得到 B 建的活动（记为已知口径）；用户被删除后他建的活动配置仍留在表里。任何用户都能改 / 删共享的活动配置；
+   删活动时对 `lottery_records` 的删除（`api/lottery.py:77`）同样受作用域限制（这张表在 `OWNED_TABLES` 里），普通用户只删得掉自己的记录，
+   别人的记录还引用着这个活动，删配置那一步就撞外键报 500（§9.6 第 1 条；本文第一版写的「连带删掉所有人的抽奖记录」不成立，已更正）。
+   如果共享配置不该由普通用户增删，需要产品层面决定归属模型——会改对外行为，按约定先问再动。
 2. **管理员的备份导出是整台设备的**。演练里 D 导出再预览，账号数等于全库（7 个），含所有用户的凭据与设置。宿主级备份只有管理员能做，
    多租户部署时要清楚管理员拿得到所有用户的数据。
 3. **管理员批量签到会跑所有人的账号**。管理员读全部，`POST /api/checkins/run` 不带 `account_id` 就是全库；演练里管理员必须显式限定自己的账号。
@@ -286,6 +289,141 @@ python tools/verify_multiuser_isolation.py --git-ref 8d783b3 --backend docker   
 - **未验证：网关真实转发路径上的 owner 作用域**（`gateway/server.py:341`）。只验证了选号差分和拒绝，没有请求打到上游。
 - **未验证：备份还原**（`/api/backup/import`、`/api/backup/auto/restore`）。会覆盖数据，演练只验证了普通用户 403 和管理员的导出 / 预览。
 - **未验证：入站回调与官方抽奖代理的隔离**（`/api/inbound/event`、`/api/dumate/*`）。前者没有 owner 概念（HMAC 验签），后者没纳入演练。
+  第二轮对这两组做了静态核对（§9.1），仍然没有动态验证。
 - **未验证：桌面端 / Android 壳**。演练只覆盖后端 HTTP 接口。
 - **未回写：`docs/ITERATION.md` 基线、`docs/FEATURE-BACKLOG.md` 条目**。这两个文件当时有别人未提交的改动，按约定没有碰。
   README「开发」一节的测试数和隔离自检的跑法已同步；`docs/ITERATION.md` 的基线请一并回写（本轮实际数字见 §4.3）。
+
+## 9. owner 作用域接线审计（第二轮，2026-12-27）
+
+回答一个问题：后端所有对外读写入口，在 multi 模式下是不是每一个都带着 owner 约束。先说口径：
+
+- `db.owner_scope(None)` 不过滤（查全部）。`@endpoint` 包装器只在处理函数执行期间绑定作用域（`web.py:343`）；离开这个范围继续干活的地方——
+  裸路由、流式响应的生成器、处理函数起的线程、调度器作业——默认**没有**作用域，必须自己重新绑定。
+- **接线**：入口带着下列之一——`@endpoint` 的中心作用域；裸路由里 `request_owner(request)` + `db.owner_scope(...)`；等价的手写 owner 条件
+  （网关选号、幂等表）。**设计允许的全局**：不按 owner 过滤是有意的，逐条写明原因（§9.3）。**不适用**：入口不碰带 owner 的表。
+- 证据分三档：演练动态打到（§1）、本轮探针动态打到（§9.4）、只有静态核对（读了代码，没发请求）。
+
+**结论：HTTP 路由 184 条逐条计入，脱离请求作用域的入口按 14 类计入，共 198 项——接线 187、设计允许的全局 6、仅管理员可达 2、
+不碰用户数据 3、未接线且有风险 0。没有确认任何一条跨用户读 / 写，所以这一轮没有改代码、没有新增测试。**
+另外查出一个不属于越权的缺陷（普通用户删共享抽奖报 500，§9.6）。
+
+| 类别 | 条数 |
+|---|---|
+| HTTP 路由：普通用户可用，靠 `@endpoint` 中心作用域 | 103 |
+| HTTP 路由：管理员守卫（52 条 `admin=True` + 17 条函数内守卫，§2.4） | 69 |
+| HTTP 裸路由：自己绑定作用域或等价条件（网关 5 + 官方抽奖 4） | 9 |
+| HTTP 裸路由：不碰用户数据（入站回调 1 + 健康检查 2） | 3 |
+| 脱离请求作用域的入口：接线 | 6 |
+| 脱离请求作用域的入口：设计允许的全局 | 6 |
+| 脱离请求作用域的入口：仅管理员可达 | 2 |
+| 其中：接线 / 未接线 | **187 / 11**（未接线的 11 项 = 不碰用户数据 3 + 设计允许的全局 6 + 仅管理员 2；有风险的 0） |
+
+### 9.1 HTTP 路由（184 条）
+
+路由清单来自演练脚本的 `route_inventory()`（遍历 Starlette 路由表），行号是处理函数的登记行。
+
+| 入口 | 条数 | 入口文件：行号 | 是否接线 | 判定依据（代码片断） | 风险 |
+|---|---|---|---|---|---|
+| 普通用户可用的业务路由 | 103 | `api/accounts.py:39-623`（19）、`api/checkins.py:37-294`（17）、`api/gateway.py:55-250`（10）、`api/tasks.py:96-317`（10）、`api/notify.py:12-102`（8）、`api/auth.py:19-92`（7）、`api/lottery.py:42-128`（5）、`api/actions.py:222-251`（4）、`api/growth.py:19-68`（4）、`api/platforms.py:12-66`（4）、`api/proxies.py:15-46`（4）、`api/qwen_tasks.py:9-65`（4）、`api/dashboard.py:15-72`（3）、`api/xhx_tasks.py:9-16`（2）、`api/search.py:132`（1）、`api/task_visualization.py:8`（1）（均以 `backend/app/` 为前缀） | 接线（中心） | `web.py:343` `owner_id, write_owner = request_owner(request); with db.owner_scope(owner_id, write_owner=write_owner):`；db 层所有 `execute` 再过一遍 `_scope_sql`（`db.py:1697`），`db.insert` 给 21 张 `OWNED_TABLES` 补 `owner_id`（`db.py:1748-1751`）。按 id 取不到别人的行 → 404 或空操作 | 低 |
+| `admin=True` 路由 | 52 | 备份 6、一次性浏览器登录 6、抓包 7、自检 / 维护 4、宿主 RPC / 通道 7、同步 5、登录态切换 5、运行日志 3、千问浏览器导入 2、网关客户端 4（分布见 §2.4） | 接线（管理员读全部是设计，§9.5） | 包装器先 `require_admin`（`web.py:308`），非管理员 403 | 低 |
+| 函数内守卫路由 | 17 | 见 §2.4 表（`api/accounts.py` 4、`api/admin.py` 8、`api/gateway.py` 5） | 接线 | `admin._guard` / `_admin_only` / `require_admin` / 角色判断；3 条只管写方法，读方法仍走中心作用域 | 低 |
+| 网关入口 `/gateway/v1/*` | 5 | `gateway/server.py:54-58` | 接线（等价条件） | `owner = _owner_of(key)`（294；multi 下 Key 没有归属直接 403 `missing_owner`）；选号 `pool.candidates()` 手写 `owner_id = ?`（`pool.py:404-462`）；告警 `with db.owner_scope(owner): _alert(...)`（341）；用量 `usage.record(..., owner_id=_owner_of(key))`（580、593、611、882、891 五处） | **中**：选号的 owner 条件是手写的，没有 fail-closed 兜底；演练只验证到选号，没打上游（§8） |
+| 官方抽奖页与同源代理 | 4 | `services/official_lottery.py:104`（`/app`、`/app/{rest:path}`）、`:286`（`/api/dumate/{rest:path}`、`/api/dumate-anonymous/{rest:path}`） | 接线 | multi 下先要 `request.state.user`（没有 → 401），再 `request_owner(request)` + `db.owner_scope(owner_id, write_owner=write_owner)`（110 / 292），账号用 `_pick_account` 在作用域内按 id 取；预取线程只用这个已校验的账号行 | 低（仅静态核对） |
+| 入站回调 | 1 | `api/inbound.py:17` | 不适用 | `services/inbound.py` 全文没有 `db.` 调用：验签 / 时间窗 / 重放 / 限流，动作白名单只有 `ping` / `quota_card` | 无 |
+| 健康检查 | 2 | `main.py:77`（`/api/health`）、`:81`（`/healthz`） | 不适用 | 公开；`/healthz` 不含账号别名与凭据 | 无 |
+
+免登录白名单 `_PUBLIC_API`（`web.py:228`）只有 `/api/auth/config`、`/api/auth/init`、`/api/auth/login`、`/api/auth/register`、`/api/health` 五条，
+加入站回调路径；没有业务路径。这一点要紧：免登录请求没有 owner，一旦进了 `@endpoint` 就等于查全部。
+
+### 9.2 脱离请求作用域的入口（14 类）
+
+| 入口 | 入口文件：行号 | 是否接线 | 判定依据（代码片断） | 风险 |
+|---|---|---|---|---|
+| 调度器作业（任务 reload、凭据巡检、凭据到期前瞻、网关探测、自动备份） | `services/task_service.py:745、800、858、919、964、971` | 设计允许的全局 | 这些是整台设备的作业，显式 `owner_scope(None)`；调度器必须看到所有 owner 的任务；真跑某个任务时 `run_task` 按 `int(task["owner_id"])` 重新绑定（458）。面板用的快照已按 owner 过滤（§4.2） | 低 |
+| 流式响应：签到流、任务流 | `api/checkins.py:162`、`api/tasks.py:239` | 接线 | 签到流在请求作用域内解析队列，流式段用 `scoped(fn)` 按请求的 owner 逐段重绑；任务流线程调 `run_task`，按任务属主重绑，任务行是在请求作用域内取到的 | 低 |
+| 通知：重试、日报扇出、过期预警拆分、按账号定收件人 | `services/notifier.py:240/255、1181/1196、872/894` | 设计允许的全局 | 先跨 owner 扫表（240），逐行 `with db.owner_scope(scope): resend_failed(...)`（255）；带 account_id 的告警落账号属主（872；跨 owner 查属主只为定收件人） | 低 |
+| 网关池状态与探测循环 | `gateway/pool.py:58、752` | 设计允许的全局 | 冷却 / 熔断是按账号 id 记的设备级运行态，`_load()` 读 owner 0 的那一行；探测循环逐 owner `owner_scope(owner)`（752） | 低 |
+| 子表写入归属：积分、签到、受限关联冷却 | `services/credit_service.py:41、51-67、974-976`；`services/checkin_service.py:218-241`；`services/proxy_service.py:450-456` | 接线 | 写子表前按「账号属主」绑定，管理员代操作也不会把行写成管理员的。属主查询 `SELECT owner_id FROM accounts WHERE id = ?` 本身在调用方作用域内：普通用户查不到别人的账号，于是沿用当前作用域，**拿别人的账号 id 切不到别人的作用域** | 低 |
+| 写路径守卫 `require_owner_scope` | 7 处，见 §2.2 | 接线 | 全在管理员专属流程里（模型规则写、浏览器登录落库）；登录落库按发起人的作用域重绑（`services/login_service.py:243-245`） | 低 |
+| 幂等记录 | `api/actions.py:75、135、193`（裸连接） | 接线（等价条件） | 表不在 `OWNED_TABLES`，每条语句自带 `WHERE owner_id = ? AND scope = ? AND idem_key = ?`，`owner_id = _owner_key()` 取当前写入者 | 低 |
+| 整台设备的设置 | `services/settings.py:60-63`；`services/sync_service.py:145-147` | 设计允许的全局 | `owner_scope(None, write_owner=0)`：这些键和当前请求是谁无关。普通用户经 `/api/notify/config` 提交时，服务层先把设备键剔掉（`services/settings.py:308-310`），同步设置只认管理员接口（`settings.py:305-306`）；演练「设置」族实测普通用户夹带设备键改不动 | 低 |
+| 网关全局设置 | `gateway/config.py:155-158、289、303` | 设计允许的全局 | owner 0 的明文 JSON，注释写明「不按当前用户隔离」；`PUT /api/gateway` 只给管理员，GET 对普通用户开放但不含别人的 Key / 账号（演练动态核对） | 低 |
+| 自定义平台注册表 | `services/custom_service.py:56-65` | 设计允许的全局 | 注册表是进程级的（调度器、适配器都要用），必须装载所有 owner 的平台；对外 `/api/platforms` 按 owner 过滤（§6.4） | 低 |
+| 用户、会话、孤儿数据 | `services/auth.py:251、271、286、294、318`；裸连接 `154、379-396、565` | 设计允许的全局 | 认证表不属于任何 owner；孤儿数据的转移 / 清空 / 删用户走 `/api/admin/*`（`admin._guard`，演练 403 实测） | 低 |
+| 浏览器登录、抓包、通道、密钥里的线程 | `channels/keys.py:665/689`、`logins/*.py`、`capture_proxy.py:339/430`、`official_lottery.py:275/283/318` | 仅管理员 | 所在路由全部 `admin=True`（§2.4）；官方抽奖的预取线程只用已校验的账号 | 低 |
+| 备份、体检、切换预检的裸连接 | `services/backup_service.py:427`、`services/doctor.py:87/578`、`services/multi_switch_preflight.py:35` | 仅管理员 | 路由 `admin=True`；427 只是 `PRAGMA table_info`。备份是全库口径（§6.2） | 低 |
+| 导出与批处理 | `api/tasks.py:110`（运行日志 CSV）、`api/gateway.py:124`（网关请求 CSV）等 5 个 CSV；`api/accounts.py:395`（清空回收站）、`:623`（批量）；`api/qwen_tasks.py:65`（run-all） | 接线 | 都是 `@endpoint`：5 个 CSV 只含自己的行（演练「导出」族）；清空回收站、run-all 见 §9.4 的 C1、C6；本机导入 4 条是管理员守卫（§2.4） | 低 |
+
+### 9.3 设计允许的全局读 / 写（为什么）
+
+1. **管理员读全部**。`request_owner()` 对管理员返回 `(None, 管理员 id)`（`web.py:317-323`）：管理员要代操作、看全局；写入归管理员自己，新行不会落到 owner 0。
+2. **整台设备的设置**：`settings` 表里 owner 0 的键（备份、同步、告警阈值等），和当前请求是谁无关（§9.2）。
+3. **网关全局设置与池状态**：owner 0 的 `settings` 行 + 按账号 id 记的冷却 / 熔断运行态。设置只有管理员能改，池状态不对外。
+4. **自定义平台注册表**：进程级，装载所有 owner 的平台；对外按 owner 过滤。
+5. **共享的抽奖活动配置** `lotteries`：不在 `OWNED_TABLES`，代码注释写明「所有用户看到同一份抽奖活动」（`api/lottery.py:44`）；抽奖记录 `lottery_records` 各归各的。
+6. **认证表**（`users`、`sessions`、审计）：不属于任何 owner；能改到别人数据的管理操作全部有管理员守卫。
+7. **后台作业的系统级扫描**：调度器、通知重试 / 日报、过期预警拆分——先跨 owner 扫，落到业务行时逐 owner 重新绑定（§9.2）。
+8. **管理员备份是全库口径**（§6.2）：多租户部署要知道管理员拿得到所有用户的数据。
+
+### 9.4 本轮补的行为证据：演练没打到的 28 条路由
+
+演练把 114 条路由归为「可以普通用户身份去打」（含裸路由），实际打到 86 条。剩下 28 条里，17 条本轮用一次性探针动态打到：pytest 里建管理员 + alice + bob，
+各建演示账号（`"mock": true`，豆包平台键，不出网），alice 拿着 bob 的账号 id 或自己的设置去调，再用不带作用域的查询核对 bob 的行。
+探针文件按纪律跑完即删，没有留在仓库里；要复现按下表的「alice 的操作」重放即可。
+
+| 检查 | alice 的操作 | 结果 |
+|---|---|---|
+| C1 | `POST /api/accounts/trash/purge-all` | 200，`purged: 1`（自己的）；bob 回收站里的账号还在 |
+| C2 | `DELETE /api/lottery/{id}`，bob 有这个活动的抽奖记录 | **500**：删记录被作用域限定为 alice 自己的，bob 的记录还在引用，删配置那一步撞外键（`api/lottery.py:78`）。管理员删 → 200（§9.6） |
+| C3 | `POST /api/tasks/templates/{key}` | 200；新任务 `owner_id` = alice；bob 的任务列表里没有 |
+| C4 | `POST /api/checkins/run-stream?account_id=<bob>` | 200，流内容 `total: 0, queue: []`；bob 账号 0 条签到记录 |
+| C5 | `POST /api/gateway/pool-health/<bob>/probe`、`/probe-models` | 都 404「账号不存在」 |
+| C6 | `/api/qwenwork/task-center/run`（dry_run 与真跑）、`/reconcile`、`/run-all` | 真跑 `no_account`、对账「账号不存在」、run-all 空操作；`qwen_task_records` 0 行 |
+| C7 | `POST /api/xiaohuanxiong/task-center/run` | 404「小浣熊账号不存在」 |
+| C8 | `POST /api/growth/tasks/run`、`/travel/run`（dry_run 与真跑） | `accounts: []`；bob 账号的动作记录数不变 |
+| C9 | `POST /api/credits/expiry-sync?account_id=<bob>` | 200 `accounts: []`；bob 的 `point_expiries` 0 行 |
+| C10 | `PUT /api/actions/growth {"daily_write_cap": 7}` | 200；bob 的 `/api/actions` 前后一致 |
+| C11 | `PUT /api/auth/password` | 200；bob 旧密码仍能登录，alice 旧密码不行 |
+| C12 | `POST /api/auth/logout` | 200；alice 的会话 401，bob 的会话仍 200 |
+| C13 | `POST /api/notify/test-email`、`/test-feishu` | bob 的通知列表前后一致 |
+
+另外 11 条只做了静态核对：`POST /api/accounts/nicknames/refresh`（`services/nickname_service.py:42` / `69` 都在作用域内取账号；
+会对真实平台发请求，不调），以及 §9.1 里的 10 条裸路由（网关 5、官方抽奖 4、入站回调 1）。
+
+### 9.5 查证但不成立
+
+审计里怀疑过、读完代码或打完探针后排除的：
+
+1. `db.tx()` / `db.conn()` 拿到的是原生连接，手写 SQL 能绕过注入 → `tx()` 产出的是 `_ScopedConnection`，`execute` 同样过 `_scope_sql`（`db.py:1697`）。C2 的 500 正是注入生效的反证。
+2. 幂等记录能被跨用户重放 → 每条语句自带 `owner_id = _owner_key()`（`api/actions.py:75/135/193`）。
+3. 网关是裸路由，用量落库丢归属、选号会串 → `usage.record(..., owner_id=_owner_of(key))` 五处；multi 下 `_owner_of` 缺归属直接 403；候选账号手写 `owner_id = ?`。
+4. 拿别人的账号 id 调「切到账号属主作用域」的辅助函数就能切到别人的作用域 → 属主查询在调用方作用域内，查不到就沿用当前作用域（§9.2）。
+5. 流式响应的生成器 / 线程离开请求作用域 → 逐段按请求的 owner 重绑、按任务属主重绑（§9.2）。C4。
+6. 池健康探测、千问 / 小浣熊 / 成长中心的 run、到期同步，传别人的账号 id 会跑别人的账号 → 都先在作用域内取账号（`pool.py:936-940`、`gateway/quota_probe.py:178`、`services/runner.py:191`、`services/qwen_tasks.py:625`、`api/xhx_tasks.py:36`、`services/growth_center.py:48`、`services/credit_service.py:936`）→ 404 或空操作，不发上游请求。C5–C9。
+7. 清空回收站、从模板建任务、改成长中心设置、改密码、登出、测试通知会波及别人 → C1、C3、C10–C13。
+8. 普通用户删共享抽奖会删掉所有人的抽奖记录 → `lottery_records` 在 `OWNED_TABLES` 里，只删自己的；实际表现是 500（§9.6）。C2。
+9. 入站回调不要令牌，能读 / 写数据 → `services/inbound.py` 不碰数据库。
+10. 免登录白名单里混进业务路径 → `_PUBLIC_API` 只有 5 条认证 / 健康路径（§9.1）。
+
+### 9.6 待续清单（本轮未改）
+
+1. **普通用户删共享抽奖报 500**（`api/lottery.py:72-79`）。别人还有这个活动的抽奖记录时，非管理员删除必然 500，自己的记录已删、配置还在。
+   要先定：非管理员能不能增删共享配置（把 DELETE 收成管理员专属，或别人还有记录时回 409）。会改对外行为，按约定先问再动；
+   它不是跨用户读写，所以本轮没有修。
+2. **宿主级凭据来源**：`adapters/browser_cookies.py:241/480`、`adapters/local.py:885/1047` 直接读本机浏览器的 Cookie 库 / 本地文件。桌面多用户部署下
+   这是整台机器的登录态，不按 owner 隔离；Docker 里没有宿主浏览器。本轮只登记了位置，没有核实哪些普通用户路由能走到这里。
+3. **网关真实转发路径**：仍是 §8 的未验证项，审计只确认了静态接线（§9.1）。
+4. **可选**：把 §9.4 的 13 组检查固化成 pytest 用例——演练脚本目前不打这 17 条路由，下次有人改坏要靠人工重放才发现。
+
+### 9.7 本轮改动
+
+只改了本文：新增 §9，更正 §6.1 里「删活动会连带删掉所有人的抽奖记录」的说法（见 §9.4 的 C2）。没有改代码、没有新增测试，
+全量测试数不变。README「开发」一节原本就有 `-m isolation` 的跑法（第 345 行），没有重复添加。
+
+验证：`cd backend && python -m pytest tests -q`，用全新的数据目录跑 → **3025 passed / 5 xfailed / 0 failed**（退出码 0）。
+用长期没删的 `backend/tests/.testdata` 跑则是 1 failed / 3024 passed / 5 xfailed，失败的是
+`test_multiuser.py::test_admin_user_errors_are_status_codes`，和隔离无关：`reset_data()` 只 `DELETE` 各表、不重置 `sqlite_sequence`，
+`users.id` 是 `AUTOINCREMENT`，这个库里管理员的 id 一路涨到恰好 9999，用例里写死的「删 9999 → 404」撞上「不能删除自己」的 422。
+该用例单跑通过、全新库全绿，序列已经越过 9999，本地不会再撞。想根治可以让那条用例取一个撞不上的 id，或在 `reset_data()` 里重置序列——
+两者都超出本轮范围，没有动。
