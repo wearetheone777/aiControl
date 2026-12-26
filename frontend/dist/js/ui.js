@@ -48,7 +48,9 @@ function countdownText(kind, left) {
 }
 function tickCountdowns() {
   document.querySelectorAll('.tag[data-until]').forEach(el => {
-    const left = (new Date(el.dataset.until).getTime() - Date.now()) / 1000;
+    const untilMs = parseDateMs(el.dataset.until);
+    if (untilMs === null) { el.removeAttribute('data-until'); return; }
+    const left = (untilMs - Date.now()) / 1000;
     el.textContent = countdownText(el.dataset.kind, left);
     if (left <= 0) el.removeAttribute('data-until');   // 到点后不再每 30 秒敲一次 DOM
   });
@@ -56,10 +58,57 @@ function tickCountdowns() {
 setInterval(tickCountdowns, 30000);
 
 const pad = n => String(n).padStart(2, '0');
-function fmtDT(s) {
-  const d = s ? new Date(s) : null;
-  if (!d || Number.isNaN(d.getTime())) return '—';
+
+// 安全日期解析口径（2026-12-26）：只接受合法 ISO / 'YYYY-MM-DD HH:mm[:ss]' 字符串、Date 实例、
+// 合理毫秒时间戳（绝对值 ≥ 1e11 且在 ±8.64e15 范围内）。null / undefined / '' / 0 / 布尔 /
+// NaN / Infinity / 秒级时间戳（不猜单位，避免误显示成 1970）/ 非法字符串一律返回 null，绝不抛 RangeError。
+const MIN_MS_EPOCH = 1e11;
+const MAX_DATE_MS = 8.64e15;
+function parseDateMs(value) {
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  let d = null;
+  if (value instanceof Date) {
+    d = value;
+  } else if (typeof value === 'number') {
+    if (!Number.isFinite(value) || Math.abs(value) < MIN_MS_EPOCH || Math.abs(value) > MAX_DATE_MS) return null;
+    return value;
+  } else if (typeof value === 'string') {
+    const s = value.trim();
+    if (!s) return null;
+    if (/^[+-]?\d+(\.\d+)?$/.test(s)) {
+      const n = Number(s);
+      if (!Number.isFinite(n) || Math.abs(n) < MIN_MS_EPOCH || Math.abs(n) > MAX_DATE_MS) return null;
+      return n;
+    }
+    const isoLike = /^\d{4}-\d{2}-\d{2} /.test(s) ? s.replace(' ', 'T') : s;
+    d = new Date(isoLike);
+  } else {
+    return null;
+  }
+  if (!d) return null;
+  const ms = d.getTime();
+  if (!d || Number.isNaN(d.getTime()) || !Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) return null;
+  return ms;
+}
+
+function toSafeISOString(value, fallback = null) {
+  const ms = parseDateMs(value);
+  if (ms === null) return fallback;
+  try { return new Date(ms).toISOString(); } catch (e) { return fallback; }
+}
+
+function fmtDT(s, placeholder = '—') {
+  const ms = parseDateMs(s);
+  if (ms === null) return placeholder;
+  const d = new Date(ms);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fmtDate(s, placeholder = '—') {
+  const ms = parseDateMs(s);
+  if (ms === null) return placeholder;
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 let _toastTimer;

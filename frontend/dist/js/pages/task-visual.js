@@ -77,7 +77,7 @@ function tvTaskRows(p, tasks) {
     const desc = t.description && t.description !== t.name
       ? `<small data-i18n-skip>${esc(t.description)}</small>` : '';
     // 时间列：有真实执行记录来源的显示记录时间；平台清单不带完成时间的明确标「本次读取」，不伪装成完成时间
-    const timeCell = !t.time ? '—'
+    const timeCell = parseDateMs(t.time) === null ? '—'
       : (t.time_source === 'fetched'
         ? `<span class="hint" title="平台任务清单不带逐任务完成时间">本次读取</span> ${fmtDT(t.time)}`
         : `<span title="来自本机执行记录">${fmtDT(t.time)}</span>`);

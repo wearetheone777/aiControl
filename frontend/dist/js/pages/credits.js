@@ -618,7 +618,7 @@ function crLedgerView(ledger, acctMap) {
     const days = Number(_creditsLedgerTime) || 30;
     const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (days - 1));
     const cutoff = crIsoDay(d);
-    rows = rows.filter(x => String(x.ts || '').slice(0, 10) >= cutoff);
+    rows = rows.filter(x => { const d = fmtDate(x.ts, ''); return d && d >= cutoff; });
   }
   const q = (_creditsLedgerQ || '').trim().toLowerCase();
   if (q) {
@@ -640,7 +640,8 @@ function crLedgerView(ledger, acctMap) {
 function crExpireEndMs(x) {
   const t = String(x.expire_at || '').trim();
   if (!t) return NaN;
-  return (t.length > 10 ? new Date(t.replace(' ', 'T')) : new Date(t + 'T23:59:59')).getTime();
+  const ms = parseDateMs(t.length > 10 ? t : t + 'T23:59:59');
+  return ms === null ? NaN : ms;
 }
 function crFmtLeft(sec) {
   const s = Math.max(0, Math.floor(sec));

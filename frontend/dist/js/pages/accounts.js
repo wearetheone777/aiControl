@@ -407,7 +407,7 @@ async function openAccountDetail(id) {
     const draws = community.draws || [];
     const today = community.today || '';
     const drawRows = draws.map(d => {
-      const isToday = today && String(d.at || '').slice(0, 10) === today;
+      const isToday = today && fmtDate(d.at, '') === today;
       return `<tr>
         <td>${esc(d.prize || '—')}</td>
         <td class="num muted">${esc(fmtDT(d.at))}${isToday ? ' <span class="chip accent">今日</span>' : ''}</td>

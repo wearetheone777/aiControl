@@ -106,7 +106,7 @@ async function pageQwenTasks() {
       <td class="qt-minus">-${qtNum(it.consumed_points)}</td>
       <td class="qt-net">${qtSigned(it.net_points)}</td>
       <td><code>${esc(it.model || '—')}</code></td>
-      <td>${it.finished_at ? fmtDT(it.finished_at) : (it.started_at ? fmtDT(it.started_at) : '—')}</td>
+      <td>${esc(fmtDT(it.finished_at || it.started_at))}</td>
       <td>${esc(it.message || '')}</td>
     </tr>`).join('');
     return `<div class="card qt-day">

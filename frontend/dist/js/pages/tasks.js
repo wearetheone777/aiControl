@@ -432,7 +432,8 @@ async function openTaskLogs(id) {
   }
   const task = tasks.find(t => t.id === id);
   const body = runs.length ? runs.map((r, i) => {
-    const secs = r.finished_at ? ((new Date(r.finished_at) - new Date(r.started_at)) / 1000).toFixed(1) : '—';
+    const finMs = parseDateMs(r.finished_at), startMs = parseDateMs(r.started_at);
+    const secs = (finMs !== null && startMs !== null) ? Math.max(0, (finMs - startMs) / 1000).toFixed(1) : '—';
     const retry = r.retry_at ? `<span class="chip orange">${Icon('clock', 12)}${fmtDT(r.retry_at)} 补跑</span>` : '';
     return `<details class="run"${i === 0 ? ' open' : ''}>
       <summary>${tag(r.status, RUN_NAME[r.status])}<b>${r.kind === 'retry' ? `第 ${r.step} 次补跑` : '定时 / 手动运行'}</b>

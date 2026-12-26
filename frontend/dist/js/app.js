@@ -415,14 +415,14 @@ const ACT = {
     try {
       const p = creditsLedgerCsvParams();
       const text = await API.ledgerCsv(p.account_id, p.days);
-      downloadText('aicontrol-ledger-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      downloadText('aicontrol-ledger-' + fmtDate(Date.now()) + '.csv', text);
       toast(`流水已导出（${p.account_id ? '账号 #' + p.account_id : '全部账号'} · ${p.days ? '近 ' + p.days + ' 天' : '全部时间'}）`);
     } catch (err) { toast(err.message, 'err'); }
   }),
   'export-checkins-csv': el => withLoading(el, async () => {
     try {
       const text = await API.checkinsCsv();
-      downloadText('aicontrol-checkins-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      downloadText('aicontrol-checkins-' + fmtDate(Date.now()) + '.csv', text);
       toast('签到记录已导出');
     } catch (err) { toast(err.message, 'err'); }
   }),
@@ -430,14 +430,14 @@ const ACT = {
   'export-accounts-csv': el => withLoading(el, async () => {
     try {
       const text = await API.accountsCsv();
-      downloadText('aicontrol-accounts-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      downloadText('aicontrol-accounts-' + fmtDate(Date.now()) + '.csv', text);
       toast('账号清单已导出');
     } catch (err) { toast(err.message, 'err'); }
   }),
   'export-task-runs-csv': el => withLoading(el, async () => {
     try {
       const text = await API.taskRunsCsv();
-      downloadText('aicontrol-task-runs-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      downloadText('aicontrol-task-runs-' + fmtDate(Date.now()) + '.csv', text);
       toast('任务运行日志已导出');
     } catch (err) { toast(err.message, 'err'); }
   }),
@@ -946,7 +946,7 @@ const ACT = {
   'gw-req-csv': el => withLoading(el, async () => {
     try {
       const text = await API.gatewayRequestsCsv({ ..._reqFilter, limit: 1000 });
-      downloadText('aicontrol-gateway-requests-' + new Date().toISOString().slice(0, 10) + '.csv', text);
+      downloadText('aicontrol-gateway-requests-' + fmtDate(Date.now()) + '.csv', text);
       toast('请求日志已导出：当前筛选最多 1000 条，不含凭据');
     } catch (err) { toast(err.message, 'err'); }
   }),
