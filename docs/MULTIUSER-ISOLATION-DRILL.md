@@ -2,6 +2,7 @@
 
 > 目的：拿到**可核对的证据**，而不是口头结论。演练脚本 `tools/verify_multiuser_isolation.py`（只用标准库，不加依赖）。
 > 本文 = 只读盘点 + 演练方法 + 修复前后对照 + 复现步骤。演练全程不碰真实账号、不出网、不调宿主级功能、不读写 `backend/data/`。
+> 它现在也是 pytest 里的一条自检，默认全量就带着，不依赖 Docker：`cd backend && python -m pytest tests -m isolation -q`（§7.1）。
 > 记录按 AGENTS.md 文档约定：没做的验证写「未验证」（§8）。
 
 ## 1. 结论
@@ -186,8 +187,22 @@
 | 修复前 | `7 failed / 12 passed`（当时新增的 5 + 2 条全红，旧用例全绿） |
 | 修复后 | 两文件 `21 passed` |
 | 相关主题 | 隔离 / 作用域 / 备份跨 owner / API 共 11 个文件 `83 passed` |
-| 全量 | `cd backend && python -m pytest tests -q` → **3023 passed / 5 xfailed / 0 failed**（退出码 0，共 3028 项，较修复前 +9） |
+| 全量 | `cd backend && python -m pytest tests -q` → **3025 passed / 5 xfailed / 0 failed**（退出码 0，共 3030 项；修复那轮 +9，接进 pytest 这轮 +2） |
 | 端到端演练 | 修复前 `c55eb2a`：434 通过 / 12 失败；修复后 `8d783b3`：446 通过 / 0 失败（本机与 Docker 各一遍，见 §1） |
+
+### 4.4 永久回归 + pytest 里的自检
+
+把 owner 注入改坏的后果现在有两道永久的闸，都用「换回修复前的 `db_scope.py`」验证过会红（验完从 git 还原，`git diff` 为空）：
+
+| 闸 | 做什么 | 换回修复前的 `db_scope.py` |
+|---|---|---|
+| `backend/tests/test_multiuser_isolation_read.py::test_top_level_or_never_bypasses_owner_filter_through_db_layer` | 不走接口，直接经真实 db 层在 alice 的作用域里执行带顶层 OR 的 SELECT / UPDATE / DELETE（每个分支都同时命中两个人的行），断言只能看到 / 改到 / 删到自己的。只认行为不认 SQL 文本 | **红**：SELECT 多出 `bob-other` 等行 |
+| `backend/tests/test_isolation_drill.py`（标记 `isolation`） | 把演练脚本跑成一条测试（§7.1） | **红**：436 通过 / 10 失败，10 项全是全局搜索 |
+
+纯函数层的 7 条（`test_db_scope.py`）和接口层的搜索用例是 `8d783b3` 里一起加的，见 §4.3。
+
+单独入口：`cd backend && python -m pytest tests -m isolation -q` → `1 passed, 3029 deselected`，约 13 秒。环境不支持的路径也验过：
+用一个导入即报错的假 `uvicorn` 模块模拟 → `1 skipped in 4.24s`，skip 的原因里带实例日志的最后几行。
 
 ## 5. 数据库归属普查
 
@@ -229,6 +244,27 @@ B 被 purge，C 先 keep 删除再把数据转交给 A，注册用户被 purge�
 
 ## 7. 复现
 
+### 7.1 作为自检跑（pytest）
+
+演练不是一次性的：`backend/tests/test_isolation_drill.py` 把脚本跑成一条测试，默认全量（`cd backend && python -m pytest tests -q`）里就带着它，
+CI 跑 `python -m pytest -q` 时同样会跑。
+
+```powershell
+cd C:\code\zcode\aiControl\backend
+python -m pytest tests -m isolation -q        # 只跑这一条，约 10–20 秒
+```
+
+- 标记 `isolation` 在 `backend/tests/conftest.py` 里注册；`-m "not isolation"` 可以把它摘出去。
+- 固定 `--backend local`，不依赖 Docker。双 DATA_DIR 双实例：pytest 自己的测试库在 `backend/tests/.testdata`；对撞实例每次在
+  `backend/tests/.testdata-isolation/` 下新建一个目录当 DATA_DIR（不入库），另起一个 uvicorn 进程、随机回环端口，和别的测试、
+  和 8123 上的真实实例互不影响。不用系统临时目录：实例进程是 `backend/.venv` 的解释器起的，受控环境里它未必写得了那里。
+- **环境不支持 → skip，不算失败**：没装 uvicorn、绑不了回环端口、实例启动即退出或没就绪（脚本退出码 2）。实例一退出包装立刻拿到结果，
+  不会等到超时；skip 的原因里直接带实例日志的最后几行。
+- **对撞出了问题 → fail**：断言信息里列出全部未通过项，证据目录留在 `backend/tests/.testdata-isolation/run-*/`（跑通或 skip 时自动清掉）。
+- 包装只读脚本写出的 `summary.json` 判断，不解析文字输出；脚本自己超时（300 秒）时按 `instance.json` 里记的 pid 把实例进程收掉。
+
+### 7.2 作为独立脚本跑
+
 ```powershell
 cd C:\code\zcode\aiControl
 python tools/verify_multiuser_isolation.py                                      # auto：有 Docker 走 Docker，否则退回本机
@@ -251,5 +287,5 @@ python tools/verify_multiuser_isolation.py --git-ref 8d783b3 --backend docker   
 - **未验证：备份还原**（`/api/backup/import`、`/api/backup/auto/restore`）。会覆盖数据，演练只验证了普通用户 403 和管理员的导出 / 预览。
 - **未验证：入站回调与官方抽奖代理的隔离**（`/api/inbound/event`、`/api/dumate/*`）。前者没有 owner 概念（HMAC 验签），后者没纳入演练。
 - **未验证：桌面端 / Android 壳**。演练只覆盖后端 HTTP 接口。
-- **未回写：`docs/ITERATION.md` 基线、`docs/FEATURE-BACKLOG.md` 条目、README 测试数**。前两个文件当时有别人未提交的改动，按约定没有碰；
-  README「开发」一节写的测试数（3010）在本轮之前就已落后于实际，没有单独去改。本轮实际数字见 §4.3，建议一并回写。
+- **未回写：`docs/ITERATION.md` 基线、`docs/FEATURE-BACKLOG.md` 条目**。这两个文件当时有别人未提交的改动，按约定没有碰。
+  README「开发」一节的测试数和隔离自检的跑法已同步；`docs/ITERATION.md` 的基线请一并回写（本轮实际数字见 §4.3）。

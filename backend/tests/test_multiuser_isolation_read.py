@@ -193,3 +193,56 @@ def test_job_list_only_shows_own_task_jobs(client):
     assert jobs_of["alice"] in jobs(ta) and jobs_of["bob"] not in jobs(ta)
     assert jobs_of["bob"] in jobs(tb) and jobs_of["alice"] not in jobs(tb)
     assert {jobs_of["alice"], jobs_of["bob"]} <= jobs(admin)
+
+
+# ---------------------------------------------------------------- 永久回归：WHERE 里的顶层 OR 不能绕过 owner 过滤
+def test_top_level_or_never_bypasses_owner_filter_through_db_layer(client):
+    """2026-12-27 演练漏洞的永久回归，防的是「有人把 owner 注入改回去」。
+
+    db_scope 注入 owner 条件时写成 `WHERE owner AND a OR b` 的话，AND 比 OR 优先，b 分支完全不看 owner：
+    /api/search 的任务、通知两组查询（多处 `LIKE ? OR ...`）就这样把别人的行搜了出来。
+    这里不走接口，直接经真实 db 层执行带顶层 OR 的 SELECT / UPDATE / DELETE——每个分支都同时命中两个人的行——
+    断言只能看到 / 改到 / 删到自己名下的。只认行为不认 SQL 文本，注入器以后怎么改写都拦得住。"""
+    admin = _init(client)
+    alice = _make_user(client, admin, "alice", "Alice@123")
+    bob = _make_user(client, admin, "bob", "Bob@123")
+    ids = {}
+    for user, tag in ((alice, "alice"), (bob, "bob")):
+        with db.owner_scope(user["id"], write_owner=user["id"]):
+            for kind in ("alpha", "beta"):
+                ids[f"{tag}-{kind}"] = db.insert(
+                    "notifications", {"channel": "webhook", "level": "info", "title": f"{tag}-{kind}", "payload": "正文",
+                                      "status": "sent", "event": "test", "dedup_key": f"or-{tag}-{kind}"})
+            # 任务停用：只为搜到行，不让调度器给它们挂作业
+            db.insert("tasks", {"name": f"{tag}-alpha", "cron": "0 8 * * *", "enabled": 0})
+            db.insert("tasks", {"name": f"{tag}-other", "cron": "30 6 * * *", "enabled": 0})
+
+    def as_alice():
+        return db.owner_scope(alice["id"], write_owner=alice["id"])
+
+    def notes_now() -> dict:
+        """不带作用域（管理员读全部）看两个人的通知行现在什么样。"""
+        with db.owner_scope(None):
+            return {r["id"]: (r["status"], r["error"]) for r in db.all("SELECT id, status, error FROM notifications")}
+
+    alice_rows, bob_rows = ("alice-alpha", "alice-beta"), ("bob-alpha", "bob-beta")
+    with as_alice():
+        # SELECT：和 search.py 同形的两组查询。%alpha%、「正文」、%30 6% 每一支都同时命中两个人的行
+        tasks = db.all("SELECT id, name FROM tasks WHERE name LIKE ? ESCAPE '\\' OR cron LIKE ? ESCAPE '\\' "
+                       "ORDER BY id DESC LIMIT ?", ("%alpha%", "%30 6%", 20))
+        assert [t["name"] for t in tasks] == ["alice-other", "alice-alpha"]      # 命中 alice 的两行，bob 的两行不在
+        notes = db.all("SELECT id FROM notifications WHERE title LIKE ? ESCAPE '\\' OR payload LIKE ? ESCAPE '\\' "
+                       "ORDER BY id DESC LIMIT ?", ("%alpha%", "%正文%", 20))
+        assert [r["id"] for r in notes] == [ids["alice-beta"], ids["alice-alpha"]]
+        # UPDATE：OR 里再混一支不带占位符的常量条件
+        db.execute("UPDATE notifications SET status = 'skipped', error = 'touched' "
+                   "WHERE title LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR status = 'sent'", ("%alpha%", "%beta%"))
+    after_update = notes_now()
+    assert {after_update[ids[k]] for k in alice_rows} == {("skipped", "touched")}
+    assert {after_update[ids[k]] for k in bob_rows} == {("sent", "")}, "带顶层 OR 的 UPDATE 动到了别人的行"
+    with as_alice():
+        db.execute("DELETE FROM notifications WHERE title LIKE ? ESCAPE '\\' OR payload LIKE ? ESCAPE '\\' -- 只删自己的",
+                   ("%alpha%", "%正文%"))
+    left = notes_now()
+    assert sorted(left) == sorted(ids[k] for k in bob_rows), "带顶层 OR 的 DELETE 删掉了别人的行"
+    assert set(left.values()) == {("sent", "")}

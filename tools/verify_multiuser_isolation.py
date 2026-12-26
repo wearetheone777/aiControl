@@ -32,7 +32,7 @@
   inventory.json            路由表盘点 + 每条路由是否被演练调到
   db-census.json            数据库归属普查
   data/ 或 docker-data/     实例的数据目录（aicontrol.db、run.log）；db/ 是停机后合并 WAL 的数据库副本
-  server.out.log            实例进程日志；build-manifest.json 是构建进镜像的文件清单与哈希（docker）
+  server.out.log            实例进程日志；instance.json 是实例的 pid / 端口；build-manifest.json 是构建进镜像的文件清单与哈希（docker）
 
 退出码：0 全部通过；1 有失败项或演练自身出错；2 环境不满足（例如指定了 docker 但 Docker 不可用）。
 
@@ -40,6 +40,11 @@
     python tools/verify_multiuser_isolation.py --backend local       # 降级方案
     python tools/verify_multiuser_isolation.py --backend docker --keep-image
     python tools/verify_multiuser_isolation.py --git-ref c55eb2a     # 对某个提交跑（修复前后对照）
+
+接进 pytest 了：backend/tests/test_isolation_drill.py（标记 isolation）把它跑成一条测试，固定 --backend local、
+不依赖 Docker，证据放 pytest 临时目录；环境起不了实例时 skip，对撞出问题才 fail。
+
+    cd backend && python -m pytest tests -m isolation -q           # 只跑这一条
 """
 from __future__ import annotations
 
@@ -256,9 +261,20 @@ class Http:
         return Resp(status, text)
 
 
-def wait_health(base: str, seconds: float = 120.0) -> bool:
+def _log_tail(path: Path, lines: int = 12) -> str:
+    """实例日志的最后几行（一行里用 ｜ 隔开），起不来时直接写进错误信息，省得再去翻文件。"""
+    try:
+        return " ｜ ".join(path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-lines:])
+    except OSError:
+        return "（没有日志）"
+
+
+def wait_health(base: str, seconds: float = 120.0, proc: subprocess.Popen | None = None) -> bool:
+    """等 /api/health 返回 200。给了 proc 的话，进程先退了就不傻等到超时。"""
     deadline = time.time() + seconds
     while time.time() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return False
         try:
             with OPENER.open(base + "/api/health", timeout=2) as resp:
                 if resp.status == 200:
@@ -289,15 +305,16 @@ class LocalInstance:
     """本机 second instance：uvicorn 子进程 + 独立数据目录。"""
     kind = "local"
 
-    def __init__(self, out: Path):
+    def __init__(self, out: Path, python: str | None = None):
         self.out, self.base, self.meta = out, "", {}
         self.data_dir = out / "data"
+        self.python = python                 # 指定了就用它；没指定优先 backend/.venv，再退回当前解释器
         self.proc, self._log = None, None
 
     def start(self) -> dict:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         venv = BACKEND / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
-        python = str(venv if venv.is_file() else Path(sys.executable))
+        python = self.python or str(venv if venv.is_file() else Path(sys.executable))
         port = free_port()
         env = {**os.environ, "AICTRL_DATA_DIR": str(self.data_dir), "AICTRL_SEED": "0", "AICTRL_AUTH": "multi",
                "AICTRL_TZ": "Asia/Shanghai", "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
@@ -311,8 +328,10 @@ class LocalInstance:
         self.base = f"http://127.0.0.1:{port}"
         self.meta = {"backend": self.kind, "python": python, "cmd": " ".join(cmd), "cwd": str(SRC_BACKEND),
                      "pid": self.proc.pid, "port": port, "data_dir": str(self.data_dir)}
-        if not wait_health(self.base):
-            raise RuntimeError("本机实例 120 秒内没有就绪，看 server.out.log")
+        if not wait_health(self.base, proc=self.proc):
+            self._log.flush()
+            state = "启动后即退出" if self.proc.poll() is not None else "120 秒内没有就绪"
+            raise RuntimeError(f"本机实例{state}：{_log_tail(self.out / 'server.out.log')}")
         return self.meta
 
     def stop(self) -> None:
@@ -1366,7 +1385,8 @@ def write_report(out: Path, rec: Recorder, meta: dict, inventory: dict, census: 
 
 
 # ---------------------------------------------------------------- 入口
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    """argv 不给就读命令行；给了就按给的来（给别的程序调用留的口子）。"""
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="多用户隔离端到端演练")
@@ -1375,8 +1395,9 @@ def main() -> int:
                         help="docker 可执行文件（Windows 上可以是转发到 WSL 的 docker.cmd）")
     parser.add_argument("--out", help="证据目录（默认 runs/multiuser-isolation-e2e/<后端>-<时间戳>/）")
     parser.add_argument("--keep-image", action="store_true", help="docker：跑完不删临时镜像")
+    parser.add_argument("--python", help="local：本机实例用哪个解释器（默认 backend/.venv 里的，没有就用当前这个）")
     parser.add_argument("--git-ref", help="对这个提交 / 引用的代码跑（git archive 导出，不受工作区未提交改动影响）；默认工作区现状")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     global SRC, SRC_BACKEND
     state = git_state()
@@ -1428,9 +1449,13 @@ def main() -> int:
         inventory = route_inventory()
         print(f"  路由 {inventory['counts']['total']} 条：经 @endpoint {inventory['counts']['via_endpoint']} / "
               f"裸路由 {inventory['counts']['raw']}；探测方式 {inventory['counts']['probe']}")
-        instance = (DockerInstance(out, docker_bin, args.keep_image) if backend == "docker" else LocalInstance(out))
+        instance = (DockerInstance(out, docker_bin, args.keep_image) if backend == "docker"
+                    else LocalInstance(out, args.python))
         print("== 起一次性 multi 实例")
         meta["instance"] = instance.start()
+        # 实例的 pid / 端口先落盘：万一这个进程被外层杀掉，外层还能据此把实例进程收掉
+        (out / "instance.json").write_text(json.dumps(meta["instance"], ensure_ascii=False, indent=1),
+                                           encoding="utf-8")
         print(f"  {meta['instance']}")
         h = Http(instance.base, rec)
         phases = (

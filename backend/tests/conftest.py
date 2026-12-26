@@ -26,6 +26,13 @@ os.environ.setdefault("AICTRL_SEED", "0")
 import pytest  # noqa: E402
 
 
+def pytest_configure(config):
+    # 分组标记：`python -m pytest tests -m isolation -q` 只跑多用户隔离对撞（test_isolation_drill.py，
+    # 起本机 second instance，约 10–20 秒）。默认全量里也带着它；环境起不了实例时它自己 skip。
+    config.addinivalue_line("markers", "isolation: 多用户隔离对撞自检（起本机 second instance 跑 "
+                                        "tools/verify_multiuser_isolation.py，约 10–20 秒；环境不支持时 skip）")
+
+
 @pytest.fixture(autouse=True)
 def _no_background_report_check(monkeypatch):
     """服务启动 20 秒后有一次"日报时间过了没发就补发"的检查。测试里推到一小时后，
