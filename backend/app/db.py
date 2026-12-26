@@ -1631,7 +1631,8 @@ def reset_data() -> None:
 # 原生 INSERT 的 write_owner 注入（条目：write_owner 对原生 SQL 是空操作）。
 # db_scope.rewrite 只在 _owner_var 非 None 时激活——管理员「读全部」的作用域是 owner_scope(None, write_owner=管理员)，
 # 整条重写链路不激活，于是原生 INSERT 落到表默认值 owner_id=0：调用方以为指定了归属，其实没生效，
-# 而 multi 下 owner=0 的行谁都读不到。这里在写入口补上这一处，只补 INSERT；读/改/删仍是管理员全量口径。
+# 而 multi 下 owner=0 的行不归任何用户：普通用户按自己的 owner 过滤读不到，只有管理员（读全部）看得到。
+# 这里在写入口补上这一处，只补 INSERT；读/改/删仍是管理员全量口径。
 # 语句头：INSERT [OR XXX] INTO <table> 之后剩下的部分（列清单 + VALUES ...）
 _INSERT_HEAD = re.compile(r"^INSERT\s+(?:OR\s+\w+\s+)?INTO\s+(?P<table>[A-Za-z_]\w*)\s*(?P<rest>.*)$",
                           re.I | re.S)

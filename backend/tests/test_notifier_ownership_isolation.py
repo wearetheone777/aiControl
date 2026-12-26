@@ -1,4 +1,5 @@
-"""通知归属隔离：普通用户读得到自己的、读不到别人的；后台重试不改已有行的归属。"""
+"""通知归属隔离：普通用户读得到自己的、读不到别人的；后台重试不改已有行的归属；
+owner=0 的通知行（不归任何用户）只对管理员可见。"""
 import json
 import os
 from datetime import timedelta
@@ -141,3 +142,55 @@ def test_system_row_retry_stays_system(client, monkeypatch):
     rows = _rows()
     assert rows[0]["owner_id"] == 0
     assert client.get("/api/notify", headers=_hdr(w["ta"])).json() == []
+
+
+# ---------------------------------------------------------------- 0 号行只对管理员可见
+# single 时代留下的通知、无主账号（accounts.owner_id=0）的告警都落 owner_id=0：不归任何用户，普通用户按
+# 自己的 owner 过滤读不到，只有管理员（读全部）看得到。两头都锁住：既不能在改 /api/notify 查询或
+# db_scope 时把管理员视图里的它们吃掉，也不能反过来漏给普通用户。
+_ZERO_ROWS = (("checkin_failed", "failed", "历史告警"), ("daily_report", "sent", "历史日报"),
+              ("test", "sent", "历史测试"), ("quota_card", "sent", "历史配额卡"))
+
+
+def _seed_zero_rows() -> list[str]:
+    """插几条 owner_id=0 的通知行，返回按插入顺序的标题。"""
+    with db.owner_scope(None):
+        for i, (event, status, title) in enumerate(_ZERO_ROWS):
+            db.execute(
+                "INSERT INTO notifications (channel, level, title, payload, status, event, dedup_key, sent_at, "
+                "owner_id) VALUES ('webhook', 'info', ?, ?, ?, ?, ?, ?, 0)",
+                (title, title, status, event, f"zero-{i}", config.now().isoformat()))
+    return [title for _event, _status, title in _ZERO_ROWS]
+
+
+def _titles(client, path, token):
+    return [n["title"] for n in client.get(path, headers=_hdr(token)).json()]
+
+
+def test_admin_sees_owner_zero_rows_in_every_view(client):
+    """管理员的通知记录里 0 号行都在：全部 / 只看告警 / 日报三个筛选与分页都不能把它们滤掉。"""
+    w = _world(client)
+    newest_first = _seed_zero_rows()[::-1]
+    admin = w["admin_token"]
+    assert _titles(client, "/api/notify", admin) == newest_first
+    assert _titles(client, "/api/notify?event=alerts", admin) == ["历史告警"]
+    assert _titles(client, "/api/notify?event=daily_report", admin) == ["历史日报"]
+    paged = (_titles(client, "/api/notify?limit=3&offset=0", admin)
+             + _titles(client, "/api/notify?limit=3&offset=3", admin))
+    assert paged == newest_first
+
+
+def test_owner_zero_rows_stay_admin_only(client):
+    """同一批 0 号行：普通用户在三个筛选下都读不到、也不能按 id 重发；管理员重发得了，且行仍是 0 号。"""
+    w = _world(client)
+    _seed_zero_rows()
+    for token in (w["ta"], w["tb"]):
+        for path in ("/api/notify", "/api/notify?event=alerts", "/api/notify?event=daily_report"):
+            assert client.get(path, headers=_hdr(token)).json() == [], path
+    failed = next(r for r in _rows() if r["owner_id"] == 0 and r["status"] == "failed")
+    assert client.post("/api/notify/resend", json={"id": failed["id"]},
+                       headers=_hdr(w["tb"])).status_code == 404
+    assert client.post("/api/notify/resend", json={"id": failed["id"]},
+                       headers=_hdr(w["admin_token"])).status_code == 200
+    after = next(r for r in _rows() if r["id"] == failed["id"])
+    assert (after["owner_id"], after["status"]) == (0, "skipped")     # 渠道没配 → 记 skipped，归属不变
