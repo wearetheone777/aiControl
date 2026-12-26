@@ -5,6 +5,7 @@
 平台一律走不出网的 Mock 适配器，不联网。
 """
 import asyncio
+import gc
 import json
 import os
 import threading
@@ -26,6 +27,16 @@ from app.services import task_service as ts
 
 DEMO = {"points": 100, "signin_points": 10}
 BUSY = "任务正在运行，等上一次跑完再试"
+
+
+@pytest.fixture(autouse=True)
+def settle_leaked_streams():
+    """ASGI 断开路径不关生成器、等垃圾回收（见 api/tasks.py 的 _TaskStreamResponse）。这里每个用例结束前主动回收一次，
+    让 leaked 的流式生成器在自己用例的末尾（主线程、没有开着的事务）收尾——否则它会在后面某个用例里被循环 GC 回收，
+    落在哪个线程全看分配计数：落在执行线程的事务窗口里，finally 里的 mark_interrupted 就在人家的事务里再开事务，
+    报「cannot start a transaction within a transaction」（PytestUnraisableExceptionWarning）。"""
+    yield
+    gc.collect()
 
 
 @pytest.fixture(autouse=True)
