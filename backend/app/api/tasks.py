@@ -104,7 +104,7 @@ def tasks(request, body: dict):
 
 @endpoint("/api/tasks/jobs/now")
 def jobs_now(request, body: dict):
-    return scheduler.snapshot()
+    return scheduler.panel_snapshot()
 
 
 @endpoint("/api/tasks/runs.csv")

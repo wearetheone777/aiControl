@@ -6,6 +6,8 @@
   宁可让某个接口报错，也不能让它跨 owner 读到别人的数据）。
 - 表别名、JOIN 都支持：在 FROM/JOIN 后面出现的业务表，给它的可见范围加
   「alias.owner_id = ?」。INSERT 自动补 owner_id 列，UPDATE/DELETE 加 WHERE 条件。
+- 注入写成 `WHERE (<owner 条件>) AND (<原条件>)`，两边各自括起来：原条件里的顶层 OR
+  不能绕过 owner 过滤（不括的话 `owner AND a OR b` 的 b 分支完全不看 owner）。
 - owner 参数按 SQL 里实际占位符的位置插入，不假设「WHERE 条件一定在参数最前面」；
   UPDATE 的 SET、JOIN 的 ON 里如果先出现 ?，也不会错位。
 - LEFT/RIGHT/FULL JOIN 的 owner 条件写成「owner_id = ? OR owner_id IS NULL」，
@@ -38,30 +40,27 @@ def _owner() -> int:
     return int(value)
 
 
-def _strip_literals(sql: str) -> str:
+def _strip_literals(sql: str, keep_literals: bool = False) -> str:
     """把字符串字面量与注释替换成等长空格，保留列名/表名和位置索引。
 
     只处理单引号字符串与 SQL 注释；双引号、反引号、方括号按标识符处理，这样
     `\"accounts\"` / `[accounts]` 这种无法识别的写法仍能被 fail-closed 检查发现。
+    keep_literals=True 时字面量原样保留、只抹注释：用来找一段 SQL 真正的结尾
+    （条件末尾的 `'active'` 是代码，不能当空白切掉）。
     """
     out: list[str] = []
     i, n = 0, len(sql)
     while i < n:
         ch = sql[i]
         if ch == "'":
-            out.append(" ")
-            i += 1
-            while i < n:
-                if sql[i] == "'":
-                    if i + 1 < n and sql[i + 1] == "'":
-                        out.append("  ")
-                        i += 2
-                        continue
-                    out.append(" ")
-                    i += 1
+            j = i + 1
+            while j < n:
+                if sql[j] == "'" and not (j + 1 < n and sql[j + 1] == "'"):
+                    j += 1
                     break
-                out.append(" ")
-                i += 1
+                j += 2 if sql[j] == "'" else 1          # '' 是字面量里的一个单引号
+            out.append(sql[i:j] if keep_literals else " " * (j - i))
+            i = j
             continue
         if ch == "-" and i + 1 < n and sql[i + 1] == "-":
             j = sql.find("\n", i)
@@ -256,13 +255,37 @@ def _with_params(sql: str, params: tuple, index: int, owner: int, count: int) ->
     return sql, tuple(params[:index]) + (owner,) * count + tuple(params[index:])
 
 
+# WHERE 之后可能接的子句：原条件到它们为止
+_AFTER_WHERE = ("GROUP\\s+BY", "HAVING", "ORDER\\s+BY", "LIMIT", "OFFSET", "WINDOW", "RETURNING")
+
+
+def _wrap_where(sql: str, where: tuple[int, int], clause: str) -> str:
+    """在 WHERE 后注入 owner 条件：`WHERE (<owner 条件>) AND (<原条件>)`。
+
+    原条件必须整段括起来。AND 比 OR 优先，`WHERE owner AND a OR b` 里的 b 分支根本不看 owner：
+    /api/search 的任务、通知两组查询（多处 LIKE ... OR ...）就这样把别人的行搜了出来。
+    原条件的结尾在「只抹注释、保留字面量」的文本上找（GROUP BY / ORDER BY / LIMIT … 之前），
+    条件末尾跟着的注释留在括号外面，右括号不会被 `-- 备注` 吃掉。
+    """
+    code = _strip_literals(sql, keep_literals=True)
+    blanked = _strip_literals(sql)
+    end = len(code.rstrip())
+    for pattern in _AFTER_WHERE:
+        m = re.search(rf"(?<!\.)\b{pattern}\b", blanked[where[1]:end], re.I)
+        if m:
+            end = len(code[:where[1] + m.start()].rstrip())
+    tail = sql[end:]
+    return (sql[:where[1]] + f" ({clause}) AND ({sql[where[1]:end].strip()})"
+            + (" " + tail.lstrip() if tail.strip() else tail))
+
+
 def _rewrite_select(sql: str, tables: dict[str, str], owner: int, params: tuple):
     outer = bool(_OUTER_JOIN.search(sql))
     conds = [_condition(alias, outer) for alias in tables.values()]
     clause = " AND ".join(conds)
     where = _find_word(sql, "WHERE")
     if where:
-        sql = sql[:where[1]] + " " + clause + " AND" + sql[where[1]:]
+        sql = _wrap_where(sql, where, clause)
         index = _placeholder_count(sql, where[0])
         return _with_params(sql, params, index, owner, len(conds))
     tail = _find_any(sql, ("ORDER\\s+BY", "GROUP\\s+BY", "LIMIT", "HAVING"))
@@ -288,7 +311,7 @@ def _rewrite_update(sql: str, owner: int, params: tuple):
     clause = f"{alias or table}.owner_id = ?"
     where = _find_word(sql, "WHERE")
     if where:
-        sql = sql[:where[1]] + " " + clause + " AND" + sql[where[1]:]
+        sql = _wrap_where(sql, where, clause)
         index = _placeholder_count(sql, where[0])
         return _with_params(sql, params, index, owner, 1)
     if _find_any(sql, ("ORDER\\s+BY", "LIMIT")):
@@ -309,7 +332,7 @@ def _rewrite_delete(sql: str, owner: int, params: tuple):
     clause = f"{alias or table}.owner_id = ?"
     where = _find_word(sql, "WHERE")
     if where:
-        sql = sql[:where[1]] + " " + clause + " AND" + sql[where[1]:]
+        sql = _wrap_where(sql, where, clause)
         index = _placeholder_count(sql, where[0])
         return _with_params(sql, params, index, owner, 1)
     if _find_any(sql, ("ORDER\\s+BY", "LIMIT")):

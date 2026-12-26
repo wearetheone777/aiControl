@@ -720,6 +720,16 @@ class Scheduler:
         with _state_lock:
             return {"jobs": self._jobs_locked(), "running": bool(self._running)}
 
+    def panel_snapshot(self) -> dict:
+        """给面板 /api/tasks/jobs/now 的作业清单。调度器是全局的（见 reload），普通用户只看得到
+        自己的任务作业和系统作业：别人的 task_<id> 连 id 和下次运行时间都不给。管理员与后台线程读全部。"""
+        snap = self.snapshot()
+        if not db._scope_active():
+            return snap
+        own = {f"task_{row['id']}" for row in db.all("SELECT id FROM tasks")}
+        return {**snap, "jobs": [job for job in snap["jobs"]
+                                 if not str(job["id"]).startswith("task_") or job["id"] in own]}
+
     def reload(self):
         """从数据库重建全部启用任务的 cron 作业和待执行的补跑，并回写下次运行时间。
 

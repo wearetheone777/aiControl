@@ -127,3 +127,69 @@ def test_cross_user_read_blocked_for_all_business_data(client):
 
     # 对照：管理员能看到全部
     assert len(client.get("/api/accounts", headers=_hdr(admin)).json()) == 1
+
+
+# ---------------------------------------------------------------- 全局搜索 / 作业清单（端到端演练发现）
+def _search(c, token, q):
+    r = c.get("/api/search", params={"q": q, "limit": 20}, headers=_hdr(token))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_global_search_never_returns_another_users_rows(client):
+    """F71 全局搜索：任务、通知两组查询的 WHERE 是 `a LIKE ? OR b LIKE ?`，
+    任一分支命中都不能把别人的行带出来；自己的行照常搜得到（对照）。"""
+    admin = _init(client)
+    alice = _make_user(client, admin, "alice", "Alice@123")
+    bob = _make_user(client, admin, "bob", "Bob@123")
+    ta = _login(client, "alice", "Alice@123").json()["token"]
+    tb = _login(client, "bob", "Bob@123").json()["token"]
+    ids = {}
+    for name, token, owner, cron in (("alice", ta, alice["id"], "0 8 * * *"), ("bob", tb, bob["id"], "30 6 * * *")):
+        r = client.post("/api/tasks", json={"name": f"{name}-private-task", "cron": cron}, headers=_hdr(token))
+        assert r.status_code == 200, r.text
+        with db.owner_scope(owner, write_owner=owner):
+            db.insert("notifications", {"channel": "webhook", "level": "info", "title": f"{name}-private-title",
+                                        "payload": f"{name}-private-body", "status": "sent", "event": "test",
+                                        "dedup_key": f"search-{name}"})
+            note_id = db.one("SELECT id FROM notifications WHERE dedup_key = ?", (f"search-{name}",))["id"]
+        ids[name] = {"task": r.json()["id"], "note": note_id, "cron": cron}
+
+    for me, other, token in (("alice", "bob", ta), ("bob", "alice", tb)):
+        for q in (f"{other}-private", ids[other]["cron"], f"{other}-private-body"):
+            data = _search(client, token, q)
+            assert ids[other]["task"] not in {t["id"] for t in data["tasks"]}, (me, q, data["tasks"])
+            assert ids[other]["note"] not in {n["id"] for n in data["notifications"]}, (me, q, data["notifications"])
+            assert f"{other}-private" not in json.dumps({k: v for k, v in data.items() if k != "q"},
+                                                       ensure_ascii=False), (me, q)      # q 是回显的查询词，不算
+        # 对照：自己的搜得到，而且只有自己的
+        mine = _search(client, token, f"{me}-private")
+        assert ids[me]["task"] in {t["id"] for t in mine["tasks"]}
+        assert ids[me]["note"] in {n["id"] for n in mine["notifications"]}
+        assert ids[other]["task"] not in {t["id"] for t in mine["tasks"]}
+    # 对照：管理员搜得到两个人的
+    everything = _search(client, admin, "-private")
+    assert {ids["alice"]["task"], ids["bob"]["task"]} <= {t["id"] for t in everything["tasks"]}
+
+
+def test_job_list_only_shows_own_task_jobs(client):
+    """/api/tasks/jobs/now：调度器是全局的，但普通用户只看得到自己的任务作业；管理员看全部（对照）。"""
+    admin = _init(client)
+    _make_user(client, admin, "alice", "Alice@123")
+    _make_user(client, admin, "bob", "Bob@123")
+    ta = _login(client, "alice", "Alice@123").json()["token"]
+    tb = _login(client, "bob", "Bob@123").json()["token"]
+    jobs_of = {}
+    for name, token in (("alice", ta), ("bob", tb)):
+        r = client.post("/api/tasks", json={"name": f"{name}-job-task", "cron": "0 8 * * *"}, headers=_hdr(token))
+        assert r.status_code == 200, r.text
+        jobs_of[name] = f"task_{r.json()['id']}"
+
+    def jobs(token):
+        r = client.get("/api/tasks/jobs/now", headers=_hdr(token))
+        assert r.status_code == 200, r.text
+        return {job["id"] for job in r.json()["jobs"]}
+
+    assert jobs_of["alice"] in jobs(ta) and jobs_of["bob"] not in jobs(ta)
+    assert jobs_of["bob"] in jobs(tb) and jobs_of["alice"] not in jobs(tb)
+    assert {jobs_of["alice"], jobs_of["bob"]} <= jobs(admin)
