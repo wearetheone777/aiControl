@@ -15,18 +15,23 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
 from ..adapters import local
 from ..adapters.credentials import jwt_claim, jwt_uid
+from . import profiles
 
 
 class ProbeResult:
-    def __init__(self, uid: str, logged_in: bool, message: str = ""):
+    def __init__(self, uid: str, logged_in: bool, message: str = "", state: str = ""):
         self.uid = uid
         self.logged_in = logged_in
         self.message = message
+        #: 校验结论（只有 verify 会写）：verified / file_only / unverified / mismatch。
+        #: 不进 as_dict()：面板接口的形状不变，三态的措辞由 message 带出去。
+        self.state = state
 
     def as_dict(self) -> dict:
         return {"uid": self.uid, "logged_in": self.logged_in, "message": self.message}
@@ -51,6 +56,8 @@ def probe(spec: dict, timeout: float | None = None) -> ProbeResult:
             return _doubao(root)
         if method == "raccoon_auth":
             return _raccoon(root, spec)
+        if method == "zcode_credentials":
+            return _zcode(root)
     except Exception as e:  # 探测失败一律按未登录处理，切换流程按"没有登录会话"走
         return ProbeResult("", False, f"探测失败（按未登录处理）：{e}")
     return ProbeResult("", False, f"这台客户端的登录态探测方式没有实现：{method}")
@@ -86,9 +93,13 @@ def verify(spec: dict, target_uid: str, timeout: float | None = None) -> ProbeRe
     while True:
         last = probe(spec)
         if last.uid and (method == "doubao_process" or last.uid == target_uid):
+            last.state = "verified"
             return last
         if time.monotonic() >= deadline:
+            if method == _ZC_METHOD:
+                return _zcode_after_timeout(spec, target_uid, last, secs)
             last.message = f"{secs:.0f} 秒内未确认登录身份（探测到：{last.uid or '未登录'}）"
+            last.state = "mismatch" if last.uid else "unverified"
             return last
         time.sleep(1.0)
 
@@ -193,6 +204,122 @@ def _doubao(root: Path) -> ProbeResult:
                        "豆包的 Cookie 解密链路未做，只确认登录态文件存在" if cookies.is_file() else "没有 Cookies 文件")
 
 
+# ---------------------------------------------------------------- ZCode（智谱桌面端）
+
+_ZC_METHOD = "zcode_credentials"
+#: project-key-location 的键名是 URL 编码的 JSON（["https://api.z.ai","zai","<uid>",null,1,"non-team"]），
+#: 里面那个带引号的串就是账号 ID：api.z.ai 是 UUID、bigmodel.cn 是 19 位数字。
+_ZC_QUOTED = re.compile(r'"([A-Za-z0-9][A-Za-z0-9._-]{5,63})"')
+_ZC_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_ZC_DIGITS = re.compile(r"^\d{6,25}$")
+_ZC_USER_INFO_ID = ("id", "userId", "user_id", "customerId", "uid")
+
+
+def _zcode(root: Path) -> ProbeResult:
+    """ZCode：唯一登录态是 v2/credentials.json（本机实测 12 个值全是 enc:v2:os）。
+
+    三层降级见 zcode_uid()；三层都拿不到就明确说「身份未确认」，绝不猜一个 uid 出来。
+    """
+    path = root / "credentials.json"
+    if not path.is_file():
+        return ProbeResult("", False, "没有 credentials.json")
+    try:
+        creds = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ProbeResult("", False, "credentials.json 读不出来（不是合法 JSON）")
+    if not isinstance(creds, dict) or not creds:
+        return ProbeResult("", False, "credentials.json 是空的")
+    uid, how = zcode_uid(creds)
+    return ProbeResult(uid, bool(uid), f"已读取 credentials.json：{how}")
+
+
+def zcode_uid(creds: dict) -> tuple[str, str]:
+    """从 credentials.json 判断「当前登录的是谁」，返回 (uid, 依据说明)；拿不到就 ("", 说明)。
+
+    L1 键名旁路（零解密）：project-key-location:* 的键名里带着账号 ID。本机实测这是唯一
+      不需要 Windows 凭据管理器的路径（值全是 enc:v2:os）。
+    L2 明文值：oauth:<渠道>:user_info 的 JSON（id / user_id / customerId…）、
+      oauth:<渠道>:access_token 与 zcodejwttoken 若是明文 JWT，取 sub / user_id。
+    L3 全加密：明确报「身份未确认」——不按 provider 名、长度或顺序猜。
+    """
+    if not isinstance(creds, dict):
+        return "", "credentials.json 不是 JSON 对象"
+    for key in creds:
+        name = str(key)
+        if name.startswith("project-key-location:"):
+            uid = _zcode_id_from_key(name)
+            if uid:
+                return uid, "从 project-key-location 键名读出身份（未解密）"
+    for key, value in creds.items():
+        name = str(key)
+        if isinstance(value, str) and value.startswith("enc:"):
+            continue
+        if name.endswith(":user_info"):
+            uid = _zcode_id_from_user_info(value)
+            if uid:
+                return uid, f"从 {name} 的明文读出身份"
+        if name.endswith(":access_token") or name == "zcodejwttoken":
+            token = value if isinstance(value, str) else ""
+            uid = jwt_claim(token, "sub") or jwt_claim(token, "user_id") or jwt_uid(token)
+            if uid:
+                return uid, f"从 {name} 的 JWT 读出身份"
+    return "", "凭据是加密值（enc:），本机没有可用的解密路径，身份未确认（不做猜测）"
+
+
+def _zcode_id_from_key(key: str) -> str:
+    """键名 → 账号 ID：只认 UUID 或 6~25 位数字，渠道名（zai / non-team）这类串不算。"""
+    import urllib.parse
+    candidates = _ZC_QUOTED.findall(urllib.parse.unquote(key))
+    for pattern in (_ZC_UUID, _ZC_DIGITS):
+        for candidate in candidates:
+            if pattern.match(candidate):
+                return candidate
+    return ""
+
+
+def _zcode_id_from_user_info(value) -> str:
+    data = value
+    if isinstance(value, str):
+        try:
+            data = json.loads(value)
+        except ValueError:
+            return ""
+    if not isinstance(data, dict):
+        return ""
+    for field in _ZC_USER_INFO_ID:
+        text = str(data.get(field) or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _zcode_after_timeout(spec: dict, target_uid: str, last: ProbeResult, secs: float) -> ProbeResult:
+    """ZCode 的校验超时处理：解不出身份时至少区分「文件还是我写的那份」和「已被回写」。
+
+    客户端启动会重写 credentials.json（本机实测切号后 7 秒就被回写），所以：
+      file_only  解不出身份，但 live 的 credentials.json 与目标快照逐字节相同 → 没被覆盖
+      unverified 超时 / 文件已被改写 / 快照读不到 → 说不清，让用户打开客户端核对
+    这两种都不算「切成了」，也都不该直接判失败——来回抖比「让用户看一眼」更糟。
+    """
+    key = str(spec.get("key") or "")
+    if key:
+        try:
+            written = {item["path"]: item["data"] for item in profiles.read(key, target_uid)}
+            live_bytes = (_live_dir(spec) / "credentials.json").read_bytes()
+            expected = written.get("credentials.json")
+        except Exception:
+            expected, live_bytes = None, b""
+        if expected and expected == live_bytes:
+            return ProbeResult(
+                "", False,
+                "已写入并确认 credentials.json 未被客户端回写覆盖，但登录身份解不出（凭据是加密值），"
+                "请打开客户端核对", state="file_only")
+    return ProbeResult(
+        "", False,
+        f"{secs:.0f} 秒内未确认登录身份，且 credentials.json 与写入内容不一致（可能被客户端改写）："
+        f"{last.message}", state="unverified")
+
+
 def _live_dir(spec: dict) -> Path:
-    from ..channels import procs
-    return Path(procs.expand(str(spec.get("data_dir") or "")))
+    from . import locator
+    return locator.live_dir(spec)

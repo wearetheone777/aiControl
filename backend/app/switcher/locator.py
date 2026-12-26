@@ -48,7 +48,25 @@ def get(key: str) -> dict | None:
 
 
 def live_dir(spec: dict) -> Path:
-    """客户端的登录态数据目录（相对路径用环境变量展开）。"""
+    """客户端的登录态数据目录（相对路径用环境变量展开）。
+
+    data_dir_setting：有的客户端支持把数据目录挪到别的盘（ZCode 的 setting.json dataBaseDir），
+    这时默认路径下只剩一份陈旧副本——读它会把当前登录判错、还可能误判"已经是目标账号"。
+    先读那个配置键，非空就按「它 + suffix」解析；后缀已经带在值里就不重复拼。
+    """
+    setting = spec.get("data_dir_setting")
+    if isinstance(setting, dict) and setting.get("file") and setting.get("key"):
+        try:
+            data = json.loads(Path(procs.expand(str(setting["file"]))).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        value = data.get(setting["key"]) if isinstance(data, dict) else None
+        if isinstance(value, str) and value.strip():
+            base = str(Path(procs.expand(value.strip())))
+            suffix = str(setting.get("suffix") or "")
+            if suffix and not base.lower().endswith(suffix.lower()):
+                base += suffix
+            return Path(base)
     return Path(procs.expand(str(spec.get("data_dir") or "")))
 
 

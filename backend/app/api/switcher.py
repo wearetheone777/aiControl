@@ -94,8 +94,14 @@ def switch(request, body: dict):
     if spec is None:
         raise ApiError(404, f"没有这个客户端的定位配置：{key}")
     result = flow.switch(key, uid, spec, confirm=body.get("confirm") is True)
-    # 没点确认的直接被拒，客户端没被碰过：不算一件事，不记
-    return result if body.get("confirm") is not True else _logged("switch", key, result, uid)
+    if body.get("confirm") is not True:
+        # 没点确认的直接被拒，客户端没被碰过：不算一件事，不记
+        return result
+    if result.get("code") == "client_running":
+        # 409：客户端在跑时写它的登录态会被内存里的旧值覆盖（ZCode 启动会重写 credentials.json）。
+        # 只加这一个状态码，端点路径 / 入参 / 其它情形的返回体形状都没变。
+        raise ApiError(409, result.get("message") or "客户端正在运行，请先退出客户端后再切换")
+    return _logged("switch", key, result, uid)
 
 
 @endpoint("/api/switcher/rollback", methods=("POST",), admin=True)

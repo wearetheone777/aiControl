@@ -1,0 +1,276 @@
+"""ZCode 冷切换的键级对齐：光换 credentials.json，客户端不认这个账号。
+
+按 CreditDaddy 1.8.8 `zcodeLocal.js` 里那套「1 份凭据整份替换 + 4 项对齐」的事实重写
+（代码独立实现，只借鉴文件清单 / 键名 / 写入顺序这类事实，许可证见 THIRD-PARTY-NOTICES.md）：
+
+  credentials.json      整份替换由快照还原做；这里只核对 identity 键在不在
+  config.json           provider['builtin:zai'|'builtin:zai-start-plan'|'builtin:bigmodel'…].enabled
+  setting.json          modelProviderFamilyModes / …SelectedKeys / providerFamilyDomain（键级）
+  provider_config.json  config.defaultModelSelection 指向该渠道的账号 provider
+  telemetry-state.json  deviceMid = 该账号的确定性派生值
+
+**会话库（cli/db/db.sqlite）与任务索引（v2/tasks-index.sqlite）不在本模块的任何路径里**：
+这里是白名单，不是「小心别写」。这也是「切号不丢会话」的结构性保证。
+
+三条约定：
+
+1. **fail-soft**：任何单个文件写不进去都只记一条告警，不抛、不阻断启动——阻断的后果是
+   「用户的客户端关着」，比「少对齐一个键」更糟（spec 的 verify_note 解释了为什么）。
+2. **只改键**：除 credentials.json 由快照整份还原外，其它文件都是「读原文件 → 改这几个键 →
+   写回」，用户偏好（locale / desktopWindowSize / lastWorkspaceSession …）一个都不动。
+   setting.json 有 60+ 个键，整份回滚会把「上次打开的任务」也倒回去，与「切号后回到原会话」相反。
+3. **不批发设备号**：deviceMid 用 `uuid5(本机安装级常量, "zcode|<uid>")` 确定性派生——
+   能从 uid 重算、不能凭空给新账号发号（仓库红线：设备号只做每账号独立派生，
+   不做「生成或重置设备标识」）。
+"""
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from pathlib import Path
+
+CHANNELS = ("zai", "bigmodel")
+
+#: 渠道 → 要打开的 provider 键（另一侧同族键会被关掉）
+_PROVIDER_KEYS = {
+    "zai": ("builtin:zai", "builtin:zai-start-plan"),
+    "bigmodel": ("builtin:bigmodel", "builtin:bigmodel-coding-plan"),
+}
+
+#: 渠道 → setting.json 的 model family 选择器
+_SELECTED_KEY = {
+    "zai": "coding-plan:builtin:zai-start-plan",
+    "bigmodel": "coding-plan:builtin:bigmodel-coding-plan",
+}
+
+#: 渠道 → provider_config.json 的默认模型兜底（快照里已指向本渠道就不动）
+_DEFAULT_SELECTION = {
+    "zai": {"providerId": "account:zai-individual-coding-plan", "modelId": "glm-5.3-flash"},
+    "bigmodel": {"providerId": "account:bigmodel-individual-coding-plan", "modelId": "glm-5.3"},
+}
+
+#: credentials.json 里「这个账号是哪个 coding plan 的」identity 键
+IDENTITY_KEYS = {
+    "zai": ("account-provider:account:zai-individual-coding-plan:identity",
+            "account-provider:account:zai-team-coding-plan:identity",
+            "account-provider:account:zai-start-plan:identity"),
+    "bigmodel": ("account-provider:account:bigmodel-individual-coding-plan:identity",
+                 "account-provider:account:bigmodel-team-coding-plan:identity"),
+}
+
+#: setting.json 里与「客户端认哪个账号」有关、需要随账号走的键（其余全是用户偏好）
+MERGE_KEYS = ("providerFamilyDomain", "providerFamilyDomainUpdatedAt",
+              "modelProviderFamilyModes", "modelProviderFamilySelectedKeys")
+
+#: 本机安装级常量（写死、不随机）：同一台机器同一次安装上，同一个 uid 永远派生出同一个 deviceMid
+_DEVICE_NAMESPACE = uuid.UUID("1f0d5c62-6a2e-4f7b-9d10-9c1f7f0a2b31")
+
+
+def device_mid_for(uid: str) -> str:
+    """该账号的 deviceMid：确定性派生（可从 uid 重算），不是批发随机 UUID。"""
+    return str(uuid.uuid5(_DEVICE_NAMESPACE, f"zcode|{str(uid or '').strip()}"))
+
+
+def channel_of(creds: dict) -> str:
+    """credentials.json 属于哪个渠道：有 oauth:zai:* 就是 zai，有 oauth:bigmodel:* 就是 bigmodel。"""
+    keys = [str(key) for key in (creds or {})]
+    for channel in CHANNELS:
+        if any(key.startswith(f"oauth:{channel}:") for key in keys):
+            return channel
+    return ""
+
+
+# ---------------------------------------------------------------- 建档时采集补丁
+
+def capture_meta(live_dir: Path) -> dict:
+    """建档时把 setting.json 里那 4 个家族键存进快照的 meta（merge_patch）。
+
+    setting.json 不进快照（它 60+ 个键都是用户偏好，整份还原会把语言/窗口尺寸/上次任务一起倒回），
+    但「这个账号当时选的是哪个 model family」必须能还原——所以只存这一个子集。
+    """
+    try:
+        data = json.loads((Path(live_dir) / "setting.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    patch = {key: data[key] for key in MERGE_KEYS if key in data}
+    return {"merge_patch": patch} if patch else {}
+
+
+# ---------------------------------------------------------------- 还原后对齐
+
+def apply(spec: dict | None, live_dir: Path, meta: dict | None = None) -> dict:
+    """按目标账号对齐客户端配置。返回 {"ok", "channel", "changes", "warnings", "identity_missing"}。
+
+    meta 是该账号的快照 sidecar（profiles.read_meta 的内容），merge_patch / probed_uid 从里面取。
+    任何单个文件的失败都降级成 warnings，不影响返回 ok。
+    """
+    live = Path(live_dir)
+    meta = meta or {}
+    warnings: list[str] = []
+    changes: list[str] = []
+
+    creds = _load(live / "credentials.json", warnings) or {}
+    channel = channel_of(creds)
+    uid = str(meta.get("probed_uid") or "").strip()
+    keep_device_mid = str((spec or {}).get("device_mid") or "").lower() == "keep"
+
+    # 1. setting.json：先按该账号的快照补丁恢复家族选择，再按渠道对齐
+    setting = _load(live / "setting.json", warnings)
+    if setting is not None:
+        touched = _align_setting(setting, dict(meta.get("merge_patch") or {}), channel)
+        if touched:
+            changes.extend(touched)
+            _write_json(live / "setting.json", setting, warnings)
+
+    # 2. config.json：provider 开关按渠道二选一
+    config = _load(live / "config.json", warnings)
+    if config is not None:
+        touched = _align_providers(config, channel)
+        if touched:
+            changes.extend(touched)
+            _write_json(live / "config.json", config, warnings)
+
+    # 3. provider_config.json：默认模型指向本渠道的账号 provider
+    provider_config = _load(live / "provider_config.json", warnings)
+    if provider_config is not None:
+        touched = _align_selection(provider_config, channel)
+        if touched:
+            changes.extend(touched)
+            _write_json(live / "provider_config.json", provider_config, warnings)
+
+    # 4. telemetry-state.json：deviceMid 按账号确定性派生（spec 写 device_mid=keep 时保留现场）
+    telemetry = _load(live / "telemetry-state.json", warnings)
+    if telemetry is not None and uid and not keep_device_mid:
+        touched = _align_device_mid(telemetry, uid)
+        if touched:
+            changes.extend(touched)
+            _write_json(live / "telemetry-state.json", telemetry, warnings)
+
+    # 5. credentials.json：identity 键只在缺失时提示（本机无法按客户端格式重新加密，不猜）
+    identity_missing = _missing_identity(creds, channel)
+    if identity_missing:
+        warnings.append(
+            "credentials.json 缺少 identity 键（" + "、".join(identity_missing) + "）："
+            "本机拿不到客户端的主密钥、无法按它的格式补写，未动；客户端若显示未登录，"
+            "请在客户端里登录一次该账号后重新建档（不要手改这个文件）")
+
+    return {"ok": True, "channel": channel, "changes": changes,
+            "warnings": warnings, "identity_missing": identity_missing}
+
+
+# ---------------------------------------------------------------- 逐文件对齐
+
+def _align_setting(setting: dict, patch: dict, channel: str) -> list[str]:
+    touched: list[str] = []
+    for key, value in patch.items():
+        if key in MERGE_KEYS and setting.get(key) != value:
+            setting[key] = value
+            touched.append(f"setting.json:{key}")
+    if channel not in CHANNELS:
+        return touched
+    modes = setting.get("modelProviderFamilyModes")
+    if not isinstance(modes, dict):
+        modes = {}
+    if modes.get(channel) != "oauth":
+        modes[channel] = "oauth"
+        touched.append(f"setting.json:modelProviderFamilyModes.{channel}")
+    setting["modelProviderFamilyModes"] = modes
+    selected = setting.get("modelProviderFamilySelectedKeys")
+    if not isinstance(selected, dict):
+        selected = {}
+    # 已经是本渠道的选择（如账号自己选的 team / coding-plan 变体）就保留：只在跨渠道时才换成默认
+    current = selected.get(channel)
+    if not (isinstance(current, str) and current.startswith(f"coding-plan:builtin:{channel}-")):
+        selected[channel] = _SELECTED_KEY[channel]
+        touched.append(f"setting.json:modelProviderFamilySelectedKeys.{channel}")
+    setting["modelProviderFamilySelectedKeys"] = selected
+    if setting.get("providerFamilyDomain") != channel:
+        setting["providerFamilyDomain"] = channel
+        setting["providerFamilyDomainUpdatedAt"] = int(time.time() * 1000)
+        touched.append("setting.json:providerFamilyDomain")
+    return touched
+
+
+def _align_providers(config: dict, channel: str) -> list[str]:
+    if channel not in CHANNELS:
+        return []
+    providers = config.get("provider")
+    if not isinstance(providers, dict):
+        providers = {}
+    touched: list[str] = []
+    for name in [key for pair in _PROVIDER_KEYS.values() for key in pair]:
+        enabled = name in _PROVIDER_KEYS[channel]
+        item = providers.get(name)
+        if not isinstance(item, dict):
+            item = {}
+        if item.get("enabled") is not enabled:
+            item["enabled"] = enabled
+            providers[name] = item
+            touched.append(f"config.json:provider.{name}.enabled={str(enabled).lower()}")
+    config["provider"] = providers
+    return touched
+
+
+def _align_selection(provider_config: dict, channel: str) -> list[str]:
+    if channel not in CHANNELS:
+        return []
+    config = provider_config.get("config")
+    if not isinstance(config, dict):
+        config = {}
+        provider_config["config"] = config
+    current = config.get("defaultModelSelection")
+    provider_id = str(current.get("providerId") or "") if isinstance(current, dict) else ""
+    if provider_id.startswith(f"account:{channel}"):
+        return []                                   # 快照里已经指向本渠道：保留它的模型选择
+    config["defaultModelSelection"] = dict(_DEFAULT_SELECTION[channel])
+    return ["provider_config.json:config.defaultModelSelection"]
+
+
+def _align_device_mid(telemetry: dict, uid: str) -> list[str]:
+    mid = device_mid_for(uid)
+    if telemetry.get("deviceMid") == mid:
+        return []
+    telemetry["deviceMid"] = mid
+    return ["telemetry-state.json:deviceMid"]
+
+
+def _missing_identity(creds: dict, channel: str) -> list[str]:
+    if channel not in CHANNELS or not isinstance(creds, dict):
+        return []
+    return [key for key in IDENTITY_KEYS[channel] if key not in creds]
+
+
+# ---------------------------------------------------------------- 读写
+
+def _load(path: Path, warnings: list[str]) -> dict | None:
+    """读一个 JSON 文件：不存在 → None（不告警）；存在但读不出 → 告警 + None（不写坏文件）。"""
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        warnings.append(f"{path.name} 读不出来（不是合法 JSON）：跳过对齐，客户端可能显示未登录")
+        return None
+    if not isinstance(data, dict):
+        warnings.append(f"{path.name} 不是 JSON 对象：跳过对齐")
+        return None
+    return data
+
+
+def _write_json(path: Path, data: dict, warnings: list[str]) -> bool:
+    """先写临时文件再 replace：避免客户端/杀软读到半个文件。"""
+    temp = path.with_name(path.name + ".acctl-tmp")
+    try:
+        temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        temp.replace(path)
+        return True
+    except OSError as e:
+        warnings.append(f"{path.name} 写不进去（{type(e).__name__}）：这个键没对齐")
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        return False

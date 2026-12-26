@@ -22,14 +22,50 @@ import time
 from pathlib import Path
 
 from ..channels import procs
-from . import auto, identity, profiles, renew
+from . import auto, identity, locator, profiles, renew, zcode_align
 from .profiles import ProfileError
 
 STAGES = ("precheck", "stop", "backup", "restore", "start", "verify", "rollback")
 
+#: spec 里 post_restore / capture_meta 声明的钩子 → 模块。钩子只碰客户端的配置键，不碰会话库。
+_HOOKS = {"zcode_align": zcode_align}
+
 
 def _steps() -> list[dict]:
     return []
+
+
+def _capture_meta(spec: dict, live_dir: Path) -> dict:
+    """建档时按 spec 声明的钩子采集附加信息（ZCode：setting.json 的家族键子集）。拿不到就空。"""
+    hook = _HOOKS.get(str(spec.get("capture_meta") or ""))
+    if hook is None:
+        return {}
+    try:
+        return hook.capture_meta(Path(live_dir))
+    except Exception:
+        return {}
+
+
+def _post_restore(steps: list[dict], key: str, meta_uid: str, spec: dict, live_dir: Path) -> None:
+    """还原后按 spec 声明的钩子做键级对齐（ZCode：provider / 家族选择 / 默认模型 / deviceMid）。
+
+    为什么要这一步：ZCode 光换 credentials.json 客户端会显示「未登录」，还得把「认哪个账号」
+    的那几个开关一起对齐（CreditDaddy 的价值就在这里）。fail-soft：钩子内部已把单文件失败
+    降级成告警，这里再加一层兜底——对齐失败不能把「客户端已经关掉」的现场丢给用户。
+    """
+    hook = _HOOKS.get(str(spec.get("post_restore") or ""))
+    if hook is None:
+        return
+    try:
+        result = hook.apply(spec, Path(live_dir), profiles.read_meta(key, meta_uid))
+    except Exception as e:
+        _emit(steps, "restore", "warn", f"配置对齐没做完（{type(e).__name__}）：客户端可能显示未登录")
+        return
+    for warning in result.get("warnings") or []:
+        _emit(steps, "restore", "warn", warning)
+    changes = len(result.get("changes") or [])
+    if changes:
+        _emit(steps, "restore", "ok", f"已按账号对齐客户端配置（{changes} 项）")
 
 
 def _emit(steps: list[dict], stage: str, status: str, message: str) -> None:
@@ -96,6 +132,26 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
         _emit(steps, "precheck", "error", "切换会关闭并重启客户端，请在面板确认后再提交")
         return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False, "message": "未确认"}
 
+    # ── 0 幂等：客户端登录着的就是目标账号 → 不关、不写、只补标记 ─────────────
+    # （CreditDaddy 的 alreadyActive：同一账号再点一次不能重写文件）
+    live = probe_fn(spec)
+    if spec.get("skip_when_active") and live.logged_in and live.uid == uid:
+        _emit(steps, "precheck", "ok", f"客户端当前登录的就是账号 {uid}，无需切换")
+        _emit(steps, "verify", "ok", f"校验通过：客户端当前登录的正是账号 {uid}")
+        profiles.set_current(key, uid)
+        return {"ok": True, "steps": steps, "uid": uid, "rolled_back": False,
+                "message": f"已是账号 {uid}，无需切换（没有改动任何文件）"}
+
+    # ── 0b 运行中守卫：这类客户端必须由用户自己先关（requires_stopped） ─────────
+    # 客户端会把内存里的旧登录覆盖回文件（本机实测切号后 7 秒就被回写），所以不提供「强制切换」：
+    # 在跑就拒绝，零改动。守卫放在任何写入之前——预检里的自动建檔也会读它的现场。
+    if spec.get("requires_stopped") is True and procs.alive(spec.get("process") or []):
+        _emit(steps, "stop", "error",
+              "客户端正在运行：请先完全退出客户端再切换（运行中写它的登录态会被内存里的旧值覆盖）")
+        return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False,
+                "code": "client_running",
+                "message": "客户端正在运行，请先退出客户端后再切换"}
+
     # ── 1 预检：目标快照存在（或客户端里已保存该账号档案）；没有就自动建档 / 合成（P9 补） ──
     info = profiles.probe(key, uid)
     has_profile = identity.has_profile(spec, uid)
@@ -113,7 +169,6 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
             _emit(steps, "precheck", "ok", f"自动建档：{built['message']}")
         info = profiles.probe(key, uid)
     marker = profiles.get_current(key)
-    live = probe_fn(spec)
     _emit(steps, "precheck", "info" if live.logged_in else "warn",
           f"客户端当前登录：{live.uid or '未识别（或未登录）'}"
           + (f"，面板标记为 {marker}" if marker and marker != live.uid else ""))
@@ -135,7 +190,11 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
         _emit(steps, "precheck", "ok", fresh["message"])
 
     # ── 2 关客户端 ──────────────────────────────────────────────────────────
-    stopped, stop_msg = stop_fn(spec)
+    if spec.get("requires_stopped") is True:
+        # requires_stopped 的客户端上面已经确认在跑了就不往下走：这里只补一步「已退出」的进度
+        stopped, stop_msg = True, "客户端没有在运行"
+    else:
+        stopped, stop_msg = stop_fn(spec)
     _emit(steps, "stop", "ok" if stopped else "error", stop_msg)
     if not stopped:
         # 客户端还在跑的时候写它的登录态文件会撞文件锁、也可能被它自己再写回去：
@@ -145,13 +204,16 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
 
     # ── 3 备份当前：存为 last；探测 uid 与标记一致才回写账号槽 ───────────────
     profiles.backup_last(key, live_dir, probed_uid=live.uid if live.logged_in else marker,
-                         snapshot_files=spec.get("snapshot_files"))
+                         snapshot_files=spec.get("snapshot_files"),
+                         meta=_capture_meta(spec, live_dir))
     _emit(steps, "backup", "ok", "切换前的现场已备份到 last 快照")
     if live.logged_in and (live.uid == marker or not marker):
         # 标记为空（从没手工建过档）时按探测到的登录 uid 自动建档：写的是这个 uid 自己的槽，
         # 不会拿别的账号的现场覆盖谁；有了这条，"登录过就能切"不再依赖用户先手点建档。
         try:
-            profiles.save(key, live.uid, live_dir, meta={"probed_uid": live.uid, "auto": live.uid != marker},
+            profiles.save(key, live.uid, live_dir,
+                          meta={**_capture_meta(spec, live_dir),
+                                "probed_uid": live.uid, "auto": live.uid != marker},
                           snapshot_files=spec.get("snapshot_files"))
             auto.auto_bind(key, live.uid)
             _emit(steps, "backup", "ok", f"客户端当前登录的账号 {live.uid} 的登录态已"
@@ -190,7 +252,10 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
         except ProfileError as re:
             _emit(steps, "rollback", "warn", f"last 快照也不可用：{re.message}")
         return _fail(steps, uid, stop_fn, start_fn, spec,
-                     f"切换到账号 {uid} 失败：{reason}")
+                     f"切换到账号 {uid} 失败：{reason}", live_dir=live_dir, key=key)
+
+    # ── 4b 键级对齐：还原完的凭据还得让客户端「认」这个账号（fail-soft） ──────
+    _post_restore(steps, key, uid, spec, live_dir)
 
     # ── 5 重启客户端 ───────────────────────────────────────────────────────
     before = b""
@@ -217,13 +282,29 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
     # 校验超时/不符：豆包这类没有校验的客户端只确认进程存活；其余告警但不算失败
     _emit(steps, "verify", "warn",
           f"{result.message}（快照已恢复、客户端已启动；如客户端显示不是账号 {uid}，请手动登录后重新建档）")
+    state = str(getattr(result, "state", "") or "")
+    if spec.get("rollback_on_verify_fail") and state != "file_only":
+        # 校验不符说明写进去的凭据客户端没接受（或被回写）：留着不如回去。
+        # file_only 不在此列——文件没被覆盖说明确实写进去了，来回抖比让用户看一眼更糟。
+        undo = rollback(key, spec, start_fn=start_fn, stop_fn=stop_fn)
+        steps.extend(undo["steps"])
+        if undo["ok"]:
+            return {"ok": False, "steps": steps, "uid": uid, "rolled_back": True,
+                    "code": "verify_failed",
+                    "message": f"校验未通过：{result.message}；已回滚到切换前的登录态"}
+        return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False,
+                "code": "verify_failed",
+                "message": f"校验未通过：{result.message}；回滚也没成功：{undo['message']}，请手动打开客户端核对"}
     profiles.set_current(key, uid)
     return {"ok": True, "steps": steps, "uid": uid, "rolled_back": False,
             "message": f"已切换至账号 {uid}，但登录身份未确认，请打开客户端核对"}
 
 
-def _fail(steps: list[dict], uid: str, stop_fn, start_fn, spec: dict, message: str) -> dict:
+def _fail(steps: list[dict], uid: str, stop_fn, start_fn, spec: dict, message: str, *,
+          live_dir: Path | None = None, key: str = "") -> dict:
     """失败收尾：尽力拉回客户端（回滚快照也由调用方先做），返回失败结果。"""
+    if live_dir is not None and key:
+        _post_restore(steps, key, "last", spec, live_dir)     # 回滚到 last 后也要按它对齐配置
     started, _ = start_fn(spec)
     _emit(steps, "rollback", "warn" if started else "error",
           f"切换失败，已重启客户端；{message}" + ("" if started else "（客户端没拉起来，请手动打开）"))
@@ -255,6 +336,7 @@ def rollback(key: str, spec: dict, *, start_fn=_default_start, stop_fn=_default_
     except ProfileError as e:
         _emit(steps, "restore", "error", f"回滚失败：{e.message}")
         return {"ok": False, "steps": steps, "message": e.message}
+    _post_restore(steps, key, "last", spec, live_dir)
     started, msg = start_fn(spec)
     _emit(steps, "start", "ok" if started else "warn", msg)
     previous = profiles.read_meta(key, "last").get("probed_uid") or ""
@@ -303,4 +385,5 @@ def _start_quiet(steps: list[dict], start_fn, spec: dict) -> None:
 
 
 def _live_dir(spec: dict) -> Path:
-    return Path(procs.expand(str(spec.get("data_dir") or "")))
+    """客户端的登录态数据目录；支持 data_dir_setting（客户端把数据目录挪到别的盘）。"""
+    return locator.live_dir(spec)

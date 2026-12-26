@@ -310,7 +310,7 @@ def write_files(key: str, uid: str, files: list[dict], meta: dict | None = None)
 
 
 def backup_last(key: str, live_dir: Path, probed_uid: str = "",
-                snapshot_files: list[str] | None = None) -> bool:
+                snapshot_files: list[str] | None = None, meta: dict | None = None) -> bool:
     """切换前把客户端现场存为 last 快照。没有现场（或没有可快照的登录态文件）返回 False。"""
     live_dir = Path(live_dir)
     if not live_dir.is_dir():
@@ -326,7 +326,7 @@ def backup_last(key: str, live_dir: Path, probed_uid: str = "",
     temp.replace(target)
     write_meta(key, "last", {"saved_at": db.now(), "files": file_count,
                              "machine": _machine_label(), "probed_uid": probed_uid,
-                             "note": "切换前现场备份，回滚用"})
+                             "note": "切换前现场备份，回滚用", **(meta or {})})
     return True
 
 
