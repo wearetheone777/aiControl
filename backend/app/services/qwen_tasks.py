@@ -35,6 +35,7 @@ POLL_SECONDS = 3.0          # 轮询会话事件间隔
 RUN_TIMEOUT = 300.0         # 单个任务最长等待秒数
 REWARD_WAIT = 45.0          # 会话结束后等平台标完成 / 发分的时间
 REWARD_POLL = 5.0
+RECONCILE_DAYS = 7          # 每次运行回扫最近 N 天的 failed / pending 记录做迟到对账
 MAX_TASKS = 3
 DEFAULT_MODE = "flash"
 # 消耗闸（2026-12-26）：按本机实测 flash 档单任务消耗 0.39~1.88 积分，取 0.4 作为预估基线；
@@ -185,10 +186,20 @@ def _write_ledger(account_id: int, run_date: str, task_id: str, net: float, bala
             db.execute(_LEDGER_SQL, (account_id, db.now(), delta, after, "task", ref,
                                      f"千问办公任务中心 任务 {task_id}"))
         elif round(float(existing["change"] or 0), 4) != net:
-            # 对账补记：同一 ref 更新净额（若本行不是流水链最后一条，保持原 balance_after 不改链）
-            after = round(balance_after, 4) if balance_after is not None else round(local - float(existing["change"] or 0) + net, 4)
-            db.execute("UPDATE point_ledgers SET change = ?, balance_after = ?, ts = ? WHERE id = ?",
-                       (net, after, db.now(), existing["id"]))
+            # 对账补记：同一 ref 更新净额。若本行不是流水链最后一条，保持原 balance_after 不改链：
+            # 拿「当前最新余额」重算历史行会写出与相邻行不连贯的假余额（2026-12-26 #46 补记踩到）。
+            if balance_after is not None:
+                after = round(balance_after, 4)
+            else:
+                tail = db.one("SELECT id FROM point_ledgers WHERE account_id = ? ORDER BY id DESC LIMIT 1",
+                              (account_id,))
+                if tail is not None and int(tail["id"]) != int(existing["id"]):
+                    after = existing["balance_after"]
+                else:
+                    after = round(local - float(existing["change"] or 0) + net, 4)
+            # ts 保持原始执行时刻：补记只改金额与口径，不能把历史流水的时间改写成补记时刻
+            db.execute("UPDATE point_ledgers SET change = ?, balance_after = ? WHERE id = ?",
+                       (net, after, existing["id"]))
         try:
             from . import credit_service as credits
             credits.apply_expiry_rules(account_id)
@@ -425,25 +436,91 @@ def _wait_task_done(adapter, task_id: str, timeout: float = REWARD_WAIT) -> tupl
 
 
 # ------------------------------------------------------------------ 主流程
-def _reconcile_today(account_id: int, run_date: str, tasks: list) -> None:
-    """平台上已经 COMPLETED、本地还挂着未完成的今天记录：原地补成 done。"""
-    for row in db.all("SELECT * FROM qwen_task_records WHERE account_id = ? AND run_date = ? AND status != 'done'",
-                      (account_id, run_date)):
-        status, points = _reward_of(tasks, row["task_id"])
-        if status != "COMPLETED":
+def _reconcile_recent(account_id: int, tasks: list, days: int = RECONCILE_DAYS, adapter=None) -> list[dict]:
+    """平台上已经 COMPLETED、本地还挂着 failed / pending 的近期记录：原地补成 done 并返回改动清单。
+
+    为什么不能只看当天：会话在 REWARD_WAIT（45 秒）内没等到 COMPLETED 时先写 pending + 负净额；
+    若平台过一会儿才标完成，而当天后来没有再跑任务，第二天开始 _reconcile_today 只看新日期，
+    这笔奖励就永久停在负值。这里回扫最近 days 天（含今天），下一次运行（哪怕跨日）也能补正。
+    跨日记录必须 session_id 与平台一致：同一个 task_id 可能每天重跑，平台任务列表只保留最新一次
+    session，不按 session 对齐会把更早的失败尝试误当成本次完成（重复发奖）。
+    """
+    today = config.today().isoformat()
+    try:
+        days = max(1, int(days))
+    except (TypeError, ValueError):
+        days = RECONCILE_DAYS
+    cutoff = (config.today() - timedelta(days=days - 1)).isoformat()
+    rows = db.all("SELECT * FROM qwen_task_records WHERE account_id = ? AND run_date >= ? "
+                  "AND run_date <= ? AND status IN ('failed', 'pending') ORDER BY run_date, id",
+                  (account_id, cutoff, today))
+    changed: list[dict] = []
+    for row in rows:
+        task = next((t for t in tasks if isinstance(t, dict) and t.get("task_id") == row["task_id"]), None)
+        if not isinstance(task, dict):
             continue
+        if str(task.get("status") or "").upper() != "COMPLETED":
+            continue
+        platform_session = str(task.get("session_id") or "")
+        local_session = str(row["session_id"] or "")
+        if platform_session and local_session and platform_session != local_session:
+            continue
+        if row["run_date"] != today and (not platform_session or not local_session):
+            continue          # 跨日无法用 session 对齐时不补，宁可留给人工核查也不重复计奖
+        status, points = _reward_of([task], row["task_id"])
         reward = int(points or row["reward_points"] or 0)
         consumed = float(row["consumed_points"] or 0)
+        # 超时当时读到的账单可能只是部分流水（任务还在跑）；平台已 COMPLETED 后要用最终账单重算消耗，
+        # 否则补记的 net 会少扣真实消耗（2026-12-26 #46：本地 1.3819 / 0.8478，最终 6.8449 / 8.5546）。
+        if adapter is not None and row["session_id"] and row["turn_id"]:
+            final_consumed = _consumed(adapter, str(row["session_id"]), str(row["turn_id"]))
+            if final_consumed > 0:
+                consumed = final_consumed
         name = str(row["task_name"] or row["task_id"])
         net = round(reward - consumed, 4)
-        save_record(account_id, run_date, row["task_id"], status="done", reward_points=reward,
+        save_record(account_id, row["run_date"], row["task_id"], status="done", reward_points=reward,
                     consumed_points=consumed, net_points=net,
-                    finished_at=db.now(), message="平台已确认完成（对账补齐）")
-        _write_ledger(account_id, run_date, row["task_id"], net, _quota_cache.get("last"))
-        _sync_action_record(account_id, run_date, row["task_id"], status="done", name=name,
+                    finished_at=db.now(), message="平台已确认完成（迟到对账补齐）")
+        _write_ledger(account_id, row["run_date"], row["task_id"], net, _quota_cache.get("last"))
+        _sync_action_record(account_id, row["run_date"], row["task_id"], status="done", name=name,
                             reward=reward, consumed=consumed, net=net,
                             model=str(row["model"] or ""), session_id=str(row["session_id"] or ""),
-                            message="平台已确认完成（对账补齐）", reconciled=True)
+                            message="平台已确认完成（迟到对账补齐）", reconciled=True)
+        changed.append({"run_date": row["run_date"], "task_id": row["task_id"], "task_name": name,
+                        "reward": reward, "consumed": consumed, "net": net})
+    return changed
+
+
+def reconcile_account(account_id: int, days: int | None = None) -> dict:
+    """只读平台任务列表 + 对近期未完成记录做一次迟到对账；不发起任务、不消耗积分。
+
+    供手工补记 / 巡检使用：拿平台 COMPLETED 清单按 session 对齐，把历史上被判失败或待确认的
+    千问任务记录改正为 done，同一 ref 的流水原地更新（重复调用不叠加）。
+    """
+    a = cs.get_account(account_id)
+    if not a:
+        return {"account_id": account_id, "result": "failed", "reconciled": 0,
+                "items": [], "message": "账号不存在"}
+    if a["platform"] != "qwenwork":
+        return {"account_id": account_id, "result": "unsupported", "reconciled": 0,
+                "items": [], "message": "迟到对账只支持千问办公（qwenwork）账号"}
+    adapter = channel_service.http_adapter(a, dry_run=True)
+    try:
+        adapter.prepare()
+    except CredentialError as e:
+        return {"account_id": account_id, "result": "failed", "reconciled": 0,
+                "items": [], "message": f"凭据不可用：{e}"}
+    reply = adapter.task_center_tasks()
+    if reply.status in (401, 403):
+        res = adapter._lost(reply)
+        return {"account_id": account_id, "result": res.result, "reconciled": 0,
+                "items": [], "message": res.message}
+    if not reply.ok:
+        return {"account_id": account_id, "result": "failed", "reconciled": 0, "items": [],
+                "message": f"读取任务中心失败（HTTP {reply.status}：{reply.error()}）"}
+    tasks = reply.dict.get("tasks") if isinstance(reply.dict.get("tasks"), list) else []
+    items = _reconcile_recent(account_id, tasks, days or RECONCILE_DAYS, adapter=adapter)
+    return {"account_id": account_id, "result": "ok", "reconciled": len(items), "items": items}
 
 
 _quota_cache: dict = {}
@@ -479,7 +556,7 @@ def run_account(account_id: int, opts: dict | None = None) -> list[dict]:
         return [_unit(base, result="failed", code=str(reply.status),
                       message=f"读取任务中心失败（HTTP {reply.status}：{reply.error()}）")]
     tasks = reply.dict.get("tasks") if isinstance(reply.dict.get("tasks"), list) else []
-    _reconcile_today(account_id, todays, tasks)
+    _reconcile_recent(account_id, tasks, adapter=adapter)
 
     limit, used, _rule = _daily_progress(adapter)
     remaining = None if used is None else max(0, limit - used)
