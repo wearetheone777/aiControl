@@ -233,10 +233,12 @@ B 被 purge，C 先 keep 删除再把数据转交给 A，注册用户被 purge�
 ## 6. 已知口径与观察（本轮未改）
 
 1. **抽奖活动配置全平台共享**。`lotteries` 已移出 `OWNED_TABLES`，`backend/app/api/lottery.py:44` 的注释写明「所有用户看到同一份抽奖活动」。
-   演练里 A 的 `/api/lottery` 看得到 B 建的活动（记为已知口径）；用户被删除后他建的活动配置仍留在表里。任何用户都能改 / 删共享的活动配置；
-   删活动时对 `lottery_records` 的删除（`api/lottery.py:77`）同样受作用域限制（这张表在 `OWNED_TABLES` 里），普通用户只删得掉自己的记录，
-   别人的记录还引用着这个活动，删配置那一步就撞外键报 500（§9.6 第 1 条；本文第一版写的「连带删掉所有人的抽奖记录」不成立，已更正）。
-   如果共享配置不该由普通用户增删，需要产品层面决定归属模型——会改对外行为，按约定先问再动。
+   演练里 A 的 `/api/lottery` 看得到 B 建的活动（记为已知口径）；用户被删除后他建的活动配置仍留在表里。任何用户都能改 / 删共享的活动配置。
+   **删活动的语义**（第三轮修复，回归 `backend/tests/test_lottery_shared_delete.py`）：抽奖记录 `lottery_records` 各归各的（在 `OWNED_TABLES` 里），
+   删除只清调用者自己的记录；还有别的用户的记录引用这个活动时，共享配置保留，返回体写明 `deleted_records` / `kept_shared` / `message`；
+   没人引用了才连配置一起删。管理员也一样，不连带删别人的记录；single 模式没有「别人」，删活动及其全部记录，行为不变。
+   修复前是先删记录再硬删配置：普通用户那一步被作用域改写成只删自己的，别人还有记录时删配置撞外键 500（§9.6 第 1 条）。
+   非管理员能不能增删共享配置，仍然可以再定（产品决策）；本文第一版写的「连带删掉所有人的抽奖记录」对普通用户不成立，已更正。
 2. **管理员的备份导出是整台设备的**。演练里 D 导出再预览，账号数等于全库（7 个），含所有用户的凭据与设置。宿主级备份只有管理员能做，
    多租户部署时要清楚管理员拿得到所有用户的数据。
 3. **管理员批量签到会跑所有人的账号**。管理员读全部，`POST /api/checkins/run` 不带 `account_id` 就是全库；演练里管理员必须显式限定自己的账号。
@@ -375,7 +377,7 @@ python tools/verify_multiuser_isolation.py --git-ref 8d783b3 --backend docker   
 | 检查 | alice 的操作 | 结果 |
 |---|---|---|
 | C1 | `POST /api/accounts/trash/purge-all` | 200，`purged: 1`（自己的）；bob 回收站里的账号还在 |
-| C2 | `DELETE /api/lottery/{id}`，bob 有这个活动的抽奖记录 | **500**：删记录被作用域限定为 alice 自己的，bob 的记录还在引用，删配置那一步撞外键（`api/lottery.py:78`）。管理员删 → 200（§9.6） |
+| C2 | `DELETE /api/lottery/{id}`，bob 有这个活动的抽奖记录 | 审计时是 **500**：删记录被作用域限定为 alice 自己的，bob 的记录还在引用，删配置那一步撞外键（`api/lottery.py:78`）。管理员删 → 200。第三轮已修复，语义见 §6.1 |
 | C3 | `POST /api/tasks/templates/{key}` | 200；新任务 `owner_id` = alice；bob 的任务列表里没有 |
 | C4 | `POST /api/checkins/run-stream?account_id=<bob>` | 200，流内容 `total: 0, queue: []`；bob 账号 0 条签到记录 |
 | C5 | `POST /api/gateway/pool-health/<bob>/probe`、`/probe-models` | 都 404「账号不存在」 |
@@ -409,8 +411,8 @@ python tools/verify_multiuser_isolation.py --git-ref 8d783b3 --backend docker   
 ### 9.6 待续清单（本轮未改）
 
 1. **普通用户删共享抽奖报 500**（`api/lottery.py:72-79`）。别人还有这个活动的抽奖记录时，非管理员删除必然 500，自己的记录已删、配置还在。
-   要先定：非管理员能不能增删共享配置（把 DELETE 收成管理员专属，或别人还有记录时回 409）。会改对外行为，按约定先问再动；
-   它不是跨用户读写，所以本轮没有修。
+   **第三轮已修复**（回归 `backend/tests/test_lottery_shared_delete.py`，先红后绿）：删除只清调用者自己的记录，别人还在引用时共享配置保留，
+   返回体写明。它不是跨用户读写，所以审计那一轮没有修；修的是 500 和「删别人的数据」这一点。非管理员能不能增删共享配置仍是产品决策。
 2. **宿主级凭据来源**：`adapters/browser_cookies.py:241/480`、`adapters/local.py:885/1047` 直接读本机浏览器的 Cookie 库 / 本地文件。桌面多用户部署下
    这是整台机器的登录态，不按 owner 隔离；Docker 里没有宿主浏览器。本轮只登记了位置，没有核实哪些普通用户路由能走到这里。
 3. **网关真实转发路径**：仍是 §8 的未验证项，审计只确认了静态接线（§9.1）。

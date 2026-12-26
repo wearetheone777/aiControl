@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import threading
 
-from .. import db, seed
+from .. import config, db, seed
 from ..adapters.factory import REAL_ADAPTERS
 from ..serialize import lottery as lottery_json, lottery_record as lottery_record_json
 from ..services import channel_service
@@ -71,12 +71,34 @@ def lotteries(request, body: dict):
 
 @endpoint("/api/lottery/{lottery_id}", methods=("DELETE",))
 def delete_lottery(request, body: dict):
+    """删除抽奖活动。multi 下只删调用者自己的抽奖记录；还有别的用户的记录引用这个活动时，共享的活动配置保留。
+
+    以前是先删记录再硬删配置：请求作用域把删记录改写成只删调用者自己的行，别的用户还有记录时删配置就撞外键 500。
+    先把别人的记录删光再删配置虽然不报错，但那是替别人做决定——所以改成只动自己的，返回体里写明删了几条、配置留没留。
+    single 模式没有归属，活动及其全部记录一起删（和以前一样）。
+    """
     lottery_id = path_int(request, "lottery_id")
     _get_lottery(lottery_id)
+    scoped = config.AUTH_MODE == "multi"
     with db.tx() as c:
-        c.execute("DELETE FROM lottery_records WHERE lottery_id = ?", (lottery_id,))
-        c.execute("DELETE FROM lotteries WHERE id = ?", (lottery_id,))
-    return {"ok": True}
+        if scoped:
+            # 普通用户本来就在自己的作用域里；管理员读全部，在这里收窄到他自己的记录。
+            # 拿不到归属时按 owner 0 处理：至多删到全局行，不会退化成删光所有人的。
+            me = int(db.write_owner() or 0)
+            with db.owner_scope(me, write_owner=me):
+                deleted = c.execute("DELETE FROM lottery_records WHERE lottery_id = ?", (lottery_id,)).rowcount
+            with db.owner_scope(None):
+                others = c.execute("SELECT COUNT(*) FROM lottery_records WHERE lottery_id = ?", (lottery_id,)).fetchone()[0]
+        else:
+            deleted = c.execute("DELETE FROM lottery_records WHERE lottery_id = ?", (lottery_id,)).rowcount
+            others = 0
+        if not others:
+            c.execute("DELETE FROM lotteries WHERE id = ?", (lottery_id,))
+    if others:
+        return {"ok": True, "deleted_records": deleted, "kept_shared": True,
+                "message": f"已删除你的 {deleted} 条抽奖记录；其他用户还有记录引用这个活动，活动配置保留"}
+    return {"ok": True, "deleted_records": deleted, "kept_shared": False,
+            "message": f"已删除活动及 {deleted} 条抽奖记录"}
 
 
 @endpoint("/api/lottery/{lottery_id}/status")
