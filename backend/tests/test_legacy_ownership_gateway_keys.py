@@ -42,7 +42,7 @@ def _multi(monkeypatch):
 def _user(username: str, role: str = "admin", disabled: int = 0) -> int:
     """建一个用户并把 owner_id 设成自己的 id（与 auth.create_user 的口径一致），返回 user id。
 
-    reset_data() 不重置 sqlite_sequence，user id 会随用例递增，所以这里不写死 1 / 2。
+    user id 由库分配、取决于此前插过几行，所以这里不写死 1 / 2（按用户名回查）。
     """
     db.execute("INSERT INTO users (username, password_hash, salt, role, owner_id, disabled, created_at) "
                "VALUES (?, ?, ?, ?, 0, ?, ?)", (username, "x", "y", role, disabled, db.now()))

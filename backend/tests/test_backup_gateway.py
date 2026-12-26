@@ -95,8 +95,11 @@ def test_import_into_empty_db_keeps_original_key_working_and_remaps_whitelist():
     s = _seed()
     envelope = backup_service.export(PW)
     reset_data()
-    db.insert("accounts", {"platform": "qoder", "alias": "占位", "status": "active", "credential_ref": "",
-                           "created_at": db.now()})          # 先占一个 id，保证还原后的账号 id 与导出时不同
+    # 先占住导出时用过的那段 id，保证还原后的账号 id 与导出时不同：reset_data() 会把自增计数一起归零，
+    # 只占一个 id 的话，还原出来的账号可能正好落在导出时的 id 上
+    for i in range(max(s["a1"], s["a2"])):
+        db.insert("accounts", {"platform": "qoder", "alias": "占位" if i == 0 else f"占位{i + 1}", "status": "active",
+                               "credential_ref": "", "created_at": db.now()})
     out = backup_service.import_backup(envelope, PW, "merge")
     assert out["ok"] and out["accounts"] == 2 and out["gateway_keys"] == 2 and out["gateway_keys_skipped"] == 0
     assert out["gateway_routes"] == 2 and out["gateway_settings"] == 4

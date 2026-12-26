@@ -445,7 +445,9 @@ def test_old_database_gains_the_new_columns_and_table():
         c.execute("""CREATE TABLE old_exp (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL,
                      points INTEGER NOT NULL, expire_at DATE NOT NULL, notified_flags TEXT NOT NULL DEFAULT '{}',
                      status TEXT NOT NULL DEFAULT 'pending')""")
-        c.execute("INSERT INTO old_exp (account_id, points, expire_at) VALUES (1, 30, '2026-12-20')")
+        # 遗留行的账号 id 取一个撞不上的：reset_data() 会把自增计数归零，清库后新建的第一个账号就是 1；
+        # 撞上时这条「已上报」会被当成那个账号的，apply_expiry_rules 就不再给它补估算条目
+        c.execute("INSERT INTO old_exp (account_id, points, expire_at) VALUES (999999, 30, '2026-12-20')")
         c.execute("DROP TABLE point_expiries")
         c.execute("ALTER TABLE old_exp RENAME TO point_expiries")
     db.conn().executescript(db.SCHEMA)      # 建缺失的表（balance_snapshots 刚被删掉）
