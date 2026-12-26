@@ -102,6 +102,8 @@ const API = {
   deleteProxy: id => API.del('/api/proxies/' + id),
   testProxy: id => API.post('/api/proxies/' + id + '/test', {}),
   probeAccount: id => API.post(`/api/accounts/${id}/probe`),
+  // 凭据到期前瞻（只读）：续期归属 renew_owner / 续期能力 renew_capability
+  credentialExpiry: accountId => API.get('/api/accounts/credential-expiry' + csvQuery({ account_id: accountId })),
   accountPoints: (id, days) => API.get(`/api/accounts/${id}/points` + csvQuery({ days })),
   accountCampaigns: id => API.get(`/api/accounts/${id}/campaigns`),
   accountInvites: id => API.get(`/api/accounts/${id}/invites`),
@@ -139,6 +141,8 @@ const API = {
   qwenBrowserScan: () => API.get('/api/qwenwork/browser-scan'),
   qwenBrowserImport: body => API.post('/api/qwenwork/browser-import', body),
   ledger: () => API.get('/api/credits/ledger'),
+  // 每日账目自检：本地流水净额 vs 平台余额变化（只读）
+  creditsDailyAudit: params => API.get('/api/credits/daily-audit' + csvQuery(params)),
   ledgerCsv: (id, days) => API.get('/api/credits/ledger.csv' + csvQuery({ account_id: id, days })),
   checkinsCsv: (id, days) => API.get('/api/checkins.csv' + csvQuery({ account_id: id, days })),
   resendNotify: id => API.post('/api/notify/resend', { id }),

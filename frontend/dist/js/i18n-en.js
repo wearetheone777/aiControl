@@ -5,7 +5,68 @@
 // 目前覆盖：登录、导航与顶栏、总览、账号、任务、运行日志；其余页面还是中文，逐步补。
 window.AIC_I18N_EN = {
   "exact": {
-    "上一批操作还在进行中，请稍候": "Another batch is still running — please wait",
+    "任务消耗闸": "Task consumption gate",
+    "不划算跳过": "Skipped as not worthwhile",
+    "等待平台确认": "Waiting for platform confirmation",
+    "库存查询失败": "Stock check failed",
+    "权益已领完": "Reward fully claimed",
+    "会话执行失败": "Session failed",
+    "平台暂未确认": "Not confirmed by the platform yet",
+    "缺少会话 ID": "Missing session ID",
+    "登录态已续期": "Login state refreshed",
+    "写入结果未知": "Write result unknown",
+    "每日消耗上限": "Daily consumption cap",
+    "今日已消耗": "Consumed today",
+    "积分 / 账号": "points / account",
+    "是否划算": "Worthwhile",
+    "预计净得": "Expected net",
+    "划算": "Worthwhile",
+    "不划算": "Not worthwhile",
+    "不限": "Unlimited",
+    "每日账目自检": "Daily ledger audit",
+    "每日账目自检读取失败：": "Failed to load the daily ledger audit: ",
+    "本地流水净额与平台余额变化对账（只读）": "Local ledger net vs platform balance change (read-only)",
+    "检查账号": "Accounts checked",
+    "异常": "Anomalies",
+    "有平台差额": "With platform delta",
+    "阈值": "Threshold",
+    "今天没有账目异常": "No ledger anomalies today",
+    "今日余额": "Today's balance",
+    "上一快照日": "Previous snapshot date",
+    "上一快照": "Previous snapshot",
+    "上一来源": "Previous source",
+    "平台变化": "Platform change",
+    "本地净额": "Local net",
+    "不含校准": "Excl. adjustments",
+    "差额": "Difference",
+    "今日无余额快照": "No balance snapshot today",
+    "缺少上一快照": "No previous snapshot",
+    "差额超阈值": "Difference over threshold",
+    "含余额校准": "Includes balance adjustment",
+    "其他原因": "Other reason",
+    "正常": "Normal",
+    "有异常": "Anomalies found",
+    "其他来源": "Other source",
+    "余额接口": "Balance API",
+    "签到后余额": "Post check-in balance",
+    "余额采样": "Balance sample",
+    "历史快照": "Historical snapshot",
+    "手工记录": "Manual entry",
+    "凭据续期": "Credential renewal",
+    "续期归属": "Renewal owner",
+    "续期方式": "Renewal method",
+    "客户端续期": "Renewed by client",
+    "aiControl 自动续期": "aiControl auto-renewal",
+    "不自动续期": "No auto-renewal",
+    "自动续期": "Auto-renewal",
+    "本地同步": "Local sync",
+    "客户端托管": "Client-managed",
+    "不支持续期": "Renewal not supported",
+    "已失效": "Expired",
+    "未知归属": "Unknown owner",
+    "未知状态": "Unknown status",
+    "小时": "hours",
+    "口径：本地净额 = 当天积分流水合计；不含校准 = 去掉余额校准（adjust）；平台变化 = 今日余额 - 上一快照余额；差额 = 本地净额 - 平台变化。只读，不改任何数据。": "How it is counted: local net = total points ledger entries for the day; excluding adjustments = removing balance calibrations (adjust); platform change = today's balance minus the previous snapshot balance; difference = local net minus platform change. Read-only; no data is changed.",    "上一批操作还在进行中，请稍候": "Another batch is still running — please wait",
     "变动后余额(本地流水累计)": "Balance after (local ledger total)",
     "正在执行，请稍候": "Running — please wait",
     "先勾选要启用的账号": "Select accounts to enable first",
@@ -4329,6 +4390,78 @@ window.AIC_I18N_EN = {
     "模型规则加载失败：": "Failed to load model rules: "
   },
   "pattern": [
+    [
+      "^「(.+)」预计消耗 ([\\d.]+) 积分 ≥ 奖励 ([\\d.]+) 积分，不划算，默认不执行$",
+      "“$1”: estimated cost $2 points ≥ reward $3 points — not worthwhile, skipped by default"
+    ],
+    [
+      "^预计消耗 ([\\d.]+) 积分 ≥ 奖励 ([\\d.]+) 积分，不划算，默认不执行$",
+      "Estimated cost $1 points ≥ reward $2 points — not worthwhile, skipped by default"
+    ],
+    [
+      "^今日任务消耗上限 ([\\d.]+) 积分：已消耗 ([\\d.]+)，预计再消耗 ([\\d.]+) 会超限，不执行$",
+      "Daily task consumption cap $1 points: $2 already used; another $3 would exceed it — not run"
+    ],
+    [
+      "^今日任务消耗已达上限 ([\\d.]+) 积分（已消耗 ([\\d.]+)），停止执行$",
+      "Daily task consumption has reached the cap of $1 points ($2 used) — stopping"
+    ],
+    [
+      "^今日任务消耗将超过上限（上限 ([\\d.]+)，已消耗 ([\\d.]+)）$",
+      "Today's task consumption would exceed the cap (cap $1, used $2)"
+    ],
+    [
+      "^选中的任务预计消耗接近或超过奖励，默认不执行$",
+      "Selected tasks would cost close to or more than their rewards — skipped by default"
+    ],
+    [
+      "^预计 \\+([\\d.]+) 积分（预计消耗 ([\\d.]+)，净约 ([\\d.]+)）：先查任务库存，再发起会话$",
+      "Expected +$1 points (estimated cost $2, net about $3): check task stock first, then start the session"
+    ],
+    [
+      "^「(.+)」完成：\\+([\\d.]+) 积分，消耗 ([\\d.]+) 积分（模型 (.+)）$",
+      "“$1” finished: +$2 points, $3 points used (model $4)"
+    ],
+    [
+      "^这份登录态由 (.+) 持有并自动续期（库内是本机 auth 文件的只读快照），aiControl 只读同步、不代刷 refreshToken$",
+      "This session is held and auto-renewed by $1 (the copy in the database is a read-only snapshot of the local auth file); aiControl only reads it and never refreshes the token on the client's behalf"
+    ],
+    [
+      "^由客户端续期，aiControl 只读同步（客户端文件里的令牌没有可读的到期时间）$",
+      "Renewed by the client; aiControl only syncs it read-only (the client file's token has no readable expiry)"
+    ],
+    [
+      "^由客户端续期，aiControl 只读同步（读不到客户端 auth 文件，无法推断客户端令牌的到期时间）$",
+      "Renewed by the client; aiControl only syncs it read-only (the client auth file can't be read, so the token's expiry can't be inferred)"
+    ],
+    [
+      "^由客户端续期，客户端文件里的令牌还剩约 ([\\d.]+) 小时（到期由客户端自动换新，aiControl 只读同步）$",
+      "Renewed by the client; the token in the client file has about $1 hours left (the client rotates it on expiry; aiControl only syncs it read-only)"
+    ],
+    [
+      "^按库内上次同步值还剩约 ([\\d.]+) 小时（读不到客户端 auth 文件，可能滞后；确认客户端登录后点「测试连接」同步）$",
+      "About $1 hours left per the last synced value (the client auth file can't be read, so this may be stale; confirm the client is signed in and click Test connection to sync)"
+    ],
+    [
+      "^按库内上次同步值还剩约 ([\\d.]+) 小时（客户端文件里没有可读的到期时间；确认客户端登录后点「测试连接」同步）$",
+      "About $1 hours left per the last synced value (the client file has no readable expiry; confirm the client is signed in and click Test connection to sync)"
+    ],
+    [
+      "^WorkBuddy 会话未标记 session_owner=aiControl（外部导入或客户端会话），只读复用不轮换$",
+      "The WorkBuddy session is not marked session_owner=aiControl (external import or client session); aiControl reuses it read-only and never rotates it"
+    ],
+    [
+      "^当前会话由客户端正在使用或与客户端快照共享（或外部托管），aiControl 不抢轮换$",
+      "The session is in use by the client, shared with a client snapshot, or managed externally; aiControl does not rotate it"
+    ],
+    [
+      "^客户端 auth 文件里的令牌已过期 ([\\d.]+) 小时：客户端下次启动会自动续期；若客户端已退出登录，需本人重登$",
+      "The token in the client auth file expired $1 hours ago: the client renews it automatically next time it starts; if the client has signed out, sign in again in person"
+    ],
+    [
+      "^库内上次同步值显示令牌已过期 ([\\d.]+) 小时（读不到客户端 auth 文件，可能只是陈年快照；先确认客户端已登录，再点「测试连接」同步）$",
+      "The last synced value shows the token expired $1 hours ago (the client auth file can't be read, so this may be an old snapshot; confirm the client is signed in, then click Test connection to sync)"
+    ],
     [
       "^(\\d{2}:\\d{2})：签到 \\+([\\d,]+)（([\\d,]+) 笔）· 获得 \\+([\\d,]+) · 消耗 -([\\d,]+) · 流水 ([\\d,]+) 笔$",
       "$1: check-in +$2 ($3 entries) · earned +$4 · spent -$5 · $6 ledger entries"

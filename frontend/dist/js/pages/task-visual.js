@@ -157,12 +157,70 @@ function tvPlatformCard(p) {
   </div>`;
 }
 
+// 每日账目自检（只读）：本地流水净额 vs 平台余额变化。reasons / prev_source 走枚举文案，未知值有兜底。
+function tvAuditNum(v, digits = 4) {
+  if (v === null || v === undefined || v === '') return '—';
+  return tvNum(v, digits);
+}
+function tvAuditSigned(v) {
+  if (v === null || v === undefined || v === '') return '—';
+  return tvSigned(v);
+}
+function tvAuditCard(audit) {
+  const L = window.AIC_LABELS || {};
+  const reasonText = code => (L.auditReasonText ? L.auditReasonText(code) : '其他原因');
+  const sourceText = code => (L.auditSourceText ? L.auditSourceText(code) : '其他来源');
+  const head = `<span class="card-title">每日账目自检</span>
+      <span class="card-hint">本地流水净额与平台余额变化对账（只读）</span>`;
+  if (!audit || audit.error || audit.ok === false) {
+    const why = (audit && (audit.error || audit.message)) || '未知错误';
+    return `<div class="card tv-audit"><div class="card-h">${head}</div><div class="card-b">
+      <p class="hint">${Icon('alert', 14)}<span>每日账目自检读取失败：</span><span>${esc(why)}</span>
+        <button class="btn sm ghost" data-act="retry-page">重试</button></p></div></div>`;
+  }
+  const s = audit.summary || {};
+  const rows = (audit.accounts || []).map(r => {
+    const reasons = (r.reasons || []).map(code => `<span class="chip">${esc(reasonText(code))}</span>`).join(' ');
+    return `<tr>
+      <td><b data-i18n-skip>${esc(r.alias || ('#' + r.account_id))}</b></td>
+      <td>${esc(r.platform || '—')}</td>
+      <td class="num">${tvAuditNum(r.today_balance, 0)}</td>
+      <td class="num muted">${esc(r.prev_day || '—')}</td>
+      <td class="num muted">${tvAuditNum(r.prev_balance, 0)}</td>
+      <td>${r.prev_source ? esc(sourceText(r.prev_source)) : '—'}</td>
+      <td class="num ${Number(r.platform_delta) < 0 ? 'neg' : (Number(r.platform_delta) > 0 ? 'pos' : 'muted')}">${tvAuditSigned(r.platform_delta)}</td>
+      <td class="num">${tvAuditNum(r.local_net, 4)}</td>
+      <td class="num muted">${tvAuditNum(r.local_net_ex_adjust, 4)}</td>
+      <td class="num ${r.anomaly ? 'neg' : ''}">${tvAuditSigned(r.diff)}</td>
+      <td>${reasons || '—'}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="card tv-audit"><div class="card-h">${head}
+      <span class="card-h-actions">${tag(s.anomalies ? 'failed' : 'ok', s.anomalies ? '有异常' : '正常')}</span></div>
+    <div class="card-b">
+      <div class="tv-metrics">
+        <span class="chip">检查账号 <b>${s.checked || 0}</b></span>
+        <span class="chip">异常 <b>${s.anomalies || 0}</b></span>
+        <span class="chip">有平台差额 <b>${s.with_delta || 0}</b></span>
+        <span class="chip">阈值 <b>${audit.threshold ?? '—'}</b></span>
+        <span class="chip">${esc(audit.date || '')}</span>
+      </div>
+      ${rows ? `<div class="table-wrap"><table class="table qt-table">
+        <thead><tr><th>账号</th><th>平台</th><th>今日余额</th><th>上一快照日</th><th>上一快照</th><th>上一来源</th><th>平台变化</th><th>本地净额</th><th>不含校准</th><th>差额</th><th>原因</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>` : `<p class="hint">今天没有账目异常</p>`}
+      <p class="hint">口径：本地净额 = 当天积分流水合计；不含校准 = 去掉余额校准（adjust）；平台变化 = 今日余额 - 上一快照余额；差额 = 本地净额 - 平台变化。只读，不改任何数据。</p>
+    </div></div>`;
+}
+
 async function pageTaskOverview() {
-  const data = await API.taskVisualization(_tvDays);
+  const [data, audit] = await Promise.all([
+    API.taskVisualization(_tvDays),
+    API.creditsDailyAudit().catch(err => ({ error: err.message })),
+  ]);
   const platforms = data.platforms || [];
   const cards = platforms.map(tvPlatformCard).join('');
   const note = `<div class="card"><div class="card-b"><p class="hint">数据来源：WorkBuddy 成长任务是实时只读扫描——平台任务清单不带逐任务完成时间，能从本机成长中心执行记录回填的显示执行时间，回填不到的时间列标「本次读取」；执行记录来自本地动作流水。千问办公与小浣熊来自各自任务中心的落库记录；千问办公国际版暂不支持任务中心。手动执行 / 重试调用各平台已有的真实执行接口，aiControl 不伪造任务进度。</p></div></div>`;
-  return { html: `<div class="qt-page tv-page">${cards || emptyBlock('没有任务数据', 'tasks')}${note}</div>` };
+  return { html: `<div class="qt-page tv-page">${tvAuditCard(audit)}${cards || emptyBlock('没有任务数据', 'tasks')}${note}</div>` };
 }
 
 async function pageTasks() {

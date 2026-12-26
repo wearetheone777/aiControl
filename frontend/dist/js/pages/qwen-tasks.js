@@ -46,6 +46,15 @@ async function pageQwenTasks() {
     ${statCard('今日消耗积分', 'coins', 'warn', '-' + qtNum(today.consumed || 0), `共 ${data.days} 天 -${qtNum(win.consumed || 0)}`)}
     ${statCard('今日净得积分', 'coins', 'ok', qtSigned(today.net || 0), `共 ${data.days} 天 ${qtSigned(win.net || 0)}`)}
   </div>`;
+  // 消耗闸：后端 overview 返回每个账号（或全部账号合计）的每日上限 / 今日已消耗 / 剩余
+  const gate = data.consume_gate || {};
+  const gateCap = Number(gate.consume_cap) || 0;
+  const gateLeft = gate.remaining === null || gate.remaining === undefined ? null : Number(gate.remaining);
+  const gateChips = `<div class="tv-metrics qt-gate">
+    <span class="chip">每日消耗上限 <b>${gateCap > 0 ? qtNum(gateCap, 4) : '不限'}</b>${gateCap > 0 ? '<span> 积分 / 账号</span>' : ''}</span>
+    <span class="chip">今日已消耗 <b>${qtNum(gate.consumed_today, 4)}</b></span>
+    ${gateLeft === null ? '' : `<span class="chip">剩余 <b>${qtNum(gateLeft, 4)}</b></span>`}
+  </div>`;
   const dayBtns = QT_DAYS.map(([d, label]) =>
     `<button class="btn sm ${d === data.days ? 'primary' : 'ghost'}" data-act="qt-days" data-arg="${d}">${label}</button>`).join('');
   const acctOpts = accounts.map(a =>
@@ -83,6 +92,7 @@ async function pageQwenTasks() {
         </select>
       </div>
       <p class="hint">任务中心每天 0 点刷新（官方帮助中心规则：个人版每天最多 3 个任务，每个任务积分以页面为准，当前每个 +30 积分）。</p>
+      ${gateChips}
       <p class="hint">自动执行只做净赚任务，用最便宜的模型档位；消耗积分按平台会话账单回读，获得积分按任务完成奖励记录。</p>
       ${acctRow}
     </div>

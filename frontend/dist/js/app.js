@@ -245,19 +245,33 @@ const runResultText = r => RUN_RESULT_TEXT[r] || ['gray', r || '—'];
 
 function previewItemRows(p) {
   return (p.accounts || []).map(a => {
-    const items = (a.items || []).map(it => `<tr>
+    const items = (a.items || []).map(it => {
+      // 动作列：消耗闸拦截 / 不划算跳过 用枚举文案（未知 code 落到「其他原因」，不显示原始 code）
+      const action = it.will_run ? tag('accent', '将执行')
+        : tag('gray', it.blocked_by ? AIC_LABELS.taskCodeText(it.blocked_by)
+          : (it.worthwhile === false ? '不划算' : '跳过'));
+      const worthwhile = it.worthwhile === undefined || it.worthwhile === null ? '—'
+        : (it.worthwhile ? tag('ok', '划算') : tag('gray', '不划算'));
+      const net = it.expected_net_points === undefined || it.expected_net_points === null ? '—'
+        : ((it.expected_net_points > 0 ? '+' : '') + it.expected_net_points);
+      return `<tr>
       <td><b data-i18n-skip>${esc(it.name || it.key || '')}</b>${it.mode ? ` <span class="hint">${esc(it.mode)}</span>` : ''}</td>
-      <td>${it.will_run ? tag('accent', '将执行') : tag('gray', '跳过')}</td>
+      <td>${action}</td>
+      <td>${worthwhile}</td>
       <td class="${it.expected_points ? 'qt-plus' : ''}">${it.expected_points ? '+' + it.expected_points : '—'}</td>
+      <td class="num ${it.expected_net_points > 0 ? 'qt-plus' : ''}">${net}</td>
       <td>${it.expected_writes ? it.expected_writes + ' 次' : '—'}</td>
       <td>${esc(it.message || '')}${it.risk ? `<div class="hint">${esc(it.risk)}</div>` : ''}</td>
-    </tr>`).join('');
+    </tr>`;
+    }).join('');
     const hl = (a.highlights || []).map(h => `<li>${esc(h.name || '')}${h.points ? `（+${h.points} 积分）` : ''}</li>`).join('');
+    const gate = a.consume_cap === undefined ? ''
+      : ` <small class="hint">· <span>每日消耗上限 <b>${a.consume_cap}</b></span> · <span>今日已消耗 <b>${a.consumed_today || 0}</b></span></small>`;
     return `<div class="channel"><div class="row-main"><b data-i18n-skip>${esc(a.alias || ('#' + a.account_id))}</b>
       ${a.will_run ? tag('accent', '将执行') : tag('gray', '跳过')}
-      <small class="hint">预计 +${a.expected_points || 0} 积分 · 写请求 ${a.expected_writes || 0} 次</small></div>
+      <small class="hint">预计 +${a.expected_points || 0} 积分 · 写请求 ${a.expected_writes || 0} 次</small>${gate}</div>
       ${a.skip_reason ? `<p class="hint">${esc(a.skip_reason)}</p>` : ''}
-      ${items ? `<div class="table-wrap"><table class="table qt-table"><thead><tr><th>任务</th><th>动作</th><th>预计积分</th><th>预计写请求</th><th>说明 / 风险</th></tr></thead><tbody>${items}</tbody></table></div>` : ''}
+      ${items ? `<div class="table-wrap"><table class="table qt-table"><thead><tr><th>任务</th><th>动作</th><th>是否划算</th><th>预计积分</th><th>预计净得</th><th>预计写请求</th><th>说明 / 风险</th></tr></thead><tbody>${items}</tbody></table></div>` : ''}
       ${hl ? `<ul class="report-lines">${hl}</ul>` : ''}
       ${(a.warnings || []).map(w => `<p class="hint">${Icon('alert', 14)} ${esc(w)}</p>`).join('')}
     </div>`;
@@ -292,11 +306,18 @@ function automationResultModal(title, r) {
     : (r.accounts || []).flatMap(a => (a.results || []).map(u => ({
       ...u, alias: a.alias, account_id: a.account_id, message: u.message || a.message || '' })));
   const rows = units.map(u => {
-    const [tone, label] = runResultText(u.result || u.status);
+    // 任务结果 code：consume_cap / not_worthwhile 是「未执行」而不是「未启用」，主标签直接用 code 文案；
+    // 其它已知 code 以副提示显示，未知 code 落到「其他原因」，不把原始 code 直接露给用户
+    const gateCode = u.code === 'consume_cap' || u.code === 'not_worthwhile';
+    const [tone, label] = gateCode
+      ? [u.code === 'consume_cap' ? 'orange' : 'gray', AIC_LABELS.taskCodeText(u.code)]
+      : runResultText(u.result || u.status);
+    const codeText = u.code && !gateCode ? AIC_LABELS.taskCodeText(u.code) : '';
+    const codeHint = codeText && codeText !== '其他原因' ? `<div class="hint">${esc(codeText)}</div>` : '';
     return `<tr>
       <td><span data-i18n-skip>${esc(u.alias || ('#' + (u.account_id || '')))}</span></td>
       <td><b data-i18n-skip>${esc(u.target_name || u.name || u.target || u.action || '')}</b></td>
-      <td>${tag(tone, label)}</td>
+      <td>${tag(tone, label)}${codeHint}</td>
       <td class="${u.gained_points ? 'qt-plus' : ''}">${u.gained_points ? '+' + u.gained_points : '—'}</td>
       <td>${esc(u.message || '')}</td>
     </tr>`;

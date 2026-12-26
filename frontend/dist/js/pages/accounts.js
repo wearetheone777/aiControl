@@ -347,9 +347,9 @@ async function openAccountDetail(id) {
   // 平台实时积分要打平台接口、可能很慢：单独发起，不挡首屏——弹窗先用本地数据画出来（含最近签到结果），
   // 实时积分回来后再补摘要和「平台真实积分」那一段
   const realPointsPromise = API.accountPoints(id, 30).catch(() => null);
-  let accts, recs, actions, catalog, proxies, campaigns, invites, community;
+  let accts, recs, actions, catalog, proxies, campaigns, invites, community, credWatch;
   try {
-    [accts, recs, actions, catalog, proxies, campaigns, invites, community] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null), API.accountCommunity(id).catch(() => null)]);
+    [accts, recs, actions, catalog, proxies, campaigns, invites, community, credWatch] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null), API.accountCommunity(id).catch(() => null), (API.credentialExpiry ? API.credentialExpiry(id).catch(() => null) : Promise.resolve(null))]);
   } catch (err) {
     realPointsPromise.catch(() => {});
     const why = (err && err.message) || '未知错误';
@@ -427,6 +427,21 @@ async function openAccountDetail(id) {
   })() : (community && community.supported && !community.ok
     ? `<div class="section-h"><span>小浣熊社区打卡</span></div><p class="hint">社区打卡状态读取失败：${esc(community.error || community.message || '')}</p>`
     : '');
+  // 凭据续期归属（credential watch 只读）：client_managed / renew_owner=client 必须显示人话，不是只留 code
+  const cw = credWatch && (credWatch.items || [])[0];
+  const cwHours = !cw || cw.expires_in_hours == null ? '—'
+    : (Number(cw.expires_in_hours) >= 0
+      ? Number(cw.expires_in_hours).toFixed(1) + ' 小时'
+      : '已过期 ' + Math.abs(Number(cw.expires_in_hours)).toFixed(1) + ' 小时');
+  const credBox = cw ? `
+    <div class="section-h"><span>凭据续期</span><span class="card-hint">${esc(cw.category_label || AIC_LABELS.credentialStateText(cw.state))}</span></div>
+    <div class="summary-grid">
+      <div><span>续期归属</span><b>${esc(AIC_LABELS.renewOwnerText(cw.renew_owner))}</b></div>
+      <div><span>续期方式</span><b>${esc(AIC_LABELS.renewCapabilityText(cw.renew_capability))}</b></div>
+      <div><span>状态</span><b>${tag(cw.state === 'ok' ? 'ok' : cw.state === 'expired' ? 'failed' : 'orange', cw.category_label || AIC_LABELS.credentialStateText(cw.state))}</b></div>
+      <div><span>剩余</span><b>${cwHours}</b></div>
+    </div>
+    ${cw.reason ? `<p class="hint">${esc(cw.reason)}</p>` : ''}` : '';
   const info = a.channel_info || {};
   const channelBox = (info.options || []).length > 1 ? `
     <div class="local-import"><label class="field" style="margin:0;min-width:220px">签到通道${channelSelect(a.channel, info.options)}</label>
@@ -457,6 +472,7 @@ async function openAccountDetail(id) {
       </div>
     </div>
     ${checkinResultSection(recs)}
+    ${credBox}
     ${channelBox}
     ${proxyBox}
     ${browserBox}
