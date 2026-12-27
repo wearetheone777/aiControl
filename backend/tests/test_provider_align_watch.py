@@ -5,14 +5,14 @@
 
 ZCode 数据目录一律用临时目录伪造（tmp_path 下的 .zcode/v2），测试进程绝不读真实的 ~/.zcode：
 conftest 把默认定位指到空的临时目录，这里的用例再通过 run(zcode_live_dir=...) 显式指定。
-数据目录：AICTRL_DATA_DIR = tests/.testdata-alignwatch。
+数据目录：默认 AICTRL_DATA_DIR = tests/.testdata-alignwatch；外部已设置时尊重外部值。
 """
 import json
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
-os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata-alignwatch")
+os.environ.setdefault("AICTRL_DATA_DIR", os.path.join(os.path.dirname(__file__), ".testdata-alignwatch"))
 os.environ["AICTRL_SEED"] = "0"
 
 import httpx
