@@ -389,6 +389,18 @@ python ../tools/verify_local_accounts.py
 
 **已知边界**：APK 已按 2.1.0 重新构建并校验内容（含 P11 面板页与新后端模块），但真机运行仍未验证（当前没有连接设备/模拟器）；Docker 镜像与多用户流程已在 WSL2 实机验证（10 项 API 冒烟、13 项真实浏览器冒烟、重启后数据保留）；桌面安装包只重新构建并验证了后端；macOS/Linux 产物由 CI 生成、本机未跑；各端数据不自动互通（可用口令加密备份或「云端同步（WebDAV / S3）」在设备间搬运备份，不是实时同步）；release APK 使用调试证书签名；macOS 包未做公证。另外几条：真实账号联调情况见 [docs/REAL-WORLD-VERIFICATION.md](docs/REAL-WORLD-VERIFICATION.md)（Trae CN、百度搭子、WorkBuddy 国际版签到成功，Qoder 窗口未开，豆包被平台 710010702 风控拒绝；MiniMax Code 适配器已接入，真实探测通过、今日已签返回 already，领取成功路径待未签到日补验）；WorkBuddy 成长中心的真实写路径还没有可领项可供联调；智谱清言的 token 约 24 小时过期，不自动续期；自定义平台的地址校验挡不住 DNS 重绑定；通道层里 WorkBuddy 的领取写路径（`checkin()`）没有实测（当天已签，只跑过只读的状态查询），内存扫描与 `--inspect` 取密钥、CodeArts 的界面阶梯、界面点击在真实客户端上的坐标都还没实机验证；读进程内存和模拟输入可能被杀软启发式拦截，需要时把 aiControl 加白名单。网关的 Trae / Qoder / CodeArts 三个池没有对真实服务发过对话请求（WorkBuddy 池与百度搭子池已联调），Qoder 的签名有两处按用法还原的推断已在代码注释标注；CodeArts 的 max_tokens 夹取需要模型目录，目录探测没做；选号已实现五种策略（最早过期 / 余额最多 / 轮询 / 加权随机 / P2C），后三种依赖真实账号的消耗画像与冷却恢复，效果仍待更多真实联调验证。登录态切换的写路径除了百度搭子档案切换在假客户端目录上跑通完整六步与回滚外，未对真实客户端验证（避免打断正在用的客户端）；CodeBuddy 的登录态读不出，切换后以客户端界面为准；浏览器兜底只有本地假站点实测，AgentRouter 没有可用账号，豆包工作网页已由浏览器点击通道覆盖；MiniMax Code 已改用签名 HTTP 适配器（可从本机 MiniMax Code 导入登录态），真实探测/续期/幂等通过，领取成功路径待未签到日验证；豆包的 Cookie 解密与切换后校验没做；续期归属已接进签到 / 续期 / 网关链路（客户端正在登录的账号由客户端续期，aiControl 续期后会把新 token 回写 Trae / Qoder 快照）。
 
+### 本机已知环境失败项
+
+有几条用例的成败取决于**跑测试的那台机器**，而不是代码。它们不是被测逻辑的缺陷，写在这里是为了别人看到红色输出时不必重新排查：
+
+- **`tests/test_deploy_template.py::test_install_script_syntax_and_wiring`（Windows + WSL bash）**
+  这条用例要求 `bash -n tools/install_systemd.sh` 通过。Windows 上 `shutil.which("bash")` 往往命中 **WSL 的 bash**（`%LOCALAPPDATA%\Microsoft\WindowsApps\bash.EXE`），而 WSL 不认 Windows 路径，反斜杠被吃掉成 `C:codezcode...`，于是 `bash -n` 必然返回 127 并报 `No such file or directory`。
+  现在的做法：静态断言（`set -euo pipefail`、`deploy/ai-control.service` 引用、`systemctl` 调用、模板 `@占位符@` 全覆盖）在所有平台照常执行；之后用一次 `bash -c 'test -f "$1"'` 探测这个 bash 能不能看到 Windows 绝对路径——看得到（Git Bash / MSYS2 / 原生 POSIX bash）就**真跑 `bash -n`**，看不到（WSL bash）就 `pytest.skip` 并在 skip 原因里点名具体 bash 路径。
+  因此：**Linux / CI 一定会执行 `bash -n`**（`sys.platform` 不是 `win32` 时探测分支根本不进），Windows + WSL bash 显示 1 skipped。不要为了让本机变绿而删掉这条断言，也不要把“文件存在”当作通过条件。
+- **`tests/test_autostart.py::test_windows_registry_run_entry_toggle`（Windows 注册表写入被拒）**
+  这条用例带 `skipif(not WIN)`，只会在 Windows 上跑；它写 HKCU 下一个临时子键（`Software\aiControl-test-autostart-<pid>`，不碰真实 Run 项）。在受限沙箱 / 非交互会话里写注册表会被拒（`WinError 5 拒绝访问`），单独跑或用普通终端跑能通过。
+  因此：CI 的 ubuntu 直接 skip（非 Windows，不会因为它变红）；本机遇到它失败先单独重跑一次再判断。
+
 ## License
 
 [MIT](LICENSE)
