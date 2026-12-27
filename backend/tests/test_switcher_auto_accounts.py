@@ -53,6 +53,10 @@ def env():
 def api(monkeypatch):
     real = host.capable
     monkeypatch.setattr(host, "capable", lambda name: True if name == "login_switch" else real(name))
+    # 这个接口会对「本机已安装」的客户端做只读探测：按纪律不碰真实客户端目录，统一换成「未登录」，
+    # 用例只看 auto_accounts 这个字段（它只由 spec 决定，与探测结果无关）。
+    monkeypatch.setattr(identity, "probe",
+                        lambda spec, timeout=None: identity.ProbeResult("", False, "用例不读真实客户端"))
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client
 
