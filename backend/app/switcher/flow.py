@@ -13,6 +13,10 @@
 
 流程里的进程与文件操作都通过可注入的钩子（stop_fn / start_fn / probe / verify），
 测试里替换成假实现，不打真实客户端。
+
+三个入口（切换 / 建档 / 一键回滚）都跑在「切号互斥」里（mutex.py）：切号期间会改同一批客户端凭据 / 配置的
+后台作业不启动新的一轮，流程结束——成功、失败、抛异常都一样——后恢复；另一个切号正在进行时不排队，
+直接回 ok=False、code=switch_in_progress。
 """
 from __future__ import annotations
 
@@ -22,7 +26,7 @@ import time
 from pathlib import Path
 
 from ..channels import procs
-from . import auto, identity, locator, profiles, renew, sync, zcode_align
+from . import auto, identity, locator, mutex, profiles, renew, sync, zcode_align
 from .profiles import ProfileError
 
 STAGES = ("precheck", "stop", "backup", "restore", "start", "verify", "rollback")
@@ -310,6 +314,24 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
 
     confirm 必须为 True（面板弹确认后才提交），否则直接拒绝——会关掉用户正在用的客户端。
     """
+    with mutex.suspend(f"切换 {key} → 账号 {uid}") as gate:
+        if not gate.held:
+            return _busy_steps(uid)
+        return _switch_steps(key, uid, spec, confirm, stop_fn=stop_fn, start_fn=start_fn,
+                             probe_fn=probe_fn, verify_fn=verify_fn)
+
+
+def _busy_steps(uid: str | None = None) -> dict:
+    """另一个切号正在进行：本次不排队、不碰客户端。"""
+    steps = _steps()
+    _emit(steps, "precheck", "error", mutex.BUSY_MESSAGE)
+    return {"ok": False, "steps": steps, "rolled_back": False,
+            "code": "switch_in_progress", "message": mutex.BUSY_MESSAGE,
+            **({"uid": uid} if uid is not None else {})}
+
+
+def _switch_steps(key: str, uid: str, spec: dict, confirm: bool, *, stop_fn, start_fn, probe_fn, verify_fn) -> dict:
+    """六步切换本体，在 mutex.suspend() 里面跑（见 switch）。"""
     steps = _steps()
     problem = _uid_problem(uid)
     if problem:
@@ -524,7 +546,16 @@ def rollback(key: str, spec: dict, *, start_fn=_default_start, stop_fn=_default_
 
     客户端在运行的话先关掉（回滚也要避免写坏在跑的登录态）；关不掉就中止。
     回滚成功后把面板标记恢复成 last 里记录的"切换前登录身份"（没有记录就保持原样）。
+    回滚也在「切号互斥」里跑：切换流程校验失败时会在已持有锁的线程里调到这里，沿用同一把锁。
     """
+    with mutex.suspend(f"回滚 {key}") as gate:
+        if not gate.held:
+            return _busy_steps()
+        return _rollback_steps(key, spec, start_fn=start_fn, stop_fn=stop_fn)
+
+
+def _rollback_steps(key: str, spec: dict, *, start_fn, stop_fn) -> dict:
+    """一键回滚本体，在 mutex.suspend() 里面跑（见 rollback）。"""
     steps = _steps()
     live_dir = _live_dir(spec)
     names = spec.get("process") or []
@@ -562,7 +593,17 @@ def save_current(key: str, uid: str, spec: dict, *,
 
     requires_stopped 的客户端（ZCode：启动后会把内存里的旧登录写回文件）一律不替用户关：
     在跑就拒绝建档（零调用、零写入），没在跑就不关也不起，现场保持原样。
+
+    建档读的是客户端现场：同样在「切号互斥」里跑，免得读到一半被后台作业回写的令牌。
     """
+    with mutex.suspend(f"建档 {key} → 账号 {uid}") as gate:
+        if not gate.held:
+            return _busy_steps()
+        return _save_current_steps(key, uid, spec, probe_fn=probe_fn, stop_fn=stop_fn, start_fn=start_fn)
+
+
+def _save_current_steps(key: str, uid: str, spec: dict, *, probe_fn, stop_fn, start_fn) -> dict:
+    """建档本体，在 mutex.suspend() 里面跑（见 save_current）。"""
     steps = _steps()
     problem = _uid_problem(uid)
     if problem:

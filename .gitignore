@@ -63,6 +63,7 @@ backend/tests/.testdata-isolation/
 backend/tests/.testdata-zcode/
 backend/tests/.testdata-session/
 backend/tests/.testdata-session2/
+backend/tests/.testdata-mutex/
 
 # 本地临时 / 生成产物（不入库）
 backend/pytest-of-*/

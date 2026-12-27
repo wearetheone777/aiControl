@@ -21,6 +21,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from .. import config, db
 from ..adapters.base import retryable
+from ..switcher import mutex as switch_mutex
 from . import checkin_service as cs
 from . import credential_service
 from . import device, notifier, result_state, runner, runlog, settings
@@ -30,6 +31,8 @@ DEFAULT_STAGGER = [5, 15, 30, 60]   # 补跑阶梯：每一轮距上一轮的分
 DEFAULT_DEADLINE = "22:00"          # 当天过了这个时刻不再补跑
 MAX_STAGGER_STEPS = 12
 REPORT_CHECK_DELAY = 20   # 启动 / 改设置后隔多少秒检查一次"日报时间已过但今天还没发"
+SWITCH_RESUME_DELAY = 10     # 切号期间被跳过的那一轮：隔多少秒再看一次（切号通常几秒到一两分钟）
+MAX_SWITCH_DEFERRALS = 60    # 最多顺延这么多次（约 10 分钟）；再久就不再自动补跑，等下次定时触发 / 补跑
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -456,7 +459,9 @@ def run_task(task_id: int, kind: str = "schedule", step: int = 0, wait: bool = F
         # 后台调度线程没有请求上下文；按任务自己的 owner 执行，避免跨用户操作账号、
         # 也避免记录落到 owner_id=0 让用户看不到。
         with db.owner_scope(int(task["owner_id"] or 0)):
-            return _run(task, kind, step, progress)
+            # 这一轮算进「正在跑的后台作业」：切号拿到互斥锁后会等它自然结束，而不是打断它（switcher.mutex）
+            with switch_mutex.job_round():
+                return _run(task, kind, step, progress)
     finally:
         _release_file_lock(file_lock)
         lock.release()
@@ -796,6 +801,16 @@ class Scheduler:
 
     @staticmethod
     def _credential_patrol_job():
+        # 切号进行中：这一轮不启动——巡视会给客户端续期令牌、回写授权文件，和切号改的是同一批文件。
+        # 不顺延：它按间隔跑，下一轮照常；正在跑的那一轮不打断（见 switcher.mutex）。
+        if switch_mutex.suspended():
+            runlog.info("scheduler", "切号互斥：凭据巡视 因切号而跳过本轮（等下一轮）")
+            return
+        with switch_mutex.job_round():
+            Scheduler._credential_patrol_round()
+
+    @staticmethod
+    def _credential_patrol_round():
         try:
             with db.owner_scope(None):          # 全局巡视：多用户下所有账号都该保持令牌年轻
                 out = credential_service.patrol(int(settings.get("credential_renew_age_days") or 15))
@@ -847,11 +862,22 @@ class Scheduler:
         return os.environ.get("AICTRL_CREDENTIAL_WATCH_AUTO_RENEW", "").strip() == "1"
 
     @staticmethod
-    def _credential_watch_job():
+    def _credential_watch_job(deferred: int = 0):
         """每日凭据到期前瞻：只读盘点 + 通知（dedup_key 去重）；显式开启时才会续期。
 
         任何异常都只记日志，不向调度线程抛出，避免拖垮其它作业。
+        切号进行中这一轮不启动；它一天只跑一次、跳过就没了，所以顺延到切号结束后补跑
+        （deferred = 已顺延几次，有上限，见 _skip_for_switch）。
         """
+        if switch_mutex.suspended():
+            scheduler._skip_for_switch("凭据到期前瞻", scheduler._credential_watch_job, (deferred + 1,),
+                                       "credential_watch_resume", deferred)
+            return None
+        with switch_mutex.job_round():
+            return Scheduler._credential_watch_round()
+
+    @staticmethod
+    def _credential_watch_round():
         auto_renew = Scheduler._credential_watch_auto_renew()
         try:
             from . import credential_watch
@@ -921,12 +947,17 @@ class Scheduler:
 
     @staticmethod
     def _gateway_probe_job():
+        # 切号进行中：这一轮不启动——测活会拿账号凭据发请求，部分适配器遇 401 会顺手续期令牌。
+        # 不顺延：5 分钟后就是下一轮。
+        if switch_mutex.suspended():
+            runlog.info("scheduler", "切号互斥：网关冷却测活 因切号而跳过本轮（等下一轮）")
+            return
         from ..gateway import config as gw
         from ..gateway import pool
         if not gw.enabled() or not pool.probe_enabled():
             return
         try:
-            with db.owner_scope(None):
+            with db.owner_scope(None), switch_mutex.job_round():
                 pool.sweep_probe()
         except Exception:
             runlog.exception("scheduler", "网关冷却测活出错；不打断调度线程，下一轮再试")
@@ -1054,11 +1085,39 @@ class Scheduler:
                                id=f"catchup_{task_id}", replace_existing=True)
         return due
 
-    def _job(self, task_id: int):
+    def _skip_for_switch(self, label: str, rerun=None, args: tuple = (), job_id: str = "", deferred: int = 0) -> None:
+        """切号进行中，这一轮不启动：记一行「因切号而跳过本轮」（见 switcher.mutex）。
+
+        rerun 不为 None 时隔 SWITCH_RESUME_DELAY 秒再试一次——同一个 job_id 反复覆盖，不会越排越多；
+        顺延满 MAX_SWITCH_DEFERRALS 次就放弃。rerun 为 None 的作业（按间隔跑的）只跳过，等下一轮。
+        补跑作业的 id 以 task_ 开头：面板按这个前缀给普通用户过滤别人的作业。
+        """
+        if rerun is None:
+            runlog.info("scheduler", f"切号互斥：{label} 因切号而跳过本轮（等下一轮）")
+            return
+        if deferred >= MAX_SWITCH_DEFERRALS:
+            runlog.warn("scheduler", f"切号互斥：{label} 因切号而跳过本轮，已顺延 {deferred} 次仍未等到切号结束，"
+                                     f"不再自动补跑（等下次定时触发 / 补跑）")
+            return
+        if not self.running():
+            runlog.info("scheduler", f"切号互斥：{label} 因切号而跳过本轮（调度器没在运行，不排补跑）")
+            return
+        runlog.info("scheduler", f"切号互斥：{label} 因切号而跳过本轮，{SWITCH_RESUME_DELAY} 秒后再试"
+                                 f"（切号结束后自动补跑，已顺延 {deferred} 次）")
+        self.sched.add_job(rerun, "date", args=list(args),
+                           run_date=config.now() + timedelta(seconds=SWITCH_RESUME_DELAY),
+                           id=job_id, replace_existing=True, misfire_grace_time=MISFIRE_GRACE, coalesce=True)
+
+    def _job(self, task_id: int, deferred: int = 0):
+        """定时触发 / 启动补跑的那一轮。deferred = 这一轮因切号被顺延了几次（0 = 正常触发）。"""
         task = db.one("SELECT enabled, name FROM tasks WHERE id = ?", (task_id,))
         if task and task["enabled"]:
             if not self._try_become_leader():
                 runlog.info("task", f"任务「{task['name']}」本次定时触发由其他实例执行，跳过")
+                return
+            if switch_mutex.suspended():
+                self._skip_for_switch(f"任务「{task['name']}」", self._job, (task_id, deferred + 1),
+                                      f"task_resume_{task_id}", deferred)
                 return
             try:
                 run_task(task_id, wait=False)
@@ -1066,16 +1125,22 @@ class Scheduler:
                 # 手动「立即执行」或上一轮还在跑：定时这一次跳过，不排队，免得结束后再跑一遍
                 runlog.info("task", f"任务「{task['name']}」正在运行，本次定时触发跳过")
 
-    def _retry_job(self, task_id: int):
+    def _retry_job(self, task_id: int, deferred: int = 0):
+        """补跑的那一轮（阶梯补跑，或切号后补跑）。deferred 同 _job。"""
         task = db.one("SELECT enabled, retry_step, name FROM tasks WHERE id = ?", (task_id,))
         if task and task["enabled"]:
             if not self._try_become_leader():
                 runlog.info("task", f"任务「{task['name']}」本次补跑触发由其他实例执行，跳过")
                 return
+            if switch_mutex.suspended():
+                self._skip_for_switch(f"任务「{task['name']}」的补跑", self._retry_job, (task_id, deferred + 1),
+                                      f"task_retry_resume_{task_id}", deferred)
+                return
             try:
                 run_task(task_id, kind="retry", step=task["retry_step"] or 1, wait=False)
             except TaskBusy:
                 runlog.info("task", f"任务「{task['name']}」正在运行，本次补跑触发跳过")
+
     def list_jobs(self):
         with _state_lock:
             return self._jobs_locked()

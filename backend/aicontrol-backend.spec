@@ -67,9 +67,9 @@ a = Analysis(
         "app.services.client_config",
         "app.gateway.upstreams.workbuddy", "app.gateway.upstreams.trae",
         "app.gateway.upstreams.qoder", "app.gateway.upstreams.codearts", "app.gateway.upstreams.badazi",
-        # 登录态切换（P9）：快照库、六步流程、定位配置加载与身份探测按需 import
+        # 登录态切换（P9）：快照库、六步流程、定位配置加载与身份探测按需 import；mutex 是切号与后台作业的互斥
         "app.api.switcher", "app.switcher.profiles", "app.switcher.flow", "app.switcher.locator",
-        "app.switcher.identity", "app.switcher.sync",
+        "app.switcher.identity", "app.switcher.sync", "app.switcher.mutex",
         # 多用户与服务端形态（P11）：owner 隔离重写、鉴权服务、会话、审计、管理员接口
         "app.db_scope", "app.services.auth", "app.api.auth", "app.api.admin",
         # 浏览器兜底（P10）：系统浏览器启动、页面内请求、模板驱动的浏览器适配器、登录接口
