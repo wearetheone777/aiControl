@@ -4427,7 +4427,11 @@ window.AIC_I18N_EN = {
     "最近一条登录失效告警没有发出去": "The last sign-in alert for this account was never delivered"
   },
   "pattern": [
-    ["^该账号有 (\\d+) 个消费方，本处只读$","This account has $1 consumers; this instance is read-only"],    [
+    [
+      "^该账号有 (\\d+) 个消费方，本处只读$",
+      "This account has $1 consumers; this instance is read-only"
+    ],
+    [
       "^「(.+)」预计消耗 ([\\d.]+) 积分 ≥ 奖励 ([\\d.]+) 积分，不划算，默认不执行$",
       "“$1”: estimated cost $2 points ≥ reward $3 points — not worthwhile, skipped by default"
     ],
