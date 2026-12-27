@@ -36,9 +36,35 @@ from .upstreams import base as upstreams
 CONNECT_TIMEOUT = 10.0
 SENTINEL = object()
 
+# 出站 TLS 用的 CA 上下文：进程内建一次、所有上游请求共用。
+# httpx 默认每次构造客户端都会新建 SSLContext 并从 certifi 解析整份 CA 包；Windows（杀软 / 慢盘）上
+# 实测每次 0.8–5 秒，而网关是**每个上游尝试**新建一个客户端——等于每个请求先白等几秒才发出去
+# （端到端实测：本机上游毫秒级回包，网关侧仍要 5.3 秒）。缓存一份上下文，校验口径与 httpx 默认完全相同。
+_verify_ctx = None
+_verify_ctx_ready = False
+
+
+def _verify_context():
+    """与 httpx 默认同一份实现（certifi 根证书），只建一次；取不到就返回 None 走 httpx 自己的默认。"""
+    global _verify_ctx, _verify_ctx_ready
+    if not _verify_ctx_ready:
+        _verify_ctx_ready = True
+        try:
+            _verify_ctx = httpx.create_ssl_context()
+        except Exception:      # noqa: BLE001 —— 取不到 CA 包时退回 httpx 默认行为，不能让转发起不来
+            _verify_ctx = None
+    return _verify_ctx
+
 
 def make_client(**kwargs):
-    """每次调用新建一个异步客户端。测试里替换成带 MockTransport 的，就能用真 httpx 语义跑完整链路。"""
+    """每次调用新建一个异步客户端。测试里替换成带 MockTransport 的，就能用真 httpx 语义跑完整链路。
+
+    没有显式指定 verify 时复用进程内那份 CA 上下文（见 _verify_context）；调用方显式传了就按它的。
+    """
+    if "verify" not in kwargs:
+        ctx = _verify_context()
+        if ctx is not None:
+            kwargs["verify"] = ctx
     return httpx.AsyncClient(**kwargs)
 
 
