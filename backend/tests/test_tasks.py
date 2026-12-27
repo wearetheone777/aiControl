@@ -54,6 +54,20 @@ def clean():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_inner_checkin_backoff(monkeypatch):
+    """这个文件验的是任务级补跑阶梯（5 / 15 / 30 / 60 分钟）。
+
+    签到内的退避重试（2026-12-28 新增）会让「首轮失败」当场再试、把 pending 吃掉，
+    两层叠在一起就测不清阶梯了；签到内重试由 test_checkin_retry.py 单独覆盖，这里关掉
+    （等价于把次数上限设成 1，即加退避之前的行为）。
+    """
+    from app.services import settings as st
+
+    original_get = st.get
+    monkeypatch.setattr(st, "get", lambda key: 1 if key == "checkin_retry_attempts" else original_get(key))
+
+
 @pytest.fixture()
 def client():
     init_db()

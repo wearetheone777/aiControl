@@ -21,6 +21,7 @@ from app.db import init_db, reset_data
 from app.main import app
 from app.services import channel_service
 from app.services import checkin_service as cs, credential_service as creds, task_service as ts
+from app.services import settings as st
 
 STATUS = ("POST", "/trae/api/v2/ug/checkin_credits/status")
 CLAIM = ("POST", "/trae/api/v2/ug/checkin_credits/claim")
@@ -76,15 +77,26 @@ def ledger():
 
 # ---------------------------------------------------------------- 每日幂等与补跑
 def test_failed_morning_run_is_retried_at_noon_instead_of_reporting_already(monkeypatch):
-    """原来当天只要有过记录（哪怕是失败的），补跑就直接报"今日已签到"。"""
+    """原来当天只要有过记录（哪怕是失败的），补跑就直接报"今日已签到"。
+
+    2026-12-28 的退避重试会让早上这次的可重试失败当场再试：这里把早上的上限设成 1
+    （等价于加退避之前的行为），验证补跑口径没被新能力改坏；中午恢复默认，补跑照旧签上。
+    """
     fake = Fake({STATUS: [(503, "busy"), (503, "busy"), (200, UNCHECKED), (200, UNCHECKED), (200, CHECKED)],
                  CLAIM: [(200, {"code": 0, "data": {"points": 200}})],
                  ENTITLE: [(200, balance(1000)), (200, balance(1000)), (200, balance(1200))]})
     route_all(monkeypatch, fake)
     account_id = add("trae", TRA)
+    limits = {"n": 1}
+    original_get = st.get
 
+    def fake_get(key):
+        return limits["n"] if key == "checkin_retry_attempts" else original_get(key)
+
+    monkeypatch.setattr(st, "get", fake_get)
     morning = cs.run_checkin(account_id)
     assert (morning["result"], morning["attempts"]) == ("cooldown", 1)
+    limits["n"] = 3
     noon = cs.run_checkin(account_id)
     assert (noon["result"], noon["gained_points"], noon["points_before"], noon["points_after"], noon["attempts"]) == \
         ("ok", 200, 1000, 1200, 2)

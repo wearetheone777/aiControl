@@ -49,7 +49,7 @@ def test_batch_checkin_failure_message_redacts_credentials(monkeypatch):
     aid = _acct("trae", "泄漏号")
     monkeypatch.setattr(cs, "jitter", lambda *a, **k: None)
 
-    def boom(account_id):
+    def boom(account_id, **kw):
         raise RuntimeError(f"GET https://api.example/x?access_token={SECRET} 失败")
 
     monkeypatch.setattr(cs, "run_checkin", boom)
@@ -65,7 +65,7 @@ def test_stream_checkin_failure_message_redacts_credentials(monkeypatch):
     aid = _acct("trae", "泄漏号2")
     monkeypatch.setattr(cs, "jitter", lambda *a, **k: None)
 
-    def boom(account_id):
+    def boom(account_id, **kw):
         raise RuntimeError(f"Authorization: Bearer {SECRET}")
 
     monkeypatch.setattr(cs, "run_checkin", boom)

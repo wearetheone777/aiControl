@@ -91,10 +91,10 @@ def test_stream_keeps_going_when_one_account_raises(client, monkeypatch):
     a, b = add("小A"), add("小B")
     real = cs.run_checkin
 
-    def flaky(account_id):
+    def flaky(account_id, **kw):
         if account_id == a:
             raise RuntimeError("boom")
-        return real(account_id)
+        return real(account_id, **kw)
 
     monkeypatch.setattr(cs, "run_checkin", flaky)
     _, events = stream(client, {"ids": [a, b]})
@@ -119,7 +119,7 @@ def test_closing_the_stream_stops_before_the_next_account(client, monkeypatch):
     a, b, c = add("小A"), add("小B"), add("小C")
     ran = []
     real = cs.run_checkin
-    monkeypatch.setattr(cs, "run_checkin", lambda account_id: (ran.append(account_id), real(account_id))[1])
+    monkeypatch.setattr(cs, "run_checkin", lambda account_id, **kw: (ran.append(account_id), real(account_id, **kw))[1])
     events = checkins._stream_events([{"id": i, "alias": "", "platform": "", "missing": False} for i in (a, b, c)], None, None)
     assert json.loads(next(events)[5:])["type"] == "start"
     assert json.loads(next(events)[5:])["type"] == "running"     # 第一个账号正要跑

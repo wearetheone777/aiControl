@@ -54,6 +54,18 @@ def _no_gateway_probe_job(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_checkin_backoff_sleep(monkeypatch):
+    """签到失败的退避重试在测试里不真等（生产由 checkin_service._sleep 承担）。
+
+    既有用例大量故意制造 503 / cooldown 来验证补跑与记账，真等 1、5 分钟会把全量拖到超时。
+    要断言间隔的用例（test_checkin_retry.py）自己再替换一次 cs._sleep 成记录函数。
+    """
+    from app.services import checkin_service as cs
+
+    monkeypatch.setattr(cs, "_sleep", lambda seconds: None)
+
+
+@pytest.fixture(autouse=True)
 def _reset_expiry_sync_throttle():
     """自动到期同步的节流状态是进程级的：每个用例前后清空，免得上一个用例的账号 id 影响下一个。"""
     from app.services import credit_service

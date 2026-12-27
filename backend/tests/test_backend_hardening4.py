@@ -63,7 +63,7 @@ def test_batch_checkin_isolates_single_account_failure(monkeypatch):
     ids = [_acct(alias=f"b{i}") for i in range(3)]
     monkeypatch.setattr(cs, "jitter", lambda *a, **k: None)
 
-    def fake(aid):
+    def fake(aid, **kw):
         if aid == ids[1]:
             raise RuntimeError("adapter init boom")
         return {"account_id": aid, "alias": "", "platform": "trae", "result": "ok", "gained_points": 1}

@@ -206,7 +206,7 @@ def test_stream_events_carry_the_seven_state_fields(client, monkeypatch):
         b: {"result": "cooldown", "code": "unconfirmed", "retry_after": 120, "gained_points": 0, "message": "读不到结果"},
     }
     real = cs.run_checkin
-    monkeypatch.setattr(cs, "run_checkin", lambda account_id: results.get(account_id) or real(account_id))
+    monkeypatch.setattr(cs, "run_checkin", lambda account_id, **kw: results.get(account_id) or real(account_id, **kw))
     _, events = stream(client, {"ids": [a, b, c]})
     got = {e["id"]: e for e in events if e["type"] == "result"}
     assert (got[a]["state"], got[a]["state_text"]) == ("limited", "限流 5 分钟")
