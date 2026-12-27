@@ -478,6 +478,38 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
     # 活性探针：最后成功鉴权 + 吊销 / 疑似 / 临时失败三态（台账、面板、巡检共用同一套结论）
     probes = credential_probe.assess_many(rows, now=now_dt)
 
+    # 「复制」要给的凭据文件路径：只在真的要人处理时才去查（活着的账号不必碰文件系统）；
+    # 同一个平台多个账号只查一次。路径来自「从本机客户端导入」同一张路径表。
+    locations_cache: dict[str, list] = {}
+
+    def _locations(platform: str) -> list:
+        key = str(platform or "")
+        if key not in locations_cache:
+            try:
+                from ..adapters import local as local_sources
+                locations_cache[key] = local_sources.credential_locations(key)
+            except Exception:
+                locations_cache[key] = []
+        return locations_cache[key]
+
+    def _guide(a, probe, source) -> dict | None:
+        """这个账号现在该按哪套步骤恢复；不用人处理（活性正常 / 判不了）时 None。"""
+        state_now = probe.get("state") or credential_probe.UNKNOWN
+        if state_now not in (credential_probe.REVOKED, credential_probe.STALE, credential_probe.TRANSIENT):
+            return None
+        evidence_now = probe.get("evidence") or {}
+        platform = a["platform"]
+        return credential_probe.relogin_guide(
+            str(platform or ""), state_now, source["kind"],
+            local_import=bool((registry.get_platform(platform) or {}).get("local_import")),
+            browser_import=bool((registry.get_platform(platform) or {}).get("browser_import")),
+            login=bool((registry.get_platform(platform) or {}).get("login")),
+            # 临时失败没人要动手，不必去碰文件系统查路径
+            locations=() if state_now == credential_probe.TRANSIENT else _locations(platform),
+            # 上一次「重新导入后的恢复验证」也没通过：面板要据此说「先回第 1 步」，别装成有进度
+            failed_import_at=(str(evidence_now.get("at") or "")
+                              if str(evidence_now.get("trigger") or "") == "reimport_verify" else ""))
+
     items = []
     for a in rows:
         cred, cred_state = _load_cred(a)
@@ -608,11 +640,7 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "manual_action": probe.get("manual_action") or {"action": "none", "client": "", "label": ""},
             # 诊断到动作：已吊销 / 疑似被吊销时按来源给出重登步骤（码 + 客户端名），面板按码取文案；
             # 不需要人处理时为 None
-            "relogin_guide": credential_probe.relogin_guide(
-                str(a["platform"] or ""), probe.get("state") or credential_probe.UNKNOWN, source["kind"],
-                local_import=bool((registry.get_platform(a["platform"]) or {}).get("local_import")),
-                browser_import=bool((registry.get_platform(a["platform"]) or {}).get("browser_import")),
-                login=bool((registry.get_platform(a["platform"]) or {}).get("login"))),
+            "relogin_guide": _guide(a, probe, source),
             "alert_delivery": _alert_delivery(a),
             "last_no_session_at": _iso_local(ns["started_at"]) if ns else None,
             "last_no_session_code": ns["code"] if ns else "",

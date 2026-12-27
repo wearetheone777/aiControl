@@ -413,8 +413,9 @@ function streakText(a) {
   return `连续 <b>${n}</b>`;
 }
 
-// 重登引导（诊断到动作）：后端按凭据来源给步骤码（凭据台账项的 relogin_guide），这里按码取文案画成整句——
-// 去哪台客户端重登、回面板点哪个按钮都写在 i18n.js 的 relogin_* 词条里，页面不硬编码文案。
+// 重登引导（诊断到动作 → 可操作向导）：后端按状态与凭据来源给步骤码（凭据台账项的 relogin_guide），
+// 这里画成步骤条：带序号、当前步高亮、每步一句「现在你要做什么」；客户端名与凭据文件路径旁给「复制」，
+// 复制出来就是能直接粘的文本。文案全在 i18n.js / i18n-en.js，页面不硬编码。
 // 没登记的步骤码走兜底句；认不出的来源按通用的重登流程画；不需要人处理的账号后端不给引导，这里返回空串
 const RELOGIN_STEPS = {
   client_relogin: g => ['relogin_client_relogin', { client: g.client }],
@@ -426,6 +427,20 @@ const RELOGIN_STEPS = {
   panel_sync: () => ['relogin_panel_sync', {}],
   reexport: () => ['relogin_reexport', {}],
   verify_after_import: () => ['relogin_verify', {}],
+  auto_retry: () => ['relogin_auto_retry', {}],
+};
+// 步骤条上每一步的短标签（“现在你要做什么”的标题）；没登记的步骤码用兜底标题
+const RELOGIN_STEP_TITLES = {
+  client_relogin: 'relogin_step_title_client_relogin',
+  client_check: 'relogin_step_title_client_check',
+  panel_reimport_local: 'relogin_step_title_panel_reimport_local',
+  panel_browser_login: 'relogin_step_title_panel_browser_login',
+  panel_paste: 'relogin_step_title_panel_paste',
+  external_readonly: 'relogin_step_title_external_readonly',
+  panel_sync: 'relogin_step_title_panel_sync',
+  reexport: 'relogin_step_title_reexport',
+  verify_after_import: 'relogin_step_title_verify_after_import',
+  auto_retry: 'relogin_step_title_auto_retry',
 };
 const RELOGIN_KINDS = ['local', 'external', 'import'];
 const RELOGIN_GENERIC_STEPS = ['client_relogin', 'panel_paste', 'verify_after_import'];
@@ -437,21 +452,110 @@ function reloginStepText(step, client) {
   return aicText(code, params);
 }
 
+function reloginStepTitle(step) {
+  const code = Object.prototype.hasOwnProperty.call(RELOGIN_STEP_TITLES, step) ? RELOGIN_STEP_TITLES[step] : '';
+  return (code && aicText(code)) || aicText('relogin_step_title_unknown');
+}
+
+// 「复制」按钮：复制的是后端给的那段原文（客户端名 / 凭据文件路径），不拼不脱敏——本来就不含任何令牌。
+// Clipboard API 只在 https / localhost 下有，没有就退回临时 textarea + execCommand。
+async function copyReloginText(el) {
+  const text = String((el && el.dataset && el.dataset.copy) || '');
+  if (!text) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const box = document.createElement('textarea');
+      box.value = text;
+      document.body.appendChild(box);
+      box.select();
+      const ok = document.execCommand && document.execCommand('copy');
+      box.remove();
+      if (!ok) throw new Error('copy blocked');
+    }
+    toast(aicText('relogin_copied'));
+  } catch (e) {
+    toast(aicText('relogin_copy_failed'), 'err');
+  }
+}
+
+// 能一键复制的入口（客户端名 / 凭据文件路径）：只有后端给了才画
+function reloginCopyHtml(g) {
+  const list = Array.isArray(g.copy) ? g.copy.filter(c => c && c.value) : [];
+  if (!list.length) return '';
+  const rows = list.map(c => `<div class="relogin-copy-row" data-role="relogin-copy">
+      <span class="relogin-copy-label">${esc(aicText(c.code) || '')}</span>
+      <code class="relogin-copy-value">${esc(String(c.value))}</code>
+      <button class="btn sm" type="button" data-act="copy-relogin" data-copy="${esc(String(c.value))}">${Icon('copy', 13)}${aicText('relogin_copy_btn')}</button>
+    </div>`).join('');
+  return `<div class="relogin-copy">${rows}</div>`;
+}
+
 function reloginGuideHtml(cw) {
   const g = cw && cw.relogin_guide;
   if (!g) return '';
   const knownKind = RELOGIN_KINDS.includes(g.kind);
   const steps = knownKind && Array.isArray(g.steps) && g.steps.length ? g.steps : RELOGIN_GENERIC_STEPS;
   const client = g.client || '';
-  const items = steps.map(step => `<li>${esc(reloginStepText(step, client))}</li>`).join('');
+  const current = Number.isInteger(g.current) ? g.current : 0;
+  // 步骤条：序号 + 短标签 + 一句「现在你要做什么」；当前步加 current 类高亮，并标「现在」
+  // data-step 只放认得的步骤码：认不出的统一写 unknown，免得把后端的新码原样丢进页面
+  const items = steps.map((step, idx) => `<li class="${idx === current ? 'relogin-step current' : 'relogin-step'}" data-step="${esc(Object.prototype.hasOwnProperty.call(RELOGIN_STEPS, step) ? step : 'unknown')}">
+      <span class="relogin-step-no" title="${esc(aicText('relogin_step_no', { n: idx + 1 }))}">${idx + 1}</span>
+      <div class="relogin-step-body">
+        <b>${esc(reloginStepTitle(step))}${idx === current ? `<span class="chip relogin-now">${aicText('relogin_now')}</span>` : ''}</b>
+        <p>${esc(reloginStepText(step, client))}</p>
+      </div>
+    </li>`).join('');
+  // 上一次重新导入的验证也没过：先说清「你已经试过了、还是那一步」，不把当前步往前挪来假装有进度
+  const retryHint = g.failed_import_at
+    ? `<p class="hint" data-role="relogin-retry-hint">${esc(aicText('relogin_retry_hint', { at: String(g.failed_import_at).replace('T', ' ') }))}</p>`
+    : '';
   // 入口只有后端说给才画（external 来源只读：不给续期按钮，也不给重新导入按钮）；点开的是已有的凭据编辑器
   const entry = g.entry === 'reimport' && cw.account_id != null
     ? `<p class="hint" data-role="relogin-entry"><button class="btn primary" data-act="reimport-credential" data-id="${cw.account_id}">${Icon('refresh', 14)}${aicText('relogin_entry')}</button> <span class="muted">${aicText('relogin_identity_hint')}</span></p>`
     : '';
   const kindLabel = typeof AIC_LABELS !== 'undefined' && AIC_LABELS.sessionSourceText ? AIC_LABELS.sessionSourceText(g.kind) : '';
-  return `<div class="relogin-guide" data-role="relogin-guide" data-kind="${esc(knownKind ? g.kind : 'unknown')}">
+  return `<div class="relogin-guide" data-role="relogin-guide" data-kind="${esc(knownKind ? g.kind : 'unknown')}" data-state="${esc(g.state || '')}">
     <div class="section-h"><span>${aicText('relogin_title')}</span>${kindLabel ? `<span class="chip">${esc(kindLabel)}</span>` : ''}</div>
-    <ol class="relogin-steps">${items}</ol>${entry}</div>`;
+    ${retryHint}
+    <ol class="relogin-bar" data-role="relogin-bar">${items}</ol>
+    ${reloginCopyHtml(g)}${entry}</div>`;
+}
+
+// 导入后的探针结果就地展示（成功 / 失败 + 时间 + 平台原文）。结论来自后端 reimport_verify——
+// 那就是导入后那次只读探针的返回值，这里只画不判，失败绝不画成成功。
+let _reimportResult = null;      // {accountId, verify}
+
+function rememberReimportResult(accountId, verify) {
+  if (!verify || accountId == null) return;
+  _reimportResult = { accountId: +accountId, verify };
+}
+
+function reimportResultHtml(cw) {
+  const hit = _reimportResult;
+  if (!hit || !cw || cw.account_id == null || +cw.account_id !== hit.accountId) return '';
+  const v = hit.verify || {};
+  const at = String(v.verified_at || '').replace('T', ' ');
+  if (v.ok) {
+    return `<div class="relogin-result ok" data-role="relogin-result" data-ok="1">
+      <p>${tag('ok', aicText('relogin_imported_verified'))}</p>
+      <p class="hint">${esc(aicText('relogin_verify_ok', { at }))}</p></div>`;
+  }
+  const lines = [
+    [aicText('relogin_verify_kind'), v.failure_kind || v.result || ''],
+    [aicText('relogin_verify_platform'), v.platform_error || ''],
+    [aicText('relogin_verify_code'), v.platform_error_code || ''],
+    [aicText('relogin_verify_http'), v.http_status == null ? '' : String(v.http_status)],
+  ].filter(([, val]) => String(val || '') !== '');
+  const detail = lines.map(([k, val]) => `<dt>${esc(k)}</dt><dd>${esc(String(val))}</dd>`).join('');
+  // 失败原因默认收起（details 不带 open）：想追因的展开看平台原文，不想看的先看结论
+  return `<div class="relogin-result err" data-role="relogin-result" data-ok="0">
+    <p>${tag('failed', aicText('relogin_import_unverified_short'))}</p>
+    <p class="hint">${esc(aicText('relogin_verify_fail', { at }))}</p>
+    <details data-role="relogin-failure-detail"><summary>${esc(aicText('relogin_verify_detail'))}</summary>
+      <dl>${detail}</dl></details></div>`;
 }
 
 // 重新导入时导入接口会顺带做恢复验证（响应里的 reimport_verify）：结论要说出来——验证没过不能只报「已更新」
@@ -587,6 +691,7 @@ async function openAccountDetail(id) {
     ${credReadOnly}
     ${credAlert}
     ${credAction}
+    ${reimportResultHtml(cw)}
     ${cw.reason ? `<p class="hint">${esc(cw.reason)}</p>` : ''}` : '';
   const info = a.channel_info || {};
   const channelBox = (info.options || []).length > 1 ? `
@@ -979,7 +1084,11 @@ async function importLocal(btn) {
     const outcome = reimportOutcome(r, target ? '已用本机登录态更新凭据' : '已导入账号');
     toast(outcome.msg, outcome.type);
     closeModal();
+    // 覆盖已有账号时后端已做过恢复验证：把结论就地显示在账号详情里（成功 / 失败 + 平台原文），
+    // 不再只弹一句 toast 就完事——用户要看到「这次导入到底过没过、没过是因为什么」
+    if (target && r && r.reimport_verify) rememberReimportResult(+target, r.reimport_verify);
     await render(current);
+    if (target && r && r.reimport_verify) await openAccountDetail(+target);
   } catch (err) { toast(err.message, 'err'); }
 }
 
@@ -1293,11 +1402,15 @@ async function saveCredential(btn) {
     const r = await withLoading(btn, () => API.updateAccount(id, { credential_ref: credential }));
     closeModal();
     if (r && r.reimport_verify) {
+      // 恢复验证的结论就地显示：重开账号详情，把「鉴权成功 / 失败 + 时间 + 平台原文」画在里面
       const outcome = reimportOutcome(r, '');
       toast(outcome.msg, outcome.type);
+      rememberReimportResult(id, r.reimport_verify);
+      await render(current);
+      await openAccountDetail(id);
     } else {
       await probeAccount(id);
+      await render(current);
     }
-    await render(current);
   } catch (err) { toast(err.message, 'err'); }
 }

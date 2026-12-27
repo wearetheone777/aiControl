@@ -304,7 +304,10 @@ def auth_failure_evidence(a) -> dict | None:
               or detail.get("message") or "")
     return {"kind": detail["auth_failure"], "reason": runlog.redact(str(reason))[:200], "at": at.isoformat(timespec="seconds"),
             "source": row["src"], "refresh_attempted": bool(detail.get("refresh_attempted")),
-            "http_status": detail.get("http_status") or None}
+            "http_status": detail.get("http_status") or None,
+            # 这次失败是谁触发的：reimport_verify =「重新导入登录态后的恢复验证」。
+            # 面板据此说清「上次重新导入仍未通过」，而不是让用户以为自己还没试过。
+            "trigger": str(detail.get("trigger") or "")}
 
 
 # ---------------------------------------------------------------- 终态：已被吊销的凭据禁止自动 refresh
@@ -391,6 +394,9 @@ def verify_reimport(account_id: int, *, was_expired: bool = False) -> dict:
     return {"ok": ok, "result": out.get("result"), "code": out.get("code"), "message": out.get("message"),
             "failure_kind": kind,
             "platform_error": data.get("platform_error_description") or data.get("platform_error") or "",
+            # 平台自己给的错误码与 HTTP 状态：面板的「失败原因（展开）」里和原文一起显示，追因时不用翻日志
+            "platform_error_code": str(data.get("platform_error") or ""),
+            "http_status": data.get("http_status") or None,
             "recorded": True, "verified_at": config.now().isoformat(timespec="seconds")}
 
 

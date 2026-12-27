@@ -694,6 +694,8 @@ const ACT = {
   'edit-credential': el => openCredentialEditor(+el.dataset.id),
   // 重登引导里的「重新导入登录态」：打开同一个凭据编辑器（复用已有的导入通道，不加登录 / 密码输入框）
   'reimport-credential': el => openCredentialEditor(+el.dataset.id),
+  // 重登向导里的「复制」：复制客户端名 / 凭据文件路径（后端给的原文，不含任何令牌）
+  'copy-relogin': el => copyReloginText(el),
   'close-modal': () => closeModal(),
   'rl-level': el => runlogLevel(el),
   // 运行日志超长消息的折叠 / 展开：切换截断块与全文块的 hidden，并更新按钮文字

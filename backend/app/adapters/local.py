@@ -1422,6 +1422,25 @@ def _candidates(platform: str) -> list[tuple]:
     raise LocalImportError(f"{platform} 不支持从本机客户端导入")
 
 
+def credential_locations(platform: str) -> list[str]:
+    """这个平台的登录态在本机的文件 / 目录路径（只给路径，不读内容、不解密、不带任何令牌）。
+
+    面板的「复制路径」按钮用：用户拿它去文件管理器里找，或粘给客户端的导入对话框。路径表复用
+    _candidates——和「从本机客户端导入」扫的是同一处，不另立一份，免得两边指向不同的文件。
+    """
+    try:
+        found = [str(path) for _edition, _label, path, _reader in _candidates(str(platform or ""))]
+    except Exception:
+        return []
+    out: list[str] = []
+    for path in found:
+        # _candidates 用「文件#档案」区分同一份文件里的多个账号（百度搭子 / Loomy）；
+        # 复制给用户看的只能是真实路径，井号后面那截档案标识去掉
+        text = str(path or "").split("#", 1)[0].strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
 def scan(platform: str) -> list[dict]:
     """列出本机可导入的登录态。只做只读检查，返回项里不带任何密钥。
 

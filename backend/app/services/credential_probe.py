@@ -194,39 +194,76 @@ STEP_EXTERNAL_READONLY = "external_readonly"         # 本处只读：不续期�
 STEP_PANEL_SYNC = "panel_sync"                       # 回面板点「测试」同步最新登录态
 STEP_REEXPORT = "reexport"                           # 回原来的导出工具 / 备份重新导出
 STEP_VERIFY = "verify_after_import"                  # 导入后 aiControl 自动做一次只读验证
+STEP_AUTO_RETRY = "auto_retry"                        # 临时失败：不用人工，等退避后的自动重试
 #: 面板给的入口：reimport = 「重新导入登录态」（打开已有的凭据编辑器）；空串 = 不给（external 只读）
 ENTRY_REIMPORT = "reimport"
+#: 「复制」按钮的标签码：客户端名 / 本机凭据文件路径（都只放能直接粘的文本，不放令牌）
+COPY_CLIENT = "relogin_copy_client"
+COPY_PATH = "relogin_copy_path"
+
+
+def copy_targets(client: str, locations=None) -> list[dict]:
+    """「复制」按钮能复制的东西：客户端名 + 本机凭据文件路径。
+
+    只放能直接粘的文本（客户端名粘进开始菜单 / 搜索框，路径粘进文件管理器或客户端的导入框）；
+    令牌 / 密钥 / Cookie 一律不放。路径由 adapters.local 的路径表给，这里不自己拼。
+    """
+    out: list[dict] = []
+    if client:
+        out.append({"code": COPY_CLIENT, "value": str(client)})
+    for path in locations or ():
+        text = str(path or "").strip()
+        if text and all(item["value"] != text for item in out):
+            out.append({"code": COPY_PATH, "value": text})
+    return out
 
 
 def relogin_guide(platform: str, state: str, kind: str, *, local_import: bool = False,
-                  browser_import: bool = False, login: bool = False) -> dict | None:
-    """已吊销 / 疑似被吊销的账号该怎么恢复：按凭据来源给到具体客户端与面板按钮（步骤码），面板按码取文案。
+                  browser_import: bool = False, login: bool = False,
+                  locations=None, failed_import_at: str = "") -> dict | None:
+    """恢复步骤：按状态与凭据来源给到具体客户端、面板按钮（步骤码）和能一键复制的路径，面板按码取文案。
 
-    - local（本项目登录）：客户端重登 → 回面板「凭据 → 从本机客户端导入」；平台不能从本机导入时改走
+    三种状态各一套序列（终态不许出现「重试即可恢复」这种误导文案，重试只会更糟）：
+    - revoked（已吊销，终态）：客户端重登 → 回面板重新导入 → 自动验证；
+    - stale（疑似被吊销）：先去客户端确认登录态还在不在 → 回面板重新导入 → 自动验证；
+    - transient（临时失败）：只有一步「等自动重试」，不给客户端、不给入口、不给复制目标。
+
+    来源决定中间那步和入口：
+    - local（本项目登录）：客户端重登 → 「凭据 → 从本机客户端导入」；平台不能从本机导入时改走
       「浏览器登录 / 扫码登录」，都不行就填入新凭据「保存并测试」。
     - external（外部会话）：去持有会话的客户端重登；本处只读、不续期、不回写，不给续期或重新导入入口，
       重登后回面板点「测试」同步。
     - import（导入快照）：回原来的导出工具 / 备份重新导出 → 回面板填入新凭据「保存并测试」。
-    不需要人处理（活性正常 / 临时失败 / 判不了）返回 None。只读、不联网、不改库、不代登录。
+
+    failed_import_at 非空表示「上一次重新导入的恢复验证没有通过」：面板会多说一句先回第 1 步，
+    不谎称用户已经走到第 2 步。活性正常 / 判不了返回 None。只读、不联网、不改库、不代登录。
     """
-    if state not in (REVOKED, STALE):
+    if state not in (REVOKED, STALE, TRANSIENT):
         return None
+    if state == TRANSIENT:
+        # 临时失败（网络 / 5xx / 超时）：不用人处理。让人去点按钮只会白跑一趟
+        return {"kind": kind, "state": state, "client": "", "client_action": "",
+                "steps": [STEP_AUTO_RETRY], "current": 0, "entry": "", "copy": [],
+                "failed_import_at": "",
+                "local_import": False, "browser_import": False, "login": False}
     client, act = _CLIENT_HINT.get(str(platform or "").strip().lower(), _DEFAULT_HINT)
     first = STEP_CLIENT_RELOGIN if state == REVOKED else STEP_CLIENT_CHECK
     if kind == "external":
         # 只读来源没有「重新导入」这一步：重登后靠「测试」同步，所以不给导入后的验证说明
-        return {"kind": kind, "state": state, "client": client, "client_action": act,
-                "steps": [first, STEP_EXTERNAL_READONLY, STEP_PANEL_SYNC], "entry": "",
-                "local_import": bool(local_import), "browser_import": bool(browser_import), "login": bool(login)}
-    if kind == "import":
-        steps, entry = [STEP_REEXPORT, STEP_PANEL_PASTE], ENTRY_REIMPORT
+        steps, entry = [first, STEP_EXTERNAL_READONLY, STEP_PANEL_SYNC], ""
+    elif kind == "import":
+        steps, entry = [STEP_REEXPORT, STEP_PANEL_PASTE, STEP_VERIFY], ENTRY_REIMPORT
     else:
         panel = (STEP_PANEL_REIMPORT_LOCAL if local_import
                  else STEP_PANEL_BROWSER_LOGIN if (browser_import or login) else STEP_PANEL_PASTE)
-        steps, entry = [first, panel], ENTRY_REIMPORT
-    steps.append(STEP_VERIFY)
-    return {"kind": kind, "state": state, "client": client, "client_action": act, "steps": steps,
-            "entry": entry, "local_import": bool(local_import), "browser_import": bool(browser_import),
+        steps, entry = [first, panel, STEP_VERIFY], ENTRY_REIMPORT
+    # current 固定是第一步：账号此刻不可用，下一步永远是「先把客户端那边的登录态弄对」。
+    # 导入后仍失败时由 failed_import_at 另说明，不把当前步往前挪来假装有进度。
+    return {"kind": kind, "state": state, "client": client, "client_action": act,
+            "steps": steps, "current": 0, "entry": entry,
+            "copy": copy_targets(client, locations),
+            "failed_import_at": str(failed_import_at or ""),
+            "local_import": bool(local_import), "browser_import": bool(browser_import),
             "login": bool(login)}
 
 

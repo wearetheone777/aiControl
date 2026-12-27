@@ -85,6 +85,38 @@
     relogin_identity_hint: '导入前会核对是不是同一个账号，不是同一个账号会被拒绝。',
     relogin_imported_verified: '已导入，验证通过：登录态已恢复',
     relogin_import_unverified: '已导入，但验证没有通过：{reason}',
+    // 可操作向导：步骤条的序号 / 当前步标记 / 每步短标题 / 「复制」按钮 / 导入后的探针结果，中英都要有
+    relogin_step_no: '第 {n} 步',
+    relogin_now: '现在',
+    relogin_step_title_client_relogin: '在客户端重新登录',
+    relogin_step_title_client_check: '确认客户端登录态',
+    relogin_step_title_panel_reimport_local: '回面板重新导入',
+    relogin_step_title_panel_browser_login: '回面板浏览器登录',
+    relogin_step_title_panel_paste: '回面板填入新凭据',
+    relogin_step_title_external_readonly: '本处只读，不用操作',
+    relogin_step_title_panel_sync: '回面板同步登录态',
+    relogin_step_title_reexport: '重新导出登录态',
+    relogin_step_title_verify_after_import: '自动验证',
+    relogin_step_title_auto_retry: '等自动重试',
+    relogin_step_title_unknown: '按下面这句操作',
+    // 临时失败只有这一步：说清不用人工，别让人白跑一趟客户端
+    relogin_auto_retry: '不用你处理：这次是网络 / 服务端临时故障，aiControl 已按退避自动重试，不会因为这一次就把账号判成失效。',
+    relogin_copy_btn: '复制',
+    relogin_copy_client: '客户端名',
+    relogin_copy_path: '凭据文件路径（只读，不含令牌）',
+    relogin_copied: '已复制，可以直接粘贴',
+    relogin_copy_failed: '浏览器不允许复制，请手动选中那行文字',
+    // 导入后的只读探针结果：成功与失败分开写，失败那句不许被当成成功
+    relogin_verify_ok: '鉴权成功：{at} 这次只读探针平台认了这枚登录态，台账已记下「最后成功鉴权」。',
+    relogin_verify_fail: '已导入，但验证没有通过：{at} 鉴权失败，这次只读探针没有通过平台鉴权，账号仍是失效状态，失败原因见下方。',
+    relogin_import_unverified_short: '验证失败',
+    relogin_verify_detail: '失败原因（展开看平台原文）',
+    relogin_verify_kind: '失败分类',
+    relogin_verify_platform: '平台原文',
+    relogin_verify_code: '平台错误码',
+    relogin_verify_http: 'HTTP 状态',
+    // 上一次重新导入也没过：明说「你已经试过了」，别让人以为还没动手
+    relogin_retry_hint: '上次重新导入（{at}）的登录态也没通过验证：先回第 1 步，确认客户端里已经切到这个账号并重新登录。',
   };
   function text(code, params) {
     if (!Object.prototype.hasOwnProperty.call(TEXT, code)) return '';
