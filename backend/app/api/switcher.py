@@ -4,6 +4,7 @@
   GET  /api/switcher/clients             检出哪些客户端、各自当前登录谁、已建档的账号
   GET  /api/switcher/preflight           只算不切的切换预检（要改写的文件、目标与当前账号、不会碰的会话库）
   GET  /api/switcher/zcode/provider-alignment   ZCode provider 对齐状态（只读巡检，不 apply）
+  GET  /api/switcher/zcode/provider-dryrun      provider 家族/套餐对齐的「只算不写」预览（要改的键 + 不碰的文件）
   POST /api/switcher/snapshot            为当前登录的账号建档 {"client", "uid", "confirm": true}
   POST /api/switcher/switch              切换 {"client", "uid", "confirm": true}，返回每一步进度
   POST /api/switcher/rollback            一键回滚 {"client"}
@@ -16,7 +17,7 @@ F76 补：会动客户端登录态的三件事（建档 / 切换 / 回滚）做�
 from __future__ import annotations
 
 from .. import db
-from ..services import credential_watch, host, runlog
+from ..services import credential_watch, host, provider_dryrun, runlog, zcode_provider_check
 from ..switcher import auto, flow, identity, locator, profiles, sync
 from ..web import ApiError, endpoint, require_str
 
@@ -106,6 +107,28 @@ def zcode_alignment(request, body: dict):
     tools/check_zcode_provider_alignment.py --apply。面板 ZCode 卡片上的「重新检查」只调这一个接口。
     """
     return credential_watch.provider_alignment_report()
+
+
+@endpoint("/api/switcher/zcode/provider-dryrun", admin=True)
+def zcode_provider_dryrun(request, body: dict):
+    """provider 家族/套餐对齐的「只算不写」预览：要改哪个文件、哪个键、当前值 → 目标值。
+
+    GET /api/switcher/zcode/provider-dryrun?family=zai&kind=start-plan
+    family 与 kind 都不给 → 按本机日志里的服务端额度自动选（与巡检同一个 judge_quota）。
+
+    只读：不写任何文件，也没有 apply 入口——写盘只在切号流程里做。算不出来（配置缺失 / 读不出来）
+    返回 422，而不是给一份「看起来没问题」的空清单。
+    """
+    params = dict(body or {})
+    params.update({name: value for name, value in request.query_params.items() if value != ""})
+    live = zcode_provider_check.default_live_dir()
+    if live is None:
+        raise ApiError(404, "没找到 ZCode 客户端的数据目录（客户端没装、或数据目录被挪走了）：没法预览")
+    result = provider_dryrun.preview(live, family=str(params.get("family") or ""),
+                                     kind=str(params.get("kind") or ""))
+    if not result["ok"]:
+        raise ApiError(422, str(result.get("reason") or "预览失败"))
+    return result
 
 
 @endpoint("/api/switcher/snapshot", methods=("POST",), admin=True)

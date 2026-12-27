@@ -280,6 +280,7 @@ def check_alignment(quota: dict, setting: dict, config: dict):
     if not quota["found"]:
         return {}, [], legacy_evidence(setting, None)
     family, provider_id = quota["family"], quota["provider_id"]
+    kind = str(quota.get("plan") or KIND_START)      # 目标连接方式：自动判定给的、或调用方指定的
     selections = setting.get("providerFamilyConnectionSelections")
     actual_kind = _kind_of(selections.get(family)) if isinstance(selections, dict) else None
     domain = setting.get("providerFamilyDomain")
@@ -289,8 +290,8 @@ def check_alignment(quota: dict, setting: dict, config: dict):
 
     checks = {
         "family_domain": {"ok": domain == family, "expected": family, "actual": domain or None},
-        "connection_kind": {"ok": actual_kind == KIND_START, "family": family,
-                            "expected": KIND_START, "actual": actual_kind or None},
+        "connection_kind": {"ok": actual_kind == kind, "family": family,
+                            "expected": kind, "actual": actual_kind or None},
         "default_model_selection": {"ok": actual_default == provider_id, "expected_provider_id": provider_id,
                                     "actual_provider_id": actual_default,
                                     "actual_model_id": default.get("modelId") or None},
@@ -300,7 +301,7 @@ def check_alignment(quota: dict, setting: dict, config: dict):
         problems.append(f"providerFamilyDomain 是 {domain or '（没有）'}，额度所在的家族是 {family}")
     if not checks["connection_kind"]["ok"]:
         problems.append(f"providerFamilyConnectionSelections.{family}.kind 是 {actual_kind or '（没有）'}，"
-                        f"带额度的是 {KIND_START}")
+                        f"带额度的是 {kind}")
     if not checks["default_model_selection"]["ok"]:
         problems.append(f"默认模型没有指向带额度的 provider：defaultModelSelection.providerId 是 "
                         f"{actual_default or '（没有）'}，应为 {provider_id}")
@@ -319,6 +320,7 @@ def build_plan(quota: dict, setting: dict, config: dict, model: str | None, now:
     if not quota["found"]:
         return {"needed": False, "model_id": None, "writes": []}
     family, provider_id = quota["family"], quota["provider_id"]
+    kind = str(quota.get("plan") or KIND_START)
     default = config.get("defaultModelSelection")
     default = default if isinstance(default, dict) else {}
     rules = (config.get("modelConfigRules") or {}).get("providerModelRules") if isinstance(
@@ -334,7 +336,7 @@ def build_plan(quota: dict, setting: dict, config: dict, model: str | None, now:
     migrated = setting.get("providerFamilyDomainMigrated")
     current_selections = setting.get("providerFamilyConnectionSelections")
     current_selections = dict(current_selections) if isinstance(current_selections, dict) else {}
-    new_selections = {**current_selections, family: {"kind": KIND_START}}
+    new_selections = {**current_selections, family: {"kind": kind}}
     new_default = {"providerId": provider_id, "modelId": model_id}
 
     writes = [
@@ -435,18 +437,34 @@ AVAIL_DISABLED = "disabled"
 AVAIL_UNKNOWN = "unknown"
 
 
-def plan_availability(live: Path, family: str, kind: str) -> dict:
-    """只读判断「目标套餐在客户端里还可不可用」。不读 credentials.json（那是凭据，巡检不碰）。
+#: 连接方式 kind → 客户端 config.json 里 provider 键的后缀。**两套命名不是一回事**：
+#: 账号 provider 叫 account:<家族>-individual-coding-plan，而 config.json 的供应商键叫
+#: builtin:<家族>-coding-plan（团队套餐也用这个键——见 legacy_implied_kind 里 team-plan 的写法）。
+#: 只有 start-plan 两边同名。以前 plan_availability 直接拼 <家族>-<kind>，对非 start-plan 的套餐
+#: 会去查一个不存在的键，于是把「个人编程套餐」误判成 missing。
+PROVIDER_KEY_SUFFIX = {KIND_START: "start-plan", KIND_CODING: "coding-plan", KIND_TEAM: "coding-plan"}
+
+
+def provider_key_for(family: str, kind: str) -> str:
+    """(家族, 连接方式) → 客户端 config.json 里的 provider 键；认不出返回空串（不猜）。"""
+    suffix = PROVIDER_KEY_SUFFIX.get(str(kind or "").strip())
+    return f"builtin:{family}-{suffix}" if suffix and family else ""
+
+
+def availability_from_providers(providers, family: str, kind: str, *, exists: bool = True) -> dict:
+    """「目标套餐在客户端里还列不列得出来」的**唯一**判断，不读盘（providers 即 config.json 的 provider 映射）。
+
+    对齐（切号流程 / dry-run 预览）与巡检都调这一个，避免三处各写一套口径：
+    provider_align 与 zcode_align 以前完全不看这个键，于是 Start Plan 被官方停用之后
+    仍然会把客户端指回一个已经列不出来的套餐（巡检说「不可用」、切号却照写）。
 
     返回 {state, key, available}：state ∈ enabled / present / missing / disabled / unknown；
     available 只有 enabled / present 才是 True，missing / disabled 是 False，读不到一律 None。
     读不到时不给结论——不能凭「没看到」就说套餐没了。
     """
-    if not family or not kind:
+    key = provider_key_for(family, kind)
+    if not key:
         return {"state": AVAIL_UNKNOWN, "key": "", "available": None}
-    key = f"builtin:{family}-{kind}"
-    exists, config = read_json(Path(live) / "config.json")
-    providers = config.get("provider") if isinstance(config, dict) else None
     if not exists or not isinstance(providers, dict):
         return {"state": AVAIL_UNKNOWN, "key": key, "available": None}
     item = providers.get(key)
@@ -456,6 +474,16 @@ def plan_availability(live: Path, family: str, kind: str) -> dict:
     if enabled is False:
         return {"state": AVAIL_DISABLED, "key": key, "available": False}
     return {"state": AVAIL_ENABLED if enabled is True else AVAIL_PRESENT, "key": key, "available": True}
+
+
+def plan_availability(live: Path, family: str, kind: str) -> dict:
+    """只读判断「目标套餐在客户端里还可不可用」。不读 credentials.json（那是凭据，巡检不碰）。
+
+    判断本身在 availability_from_providers：这里只负责把 config.json 读出来。
+    """
+    exists, config = read_json(Path(live) / "config.json")
+    providers = config.get("provider") if isinstance(config, dict) else None
+    return availability_from_providers(providers, family, kind, exists=exists)
 
 
 def suggestion_for(result: dict, checks: dict, available: bool | None = None) -> str:

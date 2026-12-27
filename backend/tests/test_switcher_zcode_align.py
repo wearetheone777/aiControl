@@ -87,9 +87,18 @@ def _live(v2: Path, uid: str = UID_A, *, channel: str = "zai",
     """
     v2.mkdir(parents=True, exist_ok=True)
     (v2 / "credentials.json").write_text(json.dumps(_creds(uid, channel)), encoding="utf-8")
-    (v2 / "config.json").write_text(json.dumps({"provider": {
+    # 客户端的供应商清单：本渠道的三种连接方式都列在里面（另一侧只有基础 provider）。
+    # 「目标套餐还列不列得出来」现在是对齐与巡检共用的判断（availability_from_providers），
+    # 所以现场得像真客户端一样把 builtin:<家族>-<连接方式> 列全——缺键就是「客户端已经不提供了」。
+    providers = {
         "builtin:zai": {"enabled": channel == "zai"},
-        "builtin:bigmodel": {"enabled": channel != "zai"}}}), encoding="utf-8")
+        "builtin:zai-start-plan": {"enabled": channel == "zai"},
+        "builtin:zai-coding-plan": {"enabled": False},
+        "builtin:bigmodel": {"enabled": channel != "zai"},
+        "builtin:bigmodel-coding-plan": {"enabled": channel != "zai"},
+        "builtin:bigmodel-start-plan": {"enabled": channel != "zai"},
+    }
+    (v2 / "config.json").write_text(json.dumps({"provider": providers}), encoding="utf-8")
     (v2 / "setting.json").write_text(json.dumps({
         "locale": "zh-CN", "lastWorkspaceSession": "sess-keep-me", "dataBaseDir": None,
         "modelProviderFamilyModes": {channel: "oauth"},
@@ -363,3 +372,72 @@ def test_switch_rolls_back_when_alignment_raises(home, monkeypatch):
     assert "对齐" in result["message"]
     assert identity.probe(spec).uid == UID_A          # 回到切换前的账号
     assert profiles.get_current(KEY) == UID_A
+
+
+# ---------------------------------------------------------------- 5 目标套餐已不存在：两个模块同一个口径
+
+def _digest(v2: Path, *names: str) -> dict:
+    """(sha256, mtime_ns)：判断「有没有真的写过」用。"""
+    import hashlib
+    out = {}
+    for name in names:
+        path = v2 / name
+        data = path.read_bytes()
+        out[name] = (hashlib.sha256(data).hexdigest(), path.stat().st_mtime_ns)
+    return out
+
+
+def test_provider_align_refuses_a_discontinued_target_plan(home):
+    """客户端清单里已经没有 zai 的 start-plan（Start Plan 被官方停用后的真实形态）→ 不写，且说清为什么。
+
+    以前这里不看清单、照样把权威键写成 start-plan：巡检会说「不可用」，切号却照写，两边口径岔开。
+    """
+    v2 = home / ".zcode" / "v2"
+    _live(v2, selection={"zai": {"kind": "individual-coding-plan"}}, domain="zai")
+    (v2 / "config.json").write_text(json.dumps({"provider": {"builtin:zai": {"enabled": True}}}),
+                                    encoding="utf-8")
+    before = _digest(v2, "setting.json", "provider_config.json")
+
+    result = provider_align.align_provider(live_dir=v2, now_ms=1000,
+                                           balance_fn=_fake_balance(_balance("account:zai-start-plan")))
+
+    assert result["status"] == "plan_unavailable", result
+    assert result["changes"] == []
+    assert result["availability"] == {"state": "missing", "key": "builtin:zai-start-plan",
+                                      "available": False}
+    assert "已不存在" in result["reason"] and "start-plan" in result["reason"]
+    assert any("不在客户端的供应商清单里" in warning for warning in result["warnings"]), result["warnings"]
+    assert _digest(v2, "setting.json", "provider_config.json") == before, "不可用时一个字节都不许写"
+
+
+def test_zcode_align_does_not_point_the_client_at_a_dropped_plan(home):
+    """zcode_align 同样不往不可用的套餐上写：不新建清单里没有的 provider 键，也不改权威键 / 默认模型。"""
+    v2 = home / ".zcode" / "v2"
+    _live(v2, channel="zai", selection={"zai": {"kind": "individual-coding-plan"}})
+    (v2 / "config.json").write_text(json.dumps({"provider": {"builtin:zai": {"enabled": True}}}),
+                                    encoding="utf-8")
+
+    result = zcode_align.apply({"device_mid": "keep"}, v2, {"merge_patch": {}})
+
+    assert result["ok"] is True, result
+    config = json.loads((v2 / "config.json").read_text(encoding="utf-8"))
+    assert "builtin:zai-start-plan" not in config["provider"], "不能凭空造客户端已经不提供的键"
+    setting = json.loads((v2 / "setting.json").read_text(encoding="utf-8"))
+    assert setting["providerFamilyConnectionSelections"]["zai"] == {"kind": "individual-coding-plan"}
+    provider_config = json.loads((v2 / "provider_config.json").read_text(encoding="utf-8"))
+    assert provider_config["config"]["defaultModelSelection"]["providerId"] == "account:zai-individual-coding-plan"
+    joined = "；".join(result["warnings"])
+    assert "不新建这个键" in joined and "不在客户端的供应商清单里" in joined, result["warnings"]
+
+
+def test_zcode_align_still_aligns_when_the_target_plan_is_listed(home):
+    """清单里有这个套餐（可用）→ 照旧对齐：新加的守卫不能顺手把正常的写入也挡掉。"""
+    v2 = home / ".zcode" / "v2"
+    _live(v2, channel="zai", selection={"zai": {"kind": "individual-coding-plan"}})
+
+    result = zcode_align.apply({"device_mid": "keep"}, v2, {"merge_patch": {}})
+
+    setting = json.loads((v2 / "setting.json").read_text(encoding="utf-8"))
+    assert setting["providerFamilyConnectionSelections"]["zai"] == {"kind": "start-plan"}
+    assert not any("不新建这个键" in warning for warning in result["warnings"]), result["warnings"]
+    assert result["changes"]

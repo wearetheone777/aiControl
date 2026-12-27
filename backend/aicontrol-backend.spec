@@ -81,6 +81,8 @@ a = Analysis(
         "app.services.credential_probe",
         # ZCode provider 对齐的只读判定（每日凭据前瞻按需 import；tools/check_zcode_provider_alignment.py 也用它）
         "app.services.zcode_provider_check",
+        # provider 家族/套餐对齐的「只算不写」预览（面板接口 /api/switcher/zcode/provider-dryrun 用它）
+        "app.services.provider_dryrun",
         "app.services.session_source", "app.services.session_writers", "app.services.process_lock",
         "app.logins.base", "app.logins.manager", "app.logins.installation", "app.logins.trae",
         "app.logins.qoder", "app.logins.workbuddy", "app.logins.cdp", "app.logins.browser", "app.logins.host",

@@ -295,6 +295,19 @@ def align_provider(*, live_dir, balance_fn=None, key: str = "", uid: str = "",
 
     family, kind = str(plan["family"]), str(plan["kind"])
     provider_id = str(plan["provider_id"])
+    # 目标套餐在客户端的供应商清单里还列不列得出来：判断来自 services.zcode_provider_check
+    # （巡检、dry-run 预览、面板用的是同一个函数）。列不出来 / 被关掉时**不写**——
+    # 把客户端指回一个已经不可用的套餐，只是换一种方式显示「未就绪」，而且会让切号后的现场更难解释。
+    availability = _plan_availability(live, family, kind)
+    # 只有「客户端的供应商清单里根本没有这个键」才算套餐没了。enabled=false 不算：那是用户关掉的开关，
+    # 切号流程本来就要把它打开（zcode_align._align_providers），拿它当「不可用」会把正常切号全挡下来。
+    if availability["state"] == "missing":
+        return {"ok": True, "status": "plan_unavailable", "family": family, "kind": kind,
+                "provider_id": provider_id, "changes": [], "availability": availability,
+                "advice": _advice(plan), "warnings": [
+                    f"目标套餐 {availability['key']} 不在客户端的供应商清单里（可能已被官方停用）："
+                    "没有改家族选择，也没有改默认模型"],
+                "reason": f"目标套餐 {availability['key']} 在客户端里已不存在（missing）"}
     stamp = int(now_ms) if now_ms is not None else int(time.time() * 1000)
     changes: list[str] = []
 
@@ -313,7 +326,21 @@ def align_provider(*, live_dir, balance_fn=None, key: str = "", uid: str = "",
 
     return {"ok": True, "status": ("aligned" if changes else "already_aligned"),
             "family": family, "kind": kind, "provider_id": provider_id,
-            "changes": changes, "warnings": warnings, "advice": "", "reason": ""}
+            "changes": changes, "warnings": warnings, "advice": "", "reason": "",
+            "availability": availability}
+
+
+def _plan_availability(live: Path, family: str, kind: str) -> dict:
+    """目标套餐在客户端里还可不可用（只读 config.json）。
+
+    判不出来（没装客户端 / 没有 config.json）→ available=None，按老行为照写；判不出来的事不阻断切号。
+    判断本身只有一份：services.zcode_provider_check.availability_from_providers。
+    """
+    try:
+        from ..services import zcode_provider_check
+        return zcode_provider_check.plan_availability(Path(live), family, kind)
+    except Exception:                                # 判断失败不该让切号停在半路：按「判不出来」走
+        return {"state": "unknown", "key": f"builtin:{family}-{kind}", "available": None}
 
 
 def _advice(plan: dict) -> str:

@@ -126,26 +126,31 @@ def apply(spec: dict | None, live_dir: Path, meta: dict | None = None) -> dict:
     uid = str(meta.get("probed_uid") or "").strip()
     keep_device_mid = str((spec or {}).get("device_mid") or "").lower() == "keep"
 
-    # 1. setting.json：先按该账号的快照补丁恢复家族选择，再按渠道对齐
+    # 先把要读的三份配置读出来：本渠道的目标套餐在客户端清单里还列不列得出来，要先知道再决定写不写
+    # （判断口径与巡检 / dry-run 预览同一个：zcode_provider_check.availability_from_providers）
     setting = _load(live / "setting.json", warnings)
+    config = _load(live / "config.json", warnings)
+    provider_config = _load(live / "provider_config.json", warnings)
+    removed = _target_removed(config, channel)
+
+    # 1. setting.json：先按该账号的快照补丁恢复家族选择，再按渠道对齐
     if setting is not None:
-        touched = _align_setting(setting, dict(meta.get("merge_patch") or {}), channel)
+        touched = _align_setting(setting, dict(meta.get("merge_patch") or {}), channel,
+                                 removed, warnings)
         if touched:
             changes.extend(touched)
             _write_json(live / "setting.json", setting, warnings)
 
-    # 2. config.json：provider 开关按渠道二选一
-    config = _load(live / "config.json", warnings)
+    # 2. config.json：provider 开关按渠道二选一（只动客户端清单里已有的键）
     if config is not None:
-        touched = _align_providers(config, channel)
+        touched = _align_providers(config, channel, warnings)
         if touched:
             changes.extend(touched)
             _write_json(live / "config.json", config, warnings)
 
     # 3. provider_config.json：默认模型指向本渠道的账号 provider
-    provider_config = _load(live / "provider_config.json", warnings)
     if provider_config is not None:
-        touched = _align_selection(provider_config, channel)
+        touched = _align_selection(provider_config, channel, warnings, removed)
         if touched:
             changes.extend(touched)
             _write_json(live / "provider_config.json", provider_config, warnings)
@@ -188,7 +193,25 @@ def align_provider(spec: dict, live_dir: Path, *, key: str = "", uid: str = "") 
 
 # ---------------------------------------------------------------- 逐文件对齐
 
-def _align_setting(setting: dict, patch: dict, channel: str) -> list[str]:
+def _target_removed(config: dict | None, channel: str) -> bool | None:
+    """本渠道的目标套餐是不是已经从客户端的供应商清单里消失：True / False / None（判不出来）。
+
+    只有 missing 才算「没了」。enabled=false 是用户关掉的开关，切号本来就要打开它，不算不可用。
+    判不出来（没有 config.json 的老现场）→ None：照老规矩写，不凭「没看到」拒绝切号。
+    """
+    if channel not in CHANNELS or not isinstance(config, dict):
+        return None
+    providers = config.get("provider")
+    if not isinstance(providers, dict):
+        return None
+    kind = provider_align.kind_of_selected_key(_SELECTED_KEY[channel])
+    from ..services import zcode_provider_check
+    state = zcode_provider_check.availability_from_providers(providers, channel, kind)["state"]
+    return state == zcode_provider_check.AVAIL_MISSING
+
+
+def _align_setting(setting: dict, patch: dict, channel: str,
+                   removed: bool | None = None, warnings: list[str] | None = None) -> list[str]:
     touched: list[str] = []
     for key, value in patch.items():
         if key in MERGE_KEYS and setting.get(key) != value:
@@ -216,11 +239,12 @@ def _align_setting(setting: dict, patch: dict, channel: str) -> list[str]:
         setting["providerFamilyDomain"] = channel
         setting["providerFamilyDomainUpdatedAt"] = int(time.time() * 1000)
         touched.append("setting.json:providerFamilyDomain")
-    touched.extend(_align_connection_selection(setting, channel))
+    touched.extend(_align_connection_selection(setting, channel, removed, warnings))
     return touched
 
 
-def _align_connection_selection(setting: dict, channel: str) -> list[str]:
+def _align_connection_selection(setting: dict, channel: str, removed: bool | None = None,
+                                warnings: list[str] | None = None) -> list[str]:
     """维护**权威键** providerFamilyConnectionSelections[channel].kind。
 
     客户端的 legacy 迁移把 modelProviderFamilySelectedKeys[family]（"coding-plan:builtin:<f>-…"）
@@ -242,6 +266,12 @@ def _align_connection_selection(setting: dict, channel: str) -> list[str]:
     touched: list[str] = []
     current = selections.get(channel)
     if not (isinstance(current, dict) and str(current.get("kind") or "") == kind):
+        if removed:
+            # 客户端已经不提供这个连接方式（Start Plan 被官方停用后就是这样）：权威键不往那儿写
+            (warnings if warnings is not None else []).append(
+                f"{channel} 家族的 {kind} 已不在客户端的供应商清单里：没有改"
+                f" providerFamilyConnectionSelections.{channel}.kind")
+            return touched
         selections[channel] = {"kind": kind}
         setting["providerFamilyConnectionSelections"] = selections
         touched.append(f"setting.json:providerFamilyConnectionSelections.{channel}.kind")
@@ -251,7 +281,12 @@ def _align_connection_selection(setting: dict, channel: str) -> list[str]:
     return touched
 
 
-def _align_providers(config: dict, channel: str) -> list[str]:
+def _align_providers(config: dict, channel: str, warnings: list[str] | None = None) -> list[str]:
+    """按渠道开关客户端清单里**已有**的 provider 键；不新建清单里没有的键。
+
+    Start Plan 被官方停用后 config.json 里不再有 builtin:<家族>-start-plan。凭空造一个 enabled=true 的键，
+    等于把客户端指回一个它自己都列不出来的套餐（巡检那边判「不可用」，两边口径就岔开了）。
+    """
     if channel not in CHANNELS:
         return []
     providers = config.get("provider")
@@ -262,7 +297,9 @@ def _align_providers(config: dict, channel: str) -> list[str]:
         enabled = name in _PROVIDER_KEYS[channel]
         item = providers.get(name)
         if not isinstance(item, dict):
-            item = {}
+            if enabled and warnings is not None:
+                warnings.append(f"config.json 里没有 {name}（客户端可能已不再提供这个连接方式）：不新建这个键")
+            continue
         if item.get("enabled") is not enabled:
             item["enabled"] = enabled
             providers[name] = item
@@ -271,7 +308,8 @@ def _align_providers(config: dict, channel: str) -> list[str]:
     return touched
 
 
-def _align_selection(provider_config: dict, channel: str) -> list[str]:
+def _align_selection(provider_config: dict, channel: str, warnings: list[str] | None = None,
+                     removed: bool | None = None) -> list[str]:
     if channel not in CHANNELS:
         return []
     config = provider_config.get("config")
@@ -282,7 +320,13 @@ def _align_selection(provider_config: dict, channel: str) -> list[str]:
     provider_id = str(current.get("providerId") or "") if isinstance(current, dict) else ""
     if provider_id.startswith(f"account:{channel}"):
         return []                                   # 快照里已经指向本渠道：保留它的模型选择
-    config["defaultModelSelection"] = dict(_DEFAULT_SELECTION[channel])
+    target = dict(_DEFAULT_SELECTION[channel])
+    if removed:
+        (warnings if warnings is not None else []).append(
+            f"目标套餐 {target['providerId']} 已不在客户端的供应商清单里：没有改默认模型"
+            f"（保留 {provider_id or '（没有）'}）")
+        return []
+    config["defaultModelSelection"] = target
     return ["provider_config.json:config.defaultModelSelection"]
 
 

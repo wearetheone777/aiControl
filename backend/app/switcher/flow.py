@@ -95,6 +95,12 @@ def _align_provider(steps: list[dict], key: str, uid: str, spec: dict, live_dir:
     elif status == "no_plan":
         _emit(steps, "restore", "warn",
               f"没能从服务端确认这个账号的额度套餐（{result.get('reason') or '原因不明'}）：没有改家族选择")
+    elif status == "plan_unavailable":
+        # 目标套餐已经从客户端的供应商清单里消失（Start Plan 被官方停用后就是这样）：
+        # 不写是对的，但必须说清楚，不能让用户以为「对齐跑过了」
+        _emit(steps, "restore", "warn",
+              f"没有按服务端额度对齐：{result.get('reason') or '目标套餐在客户端里已不存在'}；"
+              "客户端里已经选不到这个套餐，请按「设置 → 模型设置」里现存的选项自己选一次")
     for warning in result.get("warnings") or []:
         _emit(steps, "restore", "warn", str(warning))
     return result
