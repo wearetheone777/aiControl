@@ -416,6 +416,48 @@ def _last_known(known: dict[str, int], day: str) -> int | None:
     return value
 
 
+def _late_settlement_probe(account_id: int, day: str, diff: float | None) -> dict | None:
+    """差额超阈时先确认它是不是「迟到但最终到账」——是就别报成账目错。
+
+    2026-12-26 #41 的口径缺陷：平台把发放反映过来比签到回读窗口慢，当天记录落成「已签 +0」，
+    平台余额却在当天涨了 300。旧判定只看 local_net vs platform_delta，直接报 diff_over_threshold，
+    把「迟到到账、等回扫」误报成「账目不平」。这里用本地已有证据判断：
+      · 当天记录是零收益，但 points_after - points_before > 0，且余额采样能同时看到基线与到账量
+        → backfill_late_credit(apply=False) 会给出 planned，说明是可补记的迟到奖励；
+      · 证据不足但形态清楚（零收益记录 + 平台余额上涨 + 本地没流水）→ 仍然按「迟到未回扫」，
+        不按「账目错」；重算时才决定能不能补记。
+    只读：judge-only（apply=False），不写任何表。
+    """
+    from . import checkin_service as cs
+    rec = db.one("SELECT * FROM checkin_records WHERE account_id = ? AND checkin_date = ?",
+                 (int(account_id), str(day)))
+    if rec is None:
+        return None                                   # 没有当天记录 = 真的缺流水，照报
+    gained = int(rec["gained_points"] or 0)
+    if gained > 0:
+        return None                                   # 已记收益还对不上，不能用迟到解释
+    delta = int(rec["points_after"] or 0) - int(rec["points_before"] or 0)
+    if delta > 0:
+        try:
+            plan = cs.backfill_late_credit(int(account_id), str(day), points=delta,
+                                           baseline=int(rec["points_before"] or 0), apply=False)
+        except Exception:                     # noqa: BLE001 - 旁证失败不能让整张自检挂掉
+            plan = {"status": "probe_failed"}
+        status = str(plan.get("status") or "")
+        if status == "planned":
+            return {"kind": "late_reward_pending", "points": delta,
+                    "baseline": int(rec["points_before"] or 0), "record_id": int(rec["id"]),
+                    "evidence": "balance_samples 同时出现基线与到账量，可回扫补记"}
+        if status == "already_backfilled":
+            return {"kind": "late_credit_backfilled", "points": delta, "record_id": int(rec["id"]),
+                    "evidence": "该记录已回扫过（late_credit_backfill）"}
+    if str(rec["result"] or "") in ("failed", "already", "cooldown") and diff is not None and diff < 0:
+        return {"kind": "late_reward_pending", "points": abs(int(round(diff))),
+                "baseline": int(rec["points_before"] or 0), "record_id": int(rec["id"]),
+                "evidence": "零收益记录（已签/失败）+ 平台余额上涨，本地无对应流水：迟到到账特征"}
+    return None
+
+
 # ---------------------------------------------------------------- 每日账目自检（只读）
 def _daily_audit_threshold() -> float:
     """自检阈值（积分）：读 settings 表 daily_audit_threshold（全局 / 当前 owner 任意一份），缺省 1 分。
@@ -441,6 +483,11 @@ def daily_audit(day: str | None = None, account_id: int | None = None,
     - local_net：该账号当天 point_ledgers 的 change 合计（含 adjust；另单列 local_net_ex_adjust）；
     - platform_delta：当天 balance_snapshots 余额 - 之前最近一天快照余额（两边都有快照才算，否则 None）；
     - diff = local_net - platform_delta；|diff| > threshold → anomaly。
+    - 例外（2026-12-28 修）：差额超阈但形态是「迟到但最终到账」（零收益签到记录 + 平台余额上涨，
+      或余额采样能证明基线与到账量都在当天）→ 不算 anomaly，单列 late_pending / issue_kind，
+      交给「异常清单 + 单条重算」（services/audit_items.py）去回扫补记。
+    - 每行还带 issue_kind（late_reward_pending / diff_over_threshold / unknown_balance / None），
+      重复入账与缺流水的细分在 audit_items 里做（那里还要看流水与幂等键）。
     - threshold 默认取设置项 daily_audit_threshold（整数，默认 1 积分；0 = 任何差额都报）。
       阈值依据：2026-12-26 实测整数口径账号（Trae / 豆包 / 百度搭子 / 小浣熊 / WorkBuddy）当天差额在 0~1 之间
       （取整 / 平台小数余额舍入），>1 的差额都是真实口径问题（失败任务未记流水、adjust 重复、余额没回写）。
@@ -487,6 +534,7 @@ def daily_audit(day: str | None = None, account_id: int | None = None,
             last_positive_sample[(int(r["account_id"]), str(r["day"]))] = value
     out_rows = []
     anomalies = 0
+    late_pending_total = 0
     for a in accounts:
         aid = int(a["id"])
         series = by_acc.get(aid, [])
@@ -502,6 +550,8 @@ def daily_audit(day: str | None = None, account_id: int | None = None,
         led_row = ledger.get(aid)
         local_net = float(led_row["net"] if led_row is not None else 0 or 0)
         adjust_net = float(led_row["adjust"] if led_row is not None else 0 or 0)
+        late = None
+        late_pending = False
         if today_hit is None or prev_hit is None:
             platform_delta = None
             diff = None
@@ -516,8 +566,18 @@ def daily_audit(day: str | None = None, account_id: int | None = None,
                 reasons.append("diff_over_threshold")
             if adjust_net:
                 reasons.append("has_adjust")
+            if anomaly and late is None:
+                # 迟到但最终到账不是「账目不平」：单独归类，给重算去补记（见 _late_settlement_probe）
+                late = _late_settlement_probe(aid, day, diff)
+                if late is not None:
+                    anomaly = False
+                    reasons = [r for r in reasons if r != "diff_over_threshold"]
+                    reasons.append(late["kind"])
+                    late_pending = True
         if anomaly:
             anomalies += 1
+        if late_pending:
+            late_pending_total += 1
         out_rows.append({
             "account_id": aid, "alias": a["alias"] or f"#{aid}", "platform": a["platform"] or "",
             "today_balance": today_hit[1] if today_hit else None,
@@ -531,11 +591,18 @@ def daily_audit(day: str | None = None, account_id: int | None = None,
             "adjust_net": round(adjust_net, 4),
             "diff": diff,
             "anomaly": anomaly, "reasons": reasons,
+            # 迟到但最终到账：不是异常，是「待回扫」，清单里单独一类（advice 见 audit_items.KINDS）
+            "late_pending": late_pending, "late": late,
+            "issue_kind": ("late_reward_pending" if late_pending else
+                           "diff_over_threshold" if anomaly else
+                           "unknown_balance" if diff is None else None),
         })
     return {"date": day, "threshold": threshold, "account_id": account_id,
             "summary": {"checked": len(out_rows), "anomalies": anomalies,
+                        # 迟到但最终到账单列：要人点一次「回扫」，但不是账目不平
+                        "late_pending": late_pending_total,
                         "with_delta": sum(1 for r in out_rows if r["diff"] is not None),
-                        "ok": anomalies == 0},
+                        "ok": anomalies == 0 and late_pending_total == 0},
             "accounts": out_rows}
 
 

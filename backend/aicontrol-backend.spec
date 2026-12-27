@@ -58,6 +58,8 @@ a = Analysis(
         "app.api.qwen_browser", "app.services.qwen_browser_import", "app.adapters.browser_cookies",
         # 通道层（P7）：宿主能力矩阵、通道选择、CDP 接管、界面点击、进程密钥、本机 RPC、截图留证
         "app.services.host", "app.services.channel_service", "app.services.health",
+        # 每日账目自检的异常清单 + 单条幂等重算（api 由 main 导入，services 由 api.checkins 按需 import）
+        "app.services.audit_items",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
         # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到

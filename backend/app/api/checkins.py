@@ -14,6 +14,7 @@ from ..services import expiry_forecast
 from starlette.responses import Response, StreamingResponse
 
 from ..services import auth
+from ..services import audit_items
 from ..services import checkin_board
 from ..services import export_service
 from ..services import result_state
@@ -251,6 +252,86 @@ def credits_daily_audit(request, body: dict):
         except ValueError:
             raise ApiError(422, "threshold 必须是数字") from None
     return credit_service.daily_audit(day, account_id, threshold)
+
+
+@endpoint("/api/credits/audit-items")
+def credits_audit_items(request, body: dict):
+    """每日账目自检升级版：给可逐条查看的异常清单（不是只回一句「有异常」）。
+
+    参数：?date=YYYY-MM-DD（单日）或 ?from=&to=（区间，最多 31 天）、?account_id=、
+    ?threshold=、?kind=late_reward_pending（可重复，按问题类型过滤）。
+    每条带：账号 / 日期 / 问题类型 / 差额 / 平台原文摘要 / 建议动作 / 最近一次重算摘要。
+    """
+    day = (request.query_params.get("date") or "").strip() or None
+    day_from = (request.query_params.get("from") or "").strip() or None
+    day_to = (request.query_params.get("to") or "").strip() or None
+    try:
+        if day:
+            day = checkin_board.parse_day(day).isoformat()
+            day_from = day_from or day
+            day_to = day_to or day
+        elif day_from:
+            day_from = checkin_board.parse_day(day_from).isoformat()
+            day_to = checkin_board.parse_day(day_to).isoformat() if day_to else day_from
+        else:
+            day_from = day_to = credit_service._today()
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    account_id = query_int(request, "account_id")
+    raw_threshold = (request.query_params.get("threshold") or "").strip()
+    threshold = None
+    if raw_threshold:
+        try:
+            threshold = float(raw_threshold)
+        except ValueError:
+            raise ApiError(422, "threshold 必须是数字") from None
+    kinds = [k.strip() for k in request.query_params.getlist("kind") if k.strip()] or None
+    try:
+        return audit_items.collect(day_from, day_to, account_id, threshold, kinds)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+
+
+@endpoint("/api/credits/audit-items/recalc", methods=("POST",))
+def credits_audit_recalc(request, body: dict):
+    """对单条异常做一次幂等重算：?item_id=kind@account@YYYY-MM-DD（或 body.item_id）。
+
+    结果里 result ∈ resolved / already_done / noop / unresolved / needs_review / unknown / error，
+    changed 表示结论是否真的变了（第二次执行必然 changed=false、resolved=true）；
+    每次重算都写一条 audit_logs（action=audit.recalc），失败也留原因。
+    """
+    payload = body if isinstance(body, dict) else {}
+    item_id = (request.query_params.get("item_id") or payload.get("item_id") or "").strip()
+    if not item_id:
+        raise ApiError(422, "缺少 item_id")
+    raw_threshold = (request.query_params.get("threshold") or "").strip()
+    threshold = None
+    if raw_threshold:
+        try:
+            threshold = float(raw_threshold)
+        except ValueError:
+            raise ApiError(422, "threshold 必须是数字") from None
+    user, ip = getattr(request.state, "user", None), auth.ip_of(request)
+    out = audit_items.recalc(item_id, user=user, ip=ip, threshold=threshold)
+    if out.get("result") == "invalid":
+        raise ApiError(422, out.get("message") or "item_id 不合法")
+    if out.get("result") == "error":
+        # 失败也要让调用方拿到原因（审计已经写了），所以 502 而不是 500 静默
+        raise ApiError(502, out.get("message") or "重算失败")
+    return out
+
+
+@endpoint("/api/credits/audit-items/history")
+def credits_audit_history(request, body: dict):
+    """重算历史（读 audit_logs）：?item_id=（单条）?account_id= ?date= ?limit=。"""
+    day = (request.query_params.get("date") or "").strip() or None
+    if day:
+        try:
+            day = checkin_board.parse_day(day).isoformat()
+        except ValueError as e:
+            raise ApiError(422, str(e)) from None
+    return audit_items.history((request.query_params.get("item_id") or "").strip() or None,
+                               query_int(request, "account_id"), day, query_int(request, "limit") or 50)
 
 
 @endpoint("/api/credits/composition")
