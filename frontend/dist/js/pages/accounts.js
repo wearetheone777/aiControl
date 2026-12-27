@@ -433,14 +433,20 @@ async function openAccountDetail(id) {
     : (Number(cw.expires_in_hours) >= 0
       ? Number(cw.expires_in_hours).toFixed(1) + ' 小时'
       : '已过期 ' + Math.abs(Number(cw.expires_in_hours)).toFixed(1) + ' 小时');
+  // 单写多读：同一账号还有另一个写者（本库另一行 / 外部目录 / 共享的客户端快照）时后端把本处降级为只读，
+  // 这里明写「该账号有 N 个消费方，本处只读」和原因，别让用户以为续期按钮坏了
+  const credReadOnly = cw && cw.read_only ? `
+    <p class="hint" data-role="cred-read-only"><span class="chip">${cw.consumer_count > 1 ? `该账号有 ${Number(cw.consumer_count)} 个消费方，本处只读` : '本处只读'}</span>${cw.read_only_reason ? ' ' + esc(cw.read_only_reason) : ''}</p>` : '';
   const credBox = cw ? `
     <div class="section-h"><span>凭据续期</span><span class="card-hint">${esc(cw.category_label || AIC_LABELS.credentialStateText(cw.state))}</span></div>
     <div class="summary-grid">
+      <div><span>凭据来源</span><b>${esc(cw.session_source_label || AIC_LABELS.sessionSourceText(cw.session_source))}</b></div>
       <div><span>续期归属</span><b>${esc(AIC_LABELS.renewOwnerText(cw.renew_owner))}</b></div>
       <div><span>续期方式</span><b>${esc(AIC_LABELS.renewCapabilityText(cw.renew_capability))}</b></div>
       <div><span>状态</span><b>${tag(cw.state === 'ok' ? 'ok' : cw.state === 'expired' ? 'failed' : 'orange', cw.category_label || AIC_LABELS.credentialStateText(cw.state))}</b></div>
       <div><span>剩余</span><b>${cwHours}</b></div>
     </div>
+    ${credReadOnly}
     ${cw.reason ? `<p class="hint">${esc(cw.reason)}</p>` : ''}` : '';
   const info = a.channel_info || {};
   const channelBox = (info.options || []).length > 1 ? `

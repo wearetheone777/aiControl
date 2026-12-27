@@ -37,7 +37,14 @@
     auto: '自动续期',
     local_sync: '本地同步',
     client_managed: '客户端托管',
+    read_only: '只读（多消费方）',
     unsupported: '不支持续期',
+  };
+  // 凭据来源类型（后端 session_source）：local 可续期 / 回写，external 与 import 只读
+  const SESSION_SOURCE_TEXT = {
+    local: '本项目登录',
+    external: '外部会话（只读）',
+    import: '导入快照（只读）',
   };
   const CREDENTIAL_STATE_TEXT = {
     ok: '正常',
@@ -59,6 +66,7 @@
     auditSourceText: code => (code ? pick(AUDIT_SOURCE_TEXT, code, UNKNOWN_SOURCE) : '—'),
     renewOwnerText: code => pick(RENEW_OWNER_TEXT, code, UNKNOWN_OWNER),
     renewCapabilityText: code => pick(RENEW_CAPABILITY_TEXT, code, UNKNOWN_REASON),
+    sessionSourceText: code => pick(SESSION_SOURCE_TEXT, code, UNKNOWN_SOURCE),
     credentialStateText: code => pick(CREDENTIAL_STATE_TEXT, code, UNKNOWN_STATE),
   };
 })();

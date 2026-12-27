@@ -250,6 +250,11 @@ def renew_capability_for(a, cred: dict | None = None) -> tuple[str, str]:
         return "unsupported", "凭据里没有 refreshToken / refresh_token，无法自动续期"
     if platform == "workbuddy" and not session_owner_allows_refresh(cred):
         return "client_managed", "WorkBuddy 会话未标记 session_owner=aiControl（外部导入或客户端会话），只读复用不轮换"
+    from . import session_writers
+    contested = session_writers.summary(a)
+    if contested["read_only"]:
+        # 单写多读：同一账号还有另一个写者（本库另一行 / 外部目录 / 共享的客户端快照）。本处只读、不续期
+        return "read_only", contested["read_only_reason"]
     if not channel_service.refresh_allowed_for(a):
         return "client_managed", "当前会话由客户端正在使用或与客户端快照共享（或外部托管），aiControl 不抢轮换"
     return "auto", ""
@@ -363,6 +368,10 @@ def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_ho
 def _next_step_for(state: str, info: dict, a, reason_code: str = "") -> tuple[str, str]:
     cap = info["renew_capability"]
     reason = info["renew_block_reason"]
+    if cap == "read_only":
+        if state == "ok":
+            return "none", f"本处只读、不续期：{reason}"
+        return "relogin", f"本处只读（{reason}）；续期 / 重登请由持有该会话的一方处理"
     if state == "ok":
         if cap == "client_managed" and info.get("_client_pointer"):
             return "none", "由客户端续期，aiControl 只读同步（无需处理）"
@@ -468,8 +477,11 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
         retry_dt = datetime.fromisoformat(str(retry_at).replace("Z", "+00:00")).replace(tzinfo=None) if retry_at else None
         deferred = bool(retry_dt and retry_dt > now_dt)
         # 凭据来源类型：local（本项目登录，可续期）/ external（外部会话，只读）/ import（导入快照，只读）
-        from . import session_source
+        from . import session_source, session_writers
         source = session_source.describe(a)
+        # 写者占用：同一账号还有另一个写者时本处降级为只读，面板标「该账号有 N 个消费方，本处只读」
+        contested = (session_writers.summary(a) if cred is not None
+                     else {"read_only": False, "consumer_count": 1, "holders": [], "read_only_reason": ""})
 
         items.append({
             "account_id": account_id_val,
@@ -479,7 +491,12 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "account_status": a["status"],
             "session_source": source["kind"],
             "session_source_label": source["label"],
-            "can_refresh": source["can_refresh"],
+            # 来源允许续期、且没有另一个写者，本处才真的能续
+            "can_refresh": bool(source["can_refresh"]) and not contested["read_only"],
+            "read_only": bool(contested["read_only"]) or not source["can_refresh"],
+            "consumer_count": contested["consumer_count"],
+            "read_only_reason": contested["read_only_reason"],
+            "holders": contested["holders"],
             "state": state,
             "kind": state,
             "category_label": _LABELS[state],

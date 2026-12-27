@@ -4417,10 +4417,16 @@ window.AIC_I18N_EN = {
     "删除任务": "Delete task",
     "今天轮到「": "Today it is the turn of “",
     "(无标题)": "(untitled)",
-    "模型规则加载失败：": "Failed to load model rules: "
+    "模型规则加载失败：": "Failed to load model rules: ",
+    "凭据来源": "Credential source",
+    "本项目登录": "Signed in via aiControl",
+    "外部会话（只读）": "External session (read-only)",
+    "导入快照（只读）": "Imported snapshot (read-only)",
+    "只读（多消费方）": "Read-only (shared by several consumers)",
+    "本处只读": "Read-only here"
   },
   "pattern": [
-    [
+    ["^该账号有 (\\d+) 个消费方，本处只读$","This account has $1 consumers; this instance is read-only"],    [
       "^「(.+)」预计消耗 ([\\d.]+) 积分 ≥ 奖励 ([\\d.]+) 积分，不划算，默认不执行$",
       "“$1”: estimated cost $2 points ≥ reward $3 points — not worthwhile, skipped by default"
     ],

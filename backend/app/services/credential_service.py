@@ -9,7 +9,7 @@ from ..adapters import authfail
 from ..adapters.base import AdapterResult
 from ..adapters.credentials import (OWNER_AICONTROL, OWNER_EXTERNAL, days_left, jwt_exp,
                                     session_owner_markers, session_owner_of, timestamp)
-from . import channel_service, checkin_service as cs, session_source
+from . import channel_service, checkin_service as cs, session_source, session_writers
 
 #: 续期 / 鉴权失败原证在 action_records 里的动作名（凭据面板从这里读「真实原因」）
 RENEW_ACTION = "credential_renew"
@@ -130,7 +130,7 @@ def refresh_account(account_id: int) -> dict:
         if not a:
             raise LookupError(account_id)
         source = session_source.for_account(a)
-        if a["credential_ref"] and (not source.can_refresh or not channel_service.refresh_allowed_for(a)):
+        if a["credential_ref"] and not source.can_refresh:
             if (session_owner_markers(_load(a) or {}) or {}).get("authFile"):
                 # 客户端托管的 authFile 指针：点了也不真发 refresh，明确告诉用户该去客户端续、我们只同步
                 return _public(AdapterResult(
@@ -140,6 +140,18 @@ def refresh_account(account_id: int) -> dict:
                             "客户端也已退出时才需本人重登"))
             why = ("外部 / 导入的会话，只读不刷新" if session_owner(a) != OWNER_AICONTROL
                    else "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话")
+            return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
+                                         message=f"这份登录会话不归 aiControl 续期（{why}），已跳过"))
+        contested = session_writers.summary(a) if a["credential_ref"] else {"read_only": False}
+        if contested["read_only"]:
+            # 单写多读：同一账号还有另一个写者。本处只读——不续期、不发任何请求，也不进重试队列
+            return _public(AdapterResult(
+                result="no_entry", code=session_writers.READ_ONLY_CODE,
+                message=f"{contested['read_only_reason']}；不续期、不发请求，由持有该会话的一方续期",
+                detail={"read_only": True, "consumer_count": contested["consumer_count"],
+                        "holders": contested["holders"]}))
+        if a["credential_ref"] and not channel_service.refresh_allowed_for(a):
+            why = "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话"
             return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
                                          message=f"这份登录会话不归 aiControl 续期（{why}），已跳过"))
         return source.refresh(account_id)

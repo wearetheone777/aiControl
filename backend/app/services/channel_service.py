@@ -319,13 +319,14 @@ def _workbuddy_whitelist_ok(platform: str, credential_text: str) -> bool:
     return credentials_owner.session_owner_allows_refresh(parsed)
 
 
-def refresh_allowed_for(a) -> bool:
-    """这个账号能不能由 aiControl 续期：白名单模型——只有 aiControl 自己创建的会话才允许刷新。
+def refresh_allowed_base(a) -> bool:
+    """这个账号能不能由 aiControl 续期——只看凭据自己的来源与归属，不看「还有没有别的写者」。
 
     外部导入 / 外管 / 客户端 auth 文件 / 账号库与客户端快照共享会话 / 客户端正在登录同一账号，
     一律拒绝（只读探测与非刷新类任务照常）。白名单依据见 adapters/credentials.session_owner_of：
     凭据要显式带 session_owner=aiControl 且不带 externalSession / authFile。
     凭据来源类型（session_source：external / import 只读）同样在这里拒绝。
+    写者占用检测（session_writers）判断「另一行是不是写者」时用的就是这一层，避免互相递归。
     """
     credential = security.decrypt(a["credential_ref"] or "").strip()
     has_credential = bool(credential)
@@ -340,6 +341,23 @@ def refresh_allowed_for(a) -> bool:
     if not _source_allows_refresh(a):
         return False
     return not switcher_sync.account_is_client_managed(a) and not switcher_sync.account_shares_client_session(a)
+
+
+def refresh_allowed_for(a) -> bool:
+    """这个账号此刻能不能由 aiControl 续期：基础归属允许，且同一账号没有另一个写者。
+
+    单写多读：本库里还有一行会续同一账号、或外部目录（wb2api 的 auths/ 等）里有同 uid 的会话时，
+    本处降级为只读——不续期，面板标「该账号有 N 个消费方，本处只读」。
+    """
+    if not refresh_allowed_base(a):
+        return False
+    return _no_writer_conflict(a)
+
+
+def _no_writer_conflict(a) -> bool:
+    """同一账号有没有另一个写者（session_writers.detect）；有则本处只读。"""
+    from . import session_writers                 # 延迟导入：session_writers 反过来要用 refresh_allowed_base
+    return not session_writers.detect(a)["conflict"]
 
 
 def _source_allows_refresh(a) -> bool:
@@ -368,7 +386,8 @@ def build(a, dry_run: bool = False):
                 and not _externally_managed(credential)
                 and _source_allows_refresh(a)
                 and not switcher_sync.account_is_client_managed(a)
-                and not switcher_sync.account_shares_client_session(a)))
+                and not switcher_sync.account_shares_client_session(a)
+                and _no_writer_conflict(a)))
         return allow_refresh
 
     def http():
@@ -467,6 +486,7 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     adapter.allow_refresh = (not has_credential or (
         _workbuddy_whitelist_ok(platform, credential)
         and _source_allows_refresh(a)
+        and _no_writer_conflict(a)
         and not switcher_sync.account_is_client_managed(a)
         and not _externally_managed(credential)
         and not switcher_sync.account_shares_client_session(a)))
