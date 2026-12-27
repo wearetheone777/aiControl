@@ -82,6 +82,19 @@ def _reset_process_level_state():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_zcode_live_dir(tmp_path_factory, monkeypatch):
+    """每日凭据前瞻会顺带读 ZCode 客户端的数据目录（默认 ~/.zcode/v2）做 provider 对齐检查。
+
+    测试进程绝不读真实的 ~/.zcode：默认定位一律指到一个不存在的临时路径（=「没装客户端」，检查直接跳过）。
+    要造数据的用例自己再改这个函数，或给 credential_watch.run 传 zcode_live_dir。
+    """
+    from app.services import zcode_provider_check
+
+    empty = tmp_path_factory.getbasetemp() / "zcode-live-not-installed" / "v2"
+    monkeypatch.setattr(zcode_provider_check, "default_live_dir", lambda: empty)
+
+
+@pytest.fixture(autouse=True)
 def _forbid_real_db_path():
     """测试进程绝不允许把 config.DB_PATH 绑到真实账号库 backend/data/aicontrol.db。"""
     from app import config

@@ -719,9 +719,79 @@ def build_alert_message(report: dict) -> dict:
     return {"title": title, "lines": lines, "text": notifier.plain(msg), "level": level}
 
 
+def _provider_alignment(now_dt: datetime, *, notify: bool, live_dir, skip: bool,
+                        notify_result: dict | None) -> dict:
+    """ZCode provider 对齐检查（zcode_provider_check.check）：一致 / 错位 / 无额度三态，错位时告警一次。
+
+    只读、只报警：不改客户端的任何文件（要动手的交给 tools/check_zcode_provider_alignment.py --apply）。
+    告警发不出去要明说（沿用 emit_verified 的口径），并记进这一轮前瞻的送达账，不能静默通过。
+    """
+    from . import notifier, runlog, zcode_provider_check
+    if skip:
+        return {"state": "skipped", "reason": "single_account", "alert": None}
+    live = Path(live_dir) if live_dir is not None else zcode_provider_check.default_live_dir()
+    if live is None or not Path(live).is_dir():
+        return {"state": "not_installed", "live_dir": str(live) if live is not None else None, "alert": None}
+    try:
+        found = zcode_provider_check.check(live, now=now_dt)
+    except Exception as exc:
+        # 只读巡检：任何异常都不能拖垮凭据前瞻
+        runlog.warn("credential", f"ZCode provider 对齐检查出错（{type(exc).__name__}），本轮跳过")
+        return {"state": "error", "reason": type(exc).__name__, "live_dir": str(live), "alert": None}
+
+    out = {key: found.get(key) for key in (
+        "state", "family", "plan", "provider_id", "expected", "actual", "domain", "default_provider_id",
+        "remaining_units", "total_units", "used_units", "at", "source", "quota_reason", "problems",
+        "suggestion", "note")}
+    out["live_dir"] = str(live)
+    out["alert"] = None
+    # 「无法判定」和「错位」都是要人看一眼的事，用 warn；一致才用 info
+    log = runlog.info if found["state"] == zcode_provider_check.STATE_ALIGNED else runlog.warn
+    log("credential", f"ZCode provider 对齐：{found['note']}")
+
+    if found["state"] == zcode_provider_check.STATE_MISALIGNED and notify:
+        title, lines, severity = zcode_provider_check.alert_message(found)
+        msg = notifier.message(title, lines, severity)
+        key = zcode_provider_check.alert_dedup_key(found, now_dt)
+        try:
+            sent = notifier.emit_verified(zcode_provider_check.ALERT_EVENT, msg, account_id=None, dedup_key=key)
+        except Exception as exc:
+            sent = {"status": "failed", "delivered": False, "problem": f"通知发送异常（{type(exc).__name__}）"}
+            runlog.warn("credential", f"告警没有发出去（异常）：ZCode provider 错位告警发送异常（{type(exc).__name__}）")
+        out["alert"] = {"kind": zcode_provider_check.ALERT_KIND, "event": zcode_provider_check.ALERT_EVENT,
+                        "dedup_key": key, "status": sent.get("status"), "delivered": bool(sent.get("delivered")),
+                        "problem": sent.get("problem") or "", "text": notifier.plain(msg)}
+        if notify_result is not None:
+            _merge_alignment_delivery(notify_result, found, out["alert"])
+    return out
+
+
+def _merge_alignment_delivery(result: dict, found: dict, alert: dict) -> None:
+    """把对齐告警的送达结果并进这一轮前瞻的送达账：没发出去就记进 undelivered，不能静默通过。"""
+    from . import runlog
+    result["attempted"] += 1
+    if alert["delivered"]:
+        result["deduped" if alert["status"] == "deduped" else "sent"] += 1
+    else:
+        result["failed"] += 1
+        result["undelivered"].append({"account_id": None, "alias": f"ZCode {found['family']} 家族",
+                                      "kind": alert["kind"], "family": found["family"],
+                                      "status": alert["status"], "error": runlog.redact(str(alert["problem"] or ""))[:120]})
+    if result["undelivered"]:
+        reasons = "；".join(dict.fromkeys(u.get("error") for u in result["undelivered"] if u.get("error"))) \
+            or "通知发送异常"
+        result["problem"] = (f"{len(result['undelivered'])} 条告警没发出去："
+                             if result["sent"] or result["deduped"] else "") + reasons
+    result["delivered"] = not result["undelivered"]
+
+
 def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
-        account_id: int | None = None, now=None, request=None) -> dict:
-    """执行一次凭据到期前瞻检查：默认纯只读；auto_renew=True 显式续期；notify=True 发通知。"""
+        account_id: int | None = None, now=None, request=None, zcode_live_dir=None) -> dict:
+    """执行一次凭据到期前瞻检查：默认纯只读；auto_renew=True 显式续期；notify=True 发通知。
+
+    全量前瞻会顺带做一次 ZCode provider 对齐检查（只读）：zcode_live_dir 指定看哪份数据目录，不传按切号流程
+    同一套定位（没装客户端就跳过）。只查单个账号时不做这项检查。
+    """
     from . import credential_service, notifier, runlog
 
     if not isinstance(auto_renew, bool) or not isinstance(notify, bool):
@@ -915,5 +985,10 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
         report["notify_result"] = {"attempted": len(targets), "sent": sent_ok, "deduped": deduped,
                                    "failed": notify_failed, "delivered": delivered, "channel_ready": bool(channels),
                                    "problem": problem, "undelivered": undelivered}
+
+    # 顺带跑一次 ZCode provider 对齐检查：只读本机日志与配置，不联网、不改文件
+    report["provider_alignment"] = _provider_alignment(
+        now_dt, notify=notify, live_dir=zcode_live_dir, skip=account_id is not None,
+        notify_result=report["notify_result"])
 
     return report

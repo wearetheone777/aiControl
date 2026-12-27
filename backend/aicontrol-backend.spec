@@ -79,6 +79,8 @@ a = Analysis(
         "app.services.login_service", "app.services.credential_service", "app.services.device",
         # 凭据活性探针（凭据面板 / 巡检按需 import）：最后成功鉴权与「吊销 / 疑似 / 临时失败」三态判定
         "app.services.credential_probe",
+        # ZCode provider 对齐的只读判定（每日凭据前瞻按需 import；tools/check_zcode_provider_alignment.py 也用它）
+        "app.services.zcode_provider_check",
         "app.services.session_source", "app.services.session_writers", "app.services.process_lock",
         "app.logins.base", "app.logins.manager", "app.logins.installation", "app.logins.trae",
         "app.logins.qoder", "app.logins.workbuddy", "app.logins.cdp", "app.logins.browser", "app.logins.host",

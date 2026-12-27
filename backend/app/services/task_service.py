@@ -899,8 +899,19 @@ class Scheduler:
             stale = summary.get("liveness_stale", 0)
             if stale:
                 tail += f"；其中 {stale} 个连续多日没有一次成功鉴权（疑似已被服务端吊销）"
+            # 顺带做的 ZCode provider 对齐检查：错位与「无法判定」都写进汇总；告警没发出去也要在这里明说
+            align = out.get("provider_alignment") or {}
+            if align.get("state") == "misaligned":
+                tail += (f"；ZCode provider 错位（{align.get('family')}：应为 {align.get('expected')}，"
+                         f"实际 {align.get('actual')}）")
+                alert = align.get("alert")
+                if alert:
+                    tail += "，告警已送达" if alert.get("delivered") else "，告警未送达"
+            elif align.get("state") == "no_quota":
+                tail += f"；ZCode provider {align.get('note')}"
             level = (runlog.warn if (summary.get("expired") or summary.get("expiring_soon")
-                                     or notify.get("channel_ready") is False) else runlog.info)
+                                     or notify.get("channel_ready") is False
+                                     or align.get("state") in ("misaligned", "no_quota")) else runlog.info)
             level("credential",
                   f"凭据到期前瞻（{mode}）：共 {summary.get('total', 0)} 个账号，已失效 {summary.get('expired', 0)}，"
                   f"即将到期 {summary.get('expiring_soon', 0)}，正常 {summary.get('ok', 0)}；"
@@ -912,6 +923,12 @@ class Scheduler:
                     "total": summary.get("total", 0), "expired": summary.get("expired", 0),
                     "expiring_soon": summary.get("expiring_soon", 0), "ok": summary.get("ok", 0),
                     "notify": notify, "threshold_hours": out.get("threshold_hours"),
+                    "provider_alignment": {
+                        "state": align.get("state"), "family": align.get("family"),
+                        "expected": align.get("expected"), "actual": align.get("actual"),
+                        "alert": {key: (align.get("alert") or {}).get(key)
+                                  for key in ("kind", "status", "delivered", "dedup_key")},
+                    },
                 }, ensure_ascii=False))
             except Exception:
                 pass
