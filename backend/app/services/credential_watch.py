@@ -529,12 +529,13 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
         # 有效凭据过期时间：可续期且 access 已过期/临期（触发本次分类的原因）时看 access exp；
         # 其余可续期场景优先看 refresh exp；不可续期看 access exp
         access_due = bool(access_exp and (access_exp - now_ts) <= threshold * 3600)
+        # 这份「剩余时间」到底是哪一份令牌的：界面必须说清，否则会出现「状态 即将到期 + 剩余 已过期 33.6 小时」
         if cap == "auto" and access_due:
-            eff_exp, eff_source = access_exp, access_src
+            eff_exp, eff_source, eff_token = access_exp, access_src, "access"
         elif cap == "auto" and refresh_exp:
-            eff_exp, eff_source = refresh_exp, refresh_src
+            eff_exp, eff_source, eff_token = refresh_exp, refresh_src, "refresh"
         else:
-            eff_exp, eff_source = access_exp, access_src
+            eff_exp, eff_source, eff_token = access_exp, access_src, "access"
 
         account_id_val = int(a["id"])
         next_action, action_label = _next_step_for(state, info, a, reason_code)
@@ -579,6 +580,10 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "refresh_expiry_known": bool(refresh_exp),
             "effective_expires_at": _iso(eff_exp),
             "expires_in_hours": _hours_left(eff_exp, now_ts),
+            # 剩余时间是访问令牌还是续期令牌、它是不是已经过期：状态与剩余两格要能对上，不能互相打架
+            "effective_expires_token": eff_token,
+            "effective_token_expired": bool(eff_exp and eff_exp <= now_ts),
+            "access_token_expired": bool(access_exp and access_exp <= now_ts),
             "credential_issued_at": a["credential_issued_at"] if "credential_issued_at" in a.keys() else None,
             "renew_capability": cap,
             "renew_owner": info["renew_owner"],
@@ -592,6 +597,8 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             # 活性 + 送达：最近一次成功鉴权是什么时候、这个账号的凭据类告警到底发出去没有
             "last_auth_ok_at": last_ok_at or None,
             "days_since_auth_ok": days_since_auth,
+            "days_since_auth_ok_anchor": probe.get("days_since_auth_ok_anchor"),
+            "days_since_auth_ok_anchor_at": probe.get("days_since_auth_ok_anchor_at"),
             "liveness_state": probe.get("state") or credential_probe.UNKNOWN,
             "liveness_reason": probe.get("reason") or "",
             "auth_failure": probe.get("evidence"),
@@ -750,7 +757,9 @@ def _provider_alignment(now_dt: datetime, *, notify: bool, live_dir, skip: bool,
     out = {key: found.get(key) for key in (
         "state", "family", "plan", "provider_id", "expected", "actual", "domain", "default_provider_id",
         "remaining_units", "total_units", "used_units", "at", "source", "quota_reason", "problems",
-        "suggestion", "note")}
+        "suggestion", "note",
+        # 目标套餐在客户端里还列不列得出来（Start Plan 被官方停用后就是这样）：卡片据此换文案
+        "expected_available", "expected_available_state", "expected_provider_key")}
     out["live_dir"] = str(live)
     out["alert"] = None
     # 「无法判定」和「错位」都是要人看一眼的事，用 warn；一致才用 info

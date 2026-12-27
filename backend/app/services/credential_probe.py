@@ -120,17 +120,27 @@ def last_auth_ok_at(account_id: int) -> str:
     return last_auth_ok([int(account_id)]).get(int(account_id), "")
 
 
-def days_since_auth_ok(last_at: str, issued_at: str, now_ts: float) -> float | None:
-    """距最后一次成功鉴权过了多少天。
+def auth_clock(last_at: str, issued_at: str, now_ts: float) -> dict:
+    """距最后一次成功鉴权多少天，以及这个天数是从哪个时刻起算的。
 
-    从「最后一次成功鉴权」与「凭据写入时刻」里较晚的那个起算：刚登录 / 刚换号的账号从写入时刻起算；
-    两个都没有就返回 None（判断不了）。
+    起算点是「最后一次成功鉴权」与「凭据写入时刻」里较晚的那个（刚登录 / 刚换号的账号从写入时刻起算）。
+    只给天数会让界面写出自相矛盾的「从未成功过 6 天前」——那 6 天其实是从凭据写入算起的，
+    所以这里连起算点一起返回：anchor ∈ auth_ok / credential_issued，两个都没有时 days 为 None。
     """
-    anchors = [t for t in (parse_ts(last_at) if last_at else 0.0,
-                            parse_ts(issued_at) if issued_at else 0.0) if t]
-    if not anchors:
-        return None
-    return round((now_ts - max(anchors)) / 86400.0, 2)
+    marks = []
+    if last_at and parse_ts(last_at):
+        marks.append((parse_ts(last_at), "auth_ok", last_at))
+    if issued_at and parse_ts(issued_at):
+        marks.append((parse_ts(issued_at), "credential_issued", issued_at))
+    if not marks:
+        return {"days": None, "anchor": "", "anchor_at": None}
+    ts, anchor, at = max(marks, key=lambda mark: mark[0])
+    return {"days": round((now_ts - ts) / 86400.0, 2), "anchor": anchor, "anchor_at": at}
+
+
+def days_since_auth_ok(last_at: str, issued_at: str, now_ts: float) -> float | None:
+    """距最后一次成功鉴权过了多少天（起算点见 auth_clock）。"""
+    return auth_clock(last_at, issued_at, now_ts)["days"]
 
 
 def liveness_reason(days, last_at: str, liveness_days: float = 0) -> str:
@@ -241,7 +251,8 @@ def reason_for(state: str, *, days=None, last_at: str = "", evidence=None, liven
 def _assess_row(a, now_ts: float, last_at: str, liveness_days: float) -> dict:
     aid = int(a["id"])
     issued = str(a["credential_issued_at"] or "") if "credential_issued_at" in a.keys() else ""
-    days = days_since_auth_ok(last_at, issued, now_ts)
+    clock = auth_clock(last_at, issued, now_ts)
+    days = clock["days"]
     evidence = failure_evidence(a) or {}
     kind = str(evidence.get("kind") or "")
     if kind == authfail.REVOKED:
@@ -261,6 +272,9 @@ def _assess_row(a, now_ts: float, last_at: str, liveness_days: float) -> dict:
         "liveness_days": liveness_days,
         "last_auth_ok_at": last_at or None,
         "days_since_auth_ok": days,
+        # 天数的起算点：界面要据此说清「凭据写入 N 天」还是「N 天前鉴权过」，别写出「从未成功过 6 天前」
+        "days_since_auth_ok_anchor": clock["anchor"] or None,
+        "days_since_auth_ok_anchor_at": clock["anchor_at"],
         "reason": reason,
         "reason_code": f"liveness_{state}",
         "evidence": evidence or None,

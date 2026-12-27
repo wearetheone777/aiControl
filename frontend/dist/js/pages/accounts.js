@@ -223,6 +223,45 @@ async function batchCheckinStream(ids, label = '批量签到') {
 // 凭据单元格：凭据来源 / 是否只读与消费方数量 / 活性状态与最后成功鉴权。数据来自后端只读巡检
 // （/api/accounts/credential-expiry）。状态码走 labels.js 与 i18n.js 的词表，没登记的 code 走统一兜底
 // 「未知状态」，不把原始 code 丢给用户；文案一律取自词条表（aicText），页面代码不硬编码中文
+// 「最后成功鉴权」这一句：天数的起算点可能是凭据写入时刻（一次都没成功鉴权时），
+// 所以天数要跟起算点一起说——「从未成功过 6 天前」这种自相矛盾的拼法不能再出现
+function credLastAuthHtml(cw) {
+  if (!cw) return '—';
+  const n = cw.days_since_auth_ok == null ? null : Math.round(Number(cw.days_since_auth_ok));
+  if (!cw.last_auth_ok_at) {
+    if (n == null) return esc(aicText('cred_never_auth'));
+    return esc(aicText('cred_never_auth_since_issued', { n: n, at: fmtDT(cw.credential_issued_at) }));
+  }
+  const when = esc(fmtDT(cw.last_auth_ok_at));
+  if (n == null) return when;
+  const fromIssued = cw.days_since_auth_ok_anchor === 'credential_issued';
+  const age = aicText(fromIssued ? 'cred_days_since_issued' : 'cred_days_ago', { n: n });
+  return `${when} <span class="muted">${esc(age)}</span>`;
+}
+
+// 「剩余」：后端给的数值是「决定续期的那个令牌」的到期时间，必须把令牌名写出来，
+// 否则「状态 即将到期」旁边摆一个「已过期 33.6 小时」看着就是自相矛盾
+function credHoursText(cw) {
+  if (!cw || cw.expiry_known === false || cw.expires_in_hours == null) return aicText('cred_expiry_unknown');
+  const h = Number(cw.expires_in_hours);
+  const base = h >= 0 ? aicText('cred_hours_left', { h: h.toFixed(1) })
+    : aicText('cred_hours_expired', { h: Math.abs(h).toFixed(1) });
+  const token = cw.effective_expires_token === 'refresh' ? aicText('cred_token_refresh') : aicText('cred_token_access');
+  return `${base} · ${token}`;
+}
+
+// 「状态」：访问令牌已经过期、本处还能自动续期时，如实写「访问令牌已过期，可自动续期」，
+// 不再用一个「即将到期」把「已经过期」这件事盖住
+function credStateCell(cw) {
+  if (!cw) return '—';
+  if (cw.access_token_expired && (cw.can_refresh || cw.renewable)) {
+    return tag('orange', aicText('cred_state_access_expired_renewable'));
+  }
+  const label = cw.category_label || AIC_LABELS.credentialStateText(cw.state);
+  const tone = cw.state === 'ok' ? 'ok' : cw.state === 'expired' ? 'failed' : 'orange';
+  return tag(tone, label);
+}
+
 function livenessCell(cw) {
   const source = AIC_LABELS.sessionSourceText(cw.session_source);
   const count = Math.max(1, Number(cw.consumer_count) || 1);
@@ -235,13 +274,13 @@ function livenessCell(cw) {
   const label = aicCodeText(state);
   const tone = cw.terminal ? 'failed'
     : (state === 'stale' || state === 'transient') ? 'orange' : state === 'alive' ? 'ok' : 'gray';
-  const when = cw.last_auth_ok_at ? fmtDT(cw.last_auth_ok_at) : aicText('cred_never_auth');
-  const days = cw.days_since_auth_ok == null ? ''
-    : ` <span class="muted">${esc(aicText('cred_days_ago', { n: Math.round(Number(cw.days_since_auth_ok)) }))}</span>`;
-  return `<div data-role="cred-source" data-source="${esc(cw.session_source || '')}"><span class="chip">${esc(source)}</span></div>
-    <div data-role="cred-access" data-read-only="${readOnly ? '1' : '0'}">${access}</div>
-    <div data-role="cred-liveness" data-state="${esc(state)}">${tag(tone, label)}</div>
-    <div class="muted"><span>${esc(aicText('cred_last_auth'))}</span> ${esc(when)}${days}</div>`;
+  // 四段各自成行：1440 宽下这一列本来就窄，靠换行读全，不靠横滚（配套 CSS 见 .acct-cred-cell）
+  return `<div class="acct-cred" data-role="cred-cell">
+    <div class="acct-cred-line" data-role="cred-source" data-source="${esc(cw.session_source || '')}"><span class="chip">${esc(source)}</span></div>
+    <div class="acct-cred-line" data-role="cred-access" data-read-only="${readOnly ? '1' : '0'}">${access}</div>
+    <div class="acct-cred-line" data-role="cred-liveness" data-state="${esc(state)}">${tag(tone, label)}</div>
+    <div class="acct-cred-line muted" data-role="cred-last-auth"><span>${esc(aicText('cred_last_auth'))}</span> ${credLastAuthHtml(cw)}</div>
+  </div>`;
 }
 
 async function pageAccounts() {
@@ -296,7 +335,7 @@ async function pageAccounts() {
       <td class="num muted">${fmtNum(a.points_before)}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${fmtNum(a.points_after)}</b></td>
       <td class="muted">累计 <b>${fmtInt(a.total_days)}</b><span class="sep">·</span>${streakText(a)}</td>
       <td>${tag(b.ok ? 'ok' : 'none', b.ok + ' 成功')}${b.fail ? tag('failed', b.fail + ' 失败') : ''}</td>
-      <td>${b.cred}</td>
+      <td class="acct-cred-cell" data-cell="cred">${b.cred}</td>
       <td style="text-align:right;white-space:nowrap">${b.actions}</td>
     </tr>`;
   }).join('');
@@ -323,7 +362,7 @@ async function pageAccounts() {
     ? (shown.length ? `<div class="acct-cards">${cards}</div>`
       : emptyBlock(accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」'))
     : `<div class="table-wrap acct-table-wrap"><table>
-      <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th>凭据活性</th><th></th></tr></thead>
+      <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th class="acct-cred-cell">凭据活性</th><th></th></tr></thead>
       <tbody>${rows || emptyRow(9, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
     </table></div>`;
   const filters = [['all', '全部'], ['pending', '今日未签到'], ['failed', '有失败'], ['expired', '登录失效'], ['restricted', '受限'], ['disabled', '已停用']];
@@ -512,10 +551,8 @@ async function openAccountDetail(id) {
     : '');
   // 凭据续期归属（credential watch 只读）：client_managed / renew_owner=client 必须显示人话，不是只留 code
   const cw = credWatch && (credWatch.items || [])[0];
-  const cwHours = !cw || cw.expires_in_hours == null ? '—'
-    : (Number(cw.expires_in_hours) >= 0
-      ? Number(cw.expires_in_hours).toFixed(1) + ' 小时'
-      : '已过期 ' + Math.abs(Number(cw.expires_in_hours)).toFixed(1) + ' 小时');
+  // 剩余时间带上令牌名（访问令牌 / 续期令牌），状态与剩余才不会各说一件事
+  const cwHours = cw ? credHoursText(cw) : '—';
   // 单写多读：同一账号还有另一个写者（本库另一行 / 外部目录 / 共享的客户端快照）时后端把本处降级为只读，
   // 这里明写「该账号有 N 个消费方，本处只读」和原因，别让用户以为续期按钮坏了
   const credReadOnly = cw && cw.read_only ? `
@@ -527,8 +564,8 @@ async function openAccountDetail(id) {
   // 活性：最后成功鉴权（多久以前）+ 活性状态 + 消费方数量。判定在后端做，界面只负责显示
   const livenessLabel = cw ? ((window.I18N && I18N.codeText) ? I18N.codeText(cw.liveness_state) : '未知状态') : '';
   const livenessTone = cw && cw.terminal ? 'failed' : (cw && cw.liveness_state === 'stale' ? 'orange' : 'ok');
-  const lastAuthText = cw ? (cw.last_auth_ok_at ? fmtDT(cw.last_auth_ok_at) : '从未成功过') : '—';
-  const lastAuthDays = cw && cw.days_since_auth_ok != null ? ` <span class="muted">${Math.round(Number(cw.days_since_auth_ok))} 天前</span>` : '';
+  // 最后成功鉴权（含天数与起算点）：与账号表同一份口径，见 credLastAuthHtml
+  const lastAuthHtml = cw ? credLastAuthHtml(cw) : '—';
   const consumerText = cw ? String(Number(cw.consumer_count || 1)) : '—';
   // 诊断到动作：已吊销 / 疑似被吊销时按来源给出具体步骤（哪台客户端重登、回面板点哪个按钮）与重新导入入口；
   // 有引导就不再显示下面那句笼统提示（它让人去点并不存在的「测试连接」）。后端没给引导的老接口照旧显示
@@ -541,9 +578,9 @@ async function openAccountDetail(id) {
       <div><span>凭据来源</span><b>${esc(cw.session_source_label || AIC_LABELS.sessionSourceText(cw.session_source))}</b></div>
       <div><span>续期归属</span><b>${esc(AIC_LABELS.renewOwnerText(cw.renew_owner))}</b></div>
       <div><span>续期方式</span><b>${esc(AIC_LABELS.renewCapabilityText(cw.renew_capability))}</b></div>
-      <div><span>状态</span><b>${tag(cw.state === 'ok' ? 'ok' : cw.state === 'expired' ? 'failed' : 'orange', cw.category_label || AIC_LABELS.credentialStateText(cw.state))}</b></div>
-      <div><span>剩余</span><b>${cwHours}</b></div>
-      <div><span>最后成功鉴权</span><b>${esc(lastAuthText)}${lastAuthDays}</b></div>
+      <div><span>状态</span><b>${credStateCell(cw)}</b></div>
+      <div><span>剩余</span><b>${esc(cwHours)}</b></div>
+      <div><span>最后成功鉴权</span><b>${lastAuthHtml}</b></div>
       <div><span>活性</span><b>${livenessLabel ? tag(livenessTone, livenessLabel) : '—'}</b></div>
       <div><span>消费方</span><b>${esc(consumerText)}</b></div>
     </div>

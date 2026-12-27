@@ -434,7 +434,9 @@ def test_zcode_card_shows_misalignment_with_next_step_and_recheck(tmp_path):
     assert "认到：bigmodel 家族的 start-plan（account:bigmodel-start-plan）" in html
     assert "期望 kind：start-plan；实际：individual-coding-plan" in html
     # 可执行的下一步
-    assert "下一步：在客户端「设置 → 模型设置」把 bigmodel 家族的连接方式改成 start-plan" in html
+    # 2026-12-28 界面六处修复：不再无条件「把连接方式改成 start-plan」——
+    # 先让人去客户端确认这个套餐是否仍可用（Start Plan 已被官方停用）
+    assert "下一步：先在客户端「设置 → 模型设置」确认 bigmodel 家族的 start-plan 仍可用" in html
     assert f'data-i18n-skip>{MISALIGNED_NOTE}</p>' in html                 # 后端给的原始结论照登
     # 只读声明 + 命令行复核（退出码口径）+ 重新检查
     assert "只读检查" in html and "不改任何文件" in html
@@ -492,7 +494,7 @@ def test_switcher_page_fetches_alignment_once_and_puts_it_on_the_zcode_card_only
     out = run_node(tmp_path, _PAGE_LOAD, body, {"clients": [ZCODE, WARM], "align": ALIGN_MISALIGNED})
     assert out["calls"] == ["alignment"]
     html = out["html"]
-    assert html.count('data-role="zcode-align"') == 1 and "下一步：在客户端「设置 → 模型设置」" in html
+    assert html.count('data-role="zcode-align"') == 1 and "下一步：先在客户端「设置 → 模型设置」确认" in html
     # 对齐块只出现在 ZCode 卡片里：从 ZCode 卡片标题到下一张卡片标题之间有它，页面其余部分没有
     zcode_at = html.index(f'<span class="card-title">{NAME}</span>')
     rest = html[zcode_at:]
@@ -543,7 +545,9 @@ def test_recheck_button_only_reads_and_rerenders(tmp_path):
 })()
 """
     out = run_node(tmp_path, _PAGE_LOAD, body, {"align": ALIGN_ALIGNED})
-    assert out["calls"] == [["alignment"]]                  # 只调只读巡检接口，绝不调预检 / 切换 / 建档
+    # 2026-12-28 界面六处修复：成功要给一条带秒级时刻的 toast（原来什么都不提示，同一分钟内连点看不出变化）
+    assert out["calls"] == [["alignment"], ["toast", "已重新检查：2026-12-28 01:35:58", None]]
+    assert not [c for c in out["calls"] if c[0] in ("preflight", "switch", "snapshot")], "只调只读巡检接口"
     assert out["rendered"] == ["switcher"]
     assert out["btn"]["disabled"] is False and out["btn"]["innerHTML"] == "重新检查"
 
@@ -562,7 +566,8 @@ def test_recheck_button_reports_a_failed_request_without_rendering(tmp_path):
 })()
 """
     out = run_node(tmp_path, _PAGE_LOAD, body)
-    assert out["toasts"] == [["巡检接口 503", "err"]] and out["rendered"] == []
+    # 失败要写明是「重新检查」失败，光甩后端原文看不出是哪个动作
+    assert out["toasts"] == [["重新检查失败：巡检接口 503", "err"]] and out["rendered"] == []
 
 
 def test_switch_page_code_has_no_hardcoded_chinese():
@@ -699,8 +704,8 @@ RUNTIME_SAMPLES = {
         "Detected: the start-plan of the bigmodel family (account:bigmodel-start-plan)",
     "期望 kind：start-plan；实际：individual-coding-plan":
         "Expected kind: start-plan; actual: individual-coding-plan",
-    "下一步：在客户端「设置 → 模型设置」把 bigmodel 家族的连接方式改成 start-plan":
-        "Next step: in the client’s “Settings → Model settings”, change the bigmodel family connection to start-plan",
+    "下一步：先在客户端「设置 → 模型设置」确认 bigmodel 家族的 start-plan 仍可用，再把它选为连接方式":
+        "Next step: first confirm in the client’s “Settings → Model settings” that start-plan of the bigmodel family is still available, then select it as the connection type",
     "预检没有通过，已阻止切换：客户端正在运行，请先退出客户端后再切换":
         "Pre-check failed, switching is blocked: 客户端正在运行，请先退出客户端后再切换",
     # 凭据来源三种（labels.js 的词表）与兜底
@@ -737,7 +742,7 @@ def test_new_panel_strings_have_english(tmp_path):
     assert not wrong, wrong
     table = out["table"]
     assert table["consumers"] == "该账号有 3 个消费方，本处只读"
-    assert table["next"] == "下一步：在客户端「设置 → 模型设置」把 bigmodel 家族的连接方式改成 start-plan"
+    assert table["next"] == "下一步：先在客户端「设置 → 模型设置」确认 bigmodel 家族的 start-plan 仍可用，再把它选为连接方式"
     assert table["blocked"] == "预检没有通过，已阻止切换：客户端正在运行，请先退出客户端后再切换"
     assert table["missing"] == ""                               # 没登记的 code 给空串，不把 code 丢给用户
     assert table["align"] == ["一致", "错位", "无法判定", "未知状态", ""]

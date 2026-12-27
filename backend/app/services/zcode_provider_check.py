@@ -426,10 +426,52 @@ def default_live_dir() -> Path | None:
     return live if live.is_dir() else None
 
 
-def suggestion_for(result: dict, checks: dict) -> str:
-    """错位时建议怎么改：照客户端 UI 的办法（在界面里改连接方式），aiControl 自己不动文件。"""
+# 目标套餐在客户端里还列不列得出来：config.json 的 provider 是客户端自己那份供应商清单，
+# 键不见了 / 被关掉 = 客户端不再提供这个连接方式（Start Plan 被官方停用后就是这样）。
+AVAIL_ENABLED = "enabled"
+AVAIL_PRESENT = "present"
+AVAIL_MISSING = "missing"
+AVAIL_DISABLED = "disabled"
+AVAIL_UNKNOWN = "unknown"
+
+
+def plan_availability(live: Path, family: str, kind: str) -> dict:
+    """只读判断「目标套餐在客户端里还可不可用」。不读 credentials.json（那是凭据，巡检不碰）。
+
+    返回 {state, key, available}：state ∈ enabled / present / missing / disabled / unknown；
+    available 只有 enabled / present 才是 True，missing / disabled 是 False，读不到一律 None。
+    读不到时不给结论——不能凭「没看到」就说套餐没了。
+    """
+    if not family or not kind:
+        return {"state": AVAIL_UNKNOWN, "key": "", "available": None}
+    key = f"builtin:{family}-{kind}"
+    exists, config = read_json(Path(live) / "config.json")
+    providers = config.get("provider") if isinstance(config, dict) else None
+    if not exists or not isinstance(providers, dict):
+        return {"state": AVAIL_UNKNOWN, "key": key, "available": None}
+    item = providers.get(key)
+    if not isinstance(item, dict):
+        return {"state": AVAIL_MISSING, "key": key, "available": False}
+    enabled = item.get("enabled")
+    if enabled is False:
+        return {"state": AVAIL_DISABLED, "key": key, "available": False}
+    return {"state": AVAIL_ENABLED if enabled is True else AVAIL_PRESENT, "key": key, "available": True}
+
+
+def suggestion_for(result: dict, checks: dict, available: bool | None = None) -> str:
+    """错位时建议怎么改：照客户端 UI 的办法（在界面里改连接方式），aiControl 自己不动文件。
+
+    目标套餐在客户端里已经不可用（清单里没有这个 provider 键 / 被关掉）时不能再叫用户切过去：
+    Start Plan 被官方停用后就是这种情况，照着旧文案做只会白折腾。判不出来时按「先去确认」写，
+    不能把一个没核实过的套餐当成还能用。
+    """
     family = result["family"]
-    parts = [f"在 ZCode 客户端里把 {family} 家族的连接方式改成 {result['expected']}"]
+    kind = result["expected"]
+    if available is False:
+        return (f"客户端里已经没有 {family} 家族的 {kind} 这个连接方式（可能已被官方停用）："
+                f"先在客户端「设置 → 模型设置」看看 {family} 家族现在还列得出哪些套餐，按客户端的选项重新选；"
+                f"不要再把连接方式改成 {kind}（aiControl 只告警，不改文件）")
+    parts = [f"先在客户端「设置 → 模型设置」确认 {family} 家族的 {kind} 仍可用，再把它选为连接方式"]
     if not checks["default_model_selection"]["ok"]:
         parts.append(f"把默认模型指向 {result['provider_id']}")
     if not checks["family_domain"]["ok"]:
@@ -452,6 +494,8 @@ def check(live_dir, *, max_age_hours: float = DEFAULT_MAX_AGE_HOURS, now: dateti
 
     state = (STATE_NO_QUOTA if not quota["found"] else
              STATE_ALIGNED if all(c["ok"] for c in checks.values()) else STATE_MISALIGNED)
+    # 期望的套餐还列在客户端的供应商清单里吗：只读 config.json，不读凭据、不联网
+    availability = plan_availability(live, quota["family"], KIND_START)
     kind = checks.get("connection_kind") or {}
     default = checks.get("default_model_selection") or {}
     result = {
@@ -464,9 +508,11 @@ def check(live_dir, *, max_age_hours: float = DEFAULT_MAX_AGE_HOURS, now: dateti
         "used_units": quota["used_units"], "at": quota["at"], "source": quota["source"],
         "others": quota["others"], "quota_reason": quota["reason"],
         "problems": problems, "suggestion": "", "note": "",
+        "expected_available": availability["available"],
+        "expected_available_state": availability["state"], "expected_provider_key": availability["key"],
     }
     if state == STATE_MISALIGNED:
-        result["suggestion"] = suggestion_for(result, checks)
+        result["suggestion"] = suggestion_for(result, checks, availability["available"])
         result["note"] = "；".join(problems)
     elif state == STATE_ALIGNED:
         result["note"] = f"一致：{quota['provider_id']} 有额度，连接方式与默认模型都指向它"

@@ -39,6 +39,16 @@
     cred_last_auth: '最后成功鉴权',
     cred_never_auth: '从未成功过',
     cred_days_ago: '{n} 天前',
+    // 天数是从「凭据写入时刻」起算的（一次都没成功鉴权时），说清起算点，别写成「从未成功过 6 天前」
+    cred_days_since_issued: '凭据写入 {n} 天前',
+    cred_never_auth_since_issued: '从未成功鉴权（凭据存入 {at}，{n} 天前）',
+    // 状态与「剩余」两格必须指的是同一件事：访问令牌过期了就说访问令牌过期，另有令牌名标注剩余时间
+    cred_state_access_expired_renewable: '访问令牌已过期，可自动续期',
+    cred_hours_left: '{h} 小时',
+    cred_hours_expired: '已过期 {h} 小时',
+    cred_token_access: '访问令牌',
+    cred_token_refresh: '续期令牌',
+    cred_expiry_unknown: '到期时间未知',
     // ZCode 卡片：provider 对齐
     align_title: 'Provider 对齐',
     align_checked_at: '检查于',
@@ -47,8 +57,13 @@
     align_cli_exit: '（退出码 0 = 一致，2 = 错位，3 = 无法判定）',
     align_recognized: '认到：{family} 家族的 {plan}（{provider}）',
     align_kinds: '期望 kind：{expected}；实际：{actual}',
-    align_next_step: '下一步：在客户端「设置 → 模型设置」把 {family} 家族的连接方式改成 {kind}',
+    // 不再无条件叫人把连接方式改成 {kind}：那个套餐可能已经被官方停用了，先让人去客户端确认
+    align_next_step: '下一步：先在客户端「设置 → 模型设置」确认 {family} 家族的 {kind} 仍可用，再把它选为连接方式',
+    align_next_step_unavailable: '下一步：客户端里已经没有 {kind} 这个连接方式（{family} 家族可能已被官方停用）。打开客户端「设置 → 模型设置」看这一族现在还列得出哪些套餐，按选项选；不要再切到 {kind}',
+    align_plan_unavailable: '目标套餐已不可用',
     align_recheck: '重新检查',
+    align_recheck_ok: '已重新检查：{at}',
+    align_recheck_failed: '重新检查失败：{reason}',
     // 客户端账号页：切换先走预检
     switch_via_precheck: '先预检再切换：看清会改写哪些文件，确认后才会动',
     preflight_failed_title: '预检没有完成',

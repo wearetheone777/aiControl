@@ -104,6 +104,14 @@ function fmtDT(s, placeholder = '—') {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// 到秒的时刻：同一分钟内连点也要看得出「真的重跑了」（ZCode 卡片的「检查于」就是这种场景）
+function fmtDTSec(s, placeholder = '—') {
+  const ms = parseDateMs(s);
+  if (ms === null) return placeholder;
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 function fmtDate(s, placeholder = '—') {
   const ms = parseDateMs(s);
   if (ms === null) return placeholder;

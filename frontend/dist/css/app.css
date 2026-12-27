@@ -760,6 +760,14 @@ html[data-density="compact"] .form-foot{margin-top:12px;padding-top:12px}
 html[data-font="small"]{zoom:.94}
 html[data-font="large"]{zoom:1.08}
 
+/* 凭据活性列：四段文字（来源 / 只读或消费方 / 活性 / 最后成功鉴权）挤在一格里。
+   全域 td 是 nowrap，1440 宽下这一列只能靠横滚才读全——本列单独允许换行并给最小宽度，
+   其余列照旧不换行（表格整体仍不撑破页面） */
+.acct-table-wrap th.acct-cred-cell{white-space:normal;min-width:172px;max-width:230px}
+.acct-table-wrap td.acct-cred-cell{white-space:normal;min-width:172px;max-width:230px;vertical-align:top;line-height:1.55}
+.acct-table-wrap td.acct-cred-cell .chip{white-space:normal;height:auto;line-height:1.5;padding:2px 7px;text-align:left}
+.acct-cred{display:flex;flex-direction:column;gap:3px;min-width:0}
+.acct-cred-line{min-width:0;overflow-wrap:anywhere}
 /* F67 账号卡片视图：与表格视图同数据源的网格卡片 */
 .acct-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
 .acct-card{border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--surface);display:flex;flex-direction:column;gap:10px;min-width:0}

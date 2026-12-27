@@ -4437,7 +4437,12 @@ window.AIC_I18N_EN = {
     "无法判定": "Cannot determine",
     "未装客户端": "Client not installed",
     "未检查": "Not checked",
-    "检查出错": "Check failed"
+    "检查出错": "Check failed",
+    "通过": "Passed",
+    "提示": "Note",
+    "未知步骤": "Unknown step",
+    "访问令牌": "Access token",
+    "访问令牌已过期，可自动续期": "Access token expired; it can be renewed here"
   },
   "pattern": [
     [
@@ -6213,7 +6218,16 @@ window.AIC_I18N_EN = {
     ["^预检没有完成$","Pre-check did not complete"],
     ["^认到：(\\S+) 家族的 (\\S+)（(\\S+)）$","Detected: the $2 of the $1 family ($3)"],
     ["^期望 kind：(\\S+)；实际：(\\S+)$","Expected kind: $1; actual: $2"],
-    ["^下一步：在客户端「设置 → 模型设置」把 (\\S+) 家族的连接方式改成 (\\S+)$","Next step: in the client’s “Settings → Model settings”, change the $1 family connection to $2"],
+    ["^下一步：先在客户端「设置 → 模型设置」确认 (\\S+) 家族的 (\\S+) 仍可用，再把它选为连接方式$","Next step: first confirm in the client’s “Settings → Model settings” that $2 of the $1 family is still available, then select it as the connection type"],
+    ["^下一步：客户端里已经没有 (\\S+) 这个连接方式（(\\S+) 家族可能已被官方停用）。打开客户端「设置 → 模型设置」看这一族现在还列得出哪些套餐，按选项选；不要再切到 (\\S+)$","Next step: the client no longer offers $1 ($2 family may have been discontinued by the vendor). Open the client’s “Settings → Model settings” to see which plans that family still lists and pick from those options; do not switch to $3"],
+    ["^到期时间未知$","Expiry time unknown"],
+    ["^目标套餐已不可用$","Target plan unavailable"],
+    ["^已重新检查：(.+)$","Re-checked: $1"],
+    ["^重新检查失败：(.+)$","Re-check failed: $1"],
+    ["^凭据写入 (\\d+) 天前$","Credential stored $1 days ago"],
+    ["^从未成功鉴权（凭据存入 (.+?)，(\\d+) 天前）$","Never authenticated (credential stored $1, $2 days ago)"],
+    ["^已过期 ([\\d.]+) 小时$","Expired $1 hours ago"],
+    ["^(\\d+(?:\\.\\d+)?) 小时$","$1 hours"],
     ["^预检没有通过，已阻止切换：(.+)$","Pre-check failed, switching is blocked: $1"],
     ["^恢复步骤$","Recovery steps"],
     ["^打开 (.+?)，退出当前账号后重新登录一次。登录由你本人完成，aiControl 不代输密码或验证码，也不会打开登录页。$","Open $1, sign out of the current account and sign in again. You do the signing in yourself: aiControl never types passwords or verification codes and never opens a login page",[1]],

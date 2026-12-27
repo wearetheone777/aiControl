@@ -3,7 +3,12 @@ const SW_STAGE_LABEL = {
   precheck: '预检', stop: '关闭客户端', backup: '备份当前', restore: '还原快照',
   start: '重启客户端', verify: '校验身份', rollback: '回滚',
 };
+// 步骤状态也要有中文标签：只映射 tone、把 status code 当文字显示，界面上就会出现「预检 info」「预检 ok」。
+// 没登记的 code 一律走统一兜底，不把后端代码丢给用户
 const SW_STATUS_TAG = { ok: 'ok', warn: 'orange', error: 'red', info: 'gray', running: 'accent' };
+const SW_STATUS_LABEL = { ok: '通过', info: '提示', warn: '警告', error: '失败', running: '进行中' };
+const SW_STAGE_UNKNOWN = '未知步骤';
+const SW_STATUS_UNKNOWN = '未知状态';
 
 function swClientCard(c) {
   const live = c.current || {};
@@ -125,15 +130,18 @@ function swAlignBlock(c) {
   const state = r.state;
   const label = AIC_LABELS.providerAlignText(state);
   const tone = state === 'aligned' ? 'ok' : state === 'misaligned' ? 'failed' : state === 'no_quota' ? 'orange' : 'gray';
+  // 目标套餐在客户端里已经不可用（expected_available === false）时，不能再叫用户切过去：
+  // 换一套「先去客户端确认套餐状态」的文案；判不出来（null）时也说「先确认」而不是断言它可用
+  const planGone = r.expected_available === false;
   const detail = state === 'misaligned'
     ? `<div><div>${esc(aicText('align_recognized', { family: r.family, plan: r.plan, provider: r.provider_id }))}</div>
         <div>${esc(aicText('align_kinds', { expected: r.expected, actual: r.actual || '—' }))}</div></div>
-       <p class="hint"><b>${esc(aicText('align_next_step', { family: r.family, kind: r.expected }))}</b></p>`
+       <p class="hint" data-role="zcode-align-next"><b>${esc(aicText(planGone ? 'align_next_step_unavailable' : 'align_next_step', { family: r.family, kind: r.expected }))}</b></p>`
     : '';
   const extra = r.note || r.reason || '';
-  return `<div class="section-h" style="margin-top:14px" data-role="zcode-align" data-state="${esc(state)}">
+  return `<div class="section-h" style="margin-top:14px" data-role="zcode-align" data-state="${esc(state)}" data-plan-available="${r.expected_available === true ? '1' : r.expected_available === false ? '0' : '?'}">
       <span>${esc(aicText('align_title'))}</span>
-      <span class="card-hint">${tag(tone, label)}<span>${esc(aicText('align_checked_at'))}</span> <span data-i18n-skip>${esc(fmtDT(r.checked_at))}</span></span>
+      <span class="card-hint">${tag(tone, label)}${planGone ? ' ' + tag('orange', aicText('align_plan_unavailable')) : ''}<span>${esc(aicText('align_checked_at'))}</span> <span data-i18n-skip>${esc(fmtDTSec(r.checked_at))}</span></span>
     </div>
     ${detail}${extra ? `<p class="hint muted" data-i18n-skip>${esc(extra)}</p>` : ''}
     <p class="hint">${esc(aicText('align_read_only_hint'))} · ${esc(aicText('align_cli_hint'))}<code data-i18n-skip>${ALIGN_CLI}</code>${esc(aicText('align_cli_exit'))}</p>
@@ -142,10 +150,16 @@ function swAlignBlock(c) {
 
 // 「重新检查」：只调只读巡检接口（GET），拿到结果后重画当前页；读失败只提示，不改任何东西
 async function swZcodeRecheck(btn) {
+  let result;
   try {
-    await withLoading(btn, () => API.switcherZcodeAlignment());
-    await render(current);
-  } catch (err) { toast(err.message, 'err'); }
+    result = await withLoading(btn, () => API.switcherZcodeAlignment());
+  } catch (err) {
+    // 失败也要说话：只写一行 console 或什么都不提示，用户会以为按钮没反应
+    return toast(aicText('align_recheck_failed', { reason: (err && err.message) || '' }), 'err');
+  }
+  // 成功给一条带秒级时刻的 toast：同一分钟内连点两次也看得出确实重跑了
+  toast(aicText('align_recheck_ok', { at: fmtDTSec(result && result.checked_at) }));
+  await render(current);
 }
 
 function swAccountRow(client, a) {
@@ -213,7 +227,7 @@ async function pageSwitcher() {
 
 function swStepList(steps) {
   return steps.map(s => `<div class="channel"><div class="row-main">
-      <b>${esc(SW_STAGE_LABEL[s.stage] || s.stage)} ${tag(SW_STATUS_TAG[s.status] || 'gray', s.status)}</b>
+      <b>${esc(SW_STAGE_LABEL[s.stage] || SW_STAGE_UNKNOWN)} ${tag(SW_STATUS_TAG[s.status] || 'gray', SW_STATUS_LABEL[s.status] || SW_STATUS_UNKNOWN)}</b>
       <small>${esc(s.message)}</small></div></div>`).join('');
 }
 
