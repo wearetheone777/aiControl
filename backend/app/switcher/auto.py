@@ -42,6 +42,26 @@ def _family(key: str, spec: dict) -> str:
     return head if head in ("trae", "workbuddy", "qoder", "doubao", "badazi", "codebuddy") else ""
 
 
+def auto_accounts(key: str, spec: dict | None = None) -> bool:
+    """这个客户端的账号能不能自动发现 / 按账号库凭据合成（Trae、WorkBuddy 能）。
+
+    ZCode 这类不能：登录态是整份加密的凭据文件，只在客户端里登录后才有，所以每个账号都得先建档。
+    面板据此决定怎么引导（能不能说「登录过的账号会自动出现」）。
+    """
+    spec = spec or locator.get(key) or {}
+    return _family(key, spec) in SYNTH_FAMILIES
+
+
+def missing_hint(key: str, uid: str, spec: dict | None, live_uid: str) -> str:
+    """目标账号没有快照时下一步怎么做——按这个客户端的能力说，别让人白去导入凭据。"""
+    current = f"客户端当前登录的是 {live_uid or '未识别'}"
+    if auto_accounts(key, spec):
+        return (f"{current}，账号 {uid} 既没有快照、账号库里也没有它的凭据："
+                f"请先在客户端登录该账号一次，或在 aiControl 里导入它的凭据")
+    return (f"{current}，账号 {uid} 没有快照；这个客户端的登录态不能按凭据重新封装，"
+            "只能在客户端里登录该账号后建档")
+
+
 # ---------------------------------------------------------------- 账号库里的凭据
 def _cred_uid(cred: dict) -> str:
     """凭据里这个账号在客户端侧的 uid：先看明文 uid 字段，没有就从令牌 JWT 里取。"""
@@ -280,9 +300,7 @@ def ensure_slot(key: str, uid: str, spec: dict | None = None, live_dir: Path | N
                 "message": f"客户端当前登录的就是账号 {uid}，已自动建档（{result['files']} 个文件）"}
     item = credential_for(key, uid)
     if not item:
-        return {"ok": False, "source": "",
-                "message": f"客户端当前登录的是 {live.uid or '未识别'}，账号 {uid} 既没有快照、"
-                           f"账号库里也没有它的凭据：请先在客户端登录该账号一次，或在 aiControl 里导入它的凭据"}
+        return {"ok": False, "source": "", "message": missing_hint(key, uid, spec, live.uid)}
     if item["credential"].get("externalSession") or str(item["credential"].get("session_owner") or "") == "external":
         # 独立会话硬约束：外部工具（wb2api 等）的会话是共享 refreshToken，写进客户端快照后
         # 客户端一启动就会用同一条令牌续期，两边互杀（2026-12-24 事故）。

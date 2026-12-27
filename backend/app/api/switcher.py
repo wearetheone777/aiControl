@@ -38,6 +38,9 @@ def clients(request, body: dict):
     out = []
     for key, spec in locator.all().items():
         item = locator.public(spec)
+        # 面板据此决定怎么引导：能自动发现的（Trae / WorkBuddy）可以说「登录过的账号会自动出现」，
+        # 不能的（ZCode 这类整份加密凭据文件）必须引导用户「先在客户端登录，再点建档」
+        item["auto_accounts"] = auto.auto_accounts(key, spec)
         if item["installed"]:
             live = identity.probe(spec)
             item["current"] = live.as_dict()
@@ -60,13 +63,44 @@ def clients(request, body: dict):
     return {"supported": True, "clients": sorted(out, key=lambda c: c["key"])}
 
 
+_UID_HINT = "账号标识不合法：仅允许字母、数字、下划线、连字符，1~64 位"
+
+
+def _uid_or_422(uid: str) -> str:
+    """uid 会拼进快照路径：不合法的一律 422（不是 500，也不能让它写到快照目录外面）。"""
+    if not profiles.uid_ok(uid):
+        raise ApiError(422, _UID_HINT)
+    return uid
+
+
+@endpoint("/api/switcher/preflight", admin=True)
+def preflight(request, body: dict):
+    """只算不切的预检（dry-run）：面板点「切换」之前先看会发生什么。
+
+    要改写的文件（整份替换的 4 个 + 键级合并的 1 个）、目标账号与它有几代快照、客户端当前登录谁、
+    以及「会话库不会被碰」的声明（never_touch 的路径 + 当前大小 / mtime），都随返回给面板。
+    GET /api/switcher/preflight?client=zcode&uid=...，参数放 JSON 体里也认；不写任何文件、不关不启客户端。
+    """
+    if not host.capable("login_switch"):
+        raise ApiError(422, "这台设备不支持登录态切换")
+    params = dict(body or {})
+    params.update({name: value for name, value in request.query_params.items() if value != ""})
+    key = str(params.get("client") or "").strip()
+    if not key:
+        raise ApiError(422, "client 不能为空")
+    spec = locator.get(key)
+    if spec is None:
+        raise ApiError(404, f"没有这个客户端的定位配置：{key}")
+    return flow.preflight(key, str(params.get("uid") or "").strip(), spec)
+
+
 @endpoint("/api/switcher/snapshot", methods=("POST",), admin=True)
 def snapshot(request, body: dict):
     """为客户端当前登录的账号建档（会把客户端关掉再读，防止文件锁下拷贝缺文件）。"""
     if not host.capable("login_switch"):
         raise ApiError(422, "这台设备不支持登录态切换")
     key = require_str(body, "client")
-    uid = require_str(body, "uid")
+    uid = _uid_or_422(require_str(body, "uid"))
     if body.get("confirm") is not True:
         raise ApiError(422, "建档要先关闭客户端（防止文件锁下拷贝出坏快照）：请确认后再提交")
     spec = locator.get(key)
@@ -89,7 +123,7 @@ def switch(request, body: dict):
     if not host.capable("login_switch"):
         raise ApiError(422, "这台设备不支持登录态切换")
     key = require_str(body, "client")
-    uid = require_str(body, "uid")
+    uid = _uid_or_422(require_str(body, "uid"))
     spec = locator.get(key)
     if spec is None:
         raise ApiError(404, f"没有这个客户端的定位配置：{key}")
@@ -120,7 +154,7 @@ def rollback(request, body: dict):
 def bind(request, body: dict):
     """把已建档的快照绑定到账号库里的账号（面板上选一个账号）。"""
     key = require_str(body, "client")
-    uid = require_str(body, "uid")
+    uid = _uid_or_422(require_str(body, "uid"))
     try:
         account_id = int(body.get("account_id"))
     except (TypeError, ValueError):

@@ -5,6 +5,7 @@
   "edition": "cn",
   "layout": "multifile",
   "data_dir": "%USERPROFILE%\\.zcode\\v2",
+  "data_home": "%USERPROFILE%\\.zcode",
   "data_dir_setting": {
     "file": "%USERPROFILE%\\.zcode\\v2\\setting.json",
     "key": "dataBaseDir",
@@ -18,6 +19,7 @@
   "files": ["credentials.json", "config.json", "provider_config.json", "telemetry-state.json", "setting.json"],
   "snapshot_files": ["credentials.json", "config.json", "provider_config.json", "telemetry-state.json"],
   "merge_files": ["setting.json"],
+  "never_touch": ["cli/db/db.sqlite", "v2/tasks-index.sqlite"],
   "residue": [],
   "requires_stopped": true,
   "skip_when_active": true,

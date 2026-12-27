@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 from ..channels import procs
-from . import auto, identity, locator, profiles, renew, zcode_align
+from . import auto, identity, locator, profiles, renew, sync, zcode_align
 from .profiles import ProfileError
 
 STAGES = ("precheck", "stop", "backup", "restore", "start", "verify", "rollback")
@@ -116,6 +116,153 @@ def clean_residue(spec: dict, live_dir: Path) -> list[str]:
     return removed
 
 
+# ---------------------------------------------------------------- 只算不切的预检
+
+def _rel(path: str) -> str:
+    return str(path or "").replace("\\", "/").strip("/")
+
+
+def _under(base: Path, rel: str) -> Path:
+    return base.joinpath(*_rel(rel).split("/")) if _rel(rel) else base
+
+
+def _uid_problem(uid) -> str:
+    """uid 不合法时返回给面板看的原因；合法返回空串。"""
+    uid = str(uid or "").strip()
+    if not uid:
+        return "没有给出账号标识（uid）"
+    if not profiles.uid_ok(uid):
+        return f"账号标识不合法（仅允许字母、数字、下划线、连字符，1~64 位）：{uid!r}"
+    return ""
+
+
+def preflight(key: str, uid: str, spec: dict, *, probe_fn=identity.probe) -> dict:
+    """只算不切的预检（dry-run）：把「真点切换会发生什么」算给面板看，一个文件都不写。
+
+    返回 {"ok", "ready", "code", "message", "client", "target", "current", "files", "untouched", "steps"}。
+    ready=False 时 code 是现在提交切换也会被挡住的原因：bad_uid / client_running / no_snapshot /
+    bad_snapshot / snapshot_incomplete。ok 说的是「预检自己算完了」，和能不能切是两回事。
+
+    这里只调用只读函数（探测、读快照、看进程、stat 会话库）：不备份、不还原、不写标记，也不关 / 起客户端。
+    """
+    steps = _steps()
+    uid = str(uid or "").strip()
+    live_dir = _live_dir(spec)
+    names = spec.get("process") or []
+    cold = spec.get("requires_stopped") is True
+    running = bool(procs.alive(names))
+    plan: dict = {
+        "ok": True, "ready": False, "code": "", "message": "",
+        "client": {"key": key, "name": spec.get("name") or key, "installed": locator.installed(spec),
+                   "running": running, "requires_stopped": cold, "live_dir": str(live_dir)},
+        "target": {"uid": uid, "name": uid, "snapshot": None, "in_client": False, "restore": "",
+                   "bound_account": None},
+        "current": {}, "files": [], "untouched": [], "steps": steps, "warnings": [],
+    }
+    problem = _uid_problem(uid)
+    if problem:
+        _emit(steps, "precheck", "error", problem)
+        return {**plan, "code": "bad_uid", "message": problem}
+
+    live = probe_fn(spec)
+    marker = profiles.get_current(key)
+    plan["current"] = {"uid": live.uid, "logged_in": bool(live.logged_in), "message": live.message,
+                       "marker": marker,
+                       "matches_marker": bool(live.logged_in) and (not marker or marker == live.uid)}
+    _emit(steps, "precheck", "info" if live.logged_in else "warn",
+          f"客户端当前登录：{live.uid or '未识别（或未登录）'}"
+          + (f"，面板标记为 {marker}" if marker and marker != live.uid else ""))
+
+    # 目标快照：几代、里面有哪些文件（只读；损坏就按「没有可用快照」算）
+    info = profiles.probe(key, uid)
+    snapshot_paths: set[str] = set()
+    snapshot_error = ""
+    if info["exists"]:
+        try:
+            snapshot_paths = {_rel(item["path"]) for item in profiles.read(key, uid)}
+        except ProfileError as e:
+            snapshot_error = e.message
+    plan["target"]["snapshot"] = {name: info[name] for name in ("exists", "generations", "files", "saved_at", "probed_uid")}
+    bound = sync.bindings(key).get(f"{key}|{uid}")
+    if bound:
+        plan["target"]["bound_account"] = bound
+        plan["target"]["name"] = str(bound.get("alias") or uid)
+
+    # 将要改写的文件：snapshot_files 整份替换，merge_files 只动几个键
+    hook = _HOOKS.get(str(spec.get("post_restore") or ""))
+    merge_keys = [str(k) for k in (getattr(hook, "MERGE_KEYS", None) or [])]
+    for rel in (spec.get("snapshot_files") or spec.get("files") or []):
+        path = _rel(rel)
+        plan["files"].append({"path": path, "mode": "replace", "in_snapshot": path in snapshot_paths,
+                              "in_live": _under(live_dir, path).is_file()})
+    for rel in spec.get("merge_files") or []:
+        path = _rel(rel)
+        plan["files"].append({"path": path, "mode": "merge", "in_snapshot": False,
+                              "in_live": _under(live_dir, path).is_file(), "keys": merge_keys})
+
+    # 绝不动的文件（会话库 / 任务索引）：原样列出来，带上大小和 mtime，切完可以对照
+    home = Path(procs.expand(str(spec["data_home"]))) if spec.get("data_home") else None
+    for rel in spec.get("never_touch") or []:
+        target = _under(home, rel) if home else _under(live_dir, rel)
+        stat = target.stat() if target.is_file() else None
+        plan["untouched"].append({"path": _rel(rel), "abs": str(target), "exists": stat is not None,
+                                  "size": stat.st_size if stat else 0,
+                                  "mtime_ns": stat.st_mtime_ns if stat else 0})
+
+    # 真点切换会走哪条路（和 switch() 的判断顺序一致，只是不写）
+    target_live = bool(live.logged_in and live.uid == uid)
+    in_client = identity.has_profile(spec, uid)
+    plan["target"]["in_client"] = in_client
+    warnings: list[str] = []
+    if target_live:
+        plan["target"]["restore"] = "none"
+    elif in_client:
+        plan["target"]["restore"] = "profile"
+    elif info["exists"]:
+        plan["target"]["restore"] = "snapshot"
+    elif renew.enabled(spec):
+        plan["target"]["restore"] = "recover"
+    elif auto.auto_accounts(key, spec) and auto.credential_for(key, uid):
+        plan["target"]["restore"] = "auto_build"
+    if not plan["client"]["installed"]:
+        warnings.append("没找到客户端的可执行文件：文件照样还原，但客户端需要你手动打开")
+    if live.logged_in and marker and marker != live.uid:
+        warnings.append(f"探测到当前登录为 {live.uid}，与面板标记 {marker} 不一致：切换时不会回写账号槽，防止误覆盖")
+
+    def finish(ready: bool, code: str, message: str) -> dict:
+        return {**plan, "ready": ready, "code": code, "message": message, "warnings": warnings}
+
+    if cold and running:
+        _emit(steps, "stop", "error", "客户端正在运行：请先完全退出客户端再切换（这类客户端不替你关）")
+        return finish(False, "client_running", "客户端正在运行，请先退出客户端后再切换")
+    if cold:
+        _emit(steps, "stop", "ok", "客户端没有在运行：不需要关闭，切换后由这里启动")
+    if snapshot_error:
+        _emit(steps, "precheck", "error", f"账号 {uid} 的快照损坏：{snapshot_error}")
+        return finish(False, "bad_snapshot", f"账号 {uid} 的快照不可用，请重新建档")
+    if spec.get("snapshot_files") and info["exists"] and not target_live and not in_client:
+        absent = [f["path"] for f in plan["files"] if f["mode"] == "replace" and not f["in_snapshot"]]
+        if absent:
+            _emit(steps, "precheck", "error", f"账号 {uid} 的快照里缺少 {'、'.join(absent)}：还原后登录态可能还是当前账号")
+            return finish(False, "snapshot_incomplete", f"账号 {uid} 的快照不完整（缺 {'、'.join(absent)}），请重新建档")
+    if plan["target"]["restore"] == "none":
+        _emit(steps, "precheck", "ok", f"客户端当前登录的就是账号 {uid}，无需切换")
+        return finish(True, "", f"客户端登录着的就是账号 {uid}，不用切换")
+    if plan["target"]["restore"] == "snapshot":
+        _emit(steps, "precheck", "ok", f"账号 {uid} 已有快照，可以直接切换")
+    elif plan["target"]["restore"] == "profile":
+        _emit(steps, "precheck", "ok", f"客户端里已保存账号 {uid} 的档案，可以直接切换")
+    elif plan["target"]["restore"] in ("recover", "auto_build"):
+        _emit(steps, "precheck", "info", "账号没有客户端快照：切换时会自动补建")
+    else:
+        hint = auto.missing_hint(key, uid, spec, live.uid)
+        _emit(steps, "precheck", "error", f"账号 {uid} 没有快照：{hint}")
+        return finish(False, "no_snapshot", f"账号 {uid} 没有快照：{hint}")
+    for warning in warnings:
+        _emit(steps, "precheck", "warn", warning)
+    return finish(True, "", f"可以切换到账号 {uid}：改写 {len(plan['files'])} 个文件，会话库不动")
+
+
 # ---------------------------------------------------------------- 主流程
 
 def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
@@ -126,6 +273,12 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
     confirm 必须为 True（面板弹确认后才提交），否则直接拒绝——会关掉用户正在用的客户端。
     """
     steps = _steps()
+    problem = _uid_problem(uid)
+    if problem:
+        # 账号标识会拼进快照路径：不合法的在这里就挡回去，不让它变成 500
+        _emit(steps, "precheck", "error", problem)
+        return {"ok": False, "steps": steps, "uid": uid, "rolled_back": False,
+                "code": "bad_uid", "message": "账号标识不合法"}
     live_dir = _live_dir(spec)
     rolled_back = False
     if confirm is not True:
@@ -351,19 +504,41 @@ def save_current(key: str, uid: str, spec: dict, *,
 
     与切换不同，建档要先把客户端关掉再读（防止文件锁下拷贝缺文件生成坏快照），
     关掉后探测到的 uid 必须与传入的 uid 一致才落盘（防误覆盖守卫）。
+
+    requires_stopped 的客户端（ZCode：启动后会把内存里的旧登录写回文件）一律不替用户关：
+    在跑就拒绝建档（零调用、零写入），没在跑就不关也不起，现场保持原样。
     """
     steps = _steps()
+    problem = _uid_problem(uid)
+    if problem:
+        _emit(steps, "precheck", "error", problem)
+        return {"ok": False, "steps": steps, "code": "bad_uid", "message": "账号标识不合法"}
     live_dir = _live_dir(spec)
-    stopped, msg = stop_fn(spec)
-    _emit(steps, "stop", "ok" if stopped else "error", msg)
-    if not stopped:
-        # 运行中的客户端还在写登录态文件：这时拷贝会缺文件、生成坏快照，直接拒绝
-        return {"ok": False, "steps": steps, "message": f"{msg}：请手动退出客户端后重试"}
+    cold = spec.get("requires_stopped") is True
+    if cold:
+        if procs.alive(spec.get("process") or []):
+            _emit(steps, "stop", "error",
+                  "客户端正在运行：请先完全退出客户端再建档（运行中拷它的登录态会缺文件，也拦不住客户端回写）")
+            return {"ok": False, "steps": steps, "code": "client_running",
+                    "message": "客户端正在运行，请先退出客户端后再建档"}
+        _emit(steps, "stop", "ok", "客户端没有在运行：不需要关闭")
+    else:
+        stopped, msg = stop_fn(spec)
+        _emit(steps, "stop", "ok" if stopped else "error", msg)
+        if not stopped:
+            # 运行中的客户端还在写登录态文件：这时拷贝会缺文件、生成坏快照，直接拒绝
+            return {"ok": False, "steps": steps, "message": f"{msg}：请手动退出客户端后重试"}
     live = probe_fn(spec)
+    if str(getattr(live, "code", "") or "") in identity.HARD_ERRORS:
+        # 登录态文件缺失 / 读不出来：这样的现场存下来还原回去也登不上，还会把已有的好快照挤掉
+        _emit(steps, "precheck", "error", f"登录态文件不可用：{live.message}")
+        _restart(steps, start_fn, spec, cold)
+        return {"ok": False, "steps": steps, "code": str(getattr(live, "code", "") or ""),
+                "message": f"登录态文件不可用：{live.message}；没有凭据的快照还原回去也登不上，已拒绝建档"}
     if live.logged_in and live.uid != uid:
         _emit(steps, "precheck", "error",
               f"客户端当前登录的是 {live.uid}，与要建档的账号 {uid} 不一致，已拒绝建档（防止用别的账号的登录态覆盖这个账号的快照）")
-        _start_quiet(steps, start_fn, spec)
+        _restart(steps, start_fn, spec, cold)
         return {"ok": False, "steps": steps, "message": "当前登录与目标账号不一致"}
     try:
         result = profiles.save(key, uid, live_dir, meta={"probed_uid": live.uid or uid},
@@ -373,10 +548,17 @@ def save_current(key: str, uid: str, spec: dict, *,
               f"账号 {uid} 的快照已保存（{result['files']} 个文件，含两代备份）")
     except ProfileError as e:
         _emit(steps, "backup", "error", e.message)
-        _start_quiet(steps, start_fn, spec)
+        _restart(steps, start_fn, spec, cold)
         return {"ok": False, "steps": steps, "message": e.message}
-    _start_quiet(steps, start_fn, spec)
+    _restart(steps, start_fn, spec, cold)
     return {"ok": True, "steps": steps, "message": f"已为账号 {uid} 建档"}
+
+
+def _restart(steps: list[dict], start_fn, spec: dict, cold: bool) -> None:
+    """建档过程中关过客户端才需要拉起来；冷客户端（requires_stopped）本来就没关，也不替用户起。"""
+    if cold:
+        return
+    _start_quiet(steps, start_fn, spec)
 
 
 def _start_quiet(steps: list[dict], start_fn, spec: dict) -> None:

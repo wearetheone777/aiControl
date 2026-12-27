@@ -96,12 +96,25 @@ def key_for_account(platform: str, edition: str = "cn") -> str | None:
     return None
 
 
+def _rel_list(spec: dict, field: str) -> list[str]:
+    """spec 里的相对路径清单（统一成正斜杠），给面板和预检看。"""
+    return [str(item).replace("\\", "/") for item in (spec.get(field) or []) if str(item).strip()]
+
+
 def public(spec: dict) -> dict:
-    """给面板看的客户端状态。"""
+    """给面板看的客户端状态。
+
+    冷切换相关的几个字段是给面板决定「怎么说、怎么引导」用的：requires_stopped（不替用户关客户端）、
+    切换会改写的文件（整份替换的 + 键级合并的）、绝不会动的文件路径（会话库）；原有字段一个没动。
+    """
     exe = exe_path(spec)
     return {"key": spec["key"], "name": spec["name"], "edition": spec.get("edition") or "cn",
             "platforms": spec.get("platforms") or [], "layout": spec.get("layout") or "",
             "installed": exe is not None, "exe": exe or "",
             "version": procs.file_version(exe) if exe else "",
             "running": running(spec), "live_dir": str(live_dir(spec)),
-            "note": spec.get("verify_note") or "", "reference": spec.get("reference") or ""}
+            "note": spec.get("verify_note") or "", "reference": spec.get("reference") or "",
+            "requires_stopped": spec.get("requires_stopped") is True,
+            "switch_files": _rel_list(spec, "snapshot_files") or _rel_list(spec, "files"),
+            "merge_files": _rel_list(spec, "merge_files"),
+            "never_touch": _rel_list(spec, "never_touch")}

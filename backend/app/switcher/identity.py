@@ -25,16 +25,23 @@ from . import profiles
 
 
 class ProbeResult:
-    def __init__(self, uid: str, logged_in: bool, message: str = "", state: str = ""):
+    def __init__(self, uid: str, logged_in: bool, message: str = "", state: str = "", code: str = ""):
         self.uid = uid
         self.logged_in = logged_in
         self.message = message
         #: 校验结论（只有 verify 会写）：verified / file_only / unverified / mismatch。
         #: 不进 as_dict()：面板接口的形状不变，三态的措辞由 message 带出去。
         self.state = state
+        #: 登录态文件本身的状态（只有探测会写）：HARD_ERRORS 里的三个 = 文件缺失或读不出来，
+        #: 这样的现场不能建档；unconfirmed = 文件在、身份解不出。不进 as_dict()。
+        self.code = code
 
     def as_dict(self) -> dict:
         return {"uid": self.uid, "logged_in": self.logged_in, "message": self.message}
+
+
+#: 登录态文件缺失 / 不是合法 JSON / 空的：没有凭据的快照还原回去也登不上，建档必须拒绝
+HARD_ERRORS = ("no_file", "bad_json", "empty")
 
 
 def probe(spec: dict, timeout: float | None = None) -> ProbeResult:
@@ -222,15 +229,16 @@ def _zcode(root: Path) -> ProbeResult:
     """
     path = root / "credentials.json"
     if not path.is_file():
-        return ProbeResult("", False, "没有 credentials.json")
+        return ProbeResult("", False, "没有 credentials.json", code="no_file")
     try:
         creds = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ProbeResult("", False, "credentials.json 读不出来（不是合法 JSON）")
+        return ProbeResult("", False, "credentials.json 读不出来（不是合法 JSON）", code="bad_json")
     if not isinstance(creds, dict) or not creds:
-        return ProbeResult("", False, "credentials.json 是空的")
+        return ProbeResult("", False, "credentials.json 是空的", code="empty")
     uid, how = zcode_uid(creds)
-    return ProbeResult(uid, bool(uid), f"已读取 credentials.json：{how}")
+    code = "" if uid else "unconfirmed"
+    return ProbeResult(uid, bool(uid), f"已读取 credentials.json：{how}", code=code)
 
 
 def zcode_uid(creds: dict) -> tuple[str, str]:

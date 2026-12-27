@@ -57,9 +57,13 @@ def gen_path(key: str, uid: str, gen: str = "") -> Path:
     return root_for(key) / (f"{uid}{gen}" if gen else uid)
 
 
-def _uid_ok(uid: str) -> bool:
+def uid_ok(uid: str) -> bool:
+    """账号标识是否合法。流程层在动任何东西之前先拿它挡掉非法的 uid（否则 slot_dir 会抛，接口变 500）。"""
     import re
     return bool(re.match(UID_RE, uid or ""))
+
+
+_uid_ok = uid_ok
 
 
 def last_slot(key: str) -> Path:
@@ -166,7 +170,7 @@ def save(key: str, uid: str, live_dir: Path, meta: dict | None = None,
         raise ProfileError(f"要快照的登录态文件不存在（{live_dir}）：{'、'.join(snapshot_files)}", "no_live_files")
     target = slot_dir(key, uid)
     target.parent.mkdir(parents=True, exist_ok=True)
-    _rotate(target)
+    rotated = _rotate(target)
     temp = target.with_suffix(".tmp")
     if temp.exists():
         shutil.rmtree(temp)
@@ -175,25 +179,23 @@ def save(key: str, uid: str, live_dir: Path, meta: dict | None = None,
     blob_size = target.stat().st_size
     write_meta(key, uid, {"saved_at": db.now(), "files": file_count,
                           "bytes": blob_size, "machine": _machine_label(), **(meta or {})})
-    return {"uid": uid, "files": file_count, "bytes": blob_size, "rotated": _rotated}
+    return {"uid": uid, "files": file_count, "bytes": blob_size, "rotated": rotated}
 
 
-_rotated = False
-
-
-def _rotate(target: Path) -> None:
-    """当前快照 → .bak → .bak2，最多保留两代（先把老的让位，再挪当前的）。"""
-    global _rotated
+def _rotate(target: Path) -> bool:
+    """当前快照 → .bak → .bak2，最多保留两代（先把老的让位，再挪当前的）。返回这一次有没有挤走旧快照。"""
+    rotated = False
     bak2 = target.with_name(target.name + ".bak2")
     bak = target.with_name(target.name + ".bak")
     if bak2.exists():
         bak2.unlink()
     if bak.exists():
         shutil.move(str(bak), str(bak2))
-        _rotated = True
+        rotated = True
     if target.exists():
         shutil.move(str(target), str(bak))
-        _rotated = True
+        rotated = True
+    return rotated
 
 
 def _count_files(root: Path) -> int:
@@ -341,12 +343,12 @@ def probe(key: str, uid: str) -> dict:
     out: dict = {"key": key, "uid": uid, "exists": False, "generations": [],
                  "files": 0, "saved_at": "", "probed_uid": "", "machine": _machine_label()}
     meta = read_meta(key, uid)
+    # 现存的每一代都列出来（current / .bak / .bak2）：面板和预检据此说清「目标快照有几代可退」
     for gen in ("current", ".bak", ".bak2"):
         path = slot_dir(key, uid) if gen == "current" else gen_path(key, uid, gen)
         if path.is_file():
             out["exists"] = True
             out["generations"].append(gen)
-            break
     if out["exists"]:
         out["files"] = meta.get("files", 0)
         out["saved_at"] = meta.get("saved_at", "")
