@@ -32,6 +32,16 @@ from . import identity, locator, profiles, sync
 
 SYNTH_FAMILIES = ("trae", "workbuddy")   # 能按客户端格式重新封装的客户端族
 
+#: **能列出账号**的实现：登录态探测方式 → 读账号清单的函数。
+#: 只有下面这几种探测方法的凭据文件本身就是一张账号清单：
+#:   dumate_auth     auth.json.accountProfiles（客户端同一份文件里存多份账号档案，activeProfileId 指当前）
+#:   trae_storage    storage.json 的 usertag / icube_gtm.users（客户端登录记录与多账号使用记录）
+#:   workbuddy_auth  auth 文件的 accounts 列表 + 同级的 user-<uid>-personal 账号数据目录
+#: 其余探测方式（qoder_auth / qoder_work_cookies / codebuddy_vscdb / doubao_cookies / zcode_credentials）
+#: 的登录态里只有「当前登录的那一个账号」：既没有账号清单，也没有能读第二个账号的地方，
+#: 所以不在这里——不是被白名单漏掉，而是真的列不出来。
+#: 具体登记见「客户端里认得的账号」一节末尾的 _LISTERS（函数体在调用时才解析模块名，顺序无碍）。
+
 
 def _family(key: str, spec: dict) -> str:
     """客户端族：优先看配置里的 platforms，测试用的精简 spec 没写时按 key 前缀认。"""
@@ -42,11 +52,27 @@ def _family(key: str, spec: dict) -> str:
     return head if head in ("trae", "workbuddy", "qoder", "doubao", "badazi", "codebuddy") else ""
 
 
-def auto_accounts(key: str, spec: dict | None = None) -> bool:
-    """这个客户端的账号能不能自动发现 / 按账号库凭据合成（Trae、WorkBuddy 能）。
+def _probe_method(spec: dict) -> str:
+    """这个客户端「当前登录是谁」的探测方式——也是「能不能列出账号」的判据键。"""
+    return str((spec.get("probe") or {}).get("method") or "")
 
-    ZCode 这类不能：登录态是整份加密的凭据文件，只在客户端里登录后才有，所以每个账号都得先建档。
-    面板据此决定怎么引导（能不能说「登录过的账号会自动出现」）。
+
+def auto_accounts(key: str, spec: dict | None = None) -> bool:
+    """这个客户端能不能把「登录过的账号」自己列出来（面板据此说「账号会自动出现」）。
+
+    判据是「探测方法背后有没有真正的账号清单读取实现」（_LISTERS），不是客户端族白名单：
+    能读出来就是自动化，读不出来就按手动建档引导。ZCode（整份加密的凭据文件）、Qoder / 豆包 /
+    CodeBuddy（只存当前登录那一份）都在 _LISTERS 之外——它们不是「被漏掉」，是根本没有可列的账号。
+    """
+    spec = spec or locator.get(key) or {}
+    return _probe_method(spec) in _LISTERS
+
+
+def can_synthesize(key: str, spec: dict | None = None) -> bool:
+    """账号库里已有凭据时，能不能按客户端自己的格式重新封装出快照（只有 Trae / WorkBuddy 有封装器）。
+
+    和 auto_accounts 是两件事：百度搭子能自动列账号，却没有「按凭据封装 auth.json + .cookie-key」
+    的实现，所以缺快照时既不能承诺「切换时自动补建」，也不该让人去导入凭据。
     """
     spec = spec or locator.get(key) or {}
     return _family(key, spec) in SYNTH_FAMILIES
@@ -55,9 +81,12 @@ def auto_accounts(key: str, spec: dict | None = None) -> bool:
 def missing_hint(key: str, uid: str, spec: dict | None, live_uid: str) -> str:
     """目标账号没有快照时下一步怎么做——按这个客户端的能力说，别让人白去导入凭据。"""
     current = f"客户端当前登录的是 {live_uid or '未识别'}"
-    if auto_accounts(key, spec):
+    if can_synthesize(key, spec):
         return (f"{current}，账号 {uid} 既没有快照、账号库里也没有它的凭据："
                 f"请先在客户端登录该账号一次，或在 aiControl 里导入它的凭据")
+    if auto_accounts(key, spec):
+        return (f"{current}，账号 {uid} 不在客户端已保存的账号里、也没有快照："
+                f"请在客户端登录该账号一次，回来后它会自动出现，可直接切换")
     return (f"{current}，账号 {uid} 没有快照；这个客户端的登录态不能按凭据重新封装，"
             "只能在客户端里登录该账号后建档")
 
@@ -132,7 +161,7 @@ def auto_bind(key: str, uid: str) -> dict | None:
 
 
 # ---------------------------------------------------------------- 客户端里认得的账号
-def _trae_known(root: Path) -> list[tuple[str, str]]:
+def _trae_known(root: Path, spec: dict | None = None) -> list[tuple[str, str]]:
     path = root / "User" / "globalStorage" / "storage.json"
     try:
         storage = json.loads(path.read_text(encoding="utf-8"))
@@ -178,20 +207,38 @@ def _workbuddy_known(root: Path, spec: dict) -> list[tuple[str, str]]:
     return out
 
 
+def _dumate_known(root: Path, spec: dict | None = None) -> list[tuple[str, str]]:
+    """百度搭子的账号档案：auth.json.accountProfiles 就是客户端自己保存的账号清单（不解密 Cookie）。"""
+    try:
+        return [(str(item["uid"]), "客户端账号档案") for item in local.read_dumate_profiles(str(root))
+                if str(item.get("uid") or "").strip()]
+    except Exception:            # 文件缺失 / 格式变了：按「列不出来」处理，不影响切换
+        return []
+
+
+#: 探测方式 → 账号清单读取函数。auto_accounts() 就认这张表：有实现才算「能自动列账号」。
+_LISTERS = {
+    "dumate_auth": _dumate_known,
+    "trae_storage": _trae_known,
+    "workbuddy_auth": _workbuddy_known,
+}
+
+
 def discover(key: str, spec: dict | None = None) -> list[dict]:
     """客户端里能认出来的账号（当前登录 / 登录记录 / 多账号目录），只列出现在切得过去的。
 
     返回给面板「客户端里已保存的账号档案」那样的一行行卡片：{uid, name, active, has_cookies, source}。
-    「切得过去」= 有快照 / 账号库里有凭据能合成 / 就是当前登录的账号（切换时自动建档）。
+    「切得过去」= 有快照 / 账号库里有凭据能合成 / 客户端自己保存的账号档案（可直接按档案切）/
+    就是当前登录的账号（切换时自动建档）。
     """
     spec = spec or locator.get(key) or {}
-    family = _family(key, spec)
     found: dict[str, dict] = {}
     live = identity.probe(spec)
     if live.logged_in and live.uid:
         found[live.uid] = {"uid": live.uid, "active": True, "source": live.message or "当前登录"}
     root = Path(locator.live_dir(spec))
-    known = _trae_known(root) if family == "trae" else _workbuddy_known(root, spec) if family == "workbuddy" else []
+    lister = _LISTERS.get(_probe_method(spec))
+    known = lister(root, spec) if lister else []
     for uid, source in known:
         item = found.setdefault(uid, {"uid": uid, "active": False, "source": source})
         item.setdefault("source", source)
@@ -200,11 +247,13 @@ def discover(key: str, spec: dict | None = None) -> list[dict]:
     creds = {item["uid"]: item for item in _candidates(key)}
     slots = {slot["uid"]: slot for slot in profiles.list_slots(key)}
     bound = sync.bindings(key)
+    # 客户端自己保存的账号档案（百度搭子这类）：即使没有快照也能直接按档案切，所以也算「切得过去」
+    client_profiles = {str(item.get("uid") or "").strip() for item in identity.profiles_of(spec)}
     out: list[dict] = []
     for uid, item in found.items():
         slot = slots.get(uid)
         cred = creds.get(uid)
-        if not (slot or cred or item["active"]):
+        if not (slot or cred or item["active"] or uid in client_profiles):
             continue                  # 只在客户端留下痕迹、既没快照也没凭据：切不过去，不列出来
         alias = (cred or {}).get("alias") or (bound.get(f"{key}|{uid}") or {}).get("alias") or ""
         out.append({"uid": uid, "name": alias or uid, "active": bool(item["active"]),
@@ -308,7 +357,7 @@ def ensure_slot(key: str, uid: str, spec: dict | None = None, live_dir: Path | N
                 "message": f"账号 #{item['account_id']} 的凭据来自外部工具（共享 refreshToken），"
                            f"不能写进客户端快照；请在客户端里独立登录一次"}
     family = _family(key, spec)
-    if family not in SYNTH_FAMILIES:
+    if not can_synthesize(key, spec):
         return {"ok": False, "source": "",
                 "message": f"这个客户端（{family or '未知'}）的登录态不能按凭据重新封装，只能在客户端里登录后建档"}
     try:

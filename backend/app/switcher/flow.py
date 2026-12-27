@@ -222,7 +222,7 @@ def preflight(key: str, uid: str, spec: dict, *, probe_fn=identity.probe) -> dic
         plan["target"]["restore"] = "snapshot"
     elif renew.enabled(spec):
         plan["target"]["restore"] = "recover"
-    elif auto.auto_accounts(key, spec) and auto.credential_for(key, uid):
+    elif auto.can_synthesize(key, spec) and auto.credential_for(key, uid):
         plan["target"]["restore"] = "auto_build"
     if not plan["client"]["installed"]:
         warnings.append("没找到客户端的可执行文件：文件照样还原，但客户端需要你手动打开")

@@ -38,8 +38,9 @@ def clients(request, body: dict):
     out = []
     for key, spec in locator.all().items():
         item = locator.public(spec)
-        # 面板据此决定怎么引导：能自动发现的（Trae / WorkBuddy）可以说「登录过的账号会自动出现」，
-        # 不能的（ZCode 这类整份加密凭据文件）必须引导用户「先在客户端登录，再点建档」
+        # 面板据此决定怎么引导：能自动列出账号的（百度搭子 / Trae / WorkBuddy）可以说「登录过的账号会自动出现」，
+        # 列不出来的（ZCode 这类整份加密凭据文件，Qoder / 豆包 / CodeBuddy 这类只存当前账号）必须引导
+        # 用户「先在客户端登录，再点建档」
         item["auto_accounts"] = auto.auto_accounts(key, spec)
         if item["installed"]:
             live = identity.probe(spec)
