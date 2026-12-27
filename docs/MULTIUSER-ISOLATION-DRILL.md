@@ -428,5 +428,9 @@ python tools/verify_multiuser_isolation.py --git-ref 8d783b3 --backend docker   
 `test_multiuser.py::test_admin_user_errors_are_status_codes`，和隔离无关：`reset_data()` 只 `DELETE` 各表、不重置 `sqlite_sequence`，
 `users.id` 是 `AUTOINCREMENT`，这个库里管理员的 id 一路涨到恰好 9999，用例里写死的「删 9999 → 404」撞上「不能删除自己」的 422。
 该用例单跑通过、全新库全绿，序列已经越过 9999，本地不会再撞。**第三轮已根治**（回归 `backend/tests/test_reset_data_sequence.py`，先红后绿）：
-`reset_data()` 现在连 `sqlite_sequence` 里各业务表的自增计数一起清，清库后新行和全新库一样从 1 开始编号；
-那条用例的断言没有动。
+`reset_data()` 现在把 `sqlite_sequence` 里 `users` 的自增计数一起清，清库后新用户和全新库一样从 1 开始编号；那条用例的断言没有动。
+**只归零 `users`，别的表保留**（ZCode 冷切换这一轮修正）：一开始是所有业务表一起清，结果全量里 `test_task_templates` /
+`test_task_stream` 偶发挂 3–7 条 `TaskBusy`。任务是按 id 加锁的（进程内 `_task_locks` + `DATA_DIR/.task-<id>.lock`），上一个用例
+收尾时调度器的补跑 / 定时作业线程可能还在跑（`shutdown(wait=False)` 不等它）；id 从头复用后，新用例的任务一启动就撞上旧线程
+握着的锁。`users` 没有按 id 建立的进程内状态，归零是安全的；任务 / 账号这类有后台线程和按 id 的锁的表不能归零
+（同一对模块连跑 6 次：全清时每次都挂，只清 users 时 6 次全过）。

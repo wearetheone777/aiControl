@@ -1626,15 +1626,19 @@ def reset_data() -> None:
     with tx() as c:
         for table in TABLES:
             c.execute(f"DELETE FROM {table}")
-        # 自增计数一起归零：AUTOINCREMENT 的计数存在 sqlite_sequence 里，只 DELETE 行它不会清，
-        # 反复跑下来 users.id 一路累积；清库后新行理应和全新库一样从 1 开始编号。
-        # 这两句是清库自身的维护语句，直接走原连接，不经 owner 作用域改写。
-        # sqlite_sequence 在建出第一张 AUTOINCREMENT 表时才有，库还没建表就不动它。
-        raw = conn()
-        has_sequence = raw.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").fetchone()
-        if has_sequence:
-            raw.execute(f"DELETE FROM sqlite_sequence WHERE name IN ({','.join('?' * len(TABLES))})", tuple(TABLES))
+    # 自增计数只归零 users：AUTOINCREMENT 的计数存在 sqlite_sequence 里，只 DELETE 行它不会清，反复跑下来
+    # users.id 一路累积（test_multiuser 里写死的「删 9999 → 404」会撞上「不能删除自己」）。users 没有任何按 id
+    # 建立的进程内状态，清库后从 1 重新编号是安全的。
+    # 别的表不归零：任务 / 账号的 id 被进程内按 id 记的锁（task_service._task_locks、runner.account_lock）和
+    # 文件锁（DATA_DIR/.task-<id>.lock）记着，而上一个用例收尾时后台线程可能还在跑（调度器的补跑 / 定时作业、
+    # 流式执行线程）。id 一旦被新用例复用，新任务一启动就撞上旧线程握着的锁，散成一片 TaskBusy。
+    # 这句是清库自身的维护语句，直接走原连接，不经 owner 作用域改写。
+    # sqlite_sequence 在建出第一张 AUTOINCREMENT 表时才有，库还没建表就不动它。
+    raw = conn()
+    has_sequence = raw.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").fetchone()
+    if has_sequence:
+        raw.execute("DELETE FROM sqlite_sequence WHERE name = 'users'")
 
 
 # 原生 INSERT 的 write_owner 注入（条目：write_owner 对原生 SQL 是空操作）。
