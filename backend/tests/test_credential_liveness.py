@@ -13,9 +13,11 @@
 import base64
 import json
 import os
+import re
 from datetime import datetime, timedelta
+from pathlib import Path
 
-os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata-session2")
+os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata-liveness")
 
 import httpx
 import pytest
@@ -23,7 +25,7 @@ import pytest
 from app import config, db, security  # noqa: E402
 from app.db import init_db, reset_data  # noqa: E402
 from app.services import checkin_service as cs  # noqa: E402
-from app.services import credential_watch  # noqa: E402
+from app.services import credential_probe, credential_service, credential_watch  # noqa: E402
 from app.services import notifier, runlog, settings  # noqa: E402
 
 NOW = datetime(2026, 12, 27, 7, 30)          # 那天早上凭据前瞻的时刻
@@ -300,3 +302,163 @@ def test_credential_panel_shows_whether_the_accounts_alert_was_delivered(monkeyp
     _wire_webhook(monkeypatch)
     cs.mark_status(db.one("SELECT * FROM accounts WHERE id = ?", (aid,)), "expired", "又失效了")
     assert _item(aid)["alert_delivery"]["status"] == "sent"
+
+# ------------------------------------------------------------------ 活性探针：最后成功鉴权 + 三种判定
+def test_probe_reports_the_last_successful_auth_and_how_long_ago():
+    """台账要能回答「这个账号最后一次成功鉴权是什么时候、隔了几天」。"""
+    aid = _wb()
+    _ok_checkin(aid, NOW - 4 * DAY)
+    out = credential_probe.assess(db.one("SELECT * FROM accounts WHERE id = ?", (aid,)), now=NOW)
+    assert out["last_auth_ok_at"]
+    assert out["days_since_auth_ok"] == 4
+    assert out["liveness_days"] == credential_probe.DEFAULT_LIVENESS_DAYS
+    # 令牌还在有效期内，却连续 4 天没有成功鉴权 → 疑似被吊销（进巡检告警项）
+    assert out["state"] == credential_probe.STALE
+    assert out["terminal"] is False
+
+
+def test_probe_says_a_revoked_session_is_terminal_and_never_retried():
+    """平台原文带 revoked → 被吊销（终态）：不再退避重试，台账写真实原因。"""
+    aid = _wb()
+    credential_service.record_renew_attempt(
+        aid, False, "failed", "auth_revoked", "Session has been revoked, please login again",
+        detail={"auth_failure": "revoked", "platform_error": "invalid_token",
+                "platform_error_description": "Session has been revoked, please login again"},
+        now_dt=NOW)
+    out = credential_probe.assess(db.one("SELECT * FROM accounts WHERE id = ?", (aid,)), now=NOW)
+    assert out["state"] == credential_probe.REVOKED
+    assert out["terminal"] is True and out["retryable"] is False
+    assert "吊销" in out["reason"] and "Session has been revoked" in out["reason"]
+    # 人工动作要写清：在哪台客户端、去做什么、回来做什么
+    assert out["manual_action"]["action"] == "relogin"
+    assert "WorkBuddy 客户端" in out["manual_action"]["label"]
+    assert "测试连接" in out["manual_action"]["label"]
+
+
+def test_probe_treats_a_network_failure_as_transient_and_retryable():
+    """网络 / 5xx / 超时这类临时失败才进重试队列，不是终态。"""
+    aid = _wb()
+    _ok_checkin(aid, NOW - DAY)
+    credential_service.record_renew_attempt(aid, False, "failed", "network", "连接超时",
+                                            detail={"auth_failure": "transient"}, now_dt=NOW)
+    out = credential_probe.assess(db.one("SELECT * FROM accounts WHERE id = ?", (aid,)), now=NOW)
+    assert out["state"] == credential_probe.TRANSIENT
+    assert out["retryable"] is True and out["terminal"] is False
+    assert out["manual_action"]["action"] == "none"
+
+
+def test_probe_prefers_the_revocation_evidence_over_the_liveness_guess():
+    """有平台原文（吊销）就以它为准，不停留在「疑似」。"""
+    aid = _wb()
+    _ok_checkin(aid, NOW - 9 * DAY)
+    credential_service.record_renew_attempt(aid, False, "failed", "invalid_grant", "invalid_grant",
+                                            detail={"auth_failure": "revoked"}, now_dt=NOW)
+    out = credential_probe.assess(db.one("SELECT * FROM accounts WHERE id = ?", (aid,)), now=NOW)
+    assert out["state"] == credential_probe.REVOKED
+    assert out["terminal"] is True
+
+
+def test_the_patrol_does_not_back_off_a_revoked_account_and_writes_the_real_reason(monkeypatch):
+    """被吊销是终态：不排退避、不再自动重试，台账写清真实原因与人工动作。"""
+    aid = _wb()
+
+    def fake_refresh(account_id):
+        return {"ok": False, "result": "failed", "code": "auth_revoked",
+                "message": "Session has been revoked, please login again",
+                "data": {"auth_failure": "revoked", "platform_error": "invalid_token",
+                         "platform_error_description": "Session has been revoked, please login again"}}
+
+    monkeypatch.setattr(credential_service, "refresh_account", fake_refresh)
+    credential_watch.run(now=NOW, auto_renew=True)
+
+    row = db.one("SELECT * FROM accounts WHERE id = ?", (aid,))
+    assert row["renew_retry_at"] is None, "终态账号不该排进重试队列"
+    assert int(row["renew_fail_count"] or 0) == 0
+    rec = db.one("SELECT * FROM action_records WHERE account_id = ? AND action = 'credential_renew'", (aid,))
+    detail = json.loads(rec["detail_json"])
+    assert detail["auth_failure"] == "revoked"
+    assert "Session has been revoked" in detail["platform_error_description"]
+    assert detail["manual_action"]["action"] == "relogin"
+    assert "重新登录" in detail["manual_action"]["label"]
+
+
+def test_the_patrol_backs_off_a_transient_failure(monkeypatch):
+    """临时失败照旧退避重试。"""
+    aid = _wb()
+
+    def fake_refresh(account_id):
+        return {"ok": False, "result": "failed", "code": "network", "message": "连接超时",
+                "data": {"auth_failure": "transient"}}
+
+    monkeypatch.setattr(credential_service, "refresh_account", fake_refresh)
+    credential_watch.run(now=NOW, auto_renew=True)
+
+    row = db.one("SELECT * FROM accounts WHERE id = ?", (aid,))
+    assert row["renew_retry_at"], "临时失败要排进重试队列"
+    assert int(row["renew_fail_count"] or 0) == 1
+
+
+def test_a_revoked_account_is_not_picked_for_automatic_renewal():
+    """终态账号不再被巡视挑中续期：吊销后继续用旧 refresh 只会更糟。"""
+    aid = _wb()
+    credential_service.record_renew_attempt(aid, False, "failed", "auth_revoked",
+                                            "Session has been revoked",
+                                            detail={"auth_failure": "revoked"}, now_dt=NOW)
+    item = _item(aid)
+    assert item["reason_code"] == "revoked_terminal"
+    assert item["state"] == "expired"
+    assert item["terminal"] is True and item["retryable"] is False
+    assert credential_watch._should_attempt(item) is False
+    assert "重新登录" in item["manual_action"]["label"]
+
+
+def test_the_account_panel_shows_the_last_successful_auth_and_the_consumer_count():
+    """面板上要能看到「最后成功鉴权」与「消费方数量 / 本处只读」。"""
+    src = (os.path.dirname(__file__).rsplit("backend", 1)[0]
+           + "frontend/dist/js/pages/accounts.js")
+    page = open(src, encoding="utf-8").read()
+    assert "最后成功鉴权" in page
+    assert "消费方" in page
+    assert "cw.manual_action" in page
+    assert "cw.liveness_state" in page
+
+
+def test_new_ui_text_has_an_english_entry():
+    """新增中文文案都要有英文（i18n-en.js），未知 code 走统一兜底。"""
+    dist = (os.path.dirname(__file__).rsplit("backend", 1)[0] + "frontend/dist/js")
+    text = open(dist + "/i18n-en.js", encoding="utf-8").read()
+    prefix = "window.AIC_I18N_EN = "
+    data = json.loads(text[text.index(prefix) + len(prefix):text.rstrip().rfind(";")])
+    exact, patterns = data["exact"], [p[0] for p in data["pattern"]]
+    for zh in ("最后成功鉴权", "消费方", "本处只读", "活性正常", "疑似已被吊销", "已被吊销（终态）"):
+        assert zh in exact or any(re.search(p, zh) for p in patterns), zh
+
+
+def test_the_i18n_runtime_translates_the_new_text_and_falls_back_on_unknown_codes():
+    """i18n.js 运行时：新文案能翻；未知 code 统一兜底「未知状态」，不把原始 code 丢给用户。"""
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("没装 node：翻译核心函数是 JS，跑不了")
+    dist = Path(__file__).resolve().parents[2] / "frontend" / "dist" / "js"
+    script = Path(__file__).resolve().parent / ".t_liveness_i18n.js"
+    script.write_text(
+        "globalThis.window = globalThis;\n" + (dist / "i18n-en.js").read_text("utf-8") + "\n"
+        + (dist / "i18n.js").read_text("utf-8") + "\n" + r"""
+const assert = require('assert');
+const { t } = window.AIC_I18N_CORE;
+const { codeText } = window.I18N;
+assert.strictEqual(t('最后成功鉴权'), 'Last successful authentication');
+assert.strictEqual(t('消费方'), 'Consumers');
+assert.strictEqual(codeText('revoked'), '已被吊销（终态）');
+assert.strictEqual(codeText('stale'), '疑似已被吊销');
+assert.strictEqual(codeText('alive'), '活性正常');
+assert.strictEqual(codeText('no-such-code'), '未知状态');
+""", "utf-8")
+    try:
+        out = subprocess.run([node, str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    finally:
+        script.unlink(missing_ok=True)
+    assert out.returncode == 0, out.stderr
+

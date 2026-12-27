@@ -1,0 +1,240 @@
+"""凭据活性探针：以「最后一次成功鉴权」为准，判断这份登录态还活着没有。
+
+为什么（2026-12-27 WorkBuddy #33 / #67）：巡检只看 credential_issued_at / 令牌的到期时间，
+两个已被服务端吊销的会话被报成「正常」——本地没过期不等于服务端还认它。Auth0 的 refresh rotation
+带重用检测，判定重放就把整条 token family 吊销；吊销后继续拿旧 refresh 去续只会更糟。
+
+判定分三种（与 adapters.authfail 同一套口径，不另立一套）：
+- revoked（终态）：平台原文带 revoked / invalid_token / invalid_grant → 不再退避重试，台账写清真实原因；
+- stale（疑似被吊销）：有效期未过，但连续 N 天没有一次成功鉴权 → 进巡检的告警项，要人工确认；
+- transient（临时失败）：网络 / 5xx / 超时 → 这类才进重试队列。
+
+「最后一次成功鉴权」复用已有的两张表，不改表结构：
+- checkin_records（result in ok / already）：签到成功说明平台认了这枚令牌；
+- action_records（result = 'ok'）：动作 / 续期成功同样是一次被平台认可的鉴权。
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime
+
+from .. import config, db
+from ..adapters import authfail
+
+#: 连续多少天没有一次成功鉴权就判「疑似被吊销」。AICTRL_CRED_LIVENESS_DAYS 可改（0 = 关闭）。
+DEFAULT_LIVENESS_DAYS = 3
+LIVENESS_ENV = "AICTRL_CRED_LIVENESS_DAYS"
+MAX_LIVENESS_DAYS = 90
+
+#: 活性判定的几种状态 + unknown（信息不足）
+ALIVE = "alive"
+STALE = "stale"
+REVOKED = "revoked"
+TRANSIENT = "transient"
+UNKNOWN = "unknown"
+STATES = (ALIVE, STALE, REVOKED, TRANSIENT, UNKNOWN)
+
+#: 人工动作要去哪台客户端、做什么。写不出来就退回平台官网（不写笼统的「需人工」）。
+_CLIENT_HINT = {
+    "workbuddy": ("WorkBuddy 客户端", "请在 WorkBuddy 客户端里退出登录后重新登录一次"),
+    "qwenwork": ("千问办公客户端", "请在千问办公客户端里退出登录后重新登录一次"),
+    "minimax": ("MiniMax Code 客户端", "请在 MiniMax Code 客户端里退出登录后重新登录一次"),
+    "trae": ("Trae 客户端", "请在 Trae 客户端里退出登录后重新登录一次"),
+    "qoder": ("Qoder 客户端", "请在 Qoder 客户端里退出登录后重新登录一次"),
+    "youdao": ("有道龙虾客户端", "请在有道龙虾客户端里退出登录后重新登录一次"),
+    "codearts": ("华为云控制台", "请到华为云控制台重新登录一次并更新凭据"),
+    "officeace": ("OfficeAce 客户端", "请在 OfficeAce 客户端里退出登录后重新登录一次"),
+}
+_DEFAULT_HINT = ("该平台的官方客户端或官网", "请到该平台的官方客户端或官网重新登录一次")
+
+
+def effective_liveness_days(raw=None) -> float:
+    """连续多少天没有成功鉴权要判「疑似被吊销」；0 = 关闭。
+
+    环境变量写成了非数字时回落到默认值（与凭据前瞻的阈值同一写法）；超出范围照样报错。
+    """
+    if raw is not None:
+        value = float(raw)
+    else:
+        env = os.environ.get(LIVENESS_ENV, "").strip()
+        try:
+            value = float(env) if env else float(DEFAULT_LIVENESS_DAYS)
+        except ValueError:
+            value = float(DEFAULT_LIVENESS_DAYS)
+    if not (0 <= value <= MAX_LIVENESS_DAYS):
+        raise ValueError(f"活性告警天数要在 0 到 {MAX_LIVENESS_DAYS} 之间（0 = 关闭），现在是 {value:g}")
+    return value
+
+
+def parse_ts(value) -> float:
+    """秒 / 毫秒 / ISO → Unix 秒；不带时区的 ISO 按本地时间解释。"""
+    if value is None or isinstance(value, bool) or value == "":
+        return 0.0
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num / 1000.0 if num > 1e11 else num
+    text = str(value).strip()
+    if not text:
+        return 0.0
+    try:
+        num = float(text)
+        return num / 1000.0 if num > 1e11 else num
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.timestamp()
+
+
+def last_auth_ok(account_ids: list[int]) -> dict[int, str]:
+    """每个账号最近一次「成功鉴权」的时刻（复用已有的表，不改表结构）。
+
+    checkin_records 的 ok / already 与 action_records 的 ok 都算：签到成功说明平台认了这枚令牌，
+    动作 / 续期成功同样是一次被平台认可的鉴权。
+    """
+    ids = [int(i) for i in account_ids]
+    if not ids:
+        return {}
+    marks = ",".join("?" for _ in ids)
+    rows = list(db.all(f"SELECT account_id, MAX(finished_at) AS at FROM checkin_records "
+                       f"WHERE result IN ('ok', 'already') AND account_id IN ({marks}) GROUP BY account_id",
+                       tuple(ids)))
+    rows += list(db.all(f"SELECT account_id, MAX(finished_at) AS at FROM action_records "
+                         f"WHERE result = 'ok' AND account_id IN ({marks}) GROUP BY account_id", tuple(ids)))
+    out: dict[int, str] = {}
+    for row in rows:
+        aid, at = int(row["account_id"]), str(row["at"] or "")
+        if not at:
+            continue
+        if aid not in out or parse_ts(at) > parse_ts(out[aid]):
+            out[aid] = at
+    return out
+
+
+def last_auth_ok_at(account_id: int) -> str:
+    """这个账号最近一次成功鉴权的时刻；从来没有过返回空串。"""
+    return last_auth_ok([int(account_id)]).get(int(account_id), "")
+
+
+def days_since_auth_ok(last_at: str, issued_at: str, now_ts: float) -> float | None:
+    """距最后一次成功鉴权过了多少天。
+
+    从「最后一次成功鉴权」与「凭据写入时刻」里较晚的那个起算：刚登录 / 刚换号的账号从写入时刻起算；
+    两个都没有就返回 None（判断不了）。
+    """
+    anchors = [t for t in (parse_ts(last_at) if last_at else 0.0,
+                            parse_ts(issued_at) if issued_at else 0.0) if t]
+    if not anchors:
+        return None
+    return round((now_ts - max(anchors)) / 86400.0, 2)
+
+
+def liveness_reason(days, last_at: str, liveness_days: float = 0) -> str:
+    """连续 N 天没有成功鉴权的原因文案；不构成告警时返回空串。"""
+    if not liveness_days or days is None or days < liveness_days:
+        return ""
+    last = f"最后一次成功 {str(last_at)[:16].replace('T', ' ')}" if last_at else "从来没有成功过"
+    return (f"连续 {int(days)} 天没有一次成功鉴权（{last}），令牌本地仍在有效期，疑似已被服务端吊销；"
+            "请点「测试连接」确认")
+
+
+def failure_evidence(a) -> dict | None:
+    """最近一次带分类的鉴权失败（真实原因 + 平台原文）；没有就返回 None。"""
+    from . import credential_service
+
+    try:
+        return credential_service.auth_failure_evidence(a)
+    except Exception:
+        return None
+
+
+def manual_action(platform: str, state: str, *, days=None, last_at: str = "") -> dict:
+    """人工动作提示：写清在哪台客户端、去做什么、做完要回来做什么。
+
+    终态（被吊销）与疑似被吊销都要人处理，区别是终态必须重登（重试只会更糟）；临时失败不用人管。
+    """
+    client, act = _CLIENT_HINT.get(str(platform or "").strip().lower(), _DEFAULT_HINT)
+    if state == REVOKED:
+        label = (f"该账号已被服务端吊销（终态，不会自动重试）：{act}；"
+                 "登录后回到本面板点「测试连接」，把新的登录态同步回来。")
+        return {"action": "relogin", "client": client, "label": label}
+    if state == STALE:
+        label = (f"令牌本地还在有效期内，但连续 {int(days or 0)} 天没有一次成功鉴权，疑似已被服务端吊销；"
+                 f"请在{client}里确认登录态是否还在用，若已失效就退出登录后重新登录一次，"
+                 "再回到本面板点「测试连接」把新登录态同步回来。")
+        return {"action": "confirm", "client": client, "label": label}
+    if state == TRANSIENT:
+        return {"action": "none", "client": "",
+                "label": "最近一次失败是临时故障（网络 / 服务端 5xx / 超时），已按退避安排自动重试，不用人工处理。"}
+    return {"action": "none", "client": "", "label": ""}
+
+
+def reason_for(state: str, *, days=None, last_at: str = "", evidence=None, liveness_days: float = 0) -> str:
+    """面板与台账上写的那句「为什么」。"""
+    ev = evidence or {}
+    raw = str(ev.get("reason") or "").strip()
+    if state == REVOKED:
+        return (f"登录态已被服务端吊销（终态，不会自动重试）：{raw}" if raw
+                else "登录态已被服务端吊销（终态，不会自动重试）")
+    if state == STALE:
+        return liveness_reason(days, last_at, liveness_days or DEFAULT_LIVENESS_DAYS)
+    if state == TRANSIENT:
+        return (f"最近一次鉴权失败是临时故障（可自动重试）：{raw}" if raw
+                else "最近一次鉴权失败是临时故障（可自动重试）")
+    if state == ALIVE:
+        when = str(last_at)[:16].replace("T", " ")
+        return f"最后一次成功鉴权：{when}（{days} 天前）" if when else "鉴权正常"
+    return "还没有成功鉴权过，也没有失败记录，暂时判断不了活性"
+
+
+def _assess_row(a, now_ts: float, last_at: str, liveness_days: float) -> dict:
+    aid = int(a["id"])
+    issued = str(a["credential_issued_at"] or "") if "credential_issued_at" in a.keys() else ""
+    days = days_since_auth_ok(last_at, issued, now_ts)
+    evidence = failure_evidence(a) or {}
+    kind = str(evidence.get("kind") or "")
+    if kind == authfail.REVOKED:
+        state = REVOKED                       # 平台原文说了算：终态
+    elif liveness_days and days is not None and days >= liveness_days:
+        state = STALE                         # 有效期未过却连续 N 天没有成功鉴权：疑似被吊销
+    elif kind == authfail.TRANSIENT:
+        state = TRANSIENT
+    elif days is not None:
+        state = ALIVE
+    else:
+        state = UNKNOWN
+    reason = reason_for(state, days=days, last_at=last_at, evidence=evidence, liveness_days=liveness_days)
+    return {
+        "account_id": aid,
+        "state": state,
+        "liveness_days": liveness_days,
+        "last_auth_ok_at": last_at or None,
+        "days_since_auth_ok": days,
+        "reason": reason,
+        "reason_code": f"liveness_{state}",
+        "evidence": evidence or None,
+        "failure_kind": kind,
+        # 只有临时失败才进重试队列；被吊销是终态，越试越糟
+        "retryable": kind == authfail.TRANSIENT,
+        "terminal": state == REVOKED,
+        "manual_action": manual_action(str(a["platform"] or ""), state, days=days, last_at=last_at),
+    }
+
+
+def assess(a, now=None) -> dict:
+    """一个账号的活性判定（只读：不发请求、不改库、不发通知）。"""
+    now_ts = (now or config.now()).timestamp()
+    return _assess_row(a, now_ts, last_auth_ok_at(int(a["id"])), effective_liveness_days())
+
+
+def assess_many(rows, now=None) -> dict[int, dict]:
+    """批量判定：最后成功鉴权一次查完，再逐个给结论（账号列表 / 巡检都要用）。"""
+    now_ts = (now or config.now()).timestamp()
+    liveness_days = effective_liveness_days()
+    last_map = last_auth_ok([int(r["id"]) for r in rows])
+    return {int(a["id"]): _assess_row(a, now_ts, last_map.get(int(a["id"]), ""), liveness_days)
+            for a in rows}

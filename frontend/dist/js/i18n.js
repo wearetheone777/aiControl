@@ -14,6 +14,20 @@
   const MAX = 300;                       // 更长的多半是日志或后端的长句，不在字典里，不用白查
   const ATTRS = ['title', 'placeholder', 'aria-label', 'alt'];
   const SKIP = 'script, style, noscript, textarea, [data-i18n-skip], [translate="no"]';
+
+  // 后端状态码 → 界面文案（凭据活性）。写法与 labels.js 的 pick 同一套：没登记的 code 一律走统一兜底
+  // 「未知状态」，不把原始 code 丢给用户。英文由 js/i18n-en.js 的正则条目给出。
+  const CRED_LIVENESS_TEXT = {
+    alive: '活性正常',
+    stale: '疑似已被吊销',
+    revoked: '已被吊销（终态）',
+    transient: '临时失败（可重试）',
+    unknown: '活性未知',
+  };
+  const UNKNOWN_CODE_TEXT = '未知状态';
+  function codeText(code) {
+    return Object.prototype.hasOwnProperty.call(CRED_LIVENESS_TEXT, code) ? CRED_LIVENESS_TEXT[code] : UNKNOWN_CODE_TEXT;
+  }
   const compiled = new Map();
 
   // 一段文字（已 trim）→ 英文；字典里没有就原样返回。depth 防止字典里的样式互相套着匹配时停不下来
@@ -69,6 +83,7 @@
   let lang = 'zh';
   const I18N = window.I18N = {
     t,
+    codeText,
     resolveLang,
     stored,
     get lang() { return lang; },
@@ -81,7 +96,7 @@
     },
   };
   // 纯函数部分单独挂出来，测试在没有 DOM 的环境里也能跑
-  window.AIC_I18N_CORE = { t, translate, resolveLang };
+  window.AIC_I18N_CORE = { t, translate, resolveLang, codeText };
 
   if (typeof document === 'undefined') return;
 

@@ -4424,14 +4424,93 @@ window.AIC_I18N_EN = {
     "导入快照（只读）": "Imported snapshot (read-only)",
     "只读（多消费方）": "Read-only (shared by several consumers)",
     "本处只读": "Read-only here",
-    "最近一条登录失效告警没有发出去": "The last sign-in alert for this account was never delivered"
+    "最近一条登录失效告警没有发出去": "The last sign-in alert for this account was never delivered",
+    "最后成功鉴权": "Last successful authentication",
+    "活性": "Liveness",
+    "消费方": "Consumers",
+    "凭据活性": "Credential liveness",
+    "从未成功过": "Never succeeded",
+    "需要重新登录": "Sign-in required",
+    "需要人工确认": "Needs confirmation"
   },
   "pattern": [
     [
-      "^该账号有 (\\d+) 个消费方，本处只读$",
-      "This account has $1 consumers; this instance is read-only"
+      "^(\\d+) 天前$",
+      "$1 day(s) ago"
     ],
     [
+      "^活性正常$",
+      "Liveness OK"
+    ],
+    [
+      "^疑似已被吊销$",
+      "Suspected revocation"
+    ],
+    [
+      "^已被吊销（终态）$",
+      "Revoked (terminal)"
+    ],
+    [
+      "^临时失败（可重试）$",
+      "Temporary failure (retryable)"
+    ],
+    [
+      "^活性未知$",
+      "Liveness unknown"
+    ],
+    [
+      "^该账号已被服务端吊销（终态，不会自动重试）：(.+)；登录后回到本面板点「测试连接」，把新的登录态同步回来。$",
+      "This account has been revoked by the server (terminal; it will not be retried automatically): $1; then come back to this panel and click “Test connection” to sync the new session.",
+      [1]
+    ],
+    [
+      "^令牌本地还在有效期内，但连续 (\\d+) 天没有一次成功鉴权，疑似已被服务端吊销；(.+)$",
+      "The token is still within its local validity period, but there has been no successful authentication for $1 day(s); the server may have revoked it: $2",
+      [2]
+    ],
+    [
+      "^最近一次失败是临时故障（网络 / 服务端 5xx / 超时），已按退避安排自动重试，不用人工处理。$",
+      "The last failure was temporary (network / server 5xx / timeout); it has been queued for an automatic retry, no manual action needed."
+    ],
+    [
+      "^请在 (.+) 里退出登录后重新登录一次$",
+      "sign out and sign in again in $1",
+      [1]
+    ],
+    [
+      "^请到 (.+) 重新登录一次并更新凭据$",
+      "sign in again at $1 and update the credential",
+      [1]
+    ],
+    [
+      "^请到 (.+) 重新登录一次$",
+      "sign in again at $1",
+      [1]
+    ],
+    [
+      "^(WorkBuddy|MiniMax Code|Trae|Qoder|OfficeAce) 客户端$",
+      "$1 client"
+    ],
+    [
+      "^千问办公客户端$",
+      "QwenWork client"
+    ],
+    [
+      "^有道龙虾客户端$",
+      "LobsterAI client"
+    ],
+    [
+      "^华为云控制台$",
+      "Huawei Cloud console"
+    ],
+    [
+      "^该平台的官方客户端或官网$",
+      "the platform's official client or website"
+    ],
+    [
+      "^该账号有 (\\d+) 个消费方，本处只读$",
+      "This account has $1 consumers; this instance is read-only"
+    ],    [
       "^「(.+)」预计消耗 ([\\d.]+) 积分 ≥ 奖励 ([\\d.]+) 积分，不划算，默认不执行$",
       "“$1”: estimated cost $2 points ≥ reward $3 points — not worthwhile, skipped by default"
     ],

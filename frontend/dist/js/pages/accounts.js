@@ -220,14 +220,30 @@ async function batchCheckinStream(ids, label = '批量签到') {
   } finally { _batchStreamActive = false; }
 }
 
+// 凭据活性单元格：活性状态 + 最后成功鉴权 + 消费方数量 / 本处只读
+// 数据来自后端只读巡检（/api/accounts/credential-expiry）：liveness_state 是状态码，
+// 文案走 i18n.js 的统一词表；没登记的 code 走兜底「未知状态」，不把原始 code 丢给用户。
+function livenessCell(cw) {
+  const label = (window.I18N && I18N.codeText) ? I18N.codeText(cw.liveness_state) : '未知状态';
+  const tone = cw.terminal ? 'failed' : (cw.liveness_state === 'stale' ? 'orange' : 'ok');
+  const when = cw.last_auth_ok_at ? fmtDT(cw.last_auth_ok_at) : '从未成功过';
+  const days = cw.days_since_auth_ok == null ? '' : ` <span class="muted">${Math.round(Number(cw.days_since_auth_ok))} 天前</span>`;
+  const ro = cw.read_only
+    ? `<span class="chip">${Number(cw.consumer_count) > 1 ? `该账号有 ${Number(cw.consumer_count)} 个消费方，本处只读` : '本处只读'}</span>` : '';
+  return `<div>${tag(tone, label)}</div><div class="muted">${esc(when)}${days}</div>${ro}`;
+}
+
 async function pageAccounts() {
   // 第四轮：分组 / 标签、回收站数量失败要区分「确实为空」与「读取失败」，不能静默吞成空 / 0
   let groupsErr = '', trashErr = '';
-  const [accts, groups, trashCount] = await Promise.all([
+  // 凭据活性（最后成功鉴权 / 消费方数量 / 本处只读）：后端只读巡检的结果，读失败不挡列表
+  const [accts, groups, trashCount, credReport] = await Promise.all([
     API.accounts(),
     API.accountGroups().catch(err => { groupsErr = (err && err.message) || '加载失败'; return { groups: [], tags: [] }; }),
     API.trashList().then(t => t.length).catch(err => { trashErr = (err && err.message) || '加载失败'; return null; }),
-    getCapabilities()]);
+    getCapabilities(),
+    (API.credentialExpiry ? API.credentialExpiry().catch(() => null) : Promise.resolve(null))]);
+  const credMap = new Map(((credReport && credReport.items) || []).map(i => [Number(i.account_id), i]));
   // 清理已经不存在的勾选（账号被删 / 换页后）
   const alive = new Set(accts.map(a => a.id));
   [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
@@ -253,7 +269,9 @@ async function pageAccounts() {
     const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
     const person = `${a.username ? '<span class="acct-uname">@' + esc(a.username) + '</span> · ' : ''}${esc(a.platform_name || a.platform)}${esc(tier)}`;
     const actions = `${btn('run-one', 'play', '签到')}${a.real ? btn('probe', 'check', '测试') : ''}${btn('edit-credential', 'file', '凭据')}${btn('detail', 'file', '明细')}`;
-    return { status, ok, fail, via, meta, person, actions };
+    const cw = credMap.get(Number(a.id));
+    return { status, ok, fail, via, meta, person, actions,
+             cred: cw ? livenessCell(cw) : '<span class="muted">—</span>' };
   };
   const rows = shown.map(a => {
     const b = acctBits(a);
@@ -265,6 +283,7 @@ async function pageAccounts() {
       <td class="num muted">${fmtNum(a.points_before)}<span class="arrow">${Icon('arrow', 13)}</span><b class="after">${fmtNum(a.points_after)}</b></td>
       <td class="muted">累计 <b>${fmtInt(a.total_days)}</b><span class="sep">·</span>${streakText(a)}</td>
       <td>${tag(b.ok ? 'ok' : 'none', b.ok + ' 成功')}${b.fail ? tag('failed', b.fail + ' 失败') : ''}</td>
+      <td>${b.cred}</td>
       <td style="text-align:right;white-space:nowrap">${b.actions}</td>
     </tr>`;
   }).join('');
@@ -277,6 +296,7 @@ async function pageAccounts() {
         <div class="acct-card-name"><b data-i18n-skip title="${esc(a.alias)}">${esc(a.alias)}</b><small>${b.person}</small>${b.via}${b.meta}</div>
       </div>
       <div>${b.status}</div>
+      <div>${b.cred}</div>
       <div class="acct-card-stats">
         <span>今日获得 <b class="${a.today_gained > 0 ? 'pos' : 'muted'}">${a.today_gained > 0 ? '+' + a.today_gained : '—'}</b></span>
         <span>积分 <b>${fmtNum(a.points_before)}</b><span class="arrow">${Icon('arrow', 12)}</span><b class="after">${fmtNum(a.points_after)}</b></span>
@@ -290,8 +310,8 @@ async function pageAccounts() {
     ? (shown.length ? `<div class="acct-cards">${cards}</div>`
       : emptyBlock(accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」'))
     : `<div class="table-wrap acct-table-wrap"><table>
-      <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th></th></tr></thead>
-      <tbody>${rows || emptyRow(8, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
+      <thead><tr><th style="width:26px"><span class="sr-only">选择</span></th><th>账号</th><th>今日签到</th><th>获得积分</th><th>签到前 → 签到后</th><th>签到天数</th><th>成功 / 失败</th><th>凭据活性</th><th></th></tr></thead>
+      <tbody>${rows || emptyRow(9, accts.length ? '没有匹配的账号' : '还没有账号，点右上角「添加账号」')}</tbody>
     </table></div>`;
   const filters = [['all', '全部'], ['pending', '今日未签到'], ['failed', '有失败'], ['expired', '登录失效'], ['restricted', '受限'], ['disabled', '已停用']];
   const groupsList = groupOptions(accts, groups.groups);
@@ -441,6 +461,15 @@ async function openAccountDetail(id) {
   // 就在这里写明——不能只在接口里躺着
   const credAlert = cw && cw.alert_delivery && (cw.alert_delivery.status === 'skipped' || cw.alert_delivery.status === 'failed') ? `
     <p class="hint" data-role="cred-alert-undelivered"><span class="chip">最近一条登录失效告警没有发出去</span>${cw.alert_delivery.error ? ' ' + esc(cw.alert_delivery.error) : ''}</p>` : '';
+  // 活性：最后成功鉴权（多久以前）+ 活性状态 + 消费方数量。判定在后端做，界面只负责显示
+  const livenessLabel = cw ? ((window.I18N && I18N.codeText) ? I18N.codeText(cw.liveness_state) : '未知状态') : '';
+  const livenessTone = cw && cw.terminal ? 'failed' : (cw && cw.liveness_state === 'stale' ? 'orange' : 'ok');
+  const lastAuthText = cw ? (cw.last_auth_ok_at ? fmtDT(cw.last_auth_ok_at) : '从未成功过') : '—';
+  const lastAuthDays = cw && cw.days_since_auth_ok != null ? ` <span class="muted">${Math.round(Number(cw.days_since_auth_ok))} 天前</span>` : '';
+  const consumerText = cw ? String(Number(cw.consumer_count || 1)) : '—';
+  // 人工动作：写清在哪台客户端、去做什么、做完回来做什么（不是笼统的「需人工」）
+  const credAction = cw && cw.manual_action && cw.manual_action.label ? `
+    <p class="hint" data-role="cred-manual-action"><span class="chip">${cw.manual_action.action === 'relogin' ? '需要重新登录' : '需要人工确认'}</span> ${esc(cw.manual_action.label)}</p>` : '';
   const credBox = cw ? `
     <div class="section-h"><span>凭据续期</span><span class="card-hint">${esc(cw.category_label || AIC_LABELS.credentialStateText(cw.state))}</span></div>
     <div class="summary-grid">
@@ -449,9 +478,13 @@ async function openAccountDetail(id) {
       <div><span>续期方式</span><b>${esc(AIC_LABELS.renewCapabilityText(cw.renew_capability))}</b></div>
       <div><span>状态</span><b>${tag(cw.state === 'ok' ? 'ok' : cw.state === 'expired' ? 'failed' : 'orange', cw.category_label || AIC_LABELS.credentialStateText(cw.state))}</b></div>
       <div><span>剩余</span><b>${cwHours}</b></div>
+      <div><span>最后成功鉴权</span><b>${esc(lastAuthText)}${lastAuthDays}</b></div>
+      <div><span>活性</span><b>${livenessLabel ? tag(livenessTone, livenessLabel) : '—'}</b></div>
+      <div><span>消费方</span><b>${esc(consumerText)}</b></div>
     </div>
     ${credReadOnly}
     ${credAlert}
+    ${credAction}
     ${cw.reason ? `<p class="hint">${esc(cw.reason)}</p>` : ''}` : '';
   const info = a.channel_info || {};
   const channelBox = (info.options || []).length > 1 ? `

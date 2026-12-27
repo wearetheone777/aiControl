@@ -16,6 +16,7 @@ from pathlib import Path
 from .. import config, db, security
 from ..adapters import registry
 from ..adapters.credentials import (jwt_exp, session_owner_allows_refresh, session_owner_markers, timestamp)
+from . import credential_probe
 
 DEFAULT_THRESHOLD_HOURS = 72.0
 MIN_THRESHOLD_HOURS = 1.0
@@ -24,8 +25,8 @@ NO_SESSION_LOOKBACK_HOURS = 24
 # 活性：连续 N 天没有一次成功鉴权（签到 / 动作没有一次 ok），令牌本地却还在有效期 → 疑似已被服务端吊销，
 # 提前告警。AICTRL_CRED_LIVENESS_DAYS 可改（0 = 关闭）。2026-12-27 的 07:30 前瞻只看到期时间，
 # 把 #33 / #67 两个已死会话报成了正常。
-DEFAULT_LIVENESS_DAYS = 3
-LIVENESS_ENV = "AICTRL_CRED_LIVENESS_DAYS"
+DEFAULT_LIVENESS_DAYS = credential_probe.DEFAULT_LIVENESS_DAYS
+LIVENESS_ENV = credential_probe.LIVENESS_ENV
 
 # 适配器实现了 ``refresh`` / ``_refresh_manual`` 的平台（还要再看凭据里有没有 refresh_token 与续期归属）
 _REFRESH_CAPABLE_PLATFORMS = frozenset({
@@ -314,48 +315,18 @@ def _client_managed_state(info: dict, now_ts: float) -> tuple[str, str, str]:
 
 
 def effective_liveness_days(raw=None) -> float:
-    """连续多少天没有成功鉴权要告警；0 = 关闭。环境变量 AICTRL_CRED_LIVENESS_DAYS 可改（0～90）。
-
-    环境变量写成了非数字时回落到默认值（与 effective_threshold_hours 一致）；超出范围照样报错。
-    """
-    if raw is not None:
-        value = float(raw)
-    else:
-        env = os.environ.get(LIVENESS_ENV, "").strip()
-        try:
-            value = float(env) if env else float(DEFAULT_LIVENESS_DAYS)
-        except ValueError:
-            value = float(DEFAULT_LIVENESS_DAYS)
-    if not (0 <= value <= 90):
-        raise ValueError(f"活性告警天数要在 0 到 90 之间（0 = 关闭），现在是 {value:g}")
-    return value
+    """连续多少天没有成功鉴权要告警；0 = 关闭（实现在 services/credential_probe，台账与面板共用一套口径）。"""
+    return credential_probe.effective_liveness_days(raw)
 
 
 def _last_auth_ok(account_ids: list[int]) -> dict[int, str]:
-    """每个账号最近一次成功鉴权的时刻：签到（ok / already）与动作（ok）里 finished_at 最新的那个。"""
-    if not account_ids:
-        return {}
-    marks = ",".join("?" for _ in account_ids)
-    rows = list(db.all(f"SELECT account_id, MAX(finished_at) AS at FROM checkin_records "
-                       f"WHERE result IN ('ok', 'already') AND account_id IN ({marks}) GROUP BY account_id",
-                       (*account_ids,)))
-    rows += list(db.all(f"SELECT account_id, MAX(finished_at) AS at FROM action_records "
-                         f"WHERE result = 'ok' AND account_id IN ({marks}) GROUP BY account_id", (*account_ids,)))
-    out: dict[int, str] = {}
-    for r in rows:
-        aid, at = int(r["account_id"]), str(r["at"] or "")
-        if at and (aid not in out or _parse_ts(at) > _parse_ts(out[aid])):
-            out[aid] = at
-    return out
+    """每个账号最近一次成功鉴权的时刻（实现见 services/credential_probe）。"""
+    return credential_probe.last_auth_ok(account_ids)
 
 
 def _liveness_reason(days, last_ok_at: str, liveness_days: float) -> str:
-    """连续 N 天没有成功鉴权的原因文案；不构成告警返回空串。"""
-    if not liveness_days or days is None or days < liveness_days:
-        return ""
-    last = f"最后一次成功 {last_ok_at[:16].replace('T', ' ')}" if last_ok_at else "从来没有成功过"
-    return (f"连续 {int(days)} 天没有一次成功鉴权（{last}），令牌本地仍在有效期，疑似已被服务端吊销；"
-            "请点「测试连接」确认")
+    """连续 N 天没有成功鉴权的原因文案（实现见 services/credential_probe）。"""
+    return credential_probe.liveness_reason(days, last_ok_at, liveness_days)
 
 
 ALERT_EVENTS = ("no_session", "cred_expiring", "cred_expiry_watch")
@@ -383,7 +354,8 @@ def _alert_delivery(a) -> dict | None:
 
 
 def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_hours: float,
-               days_since_auth=None, last_ok_at: str = "", liveness_days: float = 0) -> tuple[str, str, str]:
+               days_since_auth=None, last_ok_at: str = "", liveness_days: float = 0,
+               probe: dict | None = None) -> tuple[str, str, str]:
     """返回 (state, reason_code, reason_text)。days_since_auth / liveness_days 是活性判定的输入。"""
     platform = str(a["platform"] or "")
     renewable = info["renewable"]
@@ -394,6 +366,10 @@ def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_ho
         return "expired", "no_credential", "账号未设置凭据，需要重新登录或导入凭据"
     if cred_state == "invalid":
         return "expired", "invalid_credential", "凭据无法解析（格式损坏），需要重新登录或更新凭据"
+    if probe and probe.get("state") == credential_probe.REVOKED:
+        # 平台原文判定被吊销：终态。不排退避、不再被巡视挑中续期（吊销后拿旧 refresh 只会更糟），
+        # 台账与面板写清真实原因与人工动作。
+        return "expired", "revoked_terminal", probe.get("reason") or "登录态已被服务端吊销（终态，不会自动重试）"
     if a["status"] == "expired":
         # CodeArts/OfficeAce 临时 access 过期可能触发误标，但库明确标 expired 时优先按已失效提醒
         return "expired", "account_status_expired", "账号当前已被标记为登录失效（expired）"
@@ -499,7 +475,8 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
     ids = [int(r["id"]) for r in rows]
     ns_map = _recent_no_sessions(now_dt, ids)
     liveness_days = effective_liveness_days()
-    last_ok_map = _last_auth_ok(ids) if liveness_days else {}
+    # 活性探针：最后成功鉴权 + 吊销 / 疑似 / 临时失败三态（台账、面板、巡检共用同一套结论）
+    probes = credential_probe.assess_many(rows, now=now_dt)
 
     items = []
     for a in rows:
@@ -532,13 +509,12 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "_client_pointer": bool(_authfile_path(cred or {})),
         }
         ns = ns_map.get(int(a["id"]))
-        # 活性：从「最近一次成功鉴权」和「凭据写入时刻」里较晚的那个算起——刚登录 / 刚换号的账号从写入时刻起算
-        last_ok_at = last_ok_map.get(int(a["id"]), "")
-        anchors = [t for t in (_parse_ts(last_ok_at) if last_ok_at else None,
-                               _parse_ts(a["credential_issued_at"]) if "credential_issued_at" in a.keys() else None) if t]
-        days_since_auth = round((now_ts - max(anchors)) / 86400, 2) if anchors else None
+        # 活性：探针按「最后一次成功鉴权」判定（吊销 / 疑似 / 临时失败），这里直接用它的结论
+        probe = probes.get(int(a["id"])) or {}
+        last_ok_at = probe.get("last_auth_ok_at") or ""
+        days_since_auth = probe.get("days_since_auth_ok")
         state, reason_code, reason_text = _state_for(a, cred, cred_state, info, ns, now_ts, threshold,
-                                                     days_since_auth, last_ok_at, liveness_days)
+                                                     days_since_auth, last_ok_at, liveness_days, probe)
 
         # 最近一次鉴权失败的真实原因（服务端吊销 / 临时失败 / 已过期 + 平台原文）：有原证时不再只说
         # 「已被标记为登录失效」。#33 / #67 那次面板上只有一句笼统文案，真话（Session has been revoked）在别家日志里。
@@ -616,6 +592,13 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             # 活性 + 送达：最近一次成功鉴权是什么时候、这个账号的凭据类告警到底发出去没有
             "last_auth_ok_at": last_ok_at or None,
             "days_since_auth_ok": days_since_auth,
+            "liveness_state": probe.get("state") or credential_probe.UNKNOWN,
+            "liveness_reason": probe.get("reason") or "",
+            "auth_failure": probe.get("evidence"),
+            "auth_failure_kind": probe.get("failure_kind") or "",
+            "retryable": bool(probe.get("retryable")),
+            "terminal": bool(probe.get("terminal")),
+            "manual_action": probe.get("manual_action") or {"action": "none", "client": "", "label": ""},
             "alert_delivery": _alert_delivery(a),
             "last_no_session_at": _iso_local(ns["started_at"]) if ns else None,
             "last_no_session_code": ns["code"] if ns else "",
@@ -630,6 +613,7 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
     for item in items:
         summary[item["state"]] += 1
     summary["liveness_stale"] = sum(1 for i in items if i["reason_code"] == "liveness_stale")
+    summary["revoked_terminal"] = sum(1 for i in items if i["reason_code"] == "revoked_terminal")
     summary["alerts_undelivered"] = sum(1 for i in items if (i["alert_delivery"] or {}).get("status") in ("skipped", "failed"))
     return {
         "ok": True,
@@ -685,34 +669,25 @@ def capability_matrix() -> dict:
 ACTION_RENEW = "credential_renew"
 
 
-def _record_action(account_id: int, ok: bool, result: str, code: str, message: str, now_dt: datetime) -> None:
-    """把一次续期尝试写进 action_records（同日同账号原地更新 attempts，遵守表唯一约束）。"""
-    from . import runlog
+def _record_action(account_id: int, ok: bool, result: str, code: str, message: str, now_dt: datetime,
+                   detail: dict | None = None) -> None:
+    """把一次续期尝试写进 action_records（同日同账号原地更新 attempts，遵守表唯一约束）。
 
-    todays = now_dt.date().isoformat()
-    stamp = now_dt.isoformat(timespec="microseconds")
-    detail = {"message": runlog.redact(str(message or ""))[:300], "ok": bool(ok),
-              "trigger": "credential_expiry_watch"}
-    detail_json = json.dumps(runlog.redact_deep(detail), ensure_ascii=False)
-    existing = db.one(
-        "SELECT id, attempts FROM action_records WHERE account_id = ? AND checkin_date = ? AND action = ? AND target = ''",
-        (int(account_id), todays, ACTION_RENEW))
-    if existing:
-        db.update("action_records", int(existing["id"]), {
-            "result": result, "code": str(code or "")[:40], "attempts": int(existing["attempts"] or 1) + 1,
-            "detail_json": detail_json, "finished_at": stamp})
-    else:
-        db.insert("action_records", {
-            "account_id": int(account_id), "checkin_date": todays, "action": ACTION_RENEW, "target": "",
-            "result": result, "gained_points": 0, "writes": 0, "attempts": 1,
-            "code": str(code or "")[:40], "detail_json": detail_json,
-            "started_at": stamp, "finished_at": stamp})
+    走 credential_service.record_renew_attempt：记录归属跟随账号属主，平台原文、失败分类与人工动作一起落库。
+    """
+    from . import credential_service
+
+    credential_service.record_renew_attempt(account_id, ok, result, code, message,
+                                            detail=detail, trigger="credential_expiry_watch", now_dt=now_dt)
 
 
 def _should_attempt(item: dict) -> bool:
     if not item["renewable"]:
         return False
     if item["refresh_expires_in_hours"] is not None and item["refresh_expires_in_hours"] <= 0:
+        return False
+    if item.get("terminal"):
+        # 已被服务端吊销（终态）：不再拿旧 refresh 去续——重试只会把整条会话族作废
         return False
     if item["state"] == "expiring_soon":
         return True
@@ -812,8 +787,12 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
                     revoked += 1
                     failed += 1
                     db.update("accounts", aid, {"renew_retry_at": None})
+                    # 台账写清真实原因：平台原文 + 失败分类 + 「去哪台客户端做什么、回来做什么」
+                    action = credential_probe.manual_action(item["platform"], credential_probe.REVOKED)
                     credential_service.record_renew_attempt(
-                        aid, False, res_result, code, msg, detail=res.get("data"),
+                        aid, False, res_result, code, msg,
+                        detail={**(res.get("data") or {}), "auth_failure": kind, "terminal": True,
+                                "retryable": False, "manual_action": action},
                         trigger="credential_expiry_watch", now_dt=now_dt)
                     runlog.warn("credential", f"凭据前瞻：续期被服务端拒绝（终态，不再自动重试）："
                                               f"账号 #{aid}（{item['alias']}）：{msg}")
@@ -822,7 +801,7 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
                             f"凭据自动续期被拒：{item['alias']}",
                             [f"{item['alias']}（{item['platform_name']}）的登录态已被服务端拒绝，不会自动重试。",
                              f"原因：{msg or '未返回原因'}",
-                             "请到平台重新登录一次后更新凭据（系统不会自动重登）。"],
+                             action["label"]],
                             "critical")
                         notifier.emit("cred_expiring", fail_msg, account_id=aid,
                                       dedup_key=f"cred_revoked|{aid}|{now_dt.date().isoformat()}")
@@ -835,7 +814,10 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
                     retry_after_dt = now_dt + timedelta(seconds=credential_service.renew_backoff_seconds(count))
                     db.update("accounts", aid, {"renew_fail_count": count,
                                                 "renew_retry_at": retry_after_dt.isoformat(timespec="seconds")})
-                    _record_action(aid, False, res_result, code, f"第 {count} 次失败：{msg}", now_dt)
+                    # 临时失败才进重试队列；台账写清这是哪一类失败（网络 / 5xx / 超时）
+                    _record_action(aid, False, res_result, code, f"第 {count} 次失败：{msg}", now_dt,
+                                   detail={"auth_failure": kind or "transient", "retryable": True,
+                                           "manual_action": {"action": "none", "client": "", "label": ""}})
                     runlog.warn("credential", f"凭据前瞻续期失败（第 {count} 次，退避至 {retry_after_dt.isoformat(timespec='seconds')}）："
                                               f"账号 #{aid}（{item['alias']}）：{msg}")
                     if count >= credential_service.RENEW_FAIL_NOTIFY_THRESHOLD or res_result == "no_session":
