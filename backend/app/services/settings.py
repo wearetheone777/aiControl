@@ -12,6 +12,8 @@ from .. import config, db, security
 
 TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_api_host", "telegram_proxy",
              "daily_report_time", "auto_backup_time",
+             # P15 自动备份：目录（留空 = 数据目录/backups）；天数与体积上限是 RANGES 里的整数键
+             "auto_backup_dir",
              # F21：企业微信应用、QQ 官方机器人、Bark 分组
              "wecom_corp_id", "wecom_agent_id", "wecom_to_user", "qq_app_id", "qq_target_type", "bark_group",
              # F104 云端同步：WebDAV 地址 / 账号，S3 兼容对象存储的端点 / 桶 / 区域 / 前缀 / Access Key，
@@ -48,6 +50,8 @@ SYNC_KEYS = frozenset({"sync_backend", "sync_url", "sync_username", "sync_last_a
 # 所以固定读写全局那一份（owner 0），不跟着当前请求的用户走。以前管理员在面板保存时写在自己名下，
 # 调度器重启后按全局读不到——多用户模式下定时自动备份重启一次就不再排期。多用户下只有管理员能改。
 GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_patrol_hours", "credential_renew_age_days",
+                         # P15：保留天数 / 总体积上限 / 备份目录也是整台设备的设置（后台调度线程要按同一份口径清理）
+                         "auto_backup_days", "auto_backup_max_mb", "auto_backup_dir",
                          # F125：续期令牌剩多少天就提前续（wb2api 的 keepalive_refresh_window，默认 7 天）
                          "credential_refresh_window_days", "workbuddy_auth_dirs",
                          "proxy_group_cooldown_minutes",
@@ -64,6 +68,8 @@ def _device_scope():
 # 整数键 → 允许的取值范围
 RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critical_days": (0, 3650),
           "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60),
+          # P15：保留天数（按备份文件名里的时间戳算）与自动备份总大小上限（MB，0 = 不限）
+          "auto_backup_days": (1, 3650), "auto_backup_max_mb": (0, 102400),
           # P1 错峰：多账号批量 / 调度签到时，账号之间随机等待 1–N 秒；0 = 关闭
           "checkin_jitter_seconds": (0, 60),
           # F16 凭据巡视：每隔几小时看一遍（0 = 关闭）、续期令牌满多少天就主动续一次
@@ -78,6 +84,11 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           "proxy_group_cooldown_minutes": (0, 7 * 1440)}
 
 DEFAULT_REPORT_TIME = "21:30"
+# P15 自动备份的默认值：改口径只改这里（备份作业与保留策略都读这几个常量）
+AUTO_BACKUP_TIME_DEFAULT = "03:30"     # 每天一次；留空 = 关闭
+AUTO_BACKUP_KEEP_DEFAULT = 14          # 最多留几份
+AUTO_BACKUP_DAYS_DEFAULT = 14          # 最多留几天
+AUTO_BACKUP_MAX_MB_DEFAULT = 2048      # 总大小上限 2 GiB；0 = 不限
 # 告警开关。一组可以管几个事件：积分过期分紧急、预警两级，但只关一起关
 EVENT_GROUPS = (
     {"key": "expire", "name": "积分将过期", "hint": "剩余天数到了紧急 / 预警阈值时提醒，同一笔只提醒一次"},
@@ -90,6 +101,8 @@ EVENT_GROUPS = (
     {"key": "gateway", "name": "网关被拦或空响应",
      "hint": "上游按请求指纹拦截（11128）或回了 200 空内容时提醒；前者会让该池冷却 10 分钟"},
     {"key": "daily_report", "name": "日报", "hint": "每天一份当天汇总；全部正常时也只有这一条"},
+    {"key": "backup", "name": "自动备份",
+     "hint": "备份成功 / 失败、备份校验不通过、清理失败或达到体积上限都会通知；没发出去会明说未送达"},
 )
 _ALL_GROUPS = [group["key"] for group in EVENT_GROUPS]
 
@@ -107,8 +120,12 @@ _DEFAULTS = {
     "expire_critical_days": lambda: config.EXPIRE_CRITICAL_DAYS,
     "cred_warn_days": lambda: 7,
     "daily_report_time": lambda: DEFAULT_REPORT_TIME,
-    "auto_backup_time": lambda: "",
-    "auto_backup_keep": lambda: 7,
+    # P15：默认每天备份一次（03:30），留空 = 关闭
+    "auto_backup_time": lambda: AUTO_BACKUP_TIME_DEFAULT,
+    "auto_backup_keep": lambda: AUTO_BACKUP_KEEP_DEFAULT,
+    "auto_backup_days": lambda: AUTO_BACKUP_DAYS_DEFAULT,
+    "auto_backup_max_mb": lambda: AUTO_BACKUP_MAX_MB_DEFAULT,
+    "auto_backup_dir": lambda: "",
     "checkin_jitter_seconds": lambda: 0,
     "credential_patrol_hours": lambda: 6,
     "credential_renew_age_days": lambda: 15,
@@ -146,6 +163,7 @@ _PATTERNS = {
     "inbound_secret": (r"^\S+$", "入站回调签名密钥不能带空格"),
     "daily_report_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "日报时间要是「HH:MM」形式"),
     "auto_backup_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "自动备份时间要是「HH:MM」形式（留空关闭）"),
+    "auto_backup_dir": (r"^[^\x00-\x1f]+$", "备份目录不能包含换行等控制字符"),
     # F21 更多渠道
     "discord_webhook": (r"^https://[0-9A-Za-z.-]+(:[0-9]{1,5})?/api/webhooks/\S+$",
                         "Discord Webhook 必须是 https://…/api/webhooks/… 形式的地址"),
@@ -286,6 +304,9 @@ def public() -> dict:
         "daily_report_time": f"{hour:02d}:{minute:02d}",
         "auto_backup_time": str(get("auto_backup_time") or ""),
         "auto_backup_keep": _safe_int(get("auto_backup_keep"), "auto_backup_keep"),
+        "auto_backup_days": _safe_int(get("auto_backup_days"), "auto_backup_days"),
+        "auto_backup_max_mb": _safe_int(get("auto_backup_max_mb"), "auto_backup_max_mb"),
+        "auto_backup_dir": str(get("auto_backup_dir") or ""),
         "checkin_jitter_seconds": _safe_int(get("checkin_jitter_seconds"), "checkin_jitter_seconds"),
         "credential_patrol_hours": _safe_int(get("credential_patrol_hours"), "credential_patrol_hours"),
         "credential_renew_age_days": _safe_int(get("credential_renew_age_days"), "credential_renew_age_days"),

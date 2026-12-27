@@ -90,6 +90,7 @@ def test_scheduler_sees_admin_saved_time_after_restart(admin):
     sched = Scheduler()
     sched.start()
     try:
+        st.update({"auto_backup_time": ""})                  # P15：默认每天 03:30，先显式关掉才是「没设置」
         assert sched._restore_auto_backup() is None          # 没设置：不挂作业
         assert admin.put("/api/notify/config", json={"auto_backup_time": "03:30"}).status_code == 200
         nxt = sched._restore_auto_backup()                   # 重启后的排期读的是同一条全局行
@@ -119,7 +120,7 @@ def test_user_cannot_change_device_settings(admin):
     assert r.status_code == 200, r.text        # 他自己的通知设置照常保存，不因为带了改不到的键而报错
     out = r.json()
     assert out["daily_report_time"] == "08:00"
-    assert out["auto_backup_time"] == "" and out["auto_backup_keep"] == 7
+    assert out["auto_backup_time"] == "03:30" and out["auto_backup_keep"] == 14   # P15 默认值：每天 03:30、留 14 份
     assert out["credential_patrol_hours"] == 6 and out["credential_renew_age_days"] == 15
     assert out["proxy_group_cooldown_minutes"] == 30
     for key in DEVICE_KEYS:

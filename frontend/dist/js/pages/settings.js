@@ -534,17 +534,20 @@ let _autoBackups = null;
 const _settingsErrs = { proxies: '', custom: '', autoBackup: '', sync: '' };
 
 function autoBackupBox() {
-  const info = _autoBackups || { files: [], keep: 7, time: '' };
+  const info = _autoBackups || { files: [], keep: 14, days: 14, max_mb: 2048, dir: '', time: '' };
   const rows = (info.files || []).map(f => `<tr>
       <td><b>${esc(f.filename)}</b></td>
       <td class="num muted">${f.size ? (f.size / 1024).toFixed(1) + ' KB' : '—'}</td>
       <td style="text-align:right"><button class="btn sm ghost" data-act="restore-auto-backup" data-arg="${esc(f.filename)}">${Icon('refresh', 12)}还原</button></td>
     </tr>`).join('');
   return `<div class="section-h"><span>定时自动备份</span></div>
-    <p class="hint">每天在这个时间用本机密钥把账号、设置与自定义平台备份到数据目录的 backups/ 里，保留最近若干份；不填时间就是关闭。自动备份只用于本机还原，换机器请用上面的口令备份。</p>
+    <p class="hint">每天在这个时间用本机密钥把账号、设置与自定义平台备份到备份目录里，按「份数 / 天数 / 总体积」三条上限先删最旧的（最新一份永远留着）；不填时间就是关闭。删之前会先校验是不是本工具生成的 v2 备份，手工放进目录的文件与历史 .db.bak-* 一律不碰。自动备份只用于本机还原，换机器请用上面的口令备份。</p>
     <div class="form-grid">
       <label class="field">每天备份时间<input id="auto-backup-time" type="time" value="${esc(info.time || '')}"></label>
-      <label class="field">保留最近几份<input id="auto-backup-keep" type="number" min="1" max="60" step="1" value="${info.keep || 7}"></label>
+      <label class="field">最多保留份数<input id="auto-backup-keep" type="number" min="1" max="60" step="1" value="${info.keep || 14}"></label>
+      <label class="field">最多保留天数<input id="auto-backup-days" type="number" min="1" max="3650" step="1" value="${info.days || 14}"></label>
+      <label class="field">总体积上限（MB）<input id="auto-backup-max-mb" type="number" min="0" max="102400" step="64" value="${info.max_mb == null ? 2048 : info.max_mb}"></label>
+      <label class="field">备份目录（留空 = 数据目录/backups）<input id="auto-backup-dir" type="text" value="${esc(info.dir || '')}" placeholder="留空用默认目录"></label>
     </div>
     <div class="form-foot" style="margin-top:8px"><span class="hint">${_settingsErrs.autoBackup
       ? '自动备份列表加载失败：' + esc(_settingsErrs.autoBackup)

@@ -1017,12 +1017,17 @@ class Scheduler:
 
     @staticmethod
     def _auto_backup_job():
-        from . import backup_service
+        """每日自动备份：备份 → 按保留策略清理 → 通知 + 审计（都在 backup_policy.run 里，失败不外抛）。"""
+        from . import backup_policy
         try:
             with db.owner_scope(None):
-                backup_service.auto_backup()
+                out = backup_policy.scheduled_run()
         except Exception:
             runlog.exception("scheduler", "定时自动备份出错；不打断调度线程，下一次 / 手动导出仍可用")
+            out = None
+        if out and out.get("ok") and not out.get("delivered"):
+            # 备份本身成了、只是通知没发出去：在运行日志里明说，别让人以为告警发出去了
+            runlog.warn("scheduler", f"自动备份已完成，但通知未送达：{out.get('problem') or ''}")
         # F104：本地备份写完后接着做云端同步（没开启就是一次空操作）；两件事分开兜底，同步失败不影响本地备份
         try:
             from . import sync_service

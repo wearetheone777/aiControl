@@ -82,17 +82,26 @@ def import_backup(request, body: dict):
 @endpoint("/api/backup/auto", methods=("GET", "POST"), admin=True)
 def auto_backups(request, body: dict):
     """GET 列出 backups/ 下的自动备份；POST 立即做一份自动备份。"""
+    from ..services import backup_policy
     if request.method == "POST":
-        try:
-            out = backup_service.auto_backup()
-        except OSError as e:
-            raise ApiError(500, f"自动备份写入失败：{e}") from None
-        return {"ok": True, "message": f"已生成自动备份 {out['filename']}（账号 {out['accounts']} 个"
-                                       + (f"，清理旧备份 {len(out['removed'])} 份" if out["removed"] else "") + "）",
-                "data": out}
+        out = backup_policy.run("manual")
+        if not out.get("ok"):
+            raise ApiError(500, f"自动备份写入失败：{out.get('error') or '未知错误'}")
+        parts = [f"已生成自动备份 {out['filename']}（账号 {out['accounts']} 个"]
+        if out["removed"]:
+            parts.append(f"，清理旧备份 {len(out['removed'])} 份")
+        if out["alerts"]:
+            parts.append(f"；清理有 {len(out['alerts'])} 个问题：{out['alerts'][0]}")
+        message = "".join(parts) + "）"
+        if not out["delivered"]:
+            message += f"；通知未送达：{out['problem']}"
+        return {"ok": True, "message": message, "data": out}
     from ..services import settings as st
+    current = backup_policy.policy()
     return {"ok": True, "data": {"files": backup_service.list_backups(),
-                                 "keep": backup_service.auto_keep(),
+                                 "keep": current["keep"], "days": current["days"],
+                                 "max_mb": current["max_mb"],
+                                 "dir": str(current["folder"]),
                                  "time": st.get("auto_backup_time") or ""}}
 
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import math
 import logging
@@ -377,7 +378,17 @@ def _validate_envelope_manifest(envelope: dict, payload: dict) -> bool:
 
 
 def _pack(payload: dict) -> bytes:
-    return zlib.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8"), 6)
+    """把 payload 压成 bytes。
+
+    大库下这一步是内存峰值所在：以前 json.dumps 先出一个整串、.encode 再复制一份 bytes。
+    改成流式写进 BytesIO（字节完全相同，只是少一份整串拷贝）。
+    """
+    buffer = io.BytesIO()
+    with io.TextIOWrapper(buffer, encoding="utf-8") as fp:
+        json.dump(payload, fp, ensure_ascii=False)
+        fp.flush()
+        data = buffer.getvalue()          # 在 wrapper 关掉之前取：关 wrapper 会连 BytesIO 一起关
+    return zlib.compress(data, 6)
 
 
 def _unpack(raw: bytes, compression) -> dict:
@@ -1349,13 +1360,25 @@ SAFETY_KEEP_MAX = 20
 
 
 def backups_dir() -> Path:
+    """自动备份目录：设置里填了就用它（支持 ~ 与相对路径），留空 = 数据目录下的 backups/。"""
     from .. import config
+    raw = str(st.get("auto_backup_dir") or "").strip()
+    if raw:
+        return Path(os.path.expanduser(raw)).expanduser()
     return Path(config.DATA_DIR) / BACKUP_DIRNAME
 
 
 def _auto_envelope() -> dict:
-    """用本机密钥加密的一份完整备份（同格式，token = security.encrypt(base64(zlib(json)))）。"""
-    from .. import config
+    """用本机密钥加密的一份完整备份（同格式，token = security.encrypt(base64(zlib(json)))）。
+
+    所有读都在一个只读快照里完成（db.read_tx）：签到 / 积分线程同时在写时，
+    不会拼出「父表有、子表缺」或行数与 manifest 对不上的半撕裂备份。
+    """
+    with db.read_tx():
+        return _auto_envelope_in_snapshot()
+
+
+def _auto_envelope_in_snapshot() -> dict:
     accounts = _account_rows()
     proxies = _proxy_rows(True)
     gateway_keys, gateway_settings = _gateway_key_rows(True), _gateway_settings_rows()
@@ -1392,7 +1415,87 @@ def _is_safety_name(name: str) -> bool:
     return name.startswith(SAFETY_PREFIX)
 
 
-def _write_auto_file(now: str | None, safety: bool = False) -> dict:
+# 本工具普通自动备份的文件名：auto-YYYYMMDD-HHMMSS(-n).json（安全快照是 auto-safety-…，不被这个正则命中）
+_OWN_BACKUP_NAME = re.compile(r"^auto-(\d{8})-(\d{6})(?:-(\d+))?\.json$")
+
+
+def is_safety_name(name: str) -> bool:
+    """还原前安全快照（auto-safety-…）：只由 prune_safety_snapshots 按份数清理，保留策略不碰。"""
+    return _is_safety_name(str(name or ""))
+
+
+def is_own_backup_name(name: str) -> bool:
+    """文件名是不是本工具生成的普通自动备份（历史 .db.bak-* / 手工放的 json 一律不是）。"""
+    name = str(name or "")
+    return bool(_OWN_BACKUP_NAME.match(name)) and not _is_safety_name(name)
+
+
+def verify_auto_backup(name: str) -> tuple[bool, str]:
+    """清理前确认这份文件确实是本工具写的 v2 自动备份：名字 + 信封格式 + 版本 + manifest 全段 sha256。
+
+    返回 (可信, 不可信的原因)。删文件不可逆，任何一项对不上都不删。
+    """
+    name = os.path.basename(str(name or ""))
+    if not is_own_backup_name(name):
+        return False, "文件名不是本工具的自动备份（auto-YYYYMMDD-HHMMSS.json）"
+    path = backups_dir() / name
+    if not path.is_file():
+        return False, "文件已不存在"
+    try:
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return False, f"读取失败：{e}"
+    if not isinstance(envelope, dict):
+        return False, "内容不是一个备份信封"
+    if envelope.get("format") != FORMAT:
+        return False, "不是 aiControl 的备份文件"
+    try:
+        version = _envelope_version(envelope)
+    except BackupError as e:
+        return False, str(e)
+    if version != VERSION:
+        return False, f"备份版本是 v{version}，只清理 v{VERSION} 格式的自动备份"
+    if envelope.get("mode") != "local_key":
+        return False, "不是本机密钥加密的自动备份"
+    if not isinstance(envelope.get("manifest"), dict):
+        return False, "缺少 manifest 清单"
+    try:
+        payload = _auto_payload(envelope)
+        _validate_envelope_manifest(envelope, payload)
+    except BackupError as e:
+        return False, f"manifest 校验失败：{e}"
+    except (OSError, ValueError, TypeError) as e:
+        return False, f"解不开：{e}"
+    return True, ""
+
+
+def _write_stream(fp, envelope: dict) -> None:
+    """把信封序列化进已打开的文件（流式写，不再先拼一个整串 —— 大库下那一步要多占一份内存）。"""
+    json.dump(envelope, fp, ensure_ascii=False)
+
+
+def _atomic_write(target: Path, envelope: dict) -> int:
+    """先写同目录临时文件再 os.replace：磁盘满 / 权限不足 / 进程被杀都不会留下半成品备份。
+
+    半成品的危害不只是占地方：它长得像一份正常备份（auto- 开头、可能 manifest 还是对的），
+    清理策略和「还原」都会把它当真。失败时把临时文件一并删掉，目录里不会多出东西。
+    """
+    tmp = target.with_name(f".{target.name}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fp:
+            _write_stream(fp, envelope)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return target.stat().st_size
+
+
+def write_auto_backup(now: str | None = None, safety: bool = False) -> dict:
+    """写一份自动备份（原子落盘），不负责清理；保留策略见 backup_policy.prune。"""
     folder = backups_dir()
     folder.mkdir(parents=True, exist_ok=True)
     stamp = _backup_stamp(now)
@@ -1405,13 +1508,13 @@ def _write_auto_file(now: str | None, safety: bool = False) -> dict:
             n += 1
     target = folder / name
     envelope = _auto_envelope()
-    target.write_text(json.dumps(envelope, ensure_ascii=False), encoding="utf-8")
-    return {"filename": name, "path": str(target), "size": target.stat().st_size, "envelope": envelope}
+    size = _atomic_write(target, envelope)
+    return {"filename": name, "path": str(target), "size": size, "envelope": envelope}
 
 
 def auto_backup(now: str | None = None) -> dict:
     """写一份自动备份到 backups/，并按保留份数 / 总大小清理普通自动备份（安全快照不清理）。"""
-    info = _write_auto_file(now, safety=False)
+    info = write_auto_backup(now, safety=False)
     removed = prune_backups(auto_keep(), AUTO_TOTAL_BYTES_MAX)
     return {"filename": info["filename"], "path": info["path"], "size": info["size"],
             "accounts": info["envelope"]["summary"]["accounts"], "removed": removed}
@@ -1419,7 +1522,7 @@ def auto_backup(now: str | None = None) -> dict:
 
 def _write_safety_snapshot(now: str | None = None) -> dict:
     """replace 还原清表前写一份 auto-safety- 前缀的本机密钥快照；不参与自动备份清理，可当回退点。"""
-    info = _write_auto_file(now, safety=True)
+    info = write_auto_backup(now, safety=True)
     removed = prune_backups(auto_keep(), AUTO_TOTAL_BYTES_MAX)
     return {"filename": info["filename"], "path": info["path"], "size": info["size"], "removed": removed}
 
@@ -1451,45 +1554,15 @@ def auto_keep() -> int:
 
 
 def prune_backups(keep: int, max_bytes: int | None = None) -> list[str]:
-    """只保留最近 keep 份普通自动备份（不含 auto-safety-* 安全快照），并限制总大小。
+    """（保留旧签名）按份数 / 总体积清理普通自动备份，实际清理统一走 backup_policy.prune。
 
-    - 安全快照（还原前回退点）永远不删，也不计入自动备份份数；
-    - max_bytes 缺省取模块常量 AUTO_TOTAL_BYTES_MAX（调用时读取，便于测试覆盖）；传 0 表示不限大小；
-      超过上限时从最旧的普通自动备份开始删，keep >= 1 时至少保留最新 1 份；
-    - 手动放进来的其它文件不动。
+    统一入口的意义：每条清理路径都过「是不是本工具生成的 v2 备份」校验，并留下清理失败 /
+    校验失败的记录；max_bytes 缺省取模块常量 AUTO_TOTAL_BYTES_MAX，传 0 表示不限大小。
     """
-    folder = backups_dir()
-    if not folder.is_dir():
-        return []
-    files = sorted((p for p in folder.glob("auto-*.json") if p.is_file() and not _is_safety_name(p.name)),
-                   key=lambda p: p.name, reverse=True)
-    removed = []
-    for old in files[max(keep, 0):]:
-        try:
-            old.unlink()
-            removed.append(old.name)
-        except OSError:
-            pass
-    remaining = [p for p in files[:max(keep, 0)] if p.exists()]
-    if max_bytes is None:
-        max_bytes = AUTO_TOTAL_BYTES_MAX
-    if max_bytes and max_bytes > 0 and keep >= 1:
-        sizes = {}
-        for p in remaining:
-            try:
-                sizes[p.name] = p.stat().st_size
-            except OSError:
-                sizes[p.name] = 0
-        total = sum(sizes.values())
-        while total > max_bytes and len(remaining) > 1:
-            oldest = remaining.pop()
-            try:
-                oldest.unlink()
-                removed.append(oldest.name)
-            except OSError:
-                pass
-            total -= sizes.get(oldest.name, 0)
-    return removed
+    from . import backup_policy
+    limits = {"keep": max(1, int(keep)), "days": None,
+              "max_bytes": AUTO_TOTAL_BYTES_MAX if max_bytes is None else int(max_bytes)}
+    return backup_policy.prune(limits=limits)["removed"]
 
 
 def list_backups() -> list[dict]:

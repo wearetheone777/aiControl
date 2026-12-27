@@ -195,7 +195,7 @@ def cleanup() -> dict:
     """
     from ..channels import evidence
     from ..gateway import usage
-    from . import backup_service, credit_service
+    from . import backup_policy, backup_service, credit_service
 
     before = storage()["total_bytes"]
     removed = {
@@ -203,7 +203,8 @@ def cleanup() -> dict:
         "screenshots": int(evidence.prune() or 0),
         "gateway_usage": int(usage.prune() or 0),
         "balance_samples": int(credit_service.prune_samples() or 0),
-        "auto_backups": len(backup_service.prune_backups(backup_service.auto_keep())),
+        # 自动备份的保留策略（份数 / 天数 / 总量 + v2 校验）统一由 backup_policy.prune 决定
+        "auto_backups": len(backup_policy.prune()["removed"]),
     }
     after = storage()["total_bytes"]
     freed = max(0, before - after)

@@ -75,11 +75,13 @@ def test_cleanup_prunes_expired_data_and_keeps_fresh(monkeypatch, tmp_path):
     today_dir.mkdir(parents=True)
     (today_dir / "new.png").write_bytes(b"n" * 10)
 
-    # 旧自动备份 / 新自动备份 / 手动文件（保留 1 份，只删 auto-*）
+    # 旧自动备份 / 新自动备份 / 手动文件（保留 1 份，只删本工具生成的 v2 备份）
+    # P15：清理前要校验「名字 + v2 信封 + manifest」，所以这里写两份真的自动备份，不再塞任意文本
     backups = data / "backups"
     backups.mkdir()
-    (backups / "auto-2020-01-01.json").write_text("old", encoding="utf-8")
-    (backups / "auto-2026-12-18.json").write_text("new", encoding="utf-8")
+    from app.services import backup_service
+    backup_service.write_auto_backup("2020-01-01T03:00:00")
+    backup_service.write_auto_backup("2026-12-18T03:00:00")
     (backups / "manual-keep.json").write_text("manual", encoding="utf-8")
     settings_service.update({"auto_backup_keep": 1})
 
@@ -97,8 +99,8 @@ def test_cleanup_prunes_expired_data_and_keeps_fresh(monkeypatch, tmp_path):
     assert out["ok"] is True and "清理完成" in out["message"]
     removed = out["data"]["removed"]
     assert removed["screenshots"] == 1 and not old_dir.exists() and today_dir.exists()
-    assert removed["auto_backups"] == 1 and not (backups / "auto-2020-01-01.json").exists()
-    assert (backups / "auto-2026-12-18.json").exists() and (backups / "manual-keep.json").exists()
+    assert removed["auto_backups"] == 1 and not (backups / "auto-20200101-030000.json").exists()
+    assert (backups / "auto-20261218-030000.json").exists() and (backups / "manual-keep.json").exists()
     assert removed["gateway_usage"] == 1
     assert db.scalar("SELECT COUNT(*) FROM gateway_usage WHERE model = 'old'") == 0
     assert db.scalar("SELECT COUNT(*) FROM gateway_usage WHERE model = 'new'") == 1

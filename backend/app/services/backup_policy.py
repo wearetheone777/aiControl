@@ -1,0 +1,268 @@
+"""P15 自动备份：保留策略 + 可观测作业。
+
+这里放三件事，口径都只有一处：
+
+1. 计划：默认**每天一次**（settings.AUTO_BACKUP_TIME_DEFAULT = 03:30），时间点、开关（时间留空 = 关）、
+   目录（AUTO_BACKUP_DIR，留空 = 数据目录/backups）都是设置项。作业由既有调度器 task_service 挂，
+   不引入新队列 / 新依赖。
+2. 保留：三条上限同时生效，先删最旧——
+     · 份数 AUTO_BACKUP_KEEP（默认 14）、
+     · 天数 AUTO_BACKUP_DAYS（默认 14，按文件名里的 UTC 时间戳算）、
+     · 总体积 AUTO_BACKUP_MAX_MB（默认 2048 = 2 GiB，0 = 不限）。
+   最新一份永远留着（删到只剩它为止）。
+3. 安全：删任何一个文件之前先 backup_service.verify_auto_backup 校验「名字 + v2 信封 + manifest 全段
+   sha256」；对不上的**不删**并告警。历史 .db.bak-* 与手工放进目录的文件连名单都进不去。
+
+可观测：备份成功 / 失败、manifest 校验失败、清理失败、达到体积上限仍未清干净，全部写审计（auth.audit）
+并走既有通知通道（notifier.emit_verified）；通道不可用时结果里 delivered=False，problem 明说「通道不可用、
+未送达」，不假装发过。
+"""
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime
+from pathlib import Path
+
+from .. import db
+from . import backup_service, runlog
+from . import settings as st
+
+# 文件名 → 时间戳（与 backup_service._backup_stamp 对应：UTC 时间，定宽所以字典序就是时间序）
+_STAMP_FORMAT = "%Y%m%d%H%M%S"
+
+
+def _int(value, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = int(default)
+    return max(low, min(number, high))
+
+
+def policy() -> dict:
+    """当前的保留策略（设置里没有 / 写坏了都回落到模块默认值）。"""
+    keep = _int(st.get("auto_backup_keep"), st.AUTO_BACKUP_KEEP_DEFAULT, 1, 3650)
+    days = _int(st.get("auto_backup_days"), st.AUTO_BACKUP_DAYS_DEFAULT, 1, 3650)
+    max_mb = _int(st.get("auto_backup_max_mb"), st.AUTO_BACKUP_MAX_MB_DEFAULT, 0, 102400)
+    return {"keep": keep, "days": days, "max_mb": max_mb, "max_bytes": max_mb * 1024 * 1024,
+            "folder": backup_service.backups_dir(), "time": st.auto_backup_time()}
+
+
+def _parse_now(now=None) -> datetime:
+    if isinstance(now, datetime):
+        return now.replace(tzinfo=None)
+    text = str(now or db.now()).strip().replace("T", " ")
+    for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, pattern)
+        except ValueError:
+            continue
+    return datetime.now()
+
+
+def _stamp_of(name: str) -> datetime | None:
+    import re
+    m = re.match(r"^auto-(\d{8})-(\d{6})", name)
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1) + m.group(2), _STAMP_FORMAT)
+    except ValueError:
+        return None
+
+
+def _own_files(folder: Path) -> list[dict]:
+    """目录里属于本工具的普通自动备份（安全快照、手工放的文件、历史 .db.bak-* 一律不算）。"""
+    out = []
+    if not folder.is_dir():
+        return out
+    for path in folder.iterdir():
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            continue
+        if backup_service.is_safety_name(path.name) or not backup_service.is_own_backup_name(path.name):
+            continue
+        at = _stamp_of(path.name)
+        if at is None:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        out.append({"name": path.name, "size": size, "at": at})
+    out.sort(key=lambda item: item["name"])
+    return out
+
+
+def _limits(limits: dict | None = None) -> tuple[int, int | None, int]:
+    current = policy()
+    keep, days, max_bytes = current["keep"], current["days"], current["max_bytes"]
+    if limits:
+        if limits.get("keep") is not None:
+            keep = max(1, int(limits["keep"]))
+        if "days" in limits:
+            days = None if limits["days"] is None else int(limits["days"])
+        if limits.get("max_bytes") is not None:
+            max_bytes = int(limits["max_bytes"])
+    return keep, days, max_bytes
+
+
+def prune(now=None, limits: dict | None = None) -> dict:
+    """按份数 / 天数 / 总体积清理本工具的自动备份：从最旧开始，删前逐个校验，最新一份永远留着。
+
+    limits 可覆盖策略（{"keep": int, "days": int | None, "max_bytes": int}），只给测试与旧接口用。
+    返回 {removed, skipped, alerts, bytes_before, bytes_after, count_before, count_after, ...}；
+    调用方（run）负责把 alerts / skipped 写成通知与审计。
+    """
+    folder = Path(policy()["folder"])
+    keep, days, max_bytes = _limits(limits)
+    entries = _own_files(folder)
+    total = sum(item["size"] for item in entries)
+    result = {"folder": str(folder), "keep": keep, "days": days, "max_bytes": max_bytes,
+              "removed": [], "skipped": [], "alerts": [],
+              "bytes_before": total, "bytes_after": total,
+              "count_before": len(entries), "count_after": len(entries)}
+    if not entries:
+        return result
+    now_dt = _parse_now(now)
+    remaining = list(entries)                     # 最旧 → 最新
+    doomed = []
+    while remaining:
+        oldest = remaining[0]
+        over_count = len(remaining) > keep
+        over_age = days is not None and (now_dt - oldest["at"]).days > days
+        over_size = max_bytes > 0 and total > max_bytes
+        if not (over_count or over_age or over_size):
+            break
+        if len(remaining) <= 1:                   # 只剩最新一份：不再删，超体积的情况在下面报出来
+            break
+        doomed.append(oldest)
+        remaining.pop(0)
+        total -= oldest["size"]
+    for item in doomed:
+        ok, why = backup_service.verify_auto_backup(item["name"])
+        if not ok:
+            result["skipped"].append({"filename": item["name"], "reason": why})
+            result["alerts"].append(f"校验不通过，未删除 {item['name']}：{why}")
+            continue
+        try:
+            (folder / item["name"]).unlink()
+        except OSError as e:
+            result["skipped"].append({"filename": item["name"], "reason": f"删除失败：{e}"})
+            result["alerts"].append(f"清理失败，{item['name']} 删不掉：{e}")
+            continue
+        result["removed"].append(item["name"])
+    after = _own_files(folder)
+    result["count_after"] = len(after)
+    result["bytes_after"] = sum(item["size"] for item in after)
+    if max_bytes > 0 and result["bytes_after"] > max_bytes:
+        result["alerts"].append(f"达到体积上限仍未清理：剩 {_mb(result['bytes_after'])} MB > 上限 "
+                                 f"{_mb(max_bytes)} MB（可删的已删完或校验不通过，最新一份不删）")
+    return result
+
+
+def _mb(size: int) -> str:
+    return f"{size / 1024 / 1024:.1f}"
+
+
+def _deliver(level: str, title: str, lines: list[str], dedup_key: str | None) -> dict:
+    """走既有通知通道并核实送达；没发出去就把原因写清楚（不假装发过）。"""
+    from . import notifier
+    try:
+        result = notifier.emit_verified("backup", notifier.message(title, lines, level), dedup_key=dedup_key)
+    except Exception as e:                       # 通知层自己出错也不能让备份结果丢
+        runlog.warn("backup", f"备份通知发送出错：{type(e).__name__}: {e}")
+        return {"delivered": False, "notify": "error",
+                "problem": f"通道不可用、未送达：通知发送出错（{type(e).__name__}: {e}）"}
+    if result.get("delivered"):
+        return {"delivered": True, "notify": str(result.get("status") or "sent"), "problem": ""}
+    problem = "通道不可用、未送达：" + (str(result.get("problem") or "没有可用的通知渠道"))
+    return {"delivered": False, "notify": str(result.get("status") or "unknown"), "problem": problem}
+
+
+def _audit(action: str, result: dict) -> bool:
+    """写一条审计（动作 + 结论字段）。审计写不进去只告警，不影响已经落盘的备份。"""
+    from . import auth
+    detail = {"trigger": result.get("trigger"), "ok": bool(result.get("ok")),
+              "filename": result.get("filename") or "", "size": int(result.get("size") or 0),
+              "removed": len(result.get("removed") or []), "skipped": len(result.get("skipped") or []),
+              "delivered": bool(result.get("delivered")),
+              "problem": str(result.get("problem") or "")[:60],
+              "error": str(result.get("error") or "")[:60],
+              "folder": str(result.get("folder") or "")}
+    try:
+        auth.audit(action, json.dumps(detail, ensure_ascii=False))
+    except Exception as e:
+        runlog.warn("backup", f"审计写入失败（{action}）：{type(e).__name__}: {e}")
+        return False
+    return True
+
+
+def run(trigger: str = "scheduled", now=None) -> dict:
+    """做一次自动备份 + 按策略清理，并把结果通知出去、写进审计。调度器与面板「立即备份」都走这里。"""
+    current = policy()
+    folder = Path(current["folder"])
+    result = {"trigger": trigger, "ok": False, "filename": "", "path": "", "size": 0, "accounts": 0,
+              "history_total": 0, "removed": [], "skipped": [], "alerts": [], "error": "",
+              "delivered": False, "problem": "", "notify": "unknown", "audit": False,
+              "folder": str(folder), "keep": current["keep"], "days": current["days"],
+              "max_mb": current["max_mb"], "bytes_after": 0, "count_after": 0}
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        info = backup_service.write_auto_backup(now)
+    except Exception as e:
+        reason = runlog.redact(f"{type(e).__name__}: {e}")
+        result["error"] = reason
+        result["alerts"].append(f"自动备份失败：{reason}")
+        result.update(_deliver("critical", "自动备份失败",
+                               [f"目录：{folder}", f"原因：{reason}",
+                                "这次没有生成新备份（也不会留下半成品文件），上一份可用的自动备份还在；"
+                                "请检查磁盘空间、目录权限或备份目录设置"], ""))
+        result["audit"] = _audit("backup.auto.failed", result)
+        runlog.warn("backup", f"自动备份失败：{reason}")
+        return result
+    summary = info["envelope"].get("summary") or {}
+    result.update(ok=True, filename=info["filename"], path=info["path"], size=int(info["size"]),
+                  accounts=int(summary.get("accounts") or 0),
+                  history_total=int(summary.get("history_total") or 0))
+    pruned = prune(now)
+    result.update(removed=pruned["removed"], skipped=pruned["skipped"],
+                  bytes_after=pruned["bytes_after"], count_after=pruned["count_after"])
+    result["alerts"].extend(pruned["alerts"])
+    day = _parse_now(now).strftime("%Y%m%d")
+    lines = [f"{result['filename']}（{_mb(result['size'])} MB）：账号 {result['accounts']} 个、"
+             f"历史记录 {result['history_total']} 条",
+             (f"清理旧备份 {len(result['removed'])} 份" if result["removed"] else "没有到期的旧备份"),
+             f"当前 {result['count_after']} 份、{_mb(result['bytes_after'])} MB；"
+             f"保留 {result['keep']} 份 / {result['days']} 天 / "
+             + (f"≤ {result['max_mb']} MB" if result["max_mb"] else "不限体积"),
+             f"目录：{folder}"]
+    if result["alerts"]:
+        lines.extend(result["alerts"][:3])
+        result.update(_deliver("warn", "自动备份完成，但清理有需要处理的问题", lines,
+                               f"backup:cleanup:{day}"))
+        runlog.warn("backup", f"自动备份完成但清理有问题：{'；'.join(result['alerts'][:2])}")
+    else:
+        result.update(_deliver("info", "自动备份完成", lines, f"backup:ok:{day}"))
+    if not result["delivered"]:
+        # 通知没发出去本身就是一条要人处理的问题：写进 alerts，面板「立即备份」的提示里也会带出来
+        result["alerts"].append(f"备份结果通知{result['problem']}")
+    # 一次运行只写一条审计：动作按最终结论定（有清理问题 / 未送达都算 warn）
+    result["audit"] = _audit("backup.auto.warn" if (result["alerts"] or result["skipped"]) else "backup.auto.ok",
+                             result)
+    return result
+
+
+def scheduled_run() -> dict:
+    """调度器每日作业的入口（异常不外抛，避免打断调度线程）。"""
+    started = time.monotonic()
+    try:
+        out = run("scheduled")
+    except Exception as e:                       # 兜底：run 自己已经处理了绝大部分失败
+        runlog.exception("backup", f"定时自动备份整体失败：{type(e).__name__}: {e}")
+        return {"ok": False, "error": f"{type(e).__name__}: {e}", "trigger": "scheduled"}
+    out["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+    return out

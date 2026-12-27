@@ -574,12 +574,18 @@ const ACT = {
   }),
   'save-auto-backup': el => withLoading(el, async () => {
     const time = (document.getElementById('auto-backup-time')?.value || '').trim();
-    const keepRaw = document.getElementById('auto-backup-keep')?.value;
-    const keep = parseInt(keepRaw, 10);
+    const keep = parseInt(document.getElementById('auto-backup-keep')?.value, 10);
+    const days = parseInt(document.getElementById('auto-backup-days')?.value, 10);
+    const maxMbRaw = (document.getElementById('auto-backup-max-mb')?.value || '').trim();
+    const maxMb = maxMbRaw === '' ? 2048 : parseInt(maxMbRaw, 10);
+    const dir = (document.getElementById('auto-backup-dir')?.value || '').trim();
     if (!Number.isInteger(keep) || keep < 1 || keep > 60) return toast('保留份数要在 1–60 之间', 'err');
+    if (!Number.isInteger(days) || days < 1 || days > 3650) return toast('保留天数要在 1–3650 之间', 'err');
+    if (!Number.isInteger(maxMb) || maxMb < 0 || maxMb > 102400) return toast('体积上限填 0–102400 之间的整数（0 = 不限）', 'err');
     try {
-      await API.saveNotifyConfig({ auto_backup_time: time, auto_backup_keep: keep });
-      toast(time ? `已开启：每天 ${time} 自动备份，保留 ${keep} 份` : '已关闭定时自动备份');
+      await API.saveNotifyConfig({ auto_backup_time: time, auto_backup_keep: keep,
+                                   auto_backup_days: days, auto_backup_max_mb: maxMb, auto_backup_dir: dir });
+      toast(time ? '已开启定时自动备份' : '已关闭定时自动备份');
       await render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),

@@ -222,9 +222,10 @@ def _notify(checks: list[dict]) -> None:
 def _backups(checks: list[dict]) -> None:
     """自动备份（P14）：是否开启、最近一份多大 / 多久前、目录里有多少份。只读目录，不触发备份。"""
     try:
-        from . import backup_service, settings as st
+        from . import backup_policy, backup_service, settings as st
         when = st.auto_backup_time()
         files = backup_service.list_backups()
+        current = backup_policy.policy()
     except Exception as e:
         checks.append(_item("backup", "warn", "自动备份", f"备份目录读取失败：{type(e).__name__}: {e}", ""))
         return
@@ -235,8 +236,10 @@ def _backups(checks: list[dict]) -> None:
         return
     folder = backup_service.backups_dir()
     size = sum(f["size"] for f in files)
+    limit = f"≤ {current['max_mb']} MB" if current["max_mb"] else "不限体积"
     checks.append(_item("backup", "ok", "自动备份",
-                        f"每天 {when[0]:02d}:{when[1]:02d} 自动备份，保留最近 {backup_service.auto_keep()} 份；"
+                        f"每天 {when[0]:02d}:{when[1]:02d} 自动备份，保留最近 {current['keep']} 份 / "
+                        f"{current['days']} 天 / 总体积 {limit}；"
                         f"当前 {len(files)} 份，{size / 1024:.0f} KB（目录 {folder}）", ""))
 
 

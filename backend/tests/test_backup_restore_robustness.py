@@ -98,7 +98,7 @@ def test_import_skips_invalid_settings(client):
     # 坏值没有污染库 / 也没有把读取接口打挂
     assert settings.get("smtp_port") == config.SMTP_PORT
     assert settings.get("expire_warn_days") == config.EXPIRE_WARN_DAYS
-    assert settings.get("auto_backup_keep") == 7
+    assert settings.get("auto_backup_keep") == 14         # P15：默认保留份数 7 → 14
     # 合法值保留
     assert settings.get("cred_warn_days") == 5
     assert client.get("/api/notify/config").status_code == 200
@@ -117,5 +117,5 @@ def test_settings_public_tolerates_dirty_numeric(client):
     assert r.status_code == 200, f"脏数据不该打挂配置读取，实际 {r.status_code}: {r.text}"
     pub = settings.public()
     assert pub["smtp_port"] == config.SMTP_PORT
-    assert pub["auto_backup_keep"] == 7
+    assert pub["auto_backup_keep"] == 14                  # P15：默认保留份数 7 → 14
     assert pub["credential_patrol_hours"] in (0, 6)

@@ -1735,6 +1735,27 @@ def tx():
     c.commit()
 
 
+@contextmanager
+def read_tx():
+    """只读快照事务：BEGIN（DEFERRED）之后所有 SELECT 都来自同一时刻的库，结束时回滚收尾。
+
+    备份要在一份快照里把十几张表读完：不加这个，边写边读（签到线程正在写 point_ledgers）会拼出
+    互相矛盾的一包数据（父表有、子表缺，或行数与 manifest 对不上）。只读，绝不提交。
+    """
+    c = conn()
+    started = not c.in_transaction
+    if started:
+        c.execute("BEGIN")
+    try:
+        yield c
+    finally:
+        if started:
+            try:
+                c.rollback()
+            except sqlite3.ProgrammingError:      # 连接已关闭 / 事务已被别处结束
+                pass
+
+
 def _exec(sql: str, params: tuple):
     sql, params = _scope_sql(sql, params)
     return conn().execute(sql, params)

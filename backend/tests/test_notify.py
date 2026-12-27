@@ -576,7 +576,7 @@ def test_notify_settings_roundtrip():
     assert out["daily_report_time"] == "09:05" and out["cred_warn_days"] == 14
     assert out["events"] == {"expire": False, "checkin_failed": False, "no_session": True, "restricted": False,
                              "cred_expiring": False, "cred_patrol_failed": False, "gateway": False,
-                             "daily_report": True}
+                             "daily_report": True, "backup": False}
     channels = {c["key"]: c for c in notifier.channel_settings()}
     assert all(channels[k]["configured"] for k in
                ("wecom", "dingtalk", "pushplus", "serverchan", "bark", "telegram", "webhook"))
@@ -624,7 +624,7 @@ def test_notify_config_and_test_api(client, wire):
     assert cfg["events"]["daily_report"] is True and cfg["daily_report_time"] == "21:30"
     assert [g["key"] for g in cfg["event_groups"]] == ["expire", "checkin_failed", "no_session", "restricted",
                                                        "cred_expiring", "cred_patrol_failed", "gateway",
-                                                       "daily_report"]
+                                                       "daily_report", "backup"]
     saved = client.put("/api/notify/config", json={"webhook_url": "https://hooks.example.com/aic", "webhook_token": "s3cret"})
     assert saved.status_code == 200 and "s3cret" not in saved.text
     assert next(c for c in saved.json()["channels"] if c["key"] == "webhook")["configured"] is True
@@ -680,12 +680,12 @@ def test_report_api_without_channels(client):
 def test_report_job_follows_settings(client):
     def jobs():
         return {j["id"]: j["next_run"] for j in client.get("/api/tasks/jobs/now").json()["jobs"]}
-    # F16 起还有常驻的凭据巡视作业，另有每日凭据到期前瞻作业；这里只关心日报作业跟着设置走
-    assert list(jobs()) == ["cred_patrol", "credential_watch", "report"] and "T21:30:00" in jobs()["report"]
+    # F16 起还有常驻的凭据巡视作业，另有每日凭据到期前瞻作业；P15 起默认还有每日自动备份作业。这里只关心日报作业跟着设置走
+    assert list(jobs()) == ["auto_backup", "cred_patrol", "credential_watch", "report"] and "T21:30:00" in jobs()["report"]
     assert client.put("/api/notify/config", json={"daily_report_time": "9:5"}).json()["daily_report_time"] == "09:05"
     assert "T09:05:00" in jobs()["report"]
     client.put("/api/notify/config", json={"notify_events": ["expire"]})
-    assert list(jobs()) == ["cred_patrol", "credential_watch"]   # 日报作业撤了，巡视与到期前瞻作业还在
+    assert list(jobs()) == ["auto_backup", "cred_patrol", "credential_watch"]   # 日报作业撤了，巡视、到期前瞻与自动备份还在
 
 
 def test_old_expire_fields_are_kept_in_expire_check_response(client, hook):

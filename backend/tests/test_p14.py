@@ -165,7 +165,7 @@ def test_auto_backup_api_run_and_list(client):
     assert run["ok"] and run["data"]["filename"].startswith("auto-")
     listing = client.get("/api/backup/auto").json()
     assert listing["ok"] and len(listing["data"]["files"]) == 1
-    assert listing["data"]["keep"] == 7
+    assert listing["data"]["keep"] == 14          # P15：默认保留 14 份（原来 7 份）
     # 还原接口：把账号删掉再还原回来
     with db.tx() as c:
         c.execute("DELETE FROM point_ledgers")
@@ -194,6 +194,8 @@ def test_auto_backup_job_is_scheduled_only_when_enabled(tmp_path, monkeypatch):
 
 
 def test_doctor_reports_backup_state(client):
+    # P15：默认就是每天 03:30（不再是「默认关闭」），所以先显式关掉才能看到「未开启」
+    st.update({"auto_backup_time": ""})
     report = doctor.run(include_host=False)
     item = next(c for c in report["checks"] if c["key"] == "backup")
     assert item["level"] == "warn" and "未开启" in item["message"]

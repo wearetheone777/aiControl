@@ -436,7 +436,9 @@ def test_sync_api_end_to_end(client, dav):
 # ---------------------------------------------------------------- 定时作业
 def test_scheduler_job_uploads_right_after_the_local_backup(monkeypatch):
     calls = []
-    monkeypatch.setattr(backup_service, "auto_backup", lambda: calls.append("backup"))
+    # P15：定时作业走 backup_policy.run（备份 + 保留策略 + 通知/审计），这里只关心「备份完接着同步」
+    from app.services import backup_policy
+    monkeypatch.setattr(backup_policy, "scheduled_run", lambda: calls.append("backup") or {"ok": True, "delivered": True})
     monkeypatch.setattr(sync_service, "upload", lambda: calls.append("sync"))
     ts.Scheduler._auto_backup_job()
     assert calls == ["backup"]                                  # 没开启：只做本地备份
