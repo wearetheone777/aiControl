@@ -9,7 +9,7 @@ from ..adapters import authfail
 from ..adapters.base import AdapterResult
 from ..adapters.credentials import (OWNER_AICONTROL, OWNER_EXTERNAL, days_left, jwt_exp,
                                     session_owner_markers, session_owner_of, timestamp)
-from . import channel_service, checkin_service as cs
+from . import channel_service, checkin_service as cs, session_source
 
 #: 续期 / 鉴权失败原证在 action_records 里的动作名（凭据面板从这里读「真实原因」）
 RENEW_ACTION = "credential_renew"
@@ -28,6 +28,10 @@ def credential_fields(credential: str, default_owner: str | None = None) -> dict
     default_owner 给定时按来源把凭据标成 session_owner（白名单）：aiControl 自己登录 /
     扫码拿到的会话标 aiControl；外部导入（客户端 / wb2api / 手动粘贴 / 备份还原）标 external。
     没有 source 的调用（续期合并、昵称等字段修补）保持原样，不覆盖已有所有权。
+
+    凭据来源类型（session_source）只盖有把握的两种：本项目登录拿到的一定是 local，带外部指针
+    （authFile / externalSession）的一定是 external；粘贴进来的快照不臆断，读取时按平台策略判
+    （见 session_source.source_kind）。
     """
     if not credential:
         return {"credential_ref": ""}
@@ -41,8 +45,16 @@ def credential_fields(credential: str, default_owner: str | None = None) -> dict
             markers = any(source.get(key) for source in (parsed, auth)
                           for key in ("externalSession", "authFile"))
             owner = OWNER_EXTERNAL if (default_owner == OWNER_EXTERNAL or markers) else OWNER_AICONTROL
+            changed = False
             if str(parsed.get("session_owner") or "").strip() != owner:
                 parsed["session_owner"] = owner
+                changed = True
+            kind = (session_source.EXTERNAL if markers
+                    else (session_source.LOCAL if default_owner == OWNER_AICONTROL else ""))
+            if kind and str(parsed.get(session_source.SOURCE_KEY) or "") != kind:
+                parsed[session_source.SOURCE_KEY] = kind
+                changed = True
+            if changed:
                 credential = json.dumps(parsed, ensure_ascii=False)
     return {"credential_ref": security.encrypt(credential), "credential_issued_at": db.now()}
 
@@ -101,10 +113,12 @@ def probe_account(account_id: int) -> dict:
 
 
 def refresh_account(account_id: int) -> dict:
-    """手动续期：用 refreshToken 换新 accessToken，新凭据写回账号。
+    """手动续期（唯一入口）：用 refreshToken 换新 accessToken，新凭据写回账号。
 
-    续期归属不在 aiControl 时直接拒绝：客户端正登录着同一份会话 / 凭据与客户端快照同一条会话 /
-    从外部工具收编的共享会话，轮换都会把另一边的会话顶掉。
+    按凭据来源类型走：只读来源（external / import）在类型层面就没有 refresh——这里直接拒绝、不构造适配器、
+    不发任何请求；本项目自己的会话（local）才交给 LocalSource.refresh。续期归属不在 aiControl 时同样拒绝：
+    客户端正登录着同一份会话 / 凭据与客户端快照同一条会话 / 从外部工具收编的共享会话，轮换都会把
+    另一边的会话顶掉。
     """
     if not cs.get_account(account_id):
         raise LookupError(account_id)
@@ -115,7 +129,8 @@ def refresh_account(account_id: int) -> dict:
         a = cs.get_account(account_id)
         if not a:
             raise LookupError(account_id)
-        if a["credential_ref"] and not channel_service.refresh_allowed_for(a):
+        source = session_source.for_account(a)
+        if a["credential_ref"] and (not source.can_refresh or not channel_service.refresh_allowed_for(a)):
             if (session_owner_markers(_load(a) or {}) or {}).get("authFile"):
                 # 客户端托管的 authFile 指针：点了也不真发 refresh，明确告诉用户该去客户端续、我们只同步
                 return _public(AdapterResult(
@@ -127,18 +142,26 @@ def refresh_account(account_id: int) -> dict:
                    else "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话")
             return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
                                          message=f"这份登录会话不归 aiControl 续期（{why}），已跳过"))
-        adapter = _adapter(a)
-        action = getattr(adapter, "refresh", None)
-        res = action() if action else AdapterResult(
-            result="no_entry", message=f"{adapter.platform_name} 不支持自动续期，请在客户端重新登录后更新凭据")
-        _keep(a, res)
-        _mark(a, res)
-        if res.result != "ok" and res.detail.get("auth_failure"):
-            # 平台拒绝 / 临时失败的原文落一条续期记录：凭据面板显示「真实原因」靠它，不再只剩一句笼统文案。
-            # 没有明确分类的失败不落，沿用巡视自己的计数；记录归属由 record_renew_attempt 跟随账号属主
-            record_renew_attempt(a["id"], False, res.result, res.code, res.message,
-                                 detail={k: v for k, v in res.detail.items() if k != "credential_update"})
-        return _public(res)
+        return source.refresh(account_id)
+
+
+def _refresh_owned(account_id: int) -> dict:
+    """LocalSource.refresh 的落地实现：调用方（refresh_account）已经持有账号锁、校验过来源与归属。"""
+    a = cs.get_account(account_id)
+    if not a:
+        raise LookupError(account_id)
+    adapter = _adapter(a)
+    action = getattr(adapter, "refresh", None)
+    res = action() if action else AdapterResult(
+        result="no_entry", message=f"{adapter.platform_name} 不支持自动续期，请在客户端重新登录后更新凭据")
+    _keep(a, res)
+    _mark(a, res)
+    if res.result != "ok" and res.detail.get("auth_failure"):
+        # 平台拒绝 / 临时失败的原文落一条续期记录：凭据面板显示「真实原因」靠它，不再只剩一句笼统文案。
+        # 没有明确分类的失败不落，沿用巡视自己的计数；记录归属由 record_renew_attempt 跟随账号属主
+        record_renew_attempt(a["id"], False, res.result, res.code, res.message,
+                             detail={k: v for k, v in res.detail.items() if k != "credential_update"})
+    return _public(res)
 
 
 def access_token_expired(cred: dict | None, now=None) -> bool:

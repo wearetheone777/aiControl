@@ -100,7 +100,7 @@ def test_duplicate_login_replaces_existing_uid_account_credential(client, monkey
     assert done["account"]["alias"] == "150 如约而至"
     assert flows[0].account_id == old_id               # 落库时已锁定到原账号
     assert db.scalar("SELECT COUNT(*) FROM accounts") == 1
-    assert _stored(old_id) == {**new, "session_owner": "aiControl"}
+    assert _stored(old_id) == {**new, "session_owner": "aiControl", "session_source": "local"}
     assert channel_service.refresh_allowed_for(db.one("SELECT * FROM accounts WHERE id = ?", (old_id,))) is True
     assert db.one("SELECT credential_issued_at FROM accounts WHERE id = ?", (old_id,))["credential_issued_at"] != "2026-01-01T00:00:00"
 
@@ -120,7 +120,8 @@ def test_explicit_new_account_allows_same_uid_coexistence(client, monkeypatch):
     assert "replaced" not in done
     assert db.scalar("SELECT COUNT(*) FROM accounts") == 2
     assert _stored(first) == cred
-    assert _stored(done["account"]["id"]) == {**cred, "session_owner": "aiControl"}
+    # 本项目登录拿到的会话来源类型是 local（可续期 / 可回写），见 services/session_source.py
+    assert _stored(done["account"]["id"]) == {**cred, "session_owner": "aiControl", "session_source": "local"}
 
 
 def test_duplicate_login_replaces_credential_without_leaving_stale_snapshot_binding(client, monkeypatch):
@@ -141,5 +142,5 @@ def test_duplicate_login_replaces_credential_without_leaving_stale_snapshot_bind
     assert done["account"]["id"] == old_id
     assert db.scalar("SELECT COUNT(*) FROM accounts") == 1
     assert db.scalar("SELECT COUNT(*) FROM account_profiles WHERE account_id = ?", (old_id,)) == 0
-    assert _stored(old_id) == {**new, "session_owner": "aiControl"}
+    assert _stored(old_id) == {**new, "session_owner": "aiControl", "session_source": "local"}
     assert channel_service.refresh_allowed_for(db.one("SELECT * FROM accounts WHERE id = ?", (old_id,))) is True

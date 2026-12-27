@@ -1,6 +1,6 @@
 """会话来源可插拔 + 单写多读（2026-12-27 WorkBuddy #33 / #67 事故之后）。
 
-每一项都先红后绿。全部用临时数据目录（AICTRL_DATA_DIR=.testdata-session）与临时 HOME，
+每一项都先红后绿。全部用独立数据目录（AICTRL_DATA_DIR=.testdata-session2）与临时 HOME，
 不碰真实 ~/.zcode、真实 WorkBuddy 凭据、生产库；平台回包一律用 httpx.MockTransport 回放。
 
 第 3+4 项（本文件第一段）：三段式错误分类 + 平台原文落库 + 改误导文案。
@@ -10,6 +10,9 @@ import json
 import os
 import time
 from datetime import timedelta
+
+# 独立数据目录：必须在 import app 之前设好（app.config 首次导入时就固定 DATA_DIR / DB_PATH）
+os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata-session2")
 
 import httpx
 import pytest
@@ -71,7 +74,7 @@ class Replay:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        self.seen.append(f"{request.method} {path}")
+        self.seen.append(path)                  # 只记路径：断言直接拿 REFRESH_PATH 比（带方法前缀会让 not in 永远为真）
         steps = self.routes.get((request.method, path))
         if not steps:
             return httpx.Response(500, json={"code": 500, "msg": "未登记的回放路径"})
@@ -277,3 +280,101 @@ def test_credential_panel_shows_the_real_revocation_reason(monkeypatch):
                                                                         "session_owner": "aiControl"}))})
     item = credential_watch.inspect_credentials(account_id=aid)["items"][0]
     assert item["auth_failure"] is None and "被服务端吊销" not in item["reason"]
+
+
+# ------------------------------------------------------------------ 第 1 项：凭据来源可插拔
+
+def test_readonly_sources_are_banned_from_refresh_at_the_type_level():
+    """external / import 在类型层面就没有 refresh / write_back：不是靠 if 判断，是类上没有这个方法、调用即抛。"""
+    from app.services import session_source as ss
+    assert set(ss.KINDS) == {ss.LOCAL, ss.EXTERNAL, ss.IMPORT}
+    for cls in (ss.ExternalSource, ss.ImportSource):
+        assert issubclass(cls, ss.ReadOnlySource)
+        assert not hasattr(cls, "refresh") and not hasattr(cls, "write_back")
+        assert cls.can_refresh is False and cls.can_write_back is False
+        with pytest.raises(ss.ReadOnlySourceError):
+            cls().refresh(1)
+        with pytest.raises(ss.ReadOnlySourceError):
+            cls().write_back({}, {})
+    assert hasattr(ss.LocalSource, "refresh") and hasattr(ss.LocalSource, "write_back")
+    assert ss.LocalSource.can_refresh is True and ss.LocalSource.can_write_back is True
+
+
+def test_source_kind_follows_existing_markers():
+    """不改表结构：类型从凭据里已有的标记推断；显式写过的 session_source 优先。"""
+    from app.services import session_source as ss
+    assert ss.source_kind({"session_owner": "aiControl", "refreshToken": "r"}, "workbuddy") == "local"
+    assert ss.source_kind({"session_owner": "external", "authFile": "C:/x/workbuddy-desktop.info"}, "workbuddy") == "external"
+    assert ss.source_kind({"externalSession": {"tool": "wb2api"}}, "trae") == "external"
+    # WorkBuddy 白名单只认 aiControl 自己登录的会话：粘贴进来的快照只读 → import
+    assert ss.source_kind({"session_owner": "external", "accessToken": "a"}, "workbuddy") == "import"
+    assert ss.source_kind({}, "workbuddy") == "import"
+    # 其它平台粘贴来的凭据一直由 aiControl 续期（F16）：默认就是 local
+    assert ss.source_kind({"session_owner": "external", "refresh_token": "r"}, "trae") == "local"
+    assert ss.source_kind({"token": "t", "refresh_token": "r"}) == "local"
+    assert ss.source_kind(None) == "local"
+    assert ss.source_kind({"session_source": "import", "session_owner": "aiControl"}, "trae") == "import"
+    assert ss.source_kind({"session_source": "bogus", "session_owner": "aiControl"}, "trae") == "local"
+
+
+def test_source_is_stamped_when_a_credential_is_stored():
+    """本项目登录拿到的一定是 local；带外部指针的是 external；其余留给平台策略在读取时判定。"""
+    from app.services import session_source as ss
+
+    def stored(fields):
+        return json.loads(security.decrypt(fields["credential_ref"]))
+    own = creds.credential_fields(json.dumps({"accessToken": "a", "refreshToken": "r"}), default_owner=creds.OWNER_AICONTROL)
+    assert stored(own)["session_source"] == "local"
+    pointer = creds.credential_fields(json.dumps({"accessToken": "a", "authFile": "C:/x.info"}), default_owner=creds.OWNER_EXTERNAL)
+    assert stored(pointer)["session_source"] == "external"
+    pasted = creds.credential_fields(json.dumps({"accessToken": "a", "refreshToken": "r"}), default_owner=creds.OWNER_EXTERNAL)
+    assert "session_source" not in stored(pasted)                       # 不臆断：读取时按平台策略判
+    merged = creds.credential_fields(json.dumps({"accessToken": "b", "session_source": "external"}))
+    assert stored(merged)["session_source"] == "external"               # 续期合并：保持原值
+    assert creds.credential_fields("") == {"credential_ref": ""}
+
+
+def test_refresh_on_a_readonly_source_never_reaches_the_adapter(monkeypatch):
+    """只读来源下 refresh 不出现在调用栈里：LocalSource.refresh 被调到就直接判失败。"""
+    from app.services import session_source as ss
+
+    def boom(self, account_id):
+        raise AssertionError("只读来源的账号走到了 LocalSource.refresh")
+    monkeypatch.setattr(ss.LocalSource, "refresh", boom)
+    replay = route_http(monkeypatch, Replay({REFRESH: [(200, {"accessToken": "x", "refreshToken": "y"})]}))
+    cases = [({"session_owner": "external", "authFile": "C:/x/workbuddy-desktop.info"}, "external", "refresh_managed_by_client"),
+             ({"session_owner": "external", "externalSession": {"tool": "wb2api"}}, "external", "renewal_not_ours"),
+             ({"session_owner": "external"}, "import", "renewal_not_ours"),
+             ({"session_owner": ""}, "import", "renewal_not_ours"),
+             ({"session_source": "import"}, "import", "renewal_not_ours")]
+    for cred, kind, code in cases:
+        aid = wb_account(cred)
+        a = db.one("SELECT * FROM accounts WHERE id = ?", (aid,))
+        assert ss.for_account(a).kind == kind and ss.for_account(a).can_refresh is False
+        out = creds.refresh_account(aid)
+        assert out["ok"] is False and out["code"] == code, (kind, out)
+    assert REFRESH_PATH not in replay.seen
+
+
+def test_local_source_still_refreshes_through_the_same_entry(monkeypatch):
+    from app.services import session_source as ss
+    aid = wb_account()
+    replay = route_http(monkeypatch, Replay({REFRESH: [(200, {"accessToken": "new-access", "refreshToken": "new-refresh",
+                                                               "expiresIn": 3600, "domain": "codebuddy.cn"})]}))
+    a = db.one("SELECT * FROM accounts WHERE id = ?", (aid,))
+    assert type(ss.for_account(a)) is ss.LocalSource
+    assert creds.refresh_account(aid)["ok"] is True and REFRESH_PATH in replay.seen
+
+
+def test_credential_watch_item_reports_the_source():
+    """凭据面板的条目带上来源类型（kind + 中文标签）。"""
+    from app.services import credential_watch
+    local = wb_account()
+    imported = wb_account({"session_owner": "external", "uid": "u2"}, alias="导入的快照")
+    external = wb_account({"session_owner": "external", "authFile": "C:/x.info", "uid": "u3"}, alias="外部会话")
+    items = {i["account_id"]: i for i in credential_watch.inspect_credentials()["items"]}
+    assert (items[local]["session_source"], items[imported]["session_source"], items[external]["session_source"]) == ("local", "import", "external")
+    assert items[local]["session_source_label"] == "本项目登录"
+    assert items[imported]["session_source_label"] == "导入快照（只读）"
+    assert items[external]["session_source_label"] == "外部会话（只读）"
+    assert [items[i]["can_refresh"] for i in (local, imported, external)] == [True, False, False]

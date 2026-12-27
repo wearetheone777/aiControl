@@ -467,6 +467,9 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
         retry_at = a["renew_retry_at"] if "renew_retry_at" in a.keys() else None
         retry_dt = datetime.fromisoformat(str(retry_at).replace("Z", "+00:00")).replace(tzinfo=None) if retry_at else None
         deferred = bool(retry_dt and retry_dt > now_dt)
+        # 凭据来源类型：local（本项目登录，可续期）/ external（外部会话，只读）/ import（导入快照，只读）
+        from . import session_source
+        source = session_source.describe(a)
 
         items.append({
             "account_id": account_id_val,
@@ -474,6 +477,9 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "platform": a["platform"],
             "platform_name": registry.platform_name(a["platform"]),
             "account_status": a["status"],
+            "session_source": source["kind"],
+            "session_source_label": source["label"],
+            "can_refresh": source["can_refresh"],
             "state": state,
             "kind": state,
             "category_label": _LABELS[state],

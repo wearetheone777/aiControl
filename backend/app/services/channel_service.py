@@ -37,6 +37,9 @@ from ..switcher import sync as switcher_sync
 from . import host, proxy_service
 
 AUTO = ""
+# 「只认 aiControl 自己登录的会话」的平台：这些平台上粘贴 / 导入来的凭据一律只读（session_source=import），
+# 不由 aiControl 续期；其它平台粘贴来的凭据一直由 aiControl 续期（F16）。来源判定见 services/session_source.py
+ORIGIN_WHITELIST_PLATFORMS = ("workbuddy",)
 CHANNEL_NAMES = {"http": "HTTP 接口", "rpc": "客户端代发", "cdp": "客户端接管", "gui": "界面点击",
                  "browser": "浏览器"}
 # HTTP 通道的这几种结果，改走本机客户端还有戏
@@ -307,7 +310,7 @@ def _workbuddy_whitelist_ok(platform: str, credential_text: str) -> bool:
 
     其它平台保持既有归属判定（客户端管理 / externalSession），不因本改造改变行为。
     """
-    if str(platform or "").lower() != "workbuddy":
+    if str(platform or "").lower() not in ORIGIN_WHITELIST_PLATFORMS:
         return True
     try:
         parsed = json.loads(credential_text)
@@ -322,6 +325,7 @@ def refresh_allowed_for(a) -> bool:
     外部导入 / 外管 / 客户端 auth 文件 / 账号库与客户端快照共享会话 / 客户端正在登录同一账号，
     一律拒绝（只读探测与非刷新类任务照常）。白名单依据见 adapters/credentials.session_owner_of：
     凭据要显式带 session_owner=aiControl 且不带 externalSession / authFile。
+    凭据来源类型（session_source：external / import 只读）同样在这里拒绝。
     """
     credential = security.decrypt(a["credential_ref"] or "").strip()
     has_credential = bool(credential)
@@ -333,7 +337,15 @@ def refresh_allowed_for(a) -> bool:
         return False
     if _externally_managed(credential):
         return False
+    if not _source_allows_refresh(a):
+        return False
     return not switcher_sync.account_is_client_managed(a) and not switcher_sync.account_shares_client_session(a)
+
+
+def _source_allows_refresh(a) -> bool:
+    """凭据来源类型允不允许续期（只读来源 external / import 在类型层面就没有 refresh）。"""
+    from . import session_source                 # 延迟导入：session_source 依赖本模块的白名单常量
+    return session_source.can_refresh(a)
 
 
 # ---------------------------------------------------------------- 构造
@@ -354,6 +366,7 @@ def build(a, dry_run: bool = False):
                 not _client_pointer(credential)
                 and _workbuddy_whitelist_ok(platform, credential)
                 and not _externally_managed(credential)
+                and _source_allows_refresh(a)
                 and not switcher_sync.account_is_client_managed(a)
                 and not switcher_sync.account_shares_client_session(a)))
         return allow_refresh
@@ -453,6 +466,7 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     adapter.account_id = a["id"]
     adapter.allow_refresh = (not has_credential or (
         _workbuddy_whitelist_ok(platform, credential)
+        and _source_allows_refresh(a)
         and not switcher_sync.account_is_client_managed(a)
         and not _externally_managed(credential)
         and not switcher_sync.account_shares_client_session(a)))
