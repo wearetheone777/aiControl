@@ -1070,6 +1070,8 @@ const ACT = {
   'sw-do-snapshot': el => swDoSnapshot(el, el.dataset.key),
   'sw-switch': el => swSwitch(el, el.dataset.key, el.dataset.uid, el.dataset.name),
   'sw-precheck': el => swPrecheck(el, el.dataset.key, el.dataset.uid, el.dataset.name),
+  // ZCode 卡片上的 provider 对齐「重新检查」：只读巡检，不 apply
+  'sw-zcode-recheck': el => swZcodeRecheck(el, el.dataset.key),
   'sw-do-switch': el => swRunSwitch(el.dataset.key, el.dataset.uid, el.dataset.name),
   'sw-bind': el => swBind(el, el.dataset.key, el.dataset.uid),
   'sw-do-bind': el => swDoBind(el, el.dataset.key, el.dataset.uid),

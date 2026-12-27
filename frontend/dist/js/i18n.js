@@ -28,6 +28,36 @@
   function codeText(code) {
     return Object.prototype.hasOwnProperty.call(CRED_LIVENESS_TEXT, code) ? CRED_LIVENESS_TEXT[code] : UNKNOWN_CODE_TEXT;
   }
+  // 带参数的界面文案：页面代码只传 code 与参数（I18N.text），中文原文集中在这张表里，不在页面里硬编码。
+  // 拼出来的整句由 i18n-en.js 的正则词条翻成英文；没登记的 code 给空串（不把 code 丢给用户）。
+  // 枚举类的标签（活性 / 来源 / 对齐状态）在 labels.js 与上面的 codeText 里，不在这里
+  const TEXT = {
+    // 账号页凭据单元格
+    cred_writable: '本处可续期',
+    cred_consumers: '消费方',
+    cred_read_only_consumers: '该账号有 {n} 个消费方，本处只读',
+    cred_last_auth: '最后成功鉴权',
+    cred_never_auth: '从未成功过',
+    cred_days_ago: '{n} 天前',
+    // ZCode 卡片：provider 对齐
+    align_title: 'Provider 对齐',
+    align_checked_at: '检查于',
+    align_read_only_hint: '只读检查：只看客户端的配置和日志，不改任何文件',
+    align_cli_hint: '命令行复核：',
+    align_cli_exit: '（退出码 0 = 一致，2 = 错位，3 = 无法判定）',
+    align_recognized: '认到：{family} 家族的 {plan}（{provider}）',
+    align_kinds: '期望 kind：{expected}；实际：{actual}',
+    align_next_step: '下一步：在客户端「设置 → 模型设置」把 {family} 家族的连接方式改成 {kind}',
+    align_recheck: '重新检查',
+    // 客户端账号页：切换先走预检
+    switch_via_precheck: '先预检再切换：看清会改写哪些文件，确认后才会动',
+    preflight_failed_title: '预检没有完成',
+    preflight_blocked: '预检没有通过，已阻止切换：{reason}',
+  };
+  function text(code, params) {
+    if (!Object.prototype.hasOwnProperty.call(TEXT, code)) return '';
+    return TEXT[code].replace(/\{(\w+)\}/g, (all, name) => (params && params[name] != null ? String(params[name]) : ''));
+  }
   const compiled = new Map();
 
   // 一段文字（已 trim）→ 英文；字典里没有就原样返回。depth 防止字典里的样式互相套着匹配时停不下来
@@ -84,6 +114,7 @@
   const I18N = window.I18N = {
     t,
     codeText,
+    text,
     resolveLang,
     stored,
     get lang() { return lang; },
@@ -96,7 +127,7 @@
     },
   };
   // 纯函数部分单独挂出来，测试在没有 DOM 的环境里也能跑
-  window.AIC_I18N_CORE = { t, translate, resolveLang, codeText };
+  window.AIC_I18N_CORE = { t, translate, resolveLang, codeText, text };
 
   if (typeof document === 'undefined') return;
 

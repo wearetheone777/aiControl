@@ -111,6 +111,17 @@ function fmtDate(s, placeholder = '—') {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+// 词条：中文原文在 i18n.js 的表里，页面只传 code 与参数，页面代码不硬编码中文。
+// i18n.js 总是在页面脚本之前加载；万一没加载就给空串，不让页面因为一句文案整个渲染失败
+function aicText(code, params) {
+  return (window.I18N && I18N.text) ? I18N.text(code, params) : '';
+}
+
+// 凭据活性状态码 → 文案（i18n.js 的 codeText，没登记的 code 走统一兜底）
+function aicCodeText(code) {
+  return (window.I18N && I18N.codeText) ? I18N.codeText(code) : '';
+}
+
 let _toastTimer;
 function toast(msg, type = 'ok') {
   const t = document.getElementById('toast');

@@ -46,6 +46,15 @@
     external: '外部会话（只读）',
     import: '导入快照（只读）',
   };
+  // ZCode provider 对齐的状态（后端 zcode_provider_check.check 的 state）：面板 ZCode 卡片上显示
+  const PROVIDER_ALIGN_TEXT = {
+    aligned: '一致',
+    misaligned: '错位',
+    no_quota: '无法判定',
+    not_installed: '未装客户端',
+    skipped: '未检查',
+    error: '检查出错',
+  };
   const CREDENTIAL_STATE_TEXT = {
     ok: '正常',
     expiring_soon: '即将到期',
@@ -67,6 +76,7 @@
     renewOwnerText: code => pick(RENEW_OWNER_TEXT, code, UNKNOWN_OWNER),
     renewCapabilityText: code => pick(RENEW_CAPABILITY_TEXT, code, UNKNOWN_REASON),
     sessionSourceText: code => pick(SESSION_SOURCE_TEXT, code, UNKNOWN_SOURCE),
+    providerAlignText: code => (code ? pick(PROVIDER_ALIGN_TEXT, code, UNKNOWN_STATE) : ''),
     credentialStateText: code => pick(CREDENTIAL_STATE_TEXT, code, UNKNOWN_STATE),
   };
 })();

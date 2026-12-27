@@ -4431,7 +4431,13 @@ window.AIC_I18N_EN = {
     "凭据活性": "Credential liveness",
     "从未成功过": "Never succeeded",
     "需要重新登录": "Sign-in required",
-    "需要人工确认": "Needs confirmation"
+    "需要人工确认": "Needs confirmation",
+    "一致": "Aligned",
+    "错位": "Misaligned",
+    "无法判定": "Cannot determine",
+    "未装客户端": "Client not installed",
+    "未检查": "Not checked",
+    "检查出错": "Check failed"
   },
   "pattern": [
     [
@@ -6195,6 +6201,19 @@ window.AIC_I18N_EN = {
     ["^登录态被服务端吊销（未尝试续期）：(.+)$","Session revoked by the server (renewal was not attempted): $1"],
     ["^登录态失效（未尝试续期）：(.+)$","Login state rejected by the server (renewal was not attempted): $1"],
     ["^续期被服务端拒绝：(.+)；请重新登录 WorkBuddy 后更新凭据$","Renewal rejected by the server: $1. Log in to WorkBuddy again and update credentials"],
-    ["^会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据：(.+)$","Session expired (12153): $1. Log in to WorkBuddy again to refresh credentials"]
+    ["^会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据：(.+)$","Session expired (12153): $1. Log in to WorkBuddy again to refresh credentials"],
+    ["^本处可续期$","Renewable here"],
+    ["^Provider 对齐$","Provider alignment"],
+    ["^检查于$","Checked at"],
+    ["^只读检查：只看客户端的配置和日志，不改任何文件$","Read-only check: only reads the client’s configuration and logs; never changes any file"],
+    ["^命令行复核：$","Command-line cross-check: "],
+    ["^（退出码 0 = 一致，2 = 错位，3 = 无法判定）$","(exit code 0 = aligned, 2 = misaligned, 3 = cannot determine)"],
+    ["^重新检查$","Re-check"],
+    ["^先预检再切换：看清会改写哪些文件，确认后才会动$","Pre-check before switching: see which files would change; nothing happens until you confirm"],
+    ["^预检没有完成$","Pre-check did not complete"],
+    ["^认到：(\\S+) 家族的 (\\S+)（(\\S+)）$","Detected: the $2 of the $1 family ($3)"],
+    ["^期望 kind：(\\S+)；实际：(\\S+)$","Expected kind: $1; actual: $2"],
+    ["^下一步：在客户端「设置 → 模型设置」把 (\\S+) 家族的连接方式改成 (\\S+)$","Next step: in the client’s “Settings → Model settings”, change the $1 family connection to $2"],
+    ["^预检没有通过，已阻止切换：(.+)$","Pre-check failed, switching is blocked: $1"]
   ]
 };

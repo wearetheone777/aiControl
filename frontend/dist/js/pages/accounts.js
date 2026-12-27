@@ -220,24 +220,37 @@ async function batchCheckinStream(ids, label = '批量签到') {
   } finally { _batchStreamActive = false; }
 }
 
-// 凭据活性单元格：活性状态 + 最后成功鉴权 + 消费方数量 / 本处只读
-// 数据来自后端只读巡检（/api/accounts/credential-expiry）：liveness_state 是状态码，
-// 文案走 i18n.js 的统一词表；没登记的 code 走兜底「未知状态」，不把原始 code 丢给用户。
+// 凭据单元格：凭据来源 / 是否只读与消费方数量 / 活性状态与最后成功鉴权。数据来自后端只读巡检
+// （/api/accounts/credential-expiry）。状态码走 labels.js 与 i18n.js 的词表，没登记的 code 走统一兜底
+// 「未知状态」，不把原始 code 丢给用户；文案一律取自词条表（aicText），页面代码不硬编码中文
 function livenessCell(cw) {
-  const label = (window.I18N && I18N.codeText) ? I18N.codeText(cw.liveness_state) : '未知状态';
-  const tone = cw.terminal ? 'failed' : (cw.liveness_state === 'stale' ? 'orange' : 'ok');
-  const when = cw.last_auth_ok_at ? fmtDT(cw.last_auth_ok_at) : '从未成功过';
-  const days = cw.days_since_auth_ok == null ? '' : ` <span class="muted">${Math.round(Number(cw.days_since_auth_ok))} 天前</span>`;
-  const ro = cw.read_only
-    ? `<span class="chip">${Number(cw.consumer_count) > 1 ? `该账号有 ${Number(cw.consumer_count)} 个消费方，本处只读` : '本处只读'}</span>` : '';
-  return `<div>${tag(tone, label)}</div><div class="muted">${esc(when)}${days}</div>${ro}`;
+  const source = AIC_LABELS.sessionSourceText(cw.session_source);
+  const count = Math.max(1, Number(cw.consumer_count) || 1);
+  const readOnly = !!cw.read_only;
+  // 只读（来源不允许续期，或同一账号还有别的写者）时写明「该账号有 N 个消费方，本处只读」，原因放进 title
+  const access = readOnly
+    ? `<span class="chip" title="${esc(cw.read_only_reason || '')}">${esc(aicText('cred_read_only_consumers', { n: count }))}</span>`
+    : `<span class="chip">${esc(aicText('cred_writable'))}</span> <span class="chip">${esc(aicText('cred_consumers'))} <b>${count}</b></span>`;
+  const state = cw.liveness_state || '';
+  const label = aicCodeText(state);
+  const tone = cw.terminal ? 'failed'
+    : (state === 'stale' || state === 'transient') ? 'orange' : state === 'alive' ? 'ok' : 'gray';
+  const when = cw.last_auth_ok_at ? fmtDT(cw.last_auth_ok_at) : aicText('cred_never_auth');
+  const days = cw.days_since_auth_ok == null ? ''
+    : ` <span class="muted">${esc(aicText('cred_days_ago', { n: Math.round(Number(cw.days_since_auth_ok)) }))}</span>`;
+  return `<div data-role="cred-source" data-source="${esc(cw.session_source || '')}"><span class="chip">${esc(source)}</span></div>
+    <div data-role="cred-access" data-read-only="${readOnly ? '1' : '0'}">${access}</div>
+    <div data-role="cred-liveness" data-state="${esc(state)}">${tag(tone, label)}</div>
+    <div class="muted"><span>${esc(aicText('cred_last_auth'))}</span> ${esc(when)}${days}</div>`;
 }
 
 async function pageAccounts() {
   // 第四轮：分组 / 标签、回收站数量失败要区分「确实为空」与「读取失败」，不能静默吞成空 / 0
   let groupsErr = '', trashErr = '';
-  // 凭据活性（最后成功鉴权 / 消费方数量 / 本处只读）：后端只读巡检的结果，读失败不挡列表
-  const [accts, groups, trashCount, credReport] = await Promise.all([
+  // 凭据活性（最后成功鉴权 / 消费方数量 / 本处只读）：后端只读巡检的结果，读失败不挡列表。
+  // 下面一共 5 个请求：第 4 个是能力矩阵（结果由 getCapabilities 自己缓存），解构时要用占位跳过它，
+  // 否则 credReport 拿到的是能力矩阵、巡检结果被丢掉，凭据列永远只有「—」
+  const [accts, groups, trashCount, , credReport] = await Promise.all([
     API.accounts(),
     API.accountGroups().catch(err => { groupsErr = (err && err.message) || '加载失败'; return { groups: [], tags: [] }; }),
     API.trashList().then(t => t.length).catch(err => { trashErr = (err && err.message) || '加载失败'; return null; }),

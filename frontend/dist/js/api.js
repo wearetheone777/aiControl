@@ -264,6 +264,8 @@ const API = {
   // 登录态切换：客户端检出、建档、切换、回滚、绑定账号；preflight 只算不切（GET，后端不写任何文件）
   switcherClients: () => API.get('/api/switcher/clients'),
   switcherPreflight: (client, uid) => API.get('/api/switcher/preflight?' + new URLSearchParams({ client, uid })),
+  // ZCode provider 对齐（只读巡检）：每日凭据前瞻里那次检查的同一份逻辑，面板「重新检查」用
+  switcherZcodeAlignment: () => API.get('/api/switcher/zcode/provider-alignment'),
   switcherSnapshot: body => API.post('/api/switcher/snapshot', body),
   switcherSwitch: body => API.post('/api/switcher/switch', body),
   switcherRollback: body => API.post('/api/switcher/rollback', body),

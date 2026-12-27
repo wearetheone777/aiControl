@@ -720,11 +720,12 @@ def build_alert_message(report: dict) -> dict:
 
 
 def _provider_alignment(now_dt: datetime, *, notify: bool, live_dir, skip: bool,
-                        notify_result: dict | None) -> dict:
+                        notify_result: dict | None, log: bool = True) -> dict:
     """ZCode provider 对齐检查（zcode_provider_check.check）：一致 / 错位 / 无额度三态，错位时告警一次。
 
     只读、只报警：不改客户端的任何文件（要动手的交给 tools/check_zcode_provider_alignment.py --apply）。
     告警发不出去要明说（沿用 emit_verified 的口径），并记进这一轮前瞻的送达账，不能静默通过。
+    log=False 时不写运行日志（面板上手动点「重新检查」用，免得每点一次就多一行）。
     """
     from . import notifier, runlog, zcode_provider_check
     if skip:
@@ -746,8 +747,9 @@ def _provider_alignment(now_dt: datetime, *, notify: bool, live_dir, skip: bool,
     out["live_dir"] = str(live)
     out["alert"] = None
     # 「无法判定」和「错位」都是要人看一眼的事，用 warn；一致才用 info
-    log = runlog.info if found["state"] == zcode_provider_check.STATE_ALIGNED else runlog.warn
-    log("credential", f"ZCode provider 对齐：{found['note']}")
+    if log:
+        log_fn = runlog.info if found["state"] == zcode_provider_check.STATE_ALIGNED else runlog.warn
+        log_fn("credential", f"ZCode provider 对齐：{found['note']}")
 
     if found["state"] == zcode_provider_check.STATE_MISALIGNED and notify:
         title, lines, severity = zcode_provider_check.alert_message(found)
@@ -783,6 +785,26 @@ def _merge_alignment_delivery(result: dict, found: dict, alert: dict) -> None:
         result["problem"] = (f"{len(result['undelivered'])} 条告警没发出去："
                              if result["sent"] or result["deduped"] else "") + reasons
     result["delivered"] = not result["undelivered"]
+
+
+# 与 tools/check_zcode_provider_alignment.py 同一口径的退出码：0 一致 / 2 错位 / 3 无法判定；
+# 其余（没装客户端 / 跳过 / 检查出错）按工具本体的 1。面板上的「命令行复核」提示照这个写
+ALIGN_EXIT_BY_STATE = {"aligned": 0, "misaligned": 2, "no_quota": 3}
+ALIGN_EXIT_TOOL = 1
+
+
+def provider_alignment_report(now: datetime | None = None) -> dict:
+    """面板 ZCode 卡片「重新检查」要的只读结果：复用每日前瞻里那次检查。
+
+    和前瞻里的那次只有一点不同：这是人主动来看的，不是巡检——所以不告警（也就不记送达账）、不写运行日志。
+    只读本机客户端的配置与日志，不联网、不改任何文件；要动手的去跑命令行工具的 --apply，这里不提供。
+    """
+    now_dt = _now(now)
+    out = _provider_alignment(now_dt, notify=False, live_dir=None, skip=False, notify_result=None, log=False)
+    out["ok"] = True
+    out["checked_at"] = now_dt.isoformat(timespec="seconds")
+    out["exit_code"] = ALIGN_EXIT_BY_STATE.get(out["state"], ALIGN_EXIT_TOOL)
+    return out
 
 
 def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,

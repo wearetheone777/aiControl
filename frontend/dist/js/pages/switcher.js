@@ -26,6 +26,7 @@ function swClientCard(c) {
         <span>登录态目录<b class="sm">${esc(c.live_dir)}</b><small>${c.installed ? '只在本机生效' : '这台机器没装这个客户端'}</small></span>
       </div>
       ${cold ? `<p class="hint" style="margin:10px 0 0">${swColdHint(c)}</p>` : ''}
+      ${swAlignBlock(c)}
       ${swAccountRows(c, accounts)}
       <div class="form-foot"><span class="hint">${esc(c.note || '')}</span>
         ${c.marker ? `<button class="btn ghost" data-act="sw-rollback" data-key="${esc(c.key)}">${Icon('refresh', 14)}回滚到上一个账号</button>` : ''}
@@ -112,6 +113,41 @@ function swColdHint(c) {
   return '这类客户端不替你关闭：切换或建档前请先完全退出它，否则会被拒绝。' + (items.length ? `<br>${items.join('；')}` : '');
 }
 
+const ZCODE_KEY = 'zcode';
+const ALIGN_CLI = 'python tools/check_zcode_provider_alignment.py --json';
+
+// ZCode 卡片上的 provider 对齐块：每日凭据前瞻那次只读检查的结论（一致 / 错位 / 无法判定）。
+// 错位时给可执行的下一步；块里唯一的动作是「重新检查」（只调只读巡检接口），这里绝不 apply、不写客户端配置。
+// 后端原样给的结论（note）照登不翻译。没有对齐数据（旧版本后端 / 不是 ZCode）时整块不画
+function swAlignBlock(c) {
+  const r = c.provider_alignment;
+  if (!r || !r.state) return '';
+  const state = r.state;
+  const label = AIC_LABELS.providerAlignText(state);
+  const tone = state === 'aligned' ? 'ok' : state === 'misaligned' ? 'failed' : state === 'no_quota' ? 'orange' : 'gray';
+  const detail = state === 'misaligned'
+    ? `<div><div>${esc(aicText('align_recognized', { family: r.family, plan: r.plan, provider: r.provider_id }))}</div>
+        <div>${esc(aicText('align_kinds', { expected: r.expected, actual: r.actual || '—' }))}</div></div>
+       <p class="hint"><b>${esc(aicText('align_next_step', { family: r.family, kind: r.expected }))}</b></p>`
+    : '';
+  const extra = r.note || r.reason || '';
+  return `<div class="section-h" style="margin-top:14px" data-role="zcode-align" data-state="${esc(state)}">
+      <span>${esc(aicText('align_title'))}</span>
+      <span class="card-hint">${tag(tone, label)}<span>${esc(aicText('align_checked_at'))}</span> <span data-i18n-skip>${esc(fmtDT(r.checked_at))}</span></span>
+    </div>
+    ${detail}${extra ? `<p class="hint muted" data-i18n-skip>${esc(extra)}</p>` : ''}
+    <p class="hint">${esc(aicText('align_read_only_hint'))} · ${esc(aicText('align_cli_hint'))}<code data-i18n-skip>${ALIGN_CLI}</code>${esc(aicText('align_cli_exit'))}</p>
+    <div><button class="btn sm ghost" type="button" data-act="sw-zcode-recheck" data-key="${esc(c.key)}">${Icon('refresh', 12)}${esc(aicText('align_recheck'))}</button></div>`;
+}
+
+// 「重新检查」：只调只读巡检接口（GET），拿到结果后重画当前页；读失败只提示，不改任何东西
+async function swZcodeRecheck(btn) {
+  try {
+    await withLoading(btn, () => API.switcherZcodeAlignment());
+    await render(current);
+  } catch (err) { toast(err.message, 'err'); }
+}
+
 function swAccountRow(client, a) {
   const badge = a.active ? ' ' + tag('accent', '当前登录') : (a.marked ? ' ' + tag('accent', '当前标记') : '');
   const bound = a.account
@@ -130,18 +166,26 @@ function swAccountRow(client, a) {
       ${a.can_switch ? `<button class="btn sm ghost" data-act="sw-precheck" data-key="${esc(client.key)}" data-uid="${esc(a.uid)}"
         data-name="${esc(client.name)}" title="只算不切：先看清会改写哪些文件">${Icon('search', 12)}预检</button>` : ''}
       ${a.can_switch
-        ? `<button class="btn sm primary" data-act="sw-switch" data-key="${esc(client.key)}" data-uid="${esc(a.uid)}"
+        ? `<button class="btn sm primary" data-act="sw-switch" data-key="${esc(client.key)}" data-uid="${esc(a.uid)}" title="${esc(aicText('switch_via_precheck'))}"
           data-name="${esc(client.name)}">${Icon('play', 12)}切换到此账号</button>`
         : tag('orange', '缺少 Cookie，请重新登录')}</span>
   </div>`;
 }
 
 async function pageSwitcher() {
-  const data = await API.switcherClients();
+  // ZCode 卡片要显示 provider 对齐状态（每日凭据前瞻那次检查的同一份逻辑，只读）。接口读失败不挡页面：
+  // 对齐块写「检查出错」和原因；旧版本后端没有这个接口时卡片照常画、对齐块不显示
+  const [data, align] = await Promise.all([
+    API.switcherClients(),
+    API.switcherZcodeAlignment
+      ? API.switcherZcodeAlignment().catch(err => ({ state: 'error', reason: (err && err.message) || '' }))
+      : Promise.resolve(null),
+  ]);
   if (!data.supported) {
     return `<div class="card">${emptyBlock(data.reason || '这台设备不支持登录态切换：只有 Windows 桌面端能操作客户端登录态', 'alert')}</div>`;
   }
   const installed = data.clients.filter(c => c.installed);
+  installed.forEach(c => { if (c.key === ZCODE_KEY) c.provider_alignment = align; });
   const missing = data.clients.filter(c => !c.installed);
   const missingLine = missing.length ? `<p class="hint">这台机器没装：${missing.map(c => esc(c.name)).join('、')}。
     装了之后会自动出现在这里；路径不对可以在数据目录的 switcher-clients/ 下放一份同名覆盖配置。</p>` : '';
@@ -214,11 +258,16 @@ async function swDoSnapshot(btn, key) {
 
 // 只算不切的预检：先看清「真点切换会改写什么」，再决定切不切。只调 /api/switcher/preflight（GET），
 // 后端那边不写任何文件、不关不启客户端；这里也绝不调切换接口——切不切由弹窗里的「确认切换」决定。
+// 预检请求本身失败（设备不支持 / 参数被拒 / 网络错误）时和「现在不能切换」一样挡住，把原因写出来
 async function swPrecheck(btn, key, uid, name) {
   let plan;
   try {
     plan = await withLoading(btn, () => API.switcherPreflight(key, uid));
-  } catch (err) { return toast(err.message, 'err'); }
+  } catch (err) {
+    return openModal(aicText('preflight_failed_title'),
+      `<p class="hint">${esc(aicText('preflight_blocked', { reason: (err && err.message) || '' }))}</p>
+       <div class="form-foot"><button class="btn ghost" data-act="close-modal">取消</button></div>`, true);
+  }
   openModal('切换预检（只算不切）', swPlanHtml(plan, key, uid, name), true);
 }
 
@@ -256,12 +305,13 @@ function swPlanHtml(plan, key, uid, name) {
       <button class="btn ghost" data-act="close-modal">取消</button></div>`;
 }
 
+// 「切换到此账号」先走预检弹窗：列出会改写的文件、目标账号与当前登录、不会碰的会话库；
+// 弹窗里点「确认切换」才真的切（swRunSwitch）。预检没通过（不能切，或预检请求本身失败）就停在那里
 async function swSwitch(btn, key, uid, name) {
-  if (!confirm(`切换到账号 ${uid}？\n\n会关闭并重启「${name}」，客户端里未保存的内容可能丢失。\n失败会自动回滚到切换前的登录态。`)) return;
-  await swRunSwitch(key, uid, name);
+  await swPrecheck(btn, key, uid, name);
 }
 
-// 真的切换：老流程 confirm 之后，或预检弹窗里点了「确认切换」。关闭 → 备份 → 还原 → 重启 → 校验，失败自动回滚
+// 真的切换：预检弹窗里点了「确认切换」。关闭 → 备份 → 还原 → 重启 → 校验，失败自动回滚
 async function swRunSwitch(key, uid, name) {
   openModal('正在切换…', `<p class="hint">关闭 → 备份 → 还原 → 重启 → 校验，通常 10–40 秒。请不要同时操作客户端。</p>`);
   try {

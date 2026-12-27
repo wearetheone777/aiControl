@@ -2,6 +2,8 @@
 
 接口（§3.9）：
   GET  /api/switcher/clients             检出哪些客户端、各自当前登录谁、已建档的账号
+  GET  /api/switcher/preflight           只算不切的切换预检（要改写的文件、目标与当前账号、不会碰的会话库）
+  GET  /api/switcher/zcode/provider-alignment   ZCode provider 对齐状态（只读巡检，不 apply）
   POST /api/switcher/snapshot            为当前登录的账号建档 {"client", "uid", "confirm": true}
   POST /api/switcher/switch              切换 {"client", "uid", "confirm": true}，返回每一步进度
   POST /api/switcher/rollback            一键回滚 {"client"}
@@ -14,7 +16,7 @@ F76 补：会动客户端登录态的三件事（建档 / 切换 / 回滚）做�
 from __future__ import annotations
 
 from .. import db
-from ..services import host, runlog
+from ..services import credential_watch, host, runlog
 from ..switcher import auto, flow, identity, locator, profiles, sync
 from ..web import ApiError, endpoint, require_str
 
@@ -93,6 +95,17 @@ def preflight(request, body: dict):
     if spec is None:
         raise ApiError(404, f"没有这个客户端的定位配置：{key}")
     return flow.preflight(key, str(params.get("uid") or "").strip(), spec)
+
+
+@endpoint("/api/switcher/zcode/provider-alignment", admin=True)
+def zcode_alignment(request, body: dict):
+    """ZCode provider 对齐状态（只读巡检）：一致 / 错位 / 无法判定，外加与命令行工具同口径的退出码。
+
+    复用每日凭据前瞻里那次检查（services/credential_watch.provider_alignment_report）：只读本机客户端的
+    配置与日志，不联网、不发通知、不写运行日志，更不 apply——要动手的去跑
+    tools/check_zcode_provider_alignment.py --apply。面板 ZCode 卡片上的「重新检查」只调这一个接口。
+    """
+    return credential_watch.provider_alignment_report()
 
 
 @endpoint("/api/switcher/snapshot", methods=("POST",), admin=True)
