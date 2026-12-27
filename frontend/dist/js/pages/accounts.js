@@ -437,6 +437,10 @@ async function openAccountDetail(id) {
   // 这里明写「该账号有 N 个消费方，本处只读」和原因，别让用户以为续期按钮坏了
   const credReadOnly = cw && cw.read_only ? `
     <p class="hint" data-role="cred-read-only"><span class="chip">${cw.consumer_count > 1 ? `该账号有 ${Number(cw.consumer_count)} 个消费方，本处只读` : '本处只读'}</span>${cw.read_only_reason ? ' ' + esc(cw.read_only_reason) : ''}</p>` : '';
+  // 告警没发出去这件事本身要可见：这个账号最近一条登录失效告警若是 skipped / failed（没配渠道 / 渠道挂了），
+  // 就在这里写明——不能只在接口里躺着
+  const credAlert = cw && cw.alert_delivery && (cw.alert_delivery.status === 'skipped' || cw.alert_delivery.status === 'failed') ? `
+    <p class="hint" data-role="cred-alert-undelivered"><span class="chip">最近一条登录失效告警没有发出去</span>${cw.alert_delivery.error ? ' ' + esc(cw.alert_delivery.error) : ''}</p>` : '';
   const credBox = cw ? `
     <div class="section-h"><span>凭据续期</span><span class="card-hint">${esc(cw.category_label || AIC_LABELS.credentialStateText(cw.state))}</span></div>
     <div class="summary-grid">
@@ -447,6 +451,7 @@ async function openAccountDetail(id) {
       <div><span>剩余</span><b>${cwHours}</b></div>
     </div>
     ${credReadOnly}
+    ${credAlert}
     ${cw.reason ? `<p class="hint">${esc(cw.reason)}</p>` : ''}` : '';
   const info = a.channel_info || {};
   const channelBox = (info.options || []).length > 1 ? `

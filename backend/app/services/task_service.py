@@ -864,7 +864,17 @@ class Scheduler:
             if auto_renew:
                 tail = (f"，续期尝试 {summary.get('renew_attempted', 0)} / 成功 {summary.get('renewed', 0)}"
                         f" / 失败 {summary.get('renew_failed', 0)} / 退避跳过 {summary.get('renew_deferred', 0)}")
-            level = runlog.warn if (summary.get("expired") or summary.get("expiring_soon")) else runlog.info
+            # 告警没发出去这件事本身要写在汇总里：2026-12-27 两条 channel=none/skipped、16 条 failed，
+            # 这一行当时只写了「通知 0 条」，等于没发却没人知道
+            if notify.get("attempted") and not notify.get("delivered"):
+                tail += f"；没发出去 {len(notify.get('undelivered') or []) or notify.get('failed', 0)} 条（{notify.get('problem') or '原因未知'}）"
+            elif notify.get("channel_ready") is False:
+                tail += "；没有配置通知渠道，之后的告警发不出去"
+            stale = summary.get("liveness_stale", 0)
+            if stale:
+                tail += f"；其中 {stale} 个连续多日没有一次成功鉴权（疑似已被服务端吊销）"
+            level = (runlog.warn if (summary.get("expired") or summary.get("expiring_soon")
+                                     or notify.get("channel_ready") is False) else runlog.info)
             level("credential",
                   f"凭据到期前瞻（{mode}）：共 {summary.get('total', 0)} 个账号，已失效 {summary.get('expired', 0)}，"
                   f"即将到期 {summary.get('expiring_soon', 0)}，正常 {summary.get('ok', 0)}；"

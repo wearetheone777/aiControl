@@ -4423,7 +4423,8 @@ window.AIC_I18N_EN = {
     "外部会话（只读）": "External session (read-only)",
     "导入快照（只读）": "Imported snapshot (read-only)",
     "只读（多消费方）": "Read-only (shared by several consumers)",
-    "本处只读": "Read-only here"
+    "本处只读": "Read-only here",
+    "最近一条登录失效告警没有发出去": "The last sign-in alert for this account was never delivered"
   },
   "pattern": [
     ["^该账号有 (\\d+) 个消费方，本处只读$","This account has $1 consumers; this instance is read-only"],    [

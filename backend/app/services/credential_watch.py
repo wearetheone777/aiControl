@@ -21,6 +21,11 @@ DEFAULT_THRESHOLD_HOURS = 72.0
 MIN_THRESHOLD_HOURS = 1.0
 MAX_THRESHOLD_HOURS = 24.0 * 30
 NO_SESSION_LOOKBACK_HOURS = 24
+# 活性：连续 N 天没有一次成功鉴权（签到 / 动作没有一次 ok），令牌本地却还在有效期 → 疑似已被服务端吊销，
+# 提前告警。AICTRL_CRED_LIVENESS_DAYS 可改（0 = 关闭）。2026-12-27 的 07:30 前瞻只看到期时间，
+# 把 #33 / #67 两个已死会话报成了正常。
+DEFAULT_LIVENESS_DAYS = 3
+LIVENESS_ENV = "AICTRL_CRED_LIVENESS_DAYS"
 
 # 适配器实现了 ``refresh`` / ``_refresh_manual`` 的平台（还要再看凭据里有没有 refresh_token 与续期归属）
 _REFRESH_CAPABLE_PLATFORMS = frozenset({
@@ -308,8 +313,78 @@ def _client_managed_state(info: dict, now_ts: float) -> tuple[str, str, str]:
                                         "确认客户端登录后点「测试连接」同步）")
 
 
-def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_hours: float) -> tuple[str, str, str]:
-    """返回 (state, reason_code, reason_text)。"""
+def effective_liveness_days(raw=None) -> float:
+    """连续多少天没有成功鉴权要告警；0 = 关闭。环境变量 AICTRL_CRED_LIVENESS_DAYS 可改（0～90）。
+
+    环境变量写成了非数字时回落到默认值（与 effective_threshold_hours 一致）；超出范围照样报错。
+    """
+    if raw is not None:
+        value = float(raw)
+    else:
+        env = os.environ.get(LIVENESS_ENV, "").strip()
+        try:
+            value = float(env) if env else float(DEFAULT_LIVENESS_DAYS)
+        except ValueError:
+            value = float(DEFAULT_LIVENESS_DAYS)
+    if not (0 <= value <= 90):
+        raise ValueError(f"活性告警天数要在 0 到 90 之间（0 = 关闭），现在是 {value:g}")
+    return value
+
+
+def _last_auth_ok(account_ids: list[int]) -> dict[int, str]:
+    """每个账号最近一次成功鉴权的时刻：签到（ok / already）与动作（ok）里 finished_at 最新的那个。"""
+    if not account_ids:
+        return {}
+    marks = ",".join("?" for _ in account_ids)
+    rows = list(db.all(f"SELECT account_id, MAX(finished_at) AS at FROM checkin_records "
+                       f"WHERE result IN ('ok', 'already') AND account_id IN ({marks}) GROUP BY account_id",
+                       (*account_ids,)))
+    rows += list(db.all(f"SELECT account_id, MAX(finished_at) AS at FROM action_records "
+                         f"WHERE result = 'ok' AND account_id IN ({marks}) GROUP BY account_id", (*account_ids,)))
+    out: dict[int, str] = {}
+    for r in rows:
+        aid, at = int(r["account_id"]), str(r["at"] or "")
+        if at and (aid not in out or _parse_ts(at) > _parse_ts(out[aid])):
+            out[aid] = at
+    return out
+
+
+def _liveness_reason(days, last_ok_at: str, liveness_days: float) -> str:
+    """连续 N 天没有成功鉴权的原因文案；不构成告警返回空串。"""
+    if not liveness_days or days is None or days < liveness_days:
+        return ""
+    last = f"最后一次成功 {last_ok_at[:16].replace('T', ' ')}" if last_ok_at else "从来没有成功过"
+    return (f"连续 {int(days)} 天没有一次成功鉴权（{last}），令牌本地仍在有效期，疑似已被服务端吊销；"
+            "请点「测试连接」确认")
+
+
+ALERT_EVENTS = ("no_session", "cred_expiring", "cred_expiry_watch")
+
+
+def _alert_delivery(a) -> dict | None:
+    """这个账号最近一条凭据类告警到底发出去没有（sent / skipped / failed + 原因）；没告警过返回 None。
+
+    通知表没有 account_id，但 dedup_key 的形状是「事件|账号 id|…」，按前缀范围回查（走 dedup_key 索引）。
+    """
+    from . import runlog
+    aid = int(a["id"])
+    # '|'(0x7C) 的下一个字符是 '}'，闭开区间 [事件|id|, 事件|id}) 正好只含这个账号这个事件的键
+    where = " OR ".join("(dedup_key >= ? AND dedup_key < ?)" for _ in ALERT_EVENTS)
+    params = [p for event in ALERT_EVENTS for p in (f"{event}|{aid}|", f"{event}|{aid}}}")]
+    try:
+        row = db.one(f"SELECT status, error, sent_at, event FROM notifications WHERE {where} ORDER BY id DESC LIMIT 1",
+                     (*params,))
+    except Exception:
+        return None
+    if row is None:
+        return None
+    return {"status": str(row["status"] or ""), "error": runlog.redact(str(row["error"] or ""))[:120],
+            "at": str(row["sent_at"] or "") or None, "event": str(row["event"] or "")}
+
+
+def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_hours: float,
+               days_since_auth=None, last_ok_at: str = "", liveness_days: float = 0) -> tuple[str, str, str]:
+    """返回 (state, reason_code, reason_text)。days_since_auth / liveness_days 是活性判定的输入。"""
     platform = str(a["platform"] or "")
     renewable = info["renewable"]
     access_exp = info["_access_exp"]
@@ -353,6 +428,9 @@ def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_ho
         age_days = ((now_ts - issued_ts) / 86400.0) if issued_ts else 0.0
         if age_days >= 15:
             return "expiring_soon", "age_due_renewable", f"凭据已满 15 天（{round(age_days, 1)} 天）未换，建议提前续期保持 refreshToken 新鲜"
+        stale = _liveness_reason(days_since_auth, last_ok_at, liveness_days)
+        if stale:
+            return "expiring_soon", "liveness_stale", stale
         return "ok", "renewable_ok", "凭据在有效期内（可自动续期；access 到期可自动换新）"
 
     # 不可由 aiControl 自动续期：看 access / 会话本身到期时间
@@ -362,6 +440,9 @@ def _state_for(a, cred, cred_state, info, recent_ns, now_ts: float, threshold_ho
             return "expired", "access_expired", "登录凭据已过期（该类型不支持 aiControl 自动续期），需要重新登录或更新凭据"
         if left_h <= threshold_hours:
             return "expiring_soon", "access_expiring_soon", f"登录凭据将在 {round(left_h, 1):g} 小时后过期（不支持自动续期），请提前处理"
+    stale = _liveness_reason(days_since_auth, last_ok_at, liveness_days)
+    if stale:
+        return "expiring_soon", "liveness_stale", stale
     return "ok", "ok", "凭据未到期" if access_exp else "凭据有效期未标明（无法推断到期时刻），当前无失效记录"
 
 
@@ -417,6 +498,8 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
     rows = list(db.all(sql, params))
     ids = [int(r["id"]) for r in rows]
     ns_map = _recent_no_sessions(now_dt, ids)
+    liveness_days = effective_liveness_days()
+    last_ok_map = _last_auth_ok(ids) if liveness_days else {}
 
     items = []
     for a in rows:
@@ -449,7 +532,13 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "_client_pointer": bool(_authfile_path(cred or {})),
         }
         ns = ns_map.get(int(a["id"]))
-        state, reason_code, reason_text = _state_for(a, cred, cred_state, info, ns, now_ts, threshold)
+        # 活性：从「最近一次成功鉴权」和「凭据写入时刻」里较晚的那个算起——刚登录 / 刚换号的账号从写入时刻起算
+        last_ok_at = last_ok_map.get(int(a["id"]), "")
+        anchors = [t for t in (_parse_ts(last_ok_at) if last_ok_at else None,
+                               _parse_ts(a["credential_issued_at"]) if "credential_issued_at" in a.keys() else None) if t]
+        days_since_auth = round((now_ts - max(anchors)) / 86400, 2) if anchors else None
+        state, reason_code, reason_text = _state_for(a, cred, cred_state, info, ns, now_ts, threshold,
+                                                     days_since_auth, last_ok_at, liveness_days)
 
         # 最近一次鉴权失败的真实原因（服务端吊销 / 临时失败 / 已过期 + 平台原文）：有原证时不再只说
         # 「已被标记为登录失效」。#33 / #67 那次面板上只有一句笼统文案，真话（Session has been revoked）在别家日志里。
@@ -524,6 +613,10 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "renew_fail_count": int(a["renew_fail_count"] or 0) if "renew_fail_count" in a.keys() else 0,
             "renew_retry_at": str(retry_at) if retry_at else None,
             "retry_deferred": deferred,
+            # 活性 + 送达：最近一次成功鉴权是什么时候、这个账号的凭据类告警到底发出去没有
+            "last_auth_ok_at": last_ok_at or None,
+            "days_since_auth_ok": days_since_auth,
+            "alert_delivery": _alert_delivery(a),
             "last_no_session_at": _iso_local(ns["started_at"]) if ns else None,
             "last_no_session_code": ns["code"] if ns else "",
             "next_action": next_action,
@@ -536,9 +629,12 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
                "renewable": sum(1 for i in items if i["renewable"])}
     for item in items:
         summary[item["state"]] += 1
+    summary["liveness_stale"] = sum(1 for i in items if i["reason_code"] == "liveness_stale")
+    summary["alerts_undelivered"] = sum(1 for i in items if (i["alert_delivery"] or {}).get("status") in ("skipped", "failed"))
     return {
         "ok": True,
         "mode": "readonly",
+        "liveness_days": liveness_days,
         "generated_at": _iso(now_ts),
         "threshold_hours": threshold,
         "summary": summary,
@@ -789,8 +885,14 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
     report["notification_preview"] = build_alert_message(report)
     report["notify_result"] = None
     if notify:
+        channels = notifier.configured_channels()
+        if not channels:
+            # 通道不可用本身要可观测：哪怕今天没有账号要告警，也先说一声——之后的告警一条都发不出去
+            runlog.warn("notify", "没有配置通知渠道：登录失效 / 凭据到期的告警一条都发不出去，请在「通知」里至少配置一个能用的渠道")
         targets = [i for i in report["items"] if i["state"] in ("expired", "expiring_soon")]
         sent_ok = deduped = notify_failed = 0
+        undelivered: list[dict] = []
+        problems: list[str] = []
         for item in targets:
             hrs = item.get("expires_in_hours")
             bucket = "gone" if item["state"] == "expired" else ("24h" if hrs is not None and hrs <= 24 else "soon")
@@ -799,19 +901,37 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
                 [f"{item['alias']}（{item['platform_name']}）：{runlog.redact(item['reason'])}",
                  f"下一步：{runlog.redact(item['action_label'])}"],
                 "critical" if item["state"] == "expired" else "warn")
+            aid = item["account_id"]
             try:
-                r = notifier.emit("cred_expiring", msg, account_id=item["account_id"],
-                                  dedup_key=f"cred_expiry_watch|{item['account_id']}|{item['state']}|{bucket}")
+                # emit_verified：没配渠道 / 渠道失败 / 事件被关都在运行日志里明说，不再默默跳过
+                r = notifier.emit_verified("cred_expiring", msg, account_id=aid,
+                                           dedup_key=f"cred_expiry_watch|{aid}|{item['state']}|{bucket}")
                 st = r.get("status")
-                if r.get("sent") or st == "sent":
-                    sent_ok += 1
-                elif st == "deduped":
-                    deduped += 1
+                if r.get("delivered"):
+                    if st == "deduped":
+                        deduped += 1
+                    else:
+                        sent_ok += 1
                 else:
                     notify_failed += 1
+                    undelivered.append({"account_id": aid, "alias": item["alias"], "status": st,
+                                        "error": runlog.redact(str(r.get("problem") or ""))[:120]})
+                    if r.get("problem") and r["problem"] not in problems:
+                        problems.append(r["problem"])
             except Exception as exc:
                 notify_failed += 1
-                runlog.warn("credential", f"凭据前瞻通知发送异常：账号 #{item['account_id']}（{type(exc).__name__}）")
-        report["notify_result"] = {"attempted": len(targets), "sent": sent_ok, "deduped": deduped, "failed": notify_failed}
+                undelivered.append({"account_id": aid, "alias": item["alias"], "status": "failed",
+                                    "error": type(exc).__name__})
+                runlog.warn("credential", f"告警没有发出去（异常）：账号 #{aid} 的凭据前瞻通知发送异常（{type(exc).__name__}）")
+        delivered = not undelivered
+        problem = ""
+        if undelivered:
+            if sent_ok or deduped:
+                problem = f"{len(undelivered)} 条告警没发出去：" + "；".join(problems[:3] or ["通知发送异常"])
+            else:
+                problem = problems[0] if problems else "告警一条都没发出去：通知发送异常"
+        report["notify_result"] = {"attempted": len(targets), "sent": sent_ok, "deduped": deduped,
+                                   "failed": notify_failed, "delivered": delivered, "channel_ready": bool(channels),
+                                   "problem": problem, "undelivered": undelivered}
 
     return report

@@ -939,9 +939,12 @@ def _emit_one(event: str, msg: dict, key: str, always: bool) -> dict:
         return {"status": "disabled", "sent": False, "channels": {}}
     msg = {k: v for k, v in msg.items() if k != "targets"}   # targets 只用于拆分，不进 payload / 外发正文
     channels = [ch for ch in CHANNELS if ch.configured()]
-    # 认领和插记录在同一个写事务里：两个任务同时碰到同一个问题时也只发一次
+    # 认领和插记录在同一个写事务里：两个任务同时碰到同一个问题时也只发一次。
+    # 没配渠道时连之前的 skipped 也认领（同一条不反复落 skipped 行）；但配了渠道之后，之前因「没配渠道」
+    # 被 skipped 的那条不能挡住这次补发——2026-12-27 的两条登录失效告警就是这么永远没发出去的。
+    claimed = "('sent', 'pending')" if channels else "('sent', 'skipped', 'pending')"
     with db.tx() as c:
-        if key and c.execute("SELECT 1 FROM notifications WHERE dedup_key = ? AND status IN ('sent', 'skipped', 'pending')",
+        if key and c.execute(f"SELECT 1 FROM notifications WHERE dedup_key = ? AND status IN {claimed}",
                              (key,)).fetchone():
             return {"status": "deduped", "sent": False, "channels": {}}
         if not channels:
@@ -954,8 +957,62 @@ def _emit_one(event: str, msg: dict, key: str, always: bool) -> dict:
     return {"status": "sent" if sent else ("failed" if channels else "skipped"), "sent": sent, "channels": results}
 
 
+# ------------------------------------------------------------------ 送达核实
+def configured_channels() -> list[str]:
+    """当前作用域里配置好了的渠道 key；空列表 = 一条告警都发不出去。"""
+    return [ch.key for ch in CHANNELS if ch.configured()]
+
+
+def delivery_verdict(result: dict | None) -> dict:
+    """把 emit() 的返回翻成「到底发出去没有」：{"delivered", "status", "problem"}。
+
+    skipped / 渠道全部失败 / 事件被关，都算没发出去，并给出能照着处理的原因；deduped 这里先按「之前发过」算，
+    emit_verified 会再核实那条到底发没发。
+    """
+    result = result if isinstance(result, dict) else {}
+    status = str(result.get("status") or "")
+    if result.get("sent") or status == "sent":
+        return {"delivered": True, "status": "sent", "problem": ""}
+    if status == "deduped":
+        return {"delivered": True, "status": "deduped", "problem": ""}
+    if status == "skipped" or not configured_channels():
+        return {"delivered": False, "status": status or "skipped",
+                "problem": "没有配置通知渠道：告警一条都没发出去，请在「通知」里至少配置一个能用的渠道"}
+    if status == "failed":
+        errors = [str(r.get("message") or "") for r in (result.get("channels") or {}).values() if not r.get("ok")]
+        return {"delivered": False, "status": "failed",
+                "problem": "通知渠道发送失败：" + "；".join(runlog.redact(e)[:80] for e in errors[:3])}
+    if status == "disabled":
+        return {"delivered": False, "status": "disabled", "problem": "这个事件的通知在设置里是关着的"}
+    return {"delivered": False, "status": status or "unknown", "problem": f"通知没有发出（{status or '未知状态'}）"}
+
+
+def emit_verified(event: str, msg: dict, *, account_id: int | None = None, dedup_key: str | None = None,
+                  always: bool = False) -> dict:
+    """发一条告警并核实送达：没发出去（没配渠道 / 渠道失败 / 事件关着）就在运行日志里明说，不再默默跳过。
+
+    返回 emit() 的结果，另带 delivered / problem。
+    """
+    result = emit(event, msg, account_id=account_id, dedup_key=dedup_key, always=always)
+    verdict = delivery_verdict(result)
+    if verdict["status"] == "deduped":
+        key = daily_key(event, account_id) if dedup_key is None else dedup_key
+        try:
+            sent_row = db.one("SELECT 1 FROM notifications WHERE dedup_key = ? AND status = 'sent' LIMIT 1", (key,))
+        except Exception:
+            sent_row = None
+        verdict = ({"delivered": True, "status": "deduped", "problem": ""} if sent_row
+                   else {"delivered": False, "status": "deduped",
+                         "problem": "之前的同一条告警也没发出去（没有配置通知渠道）"})
+    result["delivered"] = verdict["delivered"]
+    result["problem"] = verdict["problem"]
+    if not verdict["delivered"]:
+        runlog.warn("notify", f"告警没有发出去（{verdict['status']}）：{msg.get('title') or event}；{verdict['problem']}")
+    return result
+
+
 def account_event(event: str, a, reason: str = "") -> dict:
-    """账号出了要人处理的事：登录失效 / 账号受限。"""
+    """账号出了要人处理的事：登录失效 / 账号受限。发出去没有会被核实，没发出去写进运行日志。"""
     kind, advice = {
         "no_session": ("登录失效", "的登录态已经失效，任务不会再调度它。请到「账号详情」重新登录或更新凭据。"),
         "restricted": ("账号受限", "被平台限制了，任务不会再调度它。请先到平台上确认账号状态。"),
@@ -963,7 +1020,7 @@ def account_event(event: str, a, reason: str = "") -> dict:
     lines = [f"{a['alias']}（{registry.platform_name(a['platform'])}）{advice}"]
     if reason:
         lines.append(f"平台返回：{reason}")
-    return emit(event, message(f"{kind}：{a['alias']}", lines, "critical"), account_id=a["id"])
+    return emit_verified(event, message(f"{kind}：{a['alias']}", lines, "critical"), account_id=a["id"])
 
 
 _FAILED_TITLES = {"channel_blocked": "请求被平台拦截", "device_rejected": "设备号已被占用"}

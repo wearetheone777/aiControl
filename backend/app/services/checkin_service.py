@@ -296,18 +296,22 @@ def save_credential(a, patch: dict) -> list[dict]:
         return [{"ok": False, "message": f"快照回写失败：{type(e).__name__}: {e}"}]
 
 
-def mark_status(a, status: str, reason: str = "") -> None:
-    """账号状态变成失效 / 受限：记下来并发告警。已经是这个状态的不重复报。"""
+def mark_status(a, status: str, reason: str = "") -> dict:
+    """账号状态变成失效 / 受限：记下来并发告警。已经是这个状态的不重复报。
+
+    返回告警的送达结果（notifier.emit_verified：status / sent / delivered / problem）——告警没发出去这件事
+    本身要可观测，调用方与运行日志都看得见。
+    """
     if status == "restricted":
         # F42 补：受限是出口层面的信号——同平台、同出口的兄弟账号跟着避让一段。放在「已经是受限」的
         # 早退之前：上一段关联冷却到期后再次被判受限，要能重新起一段（没到期时不会续时，见 proxy_service）
         from . import proxy_service
         proxy_service.on_restricted(a["id"], reason)
     if a["status"] == status:
-        return
+        return {"status": "unchanged", "sent": False, "delivered": True, "problem": ""}
     db.update("accounts", a["id"], {"status": status})
     from . import notifier
-    notifier.account_event("no_session" if status == "expired" else "restricted", a, reason)
+    return notifier.account_event("no_session" if status == "expired" else "restricted", a, reason)
 
 
 def mark_restricted(account_id: int) -> None:
