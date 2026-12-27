@@ -35,7 +35,7 @@ const EXP_CHANNEL = {
   browser: '浏览器', mock: '演示', none: '无可用通道',
 };
 
-function expNum(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+function expNum(n) { return fmtGroup(n, unknownText()); }
 function expFmtLeft(sec) {
   const s = Math.max(0, Math.floor(sec));
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;

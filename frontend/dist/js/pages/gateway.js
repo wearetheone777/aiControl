@@ -558,7 +558,7 @@ function gatewayFailures(state) {
   const keys = state.keys || [];
   const accounts = (state.health && state.health.accounts) || [];
   const rows = (data.items || []).map(x => `<tr>
-      <td class="muted" title="${esc(x.ts)}">${esc((x.ts || '').slice(5, 19).replace('T', ' '))}</td>
+      <td class="muted" title="${esc(x.ts)}">${esc(fmtDT(x.ts))}</td>
       <td><code data-i18n-skip>${esc(x.trace || '—')}</code></td>
       <td><b>${esc(POOL_LABEL[x.pool] || x.pool)}</b><small class="muted" style="display:block">${esc(x.model)}</small></td>
       <td class="wrap">${x.account_id ? `<b data-i18n-skip>${esc(x.account || ('#' + x.account_id))}</b>` : '<span class="muted">—</span>'}</td>

@@ -581,7 +581,7 @@ function syncBox() {
       <td style="text-align:right"><button class="btn sm ghost" data-act="restore-sync" data-arg="${esc(f.filename)}">${Icon('refresh', 12)}还原</button></td>
     </tr>`).join('');
   const last = c.last_at
-    ? `上次同步：${esc(String(c.last_at).replace('T', ' ').slice(0, 16))} · ${esc(c.last_result || '')}`
+    ? `上次同步：<span${fmtRelTitle(c.last_at)}>${esc(fmtRel(c.last_at))}</span> · ${esc(c.last_result || '')}`
     : '还没有同步过';
   return `<div class="section-h"><span>云端同步（WebDAV / S3）</span></div>
     ${_settingsErrs.sync ? `${emptyBlock('云端同步配置加载失败：' + _settingsErrs.sync, 'alert')}
@@ -765,7 +765,7 @@ function backupSummary(info) {
     <span>自定义平台<b>${info.custom_platforms}</b><small>新增 ${info.custom_platforms_new}</small></span>
     <span>网关 Key<b>${info.gateway_keys ?? 0}</b><small>新增 ${info.gateway_keys_new ?? 0} · 模型路由 ${info.gateway_routes ?? 0} 条 · 网关设置 ${info.gateway_settings ?? 0} 项</small></span>
     <span>池成员<b>${info.pool_members ?? 0}</b><small>子 Key 的账号白名单 · 对不上账号 ${info.pool_members_unmatched ?? 0}</small></span>
-    <span>导出时间<b class="sm">${esc((info.created_at || '').slice(0, 16).replace('T', ' ')) || '—'}</b>
+    <span>导出时间<b class="sm">${esc(fmtDT(info.created_at))}</b>
       <small>${info.missing_platforms.length ? '缺平台：' + info.missing_platforms.join('、') : '平台齐全'}</small></span>
   </div>${info.includes_credentials === false ? `<p class="hint">${Icon('alert', 14)} 这份备份不含账号凭据（也没有通知密钥）：还原后这些账号要重新填写凭据。${info.gateway_keys ? '网关 Key 按禁用状态还原，确认无误后在网关页逐个重新启用。' : ''}</p>` : ''}${info.pool_members_unmatched ? `<p class="hint">${Icon('alert', 14)} 有 ${info.pool_members_unmatched} 条 Key 的账号白名单在备份里对不上账号（账号不在备份里，或缺平台 / 别名），还原时会跳过这几条。</p>` : ''}${info.unreadable_credentials ? `<p class="hint">${Icon('alert', 14)} 有 ${info.unreadable_credentials} 个账号的凭据在导出的机器上就解不开（多半是数据目录换过机器、没带上 .secret.key），还原后这些账号要重新填写凭据。</p>` : ''}` + histHtml;
 }
@@ -814,7 +814,7 @@ function desktopCard(caps) {
     <div class="section-h"><span>WorkBuddy 密钥</span><span class="card-hint">客户端 5.6.2 起登录态是加密信封，导入前要先取得客户端内嵌的密钥</span></div>
     <div class="backup-nums">
       <span>本机缓存<b>${key.cached ? '已就绪' : '没有'}</b>
-        <small>${key.cached ? `${esc(key.source)} · ${esc((key.saved_at || '').slice(0, 16).replace('T', ' '))}` : '获取后经 Windows DPAPI 加密存在本机，换机器或换系统用户失效'}</small></span>
+        <small>${key.cached ? `${esc(key.source)} · ${esc(fmtDT(key.saved_at))}` : '获取后经 Windows DPAPI 加密存在本机，换机器或换系统用户失效'}</small></span>
       <span>本机登录态<b>${key.login_states.encrypted} 份加密</b>
         <small>${key.envelope_key_ids.length ? 'keyId ' + esc(key.envelope_key_ids.join('、')) : '没有加密的登录态'}${key.login_states.plain ? ` · ${key.login_states.plain} 份明文` : ''}</small></span>
       <span>状态<b>${key.needed ? tag('orange', '需要获取') : key.matches ? tag('ok', '对得上') : tag('none', '—')}</b>

@@ -296,7 +296,7 @@ function swPlanHtml(plan, key, uid, name) {
       <td>${f.mode === 'merge' ? '键级合并' : '整份替换'}</td>
       <td>${f.mode === 'merge' || f.in_snapshot ? tag('ok', '已就绪') : tag('orange', '不在快照里')}</td></tr>`).join('');
   const untouched = (plan.untouched || []).map(u => `<li><span data-i18n-skip>${esc(u.path)}</span>
-      <small data-i18n-skip>${u.exists ? `${fmtBytes(u.size)} · ${new Date(Number(u.mtime_ns) / 1e6).toLocaleString()}` : '不存在'}</small></li>`).join('');
+      <small data-i18n-skip>${u.exists ? `${fmtBytes(u.size)} · ${fmtDT(Number(u.mtime_ns) / 1e6)}` : '不存在'}</small></li>`).join('');
   const warnings = (plan.warnings || []).map(w => `<li>${esc(w)}</li>`).join('');
   return `<p class="hint">${ready ? '可以切换。点「确认切换」才会真的改写文件。' : '现在不能切换'}${esc(plan.message || '')}</p>
     <div class="backup-nums">

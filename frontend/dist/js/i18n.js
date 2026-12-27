@@ -41,7 +41,16 @@
     cred_days_ago: '{n} 天前',
     // 天数是从「凭据写入时刻」起算的（一次都没成功鉴权时），说清起算点，别写成「从未成功过 6 天前」
     cred_days_since_issued: '凭据写入 {n} 天前',
-    cred_never_auth_since_issued: '从未成功鉴权（凭据存入 {at}，{n} 天前）',
+    cred_never_auth_since_issued: '从未成功鉴权（凭据存入 {at}，{rel}）',
+    // 时间与未知值（2026-12-28）：时间显示一律走 ui.js 的 fmtRel / fmtDT，文案集中在这里。
+    // 「未知」是未知值的唯一写法——不再用 0、空串或「—」代表「没取到」
+    value_unknown: '未知',
+    rel_just_now: '刚刚',
+    rel_minutes_ago: '{n} 分钟前',
+    rel_hours_ago: '{n} 小时前',
+    rel_today_at: '今天 {at}',
+    rel_yesterday_at: '昨天 {at}',
+    rel_days_ago: '{n} 天前',
     // 状态与「剩余」两格必须指的是同一件事：访问令牌过期了就说访问令牌过期，另有令牌名标注剩余时间
     cred_state_access_expired_renewable: '访问令牌已过期，可自动续期',
     cred_hours_left: '{h} 小时',

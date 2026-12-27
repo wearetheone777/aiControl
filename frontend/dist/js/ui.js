@@ -59,35 +59,44 @@ setInterval(tickCountdowns, 30000);
 
 const pad = n => String(n).padStart(2, '0');
 
-// 安全日期解析口径（2026-12-26）：只接受合法 ISO / 'YYYY-MM-DD HH:mm[:ss]' 字符串、Date 实例、
-// 合理毫秒时间戳（绝对值 ≥ 1e11 且在 ±8.64e15 范围内）。null / undefined / '' / 0 / 布尔 /
-// NaN / Infinity / 秒级时间戳（不猜单位，避免误显示成 1970）/ 非法字符串一律返回 null，绝不抛 RangeError。
-const MIN_MS_EPOCH = 1e11;
+// 安全日期解析口径（2026-12-28 修订）：接受合法 ISO / 'YYYY-MM-DD HH:mm[:ss]' 字符串、Date 实例、
+// 以及秒级 / 毫秒级 epoch（自动识别，见 normalizeEpoch）。null / undefined / '' / 0 / 负数 / 布尔 /
+// NaN / Infinity / 非法字符串一律返回 null，绝不抛 RangeError。
+// 旧口径把秒级时间戳直接判成非法（后端有些接口给的就是秒），界面上只剩下一个「—」——这次一并修掉。
+const MIN_SEC_EPOCH = 1e8;        // 1973-03：再小的数字不可能是时间戳（0 / -1 这类脏值要落到 null）
+const MIN_MS_EPOCH = 1e11;        // 1973-03 的毫秒值：数字 ≥ 这个数才按毫秒解释
 const MAX_DATE_MS = 8.64e15;
+
+// 秒 / 毫秒自动识别：绝对值 ≥ 1e11 当毫秒，1e8 ~ 1e11 当秒（×1000）。更小的数不猜单位，直接判非法——
+// 「0」和「-1」是脏值，不是 1970 年。
+function normalizeEpoch(n) {
+  if (!Number.isFinite(n)) return null;
+  const abs = Math.abs(n);
+  const ms = abs >= MIN_MS_EPOCH ? n : abs >= MIN_SEC_EPOCH ? n * 1000 : null;
+  if (ms === null || !Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) return null;
+  return ms;
+}
+
 function parseDateMs(value) {
   if (value === null || value === undefined || typeof value === 'boolean') return null;
   let d = null;
   if (value instanceof Date) {
     d = value;
   } else if (typeof value === 'number') {
-    if (!Number.isFinite(value) || Math.abs(value) < MIN_MS_EPOCH || Math.abs(value) > MAX_DATE_MS) return null;
-    return value;
+    return normalizeEpoch(value);
   } else if (typeof value === 'string') {
     const s = value.trim();
     if (!s) return null;
-    if (/^[+-]?\d+(\.\d+)?$/.test(s)) {
-      const n = Number(s);
-      if (!Number.isFinite(n) || Math.abs(n) < MIN_MS_EPOCH || Math.abs(n) > MAX_DATE_MS) return null;
-      return n;
-    }
+    if (/^[+-]?\d+(\.\d+)?$/.test(s)) return normalizeEpoch(Number(s));
     const isoLike = /^\d{4}-\d{2}-\d{2} /.test(s) ? s.replace(' ', 'T') : s;
     d = new Date(isoLike);
   } else {
     return null;
   }
   if (!d) return null;
+  if (Number.isNaN(d.getTime())) return null;              // Invalid Date 兜底，别输出 NaN-NaN-NaN
   const ms = d.getTime();
-  if (!d || Number.isNaN(d.getTime()) || !Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) return null;
+  if (!Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) return null;
   return ms;
 }
 
@@ -113,10 +122,82 @@ function fmtDTSec(s, placeholder = '—') {
 }
 
 function fmtDate(s, placeholder = '—') {
+  // 纯日期串（平台给的到期日就是 'YYYY-MM-DD'）原样返回：日期是「日历日」，不是时刻，
+  // 按 UTC 解析再转本地会把它在负时区整体挪一天
+  if (typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.trim())) return s.trim();
   const ms = parseDateMs(s);
   if (ms === null) return placeholder;
   const d = new Date(ms);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// ---- 相对时间（2026-12-28）：全站唯一入口，所有页面的时间展示都调这里 ----
+// 判定表（diff = 现在 − 该时刻；切天按本机时区的日历日，不按整数 24 小时）：
+//   未来不足 1 分钟            → 刚刚
+//   diff < 1 分钟              → 刚刚
+//   1 分钟 ≤ diff < 1 小时     → N 分钟前
+//   同一天 且 diff < 6 小时    → N 小时前
+//   同一天（更早）             → 今天 HH:mm
+//   昨天（日历日差 1）         → 昨天 HH:mm
+//   2 ≤ 日历日差 ≤ 30          → N 天前（N 就是日历日差，所以永远不会出现「0 天前」）
+//   日历日差 > 30              → YYYY-MM-DD
+// 值未知（null / 0 / '' / NaN / 非法字符串）→「未知」，不是 0、不是空串、不是 NaN。
+const REL_MIN_MS = 60000;
+const REL_HOUR_MS = 3600000;
+const REL_HOURS_LIMIT = 6;        // 同一天内的分界：6 小时内说「N 小时前」，更早直接说几点
+const REL_DAYS_LIMIT = 30;        // 超过 30 天给日期，别再说「87 天前」
+// i18n.js 的 TEXT 表里是正式词条；这里只是 i18n 没加载 / 词条漏登记时的兜底，
+// 保证时间永远不显示成空串——兜底本身也走 relText，未知 code 一律「未知」
+const unknownText = () => aicText('value_unknown') || '未知';
+const REL_TEXT = {
+  value_unknown: '未知',
+  rel_just_now: '刚刚',
+  rel_minutes_ago: '{n} 分钟前',
+  rel_hours_ago: '{n} 小时前',
+  rel_today_at: '今天 {at}',
+  rel_yesterday_at: '昨天 {at}',
+  rel_days_ago: '{n} 天前',
+};
+function relText(code, params) {
+  const fromI18n = aicText(code, params);
+  if (fromI18n) return fromI18n;
+  const tpl = REL_TEXT[code];
+  if (!tpl) return REL_TEXT.value_unknown;
+  return tpl.replace(/\{(\w+)\}/g, (all, name) => (params && params[name] != null ? String(params[name]) : ''));
+}
+// 本机时区的「第几天」序号：用本地零点换算，跨时区一律按本机时区切天
+function localDayIndex(ms) {
+  const d = new Date(ms);
+  return Math.round(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 86400000);
+}
+function fmtRel(value, opts) {
+  const o = opts || {};
+  const nowMs = Number.isFinite(o.now) ? o.now : Date.now();
+  const placeholder = o.placeholder != null ? o.placeholder : relText('value_unknown');
+  const ms = parseDateMs(value);
+  if (ms === null) return placeholder;
+  const hm = fmtDT(ms).slice(11);
+  const diff = nowMs - ms;
+  if (diff < 0) {                                    // 未来：不编「N 分钟后」，同一天只说几点
+    if (-diff < REL_MIN_MS) return relText('rel_just_now');
+    return localDayIndex(nowMs) === localDayIndex(ms) ? relText('rel_today_at', { at: hm }) : fmtDate(ms);
+  }
+  if (diff < REL_MIN_MS) return relText('rel_just_now');
+  if (diff < REL_HOUR_MS) return relText('rel_minutes_ago', { n: Math.floor(diff / REL_MIN_MS) });
+  const day = localDayIndex(nowMs) - localDayIndex(ms);
+  if (day <= 0) {
+    return diff < REL_HOURS_LIMIT * REL_HOUR_MS
+      ? relText('rel_hours_ago', { n: Math.floor(diff / REL_HOUR_MS) })
+      : relText('rel_today_at', { at: hm });
+  }
+  if (day === 1) return relText('rel_yesterday_at', { at: hm });
+  if (day <= REL_DAYS_LIMIT) return relText('rel_days_ago', { n: day });
+  return fmtDate(ms);
+}
+// 悬停看确切时刻：单元格里显示相对时间，title 给完整时间（属性值，调用处直接拼进标签）
+function fmtRelTitle(value) {
+  const ms = parseDateMs(value);
+  return ms === null ? '' : ` title="${esc(fmtDT(ms))}"`;
 }
 
 // 词条：中文原文在 i18n.js 的表里，页面只传 code 与参数，页面代码不硬编码中文。
@@ -421,6 +502,14 @@ function fmtInt(value, placeholder = '—') {
   const n = Number(value);
   if (!Number.isFinite(n)) return placeholder;
   return String(Math.trunc(n));
+}
+// 千分位计数（2026-12-28）：页面里原先散落的 Number(n || 0).toLocaleString('zh-CN') 会把「没取到」
+// 写成 0——这里统一成「未知值回落占位符」，调用处传 placeholder 就能显示「未知」而不是 0。
+function fmtGroup(value, placeholder = '—') {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return placeholder;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return placeholder;
+  return Math.round(n).toLocaleString('zh-CN');
 }
 function fmtPct(value, digits = 1, placeholder = '—') {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return placeholder;

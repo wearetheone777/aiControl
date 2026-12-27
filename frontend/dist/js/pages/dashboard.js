@@ -15,9 +15,9 @@ async function pageDashboard() {
   const expRows = items.length ? items.map(x => `
     <div class="row">
       ${avatar(x.alias, String(x.account_id))}
-      <div class="row-main"><b title="${esc(x.alias)}">${esc(x.alias)}</b><small>${esc(x.expire_at)} 过期${x.estimated ? '（按平台规则估算）' : ''}</small></div>
+      <div class="row-main"><b title="${esc(x.alias)}">${esc(x.alias)}</b><small>${esc(fmtDate(x.expire_at))} 过期${x.estimated ? '（按平台规则估算）' : ''}</small></div>
       <span class="pts${x.days_left <= 3 ? ' danger' : ''}">${x.points}<small>积分</small></span>
-      ${tag(x.level, x.days_left + ' 天后')}
+      ${tag(x.level, x.days_left <= 0 ? '今天到期' : x.days_left + ' 天后')}
     </div>`).join('') : emptyBlock('暂无即将过期的积分', 'check');
   const more = e.count > items.length
     ? `<div class="hint" style="text-align:center;padding-top:10px">还有 ${e.count - items.length} 项，见积分中心</div>` : '';

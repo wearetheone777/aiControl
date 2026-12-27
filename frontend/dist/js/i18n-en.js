@@ -1462,7 +1462,9 @@ window.AIC_I18N_EN = {
     "缺少 Cookie，请重新登录": "Missing cookies — sign in again",
     "未绑定账号": "No account bound",
     "当前标记": "Current marker",
-    "未知": "unknown",
+    "未知": "Unknown",
+    "刚刚": "Just now",
+    "上次同步：": "Last synced: ",
     "绑定账号": "Bind account",
     "这台设备不支持登录态切换：只有 Windows 桌面端能操作客户端登录态": "Switching sessions isn't supported on this device: only the Windows desktop app can switch client sessions",
     "怎么用": "How it works",
@@ -4451,8 +4453,24 @@ window.AIC_I18N_EN = {
   },
   "pattern": [
     [
-      "^(\\d+) 天前$",
+      "^(\\d+|\\{n\\}) 天前$",
       "$1 day(s) ago"
+    ],
+    [
+      "^(\\d+|\\{n\\}) 分钟前$",
+      "$1 min ago"
+    ],
+    [
+      "^(\\d+|\\{n\\}) 小时前$",
+      "$1 hours ago"
+    ],
+    [
+      "^今天 (\\d{2}:\\d{2}|\\{at\\})$",
+      "Today $1"
+    ],
+    [
+      "^昨天 (\\d{2}:\\d{2}|\\{at\\})$",
+      "Yesterday $1"
     ],
     [
       "^活性正常$",
@@ -6230,7 +6248,7 @@ window.AIC_I18N_EN = {
     ["^已重新检查：(.+)$","Re-checked: $1"],
     ["^重新检查失败：(.+)$","Re-check failed: $1"],
     ["^凭据写入 (\\d+) 天前$","Credential stored $1 days ago"],
-    ["^从未成功鉴权（凭据存入 (.+?)，(\\d+) 天前）$","Never authenticated (credential stored $1, $2 days ago)"],
+    ["^从未成功鉴权（凭据存入 (.+?)，(.+)）$","Never authenticated (credential stored $1, $2)"],
     ["^已过期 ([\\d.]+) 小时$","Expired $1 hours ago"],
     ["^(\\d+(?:\\.\\d+)?) 小时$","$1 hours"],
     ["^预检没有通过，已阻止切换：(.+)$","Pre-check failed, switching is blocked: $1"],

@@ -22,7 +22,7 @@ const CK_STATE_TONE = { success: 'ok', already: 'accent', failed: 'failed',
 const CK_PRIORITY = { failed: 0, not_run: 1, no_activity: 2, already: 3, success: 4 };
 const CK_ACCT_STATUS = { disabled: '账号停用', expired: '登录失效', restricted: '受限', deleted: '已删除' };
 
-function ckN(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+function ckN(n) { return fmtGroup(n, unknownText()); }
 // 余额可能是 null（平台没在签到响应里给、实时余额接口也没取到）：显示占位符，不能当 0
 function ckPts(n) { return (n === null || n === undefined || n === '') ? '—' : ckN(n); }
 function ckSigned(n) {

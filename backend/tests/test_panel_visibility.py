@@ -303,8 +303,12 @@ def test_cell_shows_source_readonly_with_consumer_count_and_last_auth(tmp_path):
     assert "该账号有 3 个消费方，本处只读" in html and html.count("该账号有") == 1
     assert 'title="外部目录 workbuddy-u1.json 持有同一账号（另有一条会话）"' in html
     assert "本处可续期" not in html
-    # c) 最后成功鉴权 + 几天前
-    assert "最后成功鉴权" in html and "2026-12-25" in html and ">3 天前</span>" in html
+    # c) 最后成功鉴权 + 相对时间。2026-12-28 起相对时间由 ui.js 的 fmtRel 按本机时钟算，
+    # 所以这里断言「形状」（刚刚 / N 小时前 / 今天 HH:mm / 昨天 HH:mm / N 天前），不咬死天数——
+    # 咬死天数的话用例会随日期漂移变红
+    assert "最后成功鉴权" in html and "2026-12-25" in html
+    assert re.search(r'<span class="muted" title="2026-12-25[^"]*">'
+                     r'(刚刚|\d+ 分钟前|\d+ 小时前|今天 \d{2}:\d{2}|昨天 \d{2}:\d{2}|\d+ 天前)</span>', html), html
     # d) 活性四态文案：状态码不直接丢给用户
     assert 'data-role="cred-liveness" data-state="stale"' in html and "疑似已被吊销" in html
     assert ">stale<" not in html
@@ -319,7 +323,10 @@ def test_cell_for_writable_local_account_shows_consumers_without_readonly(tmp_pa
     assert 'data-read-only="0"' in html and "本处可续期" in html
     assert "消费方" in html and "<b>1</b>" in html
     assert "本处只读" not in html and "该账号有" not in html
-    assert "活性正常" in html and ">0 天前</span>" in html and "从未成功过" not in html
+    # 2026-12-28：这里原先断言的就是「0 天前」——那正是要修的 bug（天数是 0.4 天，四舍五入成 0）
+    assert "活性正常" in html and "从未成功过" not in html
+    assert "0 天前" not in html, "刚鉴权过不能显示「0 天前」"
+    assert '<span class="muted" title="2026-12-27 07:30">' in html, html   # 相对时间 + 确切时刻
 
 
 @pytest.mark.parametrize(("state", "terminal", "label"), [

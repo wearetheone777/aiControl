@@ -47,7 +47,9 @@ function check(name, fn) {
 }
 
 const ctx = makeCtx();
-const INVALID_EXPRS = ['undefined', 'null', "''", '0', '1766745600', "'not-a-date'"];
+// 2026-12-28：秒级时间戳（1766745600）从「非法」挪到「合法」—— 前端现在按绝对值自动识别秒 / 毫秒，
+// 这正是这次修掉的错位。0 仍然是非法的（脏值，不是 1970）。
+const INVALID_EXPRS = ['undefined', 'null', "''", '0', "'not-a-date'"];
 
 check('六类非法输入 fmtDT / fmtDate 不抛错且返回占位 —', () => {
   for (const expr of INVALID_EXPRS) {
@@ -83,6 +85,14 @@ check('合法 ISO 与毫秒时间戳仍正确格式化', () => {
   assert.strictEqual(vm.runInContext('fmtDT(' + ms + ')', ctx), expectedLocal, '毫秒时间戳应按本地时间格式化');
   assert.strictEqual(vm.runInContext('toSafeISOString("' + '2026-12-25T08:05:00' + '")', ctx), new Date('2026-12-25T08:05:00').toISOString());
   assert.strictEqual(vm.runInContext('toSafeISOString(' + ms + ')', ctx), new Date(ms).toISOString());
+});
+
+check('秒级与毫秒级时间戳解析成同一时刻', () => {
+  const sec = 1766745600;
+  const dtSec = vm.runInContext('fmtDT(' + sec + ')', ctx);
+  assert.strictEqual(dtSec, vm.runInContext('fmtDT(' + sec * 1000 + ')', ctx), '秒与毫秒应当同一结果');
+  assert.strictEqual(vm.runInContext('parseDateMs(' + sec + ')', ctx), sec * 1000);
+  assert.ok(dtSec.startsWith('202'), '秒级不能再被当成毫秒算成 1970：' + dtSec);
 });
 
 check('fmtDT(x).slice(11) 与倒计时不暴露 Invalid Date / NaN', () => {

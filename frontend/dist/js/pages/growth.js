@@ -38,7 +38,7 @@ function growthAccountCard(a, travel) {
   const s = a.summary || {};
   const head = `<div class="card-h cr-h"><span class="card-title">${esc(a.alias)}</span>
     <span class="card-hint">#${a.account_id} · WorkBuddy${a.intl ? ' · 国际版' : ''}
-      ${a.fetched_at ? ` · 读取于 ${esc((a.fetched_at || '').replace('T', ' '))}` : ''}</span>
+      ${a.fetched_at ? ` · 读取于 ${esc(fmtDT(a.fetched_at))}` : ''}</span>
     <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">
       ${a.ok ? `<span class="chip">可领 ${s.claimable || 0}</span><span class="chip">待接 ${s.to_accept || 0}</span>
         <span class="chip">进行中 ${s.in_progress || 0}</span><span class="chip">已领 ${s.claimed || 0}</span>` : ''}

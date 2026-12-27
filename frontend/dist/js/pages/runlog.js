@@ -29,7 +29,7 @@ function runlogMsg(m) {
 
 function runlogLine(x) {
   const [tone, label] = RL_TAG[x.level] || ['gray', x.level];
-  return `<div class="rl-line"><span class="rl-time">${esc(x.time)}</span>${tag(tone, label)}
+  return `<div class="rl-line"><span class="rl-time" title="${esc(x.time)}">${esc(fmtDTSec(x.time))}</span>${tag(tone, label)}
     <span class="rl-src" title="${esc(x.source)}">${esc(x.source)}</span>${runlogMsg(x.message)}</div>`;
 }
 

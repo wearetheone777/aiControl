@@ -270,7 +270,7 @@ function creditsSelectedCard(x) {
 }
 
 // ---------------------------------------------------------------- F30 分平台概览 / 每日进出 / 到期日历
-const pfNum = n => Number(n || 0).toLocaleString('zh-CN');
+const pfNum = n => fmtGroup(n, unknownText());
 function crPctText(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return '—';

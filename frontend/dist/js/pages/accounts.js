@@ -7,7 +7,7 @@ async function openTrash() {
   try { items = await API.trashList(); } catch (err) { return toast(err.message, 'err'); }
   const rows = items.map(t => `<tr>
       <td><div class="cell-person">${avatar(t.alias, t.platform)}<div><b>${esc(t.alias)}</b><small>${esc(t.platform_name || t.platform)} · 删除前 ${esc(t.prev_status === 'active' ? '启用' : t.prev_status === 'disabled' ? '已停用' : t.prev_status)}</small></div></div></td>
-      <td class="muted">${esc((t.deleted_at || '').slice(0, 16).replace('T', ' '))}</td>
+      <td class="muted"${fmtRelTitle(t.deleted_at)}>${esc(fmtRel(t.deleted_at))}</td>
       <td>${t.expired ? '<span class="tag failed">已到期</span>' : `<span class="tag ok">剩 ${t.days_left} 天</span>`}</td>
       <td style="text-align:right;white-space:nowrap">
         <button class="btn sm" data-act="trash-restore" data-id="${t.id}">${Icon('check', 13)}恢复</button>
@@ -226,17 +226,17 @@ async function batchCheckinStream(ids, label = '批量签到') {
 // 「最后成功鉴权」这一句：天数的起算点可能是凭据写入时刻（一次都没成功鉴权时），
 // 所以天数要跟起算点一起说——「从未成功过 6 天前」这种自相矛盾的拼法不能再出现
 function credLastAuthHtml(cw) {
-  if (!cw) return '—';
-  const n = cw.days_since_auth_ok == null ? null : Math.round(Number(cw.days_since_auth_ok));
+  // 没取到就写「未知」：以前这里给「—」，前端还会自己 Math.round 天数——刚鉴权过会显示
+  // 「0 天前」，天数算不出来会显示「NaN 天前」（2026-12-28 修）。天数一律交给 fmtRel。
+  if (!cw) return esc(unknownText());
   if (!cw.last_auth_ok_at) {
-    if (n == null) return esc(aicText('cred_never_auth'));
-    return esc(aicText('cred_never_auth_since_issued', { n: n, at: fmtDT(cw.credential_issued_at) }));
+    const rel = fmtRel(cw.credential_issued_at);
+    if (!cw.credential_issued_at || rel === unknownText()) return esc(aicText('cred_never_auth'));
+    return esc(aicText('cred_never_auth_since_issued', { at: fmtDT(cw.credential_issued_at), rel: rel }));
   }
   const when = esc(fmtDT(cw.last_auth_ok_at));
-  if (n == null) return when;
-  const fromIssued = cw.days_since_auth_ok_anchor === 'credential_issued';
-  const age = aicText(fromIssued ? 'cred_days_since_issued' : 'cred_days_ago', { n: n });
-  return `${when} <span class="muted">${esc(age)}</span>`;
+  const age = fmtRel(cw.last_auth_ok_at);
+  return `${when} <span class="muted"${fmtRelTitle(cw.last_auth_ok_at)}>${esc(age)}</span>`;
 }
 
 // 「剩余」：后端给的数值是「决定续期的那个令牌」的到期时间，必须把令牌名写出来，
@@ -510,7 +510,7 @@ function reloginGuideHtml(cw) {
     </li>`).join('');
   // 上一次重新导入的验证也没过：先说清「你已经试过了、还是那一步」，不把当前步往前挪来假装有进度
   const retryHint = g.failed_import_at
-    ? `<p class="hint" data-role="relogin-retry-hint">${esc(aicText('relogin_retry_hint', { at: String(g.failed_import_at).replace('T', ' ') }))}</p>`
+    ? `<p class="hint" data-role="relogin-retry-hint">${esc(aicText('relogin_retry_hint', { at: fmtDT(g.failed_import_at) }))}</p>`
     : '';
   // 入口只有后端说给才画（external 来源只读：不给续期按钮，也不给重新导入按钮）；点开的是已有的凭据编辑器
   const entry = g.entry === 'reimport' && cw.account_id != null
@@ -537,7 +537,7 @@ function reimportResultHtml(cw) {
   const hit = _reimportResult;
   if (!hit || !cw || cw.account_id == null || +cw.account_id !== hit.accountId) return '';
   const v = hit.verify || {};
-  const at = String(v.verified_at || '').replace('T', ' ');
+  const at = fmtDT(v.verified_at);
   if (v.ok) {
     return `<div class="relogin-result ok" data-role="relogin-result" data-ok="1">
       <p>${tag('ok', aicText('relogin_imported_verified'))}</p>
