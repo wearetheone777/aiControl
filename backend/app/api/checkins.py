@@ -10,6 +10,7 @@ from ..adapters.base import OK_RESULTS
 from ..serialize import checkin as checkin_json, ledger as ledger_json
 from ..services import checkin_service as cs
 from ..services import credit_composition, credit_service as credit_service
+from ..services import expiry_forecast
 from starlette.responses import Response, StreamingResponse
 
 from ..services import auth
@@ -283,6 +284,37 @@ def credits_expiry_sync(request, body: dict):
     """
     account_id = query_int(request, "account_id")
     return credit_service.sync_expiries([account_id] if account_id else None)
+
+
+@endpoint("/api/credits/expiry-forecast")
+def credits_expiry_forecast(request, body: dict):
+    """积分到期预测（只读）：未来 N 天按日聚合 + 按账号清单。?days=，默认取设置（7 天）。
+
+    返回每天的到期条目（账号、平台、到期分、来源记录 ref_id、是否估算）与两份合计；
+    金额未知的条目 points 是 null、账号完全没有到期数据时 state=unknown，都不当 0 算。
+    """
+    return expiry_forecast.forecast(query_int(request, "days"))
+
+
+@endpoint("/api/credits/expiry-remind", methods=("POST",))
+def credits_expiry_remind(request, body: dict):
+    """提前 X 天到期提醒：?lead_days=（默认取设置 2 天）&days=&notify=false 只算不发。
+
+    dedup_key 是「事件|账号|到期日」，同一账号同一到期日那一批只提醒一次，重复调用只去重；
+    没发出去的写进 undelivered 明说。
+    """
+    lead = query_int(request, "lead_days")
+    if lead is None and isinstance(body.get("lead_days"), int):
+        lead = body["lead_days"]
+    days = query_int(request, "days")
+    notify = request.query_params.get("notify", "true") != "false"
+    user, ip = getattr(request.state, "user", None), auth.ip_of(request)
+    out = expiry_forecast.remind(lead_days=lead, days=days, do_notify=notify)
+    auth.audit("credits.expiry_remind",
+               f"到期预测提醒：提前{out['lead_days']}天 notify={notify} → 新发{out['sent']} "
+               f"去重{out['deduped']} 未送达{len(out['undelivered'])}",
+               user=user, ip=ip)
+    return out
 
 
 @endpoint("/api/credits/by-platform")

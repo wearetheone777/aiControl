@@ -40,6 +40,10 @@ EXPIRE_CRITICAL_DAYS = int(os.getenv("AICTRL_EXPIRE_CRITICAL_DAYS", "3"))
 EXPIRE_RED_DAYS = int(os.getenv("AICTRL_EXPIRE_RED_DAYS", "7"))
 EXPIRE_ORANGE_DAYS = int(os.getenv("AICTRL_EXPIRE_ORANGE_DAYS", "30"))
 
+# 积分到期预测：默认看未来 7 天、提前 2 天提醒（面板可在设置里改，见 settings.RANGES）
+EXPIRY_FORECAST_DAYS = int(os.getenv("AICTRL_EXPIRY_FORECAST_DAYS", "7"))
+EXPIRY_LEAD_DAYS = int(os.getenv("AICTRL_EXPIRY_LEAD_DAYS", "2"))
+
 # QQ 邮箱 SMTP
 SMTP_HOST = os.getenv("AICTRL_SMTP_HOST", "smtp.qq.com")
 SMTP_PORT = int(os.getenv("AICTRL_SMTP_PORT", "465"))

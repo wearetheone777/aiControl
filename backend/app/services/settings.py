@@ -67,6 +67,8 @@ def _device_scope():
     return db.owner_scope(None, write_owner=0)
 # 整数键 → 允许的取值范围
 RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critical_days": (0, 3650),
+          # 积分到期预测：看未来几天（1–90）、提前几天提醒（0 = 只在到期当天提醒）
+          "expiry_forecast_days": (1, 90), "expiry_lead_days": (0, 30),
           "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60),
           # P15：保留天数（按备份文件名里的时间戳算）与自动备份总大小上限（MB，0 = 不限）
           "auto_backup_days": (1, 3650), "auto_backup_max_mb": (0, 102400),
@@ -118,6 +120,8 @@ _DEFAULTS = {
     "feishu_secret": lambda: config.FEISHU_SECRET,
     "expire_warn_days": lambda: config.EXPIRE_WARN_DAYS,
     "expire_critical_days": lambda: config.EXPIRE_CRITICAL_DAYS,
+    "expiry_forecast_days": lambda: config.EXPIRY_FORECAST_DAYS,
+    "expiry_lead_days": lambda: config.EXPIRY_LEAD_DAYS,
     "cred_warn_days": lambda: 7,
     "daily_report_time": lambda: DEFAULT_REPORT_TIME,
     # P15：默认每天备份一次（03:30），留空 = 关闭

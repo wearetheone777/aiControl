@@ -830,6 +830,21 @@ def _expire_text_ok(text: str) -> bool:
     return True
 
 
+def _points_int(value) -> int:
+    """平台上报的分数 → 整数；缺失 / 非数字 / 负数一律返回 0 表示「未知」，不替平台猜值。
+
+    为什么单独一个函数：写入侧多处都是 `int(x or 0)`，那会把「没报」和「报了 0」混成同一个 0，
+    再被后面的「<= 0 跳过」或「拿余额去顶」误当成已知数据。这里只负责把「不可用」收敛成 0，
+    由调用方按各自的契约决定「跳过（不写 0 行）」还是「未知就不写」。
+    """
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(round(float(str(value).strip()))))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 PKG_REF_PREFIX = "pkg:"
 
 
@@ -855,24 +870,26 @@ def _expiry_items_of(detail: dict) -> list[dict]:
             if not isinstance(item, dict):
                 continue
             exp_at = str(item.get("expire_at") or "").strip()
-            try:
-                points = int(item.get("points") or 0)
-            except (TypeError, ValueError):
-                continue
+            # 金额未知（没报 / 非数字 / 报 0）都不写行：point_expiries.points 是 NOT NULL，
+            # 写 0 会让到期面板和预测把「不知道」显示成「0 分」。
+            points = _points_int(item.get("points"))
             if points <= 0 or not _expire_text_ok(exp_at):
                 continue
             items.append({"expire_at": exp_at, "points": points, "label": str(item.get("label") or "")[:120]})
     elif raw is None:
         exp_at = str(detail.get("expire_at") or "").strip()
-        try:
-            points = int(detail.get("expire_points") or 0)
-        except (TypeError, ValueError):
-            points = 0
-        if points <= 0:
-            try:
-                points = int(round(float(detail.get("points") or 0)))
-            except (TypeError, ValueError):
-                points = 0
+        raw_points = detail.get("expire_points")
+        reported = raw_points is not None and str(raw_points).strip() != ""
+        if reported:
+            # 平台报了 expire_points：这就是这一笔的到期分。报了 0（或报了不可用的值）时是
+            # 「知道这天没有分要过期」，不能反手拿余额去顶——那会把已知写成猜测的大数字。
+            points = _points_int(raw_points)
+            if points <= 0:
+                return []
+        else:
+            # 只报最早到期日、没报分数（如 CodeArts 的剩余积分整体到期）：整笔余额那天到期。
+            # 余额也未知时 _points_int 给 0，后面 points > 0 不成立 → 不写行，保持未知。
+            points = _points_int(detail.get("points"))
         if points > 0 and _expire_text_ok(exp_at):
             items.append({"expire_at": exp_at, "points": points, "label": str(detail.get("expire_label") or "")[:120]})
     return items
