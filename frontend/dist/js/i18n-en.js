@@ -2800,7 +2800,12 @@ window.AIC_I18N_EN = {
     "查抽奖机会": "Check draw chances",
     "格式无效": "Invalid format",
     "会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据": "Session expired (12153). Log in to WorkBuddy again to refresh credentials",
-    "登录态失效且续期失败，请重新登录 WorkBuddy 后更新凭据": "Login expired and renewal failed. Log in to WorkBuddy again to refresh credentials",
+    "登录态被服务端吊销（未尝试续期）": "Session revoked by the server (renewal was not attempted)",
+    "登录态失效（未尝试续期）": "Login state rejected by the server (renewal was not attempted)",
+    "续期被服务端拒绝": "Renewal rejected by the server",
+    "续期被服务端拒绝；请重新登录 WorkBuddy 后更新凭据": "Renewal rejected by the server. Log in to WorkBuddy again and update credentials",
+    "续期暂时没成功（服务端临时错误），稍后自动重试": "Renewal did not go through this time (temporary server error); will retry automatically",
+    "续期请求没有发出去（网络错误），稍后自动重试": "The renewal request was not sent (network error); will retry automatically",
     "登录态失效，请重新登录 WorkBuddy 后更新凭据": "Login expired. Log in to WorkBuddy again to refresh credentials",
     "领取已提交，回查尚未确认到账，稍后自动确认": "Claim submitted, credit not yet confirmed on recheck — will confirm automatically shortly",
     "可领任务奖": "Task reward available",
@@ -6096,6 +6101,10 @@ window.AIC_I18N_EN = {
     ["^删除用户 · (.+)$","Delete user · $1"],
     ["^（\\+(.+) 积分）$","(+$1 points)"],
     ["^预计消耗：(.+)$","Estimated cost: $1"],
-    ["^共 (\\d+) 条失败。$","$1 failure(s)."]
+    ["^共 (\\d+) 条失败。$","$1 failure(s)."],
+    ["^登录态被服务端吊销（未尝试续期）：(.+)$","Session revoked by the server (renewal was not attempted): $1"],
+    ["^登录态失效（未尝试续期）：(.+)$","Login state rejected by the server (renewal was not attempted): $1"],
+    ["^续期被服务端拒绝：(.+)；请重新登录 WorkBuddy 后更新凭据$","Renewal rejected by the server: $1. Log in to WorkBuddy again and update credentials"],
+    ["^会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据：(.+)$","Session expired (12153): $1. Log in to WorkBuddy again to refresh credentials"]
   ]
 };

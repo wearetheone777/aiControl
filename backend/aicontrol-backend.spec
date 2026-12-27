@@ -26,6 +26,8 @@ a = Analysis(
         "app.adapters.mock", "app.adapters.registry",
         # 真实签到适配器：工厂按平台名查表构造，静态分析看不到，显式列出防漏
         "app.adapters.base", "app.adapters.factory", "app.adapters.http", "app.adapters.credentials",
+        # 鉴权 / 续期失败的三段式分类（被吊销 / 临时失败 / 已过期）：适配器与服务层共用
+        "app.adapters.authfail",
         "app.adapters.entries", "app.adapters.refresh_guard", "app.adapters.modelscope", "app.adapters.catpaw", "app.adapters.qwenwork", "app.adapters.officeace",
         "app.adapters.mirasim", "app.adapters.loomy", "app.adapters.zcode", "app.adapters.session_quota",
         "app.adapters.trae", "app.adapters.workbuddy", "app.adapters.qoder", "app.adapters.badazi",

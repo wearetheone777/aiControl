@@ -31,6 +31,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from ..channels import keys
 from . import entries, refresh_guard
+from .authfail import REVOKED, TRANSIENT
 from .base import GROWTH_ITEMS, UNSUPPORTED, AdapterResult, write_result_unknown
 from .credentials import (CredentialError, expiry_detail, jwt_exp, jwt_uid, nested, pick,
                           session_owner_allows_refresh, session_owner_of, timestamp)
@@ -239,6 +240,36 @@ def makeup_candidates(streak_body, heat_body) -> list[str]:
                    if start <= day < today and score == 0 and day not in made_up), reverse=True)
 
 
+def _auth_detail(reply, *, refresh_attempted: bool, revoked: bool = False) -> dict:
+    """平台拒绝鉴权的证据（随签到记录 / 续期记录落库）：原文 + 分类 + 这次有没有发过续期请求。
+
+    revoked=True 表示不看原文也按吊销记（12153 / Offline user session not found 这类服务端明确下线）。
+    """
+    info = reply.auth_error() if reply is not None else {}
+    kind = REVOKED if (revoked or info.get("auth_failure") == REVOKED) else ""
+    return {**info, "auth_failure": kind, "refresh_attempted": bool(refresh_attempted)}
+
+
+def _auth_message(head: str, detail: dict) -> str:
+    """「结论：平台原文」。原文只认 error / error_description 两段，没有就只给结论。"""
+    parts = [str(detail.get(key) or "") for key in ("platform_error", "platform_error_description")]
+    parts = [part for part in parts if part]
+    return f"{head}：{' / '.join(parts)}" if parts else head
+
+
+def _auth_refused(reply, code: str) -> AdapterResult:
+    """动作路径（签到 / 查状态 / 测试连接 / 成长中心）被平台拒绝鉴权。
+
+    这些路径从不发续期请求（独立会话硬约束，见 _status 的说明），所以文案只写「未尝试续期」——
+    以前写「登录态失效且续期失败」是误报：一句续期请求都没发出去。平台原文说是吊销就写吊销；
+    没说的不替平台下结论。原文随 detail 落进签到记录。
+    """
+    detail = _auth_detail(reply, refresh_attempted=False)
+    head = "登录态被服务端吊销（未尝试续期）" if detail["auth_failure"] == REVOKED else "登录态失效（未尝试续期）"
+    return AdapterResult(result="no_session", session_valid=False, code=code,
+                         message=_auth_message(head, detail), detail=detail)
+
+
 class _Stop(Exception):
     """内部控制流：登录失效、渠道拦截、账号受限、被服务端拒绝。当前子项记下 result，后面的子项不再执行。"""
 
@@ -282,6 +313,7 @@ class WorkBuddyAdapter(HttpAdapter):
         self.endpoint = (pick(self.cred, "endpoint") or builtin[0]).rstrip("/")
         self.entry_bases = tuple(dict.fromkeys([self.endpoint, *builtin]))
         self._session_dead = False
+        self._refresh_failure: dict = {}     # 最近一次续期失败的平台原文与分类（见 _refresh_remote）
         self._auth_file = pick(auth, "authFile")
         # 独立会话硬约束（防互踢）：白名单——只有 aiControl 自己创建的会话（session_owner=aiControl
         # 且无 externalSession / authFile）才允许刷新；外部导入 / 收编 / 客户端 auth 文件 / 老凭据
@@ -322,11 +354,15 @@ class WorkBuddyAdapter(HttpAdapter):
         if self.enterprise_id:
             headers["X-Enterprise-Id"] = self.enterprise_id
         reply = self.send("POST", self.endpoint + REFRESH_PATH, headers, {})
+        failure = reply.auth_error()
         if reply.status in (401, 403) or any(m in reply.text for m in SESSION_DEAD_MARKERS):
-            return {"ok": False, "session_dead": True}
+            return {"ok": False, "session_dead": True, "failure": {**failure, "auth_failure": REVOKED}}
         access = pick(reply.dict, "accessToken", "access_token", "token")
         if not (reply.ok and access):
-            return {"ok": False}
+            # 服务端没给新令牌：原文带吊销字样（invalid_grant / revoked…）才是被拒绝，再试只会更糟；
+            # 5xx / 429 / 空回包是临时失败，稍后可以再试。两种都带着原文交给上层分类，不在这里混成一句「被拒绝」。
+            kind = REVOKED if failure["auth_failure"] == REVOKED else TRANSIENT
+            return {"ok": False, "failure": {**failure, "auth_failure": kind}}
         refresh = pick(reply.dict, "refreshToken", "refresh_token") or self.refresh_token
         domain = pick(reply.dict, "domain").lower() or self.domain
         expires_at = self.expires_at
@@ -345,7 +381,9 @@ class WorkBuddyAdapter(HttpAdapter):
         if not outcome.get("ok"):
             if outcome.get("session_dead"):
                 self._session_dead = True
+            self._refresh_failure = dict(outcome.get("failure") or {})
             return False
+        self._refresh_failure = {}
         self.access = outcome["access"]
         self.refresh_token = outcome["refresh"]
         self.domain = outcome["domain"]
@@ -484,12 +522,13 @@ class WorkBuddyAdapter(HttpAdapter):
             return None
         if error == "dead":
             return AdapterResult(result="no_session", session_valid=False, code="12153",
-                                 message="会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据")
+                                 message=_auth_message("会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据",
+                                                       reply.auth_error() if reply else {}),
+                                 detail=_auth_detail(reply, refresh_attempted=False, revoked=True))
         if error in ("channel", "restricted"):
             return refused(error)
         if error == "auth":
-            return AdapterResult(result="no_session", session_valid=False, code=str(reply.status if reply else 401),
-                                 message="登录态失效且续期失败，请重新登录 WorkBuddy 后更新凭据")
+            return _auth_refused(reply, str(reply.status if reply else 401))
         return AdapterResult(result="cooldown", code=str(reply.status if reply else 0), retry_after=300,
                              message=f"签到状态查询失败（{reply.error() if reply else '无响应'}），稍后自动重试")
 
@@ -536,7 +575,8 @@ class WorkBuddyAdapter(HttpAdapter):
             return refused(blocked)
         if reply.status in (401, 403) or any(m in reply.text for m in SESSION_DEAD_MARKERS):
             return AdapterResult(result="no_session", session_valid=False, code=str(reply.business_code() or reply.status),
-                                 message="登录态失效，请重新登录 WorkBuddy 后更新凭据")
+                                 message="登录态失效，请重新登录 WorkBuddy 后更新凭据",
+                                 detail=_auth_detail(reply, refresh_attempted=False))
         if enterprise_denied(reply):
             return AdapterResult(result="inactive", code="10001", message="企业版账号不支持每日签到")
         if reply.status == 429:
@@ -588,12 +628,36 @@ class WorkBuddyAdapter(HttpAdapter):
                                  message="这份登录会话不归 aiControl 续期（外部导入 / 客户端会话只读不刷新），已跳过")
         if not self.refresh_token:
             return AdapterResult(result="failed", code="no_refresh_token", message="凭据里没有 refreshToken，无法续期")
-        if self._refresh():
+        try:
+            refreshed = self._refresh()
+        except NetworkError as e:
+            # 请求根本没送到：是临时失败、稍后可以再试，不能记成「服务端拒绝了 refreshToken」
+            return AdapterResult(result="cooldown", code="network", retry_after=300,
+                                 message="续期请求没有发出去（网络错误），稍后自动重试",
+                                 detail={"auth_failure": TRANSIENT, "refresh_attempted": False,
+                                         "network_error": str(e)[:120]})
+        if refreshed:
             return AdapterResult(result="ok", code="0", message="accessToken 已续期，新凭据已写回账号")
+        failure = dict(self._refresh_failure or {})
         if self._session_dead:
             return AdapterResult(result="no_session", session_valid=False, code="12153",
-                                 message="会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据")
-        return AdapterResult(result="failed", message="续期失败：服务端拒绝了 refreshToken，请重新登录后更新凭据")
+                                 message=_auth_message("会话已失效（12153），需要重新登录 WorkBuddy 后更新凭据", failure),
+                                 detail={**failure, "auth_failure": REVOKED, "refresh_attempted": True})
+        if failure.get("auth_failure") == REVOKED:
+            # 服务端明确拒绝了这条会话：终态，不进重试队列（再试只会把整条会话族作废）
+            message = _auth_message("续期被服务端拒绝", failure)
+            message = ("续期被服务端拒绝；请重新登录 WorkBuddy 后更新凭据" if message == "续期被服务端拒绝"
+                       else message + "；请重新登录 WorkBuddy 后更新凭据")
+            return AdapterResult(result="no_session", session_valid=False,
+                                 code=str(failure.get("platform_error") or failure.get("http_status") or "revoked"),
+                                 message=message,
+                                 detail={**failure, "auth_failure": REVOKED, "refresh_attempted": True})
+        if failure.get("auth_failure") == TRANSIENT:
+            return AdapterResult(result="cooldown", code="renew_transient", retry_after=300,
+                                 message="续期暂时没成功（服务端临时错误），稍后自动重试",
+                                 detail={**failure, "auth_failure": TRANSIENT, "refresh_attempted": True})
+        return AdapterResult(result="failed", message="续期失败：服务端拒绝了 refreshToken，请重新登录后更新凭据",
+                             detail={**failure, "refresh_attempted": True})
 
     # ------------------------------------------------------------------ 成长中心
     def claim(self, max_writes: int | None = None) -> AdapterResult:
@@ -720,8 +784,7 @@ class WorkBuddyAdapter(HttpAdapter):
         if reply.status in (401, 403):
             # 403 只说明这次操作被拒（权限或活动条件），不能据此判断登录过期；两种都终止本轮，等下一轮再试
             if reply.status == 401:
-                raise _Stop(AdapterResult(result="no_session", session_valid=False, code="401",
-                                          message="登录态失效且续期失败，请重新登录 WorkBuddy 后更新凭据"))
+                raise _Stop(_auth_refused(reply, "401"))
             raise _Stop(AdapterResult(result="failed", code="403",
                                       message=f"服务端拒绝了本次操作（HTTP 403）：{reply.error(120)}"))
 
@@ -1653,7 +1716,8 @@ class WorkBuddyRpcAdapter(WorkBuddyAdapter):
         if error in ("dead", "auth"):
             return AdapterResult(result="no_session", session_valid=False,
                                  code="12153" if error == "dead" else str(reply.status if reply else 401),
-                                 message="WorkBuddy 客户端里的登录已失效，请在客户端里重新登录")
+                                 message="WorkBuddy 客户端里的登录已失效，请在客户端里重新登录",
+                                 detail=_auth_detail(reply, refresh_attempted=False, revoked=error == "dead"))
         return super()._status_error(error, reply)
 
     def _guard(self, action):

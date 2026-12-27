@@ -5,10 +5,14 @@ import json
 from datetime import datetime, timedelta
 
 from .. import config, db, security
+from ..adapters import authfail
 from ..adapters.base import AdapterResult
 from ..adapters.credentials import (OWNER_AICONTROL, OWNER_EXTERNAL, days_left, jwt_exp,
                                     session_owner_markers, session_owner_of, timestamp)
 from . import channel_service, checkin_service as cs
+
+#: 续期 / 鉴权失败原证在 action_records 里的动作名（凭据面板从这里读「真实原因」）
+RENEW_ACTION = "credential_renew"
 
 
 def _adapter(a):
@@ -129,7 +133,107 @@ def refresh_account(account_id: int) -> dict:
             result="no_entry", message=f"{adapter.platform_name} 不支持自动续期，请在客户端重新登录后更新凭据")
         _keep(a, res)
         _mark(a, res)
+        if res.result != "ok" and res.detail.get("auth_failure"):
+            # 平台拒绝 / 临时失败的原文落一条续期记录：凭据面板显示「真实原因」靠它，不再只剩一句笼统文案。
+            # 没有明确分类的失败不落，沿用巡视自己的计数；记录归属由 record_renew_attempt 跟随账号属主
+            record_renew_attempt(a["id"], False, res.result, res.code, res.message,
+                                 detail={k: v for k, v in res.detail.items() if k != "credential_update"})
         return _public(res)
+
+
+def access_token_expired(cred: dict | None, now=None) -> bool:
+    """按本地到期时间（凭据里的 expiresAt，没有就看 accessToken 的 JWT exp）判定已经过期。"""
+    if not isinstance(cred, dict):
+        return False
+    auth = cred.get("auth") if isinstance(cred.get("auth"), dict) else cred
+    expires_at = timestamp(auth.get("expiresAt") or auth.get("expires_at"))
+    if not expires_at:
+        token = auth.get("accessToken") or auth.get("token") or ""
+        expires_at = jwt_exp(token) if isinstance(token, str) else 0
+    return bool(expires_at) and expires_at <= (now or config.now()).timestamp()
+
+
+def classify_failure(out: dict | None, account_id: int | None = None, *,
+                     access_expired: bool | None = None) -> str:
+    """一次续期 / 鉴权失败属于哪一类（transient / revoked / expired；没失败返回空串），见 adapters.authfail。
+
+    access_expired 没给、但给了 account_id：按这个账号凭据的本地到期时间判「已过期」。
+    """
+    if access_expired is None:
+        a = cs.get_account(account_id) if account_id else None
+        access_expired = access_token_expired(_load(a)) if a else False
+    return authfail.classify_failure(out, access_expired=bool(access_expired))
+
+
+def record_renew_attempt(account_id: int, ok: bool, result: str, code: str, message: str, *,
+                         detail: dict | None = None, trigger: str = "credential_patrol",
+                         now_dt: datetime | None = None) -> None:
+    """把一次续期 / 鉴权失败的原证写进 action_records（同日同账号原地更新 attempts，遵守表的唯一约束）。
+
+    只带分类、平台原文（已脱敏、截断）和一句说明，不带令牌。
+    """
+    from . import runlog
+
+    now_dt = now_dt or config.now()
+    todays = now_dt.date().isoformat()
+    stamp = now_dt.isoformat(timespec="microseconds")
+    info = {k: v for k, v in (detail or {}).items() if k != "credential_update"}
+    account = db.one("SELECT owner_id FROM accounts WHERE id = ?", (int(account_id),))
+    payload = {**info, "message": runlog.redact(str(message or ""))[:300], "ok": bool(ok), "trigger": trigger}
+    detail_json = json.dumps(runlog.redact_deep(payload), ensure_ascii=False)
+    existing = db.one(
+        "SELECT id, attempts FROM action_records WHERE account_id = ? AND checkin_date = ? AND action = ? AND target = ''",
+        (int(account_id), todays, RENEW_ACTION))
+    owner = int((account["owner_id"] if account and "owner_id" in account.keys() else 0) or 0)
+    with db.owner_scope(owner):                  # 记录归属跟随账号属主，多用户下不产生孤儿行
+        if existing:
+            db.update("action_records", int(existing["id"]), {
+                "result": result, "code": str(code or "")[:40], "attempts": int(existing["attempts"] or 1) + 1,
+                "detail_json": detail_json, "finished_at": stamp})
+        else:
+            db.insert("action_records", {
+                "account_id": int(account_id), "checkin_date": todays, "action": RENEW_ACTION, "target": "",
+                "result": result, "gained_points": 0, "writes": 0, "attempts": 1,
+                "code": str(code or "")[:40], "detail_json": detail_json,
+                "started_at": stamp, "finished_at": stamp})
+
+
+def auth_failure_evidence(a) -> dict | None:
+    """凭据面板要显示的「最近一次鉴权失败的真话」。
+
+    从续期记录（action_records）与签到记录（checkin_records）里取最近一条带分类的失败；
+    失败之后换过凭据（credential_issued_at 更晚）就不再显示旧的——换了凭据多半已经重新登录。
+    """
+    from . import runlog
+
+    if "id" not in a.keys():
+        return None
+    issued = _parse_dt(a["credential_issued_at"]) if "credential_issued_at" in a.keys() else None
+    rows = list(db.all(
+        "SELECT 'renew' AS src, finished_at, result, code, detail_json FROM action_records "
+        "WHERE account_id = ? AND action = ? ORDER BY id DESC LIMIT 8", (a["id"], RENEW_ACTION)))
+    rows += list(db.all(
+        "SELECT 'checkin' AS src, finished_at, result, code, detail_json FROM checkin_records "
+        "WHERE account_id = ? ORDER BY id DESC LIMIT 8", (a["id"],)))
+    best = None
+    for row in rows:
+        detail = db.loads(row["detail_json"], {}) or {}
+        kind = str(detail.get("auth_failure") or "")
+        at = _parse_dt(row["finished_at"])
+        if kind not in authfail.KINDS or at is None:
+            continue
+        if issued is not None and at < issued:
+            continue
+        if best is None or at > best[0]:
+            best = (at, row, detail)
+    if best is None:
+        return None
+    at, row, detail = best
+    reason = (detail.get("platform_error_description") or detail.get("platform_error")
+              or detail.get("message") or "")
+    return {"kind": detail["auth_failure"], "reason": runlog.redact(str(reason))[:200], "at": at.isoformat(timespec="seconds"),
+            "source": row["src"], "refresh_attempted": bool(detail.get("refresh_attempted")),
+            "http_status": detail.get("http_status") or None}
 
 
 def _load(a) -> dict | None:
@@ -168,7 +272,7 @@ def _refresh_expiry(cred: dict) -> int:
 
 
 def credential_status(a) -> dict:
-    """凭据是否已设置、哪个版本、距过期多少天。不返回凭据内容。"""
+    """凭据是否已设置、哪个版本、距过期多少天。不返回凭据本身。"""
     out = {"has_credential": bool(a["credential_ref"]), "edition": None, "expires_in_days": None,
            "renewable": False, "refresh_expires_in_days": None}
     cred = _load(a)
@@ -351,12 +455,13 @@ def _record_renew_failure(item: dict, out: dict) -> tuple[int, datetime]:
 def patrol(age_days: int = DEFAULT_RENEW_AGE_DAYS, do_refresh: bool = True) -> dict:
     """巡视一遍：把满 N 天的凭据续一次。返回计数与逐条结果，供日志 / 面板展示。
 
-    续期成功会刷新 credential_issued_at（年龄从这一刻重新起算）并清掉失败退避；失败按连续次数
-    退避（1h → 2h → 4h → 8h → 12h 封顶）并如实记，不标记失效以外的东西（refresh_account 只会在
-    服务端明确拒绝时把账号标成 expired）；连续失败达到阈值发一次通知。
+    续期成功会刷新 credential_issued_at（年龄从这一刻重新起算）并清掉失败退避。失败按三类处置
+    （adapters.authfail）：只有临时失败（网络 / 5xx / 超时）进重试队列，按连续次数退避（1h → 2h → 4h → 8h
+    → 12h 封顶）；被服务端吊销 / 拒绝的是终态——不计数、不排退避，账号标成 expired 并留下平台原文，
+    只能人工重登。连续失败达到阈值发一次通知。
     """
     candidates = renew_candidates(age_days)
-    result = {"checked": 0, "renewed": 0, "failed": 0, "deferred": 0, "items": []}
+    result = {"checked": 0, "renewed": 0, "failed": 0, "revoked": 0, "deferred": 0, "items": []}
     now = config.now()
     for item in candidates:
         if not do_refresh:
@@ -375,8 +480,14 @@ def patrol(age_days: int = DEFAULT_RENEW_AGE_DAYS, do_refresh: bool = True) -> d
             db.update("accounts", item["id"], {"renew_fail_count": 0, "renew_retry_at": None})
         else:
             result["failed"] += 1
-            _record_renew_failure(item, out)
-        result["items"].append({**item, "ok": ok, "message": out.get("message", ""), "code": out.get("code", "")})
+            if classify_failure(out, item["id"]) == authfail.REVOKED:
+                # 终态：不进重试队列，之前排下的退避也撤掉（账号已是 expired，巡视不会再挑中它）
+                result["revoked"] += 1
+                db.update("accounts", item["id"], {"renew_retry_at": None})
+            else:
+                _record_renew_failure(item, out)
+        result["items"].append({**item, "ok": ok, "message": out.get("message", ""), "code": out.get("code", ""),
+                                "failure_kind": classify_failure(out, item["id"]) if not ok else ""})
     return result
 
 

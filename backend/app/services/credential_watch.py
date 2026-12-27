@@ -442,6 +442,16 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
         ns = ns_map.get(int(a["id"]))
         state, reason_code, reason_text = _state_for(a, cred, cred_state, info, ns, now_ts, threshold)
 
+        # 最近一次鉴权失败的真实原因（服务端吊销 / 临时失败 / 已过期 + 平台原文）：有原证时不再只说
+        # 「已被标记为登录失效」。#33 / #67 那次面板上只有一句笼统文案，真话（Session has been revoked）在别家日志里。
+        from . import credential_service
+        evidence = credential_service.auth_failure_evidence(a) if cred_state == "ok" else None
+        failure_kind = str((evidence or {}).get("kind") or "")
+        if state == "expired" and evidence:
+            how = "未尝试续期" if not evidence["refresh_attempted"] else "续期也被拒绝"
+            reason_text = (f"登录态被服务端吊销（{how}）：{evidence['reason']}" if failure_kind == "revoked"
+                           else f"登录态失效（{how}）：{evidence['reason']}")
+
         # 有效凭据过期时间：可续期且 access 已过期/临期（触发本次分类的原因）时看 access exp；
         # 其余可续期场景优先看 refresh exp；不可续期看 access exp
         access_due = bool(access_exp and (access_exp - now_ts) <= threshold * 3600)
@@ -469,6 +479,8 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "category_label": _LABELS[state],
             "reason_code": reason_code,
             "reason": reason_text,
+            "failure_kind": failure_kind,
+            "auth_failure": evidence,
             "expiry_known": bool(eff_exp),
             "expiry_source": eff_source or "unknown",
             "access_expires_at": _iso(access_exp),
@@ -625,7 +637,7 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
     now_dt = _now(now)
 
     attempts_by_id: dict[int, dict] = {}
-    renewed = failed = deferred = attempted = 0
+    renewed = failed = deferred = attempted = revoked = 0
 
     if auto_renew:
         for item in list(base["items"]):
@@ -666,30 +678,53 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
                 _record_action(aid, True, "ok", code or "0", msg or "续期成功", now_dt)
                 runlog.info("credential", f"凭据前瞻续期成功：账号 #{aid}（{item['alias']}）")
             else:
-                failed += 1
-                row = db.one("SELECT renew_fail_count FROM accounts WHERE id = ?", (aid,))
-                count = int((row["renew_fail_count"] if row else 0) or 0) + 1
-                retry_after_dt = now_dt + timedelta(seconds=credential_service.renew_backoff_seconds(count))
-                db.update("accounts", aid, {"renew_fail_count": count,
-                                            "renew_retry_at": retry_after_dt.isoformat(timespec="seconds")})
                 res_result = str(res.get("result") or "failed")
                 if res_result not in ("no_session", "failed", "cooldown"):
                     res_result = "failed"
-                _record_action(aid, False, res_result, code, f"第 {count} 次失败：{msg}", now_dt)
-                runlog.warn("credential", f"凭据前瞻续期失败（第 {count} 次，退避至 {retry_after_dt.isoformat(timespec='seconds')}）："
-                                          f"账号 #{aid}（{item['alias']}）：{msg}")
-                if count >= credential_service.RENEW_FAIL_NOTIFY_THRESHOLD or res_result == "no_session":
+                kind = credential_service.classify_failure(res, aid)
+                if kind == credential_service.authfail.REVOKED:
+                    # 被服务端吊销 / 拒绝：终态——不计数、不排退避（再试只会把整条会话族作废），原文留给凭据面板
+                    revoked += 1
+                    failed += 1
+                    db.update("accounts", aid, {"renew_retry_at": None})
+                    credential_service.record_renew_attempt(
+                        aid, False, res_result, code, msg, detail=res.get("data"),
+                        trigger="credential_expiry_watch", now_dt=now_dt)
+                    runlog.warn("credential", f"凭据前瞻：续期被服务端拒绝（终态，不再自动重试）："
+                                              f"账号 #{aid}（{item['alias']}）：{msg}")
                     try:
                         fail_msg = notifier.message(
-                            f"凭据自动续期{'被拒' if res_result == 'no_session' else '连续失败'}：{item['alias']}",
-                            [f"{item['alias']}（{item['platform_name']}）自动续期未成功（第 {count} 次），已设置退避避免反复重试。",
+                            f"凭据自动续期被拒：{item['alias']}",
+                            [f"{item['alias']}（{item['platform_name']}）的登录态已被服务端拒绝，不会自动重试。",
                              f"原因：{msg or '未返回原因'}",
-                             "若为续期被拒请到平台重新登录后更新凭据（系统不会自动重登）。"],
-                            "critical" if res_result == "no_session" else "warn")
+                             "请到平台重新登录一次后更新凭据（系统不会自动重登）。"],
+                            "critical")
                         notifier.emit("cred_expiring", fail_msg, account_id=aid,
-                                      dedup_key=f"cred_expiry_renew_fail|{aid}|{count if count < 3 else 'many'}|{res_result}")
+                                      dedup_key=f"cred_revoked|{aid}|{now_dt.date().isoformat()}")
                     except Exception:
                         pass
+                else:
+                    failed += 1
+                    row = db.one("SELECT renew_fail_count FROM accounts WHERE id = ?", (aid,))
+                    count = int((row["renew_fail_count"] if row else 0) or 0) + 1
+                    retry_after_dt = now_dt + timedelta(seconds=credential_service.renew_backoff_seconds(count))
+                    db.update("accounts", aid, {"renew_fail_count": count,
+                                                "renew_retry_at": retry_after_dt.isoformat(timespec="seconds")})
+                    _record_action(aid, False, res_result, code, f"第 {count} 次失败：{msg}", now_dt)
+                    runlog.warn("credential", f"凭据前瞻续期失败（第 {count} 次，退避至 {retry_after_dt.isoformat(timespec='seconds')}）："
+                                              f"账号 #{aid}（{item['alias']}）：{msg}")
+                    if count >= credential_service.RENEW_FAIL_NOTIFY_THRESHOLD or res_result == "no_session":
+                        try:
+                            fail_msg = notifier.message(
+                                f"凭据自动续期{'被拒' if res_result == 'no_session' else '连续失败'}：{item['alias']}",
+                                [f"{item['alias']}（{item['platform_name']}）自动续期未成功（第 {count} 次），已设置退避避免反复重试。",
+                                 f"原因：{msg or '未返回原因'}",
+                                 "若为续期被拒请到平台重新登录后更新凭据（系统不会自动重登）。"],
+                                "critical" if res_result == "no_session" else "warn")
+                            notifier.emit("cred_expiring", fail_msg, account_id=aid,
+                                          dedup_key=f"cred_expiry_renew_fail|{aid}|{count if count < 3 else 'many'}|{res_result}")
+                        except Exception:
+                            pass
             attempts_by_id[aid] = {"attempted": True, "ok": ok, "skipped": "", "code": code, "message": msg}
 
         try:
@@ -716,7 +751,8 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
     report["auto_renew"] = auto_renew
     report["notify"] = notify
     summary = report["summary"]
-    summary.update({"renew_attempted": attempted, "renewed": renewed, "renew_failed": failed, "renew_deferred": deferred})
+    summary.update({"renew_attempted": attempted, "renewed": renewed, "renew_failed": failed,
+                    "renew_deferred": deferred, "renew_revoked": revoked})
     summary["expired"] = sum(1 for i in report["items"] if i["state"] == "expired")
     summary["expiring_soon"] = sum(1 for i in report["items"] if i["state"] == "expiring_soon")
     summary["ok"] = sum(1 for i in report["items"] if i["state"] == "ok")

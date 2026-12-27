@@ -68,12 +68,22 @@ def dig(obj, key, default=None):
 
 
 class Reply:
-    """一次 HTTP 响应：状态码 + 解析后的 JSON（解析不了时 body 为 None）。"""
+    """一次 HTTP 响应：状态码 + 解析后的 JSON（解析不了时 body 为 None）+ 响应头（键统一小写）。"""
 
-    def __init__(self, status: int, body, text: str = ""):
+    def __init__(self, status: int, body, text: str = "", headers=None):
         self.status = status
         self.body = body
         self.text = text
+        self.headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+
+    def auth_error(self) -> dict:
+        """平台拒绝鉴权时的原文（error / error_description，含 WWW-Authenticate 头里的）：见 adapters.authfail。
+
+        WorkBuddy 的 401 把 `Session has been revoked, please login again` 放在 WWW-Authenticate 头里、
+        响应体只有一个 401 码——以前只留了那个码，最有价值的一行证据就这样丢了。
+        """
+        from .authfail import auth_error_of
+        return auth_error_of(self.status, self.body, self.text, self.headers)
 
     @property
     def ok(self) -> bool:
@@ -163,7 +173,7 @@ class JsonClient:
             body = json.loads(text) if text else None
         except ValueError:
             body = None
-        return Reply(resp.status_code, body, text)
+        return Reply(resp.status_code, body, text, resp.headers)
 
     def get(self, url: str, headers: dict | None = None) -> Reply:
         return self.request("GET", url, headers)
