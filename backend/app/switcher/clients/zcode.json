@@ -26,6 +26,7 @@
   "rollback_on_verify_fail": true,
   "capture_meta": "zcode_align",
   "post_restore": "zcode_align",
+  "post_restore_align": "zcode_align",
   "probe": {"method": "zcode_credentials", "timeout": 10},
   "verify": {"method": "zcode_credentials", "timeout": 45},
   "verify_note": "客户端启动会重写 credentials.json（本机实测切号后 7 秒就被回写），所以校验要等客户端起来后重读；三态：verified=解出 uid 且与目标一致，file_only=只证文件是我写的且未被覆盖（解不出身份），unverified=超时或文件被改写。切号只碰 credentials/config/provider_config/telemetry-state 四个文件 + setting.json 的家族键，会话库 cli/db/db.sqlite 与 v2/tasks-index.sqlite 一律不碰",

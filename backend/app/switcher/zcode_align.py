@@ -30,6 +30,8 @@ import time
 import uuid
 from pathlib import Path
 
+from . import provider_align
+
 CHANNELS = ("zai", "bigmodel")
 
 #: 渠道 → 要打开的 provider 键（另一侧同族键会被关掉）
@@ -44,10 +46,14 @@ _SELECTED_KEY = {
     "bigmodel": "coding-plan:builtin:bigmodel-coding-plan",
 }
 
-#: 渠道 → provider_config.json 的默认模型兜底（快照里已指向本渠道就不动）
+#: 渠道 → provider_config.json 的默认模型兜底（快照里已指向本渠道就不动）。
+#: 与 _SELECTED_KEY 同一口径：这个渠道的连接方式是什么，默认模型就指向哪个账号 provider
+#: （不再硬编码 individual-coding-plan——那不是「带额度的那个 provider」）。
+#: 服务端能给出答案时以 provider_align 为准：那边才知道哪个 provider 真带额度。
 _DEFAULT_SELECTION = {
-    "zai": {"providerId": "account:zai-individual-coding-plan", "modelId": "glm-5.3-flash"},
-    "bigmodel": {"providerId": "account:bigmodel-individual-coding-plan", "modelId": "glm-5.3"},
+    channel: {"providerId": f"account:{channel}-{provider_align.kind_of_selected_key(selected)}",
+              "modelId": provider_align.DEFAULT_MODEL_ID}
+    for channel, selected in _SELECTED_KEY.items()
 }
 
 #: credentials.json 里「这个账号是哪个 coding plan 的」identity 键
@@ -59,8 +65,11 @@ IDENTITY_KEYS = {
                  "account-provider:account:bigmodel-team-coding-plan:identity"),
 }
 
-#: setting.json 里与「客户端认哪个账号」有关、需要随账号走的键（其余全是用户偏好）
-MERGE_KEYS = ("providerFamilyDomain", "providerFamilyDomainUpdatedAt",
+#: setting.json 里与「客户端认哪个账号」有关、需要随账号走的键（其余全是用户偏好）。
+#: providerFamilyConnectionSelections 是**权威键**（客户端真正消费的那一个）；
+#: modelProviderFamilySelectedKeys 是它的 legacy 旧写法（迁移之后客户端不再消费，只留着）。
+MERGE_KEYS = ("providerFamilyDomain", "providerFamilyDomainUpdatedAt", "providerFamilyDomainMigrated",
+              "providerFamilyConnectionSelections",
               "modelProviderFamilyModes", "modelProviderFamilySelectedKeys")
 
 #: 本机安装级常量（写死、不随机）：同一台机器同一次安装上，同一个 uid 永远派生出同一个 deviceMid
@@ -161,6 +170,22 @@ def apply(spec: dict | None, live_dir: Path, meta: dict | None = None) -> dict:
             "warnings": warnings, "identity_missing": identity_missing}
 
 
+def align_provider(spec: dict, live_dir: Path, *, key: str = "", uid: str = "") -> dict:
+    """切号后按服务端额度对齐 provider 家族（严格）。
+
+    与 apply() 的 fail-soft 相反：这里决定要写的时候写不进去就抛（provider_align.AlignError），
+    由切号流程回滚——「切了号但指错渠道」比没切更糟（客户端会落到需要真 API Key 的模板 provider 上）。
+    """
+    meta: dict = {}
+    if key and uid:
+        try:
+            from . import profiles
+            meta = profiles.read_meta(key, uid) or {}
+        except Exception:
+            meta = {}
+    return provider_align.align_provider(live_dir=Path(live_dir), key=key, uid=uid, meta=meta)
+
+
 # ---------------------------------------------------------------- 逐文件对齐
 
 def _align_setting(setting: dict, patch: dict, channel: str) -> list[str]:
@@ -191,6 +216,38 @@ def _align_setting(setting: dict, patch: dict, channel: str) -> list[str]:
         setting["providerFamilyDomain"] = channel
         setting["providerFamilyDomainUpdatedAt"] = int(time.time() * 1000)
         touched.append("setting.json:providerFamilyDomain")
+    touched.extend(_align_connection_selection(setting, channel))
+    return touched
+
+
+def _align_connection_selection(setting: dict, channel: str) -> list[str]:
+    """维护**权威键** providerFamilyConnectionSelections[channel].kind。
+
+    客户端的 legacy 迁移把 modelProviderFamilySelectedKeys[family]（"coding-plan:builtin:<f>-…"）
+    翻译成 providerFamilyConnectionSelections[family] = {kind: …}；迁移之后 legacy 键不再被消费。
+    所以这里把 legacy 键里的同一件事写进权威键：**不能只写 legacy 键**（客户端早就不看了）。
+
+    客户端还没建过这个键（全新安装 / 从没迁移过）时不凭空造：那时只有服务端对齐那一步有真凭据，
+    由 provider_align 来写。
+    """
+    selections = setting.get("providerFamilyConnectionSelections")
+    if not isinstance(selections, dict):
+        return []
+    selected = setting.get("modelProviderFamilySelectedKeys")
+    if not isinstance(selected, dict):
+        return []
+    kind = provider_align.kind_of_selected_key(selected.get(channel))
+    if not kind:
+        return []
+    touched: list[str] = []
+    current = selections.get(channel)
+    if not (isinstance(current, dict) and str(current.get("kind") or "") == kind):
+        selections[channel] = {"kind": kind}
+        setting["providerFamilyConnectionSelections"] = selections
+        touched.append(f"setting.json:providerFamilyConnectionSelections.{channel}.kind")
+    if setting.get("providerFamilyDomainMigrated") is not True:
+        setting["providerFamilyDomainMigrated"] = True
+        touched.append("setting.json:providerFamilyDomainMigrated")
     return touched
 
 

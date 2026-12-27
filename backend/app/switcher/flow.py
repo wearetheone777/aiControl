@@ -68,6 +68,44 @@ def _post_restore(steps: list[dict], key: str, meta_uid: str, spec: dict, live_d
         _emit(steps, "restore", "ok", f"已按账号对齐客户端配置（{changes} 项）")
 
 
+def _align_provider(steps: list[dict], key: str, uid: str, spec: dict, live_dir: Path) -> dict:
+    """切号后按服务端额度对齐 provider 家族（写权威键 + defaultModelSelection）。
+
+    与 post_restore 的 fail-soft 相反：这里写不进去就抛给 switch() 回滚——
+    「切了号但指错渠道」比没切更糟（客户端会落到需要真 API Key 的模板 provider 上，
+    发消息就报「当前模型未配置 API Key」）。所以失败要么回滚要么明确报错，不许静默吞掉。
+    """
+    hook = _HOOKS.get(str(spec.get("post_restore_align") or ""))
+    if hook is None:
+        return {}
+    result = hook.align_provider(spec, Path(live_dir), key=key, uid=uid)
+    status = str(result.get("status") or "")
+    if status == "aligned":
+        _emit(steps, "restore", "ok",
+              f"已按服务端额度对齐 provider 家族（{result.get('family')} / {result.get('kind')}"
+              f" → {result.get('provider_id')}）")
+    elif status == "already_aligned":
+        _emit(steps, "restore", "ok", "provider 家族与服务端额度已经一致（不用改）")
+    elif status == "read_only":
+        _emit(steps, "restore", "warn", str(result.get("advice") or "这个账号的来源是只读，没有改客户端配置"))
+    elif status == "no_plan":
+        _emit(steps, "restore", "warn",
+              f"没能从服务端确认这个账号的额度套餐（{result.get('reason') or '原因不明'}）：没有改家族选择")
+    for warning in result.get("warnings") or []:
+        _emit(steps, "restore", "warn", str(warning))
+    return result
+
+
+def _align_note(result: dict) -> str:
+    """对齐没做成时给最终消息补一句说明（不静默）。"""
+    status = str((result or {}).get("status") or "")
+    if status in ("", "aligned", "already_aligned"):
+        return ""
+    if status == "read_only":
+        return "（这个账号的凭据来源是只读，家族对齐只给了建议、没有改客户端配置）"
+    return f"（没能按服务端额度对齐 provider 家族：{(result or {}).get('reason') or '原因不明'}）"
+
+
 def _emit(steps: list[dict], stage: str, status: str, message: str) -> None:
     steps.append({"stage": stage, "status": status, "message": message})
 
@@ -410,6 +448,23 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
     # ── 4b 键级对齐：还原完的凭据还得让客户端「认」这个账号（fail-soft） ──────
     _post_restore(steps, key, uid, spec, live_dir)
 
+    # ── 4c 按服务端额度对齐 provider 家族（严格：写不进去就回滚） ──────────────
+    # 客户端真正消费的是 setting.json 的 providerFamilyConnectionSelections[family].kind
+    # （legacy 迁移的一次性产物，迁移后 modelProviderFamilySelectedKeys 不再被消费）。
+    # 家族归属的权威来源是服务端 billing/balance 的 providerId —— 不用本地配置猜。
+    try:
+        align_result = _align_provider(steps, key, uid, spec, live_dir)
+    except Exception as e:
+        _emit(steps, "restore", "error", f"按服务端额度对齐 provider 家族失败（{type(e).__name__}：{e}）")
+        try:
+            last = profiles.restore_last(key, live_dir)
+            _emit(steps, "rollback", "ok", f"已还原切换前的 last 快照（{last['files']} 个文件）")
+        except ProfileError as re:
+            _emit(steps, "rollback", "warn", f"last 快照也不可用：{re.message}")
+        return _fail(steps, uid, stop_fn, start_fn, spec,
+                     f"切号后按服务端额度对齐 provider 家族失败：{e}", live_dir=live_dir, key=key)
+    note = _align_note(align_result)
+
     # ── 5 重启客户端 ───────────────────────────────────────────────────────
     before = b""
     if renew.enabled(spec):
@@ -431,7 +486,7 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
             captured = renew.capture_after_start(key, uid, spec, live_dir, before, probe=probe_fn)
             _emit(steps, "verify", "ok" if captured["ok"] else "info", captured["message"])
         return {"ok": True, "steps": steps, "uid": uid, "rolled_back": False,
-                "message": f"已切换至账号 {uid}"}
+                "message": f"已切换至账号 {uid}" + note}
     # 校验超时/不符：豆包这类没有校验的客户端只确认进程存活；其余告警但不算失败
     _emit(steps, "verify", "warn",
           f"{result.message}（快照已恢复、客户端已启动；如客户端显示不是账号 {uid}，请手动登录后重新建档）")
@@ -450,7 +505,7 @@ def switch(key: str, uid: str, spec: dict, confirm: bool = False, *,
                 "message": f"校验未通过：{result.message}；回滚也没成功：{undo['message']}，请手动打开客户端核对"}
     profiles.set_current(key, uid)
     return {"ok": True, "steps": steps, "uid": uid, "rolled_back": False,
-            "message": f"已切换至账号 {uid}，但登录身份未确认，请打开客户端核对"}
+            "message": f"已切换至账号 {uid}，但登录身份未确认，请打开客户端核对" + note}
 
 
 def _fail(steps: list[dict], uid: str, stop_fn, start_fn, spec: dict, message: str, *,
