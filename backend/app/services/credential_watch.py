@@ -700,6 +700,12 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
                 db.update("accounts", aid, {"renew_fail_count": 0, "renew_retry_at": None})
                 _record_action(aid, True, "ok", code or "0", msg or "续期成功", now_dt)
                 runlog.info("credential", f"凭据前瞻续期成功：账号 #{aid}（{item['alias']}）")
+            elif code in credential_service.RENEW_SKIP_CODES:
+                # 另一个进程刚续过 / 正在续：这一轮不算失败，也不排退避
+                deferred += 1
+                attempts_by_id[aid] = {"attempted": True, "ok": False, "skipped": "other_process",
+                                       "code": code, "message": msg}
+                continue
             else:
                 res_result = str(res.get("result") or "failed")
                 if res_result not in ("no_session", "failed", "cooldown"):

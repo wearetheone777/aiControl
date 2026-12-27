@@ -13,6 +13,8 @@ from . import channel_service, checkin_service as cs, session_source, session_wr
 
 #: 续期 / 鉴权失败原证在 action_records 里的动作名（凭据面板从这里读「真实原因」）
 RENEW_ACTION = "credential_renew"
+#: 续期「被跳过」的结果码：另一个进程刚刷新过 / 正在刷新。不算失败、不进重试队列（巡视与前瞻都按退避跳过计）
+RENEW_SKIP_CODES = ("refreshed_elsewhere", "refresh_busy")
 
 
 def _adapter(a):
@@ -119,42 +121,64 @@ def refresh_account(account_id: int) -> dict:
     不发任何请求；本项目自己的会话（local）才交给 LocalSource.refresh。续期归属不在 aiControl 时同样拒绝：
     客户端正登录着同一份会话 / 凭据与客户端快照同一条会话 / 从外部工具收编的共享会话，轮换都会把
     另一边的会话顶掉。
+
+    两层锁：进程内账号线程锁把本进程的并发续期串行化；跨进程文件锁（locks.process_lock）把「面板 +
+    定时任务 + CLI」串行化——等锁的进程拿到锁后先看凭据是不是刚被别的进程换过，是就复用、不再发请求。
     """
     if not cs.get_account(account_id):
         raise LookupError(account_id)
-    # 同一账号同一时刻只允许一个刷新者：账号锁把并发的手动续期 / 巡视续期串行化，
-    # 进入锁后再读一次账号，拿到前一个线程刚写回的新凭据（配合 refresh_guard 单飞）。
-    from .locks import account_lock
-    with account_lock(account_id):
-        a = cs.get_account(account_id)
-        if not a:
-            raise LookupError(account_id)
-        source = session_source.for_account(a)
-        if a["credential_ref"] and not source.can_refresh:
-            if (session_owner_markers(_load(a) or {}) or {}).get("authFile"):
-                # 客户端托管的 authFile 指针：点了也不真发 refresh，明确告诉用户该去客户端续、我们只同步
-                return _public(AdapterResult(
-                    result="no_entry", code="refresh_managed_by_client",
-                    message="这份登录态由本机客户端（如 MiniMax Code）持有并自动续期，aiControl 只读同步、"
-                            "不代刷 refreshToken；请在客户端确认已登录后点「测试连接」重新读取最新令牌，"
-                            "客户端也已退出时才需本人重登"))
-            why = ("外部 / 导入的会话，只读不刷新" if session_owner(a) != OWNER_AICONTROL
-                   else "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话")
-            return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
-                                         message=f"这份登录会话不归 aiControl 续期（{why}），已跳过"))
-        contested = session_writers.summary(a) if a["credential_ref"] else {"read_only": False}
-        if contested["read_only"]:
-            # 单写多读：同一账号还有另一个写者。本处只读——不续期、不发任何请求，也不进重试队列
+    from . import locks
+    with locks.account_lock(account_id):
+        issued_before = _issued_at(account_id)
+        try:
+            with locks.process_lock(account_id):
+                return _refresh_under_lock(account_id, issued_before)
+        except locks.LockBusy as busy:
+            # 另一个进程正拿着这个账号在刷新 / 写入：跳过——不算失败、不进重试队列
+            return {"ok": False, "result": "skipped", "code": "refresh_busy", "message": str(busy), "data": {}}
+
+
+def _issued_at(account_id: int) -> str:
+    row = db.one("SELECT credential_issued_at FROM accounts WHERE id = ?", (int(account_id),))
+    return str(row["credential_issued_at"] or "") if row else ""
+
+
+def _refresh_under_lock(account_id: int, issued_before: str) -> dict:
+    """拿着账号的进程内锁与跨进程锁执行续期判定（refresh_account 的主体）。"""
+    a = cs.get_account(account_id)
+    if not a:
+        raise LookupError(account_id)
+    source = session_source.for_account(a)
+    if a["credential_ref"] and not source.can_refresh:
+        if (session_owner_markers(_load(a) or {}) or {}).get("authFile"):
+            # 客户端托管的 authFile 指针：点了也不真发 refresh，明确告诉用户该去客户端续、我们只同步
             return _public(AdapterResult(
-                result="no_entry", code=session_writers.READ_ONLY_CODE,
-                message=f"{contested['read_only_reason']}；不续期、不发请求，由持有该会话的一方续期",
-                detail={"read_only": True, "consumer_count": contested["consumer_count"],
-                        "holders": contested["holders"]}))
-        if a["credential_ref"] and not channel_service.refresh_allowed_for(a):
-            why = "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话"
-            return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
-                                         message=f"这份登录会话不归 aiControl 续期（{why}），已跳过"))
-        return source.refresh(account_id)
+                result="no_entry", code="refresh_managed_by_client",
+                message="这份登录态由本机客户端（如 MiniMax Code）持有并自动续期，aiControl 只读同步、"
+                        "不代刷 refreshToken；请在客户端确认已登录后点「测试连接」重新读取最新令牌，"
+                        "客户端也已退出时才需本人重登"))
+        why = ("外部 / 导入的会话，只读不刷新" if session_owner(a) != OWNER_AICONTROL
+               else "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话")
+        return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
+                                     message=f"这份登录会话不归 aiControl 续期（{why}），已跳过"))
+    contested = session_writers.summary(a) if a["credential_ref"] else {"read_only": False}
+    if contested["read_only"]:
+        # 单写多读：同一账号还有另一个写者。本处只读——不续期、不发任何请求，也不进重试队列
+        return _public(AdapterResult(
+            result="no_entry", code=session_writers.READ_ONLY_CODE,
+            message=f"{contested['read_only_reason']}；不续期、不发请求，由持有该会话的一方续期",
+            detail={"read_only": True, "consumer_count": contested["consumer_count"],
+                    "holders": contested["holders"]}))
+    if a["credential_ref"] and not channel_service.refresh_allowed_for(a):
+        why = "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话"
+        return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
+                                     message=f"这份登录会话不归 aiControl 续期（{why}），已跳过"))
+    issued_now = str(a["credential_issued_at"] or "") if "credential_issued_at" in a.keys() else ""
+    if issued_before and issued_now and issued_now != issued_before:
+        # 等锁期间另一个进程已经续过并写回了新凭据：复用它，不再拿（已轮换的）旧 refreshToken 续第二次
+        return {"ok": False, "result": "skipped", "code": "refreshed_elsewhere",
+                "message": "另一个进程刚刷新过这个账号，复用它写回的新凭据，不重复续期", "data": {}}
+    return source.refresh(account_id)
 
 
 def _refresh_owned(account_id: int) -> dict:
@@ -513,6 +537,10 @@ def patrol(age_days: int = DEFAULT_RENEW_AGE_DAYS, do_refresh: bool = True) -> d
         if ok:
             result["renewed"] += 1
             db.update("accounts", item["id"], {"renew_fail_count": 0, "renew_retry_at": None})
+        elif str(out.get("code") or "") in RENEW_SKIP_CODES:
+            # 另一个进程刚续过 / 正在续：这一轮不算失败，也不排退避
+            result["deferred"] += 1
+            continue
         else:
             result["failed"] += 1
             if classify_failure(out, item["id"]) == authfail.REVOKED:

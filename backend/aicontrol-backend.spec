@@ -77,7 +77,7 @@ a = Analysis(
         # 浏览器登录：各平台的登录流程与公共部件（回调监听、调试协议、登录窗口）；
         # F100 的 logins.host（应用内登录页的宿主会话）与原生挂钩 services.device 只在安卓壳里被用到，一并列出
         "app.services.login_service", "app.services.credential_service", "app.services.device",
-        "app.services.session_source", "app.services.session_writers",
+        "app.services.session_source", "app.services.session_writers", "app.services.process_lock",
         "app.logins.base", "app.logins.manager", "app.logins.installation", "app.logins.trae",
         "app.logins.qoder", "app.logins.workbuddy", "app.logins.cdp", "app.logins.browser", "app.logins.host",
         # APScheduler / uvicorn 按字符串动态导入，显式列出防漏

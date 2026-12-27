@@ -274,11 +274,21 @@ def save_credential(a, patch: dict) -> list[dict]:
     except ValueError:
         current = {}
     merged = merge_update(current if isinstance(current, dict) else {}, patch)
-    from . import credential_service          # 延迟导入：credential_service 依赖本模块
-    db.update("accounts", a["id"], {
-        # 续期拿到的新令牌同时刷新"凭据写入时刻"，F16 的令牌年龄从这里重新起算
-        **credential_service.credential_fields(json.dumps(merged, ensure_ascii=False)),
-        "last_checkin_at": db.now()})
+    from . import credential_service, locks    # 延迟导入：credential_service 依赖本模块
+
+    def write() -> None:
+        db.update("accounts", a["id"], {
+            # 续期拿到的新令牌同时刷新"凭据写入时刻"，F16 的令牌年龄从这里重新起算
+            **credential_service.credential_fields(json.dumps(merged, ensure_ascii=False)),
+            "last_checkin_at": db.now()})
+
+    try:
+        with locks.process_lock(a["id"]):      # 写入与别的进程的续期互斥（refresh_account 持锁期间再调到这里可重入）
+            write()
+    except locks.LockBusy:
+        # 等太久没拿到跨进程锁：刚轮换到的 refreshToken 不能弄丢——照常落库，并留一行日志
+        runlog.warn("credential", f"账号 #{a['id']} 的跨进程锁繁忙，凭据回写没有等锁、直接落库")
+        write()
     try:
         from ..switcher import sync as switcher_sync
         return switcher_sync.write_back(a, merged)
