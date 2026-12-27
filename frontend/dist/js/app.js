@@ -1065,10 +1065,12 @@ const ACT = {
   }),
   // 本机登录态是加密信封时，从导入结果直接跳到「桌面能力」取密钥
   'goto-capabilities': () => { closeModal(); render('settings'); toast('在「桌面能力」卡片里点「获取密钥」'); },
-  // 客户端账号（P9 登录态切换）
+  // 客户端账号（P9 登录态切换）；sw-precheck 只算不切，sw-do-switch 是预检弹窗里点了「确认切换」
   'sw-snapshot': el => swSnapshot(el, el.dataset.key),
   'sw-do-snapshot': el => swDoSnapshot(el, el.dataset.key),
   'sw-switch': el => swSwitch(el, el.dataset.key, el.dataset.uid, el.dataset.name),
+  'sw-precheck': el => swPrecheck(el, el.dataset.key, el.dataset.uid, el.dataset.name),
+  'sw-do-switch': el => swRunSwitch(el.dataset.key, el.dataset.uid, el.dataset.name),
   'sw-bind': el => swBind(el, el.dataset.key, el.dataset.uid),
   'sw-do-bind': el => swDoBind(el, el.dataset.key, el.dataset.uid),
   'sw-rollback': el => swRollback(el, el.dataset.key),

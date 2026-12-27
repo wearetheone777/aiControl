@@ -60,6 +60,7 @@ backend/tests/.testdata-caps/
 backend/tests/.testdata-tv/
 backend/tests/.testdata-dryrun/
 backend/tests/.testdata-isolation/
+backend/tests/.testdata-zcode/
 
 # 本地临时 / 生成产物（不入库）
 backend/pytest-of-*/

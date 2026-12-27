@@ -11,11 +11,13 @@ function swClientCard(c) {
     ? `<b>${esc(live.uid)}</b>${!c.marker || live.uid === c.marker ? '' : tag('orange', '与标记不一致')}`
     : `<span class="muted">${esc(live.message || '未登录')}</span>`;
   const accounts = swAccounts(c);
+  // requires_stopped（ZCode 这类冷切换客户端）：不替用户关，在跑就拒绝；卡片上要说清楚，别让人以为点了就会自动关
+  const cold = c.requires_stopped === true;
   return `<div class="card">
     <div class="card-h"><span class="card-title">${esc(c.name)}</span>
       <span class="card-hint">${esc(c.layout)} · ${esc(c.exe || '未找到可执行文件')}${c.version ? ' · v' + esc(c.version) : ''}</span>
       <span class="card-h-actions">${c.running ? tag('ok', '运行中') : tag('gray', '未运行')}
-        ${tag('accent', c.edition === 'intl' ? '国际版' : '国内版')}</span></div>
+        ${tag('accent', c.edition === 'intl' ? '国际版' : '国内版')}${cold ? tag('orange', '冷切换') : ''}</span></div>
     <div class="card-b">
       <div class="backup-nums">
         <span>当前登录<b style="font-size:15px">${current}</b>
@@ -23,6 +25,7 @@ function swClientCard(c) {
         <span>已建档<b>${(c.slots || []).length}</b><small>快照按账号两代备份 + last</small></span>
         <span>登录态目录<b class="sm">${esc(c.live_dir)}</b><small>${c.installed ? '只在本机生效' : '这台机器没装这个客户端'}</small></span>
       </div>
+      ${cold ? `<p class="hint" style="margin:10px 0 0">${swColdHint(c)}</p>` : ''}
       ${swAccountRows(c, accounts)}
       <div class="form-foot"><span class="hint">${esc(c.note || '')}</span>
         ${c.marker ? `<button class="btn ghost" data-act="sw-rollback" data-key="${esc(c.key)}">${Icon('refresh', 14)}回滚到上一个账号</button>` : ''}
@@ -87,12 +90,26 @@ function swAccountState(a) {
 }
 
 function swAccountRows(client, accounts) {
+  // auto_accounts=false（ZCode 这类整份加密的凭据文件）识别不出客户端里登录过的账号：每个账号都得先在客户端登录、
+  // 完全退出、再点「为当前账号建档」。这时不能说「登录过的账号会自动出现」，否则用户等半天也等不来
+  const manual = client.auto_accounts === false;
   if (!accounts.length) {
-    return emptyBlock('还没有建档的账号：先在客户端登录账号，回来后账号会自动出现在上面的「客户端已保存的账号」里，直接点「切换到此账号」即可自动建档', 'user');
+    return emptyBlock(manual
+      ? '还没有可切换的账号：这个客户端的登录态不能自动识别。先在客户端里登录账号并完全退出，再点「为当前账号建档」，每个账号建一次档'
+      : '还没有建档的账号：先在客户端登录账号，回来后账号会自动出现在上面的「客户端已保存的账号」里，直接点「切换到此账号」即可自动建档', 'user');
   }
   const rows = accounts.map(a => swAccountRow(client, a)).join('');
   return `<div class="section-h" style="margin-top:14px"><span>客户端已保存的账号档案</span>
-    <span class="card-hint">在客户端里登录过的账号会自动出现在这里，可直接切换</span></div>${rows}`;
+    <span class="card-hint">${manual ? '先在客户端登录并完全退出，再点「为当前账号建档」' : '在客户端里登录过的账号会自动出现在这里，可直接切换'}</span></div>${rows}`;
+}
+
+// 冷切换客户端（requires_stopped）卡片上的提示：不替用户关客户端；会改写哪些文件、哪些绝不会碰（都来自 spec）
+function swColdHint(c) {
+  const items = [];
+  if ((c.switch_files || []).length) items.push(`切换会改写：<span data-i18n-skip>${esc(c.switch_files.join('、'))}</span>`);
+  if ((c.merge_files || []).length) items.push(`只动指定键的文件：<span data-i18n-skip>${esc(c.merge_files.join('、'))}</span>`);
+  if ((c.never_touch || []).length) items.push(`不会碰的文件：<span data-i18n-skip>${esc(c.never_touch.join('、'))}</span>`);
+  return '这类客户端不替你关闭：切换或建档前请先完全退出它，否则会被拒绝。' + (items.length ? `<br>${items.join('；')}` : '');
 }
 
 function swAccountRow(client, a) {
@@ -110,6 +127,8 @@ function swAccountRow(client, a) {
       <small>${bound}</small></div>
     <span style="display:flex;gap:6px">
       ${a.can_bind ? `<button class="btn sm ghost" data-act="sw-bind" data-key="${esc(client.key)}" data-uid="${esc(a.uid)}">绑定账号</button>` : ''}
+      ${a.can_switch ? `<button class="btn sm ghost" data-act="sw-precheck" data-key="${esc(client.key)}" data-uid="${esc(a.uid)}"
+        data-name="${esc(client.name)}" title="只算不切：先看清会改写哪些文件">${Icon('search', 12)}预检</button>` : ''}
       ${a.can_switch
         ? `<button class="btn sm primary" data-act="sw-switch" data-key="${esc(client.key)}" data-uid="${esc(a.uid)}"
           data-name="${esc(client.name)}">${Icon('play', 12)}切换到此账号</button>`
@@ -126,6 +145,13 @@ async function pageSwitcher() {
   const missing = data.clients.filter(c => !c.installed);
   const missingLine = missing.length ? `<p class="hint">这台机器没装：${missing.map(c => esc(c.name)).join('、')}。
     装了之后会自动出现在这里；路径不对可以在数据目录的 switcher-clients/ 下放一份同名覆盖配置。</p>` : '';
+  // 冷切换客户端（requires_stopped）的用法和别的不一样：不自动关、账号不会自动出现。只在这种客户端装了的时候才显示
+  const cold = installed.filter(c => c.requires_stopped === true);
+  const coldCard = cold.length ? `<div class="card">
+      <div class="card-h"><span class="card-title">冷切换客户端怎么用</span>
+        <span class="card-hint">${cold.map(c => esc(c.name)).join('、')}</span></div>
+      <div class="card-b"><p class="hint" style="margin:0">ZCode 这类客户端切换时必须先完全退出：它启动后会把内存里的登录写回文件。先在客户端里登录账号并完全退出，点「为当前账号建档」；每个账号建一次档，之后在这里切换。点账号旁的「预检」可以先看清会改写哪些文件。</p></div>
+    </div>` : '';
   return `<div class="card">
       <div class="card-h"><span class="card-title">怎么用</span>
         <span class="card-hint">整文件快照还原，不解密、不改写客户端登录态</span></div>
@@ -136,7 +162,8 @@ async function pageSwitcher() {
         想手动给当前登录账号留一份快照，也可以点「为当前账号建档」。切换会关闭并重启客户端，里面的未保存内容可能丢失。
         快照可能有绑定本机与 Windows 用户的内容（DPAPI / safeStorage），换机器后无法还原。</p></div>
     </div>
-    ${installed.map(swClientCard).join('') || `<div class="card">${emptyBlock('没有检出可切换的客户端（Trae / WorkBuddy / CodeBuddy / Qoder / 豆包 / 百度搭子）', 'inbox')}</div>`}
+    ${coldCard}
+    ${installed.map(swClientCard).join('') || `<div class="card">${emptyBlock('没有检出可切换的客户端（Trae / WorkBuddy / CodeBuddy / Qoder / 豆包 / 百度搭子 / ZCode）', 'inbox')}</div>`}
     ${missingLine ? `<div class="card"><div class="card-b">${missingLine}</div></div>` : ''}`;
 }
 
@@ -185,8 +212,57 @@ async function swDoSnapshot(btn, key) {
   } catch (err) { toast(err.message, 'err'); }
 }
 
+// 只算不切的预检：先看清「真点切换会改写什么」，再决定切不切。只调 /api/switcher/preflight（GET），
+// 后端那边不写任何文件、不关不启客户端；这里也绝不调切换接口——切不切由弹窗里的「确认切换」决定。
+async function swPrecheck(btn, key, uid, name) {
+  let plan;
+  try {
+    plan = await withLoading(btn, () => API.switcherPreflight(key, uid));
+  } catch (err) { return toast(err.message, 'err'); }
+  openModal('切换预检（只算不切）', swPlanHtml(plan, key, uid, name), true);
+}
+
+function swPlanHtml(plan, key, uid, name) {
+  plan = plan || {};
+  const target = plan.target || {};
+  const current = plan.current || {};
+  const snapshot = target.snapshot || {};
+  const ready = plan.ready === true;
+  const fileRows = (plan.files || []).map(f => `<tr>
+      <td><span data-i18n-skip>${esc(f.path)}</span>${f.keys && f.keys.length ? `<br><small data-i18n-skip>${esc(f.keys.join('、'))}</small>` : ''}</td>
+      <td>${f.mode === 'merge' ? '键级合并' : '整份替换'}</td>
+      <td>${f.mode === 'merge' || f.in_snapshot ? tag('ok', '已就绪') : tag('orange', '不在快照里')}</td></tr>`).join('');
+  const untouched = (plan.untouched || []).map(u => `<li><span data-i18n-skip>${esc(u.path)}</span>
+      <small data-i18n-skip>${u.exists ? `${fmtBytes(u.size)} · ${new Date(Number(u.mtime_ns) / 1e6).toLocaleString()}` : '不存在'}</small></li>`).join('');
+  const warnings = (plan.warnings || []).map(w => `<li>${esc(w)}</li>`).join('');
+  return `<p class="hint">${ready ? '可以切换。点「确认切换」才会真的改写文件。' : '现在不能切换'}${esc(plan.message || '')}</p>
+    <div class="backup-nums">
+      <span>目标账号<b style="font-size:15px" data-i18n-skip>${esc(target.name || target.uid || uid)}</b>
+        <small>${snapshot.exists ? '已有快照' : '没有快照'} <span data-i18n-skip>${esc((snapshot.generations || []).join(' / '))}</span></small></span>
+      <span>当前登录<b style="font-size:15px" data-i18n-skip>${esc(current.logged_in ? current.uid : '未识别')}</b>
+        <small>${current.matches_marker ? '' : '与面板标记不一致，切换时不会回写账号槽'}</small></span>
+    </div>
+    <div class="section-h" style="margin-top:14px"><span>将要改写的文件</span>
+      <span class="card-hint">整份替换 = 用快照覆盖这个文件；键级合并 = 只改列出的键，其它偏好保留</span></div>
+    <table class="table"><thead><tr><th>文件</th><th>方式</th><th>快照里</th></tr></thead><tbody>${fileRows}</tbody></table>
+    <div class="section-h" style="margin-top:14px"><span>不会被碰的文件</span>
+      <span class="card-hint">会话库与任务索引不在任何改写清单里：切换前后的字节数与修改时间应保持一致</span></div>
+    <ul style="margin:0">${untouched}</ul>
+    ${warnings ? `<ul style="margin:0">${warnings}</ul>` : ''}
+    ${swStepList(plan.steps || [])}
+    <div class="form-foot">
+      ${ready ? `<button class="btn primary" data-act="sw-do-switch" data-key="${esc(key)}" data-uid="${esc(uid)}"
+        data-name="${esc(name)}">${Icon('play', 14)}确认切换</button>` : ''}
+      <button class="btn ghost" data-act="close-modal">取消</button></div>`;
+}
+
 async function swSwitch(btn, key, uid, name) {
   if (!confirm(`切换到账号 ${uid}？\n\n会关闭并重启「${name}」，客户端里未保存的内容可能丢失。\n失败会自动回滚到切换前的登录态。`)) return;
+  await swRunSwitch(key, uid, name);
+}
+
+// 真的切换：老流程 confirm 之后，或预检弹窗里点了「确认切换」。关闭 → 备份 → 还原 → 重启 → 校验，失败自动回滚
+async function swRunSwitch(key, uid, name) {
   openModal('正在切换…', `<p class="hint">关闭 → 备份 → 还原 → 重启 → 校验，通常 10–40 秒。请不要同时操作客户端。</p>`);
   try {
     const result = await API.switcherSwitch({ client: key, uid, confirm: true });

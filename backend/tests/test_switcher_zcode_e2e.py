@@ -3,11 +3,15 @@
 不碰真实 ~/.zcode：USERPROFILE / HOME / LOCALAPPDATA 都指到 tmp_path，spec 的 data_dir 指向临时目录；
 进程探测 / 关客户端 / 拉客户端全部注入假钩子，校验要么注入、要么只读临时目录里的文件，绝不执行真实切号。
 
-数据目录用 conftest 兜底的 backend/tests/.testdata（项目约定），每个用例 reset_data() 清库。
-**不要**在用例里把 config.DATA_DIR 指到别的目录：db.conn() 的连接是按线程缓存、不按路径的
-（app/db.py 的 _local.conn），用例中途换目录会让同进程后续的用例（test_task_stream 等）
-继续用新目录的连接，全量跑就散成 FOREIGN KEY / TaskBusy 一片。真实账号库与真实 ~/.zcode 都由
-conftest 的 AICTRL_DATA_DIR 兜底 + 本文件的临时 HOME 挡在外面。
+数据目录是独立的 backend/tests/.testdata-zcode：快照库 profiles_zcode、加密密钥、运行日志、迁移状态、调度器 / 任务锁
+这些按 DATA_DIR 走的文件都落在它下面，用例期间 AICTRL_DATA_DIR 也指向它。两点要注意：
+- SQLite 账号库不换文件。db.conn() 的连接按线程缓存、认的是 config.DB_PATH：用例中途换库文件，同进程后面的用例
+  （anyio 工作线程会被复用）会接着连到新库上，FOREIGN KEY / TaskBusy 一片。所以只换 DATA_DIR，DB_PATH 不动。
+- 不要在模块顶层改 os.environ["AICTRL_DATA_DIR"]。那是进程常驻的：字母序靠后、会起子进程的用例会把它继承下去，
+  子进程连到另一个库上。这里用 monkeypatch，用例结束自动还原。
+想整个进程都用这个目录（连账号库也独立），在启动 pytest 前设环境变量：
+  AICTRL_DATA_DIR=backend/tests/.testdata-zcode python -m pytest tests/test_switcher_zcode_e2e.py
+真实账号库由 conftest 的兜底 + reset_data 的防误用挡在外面；真实 ~/.zcode 由临时 HOME 挡在外面。
 
 边界与预期（每条都有先红后绿的用例）：
   客户端未运行      requires_stopped 的客户端不替用户关：未运行才放行，运行中建档 / 切换都拒绝且零写入
@@ -18,6 +22,7 @@ conftest 的 AICTRL_DATA_DIR 兜底 + 本文件的临时 HOME 挡在外面。
 """
 import hashlib
 import json
+import os
 import shutil
 import urllib.parse
 from pathlib import Path
@@ -25,13 +30,15 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from app import db, security
+_HERE = Path(__file__).resolve().parent
+from app import config, db, security
 from app.db import init_db, reset_data
 from app.main import app
 from app.services import host
 from app.switcher import flow, identity, locator, profiles, zcode_align
 
 KEY = "zcode"
+DATA = _HERE / ".testdata-zcode"
 UID_A = "11111111-2222-4333-8444-555555555555"
 UID_B = "66666666-7777-4888-8999-aaaaaaaaaaaa"
 UID_C = "cccccccc-dddd-4eee-8fff-000000000001"
@@ -40,7 +47,11 @@ FIVE = ("credentials.json", "config.json", "provider_config.json", "telemetry-st
 
 @pytest.fixture()
 def home(tmp_path, monkeypatch):
-    """临时 HOME（.zcode 在它下面）+ conftest 给的测试数据目录，每个用例清库。"""
+    """临时 HOME（.zcode 在它下面）+ 独立数据目录 .testdata-zcode；每个用例前后清库、清快照、清密钥缓存。"""
+    DATA.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("AICTRL_DATA_DIR", str(DATA))
+    monkeypatch.setattr(config, "DATA_DIR", DATA)
+    monkeypatch.setattr(config, "SECRET_KEY_PATH", DATA / ".secret.key")
     security._fernet.cache_clear()
     root = tmp_path / "home"
     (root / ".zcode" / "v2").mkdir(parents=True)
@@ -52,6 +63,7 @@ def home(tmp_path, monkeypatch):
     shutil.rmtree(profiles.root_for(KEY), ignore_errors=True)
     yield root
     shutil.rmtree(profiles.root_for(KEY), ignore_errors=True)
+    reset_data()
     security._fernet.cache_clear()
 
 
@@ -169,6 +181,18 @@ def _trap():
 
 def _guard(monkeypatch, alive: bool):
     monkeypatch.setattr(flow.procs, "alive", lambda names, exe=None: alive)
+
+
+# ================================================================ 0 夹具：数据目录隔离
+
+def test_fixture_keeps_zcode_data_in_its_own_dir(home):
+    """快照库、密钥、日志按 DATA_DIR 走，全部落在独立的 .testdata-zcode；AICTRL_DATA_DIR 在用例期间也指向它。"""
+    assert config.DATA_DIR == DATA and Path(os.environ["AICTRL_DATA_DIR"]) == DATA
+    assert profiles.root_for(KEY).parent == DATA
+    assert config.SECRET_KEY_PATH.parent == DATA
+    v2 = _live(home / ".zcode" / "v2", UID_A)
+    profiles.save(KEY, UID_A, v2, meta={"probed_uid": UID_A}, snapshot_files=_spec(v2, process=[])["snapshot_files"])
+    assert (DATA / f"profiles_{KEY}").is_dir()
 
 
 # ================================================================ 1 接口真正消费 spec

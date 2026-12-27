@@ -261,8 +261,9 @@ const API = {
   gatewayClientsPreview: body => API.post('/api/gateway/clients/preview', body),
   gatewayClientsApply: body => API.post('/api/gateway/clients/apply', body),
   gatewayClientsRestore: body => API.post('/api/gateway/clients/restore', body),
-  // 登录态切换：客户端检出、建档、切换、回滚、绑定账号
+  // 登录态切换：客户端检出、建档、切换、回滚、绑定账号；preflight 只算不切（GET，后端不写任何文件）
   switcherClients: () => API.get('/api/switcher/clients'),
+  switcherPreflight: (client, uid) => API.get('/api/switcher/preflight?' + new URLSearchParams({ client, uid })),
   switcherSnapshot: body => API.post('/api/switcher/snapshot', body),
   switcherSwitch: body => API.post('/api/switcher/switch', body),
   switcherRollback: body => API.post('/api/switcher/rollback', body),
