@@ -39,6 +39,8 @@ a = Analysis(
         "app.services.runner", "app.services.growth_policy", "app.services.locks", "app.services.credit_service",
         # F132 每日签到状态面板：按日期聚合签到记录（api.checkins 调用）
         "app.services.checkin_board",
+        # 签到失败的退避重试策略（checkin_service 顶层导入；集中次数上限 / 间隔 / 分级）
+        "app.services.checkin_retry",
         "app.services.custom_service", "app.services.backup_service", "app.services.proxy_service",
         # F02 补 本地抓包代理（MITM）与它的接口：按需由面板调用
         "app.services.capture_proxy", "app.api.capture",

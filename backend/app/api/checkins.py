@@ -8,6 +8,7 @@ import time
 from .. import db
 from ..adapters.base import OK_RESULTS
 from ..serialize import checkin as checkin_json, ledger as ledger_json
+from ..services import checkin_retry
 from ..services import checkin_service as cs
 from ..services import credit_composition, credit_service as credit_service
 from ..services import expiry_forecast
@@ -80,7 +81,7 @@ def run_checkins(request, body: dict):
     for index, account_id in enumerate(ids):
         cs.jitter(index, len(ids))
         try:
-            results.append(cs.run_checkin(account_id))
+            results.append(cs.run_checkin(account_id, wait_budget=checkin_retry.inline_wait_budget()))
         except Exception as e:      # 单个账号异常不再拖垮整批：记成失败项，继续后面的账号
             row = db.one("SELECT alias, platform FROM accounts WHERE id = ?", (account_id,))
             results.append({"account_id": account_id, "alias": row["alias"] if row else "",
@@ -116,7 +117,8 @@ def _stream_events(queue: list[dict], owner_id: int | None, write_owner: int | N
             scoped(lambda: cs.jitter(index, total))
             yield _sse({"type": "running", "index": index, "id": item["id"]})
             try:
-                r = scoped(lambda: cs.run_checkin(item["id"]))
+                budget = checkin_retry.inline_wait_budget()
+                r = scoped(lambda: cs.run_checkin(item["id"], wait_budget=budget))
                 state = result_state.describe(r.get("result"), r.get("code", ""), r.get("retry_after", 0),
                                               checkin_after=r.get("checkin_after"))
                 result = {"ok": r.get("result") in OK_RESULTS, "result": r.get("result"),

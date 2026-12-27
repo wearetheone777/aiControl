@@ -29,16 +29,24 @@ SETTLED_RESULTS = (*TERMINAL_RESULTS, UNSUPPORTED)
 # 反复重试可能让会话被平台降权，见 docs/REAL-WORLD-VERIFICATION.md）
 # 写请求已发出但没拿到可确认结果（超时 / 连接重置 / 5xx）：结果未知，当天补跑不再自动重发
 WRITE_UNKNOWN_CODE = "write_result_unknown"
+# rotation 是 Qoder 的「今天轮到别人、明天再领」：确定性结论，当天再试也不会变（2026-12-28
+# 与三段式对齐时补进来——它原来走 cooldown 分支，被补跑阶梯一路排到截止时间，每轮空打一次 gate）
 NO_RETRY_CODES = ("no_credential", "unimplemented", "intl", "client_missing", "unsupported_host", "channel_disabled",
                   "channel_unsupported", "client_account_mismatch", "client_account_menu", "client_account_missing",
-                  "client_switch_failed", "710010702", WRITE_UNKNOWN_CODE)
+                  "client_switch_failed", "710010702", "rotation", WRITE_UNKNOWN_CODE)
 
 
 def retryable(result: str, code: str = "") -> bool:
-    """补跑阶梯要不要再试：冷却（限流、网络、待确认）和未知失败要；终态、登录失效、凭据配置问题不要。"""
+    """补跑阶梯要不要再试：冷却（限流、网络、待确认）和未知失败要；终态、登录失效、凭据配置问题不要。
+
+    不可重试码优先于结果类型：rotation 是 cooldown，但它是「今天不是这个账号」的确定性结论，
+    再试结果不会变（2026-12-28 与三段式对齐时发现：原来 cooldown 无条件放行，这个码形同虚设）。
+    """
+    if str(code or "") in NO_RETRY_CODES:
+        return False
     if result == "cooldown":
         return True
-    return result == "failed" and str(code or "") not in NO_RETRY_CODES
+    return result == "failed"
 
 
 @dataclass

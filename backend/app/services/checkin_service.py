@@ -18,7 +18,7 @@ from ..adapters.base import OK_RESULTS, TERMINAL_RESULTS
 from ..adapters.credentials import merge_update
 from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 from ..serialize import account as account_json
-from . import account_identity, channel_service, result_state, runlog
+from . import account_identity, channel_service, checkin_retry, result_state, runlog
 from . import settings as settings
 from .locks import account_lock
 
@@ -344,6 +344,25 @@ def _record_detail(res, platform_name: str, channel: str = "") -> dict:
     return runlog.redact_deep(detail)      # F95 补：这张表经 /api/checkins 原样返回、也进备份，整包脱敏
 
 
+def _with_attempt_log(detail: dict, existing, attempts: int, res) -> dict:
+    """每次尝试都留一条：第几次、结果码、平台原文、这次发没发写请求。
+
+    为什么要在同一条记录里再存一份：checkin_records 每天只有一条（账号 + 日期唯一），
+    attempts 只记得「一共试了几次」，看不到中间为什么失败。面板 / 排查要的是
+    「第 1 次 503 network busy，第 2 次成了」这样的过程，所以 detail 里单独存 attempts_log；
+    最终状态仍然只看记录本身的 result（= 最后一次尝试的结论），不把中间失败写成终态失败。
+    """
+    log = []
+    if existing is not None:
+        previous = db.loads(existing["detail_json"], {}) or {}
+        log = list(previous.get("attempts_log") or [])
+    log.append({"n": int(attempts), "at": db.now(), "result": str(res.result or ""),
+                "code": str(res.code or ""), "message": runlog.redact(res.message),
+                "writes": int(res.writes or 0)})
+    detail["attempts_log"] = log[-checkin_retry.MAX_LOG:]
+    return detail
+
+
 def _outcome(base: dict, res, gained: int = 0, before: int = 0, after: int = 0, attempts: int = 1,
              channel: str = "") -> dict:
     return {**base, "result": res.result, "gained_points": gained, "points_before": before,
@@ -380,7 +399,7 @@ def stale_failure(a, existing) -> bool:
     return _stale_terminal(a, existing)
 
 
-def run_checkin(account_id: int) -> dict:
+def run_checkin(account_id: int, wait_budget: int | None = None) -> dict:
     """对单个账号执行签到。当天已有终态结果直接返回；否则执行并写入 / 更新当天那一条记录。
 
     同一个账号串行执行：refreshToken 是一次性轮换，并发续期会互相作废。
@@ -389,6 +408,11 @@ def run_checkin(account_id: int) -> dict:
         # 管理员（owner=None）/ 后台线程代操作：记录与流水归属必须跟账号属主，不能落管理员或 0
         with account_write_scope(account_id):
             out = _run_checkin(account_id)
+            # 可重试失败（网络 / 5xx / 超时 / 平台短暂异常）按退避策略再试；终态失败一次都不重试。
+            # 每次尝试都在 _run_checkin 里落一条记录（detail.attempts_log），最终状态取最后一次。
+            if str(out.get("platform") or "") not in checkin_retry.INLINE_RETRY_EXEMPT_PLATFORMS:
+                out = checkin_retry.run_with_backoff(out, lambda: _run_checkin(account_id), sleep=_sleep,
+                                                     wait_budget=wait_budget)
             if out.get("platform") == "qoder" and out.get("code") != "rotation":
                 try:
                     from . import qoder_rotation
@@ -536,6 +560,7 @@ def _run_checkin(account_id: int) -> dict:
         keep_credential(res)
         channel = channel_now()
         detail = _record_detail(res, adapter.platform_name, channel)
+        detail = _with_attempt_log(detail, existing, attempts, res)
         _write_record(a, existing, todays, started, res, detail, 0, 0, 0, 0, attempts, channel)
         mark_status(a, "expired", res.message)
         return _outcome(base, res, attempts=attempts, channel=channel)
@@ -619,6 +644,7 @@ def _run_checkin(account_id: int) -> dict:
     if str((res.detail or {}).get("channel") or "") == "cdp":
         channel = "cdp"                       # 本次实际是经官方桌面客户端领到的，记录通道照实写 cdp
     detail = _record_detail(res, adapter.platform_name, channel)
+    detail = _with_attempt_log(detail, existing, attempts, res)
     detail["streak_source"] = "reported" if reported_streak else "local"
     # 余额口径随记录落库：看板与接口据此区分「真是 0」与「没拿到」
     detail["points_before_known"] = points_before_known

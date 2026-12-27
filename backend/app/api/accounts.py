@@ -10,6 +10,7 @@ from ..adapters import local, registry
 from ..adapters.credentials import OWNER_AICONTROL, identity_claims, session_owner_of
 from ..adapters.local import LocalImportError
 from ..services import channel_service
+from ..services import checkin_retry
 from ..services import credential_service as creds
 from ..services import export_service
 from ..services import maintenance
@@ -680,7 +681,7 @@ def accounts_batch(request, body: dict):
             if action == "checkin":
                 jitter(checkin_done, checkin_total)
                 checkin_done += 1
-                r = cs_run_checkin(account_id)
+                r = cs_run_checkin(account_id, wait_budget=checkin_retry.inline_wait_budget())
                 ok = r.get("result") in ("ok", "already")
                 results.append({"id": account_id, "alias": row["alias"], "ok": ok, "result": r.get("result"),
                                 "gained_points": r.get("gained_points", 0),

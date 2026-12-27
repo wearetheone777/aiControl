@@ -54,6 +54,8 @@ function eventsCard(cfg) {
         <label class="field">登录凭证提前几天提醒<input name="cred_warn_days" type="number" min="1" max="90" value="${cfg.cred_warn_days}"></label>
         <label class="field">日报发送时间<input name="daily_report_time" type="time" value="${esc(cfg.daily_report_time)}"></label>
         <label class="field">批量签到错峰上限（秒）<input name="checkin_jitter_seconds" type="number" min="0" max="60" value="${cfg.checkin_jitter_seconds ?? 0}"><small class="hint">多账号批量 / 调度签到时，账号之间随机等 1–N 秒；0 = 关闭</small></label>
+        <label class="field">签到失败重试次数（含首次）<input name="checkin_retry_attempts" type="number" min="1" max="6" value="${cfg.checkin_retry_attempts ?? 3}"><small class="hint">网络 / 5xx / 超时这类临时失败当天最多试几次；1 = 不重试；账号失效、需重登、平台明确拒绝不重试</small></label>
+        <label class="field">重试间隔（秒，逗号分隔）<input name="checkin_retry_delays" value="${esc(cfg.checkin_retry_delays || '60,300')}"><small class="hint">依次递增：第 1 次重试前等 60 秒、第 2 次前等 300 秒</small></label>
         ${AUTH.mode === 'multi' && !isAdmin() ? '' : `
         <label class="field">凭据巡视间隔（小时）<input name="credential_patrol_hours" type="number" min="0" max="168" value="${cfg.credential_patrol_hours ?? 6}"><small class="hint">每隔几小时看一遍凭据；0 = 关闭（改完保存后按新间隔重排）</small></label>
         <label class="field">续期令牌满几天主动续<input name="credential_renew_age_days" type="number" min="1" max="365" value="${cfg.credential_renew_age_days ?? 15}"><small class="hint">等 accessToken 过期再续风险太大；客户端正在登录的账号不插手</small></label>`}

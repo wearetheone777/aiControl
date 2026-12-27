@@ -22,6 +22,9 @@ TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_
              "s3_endpoint", "s3_bucket", "s3_region", "s3_prefix", "s3_access_key",
              # F43 补 HTTPDNS（DoH）：解析服务地址与地址族（只对没绑出站代理的直连上游请求生效）
              "httpdns_endpoint", "httpdns_family",
+             # 签到退避重试的间隔（秒，逗号分隔）：第 1 次重试前、第 2 次重试前…分别等多久。
+             # 次数上限是同组的整数键 checkin_retry_attempts；判定逻辑集中在 services/checkin_retry.py
+             "checkin_retry_delays",
              # F125 登录态保活：外部工具（如 wb2api）存 WorkBuddy 登录态的目录，多个用 ; 分隔。
              # 口径（2026-12-25 白名单）：这些目录都属于「外管凭据」——由别的工具持有并续期，
              # aiControl 只读复用其 accessToken（探测 / 非刷新类任务），绝不拿来刷新 refreshToken；
@@ -74,6 +77,10 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           "auto_backup_days": (1, 3650), "auto_backup_max_mb": (0, 102400),
           # P1 错峰：多账号批量 / 调度签到时，账号之间随机等待 1–N 秒；0 = 关闭
           "checkin_jitter_seconds": (0, 60),
+          # 签到失败退避重试：当天最多尝试几次（含第一次）；1 = 不重试
+          "checkin_retry_attempts": (1, 6),
+          # 同步 HTTP 路径（批量签到 / 单账号签到按钮）允许在请求里等多久；0 = 不等，交给任务补跑
+          "checkin_retry_inline_wait_seconds": (0, 600),
           # F16 凭据巡视：每隔几小时看一遍（0 = 关闭）、续期令牌满多少天就主动续一次
           "credential_patrol_hours": (0, 168), "credential_renew_age_days": (1, 365),
           # F125：续期令牌进窗口（天）就提前续；0 = 关闭只看年龄
@@ -131,6 +138,9 @@ _DEFAULTS = {
     "auto_backup_max_mb": lambda: AUTO_BACKUP_MAX_MB_DEFAULT,
     "auto_backup_dir": lambda: "",
     "checkin_jitter_seconds": lambda: 0,
+    "checkin_retry_attempts": lambda: 3,
+    "checkin_retry_inline_wait_seconds": lambda: 0,
+    "checkin_retry_delays": lambda: "60,300",
     "credential_patrol_hours": lambda: 6,
     "credential_renew_age_days": lambda: 15,
     "credential_refresh_window_days": lambda: 7,
@@ -166,6 +176,7 @@ _PATTERNS = {
     "webhook_secret": (r"^\S+$", "Webhook 签名密钥不能带空格"),
     "inbound_secret": (r"^\S+$", "入站回调签名密钥不能带空格"),
     "daily_report_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "日报时间要是「HH:MM」形式"),
+    "checkin_retry_delays": (r"^[0-9]+(,[0-9]+)*$", "重试间隔要写成「60,300」这样的秒数，逗号分隔"),
     "auto_backup_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "自动备份时间要是「HH:MM」形式（留空关闭）"),
     "auto_backup_dir": (r"^[^\x00-\x1f]+$", "备份目录不能包含换行等控制字符"),
     # F21 更多渠道
@@ -312,6 +323,8 @@ def public() -> dict:
         "auto_backup_max_mb": _safe_int(get("auto_backup_max_mb"), "auto_backup_max_mb"),
         "auto_backup_dir": str(get("auto_backup_dir") or ""),
         "checkin_jitter_seconds": _safe_int(get("checkin_jitter_seconds"), "checkin_jitter_seconds"),
+        "checkin_retry_attempts": _safe_int(get("checkin_retry_attempts"), "checkin_retry_attempts"),
+        "checkin_retry_delays": str(get("checkin_retry_delays") or ""),
         "credential_patrol_hours": _safe_int(get("credential_patrol_hours"), "credential_patrol_hours"),
         "credential_renew_age_days": _safe_int(get("credential_renew_age_days"), "credential_renew_age_days"),
         "credential_refresh_window_days": _safe_int(get("credential_refresh_window_days"), "credential_refresh_window_days"),
