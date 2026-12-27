@@ -53,6 +53,23 @@
     switch_via_precheck: '先预检再切换：看清会改写哪些文件，确认后才会动',
     preflight_failed_title: '预检没有完成',
     preflight_blocked: '预检没有通过，已阻止切换：{reason}',
+    // 账号详情：重登引导。步骤码由后端按凭据来源给（relogin_guide），这里只放文案——
+    // 客户端名、面板按钮名都写进句子里，不再是笼统的「需人工」
+    relogin_title: '恢复步骤',
+    relogin_client_relogin: '打开 {client}，退出当前账号后重新登录一次。登录由你本人完成，aiControl 不代输密码或验证码，也不会打开登录页。',
+    relogin_client_check: '先打开 {client}，确认这个账号的登录态还在不在；已经掉线就退出后重新登录一次。',
+    relogin_panel_reimport_local: '回到本面板的账号页：点这个账号的「凭据」→「从本机客户端导入」→ 在扫描结果里点「导入」。',
+    relogin_panel_browser_login: '回到本面板的账号页：点这个账号的「凭据」→「浏览器登录」或「扫码登录」，由你本人在登录页完成登录。',
+    relogin_panel_paste: '回到本面板的账号页：点这个账号的「凭据」，填入新导出的登录态，点「保存并测试」。',
+    relogin_external_readonly: '本处对这个账号只读：不续期、不回写登录态，也没有续期按钮；会话由持有它的一方维护。',
+    relogin_panel_sync: '回到本面板的账号页：点这个账号的「测试」同步最新登录态。',
+    relogin_reexport: '回到原来导出这份登录态的地方（导出工具 / 备份文件），重新导出这个账号的登录态。',
+    relogin_verify: '导入后 aiControl 会自动做一次只读验证：通过就恢复为正常并记下最后成功鉴权；仍失败会保持失效状态，并把平台返回的原因写进台账。',
+    relogin_step_unknown: '到对应的客户端确认登录态，再回到本面板更新凭据。',
+    relogin_entry: '重新导入登录态',
+    relogin_identity_hint: '导入前会核对是不是同一个账号，不是同一个账号会被拒绝。',
+    relogin_imported_verified: '已导入，验证通过：登录态已恢复',
+    relogin_import_unverified: '已导入，但验证没有通过：{reason}',
   };
   function text(code, params) {
     if (!Object.prototype.hasOwnProperty.call(TEXT, code)) return '';

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..services import qwen_browser_import
+from ..services.credential_service import IdentityMismatch
 from ..web import ApiError, endpoint, optional_str
 
 
@@ -27,5 +28,8 @@ def browser_import(request, body: dict):
     try:
         return qwen_browser_import.import_candidate(profile_id, edition, account_id=account_id,
                                                     alias=optional_str(body, "alias") or "")
+    except IdentityMismatch as e:
+        # 浏览器里登录的不是这个账号：拒绝覆盖（防串号），什么都不写
+        raise ApiError(409, str(e)) from None
     except ValueError as e:
         raise ApiError(422, str(e)) from None

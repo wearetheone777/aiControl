@@ -173,6 +173,53 @@ def manual_action(platform: str, state: str, *, days=None, last_at: str = "") ->
     return {"action": "none", "client": "", "label": ""}
 
 
+# ---------------------------------------------------------------- 重登引导（诊断到动作）
+#: 步骤码：面板按码取文案（js/i18n.js 的 relogin_* 词条），客户端名与面板按钮名都写在文案里
+STEP_CLIENT_RELOGIN = "client_relogin"                # 打开客户端，退出后重新登录（本人操作）
+STEP_CLIENT_CHECK = "client_check"                   # 先去客户端确认登录态还在不在
+STEP_PANEL_REIMPORT_LOCAL = "panel_reimport_local"   # 回面板：凭据 → 从本机客户端导入 → 导入
+STEP_PANEL_BROWSER_LOGIN = "panel_browser_login"     # 回面板：凭据 → 浏览器登录 / 扫码登录
+STEP_PANEL_PASTE = "panel_paste"                     # 回面板：凭据 → 填入新导出的登录态 → 保存并测试
+STEP_EXTERNAL_READONLY = "external_readonly"         # 本处只读：不续期、不回写
+STEP_PANEL_SYNC = "panel_sync"                       # 回面板点「测试」同步最新登录态
+STEP_REEXPORT = "reexport"                           # 回原来的导出工具 / 备份重新导出
+STEP_VERIFY = "verify_after_import"                  # 导入后 aiControl 自动做一次只读验证
+#: 面板给的入口：reimport = 「重新导入登录态」（打开已有的凭据编辑器）；空串 = 不给（external 只读）
+ENTRY_REIMPORT = "reimport"
+
+
+def relogin_guide(platform: str, state: str, kind: str, *, local_import: bool = False,
+                  browser_import: bool = False, login: bool = False) -> dict | None:
+    """已吊销 / 疑似被吊销的账号该怎么恢复：按凭据来源给到具体客户端与面板按钮（步骤码），面板按码取文案。
+
+    - local（本项目登录）：客户端重登 → 回面板「凭据 → 从本机客户端导入」；平台不能从本机导入时改走
+      「浏览器登录 / 扫码登录」，都不行就填入新凭据「保存并测试」。
+    - external（外部会话）：去持有会话的客户端重登；本处只读、不续期、不回写，不给续期或重新导入入口，
+      重登后回面板点「测试」同步。
+    - import（导入快照）：回原来的导出工具 / 备份重新导出 → 回面板填入新凭据「保存并测试」。
+    不需要人处理（活性正常 / 临时失败 / 判不了）返回 None。只读、不联网、不改库、不代登录。
+    """
+    if state not in (REVOKED, STALE):
+        return None
+    client, act = _CLIENT_HINT.get(str(platform or "").strip().lower(), _DEFAULT_HINT)
+    first = STEP_CLIENT_RELOGIN if state == REVOKED else STEP_CLIENT_CHECK
+    if kind == "external":
+        # 只读来源没有「重新导入」这一步：重登后靠「测试」同步，所以不给导入后的验证说明
+        return {"kind": kind, "state": state, "client": client, "client_action": act,
+                "steps": [first, STEP_EXTERNAL_READONLY, STEP_PANEL_SYNC], "entry": "",
+                "local_import": bool(local_import), "browser_import": bool(browser_import), "login": bool(login)}
+    if kind == "import":
+        steps, entry = [STEP_REEXPORT, STEP_PANEL_PASTE], ENTRY_REIMPORT
+    else:
+        panel = (STEP_PANEL_REIMPORT_LOCAL if local_import
+                 else STEP_PANEL_BROWSER_LOGIN if (browser_import or login) else STEP_PANEL_PASTE)
+        steps, entry = [first, panel], ENTRY_REIMPORT
+    steps.append(STEP_VERIFY)
+    return {"kind": kind, "state": state, "client": client, "client_action": act, "steps": steps,
+            "entry": entry, "local_import": bool(local_import), "browser_import": bool(browser_import),
+            "login": bool(login)}
+
+
 def reason_for(state: str, *, days=None, last_at: str = "", evidence=None, liveness_days: float = 0) -> str:
     """面板与台账上写的那句「为什么」。"""
     ev = evidence or {}

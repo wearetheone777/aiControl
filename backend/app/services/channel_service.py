@@ -366,6 +366,21 @@ def _source_allows_refresh(a) -> bool:
     return session_source.can_refresh(a)
 
 
+def _terminal_revoked(a) -> bool:
+    """这份凭据是否已被服务端吊销（终态）：是就不许适配器拿旧 refreshToken 自动换新，只能本人重登后重新导入。
+
+    巡视与手动续期在 credential_service 里已经拒绝终态；这里是第三道闸——适配器内部在 accessToken 到期时
+    自己发起的 refresh。判定失败（读不到台账等）按「不是终态」处理，不影响只读探测。
+    """
+    from . import credential_service             # 延迟导入：credential_service 反过来要用本模块的白名单
+    if not a["credential_ref"]:
+        return False
+    try:
+        return credential_service.terminal_revoked(a)
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------- 构造
 def build(a, dry_run: bool = False):
     """给一个账号造适配器。所有"拿账号去跑动作"的地方都从这里拿，不要再直接调 factory.get_adapter。"""
@@ -385,6 +400,7 @@ def build(a, dry_run: bool = False):
                 and _workbuddy_whitelist_ok(platform, credential)
                 and not _externally_managed(credential)
                 and _source_allows_refresh(a)
+                and not _terminal_revoked(a)
                 and not switcher_sync.account_is_client_managed(a)
                 and not switcher_sync.account_shares_client_session(a)
                 and _no_writer_conflict(a)))
@@ -486,6 +502,7 @@ def http_adapter(a, dry_run: bool = False, transport=None):
     adapter.allow_refresh = (not has_credential or (
         _workbuddy_whitelist_ok(platform, credential)
         and _source_allows_refresh(a)
+        and not _terminal_revoked(a)
         and _no_writer_conflict(a)
         and not switcher_sync.account_is_client_managed(a)
         and not _externally_managed(credential)

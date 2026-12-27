@@ -400,6 +400,12 @@ textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft
 .local-import .channel{width:100%}
 .local-import .channel:first-child{border-top:0}
 .local-import .channel:last-child{padding-bottom:0}
+/* 账号详情：重登引导（已吊销 / 疑似被吊销时按来源给的恢复步骤与重新导入入口） */
+.relogin-guide{margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.relogin-guide .section-h{margin:0 0 6px}
+.relogin-steps{margin:0;padding-left:20px;display:grid;gap:4px;font-size:12.5px;color:var(--text-2)}
+.relogin-steps li{line-height:1.55}
+.relogin-entry{margin:10px 0 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 /* 浏览器登录：等待进度与登录链接 */
 .login-edition{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-2);white-space:nowrap}
 .login-edition select{height:30px;padding:0 8px;font-size:12.5px}

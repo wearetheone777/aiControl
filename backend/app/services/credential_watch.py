@@ -599,6 +599,13 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "retryable": bool(probe.get("retryable")),
             "terminal": bool(probe.get("terminal")),
             "manual_action": probe.get("manual_action") or {"action": "none", "client": "", "label": ""},
+            # 诊断到动作：已吊销 / 疑似被吊销时按来源给出重登步骤（码 + 客户端名），面板按码取文案；
+            # 不需要人处理时为 None
+            "relogin_guide": credential_probe.relogin_guide(
+                str(a["platform"] or ""), probe.get("state") or credential_probe.UNKNOWN, source["kind"],
+                local_import=bool((registry.get_platform(a["platform"]) or {}).get("local_import")),
+                browser_import=bool((registry.get_platform(a["platform"]) or {}).get("browser_import")),
+                login=bool((registry.get_platform(a["platform"]) or {}).get("login"))),
             "alert_delivery": _alert_delivery(a),
             "last_no_session_at": _iso_local(ns["started_at"]) if ns else None,
             "last_no_session_code": ns["code"] if ns else "",

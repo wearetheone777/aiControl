@@ -155,9 +155,22 @@ def import_local(request, body: dict):
     # 本机客户端 auth 文件导入 = 外部来源（持有 authFile 指针）：session_owner=external，只读不刷新
     stored = creds.credential_fields(credential, default_owner=creds.OWNER_EXTERNAL)
     if target_id is not None:
+        # 覆盖已有账号 = 重新导入：先核对身份——本机客户端此刻登录的若不是这个账号，拒绝（防串号），什么都不写
+        try:
+            creds.assert_same_identity(target_id, credential)
+        except creds.IdentityMismatch as e:
+            raise ApiError(409, str(e)) from None
+        before = db.one("SELECT status FROM accounts WHERE id = ?", (target_id,)) or {"status": ""}
+        failing = creds.needs_reimport_verify(
+            db.one("SELECT * FROM accounts WHERE id = ?", (target_id,)))
         # 重新导入说明已经重新登录：之前因登录失效被标记的账号一并恢复
         db.update("accounts", target_id, {**stored, "status": "active"})
-        return account_overview(target_id)
+        # 导入前是失效 / 已吊销 / 疑似被吊销：导入后主动做一次只读验证并落台账，通过才算真的恢复
+        verify = (creds.verify_reimport(target_id, was_expired=before["status"] == "expired") if failing else None)
+        out = account_overview(target_id)
+        if verify:
+            out["reimport_verify"] = verify
+        return out
     # 单条导入与批量导入同口径：同一账号（凭据内容或 uid / JWT sub 身份）已存在时更新凭据，不新建第二行
     duplicate_id, duplicate_note = _find_duplicate(platform, credential)
     if duplicate_id is not None:
@@ -449,6 +462,7 @@ def account_detail(request, body: dict):
         return {"ok": True, "message": r["message"]}
 
     changes = {}
+    reimport_verify = None
     for key in ("alias", "status"):
         value = optional_str(body, key)
         if value is not None:
@@ -459,11 +473,20 @@ def account_detail(request, body: dict):
             changes[key] = value
     if "credential_ref" in body:
         credential = optional_str(body, "credential_ref") or ""
+        if credential:
+            # 填新凭据覆盖 = 重新导入：先核对身份，不是同一个账号就拒绝（防串号），什么都不写
+            try:
+                creds.assert_same_identity(account_id, credential)
+            except creds.IdentityMismatch as e:
+                raise ApiError(409, str(e)) from None
         changes.update(creds.credential_fields(credential, default_owner=creds.OWNER_EXTERNAL))
         # 换了新凭据多半是重新登录过：之前因登录失效被标记的账号自动恢复
-        row = db.one("SELECT status FROM accounts WHERE id = ?", (account_id,))
+        row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,)) or {}
         if credential and row["status"] == "expired" and "status" not in changes:
             changes["status"] = "active"
+        # 导入前是失效 / 已吊销 / 疑似被吊销：保存后主动做一次只读验证并落台账，通过才算真的恢复
+        reimport_verify = (creds.verify_reimport(account_id, was_expired=row["status"] == "expired")
+                           if credential and creds.needs_reimport_verify(row) else None)
     if "group_name" in body:
         changes["group_name"] = _clean_group(body.get("group_name"))
     if "tags" in body:
@@ -474,7 +497,10 @@ def account_detail(request, body: dict):
         db.update("accounts", account_id, changes)
     if "channel" in body:
         _save_channel(account_id, body["channel"])
-    return account_overview(account_id)
+    out = account_overview(account_id)
+    if reimport_verify:
+        out["reimport_verify"] = reimport_verify
+    return out
 
 
 @endpoint("/api/accounts/nicknames/refresh", methods=("POST",))

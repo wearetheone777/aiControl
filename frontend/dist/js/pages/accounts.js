@@ -374,6 +374,56 @@ function streakText(a) {
   return `连续 <b>${n}</b>`;
 }
 
+// 重登引导（诊断到动作）：后端按凭据来源给步骤码（凭据台账项的 relogin_guide），这里按码取文案画成整句——
+// 去哪台客户端重登、回面板点哪个按钮都写在 i18n.js 的 relogin_* 词条里，页面不硬编码文案。
+// 没登记的步骤码走兜底句；认不出的来源按通用的重登流程画；不需要人处理的账号后端不给引导，这里返回空串
+const RELOGIN_STEPS = {
+  client_relogin: g => ['relogin_client_relogin', { client: g.client }],
+  client_check: g => ['relogin_client_check', { client: g.client }],
+  panel_reimport_local: () => ['relogin_panel_reimport_local', {}],
+  panel_browser_login: () => ['relogin_panel_browser_login', {}],
+  panel_paste: () => ['relogin_panel_paste', {}],
+  external_readonly: () => ['relogin_external_readonly', {}],
+  panel_sync: () => ['relogin_panel_sync', {}],
+  reexport: () => ['relogin_reexport', {}],
+  verify_after_import: () => ['relogin_verify', {}],
+};
+const RELOGIN_KINDS = ['local', 'external', 'import'];
+const RELOGIN_GENERIC_STEPS = ['client_relogin', 'panel_paste', 'verify_after_import'];
+
+function reloginStepText(step, client) {
+  const make = Object.prototype.hasOwnProperty.call(RELOGIN_STEPS, step) ? RELOGIN_STEPS[step] : null;
+  if (!make) return aicText('relogin_step_unknown');
+  const [code, params] = make({ client });
+  return aicText(code, params);
+}
+
+function reloginGuideHtml(cw) {
+  const g = cw && cw.relogin_guide;
+  if (!g) return '';
+  const knownKind = RELOGIN_KINDS.includes(g.kind);
+  const steps = knownKind && Array.isArray(g.steps) && g.steps.length ? g.steps : RELOGIN_GENERIC_STEPS;
+  const client = g.client || '';
+  const items = steps.map(step => `<li>${esc(reloginStepText(step, client))}</li>`).join('');
+  // 入口只有后端说给才画（external 来源只读：不给续期按钮，也不给重新导入按钮）；点开的是已有的凭据编辑器
+  const entry = g.entry === 'reimport' && cw.account_id != null
+    ? `<p class="hint" data-role="relogin-entry"><button class="btn primary" data-act="reimport-credential" data-id="${cw.account_id}">${Icon('refresh', 14)}${aicText('relogin_entry')}</button> <span class="muted">${aicText('relogin_identity_hint')}</span></p>`
+    : '';
+  const kindLabel = typeof AIC_LABELS !== 'undefined' && AIC_LABELS.sessionSourceText ? AIC_LABELS.sessionSourceText(g.kind) : '';
+  return `<div class="relogin-guide" data-role="relogin-guide" data-kind="${esc(knownKind ? g.kind : 'unknown')}">
+    <div class="section-h"><span>${aicText('relogin_title')}</span>${kindLabel ? `<span class="chip">${esc(kindLabel)}</span>` : ''}</div>
+    <ol class="relogin-steps">${items}</ol>${entry}</div>`;
+}
+
+// 重新导入时导入接口会顺带做恢复验证（响应里的 reimport_verify）：结论要说出来——验证没过不能只报「已更新」
+function reimportOutcome(r, fallback) {
+  const v = r && r.reimport_verify;
+  if (!v) return { msg: fallback, type: 'ok' };
+  if (v.ok) return { msg: aicText('relogin_imported_verified') || fallback, type: 'ok' };
+  const reason = v.platform_error || v.message || v.result || '';
+  return { msg: aicText('relogin_import_unverified', { reason }) || fallback, type: 'err' };
+}
+
 async function openAccountDetail(id) {
   // 点开先给加载态：要串 8 个接口，慢的时候别让用户以为点了没反应；失败给错误态 + 带原因 toast
   openModal('账号详情', `<div class="empty"><span class="spinner"></span><div>正在读取账号详情…</div></div>`, true);
@@ -480,9 +530,11 @@ async function openAccountDetail(id) {
   const lastAuthText = cw ? (cw.last_auth_ok_at ? fmtDT(cw.last_auth_ok_at) : '从未成功过') : '—';
   const lastAuthDays = cw && cw.days_since_auth_ok != null ? ` <span class="muted">${Math.round(Number(cw.days_since_auth_ok))} 天前</span>` : '';
   const consumerText = cw ? String(Number(cw.consumer_count || 1)) : '—';
-  // 人工动作：写清在哪台客户端、去做什么、做完回来做什么（不是笼统的「需人工」）
-  const credAction = cw && cw.manual_action && cw.manual_action.label ? `
-    <p class="hint" data-role="cred-manual-action"><span class="chip">${cw.manual_action.action === 'relogin' ? '需要重新登录' : '需要人工确认'}</span> ${esc(cw.manual_action.label)}</p>` : '';
+  // 诊断到动作：已吊销 / 疑似被吊销时按来源给出具体步骤（哪台客户端重登、回面板点哪个按钮）与重新导入入口；
+  // 有引导就不再显示下面那句笼统提示（它让人去点并不存在的「测试连接」）。后端没给引导的老接口照旧显示
+  const credGuide = reloginGuideHtml(cw);
+  const credAction = credGuide || (cw && cw.manual_action && cw.manual_action.label ? `
+    <p class="hint" data-role="cred-manual-action"><span class="chip">${cw.manual_action.action === 'relogin' ? '需要重新登录' : '需要人工确认'}</span> ${esc(cw.manual_action.label)}</p>` : '');
   const credBox = cw ? `
     <div class="section-h"><span>凭据续期</span><span class="card-hint">${esc(cw.category_label || AIC_LABELS.credentialStateText(cw.state))}</span></div>
     <div class="summary-grid">
@@ -885,8 +937,10 @@ async function importLocal(btn) {
   if (target && !confirm(`用本机客户端当前登录态覆盖账号 #${target} 已保存的凭据？原凭据会被替换且无法找回。`)) return;
   const body = { platform, source: btn.dataset.source, ...(target ? { account_id: target } : {}) };
   try {
-    await withLoading(btn, () => API.importLocal(body));
-    toast(target ? '已用本机登录态更新凭据' : '已导入账号');
+    // 覆盖已有账号 = 重新导入：后端先核对是不是同一个账号（不是就 409），导入后做一次只读验证并落台账
+    const r = await withLoading(btn, () => API.importLocal(body));
+    const outcome = reimportOutcome(r, target ? '已用本机登录态更新凭据' : '已导入账号');
+    toast(outcome.msg, outcome.type);
     closeModal();
     await render(current);
   } catch (err) { toast(err.message, 'err'); }
@@ -937,8 +991,10 @@ async function importBrowserAccount(btn) {
   const body = { profile_id: btn.dataset.id, edition: btn.dataset.edition || '' };
   if (target) body.account_id = +target;
   try {
+    // 覆盖已有账号 = 重新导入：后端先核对是不是同一个账号（不是就 409），原本失效的账号导入后做一次只读验证
     const r = await withLoading(btn, () => API.qwenBrowserImport(body));
-    toast(r.message || '已从浏览器登录态导入');
+    const outcome = reimportOutcome(r, r.message || '已从浏览器登录态导入');
+    toast(outcome.msg, outcome.type);
     closeModal();
     await render(current);
   } catch (err) { toast(err.message, 'err'); }
@@ -1195,9 +1251,16 @@ async function saveCredential(btn) {
   const who = btn.dataset.alias ? `「${btn.dataset.alias}」` : `账号 #${id}`;
   if (!confirm(`用新填写的凭据覆盖${who}已保存的凭据？原凭据会被替换且无法找回，保存后会立即测试新凭据。`)) return;
   try {
-    await withLoading(btn, () => API.updateAccount(id, { credential_ref: credential }));
+    // 覆盖已有凭据 = 重新导入：后端先核对是不是同一个账号（不是就 409）；账号原本失效时保存即做恢复验证并落台账，
+    // 结论随响应回来，不再重复探一次；其它情况照旧保存后立刻测试
+    const r = await withLoading(btn, () => API.updateAccount(id, { credential_ref: credential }));
     closeModal();
-    await probeAccount(id);
+    if (r && r.reimport_verify) {
+      const outcome = reimportOutcome(r, '');
+      toast(outcome.msg, outcome.type);
+    } else {
+      await probeAccount(id);
+    }
     await render(current);
   } catch (err) { toast(err.message, 'err'); }
 }

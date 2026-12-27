@@ -6214,6 +6214,22 @@ window.AIC_I18N_EN = {
     ["^认到：(\\S+) 家族的 (\\S+)（(\\S+)）$","Detected: the $2 of the $1 family ($3)"],
     ["^期望 kind：(\\S+)；实际：(\\S+)$","Expected kind: $1; actual: $2"],
     ["^下一步：在客户端「设置 → 模型设置」把 (\\S+) 家族的连接方式改成 (\\S+)$","Next step: in the client’s “Settings → Model settings”, change the $1 family connection to $2"],
-    ["^预检没有通过，已阻止切换：(.+)$","Pre-check failed, switching is blocked: $1"]
+    ["^预检没有通过，已阻止切换：(.+)$","Pre-check failed, switching is blocked: $1"],
+    ["^恢复步骤$","Recovery steps"],
+    ["^打开 (.+?)，退出当前账号后重新登录一次。登录由你本人完成，aiControl 不代输密码或验证码，也不会打开登录页。$","Open $1, sign out of the current account and sign in again. You do the signing in yourself: aiControl never types passwords or verification codes and never opens a login page",[1]],
+    ["^先打开 (.+?)，确认这个账号的登录态还在不在；已经掉线就退出后重新登录一次。$","First open $1 and check whether this account is still signed in; if it has been signed out, sign out and sign in again",[1]],
+    ["^回到本面板的账号页：点这个账号的「凭据」→「从本机客户端导入」→ 在扫描结果里点「导入」。$","Back in this panel’s Accounts page: click this account’s “Credentials” → “Import from local client”, then click “Import” in the scan results"],
+    ["^回到本面板的账号页：点这个账号的「凭据」→「浏览器登录」或「扫码登录」，由你本人在登录页完成登录。$","Back in this panel’s Accounts page: click this account’s “Credentials” → “Browser login” or “QR login” and finish signing in yourself on the login page"],
+    ["^回到本面板的账号页：点这个账号的「凭据」，填入新导出的登录态，点「保存并测试」。$","Back in this panel’s Accounts page: click this account’s “Credentials”, paste the newly exported login state and click “Save and test”"],
+    ["^本处对这个账号只读：不续期、不回写登录态，也没有续期按钮；会话由持有它的一方维护。$","This account is read-only here: no renewal, no writing the login state back and no renew button; the session is maintained by whoever holds it"],
+    ["^回到本面板的账号页：点这个账号的「测试」同步最新登录态。$","Back in this panel’s Accounts page: click this account’s “Test” to sync the latest login state"],
+    ["^回到原来导出这份登录态的地方（导出工具 / 备份文件），重新导出这个账号的登录态。$","Go back to where this login state was exported from (export tool / backup file) and export this account’s login state again"],
+    ["^导入后 aiControl 会自动做一次只读验证：通过就恢复为正常并记下最后成功鉴权；仍失败会保持失效状态，并把平台返回的原因写进台账。$","After the import aiControl runs a read-only check on its own: if it passes, the account is restored and the last successful auth is recorded; if it still fails, the account stays expired and the platform’s reason is written to the ledger"],
+    ["^到对应的客户端确认登录态，再回到本面板更新凭据。$","Check the login state in the matching client, then come back to this panel to update the credential"],
+    ["^重新导入登录态$","Re-import login state"],
+    ["^导入前会核对是不是同一个账号，不是同一个账号会被拒绝。$","Before importing, aiControl checks that it is the same account; a different account is rejected"],
+    ["^已导入，验证通过：登录态已恢复$","Imported and verified: the login state is restored"],
+    ["^已导入，但验证没有通过：(.+)$","Imported, but verification did not pass: $1"],
+    ["^(.+?)\\s*客户端$","$1 client"]
   ]
 };

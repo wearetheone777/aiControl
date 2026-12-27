@@ -214,6 +214,10 @@ def import_candidate(profile_id: str, edition: str = "", *, account_id: int | No
     stored = creds.credential_fields(json.dumps(cred, ensure_ascii=False))
     display = info.get("name") or uid or "千问办公"
     if target is not None:
+        # 覆盖已有账号 = 重新导入：先核对身份——浏览器里登录的若不是这个账号就拒绝（防串号），什么都不写
+        creds.assert_same_identity(target["id"], json.dumps(cred, ensure_ascii=False))
+        row = db.one("SELECT * FROM accounts WHERE id = ?", (target["id"],)) or {}
+        failing = creds.needs_reimport_verify(row)
         old = target["cred"]
         unchanged = (_same_cookie(str(old.get("cookie") or ""), header)
                      and str(old.get("edition") or "cn") == edition)
@@ -221,8 +225,13 @@ def import_candidate(profile_id: str, edition: str = "", *, account_id: int | No
             return {"created": False, "updated": False, "account": cs.account_overview(target["id"]),
                     "message": f"账号 #{target['id']}（{target['alias']}）已经导入过，登录态没有变化"}
         db.update("accounts", target["id"], {**stored, "status": "active"})
-        return {"created": False, "updated": True, "account": cs.account_overview(target["id"]),
-                "message": f"已更新账号 #{target['id']}（{target['alias']}）的浏览器登录态"}
+        out = {"created": False, "updated": True, "account": cs.account_overview(target["id"]),
+               "message": f"已更新账号 #{target['id']}（{target['alias']}）的浏览器登录态"}
+        if failing:
+            # 导入前是失效 / 已吊销 / 疑似被吊销：导入后主动做一次只读验证并落台账，通过才算真的恢复
+            out["reimport_verify"] = creds.verify_reimport(target["id"], was_expired=row["status"] == "expired")
+            out["account"] = cs.account_overview(target["id"])
+        return out
     name = (alias or "").strip() or display
     new_id = db.insert("accounts", {
         "platform": "qwenwork", "alias": name[:40], "status": "active",

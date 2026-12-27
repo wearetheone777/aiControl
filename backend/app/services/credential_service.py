@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from .. import config, db, security
 from ..adapters import authfail
 from ..adapters.base import AdapterResult
-from ..adapters.credentials import (OWNER_AICONTROL, OWNER_EXTERNAL, days_left, jwt_exp,
+from ..adapters.credentials import (OWNER_AICONTROL, OWNER_EXTERNAL, days_left, identity_claims, jwt_exp,
                                     session_owner_markers, session_owner_of, timestamp)
 from . import channel_service, checkin_service as cs, session_source, session_writers
 
@@ -15,6 +15,10 @@ from . import channel_service, checkin_service as cs, session_source, session_wr
 RENEW_ACTION = "credential_renew"
 #: 续期「被跳过」的结果码：另一个进程刚刷新过 / 正在刷新。不算失败、不进重试队列（巡视与前瞻都按退避跳过计）
 RENEW_SKIP_CODES = ("refreshed_elsewhere", "refresh_busy")
+#: 终态凭据拒绝续期时的结果码：已被服务端吊销，不再自动重试（面板 / 巡检据此识别，不进重试队列）
+TERMINAL_CODE = "revoked_terminal"
+#: 重新导入登录态后的恢复验证在台账里的 trigger 标记（与巡检续期同一张表，靠 trigger 区分）
+REIMPORT_TRIGGER = "reimport_verify"
 
 
 def _adapter(a):
@@ -161,6 +165,14 @@ def _refresh_under_lock(account_id: int, issued_before: str) -> dict:
                else "客户端正用着 / 与客户端快照同一会话 / 外部工具共享会话")
         return _public(AdapterResult(result="no_entry", code="renewal_not_ours",
                                      message=f"这份登录会话不归 aiControl 续期（{why}），已跳过"))
+    if a["credential_ref"] and terminal_revoked(a):
+        # 终态：已被服务端吊销的凭据不再自动续期——拿旧 refreshToken 再试只会更糟；只能本人重新登录后重新导入
+        evidence = auth_failure_evidence(a) or {}
+        return _public(AdapterResult(
+            result="no_entry", code=TERMINAL_CODE,
+            message="这份登录态已被服务端吊销（终态），aiControl 不再自动续期，也不会拿旧令牌再试；"
+                    "请重新登录后重新导入登录态，导入时会自动做一次只读验证"
+                    + (f"（平台原文：{evidence['reason']}）" if evidence.get("reason") else "")))
     contested = session_writers.summary(a) if a["credential_ref"] else {"read_only": False}
     if contested["read_only"]:
         # 单写多读：同一账号还有另一个写者。本处只读——不续期、不发任何请求，也不进重试队列
@@ -293,6 +305,93 @@ def auth_failure_evidence(a) -> dict | None:
     return {"kind": detail["auth_failure"], "reason": runlog.redact(str(reason))[:200], "at": at.isoformat(timespec="seconds"),
             "source": row["src"], "refresh_attempted": bool(detail.get("refresh_attempted")),
             "http_status": detail.get("http_status") or None}
+
+
+# ---------------------------------------------------------------- 终态：已被吊销的凭据禁止自动 refresh
+def terminal_revoked(a) -> bool:
+    """这份凭据是不是已被服务端吊销的终态：最近一次带分类的失败是 revoked，且之后没换过凭据。
+
+    终态禁止任何自动 refresh——巡视挑不挑它、手动续期拒不拒、适配器内部拿旧 refreshToken 换不换新，
+    三处都先看这里。重新导入后 credential_issued_at 更新，旧失败自动作废，终态解除。
+    """
+    if not a["credential_ref"]:
+        return False
+    return (auth_failure_evidence(a) or {}).get("kind") == authfail.REVOKED
+
+
+# ---------------------------------------------------------------- 重新导入：身份校验 + 恢复验证
+class IdentityMismatch(ValueError):
+    """要导入的登录态与账号现有的不是同一个账号（防串号）。"""
+
+
+def identity_mismatch(account_id: int, credential: str) -> dict | None:
+    """重新导入前的身份校验：新登录态与该账号现有凭据里认出的身份（uid / account_id / JWT sub）必须有交集。
+
+    两边都认得出身份、却完全不相交 → 不是同一个账号，返回 {"old": [...], "new": [...]} 供接口说明原因；
+    同一个账号，或有一边认不出身份（老凭据、只有 token 的平台）→ None（没有依据说它不是同一个账号，不拦）。
+    只读、不联网、不写库。
+    """
+    a = cs.get_account(account_id)
+    old = identity_claims(_load(a) or {}) if a else set()
+    try:
+        parsed = json.loads(credential or "")
+    except ValueError:
+        parsed = None
+    new = identity_claims(parsed)
+    if old and new and not (old & new):
+        return {"old": sorted(old), "new": sorted(new)}
+    return None
+
+
+def assert_same_identity(account_id: int, credential: str) -> None:
+    """重新导入进来的登录态必须是这个账号本人的：不是同一个账号就拒绝（抛 IdentityMismatch），在写库之前调。"""
+    diff = identity_mismatch(account_id, credential)
+    if not diff:
+        return
+    a = cs.get_account(account_id)
+    alias = a["alias"] if a else ""
+    raise IdentityMismatch(
+        f"导入的登录态与账号 #{account_id}（{alias}）不是同一个账号："
+        f"当前条目是 {' / '.join(diff['old'])}，要导入的是 {' / '.join(diff['new'])}；已拒绝，没有写入任何内容。"
+        "请在客户端切回原账号重新登录后再导入；确实要加另一个账号，请用「添加账号」新建条目")
+
+
+def needs_reimport_verify(a) -> bool:
+    """导入前这个账号是不是正处在登录失效 / 已吊销 / 疑似被吊销：是的话，导入后要做一次恢复验证。"""
+    if not a or str(a["status"] or "") == "expired":
+        return bool(a)
+    from . import credential_probe
+    return credential_probe.assess(a)["state"] in (credential_probe.REVOKED, credential_probe.STALE)
+
+
+def verify_reimport(account_id: int, *, was_expired: bool = False) -> dict:
+    """恢复验证：重新导入登录态后主动做一次只读鉴权探针，结果写回台账（与续期同一张 credential_renew）。
+
+    - 探针通过：账号状态回 active（probe_account 自己标），台账落一条 ok →「最后成功鉴权」就是这一刻；
+    - 仍失败：状态退回导入前的失效状态（was_expired → expired），台账落失败原证（分类 + 平台原文），
+      终态保留——之后巡视不再自动续期它；返回里 ok=False，绝不把失败静默当成成功。
+    不签到、不代登录、不带令牌。
+    """
+    out = probe_account(account_id)
+    ok = bool(out.get("ok"))
+    kind = "" if ok else classify_failure(out, account_id)
+    data = out.get("data") or {}
+    if ok:
+        record_renew_attempt(account_id, True, "ok", "", "重新导入登录态后的恢复验证通过", trigger=REIMPORT_TRIGGER)
+    else:
+        detail = {k: data.get(k) for k in ("auth_failure", "platform_error", "platform_error_description", "http_status")
+                  if data.get(k) not in (None, "")}
+        if kind and "auth_failure" not in detail:
+            detail["auth_failure"] = kind
+        record_renew_attempt(account_id, False, str(out.get("result") or "failed"), str(out.get("code") or ""),
+                             str(out.get("message") or ""), detail=detail, trigger=REIMPORT_TRIGGER)
+        if was_expired:
+            # 不假装恢复：导入前就是失效状态，验证没过就还是失效，等用户点「测试」或再导入一次
+            db.update("accounts", account_id, {"status": "expired"})
+    return {"ok": ok, "result": out.get("result"), "code": out.get("code"), "message": out.get("message"),
+            "failure_kind": kind,
+            "platform_error": data.get("platform_error_description") or data.get("platform_error") or "",
+            "recorded": True, "verified_at": config.now().isoformat(timespec="seconds")}
 
 
 def _load(a) -> dict | None:
@@ -441,6 +540,8 @@ def renew_candidates(age_days: int = DEFAULT_RENEW_AGE_DAYS, now=None,
     for a in db.all("SELECT * FROM accounts WHERE status = 'active' AND credential_ref != '' ORDER BY id"):
         if not channel_service.refresh_allowed_for(a):
             continue                      # 客户端正在登录：续期归客户端
+        if terminal_revoked(a):
+            continue                      # 终态：已被服务端吊销，自动续期只会更糟（只能本人重登后重新导入）
         cred = _load(a)
         if not cred or not _can_refresh(cred):
             continue                      # 没有续期令牌 / 不支持续期
