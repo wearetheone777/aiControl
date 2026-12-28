@@ -31,7 +31,7 @@ AUDIT_FAIL = "account_owner_assign_failed"
 # 归属跟账号走的表（口径：OWNED_TABLES ∩ 有 account_id 列），accounts 自身另算
 EXPECTED_CHILD_TABLES = (
     "action_records", "account_profiles", "balance_samples", "balance_snapshots",
-    "checkin_records", "gateway_usage", "lottery_records", "point_expiries",
+    "checkin_records", "cred_alerts", "gateway_usage", "lottery_records", "point_expiries",
     "point_ledgers", "qoder_rotations", "qwen_task_records", "xhx_task_records",
 )
 
@@ -107,6 +107,12 @@ def _seed_children(account_id: int, owner: int = 0) -> dict[str, list[int]]:
     ids["qoder_rotations"] = [_insert("qoder_rotations", {
         "run_date": day, "device_key": "default", "account_id": account_id, "status": "scheduled",
         "owner_id": owner})]
+    # 凭据告警未读台账（2026-12-29 新增）：归属跟账号走，换号时历史告警必须一起搬走，
+    # 否则新属主看不到旧告警、旧属主一直看着别人的告警。
+    ids["cred_alerts"] = [_insert("cred_alerts", {
+        "account_id": account_id, "kind": "no_session", "event_date": day, "alias": "甲账号",
+        "platform": "demo", "reason": "登录态失效", "action": "relogin",
+        "seen_at": "2026-12-25T09:04:00", "read_at": None, "owner_id": owner})]
     return ids
 
 

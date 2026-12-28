@@ -29,7 +29,7 @@ OWNED_TABLES = frozenset((
     "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples", "action_records",
     "tasks", "task_runs", "lottery_records", "notifications", "settings", "custom_platforms",
     "gateway_keys", "gateway_usage", "account_profiles", "proxies", "qwen_task_records", "gateway_model_rules",
-    "xhx_task_records", "qoder_rotations",
+    "xhx_task_records", "qoder_rotations", "cred_alerts",
 ))
 
 
@@ -75,7 +75,7 @@ def _scope_active() -> bool:
 # 业务表，清空顺序为子表在前（settings 是面板保存的配置，测试间同样要清）
 # P11：认证三张表放在最前（无外键依赖），其余业务表都带 owner_id（默认 0 = single 模式的唯一归属）
 TABLES = ("audit_logs", "sessions", "users",
-          "account_profiles", "gateway_model_rules", "gateway_usage", "gateway_keys", "notifications", "lottery_records", "lotteries",
+          "account_profiles", "gateway_model_rules", "gateway_usage", "gateway_keys", "cred_alerts", "notifications", "lottery_records", "lotteries",
           "xhx_task_records", "qwen_task_records", "qoder_rotations", "action_records", "point_expiries", "balance_samples", "balance_snapshots", "point_ledgers", "task_runs",
           "checkin_records", "tasks", "accounts", "proxies", "custom_platforms", "settings")
 
@@ -291,6 +291,30 @@ CREATE TABLE IF NOT EXISTS notifications (
     retry_at DATETIME,
     retry_count INTEGER NOT NULL DEFAULT 0
 );
+-- 凭据告警未读台账（2026-12-29）：没有配通知渠道时，面板首页是告警的唯一出口。
+-- 与 notifications 的分工：notifications 记「发出去没有」，这张表记「用户看过没有」——
+-- 告警落成 skipped 也照样能在这里被看到、被点掉。
+-- 去重键 = (owner_id, account_id, kind, event_date)：同一账号同一事件类型同一天只算一条未读，
+-- 日期必须进键（第二天仍未处理就是新的一天、新的未读）；read_at 非空 = 已读，重启不丢。
+CREATE TABLE IF NOT EXISTS cred_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    account_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    event_date TEXT NOT NULL,
+    alias TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    expire_at TEXT,
+    expires_in_hours REAL,
+    action TEXT NOT NULL DEFAULT '',
+    action_label TEXT NOT NULL DEFAULT '',
+    seen_at DATETIME,
+    read_at DATETIME,
+    updated_at DATETIME
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_cred_alerts_key ON cred_alerts(owner_id, account_id, kind, event_date);
+CREATE INDEX IF NOT EXISTS ix_cred_alerts_read ON cred_alerts(read_at);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT NOT NULL,
     value TEXT NOT NULL,
@@ -1149,7 +1173,7 @@ def run_optional_backfill(table: str, apply: bool = False) -> dict:
 # 报告与测试都要能一眼看清口径）。accounts 自身按 id 改，不在这份名单里。
 OWNED_ACCOUNT_TABLES = (
     "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples",
-    "action_records", "lottery_records", "gateway_usage", "account_profiles",
+    "action_records", "cred_alerts", "lottery_records", "gateway_usage", "account_profiles",
     "qwen_task_records", "xhx_task_records", "qoder_rotations",
 )
 # 同库里有 owner_id、但归属不跟账号走的表：报告里要解释清楚为什么不改（别让调用方以为漏改）

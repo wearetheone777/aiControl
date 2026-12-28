@@ -369,6 +369,11 @@ const ACT = {
   },
   go: el => render(el.dataset.arg),
   detail: el => openAccountDetail(+el.dataset.id),
+  // 首页凭据告警条（2026-12-29）：点开即把这批未读标成已读；单行「已读」只点掉那一条；
+  // 「全部标为已读」清完就把整块收掉。角标就地更新，不整页重绘（展开的清单不该自己跳没了）。
+  'cred-alert-open': el => credAlertMarkAllRead(el, false),
+  'cred-alert-read': el => withLoading(el, () => credAlertReadOne(el)),
+  'cred-alerts-read-all': el => withLoading(el, () => credAlertMarkAllRead(el, true)),
   // 账号健康：切排序（带 sort 重新取，排序只由后端算一份）/ 刷新 / 点行去账号详情
   'health-sort': el => { healthSetSort(el.dataset.arg); return render('health'); },
   'health-refresh': () => { hlthRefresh(); return render('health'); },

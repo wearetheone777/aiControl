@@ -4722,7 +4722,18 @@ window.AIC_I18N_EN = {
     "点重算复核差额；确认是失败任务未记流水就补记，是真的口径差异再改阈值": "Click recalculate to re-check the difference; if a failed task never wrote its ledger entry, backfill it — only change the threshold when the difference is real",
     "核对这些流水 id：重复行不会被自动删除，确认后由人决定回滚方式": "Check these ledger ids: duplicate rows are never deleted automatically, a human decides how to roll them back",
     "点重算用签到记录里的已知余额补一天快照；仍取不到就保持「未知」，不要当 0": "Click recalculate to fill one day’s snapshot from the balance already known in the check-in record; if it still cannot be read, keep it unknown — never 0",
-    "点重算按当天余额采样回扫补记（幂等）；证据不足会 refuse 并说明缺哪条": "Click recalculate to backfill from that day’s balance samples (idempotent); with too little evidence it refuses and says which piece is missing"
+    "点重算按当天余额采样回扫补记（幂等）；证据不足会 refuse 并说明缺哪条": "Click recalculate to backfill from that day’s balance samples (idempotent); with too little evidence it refuses and says which piece is missing",
+    "凭据告警": "Credential alerts",
+    "条凭据告警未读": "unread credential alerts",
+    "点开查看 · 打开即标为已读": "Click to expand · opening marks all as read",
+    "去处理": "Resolve",
+    "已读": "Read",
+    "全部标为已读": "Mark all as read",
+    "点条目仍可去处理": "Rows still open the account page",
+    "凭据告警已全部标为已读": "All credential alerts marked as read",
+    "标记已读失败：": "Failed to mark alerts as read: ",
+    "已标为已读": "Marked as read",
+    "未读太多，先列出最近的，其余到「账号健康」页看": "Too many unread alerts: the most recent ones are listed here, see the Account health page for the rest"
   },
   "pattern": [
     ["^(凭据|签到|账目|到期|作业|通知)：(.+)$", "$1: $2", [1, 2]],

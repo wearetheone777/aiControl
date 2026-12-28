@@ -79,6 +79,8 @@ a = Analysis(
         "app.api.health_overview", "app.services.account_health",
         # 一键体检：六类现状聚合成一份可粘贴的 Markdown（api 由 main 导入，cli 是 python -m app.tools.health_report）
         "app.api.health_report", "app.services.health_report", "app.tools.health_report",
+        # 凭据告警未读台账（2026-12-29）：首页告警条的唯一数据源，没有通知渠道时的唯一出口
+        "app.api.credential_alerts", "app.services.cred_alert_center",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
         # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到

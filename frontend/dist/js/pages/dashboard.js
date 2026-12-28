@@ -176,18 +176,130 @@ function dashHealthCardHtml(model) {
       </div>`;
 }
 
+// ---------------------------------------------------------------- 凭据告警条（2026-12-29）
+// 为什么要在首页顶上：12-28 用户定了「通知渠道先不配」，千问 #39 的两条到期预警（提前 42.6h / 18.6h）
+// 全部按 skipped 落库，面板上没有任何出口，账号在 12-29 02:05 静默过期。没有通知渠道时，这张条就是唯一出口。
+// 数据源是后端未读台账（/api/credential-alerts，按 账号+事件类型+日期 去重、落库、重启不丢），
+// 这里只做展示与「点掉」：跳转复用账号详情（里面就是续期 / 重新导入登录态的入口）。
+// 口径：没有未读就整块不渲染（不占空间）；接口读不到也不渲染，绝不让首页开天窗或报错。
+const CRED_ALERT_KIND_TAG = { no_session: 'failed', expired: 'failed', renew_failed: 'orange', expiring_soon: 'warn' };
+
+function credAlertRowHtml(item) {
+  const id = esc(String(item.id || ''));
+  const accountId = esc(String(item.account_id || ''));
+  const cls = CRED_ALERT_KIND_TAG[item.kind] || 'warn';
+  const rel = esc(item.relative || '');
+  return `<div class="row cred-alert-row" data-role="cred-alert-row" data-id="${id}">
+      ${avatar(item.alias, String(item.account_id))}
+      <div class="row-main">
+        <b title="${esc(item.alias)}">${esc(item.alias)}</b>
+        <small><span class="tag ${esc(cls)}">${esc(item.kind_label || '凭据告警')}</span>
+          ${esc(item.reason || '')} · ${rel}</small>
+      </div>
+      <button class="btn sm" type="button" data-act="detail" data-id="${accountId}">去处理</button>
+      <button class="btn sm ghost" type="button" data-act="cred-alert-read" data-id="${id}">已读</button>
+    </div>`;
+}
+
+function credAlertBarHtml(alerts) {
+  const count = dhNum(alerts && alerts.unread);
+  if (!count) return '';
+  const items = (alerts.items || []).slice(0, 20);
+  const first = items[0] || {};
+  const sub = first.alias
+    ? `${esc(first.alias)} · ${esc(first.kind_label || '')}：${esc(first.reason || '')}`
+    : '';
+  // 标题单独拼一个字符串：数字和中文不要挤在同一个文本节点里，英文界面才翻得干净
+  const title = count + ' 条凭据告警未读';
+  // 超过上限时不再堆长句，给一句固定文案指路（未读总量由角标给）
+  const more = count > items.length
+    ? '<div class="hint" data-role="cred-alerts-more">未读太多，先列出最近的，其余到「账号健康」页看</div>'
+    : '';
+  return `<details class="card wide cred-alerts" data-role="dash-cred-alerts" data-unread="${count}">
+      <summary class="cred-alerts-sum" data-act="cred-alert-open">
+        <span class="cred-alerts-badge" data-role="cred-alerts-badge">${count}</span>
+        <span class="row-main">
+          <b data-role="cred-alerts-title">${title}</b>
+          <small data-role="cred-alerts-sub">${sub}</small>
+        </span>
+        <span class="hint">点开查看 · 打开即标为已读</span>
+      </summary>
+      <div class="cred-alerts-list" data-role="cred-alerts-list">${items.map(credAlertRowHtml).join('')}${more}
+        <div class="cred-alerts-foot">
+          <button class="btn sm ghost" type="button" data-act="cred-alerts-read-all">全部标为已读</button>
+        </div>
+      </div>
+    </details>`;
+}
+
+// 角标就地同步：数剩下的行，别整页重绘（重绘会把刚展开的清单收起来，用户正要点「去处理」）
+function credAlertSyncBadge(root) {
+  if (!root) return 0;
+  const left = root.querySelectorAll('[data-role="cred-alert-row"]').length;
+  root.dataset.unread = String(left);
+  const badge = root.querySelector('[data-role="cred-alerts-badge"]');
+  if (badge) badge.textContent = String(left);
+  const title = root.querySelector('[data-role="cred-alerts-title"]');
+  if (title) title.textContent = left ? left + ' 条凭据告警未读' : '凭据告警已全部标为已读';
+  const hint = root.querySelector('.cred-alerts-sum .hint');
+  if (hint && !left) hint.textContent = '点条目仍可去处理';
+  return left;
+}
+
+async function credAlertMarkAllRead(el, drop) {
+  const root = (el && el.closest && el.closest('[data-role="dash-cred-alerts"]'))
+    || document.querySelector('[data-role="dash-cred-alerts"]');
+  try {
+    const out = await API.credAlertsRead({ all: true });
+    if (root) {
+      if (drop) root.remove();
+      else {
+        root.dataset.unread = '0';
+        const badge = root.querySelector('[data-role="cred-alerts-badge"]');
+        if (badge) badge.textContent = '0';
+        const title = root.querySelector('[data-role="cred-alerts-title"]');
+        if (title) title.textContent = '凭据告警已全部标为已读';
+        const hint = root.querySelector('.cred-alerts-sum .hint');
+        if (hint) hint.textContent = '点条目仍可去处理';
+      }
+    }
+    const left = dhNum(out && out.unread);
+    toast(left ? left + ' 条凭据告警未读' : '凭据告警已全部标为已读', 'ok');
+    return out;
+  } catch (err) {
+    toast('标记已读失败：' + ((err && err.message) || '请求失败'), 'err');
+    throw err;
+  }
+}
+
+async function credAlertReadOne(el) {
+  const row = el.closest('[data-role="cred-alert-row"]');
+  const root = el.closest('[data-role="dash-cred-alerts"]');
+  try {
+    await API.credAlertsRead({ ids: [Number(el.dataset.id)] });
+    if (row) row.remove();
+    credAlertSyncBadge(root);
+    toast('已标为已读', 'ok');
+  } catch (err) {
+    toast('标记已读失败：' + ((err && err.message) || '请求失败'), 'err');
+    throw err;
+  }
+}
+
 async function pageDashboard() {
   // 待办 / 余额趋势 / 健康摘要四路失败要单独记下来：失败不能被当成「一切正常」或「还没有快照」的空态
   let todosErr = '', trendErr = '', healthErr = '', qualityErr = '', expiryErr = '', jobsErr = '';
   const errMsg = err => (err && err.message) || '请求失败';
-  const [d, todos, trend, health, quality, expiry, jobs] = await Promise.all([
+  const [d, todos, trend, health, quality, expiry, jobs, alerts] = await Promise.all([
     API.dashboard(),
     API.todos().catch(err => { todosErr = errMsg(err); return { items: [], count: 0, issues: 0 }; }),
     API.creditTrend(null, 14).catch(err => { trendErr = errMsg(err); return null; }),
     API.healthAccounts({ sort: 'severity', days: 7 }).catch(err => { healthErr = errMsg(err); return null; }),
     API.checkinsQuality({ days: 1 }).catch(err => { qualityErr = errMsg(err); return null; }),
     API.expiryForecast(1).catch(err => { expiryErr = errMsg(err); return null; }),
-    API.jobsOverview().catch(err => { jobsErr = errMsg(err); return null; })]);
+    API.jobsOverview().catch(err => { jobsErr = errMsg(err); return null; }),
+    // 凭据告警条：读不到就当没有未读（返回 null → 整块不渲染），首页其余卡片照旧
+    (API.credAlerts ? API.credAlerts().catch(() => null) : Promise.resolve(null))]);
   const t = d.today, e = d.expiring;
   const items = e.items || [];
   // 金额未知的到期条目（库里是占位 0）不能写成「0 积分」：读着像「到期也不心疼」
@@ -279,8 +391,10 @@ async function pageDashboard() {
   const shown = dashCardOrder().map(key => blocks[key]).filter(Boolean);
   const allHidden = shown.length ? '' : `<div class="card"><div class="card-b">${emptyBlock('首页卡片都已隐藏', 'inbox')}
         <p class="hint" style="text-align:center">到「通知与平台 → 外观 → 首页卡片」里可以把它们重新打开。</p></div></div>`;
+  // 告警条固定在最上面（不受首页卡片显隐 / 排序影响）：有未读就必须第一眼看到
+  const credAlerts = credAlertBarHtml(alerts);
   return {
-    html: `<div class="dash-grid">${healthCard}${shown.join('')}${allHidden}</div>`,
+    html: `<div class="dash-grid">${credAlerts}${healthCard}${shown.join('')}${allHidden}</div>`,
     after: () => {
       renderChart(document.getElementById('trend-chart'), signinPoints, {
         unit: '次成功',
