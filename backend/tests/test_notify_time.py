@@ -9,7 +9,8 @@
 这里钉住四件事（先红后绿；反向验证：把 sent_at 从 serialize.notification 里去掉，①② 立刻变红）：
   ① 新写入的通知（含 skipped）落库就有时间，接口回 ISO 8601；
   ② 前端 nbTimeHtml 走 fmtRel（刚刚 / N 天前），不再是「未知」；
-  ③ 旧记录（库里就是 NULL）显示「未知」+「旧记录未保存时间」，绝不拿当前时间伪造；
+  ③ 旧记录（库里就是 NULL）显示「未知」+「已跳过，无发送时间」（skipped 是从来没发过，
+     不是「旧记录没保存时间」；2026-12-28 验收把这句误导文案改准了），绝不拿当前时间伪造；
   ④ 前后端字段名一致：接口给的键就是页面读的键，重投回包的状态 / 时间在 data 里（页面要摊平再读）。
 
 数据目录 AICTRL_DATA_DIR=.testdata-ntime（本文件独占，不碰用户真实 backend/data）；不发真实消息。
@@ -225,7 +226,7 @@ def test_page_renders_relative_time_from_the_api_payload(client, tmp_path):
 
 @needs_node
 def test_legacy_row_shows_unknown_with_note(client, tmp_path):
-    """旧记录：显示「未知」+「旧记录未保存时间」，且不伪造任何时间。"""
+    """旧记录：显示「未知」+「已跳过，无发送时间」，且不伪造任何时间。"""
     legacy_row()
     api_row = client.get("/api/notify").json()[0]
     assert api_row["sent_at"] is None                          # 接口不回填、不拿现在的时间顶上
@@ -237,7 +238,9 @@ def test_legacy_row_shows_unknown_with_note(client, tmp_path):
     """, {"row": api_row})
     cell = out["cell"]
     assert "未知" in cell, cell
-    assert "旧记录未保存时间" in cell, cell
+    # skipped 行从来没有发出去过，「没有发送时间」才是准确表述（旧文案「旧记录未保存时间」会让人以为发成功了）
+    assert "已跳过，无发送时间" in cell, cell
+    assert "旧记录未保存时间" not in cell, cell
     assert not re.search(r"\d{4}-\d{2}-\d{2}", cell), cell    # 没有编出日期
     for word in ("刚刚", "今天", "昨天", "天前"):
         assert word not in cell, (word, cell)

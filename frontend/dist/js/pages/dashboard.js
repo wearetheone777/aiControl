@@ -39,7 +39,7 @@ function dashHealthModel(data, nowMs) {
   const errors = src.errors || {};
   const unknown = dhUnknown();
   const cell = (key, page, icon, label, value, sub, extra) =>
-    ({ key, page, icon, label, value, sub, title: '', alert: false, unknown: false, ...(extra || {}) });
+    ({ key, page, icon, label, value, sub, title: '', alert: false, unknown: false, extra: '', ...(extra || {}) });
   const failed = (key, page, icon, label, reason) =>
     cell(key, page, icon, label, unknown,
       dhText('dh_read_failed', '读取失败：{reason}', { reason: reason || unknown }), { unknown: true });
@@ -113,7 +113,14 @@ function dashHealthModel(data, nowMs) {
       const sub = unknownItems > 0
         ? dhText('dh_expiry_partial_sub', '{n} 笔（{unknown} 笔金额未知）', { n: count, unknown: unknownItems })
         : dhText('dh_expiry_count_sub', '{n} 笔将在 24 小时内到期', { n: count });
-      cells.expiry = cell('expiry', 'expiry', 'coins', expLabel, pointsText, sub, { alert: true });
+      // 接口还给了 total.unknown_accounts / partial：有些账号根本没有到期数据。
+      // 只报「12 笔」会让人以为 12 笔就是全部——格子里再补一句，绝不把无数据的账号咽下去
+      // （2026-12-28 真实界面验收：unknown_accounts=7 没出现在界面上）。
+      const moreUnknown = (unknownAccounts !== null && unknownAccounts > 0)
+        ? dhText('dh_expiry_unknown_accounts_more', '另有 {n} 个账号没有到期数据', { n: unknownAccounts })
+        : '';
+      cells.expiry = cell('expiry', 'expiry', 'coins', expLabel, pointsText, sub,
+        { alert: true, extra: moreUnknown });
     }
   }
 
@@ -160,6 +167,7 @@ function dashHealthCardHtml(model) {
         <span class="dh-h">${Icon(item.icon, 14)}<span>${esc(item.label)}</span></span>
         <b class="dh-v${item.alert ? ' danger' : ''}${item.unknown ? ' unknown' : ''}">${esc(item.value)}</b>
         <small class="dh-s">${esc(item.sub)}</small>
+        ${item.extra ? `<small class="dh-s dh-s-extra" data-role="dh-extra">${esc(item.extra)}</small>` : ''}
       </button>`).join('');
   return `<div class="card dh wide${m.alerts ? ' dh-alert' : ''}" data-role="dash-health" data-alerts="${m.alerts || 0}">
         <div class="card-h"><span class="card-title">${esc(dhText('dh_title', '今日健康摘要'))}</span>

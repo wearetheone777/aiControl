@@ -184,8 +184,12 @@
     nb_hint: '只有真的发出去才算送达；未送达带原因，可按原渠道重投',
     nb_col_time: '时间',
     // 时间列没有值时补的说明：修复前的记录落库没写时间，界面不能拿现在顶上（2026-12-28）
-    nb_time_missing_note: '旧记录未保存时间',
-    nb_time_missing_hint: '这条记录写入时没有保存时间（修复前的历史通知）',
+    // 时间列副标题：说清「为什么没有时间」——没发出去就没有发送时刻（2026-12-28 验收：
+    // 那 59 条是 status=skipped、一个渠道都没配，从来没发过；写「旧记录未保存时间」会让人以为发成功了只是没记）
+    nb_time_skipped_note: '已跳过，无发送时间',
+    nb_time_unsent_note: '未发送，无发送时间',
+    nb_time_missing_note: '无发送时间',
+    nb_time_missing_hint: '这条通知没有保存发送时间：没有发出去（跳过 / 待发送 / 失败）就不会有发送时刻',
     nb_col_title: '标题',
     nb_col_actions: '操作',
     nb_channel: '渠道',
@@ -376,6 +380,7 @@
     dh_expiry_count_sub: '{n} 笔将在 24 小时内到期',
     dh_expiry_partial_sub: '{n} 笔（{unknown} 笔金额未知）',
     dh_expiry_unknown_sub: '{n} 个账号没有到期数据',
+    dh_expiry_unknown_accounts_more: '另有 {n} 个账号没有到期数据',
     dh_expiry_none_value: '没有到期',
     dh_expiry_none_sub: '24 小时内没有到期',
     dh_jobs_ok_value: '正常',

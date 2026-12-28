@@ -188,7 +188,12 @@ async function pageJobs() {
       + '<button class="btn sm" type="button" data-act="jobs-refresh">'
       + Icon('refresh', 13) + esc(aicText('jobs_refresh') || '刷新') + '</button></span></div>'
       + '<div class="card-b">'
-      + '<div class="table-wrap"><table>'
+      // 作业表：1440 宽下原先 overflow（.table-wrap client 1088 / scroll 1405），「上次结果」
+      // 「连续失败」被推出可视区。固定布局 + 百分比列宽让表宽恒等于容器；首列 sticky 冻结，
+      // 窄屏真横滚时作业名也留在原地（2026-12-28 真实界面验收）。
+      + '<div class="table-wrap jobs-wrap"><table class="jobs-table">'
+      + '<colgroup><col class="jobs-c-job"><col class="jobs-c-schedule"><col class="jobs-c-next">'
+      + '<col class="jobs-c-last"><col class="jobs-c-streak"></colgroup>'
       + '<thead><tr><th>' + esc(aicText('jobs_col_job') || '作业') + '</th>'
       + '<th>' + esc(aicText('jobs_col_schedule') || '周期') + '</th>'
       + '<th>' + esc(aicText('jobs_col_next') || '下次运行') + '</th>'

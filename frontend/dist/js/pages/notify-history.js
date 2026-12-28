@@ -86,18 +86,29 @@ function nbOutcomeHtml(row) {
   return '<div class="nb-outcome" data-tone="' + esc(one.tone || 'gray') + '">' + esc(one.text) + '</div>';
 }
 
+// 时间列的副标题：说清「为什么没有时间」。没发出去就没有发送时刻——skipped 是「已跳过」，
+// pending / failed / sending 是「未发送」，两种都不是「时间丢了」。
+// （2026-12-28 真实界面验收：那 59 条 status=skipped、一个渠道都没配，从来没发过；
+//   原来那句「旧记录未保存时间」会让人以为是发成功了只是没记下来，是误导。）
+function nbTimeNote(row) {
+  const status = String((row || {}).status || '');
+  if (status === 'skipped') return aicText('nb_time_skipped_note') || '已跳过，无发送时间';
+  if (status === 'pending' || status === 'sending' || status === 'failed') {
+    return aicText('nb_time_unsent_note') || '未发送，无发送时间';
+  }
+  return aicText('nb_time_missing_note') || '无发送时间';
+}
+
 // 时间列：相对时间（fmtRel：刚刚 / 今天 HH:mm / 昨天 HH:mm / N 天前）+ 悬停确切时刻（fmtDT）。
-// 没有时间就是「未知」并补一句「旧记录未保存时间」——绝不拿现在的时间顶上（那是伪造）。
-// 为什么会有空时间：修复前只有 sent / failed 落库时写时间，skipped 的行（一个渠道都没配）全是 NULL，
-// 真库 52 条历史因此整列「未知」（2026-12-28 界面验收）。修复后新记录一定有，旧记录仍然空。
+// 没有时间就是「未知」+ 上面那句准确的原因——绝不拿现在的时间顶上（那是伪造）。
 function nbTimeHtml(row) {
   const at = (row || {}).sent_at;
   const ms = parseDateMs(at);
   if (ms === null) {
     return '<span class="muted" title="'
-      + esc(aicText('nb_time_missing_hint') || '这条记录写入时没有保存时间（修复前的历史通知）') + '">'
+      + esc(aicText('nb_time_missing_hint') || '这条通知没有保存发送时间：没有发出去（跳过 / 待发送 / 失败）就不会有发送时刻') + '">'
       + esc(aicText('value_unknown') || '未知') + '</span>'
-      + '<small class="nb-time-note">' + esc(aicText('nb_time_missing_note') || '旧记录未保存时间') + '</small>';
+      + '<small class="nb-time-note">' + esc(nbTimeNote(row)) + '</small>';
   }
   return '<span title="' + esc(fmtDT(ms)) + '">' + esc(fmtRel(ms)) + '</span>';
 }

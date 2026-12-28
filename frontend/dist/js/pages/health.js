@@ -169,7 +169,7 @@ function hlthRowHtml(row, nowMs) {
     + '<td>' + hlthLastAuthHtml(r, nowMs) + '</td>'
     + '<td>' + hlthRateCell(r.checkin) + '</td>'
     + '<td>' + hlthBalanceCell(r.balance, nowMs) + '</td>'
-    + '<td>' + hlthReasonCell(r) + '</td></tr>';
+    + '<td class="hlth-reason-cell">' + hlthReasonCell(r) + '</td></tr>';
 }
 
 function hlthTableHtml(data, nowMs) {
@@ -260,7 +260,7 @@ async function pageHealth() {
       + '<th>' + esc(aicText('hlth_col_last_auth') || '最后成功鉴权') + '</th>'
       + '<th>' + esc(colRate) + '</th>'
       + '<th>' + esc(aicText('hlth_col_balance') || '最近余额与来源') + '</th>'
-      + '<th>' + esc(aicText('hlth_col_reason') || '原因') + '</th>'
+      + '<th class="hlth-reason-cell">' + esc(aicText('hlth_col_reason') || '原因') + '</th>'
       + '</tr></thead>'
       + '<tbody>' + hlthTableHtml(data, now) + '</tbody></table></div>'
       + '<p class="hint">' + esc(aicText('hlth_hint')

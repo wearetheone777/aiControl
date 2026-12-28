@@ -172,7 +172,7 @@ def test_six_columns_and_severity_order(tmp_path):
     out = run_node(tmp_path, STUB + r"""
       const page = await pageHealth();
       const html = page.html;
-      const heads = [...html.matchAll(/<th>([^<]*)<\/th>/g)].map(m => m[1]);
+      const heads = [...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map(m => m[1]);
       const rows = html.split('data-role="hlth-row"').slice(1);
       return {
         heads,
