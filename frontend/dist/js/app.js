@@ -120,11 +120,14 @@ function searchItemHtml(kind, item, q) {
       <span class="gs-side muted">${Icon('tasks', 14)}</span></div>`;
   }
   if (kind === 'notifications') {
-    const ev = (typeof EVENT_NAME !== 'undefined' && EVENT_NAME[item.event]) || item.event || '通知';
+    // 2026-12-28：状态与原因统一走通知历史页那两份（未送达不再显示成「失败」了事，陌生状态码不透出）
+    const ev = (typeof EVENT_NAME !== 'undefined' && EVENT_NAME[item.event])
+      || (typeof nbEventName === 'function' ? nbEventName(item.event) : item.event) || '通知';
+    const why = item.delivered ? '' : (item.reason || item.error || '');
     return `<div class="gsearch-item" role="option" data-act="gsearch-open" data-kind="notification" data-id="${item.id}">
       <div class="gs-main"><b>${esc(item.title || '(无标题)')}</b>
-        <small>${esc(ev)} · ${esc(item.channel)}${item.error ? ' · ' + esc(item.error) : ''} · ${fmtDT(item.sent_at)}</small></div>
-      <span class="gs-side">${tag(item.status)}</span></div>`;
+        <small>${esc(ev)} · ${esc(item.channel)}${why ? ' · ' + esc(why) : ''} · ${item.sent_at ? fmtDT(item.sent_at) : (aicText('value_unknown') || '未知')}</small></div>
+      <span class="gs-side">${nbStatusTag(item.status)}</span></div>`;
   }
   if (kind === 'requests') {
     const poolName = (typeof POOL_LABEL !== 'undefined' && POOL_LABEL[item.pool]) || item.pool;
