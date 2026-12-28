@@ -284,3 +284,20 @@ def test_all_four_datasets_export_csv_and_json():
     expiries = json.loads(data_export.build("expiries", "json")["text"])["rows"]
     assert expiries[0]["points"] == 10 and expiries[0]["expire_at"] == "2026-12-25"
     assert expiries[0]["estimated"] is False
+
+# ─────────────────────────────────────────── 盘点：既有 CSV 导出（export_service）无 BOM / 换行 / 转义缺陷
+def test_legacy_csv_export_has_bom_crlf_and_escaping():
+    """既是盘点结论也是回归锁：老导出的 BOM、CRLF、引号转义、公式前缀转义都在，本批不改它的输出格式。"""
+    from app.services import export_service
+    acc = _account("doubao")
+    db.insert("point_ledgers", {"account_id": acc, "ts": "2026-12-20 08:00:00", "change": 5,
+                                "balance_after": 105, "reason": "signin",
+                                "note": '=公式, 带"引号"\n换行'})
+    text = export_service.ledger_csv()
+    assert text.startswith("\ufeff")
+    assert "\r\n" in text and "\r\r" not in text
+    rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
+    assert rows[0] == list(export_service.LEDGER_COLUMNS)
+    # 公式前缀被前置单引号（CWE-1236），逗号 / 引号 / 换行原样反解回来
+    assert rows[1][7] == "'=公式, 带\"引号\"\n换行"
+
