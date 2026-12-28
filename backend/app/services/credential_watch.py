@@ -965,7 +965,12 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
                                  "若为续期被拒请到平台重新登录后更新凭据（系统不会自动重登）。"],
                                 "critical" if res_result == "no_session" else "warn")
                             notifier.emit("cred_expiring", fail_msg, account_id=aid,
-                                          dedup_key=f"cred_expiry_renew_fail|{aid}|{count if count < 3 else 'many'}|{res_result}")
+                                          # 去重键带日期：以前没有日期，连续失败计数的档位（1/2/many）用过一次就被永久占住，
+                                          # 以后同样档位的失败再也发不出去（账号恢复过一次、下次再坏就彻底静默）。
+                                          # 现在「同一档位每天最多一条」，既不刷屏也不会永不发。
+                                          dedup_key=f"cred_expiry_renew_fail|{aid}|"
+                                                    f"{count if count < 3 else 'many'}|{res_result}|"
+                                                    f"{now_dt.date().isoformat()}")
                         except Exception:
                             pass
             attempts_by_id[aid] = {"attempted": True, "ok": ok, "skipped": "", "code": code, "message": msg}

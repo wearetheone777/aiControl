@@ -1029,12 +1029,14 @@ def _alert(pool_name: str, account_id: int, kind: str, message: str) -> None:
             notifier.account_event(kind, row, message)
         return
     if kind == "gateway_blocked":
+        # 去重键必须带日期：以前只有池名（gateway_blocked:workbuddy），同一个池这辈子只会告警一次——
+        # 第一次触发之后就永久被去重，第二天又被拦也没人知道。现在「同一个池每天最多一条」。
         notifier.emit("gateway_blocked",
                       notifier.message(f"网关被风控拦截（{pool_name} 池）",
                                        [f"{pool_name} 池已冷却 10 分钟：{message}",
                                         "这是上游按请求指纹拦截非官方客户端，换账号、换模型都无效；"
                                         "反复触发可能导致账号被封"], "critical"),
-                      dedup_key=f"gateway_blocked:{pool_name}")
+                      dedup_key=f"gateway_blocked:{pool_name}|{config.today().isoformat()}")
 
 
 async def refresh_account(account_id: int) -> bool:
