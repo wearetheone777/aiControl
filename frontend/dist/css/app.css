@@ -1493,6 +1493,10 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 
 /* ---- 体检报告（js/pages/report.js，2026-12-28）---- */
 .rpt-card .card-b{display:flex;flex-direction:column;gap:12px}
+/* 抬头一行里塞了副标题 + 窗口 + 生成时间 + 两个按钮：标题不能被挤成竖排，副标题允许换行 */
+.rpt-card .card-h{flex-wrap:wrap}
+.rpt-card .card-title{flex:none;white-space:nowrap}
+.rpt-card .card-hint{flex:1 1 220px;min-width:0;white-space:normal}
 .rpt-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .rpt-headline{font-size:14px;font-weight:600}
 .rpt-days,.rpt-tabs{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
