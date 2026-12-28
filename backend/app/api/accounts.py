@@ -464,6 +464,8 @@ def account_detail(request, body: dict):
 
     changes = {}
     reimport_verify = None
+    verify_after_write = False
+    reimport_was_expired = False
     for key in ("alias", "status"):
         value = optional_str(body, key)
         if value is not None:
@@ -485,9 +487,12 @@ def account_detail(request, body: dict):
         row = db.one("SELECT * FROM accounts WHERE id = ?", (account_id,)) or {}
         if credential and row["status"] == "expired" and "status" not in changes:
             changes["status"] = "active"
-        # 导入前是失效 / 已吊销 / 疑似被吊销：保存后主动做一次只读验证并落台账，通过才算真的恢复
-        reimport_verify = (creds.verify_reimport(account_id, was_expired=row["status"] == "expired")
-                           if credential and creds.needs_reimport_verify(row) else None)
+        # 导入前是失效 / 已吊销 / 疑似被吊销：写库之后再做一次只读验证并落台账，通过才算真的恢复。
+        # 顺序不能反：验证排在 db.update 之前，探针拿的是**写库前的旧凭据**——#39 千问办公就是这么
+        # 探出旧 token 的 401，响应里回旧文案、还写进一条 trigger=reimport_verify 的假失败台账。
+        # （先写后验的正确写法见 services/qwen_browser_import.import_candidate）
+        verify_after_write = bool(credential) and creds.needs_reimport_verify(row)
+        reimport_was_expired = bool(row) and str(row["status"] or "") == "expired"
     if "group_name" in body:
         changes["group_name"] = _clean_group(body.get("group_name"))
     if "tags" in body:
@@ -498,6 +503,9 @@ def account_detail(request, body: dict):
         db.update("accounts", account_id, changes)
     if "channel" in body:
         _save_channel(account_id, body["channel"])
+    if verify_after_write:
+        # 放在写库（含 channel）之后：验证的必须是刚写进去的新凭据，失败才是新凭据的真实结论
+        reimport_verify = creds.verify_reimport(account_id, was_expired=reimport_was_expired)
     out = account_overview(account_id)
     if reimport_verify:
         out["reimport_verify"] = reimport_verify

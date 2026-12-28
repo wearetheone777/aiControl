@@ -178,6 +178,23 @@ def _client_snapshot(platform: str, cred: dict) -> tuple[dict | None, float]:
         return None, 0.0
 
 
+def _authfile_mtime(cred: dict) -> float:
+    """客户端 auth 文件的最后修改时刻（只 stat，不解析内容）。
+
+    千问办公的 auth-v2.dat 是加密容器，读不出令牌也不该在这里读；但 mtime 足以回答
+    「客户端从什么时候起就没再往里写新令牌了」——这是判断「客户端已退出登录」还是
+    「只是库内快照滞后」的关键证据。
+    """
+    path = _authfile_path(cred)
+    if not path:
+        return 0.0
+    try:
+        target = Path(path)
+        return target.stat().st_mtime if target.is_file() else 0.0
+    except Exception:
+        return 0.0
+
+
 def _extract_access_exp(cred: dict) -> tuple[float | None, str]:
     value, key = _pick_layers(cred, "expiresAtMs", "expiresAt", "expires_at", "expiration")
     ts = _parse_ts(value) if value is not None else 0.0
@@ -314,6 +331,33 @@ def _client_managed_state(info: dict, now_ts: float) -> tuple[str, str, str]:
                                         "确认客户端登录后点「测试连接」同步）")
 
 
+def _client_snapshot_note(info: dict, now_ts: float) -> str:
+    """库内凭据只是客户端 auth 文件的快照、且已经过期时，补一句「客户端自何时起未再续期」+ 两条恢复路径。
+
+    #39 千问办公那次：库里的 token 快照过期，面板只说「打开客户端续期」——用户不在那台电脑边就等于无解。
+    所以文案必须给两条路：①打开官方客户端保持登录后续期同步；②从已登录的浏览器重新导入登录态。
+    客户端托管型（MiniMax Code）自己有一套 client_managed 文案，这里只给「只由官方客户端续期」的账号用。
+    """
+    if info["renew_capability"] != "local_sync" or not info.get("_client_pointer"):
+        return ""
+    access_exp = info.get("_access_exp")
+    if not access_exp or access_exp > now_ts:
+        return ""
+    mtime = info.get("_client_snapshot_ts") or 0.0
+    paths = ("两条恢复路径：①打开官方千问办公客户端并保持登录，等它续期后回面板点「测试连接」同步；"
+             "②在已登录网页版（qwenwork.cn / qwenwork.ai）的浏览器里用「从浏览器导入登录态」重新导入，"
+             "不必等那台电脑上的客户端")
+    if not mtime:
+        return "读不到客户端 auth 文件（可能被移走或换了机器），无法确认客户端还在不在续期；" + paths
+    if mtime < access_exp:
+        gap_h = (access_exp - mtime) / 3600.0
+        return (f"库里这份是官方客户端 auth 文件的单次快照：凭据已于 {_iso(access_exp)} 过期，"
+                f"而客户端 auth 文件最后修改于 {_iso(mtime)}——客户端自 {_iso(mtime)} 起未再续期"
+                f"（比到期早 {gap_h:.1f} 小时，说明客户端没在运行或已退出登录）。{paths}")
+    return (f"库内快照已过期，但客户端 auth 文件在 {_iso(mtime)} 有更新（晚于凭据到期时间），可能已经续期："
+            f"先在面板点「测试连接」把客户端的新令牌同步回库；{paths}")
+
+
 def effective_liveness_days(raw=None) -> float:
     """连续多少天没有成功鉴权要告警；0 = 关闭（实现在 services/credential_probe，台账与面板共用一套口径）。"""
     return credential_probe.effective_liveness_days(raw)
@@ -446,13 +490,18 @@ def _next_step_for(state: str, info: dict, a, reason_code: str = "") -> tuple[st
         if cap == "auto":
             return "relogin", "续期令牌已过期或刷新被拒，需在对应平台/客户端人工重新登录后更新凭据（本工具绝不自动重登）"
         if cap == "local_sync":
-            return "relogin", "token 由官方千问办公客户端续期：请先确认官方客户端已登录刷新，再「测试连接」或重新导入；若客户端也已登出需人工重登"
+            # 两条路都给：客户端可能不在手边，浏览器登录态也能救回来
+            return "relogin", ("token 由官方千问办公客户端续期，两条路都行：①打开官方千问办公客户端并保持登录，"
+                               "让它续期后回面板点「测试连接」同步；②在已登录网页版的浏览器里用"
+                               "「从浏览器导入登录态」重新导入（不必在那台电脑边）。客户端也已登出时才需人工重登")
         return "relogin", f"需人工重新登录或更新凭据（{reason}）"
     # expiring_soon
     if info["renewable"]:
         return "renew", "可开启自动续期（auto_renew=true 或 POST /api/accounts/{id}/refresh）用库内 refreshToken 提前换新"
     if cap == "local_sync":
-        return "sync_client", f"打开官方千问办公客户端保持登录续期后再同步凭据（{reason}）"
+        return "sync_client", ("到期前二选一：①打开官方千问办公客户端保持登录，续期后点「测试连接」同步；"
+                               "②在已登录网页版的浏览器里用「从浏览器导入登录态」重新导入"
+                               f"（{reason}）")
     return "relogin", f"不支持自动续期（{reason}），到期前请提前在平台重新登录并更新凭据"
 
 
@@ -531,6 +580,10 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
                     access_exp, access_src, snapshot_from_client = snap_access, f"authfile_{snap_src or 'access'}", True
                 if snap_refresh:
                     refresh_exp, refresh_src = snap_refresh, f"authfile_{snap_refresh_src or 'refresh'}"
+        elif cred is not None and cap == "local_sync" and _authfile_path(cred):
+            # 千问办公这类「token 只由官方客户端续期」的账号：库内 token 同样是客户端 auth 文件的快照。
+            # 只取文件 mtime（不解析令牌），用来说清「客户端自何时起未再续期」，状态仍按库内值判。
+            snapshot_ts = _authfile_mtime(cred)
 
         info = {
             "renew_capability": cap, "renewable": cap == "auto", "renew_block_reason": block_reason,
@@ -557,6 +610,12 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             how = "未尝试续期" if not evidence["refresh_attempted"] else "续期也被拒绝"
             reason_text = (f"登录态被服务端吊销（{how}）：{evidence['reason']}" if failure_kind == "revoked"
                            else f"登录态失效（{how}）：{evidence['reason']}")
+
+        # 库内只是客户端 auth 文件的快照、且已经过期：补上「客户端自何时起未再续期」与两条恢复路径。
+        # #39 千问办公那次只说「打开客户端」，用户不在那台电脑边就等于无解；台账原证仍照旧保留在句首。
+        snapshot_note = _client_snapshot_note(info, now_ts)
+        if snapshot_note and state != "ok":
+            reason_text = f"{reason_text}；{snapshot_note}" if reason_text else snapshot_note
 
         # 有效凭据过期时间：可续期且 access 已过期/临期（触发本次分类的原因）时看 access exp；
         # 其余可续期场景优先看 refresh exp；不可续期看 access exp

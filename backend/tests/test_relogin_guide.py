@@ -500,3 +500,60 @@ def test_qwen_browser_reimport_of_a_different_identity_is_rejected(client, monke
 
     assert res.status_code == 409 and "不是同一个账号" in res.text, res.text
     assert _snapshot(aid) == before
+
+
+# ------------------------------------------------------------------ R1 回归：重新导入的验证必须用刚写进库的凭据
+def test_put_reimport_verifies_the_credential_it_just_wrote(client, monkeypatch, tmp_path):
+    """#39 千问办公根因：PUT /api/accounts/{id} 的恢复验证跑在 db.update 之前，拿旧凭据去探。
+
+    缺陷形状（2026-12-29 实测）：响应里 reimport_verify={ok:false, code:"401", message:"token 由官方客户端
+    续期，本版本不自动续期…"}（旧 token 的文案），而紧接着 /points 已经 200；同时还往台账写了一条
+    trigger=reimport_verify 的假失败，把账号打回 expired。
+
+    这里用「客户端令牌快照 → 浏览器 Cookie」这种跨模式重新导入复现（本次人工实测能过，缺回归保护）：
+    身份校验要放行（旧凭据认不出身份就不拦），验证要看见刚写进库的 cookie，台账不能留假失败。
+    """
+    auth_file = tmp_path / "auth-v2.dat"
+    auth_file.write_bytes(b"v10" + b"\x00" * 48)          # 只做指针，不读内容
+    aid = db.insert("accounts", {
+        "platform": "qwenwork", "alias": "千问 150", "status": "expired",
+        "credential_ref": security.encrypt(json.dumps({
+            "token": "qwen-client-token-snapshot", "edition": "cn",
+            "expiresAt": int((NOW - timedelta(hours=20)).timestamp()),
+            "authFile": str(auth_file)})),
+        "credential_issued_at": (NOW - 2 * DAY).isoformat(timespec="seconds"),
+        "created_at": (NOW - 2 * DAY).isoformat(timespec="seconds")})
+    seen = []
+
+    class Fake:
+        platform_name = "千问办公"
+        allow_refresh = False
+
+        def probe(self):
+            # 探针看到的是库里的当前凭据：还是旧 token（没有 cookie）就说明验证跑在写库之前
+            row = db.one("SELECT credential_ref FROM accounts WHERE id = ?", (aid,))
+            cred = json.loads(security.decrypt(row["credential_ref"]))
+            seen.append(cred)
+            if cred.get("cookie"):
+                return AdapterResult(result="ok", message="登录态正常")
+            return AdapterResult(result="no_session", session_valid=False, code="401",
+                                 message="千问办公登录凭据已过期或无效（token 由官方客户端续期，本版本不自动续期），"
+                                         "请重新登录后更新 token")
+
+        def balance(self):
+            return AdapterResult(result="ok", points_after=553, message="余额查询成功：553 积分")
+
+    monkeypatch.setattr(channel_service, "build", lambda *_a, **_k: Fake())
+    cookie_cred = {"cookie": "{{SECRET_9xr5i1jd}}", "edition": "cn", "uid": "qwen-user-150"}
+    res = client.put(f"/api/accounts/{aid}", json={"credential_ref": json.dumps(cookie_cred)})
+
+    assert res.status_code == 200, res.text                 # 身份校验放行（不等同于放行串号，见上一条用例）
+    assert seen and seen[0].get("cookie") == "{{SECRET_9xr5i1jd}}"   # 验证时库里已经是新凭据
+    verify = res.json()["reimport_verify"]
+    assert verify["ok"] is True, verify                     # 旧 token 的错误文案不能再出现
+    assert verify["recorded"] is True
+    assert db.one("SELECT status FROM accounts WHERE id = ?", (aid,))["status"] == "active"
+    row, detail = _latest_ledger(aid)
+    assert row["result"] == "ok" and detail["trigger"] == "reimport_verify"
+    assert not [r for r in db.all("SELECT result FROM action_records WHERE account_id = ? AND action = ?",
+                                  (aid, credential_service.RENEW_ACTION)) if r["result"] != "ok"]

@@ -231,3 +231,38 @@ def test_manual_refresh_for_plain_account_still_reaches_adapter(monkeypatch):
     monkeypatch.setattr(credential_service, "_adapter", lambda a: _Adapter())
     out = credential_service.refresh_account(aid)
     assert called == [aid] and out["ok"] is True
+
+
+# ------------------------------------------------------------------ R2 回归：过期快照要说明「客户端自何时起未再续期」
+def test_qwenwork_client_snapshot_expired_says_when_client_stopped_renewing(tmp_path):
+    """#39 千问办公的判定口径：库内是官方客户端 auth-v2.dat 的快照，令牌已过期、客户端文件自那之前没再更新。
+
+    缺陷形状（2026-12-29 定位）：这种账号的文案只说「打开客户端续期」——用户不在那台电脑边时等于无解；
+    也没有任何地方说清客户端到底从什么时候起就没再续期。判定要用 auth 文件 mtime 与凭据到期时间对比，
+    并把两条走得通的路都写出来：①打开官方客户端保持登录后续期同步；②从已登录的浏览器重新导入。
+    """
+    auth_file = tmp_path / "auth-v2.dat"
+    auth_file.write_bytes(b"v10" + b"\x00" * 48)          # 加密容器本身读不出令牌，这里只想验 mtime 口径
+    stopped_at = NOW - timedelta(hours=30)                 # 客户端最后一次写 auth 文件
+    expires_at = NOW - timedelta(hours=20)                 # 库内快照上的令牌到期时刻
+    stamp = stopped_at.timestamp()
+    os.utime(auth_file, (stamp, stamp))
+    aid = add("千问 150", platform="qwenwork", issued_hours_ago=40, cred={
+        "token": "qwen-client-token-snapshot", "edition": "cn",
+        "expiresAt": int(expires_at.timestamp()), "authFile": str(auth_file)})
+
+    item = by_id(cw.inspect_credentials(now=NOW, threshold_hours=72))[aid]
+
+    assert item["renew_capability"] == "local_sync" and item["renew_owner"] == "client"
+    assert item["state"] == "expired"                      # 令牌确实过期了，不能报正常
+    assert item["client_snapshot_at"].startswith("2026-12-25T06:00")   # 客户端文件最后修改时刻如实给出
+    reason = item["reason"]
+    # ① 说清「客户端自 X 起未再续期」（拿 mtime 与到期时间对比，而不是只说「已过期」）
+    assert "客户端自" in reason and "未再续期" in reason and "2026-12-25T06:00" in reason
+    assert "2026-12-25T16:00" in reason                    # 凭据到期时刻也在文案里，两个时间能对上
+    # ② 两条恢复路径都在：打开客户端续期 / 从浏览器重新导入
+    assert "打开官方千问办公客户端" in reason and "保持登录" in reason
+    assert "浏览器" in reason and "从浏览器导入登录态" in reason
+    # 动作名同样不能只剩「打开客户端」一条路
+    assert "打开官方千问办公客户端" in item["action_label"]
+    assert "浏览器" in item["action_label"] and "重新导入" in item["action_label"]

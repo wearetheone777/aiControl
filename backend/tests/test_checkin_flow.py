@@ -268,8 +268,24 @@ def test_one_run_refreshes_once_and_keeps_using_the_new_token(monkeypatch):
 
 
 def test_dead_session_marks_expired_and_new_credential_reactivates(client, monkeypatch):
-    fake = Fake({WB_STATUS: [(401, {"code": 12153, "msg": "Offline user session not found"})]})
-    route_all(monkeypatch, fake)
+    """旧令牌 401 → 判失效；换上新令牌重新验证通过 → 状态回 active。
+
+    2026-12-29 起「重新导入的验证」排在写库之后（#39 千问办公根因修复，验证必须验新凭据）：
+    回放器要按令牌区分——旧令牌 401、新令牌 200 才是真实平台的形状。原先只预设一条 401 的回放
+    依赖的是「验证跑在写库前、失败又被随后的 db.update 覆盖」这个缺陷行为。
+    """
+
+    def platform(request):
+        fresh = request.headers.get("authorization") == "Bearer fresh"
+        if request.url.path == WB_STATUS[1]:
+            if not fresh:
+                return httpx.Response(401, json={"code": 12153, "msg": "Offline user session not found"})
+            return httpx.Response(200, json=WB_DONE)
+        if request.url.path == WB_RESOURCE[1]:
+            return httpx.Response(200, json={"code": 0, "data": {"TotalCredits": 5}})
+        raise AssertionError(f"未预设的请求：{request.method} {request.url}")
+
+    route_all(monkeypatch, platform)
     account_id = client.post("/api/accounts", json={"platform": "workbuddy", "alias": "wb", "credential_ref": json.dumps(WB)}).json()["id"]
     r = client.post("/api/checkins/run", params={"account_id": account_id}).json()["data"][0]
     assert r["result"] == "no_session"
