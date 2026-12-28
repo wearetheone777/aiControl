@@ -387,7 +387,7 @@ function ckqRateCell(p) {
   const detail = ckqText('ckq_rate_detail', '{signed}/{total} 次成功',
     { signed: ckN(r.signed), total: ckN(r.total) });
   return `<span data-role="ckq-rate" data-known="1"><b>${esc(fmtPct(r.pct, 1, unknownText()))}</b>`
-    + `<small class="muted"> ${esc(detail)}</small></span>`;
+    + `<small class="ck-sample"> ${esc(detail)}</small></span>`;
 }
 function ckqDurationCell(p) {
   const d = (p || {}).duration || {};

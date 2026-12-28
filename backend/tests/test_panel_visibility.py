@@ -706,7 +706,7 @@ NEW_ENTRIES = {
 
 RUNTIME_SAMPLES = {
     "该账号有 3 个消费方，本处只读": "This account has 3 consumers; this instance is read-only",
-    "3 天前": "3 day(s) ago",
+    "3 天前": "3 days ago",
     "认到：bigmodel 家族的 start-plan（account:bigmodel-start-plan）":
         "Detected: the start-plan of the bigmodel family (account:bigmodel-start-plan)",
     "期望 kind：start-plan；实际：individual-coding-plan":

@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "frontend" / "dist"
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="没装 node：页面函数是 JS，跑不了")
+CJK = re.compile(r"[\u4e00-\u9fff]")          # 英文界面下不该出现的汉字（账号别名除外）
 
 # 加载顺序与 index.html 一致（api.js 不加载：页面只在调用时才用 API，用例里自己桩掉）
 PAGE_LOAD = "i18n-en.js,i18n.js,icons.js,ui.js,labels.js,pages/report.js"
@@ -393,7 +394,7 @@ def test_unknown_codes_fall_back_and_bilingual(tmp_path):
     assert en["statTotal"] == "Accounts"
     assert en["statRate"] == "Success rate"
     assert en["statUnknown"] == "Amount unknown"
-    assert en["sectionCount"] == "3 item(s)"
+    assert en["sectionCount"] == "3 items"                                    # 复数按数量选（2026-12-29）
     assert en["headline"] == "2 need attention, 3 unknown"
     assert en["itemAdvice"] == "Advice:"
     assert en["daysChip"] == "14 days"
@@ -443,3 +444,62 @@ def test_same_stat_key_means_different_things_per_section(tmp_path):
     # 凭据节的 total 才是账号总数
     assert "账号总数" in out["credential"]
     assert out["jobsEn"] == "Jobs" and out["notifyEn"] == "Notifications"
+
+
+# ================================================================ ⑩ 英文界面下的正文与建议（2026-12-29 验收）
+@needs_node
+def test_report_conclusions_and_advice_are_translated(tmp_path):
+    """外壳早就是英文了，正文（后端给的中文结论句）与建议动作也必须一起是英文。
+
+    账号别名 / 平台名是用户数据，页面已用 data-i18n-skip 跳过、保持原文，不在本用例范围内。
+    反向验证：把 i18n-en.js 里体检报告那一段正则删掉 → 本用例必红。
+    """
+    out = run_node(tmp_path, r"""
+      const { t } = window.AIC_I18N_CORE;
+      const zh = {
+        credential: '在册账号 29 个：正常 27、已吊销 0、疑似吊销 2、临时失败 0；需处理 3 个',
+        credentialUnknown: '在册账号 29 个：正常 26、已吊销 0、疑似吊销 1、临时失败 0、活性未知 2；需处理 3 个',
+        credentialEmpty: '在册账号 0 个（无样本）：先导入一个账号，才有凭据现状可看',
+        checkin: '今天：在册且启用 29 个，已签 0、没签成 0，未开始 29；近 7 天（在册，含停用 / 失效）成功率 94.2%（130/138 条），失败 2 条；比上期+10.9pp',
+        checkinBreakdown: '今天：在册且启用 29 个，已签 20、没签成 5（失败 2、等补跑 3）；近 7 天（在册，含停用 / 失效）成功率 94.2%（130/138 条），失败 2 条；上期无样本',
+        checkinNoData: '今天：在册且启用 29 个，已签 0、没签成 0，未开始 29；近 7 天没有可判定的签到记录：成功率未知（22 条无活动记录不进分母）',
+        ledger: '近 7 天自检 203 个账号日，异常 138 条（缺流水 8、差额超阈 56、未知余额 66）',
+        ledgerClean: '近 7 天自检 12 个账号日，账目都对得上',
+        expiry: '未来 7 天 3 笔到期共 188 积分（另有 1 笔金额未知）',
+        jobs: '5 个作业：需关注 2，上次失败 2，部分成功 1；2 个还没跑过（上次结果未知）',
+        notify: '没有配置任何通知渠道：告警发不出去，送达情况未知',
+      };
+      const advice = [
+        '凭据：先在官方客户端确认已登录，再回面板点「测试连接」同步',
+        '凭据：到「账号详情」重新登录或重新导入凭据（终态，不会自动重试）',
+        '签到：到「签到」页看失败明细；同一账号反复失败按凭据提示重新登录',
+        '账目：先点重算：能凭当天签到记录/余额采样补记就补记；仍补不上再手工核对平台账单',
+        '到期：到期前用掉或转成长期额度',
+        '作业：到「作业」页看运行日志，先修最近一次的错误',
+        '通知：到「通知」页配置一个渠道（Webhook / 邮件 / 飞书任选）',
+        '通知：到「通知」页配置一个渠道并发一条测试，送达情况才有样本',
+        '六类均正常，暂时不用处理；过几天再看一次。',
+      ];
+      const en = {};
+      for (const key of Object.keys(zh)) en[key] = t(zh[key]);
+      return { en, advice: advice.map(line => t(line)), zh };
+    """, FIXTURE)
+    for key, value in out["en"].items():
+        assert not CJK.search(value), f"{key} 在英文界面下仍是中文：{value}（原文：{out['zh'][key]}）"
+    for line in out["advice"]:
+        assert not CJK.search(line), f"建议动作在英文界面下仍是中文：{line}"
+    assert out["en"]["credential"].startswith("29 accounts on file"), out["en"]["credential"]
+    assert "needs handling 3" in out["en"]["credential"]
+    assert "liveness unknown 2" in out["en"]["credentialUnknown"]
+    assert out["en"]["checkin"].startswith("Today: 29 enabled accounts, checked in 0, not checked in 0"), \
+        out["en"]["checkin"]
+    assert "94.2%" in out["en"]["checkin"] and "2 failed" in out["en"]["checkin"]
+    assert "pp vs the previous period" in out["en"]["checkin"]
+    assert "(2 failed, 3 waiting to retry)" in out["en"]["checkinBreakdown"], out["en"]["checkinBreakdown"]
+    assert out["en"]["ledger"].startswith("203 account-days audited over the last 7 days"), out["en"]["ledger"]
+    assert "8 missing ledger" in out["en"]["ledger"]
+    assert out["en"]["expiry"].startswith("3 entries expire in the next 7 days"), out["en"]["expiry"]
+    assert out["en"]["jobs"].startswith("5 jobs"), out["en"]["jobs"]
+    assert "no notification channel is configured" in out["en"]["notify"], out["en"]["notify"]
+    assert out["advice"][0].startswith("Credentials: "), out["advice"][0]
+    assert out["advice"][2].startswith("Check in: "), out["advice"][2]

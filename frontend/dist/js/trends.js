@@ -152,9 +152,11 @@ function trendBodyHtml(data, state, err) {
 // 积分中心用的整张卡片
 function trendsCardHtml(data, state, err) {
   const metric = trendMetric(state && state.metric);
+  // 标题跟着窗口走：选 7 天就写 7 天趋势，别一律写「30 天趋势」（2026-12-29 验收）
+  const days = Number((state && state.days) || (data && data.days) || 30);
   const { metricTabs, dayChips, groupChips } = trendChipsHtml(data || { metric: metric.key }, state);
   return `<div class="card cr-trend-card" id="cr-trends-card" data-role="trends-card" data-metric="${metric.key}">
-    <div class="card-h cr-h"><span class="card-title">${esc(trText('tr_title', '30 天趋势'))}</span>
+    <div class="card-h cr-h"><span class="card-title">${esc(trText('tr_title', '{n} 天趋势', { n: days }))}</span>
       <span class="card-hint">${esc(trText('tr_hint', '按天聚合 · 空白=未知（不画成 0）'))}</span>
       <span class="card-h-actions cr-ctl">${metricTabs}<span class="cr-ctl-sep"></span>${dayChips}`
     + `<span class="cr-ctl-sep"></span>${groupChips}</span></div>

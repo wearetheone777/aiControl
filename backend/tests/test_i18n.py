@@ -1431,6 +1431,30 @@ BACKEND_ORIGIN = {
     "千问办公国际版暂不支持任务中心（只支持国内版 qwenwork.cn）": "services/qwen_tasks.py",
     "同一账号已存在，跳过": "api/accounts.py",
     "Trae 国际版没有每日签到活动，余额接口也未实装（国际站接口路径与国内版不同，已停止向国内路径发请求）；账号只保留记录": "adapters/trae.py",
+    # 体检报告的结论句 / 建议动作（2026-12-29）：后端给中文，英文由 i18n-en.js 翻，所以键取自后端源码
+    "先在官方客户端确认已登录，再回面板点「测试连接」同步": "services/health_report.py",
+    "到「账号详情」重新登录或重新导入凭据（终态，不会自动重试）": "services/health_report.py",
+    "等自动重试；连续失败再查渠道与网络": "services/health_report.py",
+    "到「账号」页点「测试连接」看明细": "services/health_report.py",
+    "到「签到」页看失败明细；同一账号反复失败按凭据提示重新登录": "services/health_report.py",
+    "到期前用掉或转成长期额度": "services/health_report.py",
+    "金额未知：先到平台页面确认具体数额，再决定怎么用": "services/health_report.py",
+    "到「作业」页看运行日志，先修最近一次的错误": "services/health_report.py",
+    "检查渠道配置与网络；到「通知」页对失败的记录点重发": "services/health_report.py",
+    "到「通知」页配置一个渠道（Webhook / 邮件 / 飞书任选）": "services/health_report.py",
+    "看运行日志里的堆栈，修好后重新体检": "services/health_report.py",
+    "六类均正常，暂时不用处理；过几天再看一次。": "services/health_report.py",
+    "先在「账号」页导入或重新登录一个账号，才有凭据现状可看": "services/health_report.py",
+    "先跑一轮签到，成功率才有样本": "services/health_report.py",
+    "签到与余额读数各跑一天，账目才有可自检的样本": "services/health_report.py",
+    "到期数据要平台上报或规则估算一次才有": "services/health_report.py",
+    "确认服务在跑、作业已排期，作业总览才有上次结果": "services/health_report.py",
+    "到「通知」页配置一个渠道并发一条测试，送达情况才有样本": "services/health_report.py",
+    "先点重算：能凭当天签到记录/余额采样补记就补记；仍补不上再手工核对平台账单": "services/audit_items.py",
+    "点重算复核差额；确认是失败任务未记流水就补记，是真的口径差异再改阈值": "services/audit_items.py",
+    "核对这些流水 id：重复行不会被自动删除，确认后由人决定回滚方式": "services/audit_items.py",
+    "点重算用签到记录里的已知余额补一天快照；仍取不到就保持「未知」，不要当 0": "services/audit_items.py",
+    "点重算按当天余额采样回扫补记（幂等）；证据不足会 refuse 并说明缺哪条": "services/audit_items.py",
 }
 BACKEND_APP = Path(__file__).resolve().parents[1] / "app"
 
@@ -1553,8 +1577,8 @@ assert.strictEqual(t('积分 · 1 个账号余额未知'), 'points · 1 account(
 // F129 积分到期面板（pages/expiry.js）：概览卡副标题、剩余时间、筛选汇总与平台占比
 assert.strictEqual(t('3 笔 · 2 个账号'), '3 entries · 2 account(s)');
 assert.strictEqual(t('50 积分'), '50 points');
-assert.strictEqual(t('还剩 5 天'), '5 day(s) left');
-assert.strictEqual(t('已过期 1 天'), 'expired 1 day(s) ago');
+assert.strictEqual(t('还剩 5 天'), '5 days left');
+assert.strictEqual(t('已过期 1 天'), 'expired 1 day ago');
 assert.strictEqual(t('筛选结果：7 笔 · 合计 660 积分 · 涉及 4 个账号'), 'Filtered: 7 entries · 660 points · 4 accounts');
 assert.strictEqual(t('占比 45.5%'), '45.5% share');
 assert.strictEqual(t('最近到期 2026-12-31'), 'Next expiry 2026-12-31');
@@ -1580,3 +1604,36 @@ assert.strictEqual(t('OfficeAce 没有每日签到，只有订阅积分（只读
 """, "utf-8")
     out = subprocess.run([NODE, str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.skipif(NODE is None, reason="没装 node：翻译核心函数是 JS，跑不了")
+def test_plural_placeholders_pick_the_right_form(tmp_path):
+    """英文复数按数量选写法：1 item / 3 items、1 known day / 8 known days。
+
+    中文没有复数，「3 项」「已知 8 天」这类数量词得靠字典里的 {{pN:单数|复数}} 选形式；
+    剩下的「(s)」就是没选形式的占位写法，界面上一律读成「3 item(s)」。
+    """
+    script = tmp_path / "plural.js"
+    script.write_text(
+        "globalThis.window = globalThis;\n" + DICT_FILE.read_text("utf-8") + "\n"
+        + CORE_FILE.read_text("utf-8") + "\n" + r"""
+const assert = require('assert');
+const { t } = window.AIC_I18N_CORE;
+assert.strictEqual(t('1 项'), '1 item');                     // 体检报告每节的条目数
+assert.strictEqual(t('3 项'), '3 items');
+assert.strictEqual(t('窗口 12-23 → 12-29 · 已知 1 天 · 未知 0 天'), '12-23 → 12-29 · 1 known day · 0 unknown');
+assert.strictEqual(t('窗口 11-30 → 12-29 · 已知 8 天 · 未知 22 天'), '11-30 → 12-29 · 8 known days · 22 unknown');
+assert.strictEqual(t('还剩 1 天'), '1 day left');
+assert.strictEqual(t('还剩 5 天'), '5 days left');
+assert.strictEqual(t('3 天前'), '3 days ago');
+assert.strictEqual(t('125/138 次成功'), '125/138 succeeded');  // 不是数量词的老条目不受影响
+""", "utf-8")
+    out = subprocess.run([NODE, str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert out.returncode == 0, out.stderr
+
+
+def test_dictionary_has_no_plural_placeholder_left():
+    """「(s)」是没选形式的占位写法：界面上一律写成 1 item / 3 items。"""
+    text = DICT_FILE.read_text("utf-8")
+    assert "item(s)" not in text, "字典里还有 item(s)：英文界面会显示 3 item(s)"
+    assert "day(s)" not in text, "字典里还有 day(s)：英文界面会显示 8 known day(s)"

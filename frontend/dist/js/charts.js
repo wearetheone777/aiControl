@@ -155,9 +155,14 @@
         dots += `<circle class="tr-dot" data-series="${escAttr(s.key)}" data-date="${escAttr(p.date)}"`
           + ` data-value="${p.value}" cx="${n(X(i))}" cy="${n(Y(p.value))}" r="2.6" style="stroke:${s.color}"/>`;
       });
-      lastLabels += `<text class="tr-ax tr-val" x="${n(Math.min(W - pr, Math.max(pl, X(lastIdx))))}"`
-        + ` y="${n(Math.max(12, Y(s.points[lastIdx].value) - 8))}" text-anchor="middle" style="fill:${s.color}">`
-        + `${escAttr(opts.valueText ? opts.valueText(s.points[lastIdx].value) : axisNum(s.points[lastIdx].value))}</text>`;
+      const lastText = opts.valueText ? opts.valueText(s.points[lastIdx].value) : axisNum(s.points[lastIdx].value);
+      const lastX = Math.min(W - pr, Math.max(pl, X(lastIdx)));
+      // 末值标签贴到右边（或左边）时改成右 / 左对齐：居中的文字会越过 viewBox 被卡片裁掉（2026-12-29 验收）
+      const half = Math.max(12, String(lastText).length * 3.1);
+      const anchor = lastX + half > W - 2 ? 'end' : lastX - half < 2 ? 'start' : 'middle';
+      lastLabels += `<text class="tr-ax tr-val" x="${n(lastX)}"`
+        + ` y="${n(Math.max(12, Y(s.points[lastIdx].value) - 8))}" text-anchor="${anchor}" style="fill:${s.color}">`
+        + `${escAttr(lastText)}</text>`;
     });
     const count = Math.max(2, Math.min(opts.ticks || 6, dates.length));
     const idxs = [];

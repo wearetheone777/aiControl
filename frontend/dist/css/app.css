@@ -154,10 +154,13 @@ body{
 .status-dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
 .side-status.off .status-dot{background:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
 .main{flex:1;min-width:0;margin-left:236px}
-.topbar{position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 32px;margin-bottom:2px;background:var(--topbar-bg);backdrop-filter:saturate(180%) blur(16px);-webkit-backdrop-filter:saturate(180%) blur(16px);border-bottom:1px solid rgba(22,24,29,.05)}
+.topbar{position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;padding:18px 32px;margin-bottom:2px;background:var(--topbar-bg);backdrop-filter:saturate(180%) blur(16px);-webkit-backdrop-filter:saturate(180%) blur(16px);border-bottom:1px solid rgba(22,24,29,.05)}
 .topbar h1{font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.25}
 .topbar p{font-size:12.5px;color:var(--text-3);margin-top:2px}
-.actions{display:flex;gap:10px}
+/* 按钮不跟着窄屏缩：缩下去按钮里的文字会被切掉（英文顶栏按钮的文字比中文长得多）；
+   放不下一行就换行，不许裁字（2026-12-29 验收） */
+.actions{display:flex;gap:10px;flex:none;flex-wrap:wrap;justify-content:flex-end}
+.topbar .btn{flex:none;max-width:100%}
 .content{display:flex;flex-direction:column;gap:16px;padding:18px 32px 56px;max-width:1320px}
 
 /* ---------- 按钮 ---------- */
@@ -1468,6 +1471,9 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 .ckq-pf{display:flex;flex-direction:column;gap:2px;min-width:0;max-width:220px}
 .ckq-pf b,.ckq-pf small{overflow-wrap:anywhere}
 .ckq-unknown{color:var(--text-3);font-weight:600}
+/* 成功率旁边的样本数（130/138 次成功）：原来是 .muted（--text-3），深色主题下几乎看不见；
+   改用 --text-2，比主数字浅一档、又明显比 --text-3 亮（2026-12-29 验收） */
+.ck-sample{color:var(--text-2);font-variant-numeric:tabular-nums}
 .ckq-delta.pos{color:var(--ok)}
 .ckq-delta.neg{color:var(--danger)}
 .ckq-delta.muted{color:var(--text-3)}

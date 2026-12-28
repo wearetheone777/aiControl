@@ -23,8 +23,11 @@ from app.services import credential_probe, credential_watch  # noqa: E402
 
 DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 NODE = shutil.which("node")
-NOW = datetime(2026, 12, 28, 4, 30)
+# 用例里的「现在」跟着真实时钟走：界面上的「N 天前」是按当前时间算出来的，把「现在」写死成某一天，
+# 第二天同一条断言就会变成「7 天前」而整条用例变红（2026-12-29 修；断言的意图没变，只是不再随日历腐烂）。
+NOW = datetime.now().replace(second=0, microsecond=0)
 DAY = timedelta(days=1)
+AUTH_AT = NOW - 2 * DAY          # 最后一次成功鉴权的时刻（界面上应当写「2 天前」）
 
 LOADER = r'''const fs = require('fs'), path = require('path'), vm = require('vm');
 const dist = process.env.FE_DIST, fixture = JSON.parse(fs.readFileSync(process.env.FE_FIXTURE, 'utf8'));
@@ -142,11 +145,11 @@ def test_days_without_auth_never_read_as_a_time_that_never_happened(tmp_path):
 
 def test_a_successful_auth_shows_its_own_time_and_age(tmp_path):
     aid = _account(access_exp=NOW + 10 * DAY, refresh_exp=NOW + 20 * DAY, issued=NOW - 6 * DAY)
-    db.insert("checkin_records", {"account_id": aid, "checkin_date": "2026-12-26",
-                                  "result": "ok", "finished_at": "2026-12-26T04:30:00"})
+    db.insert("checkin_records", {"account_id": aid, "checkin_date": AUTH_AT.date().isoformat(),
+                                  "result": "ok", "finished_at": AUTH_AT.isoformat(timespec="seconds")})
     item = _item(aid)
     assert item["days_since_auth_ok_anchor"] == "auth_ok"
     text = _render(item, """
 (() => ({ text: credLastAuthHtml(fixture.cw) }))()
 """)["text"]
-    assert text.startswith("2026-12-26 04:30") and "2 天前" in text, text
+    assert text.startswith(AUTH_AT.strftime("%Y-%m-%d %H:%M")) and "2 天前" in text, text

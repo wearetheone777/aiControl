@@ -278,3 +278,67 @@ return { html: root.innerHTML };
 """, {})
     assert "未知" in out["html"]
     assert "<svg" not in out["html"]                               # 不画 0 线
+
+
+# ---------------------------------------------------------------- ⑧ 标题跟着窗口走、末值标签不越界（2026-12-29）
+_PAYLOAD_JS = r"""
+const mk = (values, metric) => {
+  const pts = values.map((value, i) => ({
+    date: '2026-12-' + String(23 + i).padStart(2, '0'), value, known: value !== null,
+    observed: value !== null, partial: false, samples: 26, signed: 25, failed: 1,
+  }));
+  const known = (list) => list.filter(p => p.known);
+  return {
+    generated_at: '2026-12-29T10:00:00', today: '2026-12-29', days: values.length,
+    metric, group_by: '', unit: metric === 'checkin_rate'
+      ? { kind: 'ratio', suffix: '%', decimals: 1 } : { kind: 'points', suffix: '', decimals: 0 },
+    window: { from: pts[0].date, to: pts[pts.length - 1].date, days: pts.length },
+    coverage: { days: pts.length, known_days: known(pts).length, unknown_days: pts.length - known(pts).length },
+    series: [{ key: '', label: '全部账号', platform: '', points: pts, known_days: known(pts).length,
+      unknown_days: pts.length - known(pts).length, no_data: false,
+      current: known(pts).length ? known(pts)[known(pts).length - 1].value : null,
+      first: known(pts).length ? known(pts)[0].value : null, change: null }],
+    empty: !known(pts).length, excluded: {}, notes: [],
+  };
+};
+"""
+
+
+def test_card_title_follows_the_selected_window(tmp_path):
+    """卡片标题不能写死「30 天趋势」：选了 7 天窗口，标题就得说 7 天。"""
+    out = run_node(tmp_path, _PAYLOAD_JS + r"""
+      const data = mk([1000, 1200, 1360], 'balance');
+      const title = days => {
+        const html = TrendsUI.cardHtml(data, { metric: 'balance', days, group: '' }, null);
+        const m = html.match(/<span class="card-title">([^<]*)<\/span>/);
+        return m ? m[1] : '';
+      };
+      const { t } = window.AIC_I18N_CORE;
+      return { d7: title(7), d14: title(14), d30: title(30),
+               en7: t('7 天趋势'), en14: t('14 天趋势'), en30: t('30 天趋势') };
+    """, {})
+    assert out["d7"] == "7 天趋势", out["d7"]
+    assert out["d14"] == "14 天趋势", out["d14"]
+    assert out["d30"] == "30 天趋势", out["d30"]
+    assert out["en7"] == "7-day trends" and out["en14"] == "14-day trends" and out["en30"] == "30-day trends"
+
+
+def test_last_value_label_stays_inside_the_chart(tmp_path):
+    """末值标签（右上「80,758 积分」）原来固定居中锚点，末点贴在右边界时被卡片裁掉。
+
+    锚点贴边就改成 end（右边缘对齐末点，永远不会超出 viewBox 右边），数值本身不能丢。
+    反向验证：把 text-anchor 改回 middle → 本用例必红。
+    """
+    out = run_node(tmp_path, _PAYLOAD_JS + r"""
+      const data = mk([28750, 59180, 90300, 78100, 69300, 73600, 80758], 'balance');
+      const html = TrendsUI.bodyHtml(data, { metric: 'balance', days: 7, group: '' }, null);
+      const m = html.match(/<text class="tr-ax tr-val"[^>]*>[^<]*<\/text>/);
+      const tag = m ? m[0] : '';
+      return { tag, x: Number((tag.match(/x="([\d.]+)"/) || [])[1]),
+               anchor: (tag.match(/text-anchor="([a-z]+)"/) || [])[1] || '',
+               text: tag.replace(/<[^>]+>/g, '') };
+    """, {})
+    assert out["text"].replace(" ", "") == "80,758积分", out["text"]      # 数值不能被裁掉或省掉
+    # tr-chart 的 viewBox 是 640 宽、右边距 16：锚点靠右时必须是 end，右边缘才等于 x（≤ 624 < 640）
+    assert out["anchor"] == "end", f"末值标签锚点还是 {out['anchor']}：{out['tag']}"
+    assert out["x"] <= 640 - 16, out["tag"]

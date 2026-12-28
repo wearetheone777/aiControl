@@ -391,7 +391,7 @@
     // ---- 30 天趋势区（js/trends.js，GET /api/trends，2026-12-28）----
     // 三条线：余额 / 签到成功率 / 到期积分。未知日 known=false、value=null —— 图上断开，
     // 图例里写明「空白=未知（断开，不画成 0）」；单位与小数位跟页面其它地方一致（比率一位小数）。
-    tr_title: '30 天趋势',
+    tr_title: '{n} 天趋势',
     tr_hint: '按天聚合 · 空白=未知（不画成 0）',
     tr_group_total: '合计',
     tr_legend_gap: '空白=未知（断开，不画成 0）',
@@ -493,6 +493,22 @@
     return TEXT[code].replace(/\{(\w+)\}/g, (all, name) => (params && params[name] != null ? String(params[name]) : ''));
   }
   const compiled = new Map();
+  // 英文复数（2026-12-29）：字典是 JSON 字面量（test_i18n.py 用 json.loads 读它），写不了函数，
+  // 所以用 {{p3:day|days}} 这种占位——「取第 3 个捕获组当数量：等于 1 用单数，其余用复数」。
+  // 中文没有复数，「已知 8 天」这类数量词只能靠这条规则选形式，别再写 day(s) 那种占位。
+  const PLURAL = /\{\{p(\d+):([^{}|]*)\|([^{}|]*)\}\}/g;
+  // 递归翻译的层数上限：整句 → 分句 → 括号里的明细 → 明细里的每一项。体检报告的签到结论正好用到第 3 层
+  // （今天/近 N 天两句 → 「（失败 2、等补跑 3）」 → 每一项），所以给到 4 层；再深就停，不会来回套。
+  const MAX_DEPTH = 4;
+
+  // 把 {{pN:单数|复数}} 换成对应写法；第 N 组拿到的不是数字（比如匹配到的是账号名）时按复数走
+  function fillPlural(template, groups) {
+    return template.replace(PLURAL, (all, index, one, other) => {
+      const raw = String(groups[index] == null ? '' : groups[index]).replace(/[,\s]/g, '');
+      const count = Number(raw);
+      return Number.isFinite(count) && count === 1 ? one : other;
+    });
+  }
 
   // 一段文字（已 trim）→ 英文；字典里没有就原样返回。depth 防止字典里的样式互相套着匹配时停不下来
   function translate(core, depth) {
@@ -507,21 +523,21 @@
       if (!re) continue;
       const m = re.exec(core);
       if (!m) continue;
-      return replacement.replace(/\$(\d+)/g, (all, n) => {
+      return fillPlural(replacement, m).replace(/\$(\d+)/g, (all, n) => {
         const part = m[n] == null ? '' : m[n];
-        return depth < 3 && groups && groups.includes(+n) ? translate(part, depth + 1) : part;
+        return depth < MAX_DEPTH && groups && groups.includes(+n) ? translate(part, depth + 1) : part;
       });
     }
     // 几段文字用「 · 」接成的整句（运行日志的统计行、带账号名的标题…）：逐段再试一遍，哪段在字典里就换哪段
     const parts = core.split(' · ');
-    if (parts.length > 1 && depth < 3) {
+    if (parts.length > 1 && depth < MAX_DEPTH) {
       const out = parts.map(part => translate(part, depth + 1));
       if (out.some((part, i) => part !== parts[i])) return out.join(' · ');
     }
     // 顿号接成的一串列表（步骤名、选项名…）：只有每一段都不含中文（都翻出来了，或者本来就是英文 / 数字）才认，
     // 免得把后端给的长句（「登录失效、被渠道拦截、没填凭据这三种情况…」）里恰好认得的一段翻掉、剩下半句中文
     const items = core.split('、');
-    if (items.length > 1 && depth < 3) {
+    if (items.length > 1 && depth < MAX_DEPTH) {
       const out = items.map(item => translate(item, depth + 1));
       if (out.some((item, i) => item !== items[i]) && out.every(item => !HAS_CJK.test(item))) return out.join(', ');
     }

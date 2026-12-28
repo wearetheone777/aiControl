@@ -436,3 +436,65 @@ def test_today_rate_uses_the_quality_denominator(tmp_path):
     assert out["same"]["pct"] == 88.24                                # 与质量区同一口径
     assert "未知" in out["empty"] and "无数据：当天没有可判定的签到" in out["empty"]
     assert not re.search(r"(?<![\d.])0%", out["empty"])
+
+
+# ================================================================ ⑧ 样本数可读（2026-12-29 真实界面验收）
+_CSS_THEME = re.compile(r'^(?P<sel>:root|html\[data-theme="dark"\])\s*\{(?P<body>[^}]*)\}', re.MULTILINE)
+
+
+def _theme_vars(selector):
+    """从 app.css 里取某个主题块的变量（不在这里另存一份颜色值，免得和样式表走岔）。"""
+    css = (DIST / "css" / "app.css").read_text("utf-8")
+    for match in _CSS_THEME.finditer(css):
+        if match.group("sel") == selector:
+            return dict(re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", match.group("body")))
+    raise AssertionError(f"app.css 里没有 {selector} 的变量块")
+
+
+def _luminance(hexcolor):
+    value = hexcolor.strip()
+    assert re.fullmatch(r"#[0-9a-fA-F]{6}", value), f"只支持 #rrggbb，收到 {value}"
+    channels = []
+    for i in (1, 3, 5):
+        c = int(value[i:i + 2], 16) / 255
+        channels.append(c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def _contrast(fg, bg):
+    a, b = _luminance(fg), _luminance(bg)
+    hi, lo = max(a, b), min(a, b)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@needs_node
+def test_sample_count_beside_the_rate_is_readable(tmp_path):
+    """成功率旁边的样本数（130/138 次成功）原来挂在 .muted（--text-3）上，深色主题下几乎看不见。
+
+    现在有独立的 ck-sample 类：颜色走 --text-2（比主数字 --text 浅一档，比 --text-3 明显亮），
+    两种主题下与卡片底色 --surface 的对比度都要 ≥ 5。
+    反向验证：把 ck-sample 改回 --text-3 → 本用例对比度那条会红。
+    """
+    out = run_node(tmp_path, r"""
+      const ok = ckqRateCell({ attempt_records: 138, signed: 130, success_rate: 0.942 });
+      const zero = ckqRateCell({ attempt_records: 2, signed: 0, success_rate: 0 });
+      return { ok, zero };
+    """, FIXTURE)
+    assert 'class="ck-sample"' in out["ok"], out["ok"]
+    assert "<b>94.2%</b>" in out["ok"] and "130/138 次成功" in out["ok"]
+    assert "muted" not in out["ok"], out["ok"]                       # 不再挂在 .muted（--text-3）上
+    assert 'class="ck-sample"' in out["zero"] and "0/2 次成功" in out["zero"]
+
+    css = (DIST / "css" / "app.css").read_text("utf-8")
+    rule = re.search(r"\.ck-sample\s*\{([^}]*)\}", css)
+    assert rule, "app.css 里没有 .ck-sample 的样式"
+    decl = rule.group(1).replace(" ", "")
+    assert "color:var(--text-2)" in decl, decl                       # 不跟主数字同色（--text），也不算最暗的 --text-3
+
+    for name, selector in (("浅色", ":root"), ("深色", 'html[data-theme="dark"]')):
+        variables = _theme_vars(selector)
+        ratio = _contrast(variables["--text-2"], variables["--surface"])
+        assert ratio >= 5.0, f"{name}主题下样本数对比度只有 {ratio:.2f}:1（{variables['--text-2']} on {variables['--surface']}）"
+        # 主数字用的 --text 与样本数必须能区分开，否则两者混成一片
+        assert variables["--text-2"] != variables["--text"]
+        assert _contrast(variables["--text-3"], variables["--surface"]) < ratio, f"{name}主题：--text-3 不该比样本数还清楚"

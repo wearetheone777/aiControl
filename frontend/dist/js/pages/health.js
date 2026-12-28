@@ -78,7 +78,7 @@ function hlthRateCell(checkin) {
   const detail = aicText('hlth_rate_detail', { ok: known.ok, total: known.total })
     || fillTpl('{ok}/{total} 次成功', { ok: known.ok, total: known.total });
   return '<span data-role="hlth-rate" data-known="1"><b>' + esc(known.text) + '</b>'
-    + ' <small class="muted">' + esc(detail) + '</small></span>';
+    + ' <small class="ck-sample">' + esc(detail) + '</small></span>';
 }
 
 // 最近余额与来源：known=false 一律「未知」；来源只给类型（与积分中心同一张表）；
