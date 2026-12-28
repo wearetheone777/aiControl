@@ -86,11 +86,19 @@ function nbOutcomeHtml(row) {
   return '<div class="nb-outcome" data-tone="' + esc(one.tone || 'gray') + '">' + esc(one.text) + '</div>';
 }
 
-// 时间列：相对时间 + 悬停确切时刻；没时间显示「未知」（fmtRel 自带这个兜底，不是 0 也不是 —）
+// 时间列：相对时间（fmtRel：刚刚 / 今天 HH:mm / 昨天 HH:mm / N 天前）+ 悬停确切时刻（fmtDT）。
+// 没有时间就是「未知」并补一句「旧记录未保存时间」——绝不拿现在的时间顶上（那是伪造）。
+// 为什么会有空时间：修复前只有 sent / failed 落库时写时间，skipped 的行（一个渠道都没配）全是 NULL，
+// 真库 52 条历史因此整列「未知」（2026-12-28 界面验收）。修复后新记录一定有，旧记录仍然空。
 function nbTimeHtml(row) {
   const at = (row || {}).sent_at;
   const ms = parseDateMs(at);
-  if (ms === null) return '<span class="muted">' + esc(aicText('value_unknown') || '未知') + '</span>';
+  if (ms === null) {
+    return '<span class="muted" title="'
+      + esc(aicText('nb_time_missing_hint') || '这条记录写入时没有保存时间（修复前的历史通知）') + '">'
+      + esc(aicText('value_unknown') || '未知') + '</span>'
+      + '<small class="nb-time-note">' + esc(aicText('nb_time_missing_note') || '旧记录未保存时间') + '</small>';
+  }
   return '<span title="' + esc(fmtDT(ms)) + '">' + esc(fmtRel(ms)) + '</span>';
 }
 
@@ -183,11 +191,15 @@ function nbQuery(filter, nowMs) {
 // 重投后就地更新一行：成功 → sent，失败 → 保持未送达并把原因换成这次的原因；然后只重画表格体
 function nbApplyResend(id, res, err) {
   const row = (_nbRows || []).find(r => String(r.id) === String(id));
+  // 接口回的形状是 { ok, message, data: 服务端结果 }：状态 / 已送达 / 时间在 data 里。
+  // 以前只读顶层，status 永远是 undefined——「上一次重投还在进行中」那句永远显示不出来，
+  // 重投成功后时间列也刷不新（2026-12-28 与时间列一起修）。顶层 ok / message 优先，那是接口给用户的话。
+  const flat = (res && res.data && typeof res.data === 'object') ? Object.assign({}, res.data, res) : (res || {});
   const outcome = err
     ? { tone: 'failed', text: (aicText('nb_resend_error', { reason: (err && err.message) || '请求异常' })
         || fillTpl('重投失败：{reason}', { reason: (err && err.message) || '请求异常' })) }
-    : nbResendOutcome(res);
-  const r = res || {};
+    : nbResendOutcome(flat);
+  const r = flat;
   if (row && !err && r.ok) {
     row.status = String(r.status || 'sent');
     row.delivered = true;

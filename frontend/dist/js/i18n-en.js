@@ -13,6 +13,8 @@ window.AIC_I18N_EN = {
     "没有记录原因": "No reason recorded",
     "未知渠道": "Unknown channel",
     "未知事件": "Unknown event",
+    "旧记录未保存时间": "No time saved for older records",
+    "这条记录写入时没有保存时间（修复前的历史通知）": "No time was saved when this record was written (notification history from before the fix)",
     "重投成功：已送达": "Resent: delivered",
     "已送达，无需重发": "Already delivered, no need to resend",
     "上一次重投还在进行中，请稍候": "A previous resend is still running — try again shortly",

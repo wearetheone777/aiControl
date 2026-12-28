@@ -1364,6 +1364,8 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 /* 未送达的原因写在状态格下面：整行都在说「没送到」，一眼看得到为什么 */
 .nb-why{display:block;margin-top:4px;font-size:11.5px;color:var(--danger);max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nb-why-k{color:var(--text-2)}
+/* 时间列没有值时的说明（旧记录落库没写时间）：小字放在「未知」下面，不占一行 */
+.nb-time-note{display:block;margin-top:2px;font-size:11px;color:var(--text-3)}
 .nb-outcome{margin-top:6px;font-size:11.5px}
 .nb-outcome[data-tone="ok"]{color:var(--ok)}
 .nb-outcome[data-tone="failed"]{color:var(--danger)}

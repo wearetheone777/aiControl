@@ -183,6 +183,9 @@
     nb_title: '通知历史',
     nb_hint: '只有真的发出去才算送达；未送达带原因，可按原渠道重投',
     nb_col_time: '时间',
+    // 时间列没有值时补的说明：修复前的记录落库没写时间，界面不能拿现在顶上（2026-12-28）
+    nb_time_missing_note: '旧记录未保存时间',
+    nb_time_missing_hint: '这条记录写入时没有保存时间（修复前的历史通知）',
     nb_col_title: '标题',
     nb_col_actions: '操作',
     nb_channel: '渠道',

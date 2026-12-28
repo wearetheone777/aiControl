@@ -170,8 +170,14 @@ def _sign(secret: str, timestamp) -> str:
 
 
 def _stamp(status: str):
-    """发送成功和失败都记下时间（面板的时间列）；没配置而跳过的没有可记的时间点。"""
-    return db.now() if status in ("sent", "failed") else None
+    """落库的「尝试时刻」：**任何状态**都记下当时那一刻（sent / failed / skipped / pending 一律写）。
+
+    这不是结果字段（结果看 status），是「这一行是在什么时候被处理的」，面板的时间列与时间筛选都靠它。
+    以前只给 sent / failed 写时间，skipped（当时一个渠道都没配 / 渠道不可用）永远是 NULL——
+    真库 52 条历史记录因此全空，面板「通知历史」的时间列清一色「未知」，按时间窗筛也筛不到它们
+    （2026-12-28 界面验收发现）。旧库里已经写死的空值不回填、不拿现在的时间去伪造，界面显示「未知」并注明。
+    """
+    return db.now()
 
 
 # 未送达必带原因：渠道什么都没说（抛了个没有说明的异常、返回空说明）时也不能留空，
@@ -313,6 +319,18 @@ def _claim_resend(row_id: int) -> tuple[bool, object]:
     return claimed, row
 
 
+def _sent_at_of(row_id: int):
+    """这条记录当前的尝试时刻（ISO 或 None）：重投成功后就地刷时间列，回包带上它，前端不必再拉整张列表。
+
+    读不到就给 None（时间列退化成「未知」），不影响重投本身的结果。
+    """
+    try:
+        row = db.one("SELECT sent_at FROM notifications WHERE id = ?", (row_id,))
+    except Exception:       # noqa: BLE001 —— 读时间失败不该让一次已经成功的重投变成异常
+        return None
+    return db.iso(row["sent_at"]) if row is not None else None
+
+
 def _row_message(row) -> dict:
     """把落库的通知还原成一条消息：payload 第一行是标题，剩下的按正文行发。"""
     lines = str(row["payload"] or "").splitlines()
@@ -346,12 +364,12 @@ def resend_failed(row_id: int, transport=None) -> dict:
         status = row["status"]
         if status == "sent":
             return {"ok": False, "status": "sent", "delivered": True, "already": True,
-                    "message": "已送达，无需重发"}
+                    "sent_at": _sent_at_of(row_id), "message": "已送达，无需重发"}
         if status == "sending":
             return {"ok": False, "status": "sending", "delivered": False, "already": False,
-                    "message": "上一次重投还在进行中，请稍候再试"}
+                    "sent_at": _sent_at_of(row_id), "message": "上一次重投还在进行中，请稍候再试"}
         return {"ok": False, "status": status, "delivered": False, "already": False,
-                "message": "这条记录不是发送失败状态，无需重发"}
+                "sent_at": _sent_at_of(row_id), "message": "这条记录不是发送失败状态，无需重发"}
     msg = _row_message(row)
     ch = channel(row["channel"])
     if ch is None:
@@ -370,6 +388,8 @@ def resend_failed(row_id: int, transport=None) -> dict:
         return {"ok": False, "status": "failed", "delivered": False, "already": False, "message": note}
     result["already"] = False
     result["delivered"] = bool(result.get("ok"))
+    # 时间列就地刷新用：deliver/_record 已经把这一行的 sent_at 写成刚才那一刻，这里回读真值
+    result["sent_at"] = _sent_at_of(row["id"])
     _audit("已送达" if result["ok"] else "没发出去", row, str(result.get("message") or ""))
     return result
 
@@ -378,8 +398,9 @@ def history(*, event: str = "", channel_key: str = "", status: str = "", since: 
             until: str = "", limit: int = 200, offset: int = 0) -> list:
     """通知历史（新的在前），可按事件 / 渠道 / 状态 / 时间窗口筛。
 
-    时间列是 sent_at：发送（或尝试发送）的时刻。从没尝试过的记录（待发 / 跳过）没有时间，
-    给了时间窗口就只回有时间的记录——不拿空值去猜它落在哪一段。
+    时间列是 sent_at：这一行被处理（发送 / 尝试发送 / 判定跳过）的时刻，_stamp 对所有状态都写。
+    修复前写入的旧记录（skipped 行）没有时间：给了时间窗口就只回有时间的记录——不拿空值去猜它落在哪一段，
+    面板对它们显示「未知」并注明是旧记录。
     """
     where, params = [], []
     if event == "alerts":
