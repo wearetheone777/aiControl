@@ -698,6 +698,19 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
     CLIENT_VERSION = "v1.3.3"          # 桌面客户端版本头（官方带 v 前缀）
     DAILY_POINTS_FALLBACK = 300        # 免费版每日额度；只在响应没带积分数时兜底
     _AUTH_CODES = ("200001", "200003")
+    # 风控码（与小浣熊开源实现 magpie 插件 index.mjs 同一套口径：:1281-1295 的 200109、:1060-1067 的 200114）：
+    #   200109 = HTTP 429「检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，
+    #            期间不支持提前恢复」—— 账号级临时封，不是限流；照着限流反复重试只会给已标记的账号再记一次异常调用；
+    #   200114 = HTTP 403 平台直接拒绝为这个账号提供服务。
+    # 两者都归 restricted（不当作会话失效去续期、当日不自动重试），平台原文原样留在 message 里。
+    RISK_CODES = ("200109", "200114")
+    RISK_HINTS = {
+        "200109": "账号被平台风控临时限制（非官方客户端访问 / 异常调用），几小时后自动解除，期间不支持提前恢复",
+        "200114": "平台拒绝为该账号提供服务（风控判定非官方客户端），平台侧解除前重试也不会变",
+    }
+    # 每日积分要人工去点的页面（网页端「领取积分」/「资源用量 › 积分明细」；滑块由平台页面自己出，不代答）
+    CLAIM_URL = "https://www.xiaohuanxiong.com/work"
+    CAPTCHA_CODE = "captcha_required"
     # 社区 21 天打卡挑战（2026-winter，2026-12-14 至 2027-01-10）
     COMMUNITY = "https://community.xiaohuanxiong.com"
     COMMUNITY_API = "/api/web/community/v1"
@@ -767,6 +780,13 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
     def _get(self, path: str, headers: dict | None = None):
         return self.send("GET", self.BASE + path, headers or self._headers())
 
+    def _fails(self, error: str, code: str) -> AdapterResult:
+        """读接口失败 → 结果。风控码单独归 restricted：既不是「会话失效」，也不是可重试的普通失败。"""
+        text = str(code or "")
+        if text in self.RISK_CODES:
+            return AdapterResult(result="restricted", code=text, message=error)
+        return AdapterResult(result="failed", code="failed", message=error)
+
     def _sync_from_client(self) -> bool:
         """桌面客户端自己续期了：从它落盘的 auth.json 重读同一账号的 Bearer（只读文件，不刷新网络）。"""
         if not self.auth_file:
@@ -806,6 +826,11 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         code = str(body.get("code") if body.get("code") is not None else "") if body else ""
         biz = str(body.get("biz_code") or "") if body else ""
         message = str(body.get("message") or body.get("msg") or "").strip() if body else ""
+        # 风控码先判：403 带 200114 不能被当成「会话失效」拿去续期重试（200109 带的是 429）
+        if code in self.RISK_CODES:
+            hint = self.RISK_HINTS.get(code, "")
+            return None, (f"办公小浣熊风控限制（{code}）：{hint}；"
+                          f"平台原文：{message or biz or reply.status}"), False, code
         # 真实浏览器里没登录账号、只带访客会话（raccoon_token 的 owner_type=visitors）时：
         # HTTP 404 + code 200512 + biz_code PERMISSION_VISITOR_NO_PERMIT（2026-12-22 本机实测）→ 按未登录处理
         visitor = code == "200512" or biz.startswith("PERMISSION_VISITOR")
@@ -827,7 +852,7 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         if lost:
             return self._lost(error, code or "401")
         if error:
-            return AdapterResult(result="failed", code="failed", message=error)
+            return self._fails(error, code)
         uid = data.get("id") or data.get("user_id") or data.get("uid")
         if uid is None or not str(uid).strip():
             return AdapterResult(result="failed", code="no_uid", message="办公小浣熊用户信息响应缺少 id（上游结构可能变化）")
@@ -915,7 +940,7 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         if lost:
             return self._lost(error, code or "401")
         if error:
-            return AdapterResult(result="failed", code="failed", message=error)
+            return self._fails(error, code)
         value = _num(data.get("available_points"))
         if value is None:
             return AdapterResult(result="failed", code="no_credits",
@@ -956,7 +981,7 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         if lost:
             return self._lost(error, code or "401")
         if error:
-            return AdapterResult(result="failed", code="failed", message=error)
+            return self._fails(error, code)
         new_raw = data.get("new_user_task_states")
         inv_raw = data.get("invitee_task_states")
         invite = data.get("invite")
@@ -1026,7 +1051,7 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
         if lost:
             return None, self._lost(error, code or "401")
         if error:
-            return None, AdapterResult(result="failed", code="failed", message=error)
+            return None, self._fails(error, code)
         raw = data.get("daily_point_claim")
         if not isinstance(raw, dict):
             return None, AdapterResult(result="failed", code="no_daily_claim",
@@ -1070,7 +1095,7 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
             return write_result_unknown("小浣熊每日积分发放", writes=1, detail={"http_status": reply.status},
                                         reason=f"HTTP {reply.status}")
         if error:
-            return AdapterResult(result="failed", code=code or "failed", message=error)
+            return self._fails(error, code)
         granted = data.get("granted") is True
         points = _num(data.get("points"))
         popup = data.get("popup") if isinstance(data.get("popup"), dict) else {}
@@ -1089,10 +1114,15 @@ class XiaoHuanXiongAdapter(SessionQuotaAdapter):
                 detail["status"] = fresh["status"]
                 return self._with_balance(AdapterResult(result="already", message="今日每日积分已领取（幂等）", detail=detail))
             detail["status"] = (fresh or {}).get("status", "claimable")
+            # 滑块场景如实标「需人工（滑块）」而不是失败：阿里云滑块重试一万次也过不了，
+            # 算成失败会让连续失败计数 / 补跑阶梯 / 失败告警围着它空转；也不能静默当成已领。
+            # 走这条结果之前，checkin_service 仍会先经官方客户端点「领取积分」真实发放（不退化）。
+            detail.update(captcha="aliyun_slider", claim_url=self.CLAIM_URL)
             return self._with_balance(AdapterResult(
-                result="failed", code="manual_claim",
-                message="每日积分仍待领取（桌面端发放接口返回 granted=false 且今日状态仍是可领取）："
-                        "网页端领取需要阿里云滑块验证码，请到小浣熊网页端手动领取",
+                result="manual", code=self.CAPTCHA_CODE,
+                message="需人工（滑块）：今日每日积分仍待领取（桌面端发放接口返回 granted=false 且今日状态仍是可领取），"
+                        "网页端领取要过阿里云滑块，请在「资源用量 › 积分明细」点「每日积分领取」，"
+                        f"完成验证后到账：{self.CLAIM_URL}",
                 detail=detail))
         return self._with_balance(AdapterResult(result="ok", gained_points=int(round(points or 0)),
                                                 message=f"签到成功（每日积分 +{(points or 0):g}）", detail=detail))

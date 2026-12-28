@@ -41,6 +41,9 @@ _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after
                "VALUES (?,?,?,?,?,?,?)")
 # 需要人看一眼的结果：面板的失败清单、总览的失败计数都按这个集合算（冷却也在其中，否则"还没到点"的账号会凭空消失）
 PROBLEM_RESULTS = ("failed", "no_session", "no_entry", "device_rejected", "restricted", "channel_blocked", "cooldown")
+# 小浣熊网页端领每日积分要过阿里云滑块：适配器把这个场景标成 manual + 这个码（需人工，不是失败也不进失败清单）
+XHX_CAPTCHA_CODE = "captcha_required"
+XHX_CLAIM_URL = "https://www.xiaohuanxiong.com/work"
 
 
 def get_account(account_id: int, include_trashed: bool = False):
@@ -615,9 +618,12 @@ def _run_checkin(account_id: int) -> dict:
     points_before = int(reported) if points_before_known else local_before
 
     res = adapter.checkin()
-    # 商汤小浣熊：HTTP 发放 granted=false 且今日仍可领取时，改经官方桌面客户端点「领取积分」
-    # （客户端自己完成验证；跨账号由 _client_session 备份/切号/校验/还原）。到账才算签到成功。
-    if a["platform"] == "xiaohuanxiong" and res.result == "failed" and str(res.code or "") == "manual_claim":
+    # 商汤小浣熊：HTTP 发放没到账（granted=false 且今日仍可领取 / 网页端要阿里云滑块）时，先经官方桌面客户端
+    # 点「领取积分」真实发放（客户端自己完成验证；跨账号由 _client_session 备份 / 切号 / 校验 / 还原），到账才算签到成功。
+    # 滑块那个码从 manual_claim 细分成了 captcha_required，这里两种都要认——不能因为把滑块标成「需人工」
+    # 就退化成只提示不代领。
+    if (a["platform"] == "xiaohuanxiong" and res.result in ("failed", "manual")
+            and str(res.code or "") in ("manual_claim", XHX_CAPTCHA_CODE)):
         res = _xhx_desktop_claim(adapter, res, points_before)
     # 商汤豌豆荚：当天点过客户端领取、平台稍后才记账 —— 平台这次回 already 时把这笔到账补进记录，
     # 不能只写「已签 +0」而把余额实际涨的 300 丢掉（2026-12-26 #41）。
@@ -862,8 +868,17 @@ def _xhx_desktop_claim(adapter, res, points_before=None):
     detail["source_label"] = "HTTP 领取失败"
     message = "；".join(x for x in (res.message,
                                     f"自动经桌面客户端领取也没成功：{outcome.get('message') or code}") if x)
-    return AdapterResult(result="failed", code=code, message=message, detail=detail,
-                         retry_after=xhx_desktop.RETRY_SECONDS if code in xhx_desktop.TRANSIENT_CODES else 0)
+    if code in xhx_desktop.TRANSIENT_CODES:
+        return AdapterResult(result="failed", code=code, message=message, detail=detail,
+                             retry_after=xhx_desktop.RETRY_SECONDS)
+    if str(res.code or "") == XHX_CAPTCHA_CODE:
+        # 客户端这条路也没成，剩下的就是网页端那道阿里云滑块：如实标「需人工（滑块）」并给链接。
+        # 不算失败（不进连续失败计数、不排补跑阶梯），也不能当成已领。
+        detail.update(source="manual_captcha", source_label="需人工（滑块）")
+        return AdapterResult(result="manual", code=XHX_CAPTCHA_CODE,
+                             message=f"{message}；剩下的只剩网页端那道阿里云滑块，需人工到 {XHX_CLAIM_URL} 领取",
+                             detail=detail)
+    return AdapterResult(result="failed", code=code, message=message, detail=detail)
 
 
 def _expire_text_ok(text: str) -> bool:

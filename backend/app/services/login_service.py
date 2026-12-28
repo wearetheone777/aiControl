@@ -26,6 +26,7 @@ from ..logins.browser import BrowserCookieFlow
 from ..logins.dumate_qr import DumateQrFlow
 from ..logins.host import HostedCookieFlow, HostedLogin, normalize_cookies
 from ..logins.qoder import QoderLoginFlow
+from ..logins.raccoon import RaccoonLoginFlow
 from ..logins.trae import TraeLoginFlow
 from ..logins.installation import install_id
 from ..logins.workbuddy import WorkBuddyLoginFlow
@@ -147,6 +148,10 @@ def build_flow(platform: str, options: dict | None = None, account_id: int | Non
         machine_id = options.get("machine_id") or local.qoder_machine_id(edition)
         flow = QoderLoginFlow(edition, machine_id=machine_id, open_browser=open_in_app) if in_app else \
             QoderLoginFlow(edition, machine_id=machine_id)
+    elif platform == "xiaohuanxiong":
+        # 浏览器 OAuth 回环（/code/authorize → 127.0.0.1 回调 → login_with_authorization_code 换 token）；
+        # 应用内登录页那边拿不到本机回环，用粘贴 office-raccoon://auth/callback 链接这条路。
+        flow = RaccoonLoginFlow(open_browser=open_in_app) if in_app else RaccoonLoginFlow()
     elif platform == "workbuddy":
         if str(options.get("method") or "") == "qr":
             # 扫码登录是纯 HTTP 流程：二维码直接在面板里显示，不打开浏览器

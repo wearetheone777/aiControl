@@ -235,15 +235,20 @@ PLATFORMS: dict[str, dict] = {
     "xiaohuanxiong": {
         "name": "办公小浣熊", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
         "note": "积分余额与四桶构成（每日 / 每月 / 奖励 / 加油包）+ 每日积分：先读 setting_info 判今日是否到账，"
-                "未到账才 POST desktop/v1/login/points/grant（客户端登录发放那条路，幂等）；"
-                "网页端每日签到（points/v2/daily-claim）要阿里云滑块验证码，不代领、不绕过；"
+                "未到账才 POST desktop/v1/login/points/grant（客户端登录发放那条路，幂等；没到账再经官方桌面客户端点「领取积分」）；"
+                "登录主路是本机浏览器 OAuth 回环（/code/authorize → 127.0.0.1 回调 → 换 token），"
+                "Cookie（raccoon_token）降为兜底：客户端 / 浏览器里那份会话仍可手动更新或从桌面端导入；"
+                "网页端每日签到（points/v2/daily-claim）要阿里云滑块验证码，不代领、不绕过，遇到如实标「需人工（滑块）」并给领取链接；"
                 "另有社区 21 天打卡挑战（community 2026-winter）「社区打卡」动作：同意规则 / 读日历 / 补签 / 领累计奖励 / 转盘，"
                 "每日打卡本身由桌面端用当日案例完成首轮生成触发（适配器给出唤起链接，不伪造进度）；"
                 "失效请重新登录 office.xiaohuanxiong.com 后更新 Cookie（含 raccoon_token）；"
                 "可从本机商汤小浣熊桌面客户端导入登录态（~/.office-raccoon/agent/config/auth.json）",
         "local_import": True,
+        "login": {"kind": "oauth",
+                  "hint": "打开商汤小浣熊授权页，登录并确认授权后页面自动跳回本机完成登录"
+                          "（浏览器没自动跳回时，把 office-raccoon://auth/callback?code=… 链接粘回面板）。"},
         "fields": [
-            {"key": "cookie", "label": "Cookie（office.xiaohuanxiong.com 的登录会话，含 raccoon_token）", "secret": True,
+            {"key": "cookie", "label": "Cookie（兜底：office.xiaohuanxiong.com 的登录会话，含 raccoon_token）", "secret": True,
              "required": True, "wide": True},
         ],
     },

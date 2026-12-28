@@ -190,7 +190,7 @@ def test_run_account_daily_points_manual_when_grant_false_still_claimable(monkey
     row = db.one("SELECT * FROM xhx_task_records WHERE account_id = ? AND task_key = 'daily_points'", (aid,))
     assert (row["status"], row["points"]) == ("manual", 0)
     assert "滑块" in row["message"] and "网页端" in row["message"]
-    assert items == [items[0]] and items[0]["code"] == "manual_claim"
+    assert items == [items[0]] and items[0]["code"] == "captcha_required"    # 滑块待领取：需人工，不是失败
     # 只跑了指定的那一项，其他项没有记录
     assert db.scalar("SELECT COUNT(*) FROM xhx_task_records WHERE account_id = ?", (aid,)) == 1
 
@@ -358,7 +358,8 @@ def test_run_account_daily_points_desktop_failure_stays_manual(monkeypatch):
     row = db.one("SELECT * FROM xhx_task_records WHERE account_id = ? AND task_key = 'daily_points'", (aid,))
     assert (row["status"], row["points"]) == ("manual", 0)
     assert "自动经桌面客户端领取也没成功" in row["message"] and _NO_DESKTOP in row["message"]
-    assert items[0]["result"] == "failed" and items[0]["code"] == "manual_claim"
+    # 客户端那条也没成、剩下的只有网页端滑块：结果记需人工（manual），不记失败
+    assert items[0]["result"] == "manual" and items[0]["code"] == "captcha_required"
 
 
 def test_community_daily_auto_via_desktop_client(monkeypatch):

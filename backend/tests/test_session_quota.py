@@ -409,14 +409,18 @@ def test_xiaohuanxiong_checkin_grant_is_idempotent_when_state_now_claimed():
 
 def test_xiaohuanxiong_checkin_grant_false_but_still_claimable_is_manual():
     """真实账号 #41（2026-12-24）：grant 回 granted=false 但状态仍是 claimable、余额没变 → 不能误报已签，
-    如实 failed/manual_claim，提示网页端滑块领取。"""
+    如实标「需人工（滑块）」并给领取链接。
+
+    2026-12-29 口径：这条原来判 failed/manual_claim，等于把「只剩人去过滑块」算成失败（连续失败计数 /
+    补跑阶梯 / 失败告警都围着它空转）。改成 manual + captcha_required；checkin_service 仍会先经官方客户端
+    点「领取积分」真实发放，改的只是最后的归类，不是领取路径。"""
     fake = Fake({XHX_SET: [(200, _xhx_setting("claimable"))],
                  XHX_GRANT: [(200, {"code": 0, "data": {"granted": False, "popup": None}})],
                  XHX_BAL: [(200, XHX_BAL_OK)]})
     res = make("xiaohuanxiong", fake, cookie="raccoon_token=x").checkin()
-    assert (res.result, res.code) == ("failed", "manual_claim")
+    assert (res.result, res.code) == ("manual", "captcha_required")     # 需人工，不是失败
     assert res.detail["granted"] is False and res.detail["daily_points"] == 300
-    assert "滑块" in res.message and "网页端" in res.message
+    assert "需人工（滑块）" in res.message and "网页端" in res.message and res.detail["claim_url"].startswith("https://")
     assert fake.paths() == [XHX_SET[1], XHX_GRANT[1], XHX_SET[1], XHX_BAL[1], XHX_BILLS[1]]
 
 

@@ -64,7 +64,9 @@ OUTCOMES = (OUTCOME_SUCCEEDED, OUTCOME_PARTIAL, OUTCOME_FAILED)
 # 需人工：重试一万次也一样，只有本人能解开（重新登录 / 换掉客户端里登录的账号 / 更新凭据）
 HUMAN_RESULTS = ("no_session",)
 HUMAN_CODES = ("no_credential", "client_account_mismatch", "client_account_missing",
-               "client_account_menu", "client_switch_failed", "revoked", "expired")
+               "client_account_menu", "client_switch_failed", "revoked", "expired",
+               # 平台要过滑块 / 图形验证才能领：只有本人能过，重试不会变
+               "captcha_required")
 
 
 def outcome_of(result: str | None, code: str = "") -> str:

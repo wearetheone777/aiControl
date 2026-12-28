@@ -142,7 +142,8 @@ def _daily_points_view(res) -> tuple[str, int, str, str]:
         return "skipped", 0, res.message, res.code
     if res.result == "dry_run":
         return "skipped", 0, res.message, res.code
-    if res.code == "manual_claim":
+    if str(res.code or "") in ("manual_claim", "captcha_required"):
+        # 滑块待领取（captcha_required）同样是「需人工」，下面客户端领取那一步照旧会先跑
         return "manual", 0, res.message, res.code
     return "failed", 0, res.message, res.code
 
@@ -205,7 +206,7 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             res = adapter.checkin()
             _after(a, res)
             status, points, message, code = _daily_points_view(res)
-            need_desktop_claim = status == "manual" and code == "manual_claim"
+            need_desktop_claim = status == "manual" and str(code or "") in ("manual_claim", "captcha_required")
             daily_pending = {"res": res, "status": status, "points": points, "message": message, "code": code,
                              "started": started, "points_before": points_before, "before_detail": before_detail}
 
@@ -310,7 +311,10 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
                     points_after = points_before
             finished = db.now()
             _save_record(account_id, today, "daily_points", status, points=points, message=message, detail=detail)
-            result = "ok" if status == "done" else ("inactive" if status == "skipped" else "failed")
+            # 需人工（滑块待领取）记 manual：不是失败，也不算已领。以前这里一律落 failed，
+            # 「只剩人去过滑块」就被算进连续失败与失败告警（2026-12-29 口径）。
+            result = ("ok" if status == "done" else
+                      ("inactive" if status == "skipped" else (MANUAL if status == "manual" else "failed")))
             items.append(_item("daily_points", result, message, points=gained, code=code,
                                retry_after=retry_after,
                                detail={"status": status, "daily_points": points,
