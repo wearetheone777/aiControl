@@ -17,7 +17,7 @@ import re
 import secrets
 import time
 from datetime import datetime, timezone
-from urllib.parse import parse_qsl, quote, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -165,6 +165,140 @@ def is_near_expiry(cred: dict, lead_seconds: int = REFRESH_LEAD_SECONDS) -> bool
     if ts is None:
         return False
     return ts - time.time() <= lead_seconds
+
+
+# ---- 首授权：授权码 + PKCE + DPoP（本机回环收回调）----------------------------------
+#
+# 参数事实来自 magpie 的 @magpie-community/opencode-codearts-auth（index.mjs）：
+#   * 授权页 `https://codearts.huaweicloud.com/portal/authorize`（:80 portal，:1002-1007 的参数表）
+#   * 回调路径 `/oauth/callback`（:182）、回环端口 >= 10000（:195）、OAuth 客户端 `codearts-agent`（:181）
+#   * 授权页要 theme / locale / uri_scheme / client_id / port / code_challenge / ticket_id /
+#     plugin-name / plugin-version（:1001-1008），`code_challenge_method` 它自己的写法是`SHA-256`
+#   * PKCE：48 字节随机 verifier，S256 challenge（:511-515）
+#   * DPoP：ES256(P-256) 证明，htm/htu/jti/iat（:518-525 生成密钥，:802-813 POST 时带 DPoP 头）
+# 两家平台共用这条链路：授权页和 STS 认的都是 `codearts-agent` 这一个客户端（:940-948 两家都走
+# exchangeAuthorizationCode），所以新凭据把 oauth_client 一起写进去，续期照它走，不再各猜一个。
+
+AUTH_PORTAL = "https://codearts.huaweicloud.com/portal"
+AUTH_PATH = "/authorize"
+CALLBACK_PATH = "/oauth/callback"
+MIN_CALLBACK_PORT = 10000
+MAX_CALLBACK_PORT = 65535
+# 授权页按这张表校验收到的调用方；值抄自 magpie index.mjs:184-187（是华为真 IDE 扩展的身份）
+LOGIN_PLUGIN_NAME = "snap_AIIDE"
+LOGIN_PLUGIN_VERSION = "5.2.0"
+OAUTH_THEME = "2"
+OAUTH_LOCALE = "zh-cn"
+# 授权码一次性、约 5 分钟有效（只在报错文案里说明，不用它判时效）
+AUTH_CODE_TTL_HINT = "5 分钟"
+
+
+def generate_pkce_pair() -> tuple[str, str]:
+    """PKCE：48 字节随机 verifier（base64url，64 字符）+ 它的 SHA-256 challenge（base64url，无填充）。"""
+    verifier = _b64url(secrets.token_bytes(48))
+    return verifier, _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+
+
+def generate_dpop_key() -> dict:
+    """新的 ES256（P-256）DPoP 私钥 JWK；随凭据一起保存，续期时用同一把钥匙签。"""
+    numbers = ec.generate_private_key(ec.SECP256R1()).private_numbers()
+    pub = numbers.public_numbers
+    return {"kty": "EC", "crv": "P-256",
+            "x": _b64url(pub.x.to_bytes(32, "big")), "y": _b64url(pub.y.to_bytes(32, "big")),
+            "d": _b64url(numbers.private_value.to_bytes(32, "big"))}
+
+
+def build_authorize_url(*, client_id: str, port: int, code_challenge: str, state: str,
+                        ticket_id: str = "", locale: str = OAUTH_LOCALE) -> str:
+    """浏览器的授权页地址（参数与真 IDE 一致）。`code_challenge_method` 用华为云自己的写法 SHA-256。"""
+    query = [
+        ("theme", OAUTH_THEME), ("locale", locale),
+        ("uri_scheme", client_id), ("client_id", client_id), ("port", str(port)),
+        ("code_challenge", code_challenge), ("code_challenge_method", "SHA-256"),
+        ("ticket_id", ticket_id or secrets.token_hex(32)),
+        ("plugin-name", LOGIN_PLUGIN_NAME), ("plugin-version", LOGIN_PLUGIN_VERSION),
+        ("state", state),
+    ]
+    return f"{AUTH_PORTAL}{AUTH_PATH}?" + urlencode(query)
+
+
+def callback_url(port: int) -> str:
+    return f"http://127.0.0.1:{int(port)}{CALLBACK_PATH}"
+
+
+def parse_callback(raw_url: str) -> dict:
+    """回调地址（浏览器跳回来的，或用户从地址栏粘回来的）→ 各字段；认不出的字段给空串。"""
+    parts = urlsplit(str(raw_url or "").strip())
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    return {"path": parts.path or "",
+            "code": (query.get("code") or "").strip(),
+            "state": (query.get("state") or "").strip(),
+            "error": (query.get("error") or "").strip(),
+            "error_description": (query.get("error_description") or "").strip()}
+
+
+def _creds_of(reply, prefix: str) -> dict:
+    """STS 的答复 → 凭据片段；不是 2xx 或缺 credentials 就按 prefix 报错。"""
+    status = getattr(reply, "status", 0)
+    body = getattr(reply, "body", None)
+    text = getattr(reply, "text", "") or ""
+    data = body if isinstance(body, dict) else {}
+    creds = data.get("credentials") if isinstance(data.get("credentials"), dict) else None
+    if not (200 <= int(status or 0) < 300) or not creds:
+        # invalid_grant / 已经花掉的令牌是终态；其余（DPoP 被拒、临时 5xx）还能重试
+        permanent = data.get("error") == "invalid_grant" or bool(_DEAD_REFRESH_RE.search(f"{status} {text[:400]}"))
+        raise RefreshError(f"{prefix}（HTTP {status}）：{text[:200] or '无响应内容'}", permanent=permanent)
+    return {
+        "access_key_id": creds.get("access_key_id") or creds.get("accessKeyId") or "",
+        "secret_access_key": creds.get("secret_access_key") or creds.get("secretAccessKey") or "",
+        "security_token": creds.get("security_token") or creds.get("securityToken") or "",
+        "expires_at": iso_utc(creds.get("expiration") or creds.get("expires_at")),
+        "refresh_token": data.get("refresh_token") or "",
+    }
+
+
+def exchange_authorization_code(http, *, code: str, code_verifier: str, client_id: str, callback: str,
+                               dpop_private_key_jwk: dict | None = None) -> dict:
+    """授权码换 STS 临时凭据（PKCE + DPoP）。失败抛 RefreshError：授权码只能用一次，只能重新授权。
+
+    http 需提供 request(method, url, headers, form=...)；`callback` 必须与授权时那个回环地址逐字一致。
+    """
+    grant = str(code or "").strip()
+    if not grant:
+        raise RefreshError("回调里没有授权码", permanent=True)
+    if not dpop_private_key_jwk:
+        raise RefreshError("缺少 DPoP 私钥（dpop_private_key_jwk）", permanent=True)
+    try:
+        proof = dpop_jws(dpop_private_key_jwk, "POST", STS_TOKEN_ENDPOINT)
+    except RefreshError:
+        raise
+    except Exception as e:
+        raise RefreshError(f"DPoP 签名失败：{type(e).__name__}: {e}", permanent=True) from None
+    form = {"grant_type": "authorization_code", "code": grant, "client_id": client_id,
+            "redirect_uri": callback, "code_verifier": code_verifier}
+    try:
+        reply = http.request("POST", STS_TOKEN_ENDPOINT,
+                             {"DPoP": proof, "Content-Type": "application/x-www-form-urlencoded"},
+                             form=form)
+    except Exception as e:
+        raise RefreshError(f"STS 请求失败（网络）：{type(e).__name__}: {e}", permanent=False) from None
+    return _creds_of(reply, f"华为云 STS 拒绝了授权码（授权码只能用一次且 {AUTH_CODE_TTL_HINT}内有效）")
+
+
+def oauth_credential(*, token: dict, code_verifier: str, dpop_private_key_jwk: dict, client_id: str) -> dict:
+    """首授权拿到的整套凭据（写进账号的形状）：STS 三件套 + 到期时间 + refresh_token
+    + 续期要用的 PKCE verifier / DPoP 私钥 / 签发它的 OAuth 客户端。"""
+    return {
+        "mode": "cloud",                      # 显式云端：OfficeAce 的本地只读凭据绝不能被当成这条
+        "ak": token.get("access_key_id", ""),
+        "sk": token.get("secret_access_key", ""),
+        "security_token": token.get("security_token", ""),
+        "expires_at": token.get("expires_at") or "",
+        "refresh_token": token.get("refresh_token", ""),
+        "code_verifier": code_verifier,
+        "dpop_private_key_jwk": dpop_private_key_jwk,
+        "oauth_client": client_id,
+    }
 
 
 # ---- OfficeAce V11-HMAC-SHA256 ----

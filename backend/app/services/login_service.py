@@ -24,6 +24,7 @@ from ..logins import manager
 from ..logins.base import OK, PENDING, LoginError
 from ..logins.browser import BrowserCookieFlow
 from ..logins.dumate_qr import DumateQrFlow
+from ..logins.huawei import HuaweiCloudLoginFlow
 from ..logins.host import HostedCookieFlow, HostedLogin, normalize_cookies
 from ..logins.qoder import QoderLoginFlow
 from ..logins.raccoon import RaccoonLoginFlow
@@ -143,6 +144,9 @@ def build_flow(platform: str, options: dict | None = None, account_id: int | Non
         want = {"sessionid": "doubao.com"}
         flow = HostedCookieFlow(DOUBAO_URL, want, _doubao_credential) if in_app else \
             BrowserCookieFlow(DOUBAO_URL, _profile_dir(platform, alias, account_id), want, _doubao_credential)
+    elif platform in ("codearts", "officeace"):
+        # 华为云授权码 + PKCE + DPoP：本机回环收回调，一次拿到整套凭据（两家只差 provider 参数）
+        flow = HuaweiCloudLoginFlow(platform, open_browser=open_in_app)
     elif platform == "qoder":
         # 设备号优先用本机客户端自己的；没有就用这份安装的固定标识
         machine_id = options.get("machine_id") or local.qoder_machine_id(edition)

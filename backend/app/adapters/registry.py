@@ -256,11 +256,14 @@ PLATFORMS: dict[str, dict] = {
         "name": "OfficeAce", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
         "note": "华为云 OfficeAce 每日签到（+50「每日签到有礼」）与订阅积分（总额 / 已用 / 剩余 + 赠送积分包与到期日）；"
                 "凭据是华为云 OAuth 临时凭据（与 CodeArts 同一个 IAM 账号，refresh_token 一次性轮换，自动续期）。"
-                "旧的本地只读凭据（oc_sid，从桌面端 ~/.office-claw/session.cookie 导入）仍可查积分，但没有签到",
+                "推荐用「浏览器登录」走华为云授权（授权码 + PKCE + DPoP，本机回环收回调，一次拿齐 AK / SK / "
+                "security_token / refresh_token）；下表手填 AK / SK 兼容旧账号。"
+                "旧的本地只读凭据（oc_sid）只留给既有账号，新建账号不再提供，也没有签到",
+        "login": {"kind": "oauth",
+                  "hint": "「浏览器登录」= 华为云授权页授权码登录（PKCE + DPoP，本机 127.0.0.1 回环收回调）：一次拿到整套凭据并自动续期，"
+                          "推荐新建账号用它；下面手填 AK / SK 仍可用，适合已经有临时凭据的旧账号（security_token 过期要自己换）"},
         "local_import": True,
         "fields": [
-            {"key": "cookie", "label": "Cookie（OfficeAce 本地会话 oc_sid=…，仅只读）", "secret": True,
-             "required": False, "wide": True},
             {"key": "ak", "label": "Access Key（AK，华为云 OAuth 临时凭据）", "secret": True},
             {"key": "sk", "label": "Secret Key（SK）", "secret": True},
             {"key": "security_token", "label": "security_token", "secret": True},
@@ -292,7 +295,12 @@ PLATFORMS: dict[str, dict] = {
     # ---- C：要走 CDP / GUI 通道，或只读 ----
     "codearts": {
         "name": "CodeArts", "verified": True, "tier": "A", "channel": "http", "editions": _CN_ONLY,
-        "note": "华为云码道（国内站）每日签到与积分统计：AK/SK 签名 HTTP 接口；也可走客户端通道",
+        "note": "华为云码道（国内站）每日签到与积分统计：AK/SK 签名 HTTP 接口；也可走客户端通道。"
+                "推荐用「浏览器登录」走华为云授权（授权码 + PKCE + DPoP，本机回环收回调，一次拿齐 AK / SK / "
+                "security_token / refresh_token，之后自动续期）；下表手填 AK / SK 兼容旧账号",
+        "login": {"kind": "oauth",
+                  "hint": "「浏览器登录」= 华为云授权页授权码登录（PKCE + DPoP，本机 127.0.0.1 回环收回调）：一次拿到整套凭据并自动续期，"
+                          "推荐新建账号用它；下面手填 AK / SK 仍可用，适合已经有临时凭据的旧账号（security_token 过期要自己换）"},
         "fields": [
             {"key": "ak", "label": "Access Key（AK）", "secret": True, "required": True},
             {"key": "sk", "label": "Secret Key（SK）", "secret": True, "required": True},

@@ -107,6 +107,8 @@ a = Analysis(
         "app.services.session_source", "app.services.session_writers", "app.services.process_lock",
         "app.logins.base", "app.logins.manager", "app.logins.installation", "app.logins.trae",
         "app.logins.qoder", "app.logins.workbuddy", "app.logins.cdp", "app.logins.browser", "app.logins.host",
+        # 华为云授权码登录（CodeArts / OfficeAce 共用的回环首授权）
+        "app.logins.huawei",
         # APScheduler / uvicorn 按字符串动态导入，显式列出防漏
         # （3.11 起 executors/default.py 并入了 base.py，旧名字会让打包多一条"找不到"的告警）
         "apscheduler.triggers.cron", "apscheduler.triggers.date", "apscheduler.jobstores.memory",
