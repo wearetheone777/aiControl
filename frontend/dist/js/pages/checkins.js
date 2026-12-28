@@ -283,6 +283,7 @@ function ckStatCard(label, ico, tone, value, sub, danger) {
 function ckStats(s) {
   return `<div class="ck-stats">
     ${ckStatCard('覆盖账号', 'users', '', ckN(s.accounts_total), `参与 ${ckN(s.participated)} 个账号`)}
+    ${ckRateCard(s)}
     ${ckStatCard('签到成功', 'check', 'ok', ckN(s.success), '成功账号数')}
     ${ckStatCard('已签', 'tasks', '', ckN(s.already), '此前已签到')}
     ${ckStatCard('未成功', 'alert', s.failed ? 'warn' : '', ckN(s.failed), '失败 / 限流 / 失效', s.failed > 0)}
@@ -291,6 +292,358 @@ function ckStats(s) {
     ${ckStatCard('签到得分', 'coins', 'accent', ckSigned(s.gained_points), '签到记录合计')}
     ${ckStatCard('账本净增', 'coins', '', ckSigned(s.ledger_points), '积分流水净变化')}
   </div>`;
+}
+
+// ---- 签到质量区（2026-12-28）：GET /api/checkins/quality —— 近 7 / 14 / 30 天按平台聚合
+//
+// 这一块回答的是「这个平台最近稳不稳、比上期好了还是差了」，签到页原有的 8 张概览卡只回答「这一天」。
+// 口径与后端 services/checkin_quality.py 同源，前端不另算一套：
+//   · 成功 = ok + already（签上了 / 此前已签），分母 = 可判定记录的条数（成功 + 已签 + 未成功）；
+//   · 无活动（inactive / unsupported / no_entry）与「未签到」都不进分母，所以不能用「覆盖账号」当分母；
+//   · 样本为 0 → 后端给 success_rate = null + no_data，这里一律写「未知」并注明无数据，绝不写 0%；
+//   · 未知值不参与合计：合计行取后端 summary（按记录数加权），没有样本的平台自然不进分母；
+//   · generated_at 是时刻 → fmtRel（悬停看 fmtDT）；window.from / to 是日历日 → fmtDate，
+//     拿 fmtRel 解析 'YYYY-MM-DD' 会按 UTC 零点算，显示成「1 天前」那种假时效；
+//   · 切换窗口只重画 #ckq-body，不整页 render（页面其它部分不闪、筛选与日期都保留）。
+const CKQ_DAYS = [7, 14, 30];
+const CKQ_DEFAULT_DAYS = 7;
+const CKQ_CACHE_MS = 10000;
+// 失败分类顺序固定（后端 failure_kinds 的四个 key）；后端以后新增的分类并进「未知」一档，不静默丢掉
+const CKQ_KINDS = ['temporary', 'terminal', 'relogin', 'unknown'];
+// 分类的中文兜底：正式词条在 i18n.js（ckq_kind_*），这里只在 i18n 没加载时用
+const CKQ_KIND_FALLBACK = { temporary: '临时', terminal: '终态', relogin: '需重登', unknown: '未知' };
+let _ckqDays = CKQ_DEFAULT_DAYS;
+let _ckqCache = new Map();     // days -> { at, data }
+let _ckqData = null;           // 最近一次成功取到的报表
+let _ckqError = '';            // 读取失败的原因（显示在区块里，不把整页打挂）
+let _ckqOpen = '';             // 展开失败明细的平台 key（同一时间只展开一行）
+let _ckqSeq = 0;               // 连点窗口按钮时只认最后一次请求
+
+function ckqDayKey(days) {
+  const n = Number(days);
+  return CKQ_DAYS.indexOf(n) >= 0 ? n : CKQ_DEFAULT_DAYS;
+}
+// 词条：中文原文在 i18n.js，页面只传 code 与参数；没登记的 code 给空串 → 回落整句模板（英文界面照样能整段翻）
+function ckqText(code, fallback, params) {
+  const hit = aicText(code, params);
+  return hit || (fallback ? fillTpl(fallback, params) : '');
+}
+function ckqKindLabel(kind) {
+  const key = String(kind || '');
+  return ckqText('ckq_kind_' + key, CKQ_KIND_FALLBACK[key] || unknownText());
+}
+function ckqDaysText(days) {
+  return ckqText('ckq_days', '{n} 天', { n: days });
+}
+
+// 成功率：只有「分母 > 0 且后端给了数值」才算已知——no_data / null / 空串一律未知，绝不当 0%
+function ckqRate(p) {
+  const d = p || {};
+  const total = Number(d.attempt_records);
+  const rate = d.success_rate;
+  if (d.no_data === true || !Number.isFinite(total) || total <= 0) return null;
+  if (rate === null || rate === undefined || rate === '' || !Number.isFinite(Number(rate))) return null;
+  return { pct: Number(rate) * 100, signed: Number(d.signed) || 0, total };
+}
+
+// 与上周期对比：本期没样本 / 上期没样本都是「未知」，不写「持平 0」
+function ckqDelta(p) {
+  const d = p || {};
+  const cur = ckqRate(d);
+  if (!cur) return { known: false, tone: 'muted', text: ckqText('ckq_delta_no_sample', '未知（本期无样本）') };
+  const prev = d.previous_success_rate;
+  const prevTotal = Number((d.previous || {}).attempt_records) || 0;
+  const prevKnown = prev !== null && prev !== undefined && prev !== ''
+    && Number.isFinite(Number(prev)) && prevTotal > 0;
+  if (!prevKnown) return { known: false, tone: 'muted', text: ckqText('ckq_delta_no_previous', '未知（无上期数据）') };
+  const raw = d.success_rate_delta === null || d.success_rate_delta === undefined
+    ? cur.pct / 100 - Number(prev) : Number(d.success_rate_delta);
+  if (!Number.isFinite(Number(raw))) {
+    return { known: false, tone: 'muted', text: ckqText('ckq_delta_no_previous', '未知（无上期数据）') };
+  }
+  const pts = Math.round(Number(raw) * 1000) / 10;      // 百分点，保留 1 位
+  if (!pts) return { known: true, tone: 'muted', text: ckqText('ckq_delta_flat', '持平') };
+  const delta = (pts > 0 ? '+' : '-') + Math.abs(pts).toFixed(1);      // 固定 1 位：-6 与 +5.1 不会一个整数一个小数
+  return { known: true, tone: pts > 0 ? 'pos' : 'neg', pts,
+           text: ckqText('ckq_delta_value', '较上期 {delta} 个百分点', { delta }) };
+}
+
+// 耗时：没样本 → 未知（不当作 0 毫秒）；单位跟着量级走，超过 1 秒按秒保留 1 位小数
+function ckqDur(ms) {
+  if (ms === null || ms === undefined || ms === '') return '';
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return '';
+  if (n < 1000) return ckqText('ckq_ms', '{n} 毫秒', { n: Math.round(n) });
+  return ckqText('ckq_sec', '{n} 秒', { n: String(Math.round(n / 100) / 10) });
+}
+function ckqUnknownSpan(role, note) {
+  return `<span class="ckq-unknown" data-role="${role}" data-known="0">${esc(unknownText())}</span>`
+    + (note ? `<small class="muted"> ${esc(note)}</small>` : '');
+}
+function ckqRateCell(p) {
+  const r = ckqRate(p);
+  if (!r) return ckqUnknownSpan('ckq-rate', ckqText('ckq_rate_no_data', '无数据'));
+  const detail = ckqText('ckq_rate_detail', '{signed}/{total} 次成功',
+    { signed: ckN(r.signed), total: ckN(r.total) });
+  return `<span data-role="ckq-rate" data-known="1"><b>${esc(fmtPct(r.pct, 1, unknownText()))}</b>`
+    + `<small class="muted"> ${esc(detail)}</small></span>`;
+}
+function ckqDurationCell(p) {
+  const d = (p || {}).duration || {};
+  const avg = d.available === true ? d.avg_ms : null;
+  if (avg === null || avg === undefined) {
+    return ckqUnknownSpan('ckq-duration', ckqText('ckq_dur_no_sample', '无耗时样本'));
+  }
+  const missing = Number(d.missing) || 0;
+  return `<span data-role="ckq-duration" data-known="1"><b>${esc(ckqDur(avg))}</b>`
+    + `<small class="muted"> P95 ${esc(ckqDur(d.p95_ms))}</small>`
+    + (missing
+      ? `<small class="muted ckq-note" title="${esc(ckqText('ckq_dur_missing', '{n} 条记录没有可用的起止时间，未计入平均耗时与 P95', { n: missing }))}">`
+        + `${esc(ckqText('ckq_dur_missing_short', '{n} 条缺时刻', { n: missing }))}</small>`
+      : '')
+    + `</span>`;
+}
+function ckqRetryCell(p) {
+  const d = p || {};
+  const r = d.retried || {};
+  if (r.no_data === true || r.ratio === null || r.ratio === undefined) {
+    return ckqUnknownSpan('ckq-retry', ckqText('ckq_retry_no_record', '无签到记录'));
+  }
+  const done = Number(r.records) || 0;
+  const total = Number(d.records) || 0;
+  const max = Number(r.max_attempts) || 0;
+  return `<span data-role="ckq-retry"><b>${esc(fmtPct(Number(r.ratio) * 100, 1, unknownText()))}</b>`
+    + `<small class="muted"> ${esc(ckqText('ckq_retry_detail', '{done}/{total} 条重试过', { done: ckN(done), total: ckN(total) }))}</small>`
+    + (max > 1 ? `<small class="muted"> ${esc(ckqText('ckq_retry_max', '最多 {n} 次', { n: ckN(max) }))}</small>` : '')
+    + `</span>`;
+}
+function ckqDeltaCell(p) {
+  const d = ckqDelta(p);
+  const tag = d.known ? `<span class="ckq-delta ${d.tone}" data-role="ckq-delta" data-known="1">`
+    : `<span class="ckq-delta muted" data-role="ckq-delta" data-known="0">`;
+  return tag + esc(d.text) + '</span>';
+}
+
+// 失败分类：后端以后新增的 key 并进「未知」一档（附在 extra 里，悬停能看出是哪些），不静默丢掉
+function ckqKinds(p) {
+  const raw = (p || {}).failure_kinds || {};
+  const rows = CKQ_KINDS.map(key => ({ key, label: ckqKindLabel(key), count: Number(raw[key]) || 0, extra: [] }));
+  const extraKeys = Object.keys(raw).filter(key => CKQ_KINDS.indexOf(key) < 0 && Number(raw[key]) > 0);
+  if (extraKeys.length) {
+    const bucket = rows[rows.length - 1];                     // unknown
+    bucket.count += extraKeys.reduce((sum, key) => sum + (Number(raw[key]) || 0), 0);
+    bucket.extra = extraKeys;
+  }
+  return rows.filter(row => row.count > 0);
+}
+function ckqFailText(rows) {
+  return rows.length
+    ? rows.map(row => `${row.label} ${ckN(row.count)}`).join(' · ')
+    : ckqText('ckq_fail_none', '没有失败');
+}
+function ckqFailBar(rows, total) {
+  if (!rows.length) return '';
+  const all = total > 0 ? total : 1;
+  return '<span class="ckq-bar" aria-hidden="true">' + rows.map(row =>
+    `<i class="ckq-seg ckq-seg-${esc(row.key)}" style="width:${Math.round(row.count / all * 1000) / 10}%"></i>`).join('') + '</span>';
+}
+// 悬停明细：每类「名字 次数 占比」，按「 · 」分段——i18n 的整句翻译会逐段翻，英文界面下也读得出来
+function ckqFailHover(rows, total) {
+  const all = total > 0 ? total : 0;
+  return rows.map(row => `${row.label} ${ckN(row.count)} ${fmtPct(all ? row.count / all * 100 : 0, 1, unknownText())}`).join(' · ');
+}
+function ckqFailCell(p, key) {
+  const d = p || {};
+  const rows = ckqKinds(d);
+  const total = Number(d.failure_total) || rows.reduce((sum, row) => sum + row.count, 0);
+  if (!rows.length) {
+    const empty = (Number(d.records) || 0) > 0
+      ? ckqText('ckq_fail_none', '没有失败')
+      : ckqText('ckq_rate_no_data', '无数据');
+    return `<span class="ckq-fail-empty muted" data-role="ckq-fail">${esc(empty)}</span>`;
+  }
+  const open = key !== null && key !== undefined && _ckqOpen === key;
+  const toggle = (key === null || key === undefined) ? ''
+    : `<button type="button" class="btn sm ghost ckq-toggle" data-ckq-act="fail" data-arg="${esc(key)}"`
+      + ` aria-expanded="${open}">${esc(open ? ckqText('ckq_fail_hide', '收起明细') : ckqText('ckq_fail_show', '失败明细'))}</button>`;
+  return `<div class="ckq-fail" data-role="ckq-fail" title="${esc(ckqFailHover(rows, total))}">`
+    + ckqFailBar(rows, total)
+    + `<span class="ckq-fail-text">${esc(ckqFailText(rows))}</span>${toggle}</div>`;
+}
+// 展开后的失败明细：每类的次数与占失败的比例 + 未知结果码 / 无活动两条口径说明
+function ckqFailDetail(p) {
+  const d = p || {};
+  const rows = ckqKinds(d);
+  const total = Number(d.failure_total) || rows.reduce((sum, row) => sum + row.count, 0);
+  // 后端以后新增的分类 key 不写进可见文字（英文界面会中英混排），只放进 title 供排障时悬停查看
+  const lines = rows.map(row => `<div class="ckq-detail-line" data-kind="${esc(row.key)}">`
+    + `<span class="ckq-kind ckq-kind-${esc(row.key)}"${row.extra && row.extra.length ? ` title="${esc(row.extra.join(' / '))}"` : ''}>${esc(row.label)}</span>`
+    + `<b>${ckN(row.count)}</b>`
+    + `<small class="muted">${esc(fmtPct(total ? row.count / total * 100 : 0, 1, unknownText()))}</small>`
+    + `</div>`).join('');
+  const extras = [];
+  const unknownResult = Number(d.unknown_result) || 0;
+  const noActivity = Number(d.no_activity) || 0;
+  if (unknownResult) {
+    extras.push(ckqText('ckq_unknown_result', '{n} 条结果码不认识，按未成功计入分母', { n: ckN(unknownResult) }));
+  }
+  if (noActivity) {
+    extras.push(ckqText('ckq_no_activity', '{n} 条无活动记录不进成功率分母', { n: ckN(noActivity) }));
+  }
+  return `<div class="ckq-detail" data-role="ckq-fail-detail">`
+    + `<div class="ckq-detail-title">${esc(ckqText('ckq_fail_total', '失败共 {n} 条', { n: ckN(total) }))}</div>`
+    + `<div class="ckq-detail-lines">${lines || `<span class="muted">${esc(ckqText('ckq_fail_none', '没有失败'))}</span>`}</div>`
+    + (extras.length ? `<div class="ckq-detail-extra">${extras.map(x => `<span class="hint">${esc(x)}</span>`).join('')}</div>` : '')
+    + `</div>`;
+}
+
+function ckqPlatformName(p) {
+  return String((p || {}).platform_name || '') || ckqText('ckq_platform_unknown', '未知平台');
+}
+function ckqRow(p, nowMs) {
+  const d = p || {};
+  const platform = String(d.platform || '');
+  const key = platform || '__unknown';
+  const open = _ckqOpen === key;
+  const accounts = Number(d.accounts) || 0;
+  return `<tr class="ckq-row${open ? ' ckq-row-open' : ''}" data-role="ckq-row" data-platform="${esc(key)}">`
+    + `<td><div class="ckq-pf"><b>${esc(ckqPlatformName(d))}</b>`
+    + `<small class="muted">${esc(ckqText('ckq_accounts', '{n} 个账号', { n: ckN(accounts) }))}</small></div></td>`
+    + `<td>${ckqRateCell(d)}</td>`
+    + `<td>${ckqFailCell(d, key)}</td>`
+    + `<td>${ckqDurationCell(d)}</td>`
+    + `<td>${ckqRetryCell(d)}</td>`
+    + `<td>${ckqDeltaCell(d)}</td>`
+    + `</tr>`
+    + (open
+      ? `<tr class="ckq-detail-row" data-role="ckq-detail" data-platform="${esc(key)}"><td colspan="6">${ckqFailDetail(d)}</td></tr>`
+      : '');
+}
+function ckqTotalRow(summary) {
+  const s = summary || {};
+  return `<tr class="ckq-total" data-role="ckq-total">`
+    + `<td><div class="ckq-pf"><b>${esc(ckqText('ckq_sum_total', '合计'))}</b>`
+    + `<small class="muted">${esc(ckqText('ckq_total_records', '共 {n} 条记录', { n: ckN(Number(s.records) || 0) }))}</small></div></td>`
+    + `<td>${ckqRateCell(s)}</td>`
+    + `<td>${ckqFailCell(s, null)}</td>`
+    + `<td>${ckqDurationCell(s)}</td>`
+    + `<td>${ckqRetryCell(s)}</td>`
+    + `<td>${ckqDeltaCell(s)}</td></tr>`;
+}
+
+// 区块外的「统计窗口 / 数据时间」：窗口按日历日给范围，数据生成时刻走 fmtRel
+function ckqMetaHtml(nowMs) {
+  const data = _ckqData;
+  if (!data) return '';
+  const win = data.window || {};
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const at = parseDateMs(data.generated_at);
+  const rel = at === null ? unknownText() : fmtRel(at, { now, placeholder: unknownText() });
+  const range = win.from && win.to ? `${fmtDate(win.from)} – ${fmtDate(win.to)}` : '';
+  return `<span class="ckq-meta">${range ? `<span class="ckq-range">${esc(range)}</span>` : ''}`
+    + `<span class="ckq-gen"${fmtRelTitle(data.generated_at)}>${esc(ckqText('ckq_generated', '数据生成于 {at}', { at: rel }))}</span></span>`;
+}
+function ckqBodyHtml(nowMs) {
+  const days = _ckqDays;
+  const chips = CKQ_DAYS.map(n => `<button type="button" class="chip chip-btn ckq-day${n === days ? ' active' : ''}"`
+    + ` data-ckq-act="days" data-arg="${n}" aria-pressed="${n === days}">${esc(ckqDaysText(n))}</button>`).join('');
+  const head = `<div class="ckq-bar-row"><span class="ckq-window">${esc(ckqText('ckq_window', '统计窗口'))}</span>`
+    + `<span class="ckq-days">${chips}</span>${ckqMetaHtml(nowMs)}</div>`;
+  if (_ckqError) {
+    return head + `<p class="ckq-error">${esc(ckqText('ckq_load_failed', '签到质量读取失败：{reason}', { reason: _ckqError }))}</p>`;
+  }
+  const data = _ckqData;
+  if (!data) return head + `<p class="hint">${esc(ckqText('ckq_loading', '正在读取签到质量…'))}</p>`;
+  const platforms = Array.isArray(data.platforms) ? data.platforms : [];
+  const table = platforms.length
+    ? `<div class="table-wrap"><table class="ckq-table"><thead><tr>`
+      + `<th>${esc(ckqText('ckq_col_platform', '平台'))}</th>`
+      + `<th>${esc(ckqText('ckq_col_rate', '成功率（样本）'))}</th>`
+      + `<th>${esc(ckqText('ckq_col_fail', '失败分布'))}</th>`
+      + `<th>${esc(ckqText('ckq_col_duration', '平均耗时 / P95'))}</th>`
+      + `<th>${esc(ckqText('ckq_col_retry', '重试占比'))}</th>`
+      + `<th>${esc(ckqText('ckq_col_delta', '与上周期'))}</th>`
+      + `</tr></thead><tbody>${platforms.map(p => ckqRow(p, nowMs)).join('')}</tbody>`
+      + `<tfoot>${ckqTotalRow(data.summary)}</tfoot></table></div>`
+    : `<p class="hint">${esc(ckqText('ckq_empty', '还没有可统计的签到记录'))}</p>`;
+  return head + table + `<p class="hint">${esc(ckqText('ckq_hint',
+    '成功率 =（成功 + 已签）÷ 可判定记录，无活动与未签到不进分母；样本为 0 的行写「未知」，不按 0% 计，也不参与合计。'))}</p>`;
+}
+function ckqSectionHtml() {
+  return `<div class="card ckq-card">`
+    + `<div class="card-h"><span class="card-title">${Icon('check', 15)}${esc(ckqText('ckq_title', '签到质量'))}</span>`
+    + `<span class="card-hint">${esc(ckqText('ckq_sub', '按平台看最近几天稳不稳：成功率、失败分类、耗时与重试、与上期对比'))}</span>`
+    + `<span class="card-h-actions"><button type="button" class="btn sm" data-ckq-act="refresh">`
+    + `${Icon('refresh', 13)}${esc(ckqText('ckq_refresh', '刷新'))}</button></span></div>`
+    + `<div class="card-b ckq-body" id="ckq-body">${ckqBodyHtml()}</div></div>`;
+}
+function ckqRender(nowMs) {
+  const html = ckqBodyHtml(nowMs);
+  const host = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('ckq-body') : null;
+  if (host) host.innerHTML = html;
+  return html;
+}
+async function ckqLoad(force) {
+  const days = ckqDayKey(_ckqDays);
+  const hit = _ckqCache.get(days);
+  if (!force && hit && Date.now() - hit.at < CKQ_CACHE_MS) return hit.data;
+  const data = await API.checkinsQuality({ days });
+  _ckqCache.set(days, { at: Date.now(), data });
+  return data;
+}
+// 只重画 #ckq-body：整页 render 会把筛选 / 日期 / 展开状态全冲掉（本轮要求「切换不整页刷新」）
+async function ckqMount(force) {
+  const seq = ++_ckqSeq;
+  let data = null, err = '';
+  try {
+    data = await ckqLoad(force);
+  } catch (e) {
+    err = (e && e.message) || unknownText();
+  }
+  if (seq !== _ckqSeq) return null;          // 连点窗口按钮：只认最后一次
+  _ckqData = data;
+  _ckqError = err;
+  return ckqRender();
+}
+function ckqSetDays(days) {
+  const next = ckqDayKey(days);
+  if (next === _ckqDays) return Promise.resolve(ckqRender());
+  _ckqDays = next;
+  _ckqOpen = '';
+  const hit = _ckqCache.get(next);
+  if (hit && Date.now() - hit.at < CKQ_CACHE_MS) {
+    _ckqData = hit.data;
+    _ckqError = '';
+    return Promise.resolve(ckqRender());
+  }
+  _ckqData = null;
+  _ckqError = '';
+  ckqRender();                               // 先按新窗口画骨架，按钮立刻切过去
+  return ckqMount();
+}
+function ckqToggle(key) {
+  const next = String(key || '');
+  _ckqOpen = _ckqOpen === next ? '' : next;
+  return ckqRender();
+}
+
+// 今日成功率：与上面质量区同一套分母（成功 + 已签 + 未成功），
+// 修的是签到页只能靠「成功 / 覆盖账号」心算的老口径——那样无活动与未签到会被算成失败，比质量区低一截。
+function ckRateOf(summary) {
+  const s = summary || {};
+  const signed = (Number(s.success) || 0) + (Number(s.already) || 0);
+  const failed = Number(s.failed) || 0;
+  const denom = signed + failed;
+  return { signed, failed, denom, rate: denom ? signed / denom : null };
+}
+function ckRateCard(summary) {
+  const r = ckRateOf(summary);
+  const known = r.rate !== null;
+  const value = known ? esc(fmtPct(r.rate * 100, 1, unknownText())) : esc(unknownText());
+  const sub = known
+    ? ckqText('ck_rate_detail', '{signed}/{total} 次成功', { signed: ckN(r.signed), total: ckN(r.denom) })
+    : ckqText('ck_rate_no_data', '无数据：当天没有可判定的签到');
+  return ckStatCard(esc(ckqText('ck_rate_label', '今日成功率')), 'check', known ? 'ok' : '', value, esc(sub), false);
 }
 
 function ckFailedBlock(board) {
@@ -450,15 +803,27 @@ async function pageCheckins() {
   const html = `
     ${ckDateBar(board)}
     ${ckStats(s)}
+    ${hasAccounts ? ckqSectionHtml() : ''}
     ${hasRecords ? ckFailedBlock(board) : ''}
     ${hasAccounts && hasRecords ? ckToolbar(board, filtered) : ''}
     ${main}
     <p class="hint ck-foot-hint"><span>口径：未成功 = 失败 / 限流 / 登录失效 / 渠道拦截等；无活动 = 平台本期没有签到活动或未实装签到；未参与 = 当天没有签到记录。通道为空的老记录显示「未记录」，不按账号当前设置倒推。</span></p>`;
-  return { html };
+  // 质量区自己异步取数：区块先出骨架，数据到了只替换 #ckq-body，不重新 render 整页
+  return { html, after: () => { if (hasAccounts) ckqMount(); } };
 }
 
 // ---- 页面自己的事件委托（只认 data-ck-*，不影响别的页面）
 document.addEventListener('click', e => {
+  // 签到质量区的按钮走 data-ckq-*：切换窗口 / 展开失败明细 / 刷新都只重画 #ckq-body，
+  // 不整页 render（日期、筛选、展开状态都不丢）。仍然是模块顶层的一次性委托。
+  const q = e.target.closest ? e.target.closest('[data-ckq-act]') : null;
+  if (q && q.closest('#content')) {
+    const qAct = q.dataset.ckqAct, qArg = q.dataset.arg || '';
+    if (qAct === 'days') { ckqSetDays(Number(qArg)); return; }
+    if (qAct === 'fail') { ckqToggle(qArg); return; }
+    if (qAct === 'refresh') { ckqMount(true); return; }
+    return;
+  }
   const el = e.target.closest ? e.target.closest('[data-ck-act]') : null;
   if (!el || !el.closest('#content')) return;
   const act = el.dataset.ckAct, arg = el.dataset.arg || '';

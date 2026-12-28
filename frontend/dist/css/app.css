@@ -1388,3 +1388,44 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 .hlth-acct{display:flex;flex-direction:column;gap:2px;min-width:0;max-width:240px}
 .hlth-acct b,.hlth-acct small{overflow-wrap:anywhere}
 .hlth-unknown,.hlth-never{color:var(--text-3)}
+
+/* 签到质量区（2026-12-28）：每日签到页按平台看近 7 / 14 / 30 天稳不稳——成功率 / 失败分布 / 耗时 / 重试 / 与上期对比 */
+.ckq-card .ckq-body{display:flex;flex-direction:column;gap:10px}
+.ckq-bar-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ckq-window{font-size:12px;color:var(--text-3)}
+.ckq-days{display:inline-flex;gap:6px}
+.ckq-day{height:24px;padding:0 10px;font-size:12px}
+.ckq-meta{display:inline-flex;align-items:center;gap:12px;margin-left:auto;font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.ckq-table{min-width:880px}
+.ckq-row>td{vertical-align:top}
+.ckq-row:hover>td{background:var(--surface-2)}
+.ckq-pf{display:flex;flex-direction:column;gap:2px;min-width:0;max-width:220px}
+.ckq-pf b,.ckq-pf small{overflow-wrap:anywhere}
+.ckq-unknown{color:var(--text-3);font-weight:600}
+.ckq-delta.pos{color:var(--ok)}
+.ckq-delta.neg{color:var(--danger)}
+.ckq-delta.muted{color:var(--text-3)}
+.ckq-fail{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:420px}
+.ckq-fail-empty{color:var(--text-3)}
+.ckq-bar{display:inline-flex;height:6px;width:70px;border-radius:999px;overflow:hidden;background:var(--surface-2);border:1px solid var(--line);flex:none}
+.ckq-seg{display:block;height:100%}
+.ckq-seg-temporary{background:var(--warn)}
+.ckq-seg-terminal{background:var(--danger)}
+.ckq-seg-relogin{background:var(--accent)}
+.ckq-seg-unknown{background:var(--text-3)}
+.ckq-fail-text{font-size:12px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.ckq-toggle{height:22px;padding:0 7px;font-size:11.5px}
+.ckq-detail-row>td{background:var(--surface-2);white-space:normal}
+.ckq-detail{display:flex;flex-direction:column;gap:6px}
+.ckq-detail-title{font-size:12px;color:var(--text-3)}
+.ckq-detail-lines{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.ckq-detail-line{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-variant-numeric:tabular-nums}
+.ckq-kind{padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:500;line-height:1.6}
+.ckq-kind-temporary{background:var(--warn-soft);color:var(--warn)}
+.ckq-kind-terminal{background:var(--danger-soft);color:var(--danger)}
+.ckq-kind-relogin{background:var(--accent-soft);color:var(--accent)}
+.ckq-kind-unknown{background:var(--tag-gray-bg);color:var(--text-2)}
+.ckq-detail-extra{display:flex;flex-direction:column;gap:2px}
+.ckq-total>td{background:var(--surface-2);font-weight:600}
+.ckq-error{font-size:12.5px;color:var(--danger);margin:0}
+@media (max-width:860px){.ckq-meta{margin-left:0}.ckq-fail{max-width:100%}.ckq-table{min-width:760px}}
