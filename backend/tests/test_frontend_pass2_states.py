@@ -104,6 +104,12 @@ def _dash_body(mode):
       if (fixture.mode === 'error') throw new Error('trend timeout');
       return null;
     },
+    // 2026-12-28 总览页加了「今日健康摘要」，这四个只读接口在页面里是独立取数的：
+    // 这组用例只看待办 / 余额趋势的失败态，所以给一份正常的空数据，别让新卡片影响断言
+    healthAccounts: async () => ({ counts: { total: 3, needs_attention: 0 }, accounts: [] }),
+    checkinsQuality: async () => ({ summary: { success_rate: 1, failed: 0, no_data: false } }),
+    expiryForecast: async () => ({ total: { count: 0, points: 0, unknown_count: 0, unknown_accounts: 0 } }),
+    jobsOverview: async () => ({ summary: { total: 0, needs_attention: 0, partial_count: 0 }, jobs: [] }),
   };
   globalThis.dashCardVisible = () => true;
   globalThis.dashCardOrder = () => ['stats', 'trend', 'balance', 'todo', 'expiring', 'tasks'];

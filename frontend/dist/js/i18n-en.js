@@ -4594,9 +4594,18 @@ window.AIC_I18N_EN = {
     "原因未知": "Reason unknown",
     "凭据已被服务端吊销（终态，不会自动重试），从未成功鉴权过": "The credential was revoked by the server (terminal, no automatic retry); it never authenticated successfully",
     "凭据疑似被吊销，从未成功鉴权过": "The credential looks revoked; it never authenticated successfully",
-    "凭据状态与账号详情页同一套词；成功率按签到记录算，没有记录就是未知，不按 0% 计；点一行去账号详情。": "Credential state uses the same wording as the account page; the success rate comes from check-in records — no records means unknown, never 0%; click a row to open the account"
+    "凭据状态与账号详情页同一套词；成功率按签到记录算，没有记录就是未知，不按 0% 计；点一行去账号详情。": "Credential state uses the same wording as the account page; the success rate comes from check-in records — no records means unknown, never 0%; click a row to open the account",
+    "今日健康摘要": "Today's health summary",
+    "今天没有需要处理的事": "Nothing needs attention today",
+    "今日没有失败": "No failures today",
+    "今日没有可判定的签到": "No decidable check-ins today",
+    "24 小时内没有到期": "Nothing expires within 24 hours",
+    "没有到期": "Nothing expiring",
+    "金额未知": "Amount unknown",
+    "下次运行未知": "Next run unknown"
   },
   "pattern": [
+    ["^([^，]+?) 天无成功鉴权$","No successful auth for $1 days"],
     ["^（阈值 (.+?)）$","(threshold $1)"],
     ["^检查 (.+?) 条 · 异常 (.+?) 条$","checked $1 · anomalies $2"],
     ["^重试 ([^·]+?) 次$","Retried $1 time(s)"],
@@ -6522,6 +6531,22 @@ window.AIC_I18N_EN = {
     ["^凭据已被服务端吊销（终态，不会自动重试），已 (.+?) 天没有成功鉴权$","The credential was revoked by the server (terminal, no automatic retry); no successful auth for $1 days"],
     ["^凭据疑似被吊销，已 (.+?) 天没有成功鉴权$","The credential looks revoked; no successful auth for $1 days"],
     ["^最近一次鉴权失败是临时故障（可自动重试），近 (.+?) 天 (.+?) 次签到失败$","The last auth failure was a temporary fault (auto-retried); $2 check-in failures in the last $1 days"],
-    ["^近 (.+?) 天 (.+?) 次签到里 (.+?) 次失败$","$3 of $2 check-ins failed in the last $1 days"]
+    ["^近 (.+?) 天 (.+?) 次签到里 (.+?) 次失败$","$3 of $2 check-ins failed in the last $1 days"],
+    ["^近 (.+?) 天 (.+?) 次签到里 (.+?) 次失败（成功率 (.+?)%）$","$3 of $2 check-ins failed in the last $1 days ($4% success)"],
+    ["^凭据已被服务端吊销（终态，不会自动重试），(.+)$","The credential was revoked by the server (terminal, no automatic retry); $1",[1]],
+    ["^凭据疑似被吊销，(.+)$","The credential looks revoked; $1",[1]],
+    ["^最近一天内还有成功鉴权$","Authenticated successfully within the last day"],
+    ["^需关注 (.+?)$","$1 need attention"],
+    ["^(.+?) 个账号都正常$","All $1 account(s) are healthy"],
+    ["^失败 (.+?) 次$","$1 failure(s)"],
+    ["^(.+?) 笔将在 24 小时内到期$","$1 entries expire within 24 hours"],
+    ["^(.+?) 笔（(.+?) 笔金额未知）$","$1 entries ($2 with an unknown amount)"],
+    ["^(.+?) 个账号没有到期数据$","$1 account(s) have no expiry data"],
+    ["^部分成功 (.+?) 个（不算失败）$","Partially done: $1 (not counted as failures)"],
+    ["^下次运行 (.+)$","Next run $1"],
+    ["^发现 (.+?) 处需要关注$","$1 thing(s) need attention"],
+    ["^有 (.+?) 项读不到（未知），其余正常$","$1 item(s) could not be read (unknown); the rest are fine"],
+    ["^读取失败：(.+)$","Failed to read: $1"],
+    ["^共 (.+?) 个账号需处理$","$1 account(s) need attention"]
   ]
 };
