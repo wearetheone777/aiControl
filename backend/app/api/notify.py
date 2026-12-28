@@ -1,7 +1,8 @@
 """通知记录、通知配置、测试发送、日报 API。"""
 from __future__ import annotations
 
-from .. import db
+from datetime import datetime
+
 from ..serialize import notification as notification_json
 from ..services import notifier, quota_card as quota_card_service
 from ..services import settings as settings
@@ -9,19 +10,43 @@ from ..services.task_service import scheduler
 from ..web import ApiError, endpoint, query_limit, query_offset
 
 
+# 通知记录的状态以服务层为准（sending 是手动重投认领中的中间态，见 notifier._claim_resend）
+_NOTIFY_STATUSES = notifier.NOTIFY_STATUSES
+
+
+def _history_time(request, name: str) -> str:
+    """时间筛选参数：接受 YYYY-MM-DD / YYYY-MM-DDTHH:MM[:SS]（空格分隔也认）；认不出来就 422。"""
+    raw = (request.query_params.get(name) or "").strip()
+    if not raw:
+        return ""
+    try:
+        moment = datetime.fromisoformat(raw.replace(" ", "T"))
+    except ValueError:
+        raise ApiError(422, f"{name} 要是 YYYY-MM-DD 或 YYYY-MM-DDTHH:MM") from None
+    if len(raw) == 10:      # 只给日期时说整天：since 从 0 点起，until 到 23:59:59
+        moment = (moment.replace(hour=23, minute=59, second=59) if name == "until"
+                  else moment.replace(hour=0, minute=0, second=0))
+    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+
+
 @endpoint("/api/notify")
 def list_notifications(request, body: dict):
-    """通知记录，新的在前。event 留空是全部，alerts 是除日报、测试外的告警，其余按事件名精确筛。
+    """通知历史，新的在前。event 留空是全部，alerts 是除日报、测试外的告警，其余按事件名精确筛。
 
-    ?limit=（默认 200，最大 500）&offset=（默认 0）。
+    ?channel=（渠道 key；none = 当时一个渠道都没配）&status=（pending / sending / sent / failed /
+    skipped，undelivered = 全部没送达的）&since=&until=（按送达 / 尝试时间）&limit=（默认 200，最大 500）
+    &offset=（默认 0）。筛选值不认识就 422，不静默当没筛。
     """
-    event = request.query_params.get("event", "")
-    limit = query_limit(request, 200, 500)
-    offset = query_offset(request)
-    where, params = {"": ("", ()), "alerts": ("WHERE event NOT IN ('daily_report', 'test', 'quota_card')", ())}.get(
-        event, ("WHERE event = ?", (event,)))
-    rows = db.all(f"SELECT * FROM notifications {where} ORDER BY id DESC LIMIT ? OFFSET ?",
-                  (*params, limit, offset))
+    channel_key = (request.query_params.get("channel") or "").strip()
+    if channel_key and channel_key != "none" and notifier.channel(channel_key) is None:
+        raise ApiError(422, f"未知渠道：{channel_key}")
+    status = (request.query_params.get("status") or "").strip()
+    if status and status not in (*_NOTIFY_STATUSES, "undelivered"):
+        raise ApiError(422, "status 只能是 " + " / ".join((*_NOTIFY_STATUSES, "undelivered")))
+    rows = notifier.history(event=request.query_params.get("event", ""), channel_key=channel_key,
+                            status=status, since=_history_time(request, "since"),
+                            until=_history_time(request, "until"),
+                            limit=query_limit(request, 200, 500), offset=query_offset(request))
     return [notification_json(r) for r in rows]
 
 
@@ -86,7 +111,11 @@ def report(request, body: dict):
 
 @endpoint("/api/notify/resend", methods=("POST",))
 def resend_notification(request, body: dict):
-    """把一条 failed 的通知按原渠道重发一次：{"id": 12}。"""
+    """把一条未送达的通知按原渠道重投一次：{"id": 12}。
+
+    幂等：同一条重复点只发一次；已经发出去的直接回「已送达，无需重发」，
+    渠道不可用/发送失败回明确原因（不会报成功）。
+    """
     try:
         row_id = int(body.get("id"))
     except (TypeError, ValueError):
@@ -95,8 +124,14 @@ def resend_notification(request, body: dict):
         r = notifier.resend_failed(row_id)
     except LookupError:
         raise ApiError(404, "通知记录不存在") from None
-    ok = r.get("ok")
-    return {"ok": bool(ok), "message": "已重发" if ok else (r.get("message") or "重发失败"), "data": r}
+    ok = bool(r.get("ok"))
+    if ok:
+        message = "已重发"
+    elif r.get("already"):
+        message = "已送达，无需重发"
+    else:
+        message = r.get("message") or "重发失败"
+    return {"ok": ok, "message": message, "data": r}
 
 
 @endpoint("/api/notify/quota-card", methods=("GET", "POST"))

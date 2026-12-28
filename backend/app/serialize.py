@@ -85,11 +85,34 @@ def lottery_record(r) -> dict:
     }
 
 
+# 没送达、但也还没轮到发 / 正在重投的行：原因不是「错」，而是「还没有结果」，一样要说出来。
+_NO_RESULT_YET = {"pending": "还在发送队列里，没有送达结果", "sending": "正在重投，还没有送达结果"}
+_NO_REASON_AT_ALL = "没有送达，也没有记录原因"
+
+
+def _notice_summary(payload: str, title: str) -> str:
+    """正文摘要：payload 第一行是标题，剩下的压成一行（列表里够看是哪件事就行）。"""
+    lines = str(payload or "").splitlines()
+    if lines and lines[0].strip() == str(title or "").strip():
+        lines = lines[1:]
+    text = " ".join(line.strip() for line in lines if line.strip())
+    return text if len(text) <= 120 else text[:119] + "…"
+
+
 def notification(r) -> dict:
     keys = r.keys()
+    status = r["status"]
+    error = r["error"] or ""
+    delivered = status == "sent"
+    # 未送达必带原因：库里没写（老记录 / 极端情况）也要给一句话，界面不能只显示一个「失败」
+    reason = ("" if delivered
+              else (error or _NO_RESULT_YET.get(status) or _NO_REASON_AT_ALL))
     return {
         "id": r["id"], "channel": r["channel"], "level": r["level"], "title": r["title"],
-        "payload": r["payload"], "status": r["status"], "error": r["error"],
+        "payload": r["payload"], "summary": _notice_summary(r["payload"], r["title"]),
+        "status": status, "error": error,
+        # 送达状态：只有真的发出去才是 true；reason 给「没送到」的那句原因
+        "delivered": delivered, "reason": reason,
         "sent_at": db.iso(r["sent_at"]), "event": r["event"], "dedup_key": r["dedup_key"],
         # F24：瞬时失败的自动重发计划（retry_at 为空表示不再自动重试）
         "retry_at": db.iso(r["retry_at"]) if "retry_at" in keys else None,

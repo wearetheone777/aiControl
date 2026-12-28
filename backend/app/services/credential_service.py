@@ -602,8 +602,12 @@ def _notify_renew_failures(item: dict, count: int, out: dict, issued: str) -> No
         msg = notifier.message(f"凭据续期连续失败：{item['alias']}", lines, "critical")
         notifier.emit("cred_patrol_failed", msg, account_id=item["id"],
                       dedup_key=f"cred_patrol_failed|{item['id']}|{issued}|{count}")
-    except Exception:
-        pass                      # 通知失败不影响巡视结论
+    except Exception as e:
+        # 巡视结论照旧（通知失败不影响续期），但不能静默：这条告警到底发没发出去，
+        # 面板的「运行日志」里要留得下——以前这里是 except Exception: pass。
+        from . import runlog
+        runlog.warn("notify", f"凭据续期失败告警没发出去（{item.get('alias')} 已连续 {count} 次）："
+                              f"{type(e).__name__}: {runlog.redact(str(e))[:200]}")
 
 
 def _record_renew_failure(item: dict, out: dict) -> tuple[int, datetime]:

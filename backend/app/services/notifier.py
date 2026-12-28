@@ -174,11 +174,22 @@ def _stamp(status: str):
     return db.now() if status in ("sent", "failed") else None
 
 
+# 未送达必带原因：渠道什么都没说（抛了个没有说明的异常、返回空说明）时也不能留空，
+# 否则面板上只看到一个「失败」，用户既不知道卡的哪一步、也没法判断能不能重投。
+_NO_REASON = {"failed": "发送失败（渠道没有给出原因）", "skipped": "没有发出去（没有记录原因）"}
+
+
+def _reason(status: str, error: str) -> str:
+    """落库用的失败原因：failed / skipped 一律有话说（没给原因的补一句兜底）。"""
+    text = runlog.redact(error)[:500]
+    return text if text.strip() else _NO_REASON.get(status, "")
+
+
 def _insert(c, channel: str, msg: dict, status: str, error: str, key: str, retry_at: str | None = None) -> int:
     cur = c.execute(
         "INSERT INTO notifications (channel, level, title, payload, status, error, event, dedup_key, sent_at, "
         "retry_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (channel, msg["level"], msg["title"], runlog.redact(plain(msg))[:500], status, runlog.redact(error)[:500],
+        (channel, msg["level"], msg["title"], runlog.redact(plain(msg))[:500], status, _reason(status, error),
          msg.get("event", ""), key, _stamp(status), retry_at))
     return int(cur.lastrowid)
 
@@ -186,7 +197,7 @@ def _insert(c, channel: str, msg: dict, status: str, error: str, key: str, retry
 def _record(channel: str, msg: dict, status: str, error: str, key: str, row_id: int | None = None,
             retry_at: str | None = None) -> None:
     if row_id:
-        changes = {"status": status, "error": runlog.redact(error)[:500], "sent_at": _stamp(status)}
+        changes = {"status": status, "error": _reason(status, error), "sent_at": _stamp(status)}
         if status == "failed":
             changes["retry_at"] = retry_at
         elif status in ("sent", "skipped"):
@@ -257,10 +268,15 @@ def retry_due(now: datetime | None = None, transport=None) -> dict:
         except LookupError:
             out["done"] += 1          # 行已经被删（用户数据清理）
             continue
-        except Exception:
-            out["failed"] += 1        # 重发本身炸了也不影响下一轮；retry_at 由 deliver 更新或保持
+        except Exception as e:
+            # 重发本身炸了不影响下一轮，但必须留痕：以前这里只把计数 +1，
+            # 面板上看不出这条通知为什么一直发不出去（retry_at 由 deliver 更新或保持）。
+            out["failed"] += 1
+            runlog.warn("notify", f"通知自动重发 #{row['id']} 出错："
+                                  f"{type(e).__name__}: {runlog.redact(str(e))[:200]}")
             continue
-        if r.get("ok"):
+        # delivered 是给「已经有人发出去过」的情况留的（并发下手动重投先到），不能算失败
+        if r.get("ok") or r.get("delivered"):
             out["sent"] += 1
         else:
             out["failed"] += 1
@@ -268,26 +284,132 @@ def retry_due(now: datetime | None = None, transport=None) -> dict:
     return out
 
 
-def resend_failed(row_id: int, transport=None) -> dict:
-    """把一条 failed 的通知按原渠道重发一次；成功后该记录改为 sent（不再重复发）。
+# 手动重投的认领：同一条记录同一时间只允许一条路径真的去发（双击 / 两个标签页 / 手动撞上自动重发）。
+# 认领把状态抢成 sending 并记下尝试时刻；卡在 sending 超过这个秒数（进程被 kill 在中间）允许再认领一次。
+RESEND_CLAIM_SECONDS = 120
+# 通知记录的状态：sending 是手动重投认领中的中间态（界面上显示「正在重投」）
+NOTIFY_STATUSES = ("pending", "sending", "sent", "failed", "skipped")
+# 允许重投的状态：都是「没送达」。sent 不抢，直接回「已送达」。
+UNDELIVERED_STATUSES = ("failed", "skipped", "pending")
 
+
+def _claim_resend(row_id: int) -> tuple[bool, object]:
+    """原子认领一条未送达的记录来重投：抢到 sending 的调用者才真的去发。
+
+    以前是先读状态再发，两个人同时点（或者手动重投撞上 5 分钟的自动重发）会各发一次。
+    这里用一条带条件的 UPDATE 抢：rowcount = 1 才算认领到，其余调用者只拿到当前状态。
+    """
+    now = config.now()
+    stamp = now.isoformat(timespec="microseconds")
+    stale = (now - timedelta(seconds=RESEND_CLAIM_SECONDS)).isoformat(timespec="microseconds")
+    with db.tx() as c:
+        cur = c.execute(
+            "UPDATE notifications SET status = 'sending', sent_at = ?, retry_at = NULL "
+            "WHERE id = ? AND (status IN ('failed', 'skipped', 'pending') "
+            "OR (status = 'sending' AND (sent_at IS NULL OR sent_at <= ?)))",
+            (stamp, row_id, stale))
+        claimed = int(cur.rowcount or 0) == 1
+        row = c.execute("SELECT * FROM notifications WHERE id = ?", (row_id,)).fetchone()
+    return claimed, row
+
+
+def _row_message(row) -> dict:
+    """把落库的通知还原成一条消息：payload 第一行是标题，剩下的按正文行发。"""
+    lines = str(row["payload"] or "").splitlines()
+    if lines and lines[0].strip() == str(row["title"] or "").strip():
+        lines = lines[1:]
+    msg = message(row["title"], lines, row["level"] or "info")
+    msg["event"] = row["event"] or ""
+    return msg
+
+
+def _audit(action: str, row, detail: str) -> None:
+    """重投留痕：写进运行日志（面板「运行日志」可查，同时落日志文件）——哪条、谁点的、结果如何。"""
+    owner = db.current_owner()
+    who = f"owner={owner} " if owner is not None else ""
+    text = f"通知重投 #{row['id']}（{row['channel']}／{row['title']}）：{action}——{detail}"
+    (runlog.info if action == "已送达" else runlog.warn)("notify", who + text)
+
+
+def resend_failed(row_id: int, transport=None) -> dict:
+    """按原渠道重投一条「未送达」的通知；成功后就地改成 sent，不会重复发。
+
+    幂等：状态从 failed / skipped / pending 抢到 sending 的那个调用者才真正发。重复点同一条
+    只有第一次发得出去，之后直接回状态说明：已送达 →「已送达，无需重发」，正在发 →「进行中」。
     只改状态 / 错误 / 重试字段，**不改 owner_id**：归属在通知写下的那一刻就定了，重发不能把它
     改成 0 或操作者（那样用户就看不到自己的通知了）。
     """
-    row = db.one("SELECT * FROM notifications WHERE id = ?", (row_id,))
+    claimed, row = _claim_resend(row_id)
     if row is None:
         raise LookupError(row_id)
-    if row["status"] != "failed":
-        return {"ok": False, "status": row["status"], "message": "这条记录不是发送失败状态，无需重发"}
+    if not claimed:
+        status = row["status"]
+        if status == "sent":
+            return {"ok": False, "status": "sent", "delivered": True, "already": True,
+                    "message": "已送达，无需重发"}
+        if status == "sending":
+            return {"ok": False, "status": "sending", "delivered": False, "already": False,
+                    "message": "上一次重投还在进行中，请稍候再试"}
+        return {"ok": False, "status": status, "delivered": False, "already": False,
+                "message": "这条记录不是发送失败状态，无需重发"}
+    msg = _row_message(row)
     ch = channel(row["channel"])
     if ch is None:
-        return {"ok": False, "status": "failed", "message": f"未知渠道：{row['channel']}"}
-    msg = message(row["title"], str(row["payload"] or "").splitlines()[1:], row["level"] or "info")
-    msg["event"] = row["event"] or ""
-    result = ch.deliver(msg, event=row["event"] or "", dedup_key=row["dedup_key"] or "", row_id=row["id"],
-                        transport=transport)
-    # deliver 不论成败都会写 sent_at 与 status；重发成功时 row 变为 sent
+        note = f"未知渠道：{row['channel']}"
+        _record(row["channel"], msg, "failed", note, row["dedup_key"] or "", row_id=row["id"])
+        _audit("没发出去", row, note)
+        return {"ok": False, "status": "failed", "delivered": False, "already": False, "message": note}
+    try:
+        result = ch.deliver(msg, event=row["event"] or "", dedup_key=row["dedup_key"] or "",
+                            row_id=row["id"], transport=transport)
+    except Exception as e:
+        # deliver 自己兜住渠道异常；这里是兜它之外的（读设置、写库），异常同样不能让它变成「发过」
+        note = f"{type(e).__name__}: {runlog.redact(str(e))[:200]}"
+        _record(row["channel"], msg, "failed", note, row["dedup_key"] or "", row_id=row["id"])
+        _audit("没发出去", row, note)
+        return {"ok": False, "status": "failed", "delivered": False, "already": False, "message": note}
+    result["already"] = False
+    result["delivered"] = bool(result.get("ok"))
+    _audit("已送达" if result["ok"] else "没发出去", row, str(result.get("message") or ""))
     return result
+
+
+def history(*, event: str = "", channel_key: str = "", status: str = "", since: str = "",
+            until: str = "", limit: int = 200, offset: int = 0) -> list:
+    """通知历史（新的在前），可按事件 / 渠道 / 状态 / 时间窗口筛。
+
+    时间列是 sent_at：发送（或尝试发送）的时刻。从没尝试过的记录（待发 / 跳过）没有时间，
+    给了时间窗口就只回有时间的记录——不拿空值去猜它落在哪一段。
+    """
+    where, params = [], []
+    if event == "alerts":
+        where.append("event NOT IN ('daily_report', 'test', 'quota_card')")
+    elif event:
+        where.append("event = ?")
+        params.append(event)
+    if channel_key:
+        where.append("channel = ?")
+        params.append(channel_key)
+    if status == "undelivered":
+        states = (*UNDELIVERED_STATUSES, "sending")
+        where.append("status IN (" + ", ".join("?" * len(states)) + ")")
+        params.extend(states)
+    elif status:
+        where.append("status = ?")
+        params.append(status)
+    stamp = "substr(replace(COALESCE(sent_at, ''), ' ', 'T'), 1, 19)"
+    if since:
+        where.append(f"{stamp} >= ?")
+        params.append(since)
+    if until:
+        where.append(f"{stamp} <> '' AND {stamp} <= ?")
+        params.append(until)
+    sql = "SELECT * FROM notifications"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    # id 自增就是写入顺序（= 时间倒序）；同一时刻再按 id 排一次，分页才稳定
+    sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
+    return db.all(sql, (*params, limit, offset))
 
 
 class Channel:
