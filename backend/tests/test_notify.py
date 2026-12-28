@@ -319,10 +319,11 @@ def test_network_error_is_recorded_as_failed(wire):
     st.update({"webhook_url": "https://hooks.example.com/aic"})
     out = notifier.channel("webhook").deliver(MSG, event="test")
     assert (out["status"], out["message"]) == ("failed", "ConnectError: dial tcp: i/o timeout")
-    # 发失败的也记下尝试时间；没配置而跳过的没有
+    # 发失败的和「没配置而跳过」的都记下尝试时间（2026-12-28 改口径：skipped 以前是 NULL，
+    # 面板通知历史的时间列因此整列「未知」；时间 = 这一行被处理的时刻，不是结果）
     assert db.one("SELECT sent_at FROM notifications WHERE status = 'failed'")["sent_at"]
     notifier.channel("wecom").deliver(MSG, event="test")
-    assert db.one("SELECT sent_at FROM notifications WHERE status = 'skipped'")["sent_at"] is None
+    assert db.one("SELECT sent_at FROM notifications WHERE status = 'skipped'")["sent_at"]
 
 
 # ---------------------------------------------------------------- 事件与当日去重
