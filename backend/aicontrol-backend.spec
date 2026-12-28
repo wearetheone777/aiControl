@@ -67,6 +67,8 @@ a = Analysis(
         "app.services.host", "app.services.channel_service", "app.services.health",
         # 每日账目自检的异常清单 + 单条幂等重算（api 由 main 导入，services 由 api.checkins 按需 import）
         "app.services.audit_items",
+        # 账号健康总览（api 由 main 导入）：凭据状态 / 最后成功鉴权 / 近 N 天签到成功率 / 余额与来源 / 到期
+        "app.api.health_overview", "app.services.account_health",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
         # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到
