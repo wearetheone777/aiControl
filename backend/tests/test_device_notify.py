@@ -182,7 +182,11 @@ def test_tray_summary_matches_the_overview_page(capsys, monkeypatch, client):
     # 四个数字和总览页同一个口径：总账号数 / 启用数 / 今日成功 + 已签 / 今日有问题的记录数
     assert (summary["total"], summary["active"]) == (page["accounts"]["total"], page["accounts"]["active"]) == (4, 3)
     assert (summary["signed"], summary["failed"]) == (
-        page["today"]["success"] + page["today"]["already"], page["today"]["failed"]) == (2, 1)
+        page["today"]["success"] + page["today"]["already"], page["today"]["failed"]) == (2, 0)
+    # 停用的 Trae 那条失败记录不再计进「今日失败」：它在 inactive 桶里单独计数
+    # （2026-12-28 口径统一：今天没签成只算在册且启用，停用 / 失效 / 受限另列）
+    assert page["today"]["inactive"]["failed"] == 1
+    assert page["today"]["inactive"]["accounts"] == 1
     # 各平台只算启用的账号：停用的 Trae 那条记录不计进去
     from app.adapters.registry import platform_name
     assert summary["platforms"] == [

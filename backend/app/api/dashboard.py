@@ -8,6 +8,7 @@ from ..adapters.factory import REAL_ADAPTERS
 from ..adapters.registry import TIER_LABELS, all_platforms
 from ..services import channel_service
 from ..services import checkin_service as cs
+from ..services import checkin_tally
 from ..services import credit_service as credit_service
 from ..web import endpoint
 
@@ -16,11 +17,11 @@ from ..web import endpoint
 def dashboard(request, body: dict):
     today = config.today()
     todays = today.isoformat()
-    # 换过凭据后，换之前留下的当天失败记录不算今日失败（与账号概览 / 签到看板同口径）
-    recs = [r for r in db.all(
-        "SELECT r.result, r.gained_points, r.finished_at, a.credential_issued_at FROM checkin_records r "
-        "LEFT JOIN accounts a ON a.id = r.account_id WHERE r.checkin_date = ?", (todays,))
-        if not cs.stale_failure(r, r)]
+    # 今日结论只从 checkin_tally 取（单一真源）：健康摘要 / 统计卡 / 待办三处是同一个数。
+    # 口径 = 在册且启用（status='active'）；回收站与在册但非启用（停用 / 失效 / 受限）
+    # 各自一桶单独计数，绝不再混进「今天没签成」（2026-12-28 真实界面验收：三处曾给出 1 / 2 / 5）。
+    tally = checkin_tally.day(todays)
+    active, inactive, deleted = tally["active"], tally["inactive"], tally["deleted"]
     # 与签到看板 / 积分中心同一口径：回收站与演示账号的流水不计
     today_points = credit_service.ledger_points_for_day(todays)
 
@@ -41,13 +42,31 @@ def dashboard(request, body: dict):
             "trashed": db.scalar("SELECT COUNT(*) FROM accounts WHERE status = 'deleted'"),
         },
         "today": {
-            "success": sum(1 for r in recs if r["result"] == "ok"),
-            "already": sum(1 for r in recs if r["result"] == "already"),
-            # 平台没有这个动作（no_entry，例如 unimplemented / 根本没有签到接口）不是「今天没签成」：
-            # 与签到页的「无活动」同口径地不进失败，否则首页失败数会凭空虚高（2026-12-28 校对口径时发现）
-            "failed": sum(1 for r in recs if r["result"] in cs.PROBLEM_RESULTS and r["result"] != "no_entry"),
-            "gained_points": sum(r["gained_points"] for r in recs),
+            # 口径写进 payload：前端 / 托盘 / 用法文档都照这一句解释
+            "scope": tally["scope"],
+            "scope_label": tally["scope_label"],
+            "definition": tally["definition"],
+            "accounts": active["accounts"],
+            "success": active["ok"],
+            "already": active["already"],
+            "signed": active["signed"],
+            # 真失败：不含「等补跑」（cooldown，会自动重试）与「平台本来没有签到活动」
+            "failed": active["failed"],
+            "retrying": active["retrying"],
+            "no_activity": active["no_activity"],
+            "not_run": active["not_run"],
+            # 已出结论但没签成（失败 + 等补跑 + 平台无签到活动）= 待办「今天没签成」那个数
+            "concluded_not_signed": active["concluded_not_signed"],
+            # 全部没签成，含今天还没开始的
+            "not_succeeded": active["not_succeeded"],
+            "failed_by_result": active["failed_by_result"],
+            # 换过凭据后被剔除的当天失败：不算今天结论，单独给出好解释
+            "stale_ignored": active["stale_ignored"],
+            "gained_points": active["gained_points"],
             "ledger_points": int(today_points),
+            # 这两个桶不进上面的任何数字：回收站 / 在册但非启用（停用、失效、受限）
+            "deleted": checkin_tally.lean(deleted),
+            "inactive": checkin_tally.lean(inactive),
         },
         "expiring": {
             "count": len(expiring),

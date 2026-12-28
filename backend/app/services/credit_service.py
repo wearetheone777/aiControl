@@ -1285,30 +1285,28 @@ def todos() -> dict:
             active_accounts, "tasks")
     ran = any((t["last_run"] or "")[:10] == today for t in checkin_tasks)
     due = any((t["next_run"] or "") <= now for t in checkin_tasks if t["next_run"])
-    from . import checkin_service as cs_today      # 换凭据前的旧失败不算今日结论，与账号概览同口径
-    recs_today = [r for r in db.all(
-        "SELECT r.account_id, r.result, r.finished_at, a.credential_issued_at FROM checkin_records r "
-        "JOIN accounts a ON a.id = r.account_id WHERE r.checkin_date = ?", (today,))
-        if not cs_today.stale_failure(r, r)]
+    # 今日结论只从 checkin_tally 取（单一真源）：健康摘要 / 统计卡 / 待办三处是同一个数。
+    # 「今天没签成」= 在册且启用（status='active'）里已出结论但没签成的账号数；今天还没开始的
+    # 另有 not_run 一条——两个数是不同集合，同一个账号不会重复计；回收站与停用 / 失效 / 受限
+    # 的账号单独计数，不进这个数（它们各有自己的待办项，否则一个账号会被报两次）。
+    from . import checkin_tally
+    tally = checkin_tally.day(today)
+    active, deleted = tally["active"], tally["deleted"]
     if checkin_tasks and (ran or due):
-        concluded = {int(r["account_id"]) for r in recs_today}
-        rows = [a for a in db.all("SELECT id, alias FROM accounts WHERE status = 'active' ORDER BY id")
-                if int(a["id"]) not in concluded]
+        rows = active["not_run_accounts"]
         if rows:
+            aliases = "、".join(r["alias"] for r in rows[:3]) + ("等" if len(rows) > 3 else "")
             add("not_run", "warn", f"{len(rows)} 个账号今天还没有签到结论",
-                "、".join(r["alias"] for r in rows[:3]) + ("等" if len(rows) > 3 else "") + "：可以手动跑一次签到",
-                len(rows), "dashboard", "checkin")
+                f"{aliases}：可以手动跑一次签到", len(rows), "dashboard", "checkin")
 
-    kinds_count: dict[str, int] = {}
-    for r in recs_today:
-        if r["result"] not in ("ok", "already", "no_entry", "cooldown"):
-            kinds_count[r["result"]] = kinds_count.get(r["result"], 0) + 1
-    bad = [{"result": k, "n": n} for k, n in sorted(kinds_count.items())]
-    failed = sum(int(r["n"]) for r in bad)
+    failed = int(active["concluded_not_signed"])
     if failed:
-        kinds = "、".join(f"{r['result']} {r['n']}" for r in bad)
+        parts = checkin_tally.breakdown(active, ("failed", "retrying", "no_activity"))
+        detail = f"未成功 {failed}（{parts}）" if parts else f"未成功 {failed}"
+        if int(deleted["records"]):
+            detail += (f"；另有回收站 {int(deleted['records'])} 个账号今天有记录，单独计数、不计入")
         add("checkin_failed", "warn", f"{failed} 个账号今天没签成",
-            f"结果分布：{kinds}；已停自动补跑的会另外告警", failed, "dashboard", "checkin")
+            detail + "；已停自动补跑的会另外告警", failed, "dashboard", "checkin")
 
     waiting = db.all("SELECT id, name, retry_at FROM tasks WHERE enabled = 1 AND retry_at IS NOT NULL ORDER BY retry_at")
     if waiting:

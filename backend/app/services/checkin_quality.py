@@ -11,8 +11,12 @@ checkin_records + accounts，聚合出平台 / 账号两档，不发任何请求
     四类之和恒等于 failed；结果码不在已知集合里的记录照旧算未成功（与 state_of 一致），
     另在 unknown_result 里单列，不悄悄吞掉；
   · 分母为 0 → 比率一律 null + no_data=true，绝不写 0%（没有样本时「0%」会被读成全军覆没）；
-  · 耗时样本 = started_at 与 finished_at 都能解析、且差值 >= 0 的记录；样本 0 → avg / p95 都是
-    null（不当作 0 毫秒），缺了几条写进 note；
+  · 等自动补跑（cooldown）单列在 retrying：不算失败（也没进 failure_kinds），但仍留在成功率分母里；
+  · 耗时样本 = 记录里落库的 detail.exec_ms（签到那次执行的单调时钟耗时）；样本 0 → avg / p95 都是
+    null（不当作 0 毫秒）+ note 写「未记录执行耗时」，缺了几条也写进 note。
+    **不用 started_at → finished_at**：这两列是「当天第一次尝试开始」到「最后一次写入」，
+    中间的退避等待与跨补跑排队全算在里面（2026-12-28 验收看到平均 42794.9 秒 / P95 76404.9 秒，
+    就是把排队与重试等待当成了执行耗时），拿它算执行耗时是错的；
   · 重试占比 = attempts > 1 的记录 / 窗口内全部记录（含无活动，因为分母是「记录」不是「尝试」）；
   · 与上一周期对比 = 紧邻的同样 N 天；任一侧没有样本 → 差值 null（不是「持平 0」）；
   · 换过凭据后留下的当天失败与签到看板同口径地剔除（cs.stale_failure），否则重登当天会凭空扣分。
@@ -47,8 +51,12 @@ FAILURE_KINDS = checkin_history.FAILURE_KINDS               # temporary / termin
 KNOWN_RESULTS = frozenset((*result_state.DONE_RESULTS, *result_state.NO_ACTIVITY_RESULTS,
                            *result_state.SESSION_RESULTS,
                            "failed", "cooldown", "device_rejected", "restricted", "channel_blocked", "dry_run"))
-DURATION_NOTE_EMPTY = ("窗口内没有可用的耗时样本（started_at / finished_at 缺失或非法）："
-                       "平均耗时与 P95 返回 null，不当作 0 毫秒")
+#: 执行耗时的唯一来源（签到落库时写进 detail）：不是 started_at → finished_at
+DURATION_SOURCE = "detail.exec_ms"
+DURATION_NOTE_EMPTY = ("未记录执行耗时：窗口内没有 detail.exec_ms（旧记录只有 started_at / finished_at，"
+                       "那个区间含排队与重试等待，不当作执行耗时），平均耗时与 P95 返回 null，不当作 0 毫秒")
+#: 「等自动补跑」：不是失败，单列；仍进成功率分母（当场也没签成）
+RETRYING_RESULTS = ("cooldown",)
 UNKNOWN_PLATFORM_NAME = "未知平台"
 
 
@@ -67,15 +75,22 @@ def _span(days) -> tuple[int, int, bool]:
     return value, value, False
 
 
-def _duration_ms(started, finished) -> float | None:
-    """一条记录的耗时（毫秒）。起止任一缺失 / 解析不了 / 结束早于开始（脏值）都返回 None。"""
+def _exec_ms(detail) -> float | None:
+    """一条记录的执行耗时（毫秒），只认 detail.exec_ms。
+
+    没有、不是数字、负数（脏值）都返回 None：不拿 started_at → finished_at 顶替
+    ——那个区间是「排队 + 重试等待 + 执行」，用它算执行耗时会量级失真。
+    """
+    if not isinstance(detail, dict):
+        return None
+    value = detail.get("exec_ms")
+    if value is None or isinstance(value, bool):
+        return None
     try:
-        first = datetime.fromisoformat(str(started or "").replace(" ", "T"))
-        second = datetime.fromisoformat(str(finished or "").replace(" ", "T"))
+        number = float(value)
     except (TypeError, ValueError):
         return None
-    value = (second - first).total_seconds() * 1000.0
-    return None if value < 0 else value
+    return None if number < 0 else number
 
 
 def _p95(values: list[float]) -> float:
@@ -93,7 +108,7 @@ def _ratio(part: int, whole: int) -> float | None:
 class _Bucket:
     """一个窗口内的计数累计器（平台档 / 账号档 / 总计都用它，口径只有一份实现）。"""
 
-    __slots__ = ("records", "attempts", "success", "already", "failed", "no_activity",
+    __slots__ = ("records", "attempts", "success", "already", "failed", "retrying", "no_activity",
                  "unknown_result", "kinds", "durations", "duration_missing", "retried", "max_attempts")
 
     def __init__(self) -> None:
@@ -102,6 +117,7 @@ class _Bucket:
         self.success = 0
         self.already = 0
         self.failed = 0
+        self.retrying = 0
         self.no_activity = 0
         self.unknown_result = 0
         self.kinds = {kind: 0 for kind in FAILURE_KINDS}
@@ -112,6 +128,9 @@ class _Bucket:
 
     def add(self, row) -> None:
         result = str(row["result"] or "")
+        detail = db.loads(row["detail_json"], {})
+        if not isinstance(detail, dict):
+            detail = {}
         self.records += 1
         try:
             attempts = max(1, int(row["attempts"] or 1))
@@ -121,11 +140,11 @@ class _Bucket:
         self.max_attempts = max(self.max_attempts, attempts)
         if attempts > 1:
             self.retried += 1
-        duration = _duration_ms(row["started_at"], row["finished_at"])
-        if duration is None:
+        exec_ms = _exec_ms(detail)
+        if exec_ms is None:
             self.duration_missing += 1
         else:
-            self.durations.append(duration)
+            self.durations.append(exec_ms)
         if result in SUCCESS_RESULTS:
             if result == "ok":
                 self.success += 1
@@ -135,18 +154,23 @@ class _Bucket:
         if result in NO_ACTIVITY_RESULTS:
             self.no_activity += 1
             return
+        if result in RETRYING_RESULTS:          # 等自动补跑：不是失败，也不进 failure_kinds
+            self.retrying += 1
+            return
         self.failed += 1
         if result not in KNOWN_RESULTS:
             self.unknown_result += 1
-        detail = db.loads(row["detail_json"], {})
-        kind = checkin_history.failure_kind(result, str(row["code"] or ""),
-                                           detail if isinstance(detail, dict) else {})
+        kind = checkin_history.failure_kind(result, str(row["code"] or ""), detail)
         self.kinds[kind if kind in self.kinds else "unknown"] += 1
 
     @property
     def attempt_records(self) -> int:
-        """成功率的分母：能判定结果的那些记录（成功 + 失败），无活动不在里面。"""
-        return self.success + self.already + self.failed
+        """成功率的分母：能判定结论的那些记录（成功 + 失败 + 等补跑），无活动不在里面。
+
+        等补跑留在分母里（当场确实没签成），只是不进 failed / failure_kinds：分母因此与本批
+        修改前一致，成功率不会因此凭空变好看。
+        """
+        return self.success + self.already + self.failed + self.retrying
 
     def payload(self, previous: "_Bucket | None") -> dict:
         denominator = self.attempt_records
@@ -157,14 +181,16 @@ class _Bucket:
         samples = len(self.durations)
         if samples:
             average = round(sum(self.durations) / samples, 1)
-            note = (f"{self.duration_missing} 条记录没有可用的起止时间（缺失 / 非法 / 负耗时），"
-                    f"未计入平均耗时与 P95" if self.duration_missing else "")
+            note = (f"{self.duration_missing} 条记录没有执行耗时（detail.exec_ms 未记录；旧记录只有"
+                    f"开始 / 结束时刻，含排队与重试等待），未计入平均耗时与 P95"
+                    if self.duration_missing else "")
             duration = {"avg_ms": average, "p95_ms": _p95(self.durations), "samples": samples,
-                        "missing": self.duration_missing, "available": True, "note": note}
+                        "missing": self.duration_missing, "available": True,
+                        "source": DURATION_SOURCE, "note": note}
         else:
             duration = {"avg_ms": None, "p95_ms": None, "samples": 0,
                         "missing": self.duration_missing, "available": False,
-                        "note": DURATION_NOTE_EMPTY}
+                        "source": DURATION_SOURCE, "note": DURATION_NOTE_EMPTY}
         return {
             "records": self.records,
             "attempts": self.attempts,
@@ -172,6 +198,8 @@ class _Bucket:
             "success": self.success,
             "already": self.already,
             "signed": self.success + self.already,
+            # 等自动补跑（cooldown）单列：不算失败，但仍在 attempt_records 分母里
+            "retrying": self.retrying,
             "failed": self.failed,
             "failure_kinds": dict(self.kinds),
             "failure_total": sum(self.kinds.values()),
@@ -201,8 +229,10 @@ def _account_map() -> dict:
 
 
 def _rows(first: str, last: str) -> list:
-    return db.all("SELECT account_id, checkin_date, result, code, attempts, started_at, finished_at, "
-                  "detail_json FROM checkin_records WHERE checkin_date >= ? AND checkin_date <= ? "
+    # 不再取 started_at：执行耗时只认 detail.exec_ms（见 _exec_ms）。
+    # finished_at 还要留着——换过凭据前的旧失败靠它和 credential_issued_at 比先后（cs.stale_failure）。
+    return db.all("SELECT account_id, checkin_date, result, code, attempts, finished_at, detail_json "
+                  "FROM checkin_records WHERE checkin_date >= ? AND checkin_date <= ? "
                   "ORDER BY checkin_date, id", (first, last))
 
 
@@ -296,6 +326,9 @@ def report(days=None, platform=None, group_by=None, today=None) -> dict:
                      "（与签到页七态一致），并单独计数 unknown_result")
     if total_now.no_activity:
         notes.append(f"{total_now.no_activity} 条无活动记录（inactive / unsupported / no_entry）不进成功率分母")
+    if total_now.retrying:
+        notes.append(f"{total_now.retrying} 条等自动补跑（cooldown）单列在 retrying：不算失败，"
+                     "仍在成功率分母里（当场没签成）")
     if excluded["stale_today"]:
         notes.append(f"{excluded['stale_today']} 条今天的失败发生在凭据更新之前，已剔除（与签到看板同口径）")
     if excluded["orphan_records"]:
@@ -347,6 +380,7 @@ def _merge(into: _Bucket, other: _Bucket) -> None:
     into.success += other.success
     into.already += other.already
     into.failed += other.failed
+    into.retrying += other.retrying
     into.no_activity += other.no_activity
     into.unknown_result += other.unknown_result
     for kind in FAILURE_KINDS:

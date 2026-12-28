@@ -26,8 +26,8 @@ from datetime import date, datetime, timedelta
 
 from .. import config
 from ..adapters import registry
-from . import (account_health, audit_items, checkin_quality, expiry_forecast, job_overview,
-               notifier, runlog)
+from . import (account_health, audit_items, checkin_quality, checkin_tally, expiry_forecast,
+               job_overview, notifier, runlog)
 
 SECTION_ORDER = ("credential", "checkin", "ledger", "expiry", "jobs", "notify")
 SECTION_LABELS = {"credential": "凭据", "checkin": "签到", "ledger": "账目",
@@ -176,26 +176,60 @@ def _pct(value) -> str:
     return UNKNOWN if value is None else f"{round(float(value) * 100, 1)}%"
 
 
+def _today_checkin(now_dt: datetime) -> tuple[str, dict]:
+    """今天的一行结论 + 数字（全部来自 checkin_tally，与首页统计卡 / 待办是同一个数）。
+
+    为什么单独给「今天」一行：这一节原来只有「近 N 天」的窗口数字（走 checkin_quality，只算
+    在册非演示账号），首页统计卡与待办又各用自己的 SQL，于是同一页出现 1 / 2 / 5 三个
+    互相矛盾的数字（2026-12-28 真实界面验收）。窗口数字仍看 checkin_quality，但「今天」
+    这一行必须和统计卡、待办对得上，所以只调 checkin_tally.day()。
+    """
+    tally = checkin_tally.day(now_dt.date().isoformat())
+    active, deleted = tally["active"], tally["deleted"]
+    stats = {"accounts": int(active["accounts"]), "signed": int(active["signed"]),
+             "failed": int(active["failed"]), "retrying": int(active["retrying"]),
+             "not_run": int(active["not_run"]), "no_activity": int(active["no_activity"]),
+             "concluded_not_signed": int(active["concluded_not_signed"]),
+             "not_succeeded": int(active["not_succeeded"]),
+             "stale_ignored": int(active["stale_ignored"]),
+             "deleted_records": int(deleted["records"]),
+             "inactive_accounts": int(tally["inactive"]["accounts"])}
+    if not active["accounts"]:
+        return f"今天没有在册且启用的账号（{NO_SAMPLE}）", stats
+    parts = checkin_tally.breakdown(active, ("failed", "retrying", "no_activity"))
+    line = (f"今天：在册且启用 {active['accounts']} 个，已签 {active['signed']}、"
+            f"没签成 {active['concluded_not_signed']}")
+    if parts:
+        line += f"（{parts}）"
+    if int(active["not_run"]):
+        line += f"，未开始 {int(active['not_run'])}"
+    if int(deleted["records"]):
+        line += f"；回收站 {int(deleted['records'])} 个账号今天有记录不计入"
+    return line, stats
+
+
 def _checkin_section(now_dt: datetime, days: int) -> dict:
     rep = checkin_quality.report(days=days, today=now_dt.date())
     summary = rep["summary"]
     rate = summary["success_rate"]
     no_data = bool(summary["no_data"])
     failed = int(summary["failed"])
+    today_line, today_stats = _today_checkin(now_dt)
     if no_data:
-        conclusion = (f"近 {days} 天没有可判定的签到记录：成功率{UNKNOWN}"
+        conclusion = (f"{today_line}；近 {days} 天没有可判定的签到记录：成功率{UNKNOWN}"
                       f"（{int(summary['no_activity'])} 条无活动记录不进分母）")
         status = "unknown"
     else:
-        line = (f"近 {days} 天成功率 {_pct(rate)}（{int(summary['signed'])}/{int(summary['attempt_records'])} 条），"
-                f"失败 {failed} 条")
+        # 窗口口径是在册（含停用 / 失效），今天口径是「在册且启用」：写清范围，避免两个数看着打架
+        line = (f"近 {days} 天（在册，含停用 / 失效）成功率 {_pct(rate)}"
+                f"（{int(summary['signed'])}/{int(summary['attempt_records'])} 条），失败 {failed} 条")
         delta = summary.get("success_rate_delta")
         if delta is None:
-            line += "；上一周期无样本，无法对比"
+            line += "；上期无样本"
         else:
-            line += f"；比上一周期{'+' if delta >= 0 else ''}{round(float(delta) * 100, 1)} 个百分点"
-        conclusion = line
-        status = "attention" if failed else "ok"
+            line += f"；比上期{'+' if delta >= 0 else ''}{round(float(delta) * 100, 1)}pp"
+        conclusion = f"{today_line}；{line}"
+        status = "attention" if (failed or today_stats["concluded_not_signed"]) else "ok"
     items = []
     for platform in rep["platforms"]:
         count = int(platform["failed"])
@@ -209,11 +243,19 @@ def _checkin_section(now_dt: datetime, days: int) -> dict:
         what = f"失败 {count} 条，成功率 {_pct(platform_rate)}" + (f"（{kind_text}）" if kind_text else "")
         items.append(_item(rank, platform.get("platform_name") or platform.get("platform") or "未知平台",
                            what, "到「签到」页看失败明细；同一账号反复失败按凭据提示重新登录"))
+    duration = summary.get("duration") or {}
     stats = {"success_rate": rate, "attempt_records": int(summary["attempt_records"]),
              "failed": failed, "no_activity": int(summary["no_activity"]), "no_data": no_data,
              "previous_success_rate": summary.get("previous_success_rate"),
              "delta": summary.get("success_rate_delta"),
-             "platforms": len(rep["platforms"])}
+             "platforms": len(rep["platforms"]),
+             # 「今天」这一行与首页统计卡 / 待办同源（checkin_tally.day），窗口数字仍来自 checkin_quality
+             "today": today_stats,
+             # 耗时口径：只认 detail.exec_ms（单次执行段），不拿含排队与重试等待的起止区间凑数
+             "duration_source": duration.get("source"),
+             "avg_ms": duration.get("avg_ms"), "p95_ms": duration.get("p95_ms"),
+             "duration_samples": duration.get("samples"),
+             "duration_missing": duration.get("missing")}
     return _section("checkin", conclusion, stats, items, status=status)
 
 

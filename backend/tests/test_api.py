@@ -91,7 +91,12 @@ def test_dashboard_shape(client):
     d = client.get("/api/dashboard").json()
     assert set(d) == {"accounts", "today", "expiring", "trend", "tasks"}
     assert set(d["accounts"]) == {"total", "active", "trashed"} and d["accounts"]["total"] == 0
-    assert set(d["today"]) == {"success", "already", "failed", "gained_points", "ledger_points"}
+    # today 的所有数字都来自 services.checkin_tally（单一真源）：口径字段 + 在册且启用的分项 +
+    # 回收站 / 在册但非启用两个桶，旧字段名（success / already / failed / gained_points）不变
+    assert set(d["today"]) == {"scope", "scope_label", "definition", "accounts", "success", "already",
+                               "signed", "failed", "retrying", "no_activity", "not_run",
+                               "concluded_not_signed", "not_succeeded", "failed_by_result",
+                               "stale_ignored", "gained_points", "ledger_points", "deleted", "inactive"}
     assert set(d["expiring"]) == {"count", "points_7d", "items"}
     assert len(d["trend"]) == 7 and set(d["trend"][0]) == {"date", "success", "points"}
     assert d["trend"][-1]["date"] == TODAY

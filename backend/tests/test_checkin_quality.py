@@ -5,6 +5,9 @@
   其余按失败计入分母，失败分类复用 checkin_history.failure_kind（临时 / 终态 / 需重登 / 未知）；
   分母 0 → 比率一律 null + no_data=true，绝不写 0%；耗时样本 0 → avg / p95 为 null。
 
+耗时口径：只认 detail.exec_ms（签到落库时记的单次执行段），**不是** started_at → finished_at
+（那两列是「当天第一次尝试开始 → 最后一次写入」，含排队与重试等待，验收曾因此报出 12 小时）。
+
 本文件同时锁定两处「统计口径与 checkin_records 字段不一致」的修复（探针见文件末尾注释）：
   1) 批量签到（/api/checkins/run 与 /run-stream）把 inactive 也算「成功」；
   2) 总览（/api/dashboard）今日「失败」把 no_entry（平台没有这个动作）也算失败。
@@ -166,7 +169,8 @@ def test_zero_sample_returns_null_not_zero_percent(client):
     assert empty["no_data"] is True
     assert empty["success_rate"] is None                    # 不是 0.0、不是 0%
     assert empty["duration"] == {"avg_ms": None, "p95_ms": None, "samples": 0, "missing": 0,
-                                "available": False, "note": empty["duration"]["note"]}
+                                "available": False, "source": "detail.exec_ms",
+                                "note": empty["duration"]["note"]}
     assert empty["duration"]["note"] and "null" in empty["duration"]["note"]
     assert empty["retried"]["ratio"] is None and empty["retried"]["no_data"] is True
     assert empty["previous_success_rate"] is None and empty["success_rate_delta"] is None
@@ -245,25 +249,35 @@ def test_days_is_clamped_and_bad_values_rejected(client):
 
 # ---------------------------------------------------------------- ⑦ 耗时 / 未知值
 
-def test_duration_samples_ignore_missing_timestamps(client):
+def test_duration_uses_exec_ms_not_queue_time(client):
+    """耗时只认 detail.exec_ms（单次执行段）：含长排队的样本不拉高；没记录执行耗时 → null。
+
+    2026-12-28 真实界面验收看到「平均耗时 42794.9 秒 / P95 76404.9 秒」：旧口径算的是
+    started_at → finished_at，那是「当天第一次尝试开始 → 最后一次写入」，排队与重试等待
+    全在里面。本用例锁住新口径（执行段）——改回含排队，第一组断言就会变成 14400000ms 而变红。
+    """
     a = add("甲")
-    record(a, "ok", back=0, started=day(0) + "T08:00:00", finished=day(0) + "T08:00:02")   # 2000ms
-    record(a, "ok", back=1, started=day(1) + "T08:00:00", finished=day(1) + "T08:00:04")   # 4000ms
-    record(a, "ok", back=2, started="", finished="")                                      # 没有起止时间
-    record(a, "ok", back=3, started=day(3) + "T08:00:05", finished=day(3) + "T08:00:00")   # 负耗时（脏值）
+    # 起止区间 4 小时（排队 3 小时 55 分），实际执行 2 秒 / 4 秒
+    record(a, "ok", back=0, started=day(0) + "T00:05:00", finished=day(0) + "T04:00:00",
+           detail={"exec_ms": 2000})
+    record(a, "ok", back=1, started=day(1) + "T00:05:00", finished=day(1) + "T04:00:00",
+           detail={"exec_ms": 4000})
+    record(a, "ok", back=2, detail={})                       # 旧记录：没有执行耗时
+    record(a, "ok", back=3, detail={"exec_ms": -5})         # 脏值（负耗时）不算样本
 
     p = platforms_of(quality(client))["trae"]
     dur = p["duration"]
     assert dur["samples"] == 2 and dur["missing"] == 2 and dur["available"] is True
-    assert dur["avg_ms"] == 3000.0 and dur["p95_ms"] == 4000.0
-    assert dur["note"] and "2" in dur["note"]                  # 缺失的要说明，不当 0 毫秒
+    assert dur["avg_ms"] == 3000.0 and dur["p95_ms"] == 4000.0     # 远小于 4 小时 = 14400000ms
+    assert dur["source"] == "detail.exec_ms" and "exec_ms" in dur["note"]
 
-    # 耗时字段全未知 → 平均值 null，不用 0 冒充
+    # 全都没有执行耗时：返回 null，不拿含排队的起止区间顶替
     db.execute("DELETE FROM checkin_records")
-    record(a, "ok", back=0, started="", finished="")
+    record(a, "ok", back=0, started=day(0) + "T00:05:00", finished=day(0) + "T04:00:00")
     only_missing = platforms_of(quality(client))["trae"]["duration"]
     assert only_missing["samples"] == 0 and only_missing["avg_ms"] is None
     assert only_missing["p95_ms"] is None and only_missing["available"] is False
+    assert "未记录执行耗时" in only_missing["note"]
 
 
 def test_report_never_leaks_credentials(client):

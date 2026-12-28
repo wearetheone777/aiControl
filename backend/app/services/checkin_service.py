@@ -355,8 +355,11 @@ def _record_detail(res, platform_name: str, channel: str = "") -> dict:
     return runlog.redact_deep(detail)      # F95 补：这张表经 /api/checkins 原样返回、也进备份，整包脱敏
 
 
-def _with_attempt_log(detail: dict, existing, attempts: int, res) -> dict:
-    """每次尝试都留一条：第几次、结果码、平台原文、这次发没发写请求。
+def _with_attempt_log(detail: dict, existing, attempts: int, res, exec_ms: int | None = None) -> dict:
+    """每次尝试都留一条：第几次、结果码、平台原文、这次发没发写请求、（有的话）这次执行多久。
+
+    exec_ms 是这一次执行的毫秒数（单调时钟，从进签到流程到落库；不含退避等待与排队）。
+    同时写进 detail.exec_ms（质量报表只认它）与 attempts_log[].ms（逐次可见）。
 
     为什么要在同一条记录里再存一份：checkin_records 每天只有一条（账号 + 日期唯一），
     attempts 只记得「一共试了几次」，看不到中间为什么失败。面板 / 排查要的是
@@ -367,9 +370,13 @@ def _with_attempt_log(detail: dict, existing, attempts: int, res) -> dict:
     if existing is not None:
         previous = db.loads(existing["detail_json"], {}) or {}
         log = list(previous.get("attempts_log") or [])
-    log.append({"n": int(attempts), "at": db.now(), "result": str(res.result or ""),
-                "code": str(res.code or ""), "message": runlog.redact(res.message),
-                "writes": int(res.writes or 0)})
+    entry = {"n": int(attempts), "at": db.now(), "result": str(res.result or ""),
+             "code": str(res.code or ""), "message": runlog.redact(res.message),
+             "writes": int(res.writes or 0)}
+    if exec_ms is not None:
+        entry["ms"] = int(exec_ms)
+        detail["exec_ms"] = int(exec_ms)      # 执行耗时只认这一项（质量报表的 duration 样本）
+    log.append(entry)
     detail["attempts_log"] = log[-checkin_retry.MAX_LOG:]
     return detail
 
@@ -556,6 +563,14 @@ def _run_checkin(account_id: int) -> dict:
 
     adapter = channel_service.build(a, dry_run=config.DRY_RUN)
     started = db.now()
+    # 这一次执行真正花了多久：从此刻到落库。用单调时钟（不受系统时间调整影响），
+    # 也不含退避等待与跨补跑的排队——checkin_records.started_at → finished_at 那个区间
+    # 是「当天第一次尝试开始 → 最后一次写入」，含排队与等待，不能当执行耗时
+    # （2026-12-28 验收：平均 42794.9 秒 / P95 76404.9 秒就是这么算出来的）。
+    mark = time.monotonic()
+
+    def elapsed_ms() -> int:
+        return int(round((time.monotonic() - mark) * 1000))
 
     def keep_credential(res) -> None:
         if res.detail.get("credential_update"):
@@ -571,7 +586,7 @@ def _run_checkin(account_id: int) -> dict:
         keep_credential(res)
         channel = channel_now()
         detail = _record_detail(res, adapter.platform_name, channel)
-        detail = _with_attempt_log(detail, existing, attempts, res)
+        detail = _with_attempt_log(detail, existing, attempts, res, exec_ms=elapsed_ms())
         _write_record(a, existing, todays, started, res, detail, 0, 0, 0, 0, attempts, channel)
         mark_status(a, "expired", res.message)
         return _outcome(base, res, attempts=attempts, channel=channel)
@@ -655,7 +670,7 @@ def _run_checkin(account_id: int) -> dict:
     if str((res.detail or {}).get("channel") or "") == "cdp":
         channel = "cdp"                       # 本次实际是经官方桌面客户端领到的，记录通道照实写 cdp
     detail = _record_detail(res, adapter.platform_name, channel)
-    detail = _with_attempt_log(detail, existing, attempts, res)
+    detail = _with_attempt_log(detail, existing, attempts, res, exec_ms=elapsed_ms())
     detail["streak_source"] = "reported" if reported_streak else "local"
     # 余额口径随记录落库：看板与接口据此区分「真是 0」与「没拿到」
     detail["points_before_known"] = points_before_known
@@ -997,10 +1012,26 @@ def _register_expiry_locked(c, account_id: int, detail: dict) -> None:
             c.execute("DELETE FROM point_expiries WHERE id = ?", (row["id"],))
 
 
+def _span_ms(start, end) -> int | None:
+    """两个时间戳之间多少毫秒；解析不了 / 结束早于开始（脏值）返回 None。"""
+    try:
+        first = datetime.fromisoformat(str(start or "").replace(" ", "T"))
+        second = datetime.fromisoformat(str(end or "").replace(" ", "T"))
+    except (TypeError, ValueError):
+        return None
+    value = int(round((second - first).total_seconds() * 1000))
+    return None if value < 0 else value
+
+
 def _write_record(a, existing, todays: str, started: str, res, detail: dict,
                   gained: int, before: int, after: int, streak: int, attempts: int,
                   channel: str = "") -> int:
-    """插入当天记录；当天已有非终态记录则原地更新。账号 + 日期唯一，所以每个账号每天只有一条。"""
+    """插入当天记录；当天已有非终态记录则原地更新。账号 + 日期唯一，所以每个账号每天只有一条。
+
+    注意 started_at 的语义：当天第一次尝试开始的时刻（后续尝试原地更新不覆盖它），
+    finished_at 是最后写入时刻。两者之差含退避等待与跨补跑排队，**不是执行耗时**；
+    执行耗时记在 detail.exec_ms（见 _with_attempt_log）。
+    """
     values = {"result": res.result, "gained_points": gained, "points_before": before, "points_after": after,
               "streak_days": streak, "detail_json": json.dumps(detail, ensure_ascii=False),
               "code": str(res.code or ""), "attempts": attempts, "finished_at": db.now(),
@@ -1092,13 +1123,18 @@ def _sync_claim_record_locked(a, account_id: int, day: str, *, result: str = "ok
     attempts = int(existing["attempts"] or 1) + 1 if existing is not None else 1
     started = str(started_at or (existing["started_at"] if existing is not None else now) or now)
     finished = str(finished_at or now)
-
     base_detail = {k: v for k, v in (detail or {}).items() if k != "credential_update"}
     record_detail = runlog.redact_deep(base_detail)
     clean_message = runlog.redact(message or str(record_detail.get("message") or ""))
     record_detail["message"] = clean_message
     if channel:
         record_detail["channel"] = channel
+    # 执行耗时：只有调用方真的把「本次执行」的起止时刻一起给了才算（xhx 每日任务路径）。
+    # 没给就留着——不拿 existing 的 started_at 凑，那是当天第一次尝试，含排队与重试等待。
+    if started_at:
+        span_ms = _span_ms(started_at, finished)
+        if span_ms is not None:
+            record_detail["exec_ms"] = span_ms
     if result in ("ok", "already"):
         record_detail["succeeded"] = record_detail.get("succeeded") or [platform_name]
         record_detail["failed"] = []
