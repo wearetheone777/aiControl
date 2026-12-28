@@ -34,6 +34,7 @@ DEFAULT_DEADLINE = "22:00"          # 当天过了这个时刻不再补跑
 MAX_STAGGER_STEPS = 12
 REPORT_CHECK_DELAY = 20   # 启动 / 改设置后隔多少秒检查一次"日报时间已过但今天还没发"
 BACKUP_CHECK_DELAY = 60   # 启动 / 改设置后隔多少秒检查"今天的自动备份是不是错过了"（错过就补一份）
+DIGEST_CHECK_DELAY = 90   # 启动 / 改设置后隔多少秒检查"今天这份异常汇总是不是还没发"（没发就补一条）
 SWITCH_RESUME_DELAY = 10     # 切号期间被跳过的那一轮：隔多少秒再看一次（切号通常几秒到一两分钟）
 MAX_SWITCH_DEFERRALS = 60    # 最多顺延这么多次（约 10 分钟）；再久就不再自动补跑，等下次定时触发 / 补跑
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -42,7 +43,7 @@ _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 # 内部一次性触发不算「作业」：开机补发的日报检查、自动备份补跑、错过任务的补跑、切号顺延后的重跑。
 # 它们要么是同一个作业的另一条排期，要么带着任务 id（catchup_<id> / retry_<id> / task_resume_<id>）——
 # 带上任务 id 的那些一旦混进作业清单，普通用户就能从作业编号猜到别人有第几号任务。
-INTERNAL_JOB_IDS = frozenset({"report_check", "backup_check", "credential_watch_resume"})
+INTERNAL_JOB_IDS = frozenset({"report_check", "backup_check", "digest_check", "credential_watch_resume"})
 INTERNAL_JOB_PREFIXES = ("catchup_", "retry_", "task_resume_", "task_retry_resume_")
 
 
@@ -805,6 +806,7 @@ class Scheduler:
         device.reschedule()
         self._restore_report()
         self._restore_auto_backup()
+        self._restore_daily_digest()
         self._restore_gateway_probe()
         self._restore_notify_retry()
         self._restore_credential_patrol()
@@ -1117,6 +1119,58 @@ class Scheduler:
     @job_overview.track("report")
     def _report_job():
         notifier.report_if_due()
+
+    def _restore_daily_digest(self) -> str | None:
+        """每日异常汇总：按设置里的 daily_digest_time（默认 21:00）挂一个每日作业。
+
+        启用条件只有一条、而且只看配置（daily_digest.enabled）：时间留空 = 用户主动关掉了，
+        时间写坏了 = 说清楚为什么没排期（不静默跳过）。
+        再排一个启动后的一次性检查（digest_check）：21:00 没开机时开机后补一条；当天已经发过则由
+        dedup_key 去重成一条（deduped），不会重发。
+        """
+        from . import daily_digest
+        ok, reason = daily_digest.enabled()
+        if not ok:
+            if reason and "留空" not in reason:      # 留空是用户主动关的，不当告警
+                runlog.warn("scheduler", f"每日异常汇总没有排期：{reason}")
+            return None
+        when = settings.daily_digest_time()      # enabled() 刚看过，这里再取一次防止读取间隙被改掉
+        if when is None:
+            return None
+        hour, minute = when
+        try:
+            job = self.sched.add_job(self._daily_digest_job, CronTrigger(hour=hour, minute=minute, timezone=config.TIMEZONE),
+                                     id="daily_digest", replace_existing=True, misfire_grace_time=MISFIRE_GRACE,
+                                     coalesce=True)
+        except ValueError:
+            return None
+        self.sched.add_job(self._daily_digest_job, "date",
+                           run_date=config.now() + timedelta(seconds=DIGEST_CHECK_DELAY),
+                           id="digest_check", replace_existing=True)
+        return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
+
+    @staticmethod
+    @job_overview.track("daily_digest")
+    def _daily_digest_job():
+        """每日异常汇总：到点把当天五类异常合成一条发出去（无异常按配置不发，当天不重发）。"""
+        from . import daily_digest
+        try:
+            with db.owner_scope(None):
+                out = daily_digest.if_due()
+        except Exception:
+            runlog.exception("scheduler", "每日异常汇总出错；不打断调度线程，明天 / 手动重跑仍可用")
+            return None
+        status = str(out.get("status") or "")
+        if status == "all_clear":
+            job_overview.note_skip("今天五类异常都是 0，按配置不发")
+        elif status == "not_due":
+            job_overview.note_skip(str(out.get("reason") or "还没到汇总时间"))
+        elif status == "disabled":
+            job_overview.note_skip(str(out.get("reason") or "每日汇总已关闭"))
+        elif not out.get("delivered"):
+            # 没送达要记成失败：作业总览里能看到「汇总没发出去」，而不是一条跑成功的记录
+            return {"ok": False, "error": str(out.get("problem") or status or "未送达")}
+        return {"ok": True}
 
     def _restore_retry(self, task) -> str | None:
         """把库里记着的待补跑重新挂上调度：还是今天的就接着补（已经过点的立即补），别的日期遗留的作废。"""

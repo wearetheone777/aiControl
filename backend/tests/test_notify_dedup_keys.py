@@ -17,7 +17,7 @@ import json
 import os
 from datetime import datetime
 
-os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata-digest")
+os.environ.setdefault("AICTRL_DATA_DIR", os.path.join(os.path.dirname(__file__), ".testdata-digest"))
 os.environ["AICTRL_SEED"] = "0"
 
 import httpx

@@ -70,7 +70,7 @@ def notify_config(request, body: dict):
             settings.update(body)
         except ValueError as e:
             raise ApiError(422, str(e)) from None
-        scheduler.reload()      # 日报的时间、开关可能变了
+        scheduler.reload()      # 日报 / 每日异常汇总的时间、开关可能变了
     return _config()
 
 

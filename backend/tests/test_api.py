@@ -291,9 +291,9 @@ def test_tasks_create_run_logs(client):
     assert upd["enabled"] is False
     jobs = lambda: [j["id"] for j in client.get("/api/tasks/jobs/now").json()["jobs"]]  # noqa: E731
     # 任务的作业没了，只剩内置作业：P15 每日自动备份、日报、F16 凭据巡视与每日凭据到期前瞻
-    assert jobs() == ["auto_backup", "cred_patrol", "credential_watch", "report"]
+    assert jobs() == ["auto_backup", "cred_patrol", "credential_watch", "daily_digest", "report"]
     client.put(f"/api/tasks/{t['id']}", json={"enabled": True})
-    assert jobs() == ["auto_backup", "cred_patrol", "credential_watch", "report", f"task_{t['id']}"]
+    assert jobs() == ["auto_backup", "cred_patrol", "credential_watch", "daily_digest", "report", f"task_{t['id']}"]
 
     assert client.delete(f"/api/tasks/{t['id']}").json()["ok"] is True
     assert client.post("/api/tasks/999999/run").status_code == 404

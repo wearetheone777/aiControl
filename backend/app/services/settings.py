@@ -12,6 +12,8 @@ from .. import config, db, security
 
 TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_api_host", "telegram_proxy",
              "daily_report_time", "auto_backup_time",
+             # 每日异常汇总的时间点（默认 21:00）；留空 = 关闭这个作业
+             "daily_digest_time",
              # P15 自动备份：目录（留空 = 数据目录/backups）；天数与体积上限是 RANGES 里的整数键
              "auto_backup_dir",
              # F21：企业微信应用、QQ 官方机器人、Bark 分组
@@ -42,7 +44,9 @@ SECRET_KEYS = ("smtp_password", "feishu_webhook", "feishu_secret", "wecom_webhoo
                "sync_password", "sync_passphrase", "s3_secret_key")
 # 布尔键：只认真正的布尔值（字符串 "false" 不算——bool("false") 是 True，那种写法会把开关弄反）
 SYNC_BOOL_KEYS = ("sync_enabled", "sync_include_credentials", "s3_path_style")
-BOOL_KEYS = (*SYNC_BOOL_KEYS, "httpdns_enabled")
+BOOL_KEYS = (*SYNC_BOOL_KEYS, "httpdns_enabled",
+             # 每日异常汇总：五类异常都是 0 时还发不发一条「一切正常」（默认不发）
+             "daily_digest_always")
 # F104 的同步设置是这台设备的部署配置，不是用户数据：不进任何备份（backup_service.SETTING_KEYS 里排除），
 # 也不走通用的设置接口（面板上每个用户都能改自己那份），只由管理员接口 /api/sync/config 保存。
 SYNC_KEYS = frozenset({"sync_backend", "sync_url", "sync_username", "sync_last_at", "sync_last_result",
@@ -53,6 +57,8 @@ SYNC_KEYS = frozenset({"sync_backend", "sync_url", "sync_username", "sync_last_a
 # 所以固定读写全局那一份（owner 0），不跟着当前请求的用户走。以前管理员在面板保存时写在自己名下，
 # 调度器重启后按全局读不到——多用户模式下定时自动备份重启一次就不再排期。多用户下只有管理员能改。
 GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_patrol_hours", "credential_renew_age_days",
+                         # 每日异常汇总也是整台设备的常驻作业（后台调度线程读同一份）：时间与「一切正常也发」
+                         "daily_digest_time", "daily_digest_always",
                          # P15：保留天数 / 总体积上限 / 备份目录也是整台设备的设置（后台调度线程要按同一份口径清理）
                          "auto_backup_days", "auto_backup_max_mb", "auto_backup_dir",
                          # F125：续期令牌剩多少天就提前续（wb2api 的 keepalive_refresh_window，默认 7 天）
@@ -95,6 +101,8 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           "proxy_group_cooldown_minutes": (0, 7 * 1440)}
 
 DEFAULT_REPORT_TIME = "21:30"
+# 每日异常汇总的默认时间：改口径只改这里（调度器与 if_due 都读 settings.daily_digest_time）
+DAILY_DIGEST_TIME_DEFAULT = "21:00"
 # P15 自动备份的默认值：改口径只改这里（备份作业与保留策略都读这几个常量）
 AUTO_BACKUP_TIME_DEFAULT = "03:30"     # 每天一次；留空 = 关闭
 AUTO_BACKUP_KEEP_DEFAULT = 14          # 最多留几份
@@ -135,6 +143,8 @@ _DEFAULTS = {
     "daily_report_time": lambda: DEFAULT_REPORT_TIME,
     # P15：默认每天备份一次（03:30），留空 = 关闭
     "auto_backup_time": lambda: AUTO_BACKUP_TIME_DEFAULT,
+    "daily_digest_time": lambda: DAILY_DIGEST_TIME_DEFAULT,
+    "daily_digest_always": lambda: False,
     "auto_backup_keep": lambda: AUTO_BACKUP_KEEP_DEFAULT,
     "auto_backup_days": lambda: AUTO_BACKUP_DAYS_DEFAULT,
     "auto_backup_max_mb": lambda: AUTO_BACKUP_MAX_MB_DEFAULT,
@@ -180,6 +190,7 @@ _PATTERNS = {
     "daily_report_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "日报时间要是「HH:MM」形式"),
     "checkin_retry_delays": (r"^[0-9]+(,[0-9]+)*$", "重试间隔要写成「60,300」这样的秒数，逗号分隔"),
     "auto_backup_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "自动备份时间要是「HH:MM」形式（留空关闭）"),
+    "daily_digest_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "每日汇总时间要是「HH:MM」形式（留空关闭）"),
     "auto_backup_dir": (r"^[^\x00-\x1f]+$", "备份目录不能包含换行等控制字符"),
     # F21 更多渠道
     "discord_webhook": (r"^https://[0-9A-Za-z.-]+(:[0-9]{1,5})?/api/webhooks/\S+$",
@@ -305,9 +316,30 @@ def report_time() -> tuple[int, int]:
     return hour, minute
 
 
+def daily_digest_time() -> tuple[int, int] | None:
+    """每日异常汇总的时间（时, 分）；留空返回 None 表示关闭，写坏了也按关闭处理并由 daily_digest.enabled 说明原因。"""
+    raw = str(get("daily_digest_time") or "").strip()
+    if not raw:
+        return None
+    try:
+        hour, _, minute = raw.partition(":")
+        hour, minute = int(hour), int(minute)
+        if not (0 <= hour < 24 and 0 <= minute < 60):
+            return None
+    except ValueError:
+        return None
+    return hour, minute
+
+
+def daily_digest_always() -> bool:
+    """五类异常都是 0 时要不要仍发一条「一切正常」（默认 False = 不打扰）。只认真正的布尔值。"""
+    return get("daily_digest_always") is True
+
+
 def public() -> dict:
     s, (webhook, feishu_secret), (warn, critical) = smtp(), feishu(), expire_days()
     hour, minute = report_time()
+    digest_hour, digest_minute = daily_digest_time() or (None, None)
     enabled = enabled_events()
     return {
         "smtp_host": s["host"], "smtp_port": s["port"], "smtp_user": s["user"], "mail_to": s["mail_to"],
@@ -319,6 +351,10 @@ def public() -> dict:
         "expire_warn_days": warn, "expire_critical_days": critical,
         "cred_warn_days": cred_warn_days(),
         "daily_report_time": f"{hour:02d}:{minute:02d}",
+        # 每日异常汇总：时间留空 = 关闭；always 是「一切正常也发」
+        "daily_digest_time": (f"{digest_hour:02d}:{digest_minute:02d}"
+                              if digest_hour is not None else str(get("daily_digest_time") or "")),
+        "daily_digest_always": daily_digest_always(),
         "auto_backup_time": str(get("auto_backup_time") or ""),
         "auto_backup_keep": _safe_int(get("auto_backup_keep"), "auto_backup_keep"),
         "auto_backup_days": _safe_int(get("auto_backup_days"), "auto_backup_days"),
@@ -405,6 +441,9 @@ def update(patch: dict, include_sync: bool = False) -> dict:
     if data.get("auto_backup_time"):
         hour, _, minute = data["auto_backup_time"].partition(":")
         data["auto_backup_time"] = f"{int(hour):02d}:{int(minute):02d}"
+    if data.get("daily_digest_time"):
+        hour, _, minute = data["daily_digest_time"].partition(":")
+        data["daily_digest_time"] = f"{int(hour):02d}:{int(minute):02d}"
 
     if data:
         owner = db.write_owner()

@@ -40,6 +40,7 @@ SYSTEM_LABELS = {
     "cred_patrol": "凭据巡视",
     "credential_watch": "凭据到期前瞻",
     "auto_backup": "定时自动备份",
+    "daily_digest": "每日异常汇总",
     "gw_probe": "网关冷却测活",
     "notify_retry": "通知失败重发",
 }

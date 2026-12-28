@@ -59,13 +59,14 @@ def overview(client) -> dict:
     return r.json()
 
 
-# ① 五个作业都在，且每个都带下次运行时间、名字、周期
+# ① 六个作业都在，且每个都带下次运行时间、名字、周期
 def test_every_job_has_name_schedule_and_next_run(client):
     task = make_task(client)
     out = overview(client)
     jobs = {job["id"]: job for job in out["jobs"]}
-    assert set(jobs) == {"auto_backup", "cred_patrol", "credential_watch", "report", f"task_{task['id']}"}
-    assert out["summary"]["total"] == 5 and out["summary"]["task"] == 1 and out["summary"]["system"] == 4
+    assert set(jobs) == {"auto_backup", "cred_patrol", "credential_watch", "daily_digest", "report",
+                         f"task_{task['id']}"}
+    assert out["summary"]["total"] == 6 and out["summary"]["task"] == 1 and out["summary"]["system"] == 5
     for job_id, job in jobs.items():
         assert job["next_run"], f"{job_id} 没有下次运行时间：{job}"
         assert job["label"], job_id
@@ -74,6 +75,7 @@ def test_every_job_has_name_schedule_and_next_run(client):
     # 日报 08:00 之后的下一次：时间由设置决定，不是写死的
     assert jobs["report"]["schedule"]["description"].startswith("每天")
     assert jobs["auto_backup"]["schedule"]["description"] == "每天 03:30"
+    assert jobs["daily_digest"]["schedule"]["description"] == "每天 21:00"
     assert jobs["credential_watch"]["schedule"]["cron"] == "30 7 * * *"
     assert "小时" in jobs["cred_patrol"]["schedule"]["description"]
     assert jobs[f"task_{task['id']}"]["schedule"]["cron"] == "0 8 * * *"
