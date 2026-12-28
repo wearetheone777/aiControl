@@ -314,6 +314,7 @@ def test_unknown_codes_fall_back_and_bilingual(tmp_path):
           alertHint: t('发现 4 处需要关注'),
           partial: t('2 笔（1 笔金额未知）'),
           noNext: t('下次运行未知'),
+          nextRun: t('下次运行 今天 10:05'),
           expiredSub: t('3 天无成功鉴权'),
           revoked: t('凭据已被服务端吊销（终态，不会自动重试），3 天无成功鉴权'),
           noFail: t('今日没有失败'),
@@ -333,6 +334,7 @@ def test_unknown_codes_fall_back_and_bilingual(tmp_path):
     assert en["alertHint"] == "4 thing(s) need attention"
     assert en["partial"] == "2 entries (1 with an unknown amount)"
     assert en["noNext"] == "Next run unknown"
+    assert en["nextRun"] == "Next run Today 10:05"          # 时间短语本身也要翻，别留「今天 10:05」
     assert en["expiredSub"] == "No successful auth for 3 days"
     assert en["revoked"] == ("The credential was revoked by the server (terminal, no automatic retry); "
                              "No successful auth for 3 days")
