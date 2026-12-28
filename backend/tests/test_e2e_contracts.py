@@ -7,12 +7,12 @@
    而不是本机每日积分连续天数；没有社区记录才回落 local_daily_points；
 3) 干净状态下 GET /api/tasks 的 next_run 与 GET /api/tasks/jobs/now 的调度器作业一致。
 
-xfail(strict=True) 记录当前实现仍存在的口径差（本批只新增测试文件，不修改实现）：
-- 演示账号余额：by-platform 排除演示账号，trend 合计却计入；
-- 已删除账号流水：by-platform 排除回收站账号，trend / daily 却计入；
-- no_entry 的失败计数：dashboard 计入 failed，daily 归 no_activity；
-- 任务运行收尾不刷新 tasks.next_run：任务表仍是旧时间，调度器作业已滚到下次；
-- 签到记录 detail 缺少 streak_source 时：daily 返回空串，accounts 回落 reported/local。
+2026-12-28 修好的四条口径差（原为 xfail，标记已移除，现在是用例钉住的普通回归）：
+- 演示账号：by-platform / trend / hourly / 签到看板 / 总览一律不计（余额与流水都不计）；
+- 回收站账号：同样一律不计当日流水，「今日积分」各处合计同一口径；
+- 任务运行收尾回写 tasks.next_run：任务表不再停在旧时间，与调度器作业一致；
+- 签到记录 detail 缺 streak_source：daily 与 accounts 都回落到空串（来源不明不编）。
+no_entry 的失败计数在上一轮已修好（dashboard 不再计入 failed，与签到页「无活动」同口径）。
 """
 import csv
 import io
@@ -178,6 +178,28 @@ def test_xhx_streak_prefers_platform_cumulative_over_local_streak(client):
     assert fallback_card["streak_source"] == "local_daily_points"
 
 
+def test_daily_report_totals_ignore_trashed_accounts(client):
+    """日报的积分合计与积分中心同一口径：回收站账号的流水不计。
+
+    演示账号照旧计入——日报是「账号活动报告」，MockAdapter 的模拟流水也是它在本机跑出来的活动，
+    这条只钉「回收站账号不进今日 / 近 7 天合计」这一条规则。
+    """
+    from app.services import notifier
+
+    today = config.today().isoformat()
+    gone = _add_account(alias="已删号", status="deleted")
+    kept = _add_account(alias="在册号")
+    db.insert("point_ledgers", {"account_id": gone, "ts": today + "T08:00:00", "change": 50,
+                                "balance_after": 50, "reason": "signin"})
+    db.insert("point_ledgers", {"account_id": kept, "ts": today + "T08:10:00", "change": 7,
+                                "balance_after": 7, "reason": "signin"})
+
+    text = notifier.plain(notifier.report_message())
+    # 原来：今日积分 +57、近 7 天获得 +57（回收站账号那 50 也算了进去）
+    assert "今日积分：+7（签到 +7）" in text
+    assert "近 7 天积分：获得 +7、消耗 0，净 +7" in text
+
+
 def test_tasks_next_run_matches_scheduler_snapshot_in_clean_state(client):
     """新建 / reload 后，任务表的 next_run 应与调度器作业的真实 next_run 一致。"""
     created = client.post("/api/tasks", json={
@@ -190,32 +212,62 @@ def test_tasks_next_run_matches_scheduler_snapshot_in_clean_state(client):
     assert _naive(task["next_run"]) == _naive(job["next_run"])
 
 
-# ---------------------------------------------------------------- 发现但未修（strict xfail）
-@pytest.mark.xfail(strict=True, reason="发现但未修：by-platform 排除演示账号，trend 合计 current 计入演示账号")
+# ---------------------------------------------------------------- 2026-12-28 修好的四条口径差（原 xfail，现在是回归）
 def test_credit_total_balance_excludes_demo_account_consistently(client):
+    """演示账号（mock 凭据）的余额与流水不进任何合计：分平台汇总 / 余额趋势 / 按小时同一口径。
+
+    原为 strict xfail（by-platform 排除演示账号，trend 合计 current 却把它算进来）；现在两处都不计，
+    而「明确只看这一个账号」的请求照常返回它的数据，不因统计口径被抹掉。
+    """
     today = config.today().isoformat()
     normal = _add_account(alias="正常号", credential_ref=security.encrypt(json.dumps({"token": "t-normal"})))
     demo = _add_account(alias="演示号", credential_ref=security.encrypt(json.dumps({"mock": True})))
     for aid, balance in ((normal, 100), (demo, 999)):
         db.insert("balance_snapshots", {"account_id": aid, "day": today, "balance": balance,
                                         "source": "reported", "ts": db.now()})
+    db.insert("point_ledgers", {"account_id": normal, "ts": today + "T08:00:00", "change": 20,
+                                "balance_after": 120, "reason": "signin"})
+    db.insert("point_ledgers", {"account_id": demo, "ts": today + "T08:05:00", "change": 500,
+                                "balance_after": 1499, "reason": "signin"})
+
     by_platform = client.get("/api/credits/by-platform?days=30").json()
     trend = client.get("/api/credits/trend?days=7").json()
-    # 最小复现：by_platform.total.balance=100，trend.current=1099
-    assert by_platform["total"]["balance"] == trend["current"]
+    hourly = client.get("/api/credits/hourly").json()
+    # 余额合计：原来 by_platform=100、trend.current=1099；现在都只算真号
+    assert by_platform["total"]["balance"] == trend["current"] == 100
+    # 今日进出：演示账号的 500 分也不进合计
+    assert by_platform["total"]["gained"] == trend["points"][-1]["gained"] == hourly["total"]["gained"] == 20
+    # 趋势的按账号明细同样不带演示账号
+    assert [item["account_id"] for item in trend["accounts"]] == [normal]
+
+    # 明确指定账号时不做统计口径过滤：演示账号自己看自己的余额仍然有数
+    only_demo = client.get(f"/api/credits/trend?account_id={demo}&days=7").json()
+    assert only_demo["current"] == 999 and only_demo["points"][-1]["gained"] == 500
 
 
-@pytest.mark.xfail(strict=True, reason="发现但未修：by-platform 排除回收站账号，trend/daily 却计入其当日流水")
 def test_deleted_account_today_ledger_counted_consistently(client):
+    """回收站账号的当日流水不进任何「今日积分」合计：五处接口同一口径。
+
+    原为 strict xfail（by-platform 排除回收站账号，trend / daily 却计入其当日流水）。现在
+    分平台汇总 / 余额趋势 / 按小时 / 签到看板 / 总览都按同一份账号口径算，在册账号的流水照常计入。
+    """
     today = config.today().isoformat()
     gone = _add_account(alias="已删号", status="deleted")
+    kept = _add_account(alias="在册号")
     db.insert("point_ledgers", {"account_id": gone, "ts": today + "T08:00:00", "change": 50,
                                 "balance_after": 50, "reason": "signin"})
+    db.insert("point_ledgers", {"account_id": kept, "ts": today + "T08:10:00", "change": 7,
+                                "balance_after": 7, "reason": "signin"})
+
     by_platform = client.get("/api/credits/by-platform?days=1").json()
     trend = client.get("/api/credits/trend?days=7").json()
     daily = client.get("/api/checkins/daily").json()
-    # 最小复现：by_platform gained=0，trend 当日 gained=50，daily ledger_points=50
-    assert by_platform["total"]["gained"] == trend["points"][-1]["gained"] == daily["summary"]["ledger_points"]
+    dash = client.get("/api/dashboard").json()
+    hourly = client.get("/api/credits/hourly").json()
+    # 最小复现曾是：by_platform=0、trend=50、daily=50；现在五处都只算在册号的 7
+    assert (by_platform["total"]["gained"] == trend["points"][-1]["gained"]
+            == daily["summary"]["ledger_points"] == dash["today"]["ledger_points"]
+            == hourly["total"]["gained"] == 7)
 
 
 # 2026-12-28 修好（原为 strict xfail「发现但未修：no_entry 在 dashboard 计入 failed，在 daily 归 no_activity」）：
@@ -230,8 +282,10 @@ def test_dashboard_and_daily_failed_counts_agree_for_no_entry(client):
     assert dash["today"]["failed"] == daily["summary"]["failed"]
 
 
-@pytest.mark.xfail(strict=True, reason="发现但未修：run_task 收尾不刷新 tasks.next_run，任务表仍为旧时间而调度器作业已滚到下次")
 def test_tasks_next_run_refreshes_after_scheduled_run(client):
+    """运行收尾要把 tasks.next_run 刷新成调度器里的下一次，不能停在触发时的旧时间。
+
+    原为 strict xfail（run_task 收尾只写 last_run / retry_at，任务表仍是旧时间）。"""
     from app.services.task_service import run_task, scheduler
 
     created = client.post("/api/tasks", json={
@@ -245,19 +299,51 @@ def test_tasks_next_run_refreshes_after_scheduled_run(client):
     run_task(tid)
     task = next(t for t in client.get("/api/tasks").json() if t["id"] == tid)
     jobs = {j["id"]: j for j in client.get("/api/tasks/jobs/now").json()["jobs"]}
-    # 最小复现：GET /api/tasks next_run=旧时间，/api/tasks/jobs/now task_<id>=下次时间
+    # 收尾后任务表必须跟着调度器滚到下一次（原来 GET /api/tasks 还是触发前的旧时间）
     assert _naive(task["next_run"]) == _naive(jobs[f"task_{tid}"]["next_run"])
+    assert _naive(task["next_run"]) == _naive(job.next_run_time)
 
 
-@pytest.mark.xfail(strict=True, reason="发现但未修：旧记录缺 detail.streak_source 时 daily 返回空串，accounts 回落 reported/local")
 def test_streak_source_label_consistent_between_daily_and_accounts(client):
+    """连签来源标签两处同口径：缺字段都回落到空串，有来源都原样透传。
+
+    原为 strict xfail（旧记录缺 detail.streak_source 时 daily=""、accounts 回落 reported）。
+    口径取 daily 那一侧：来源不明就不编——老记录里的天数可能是平台报的、也可能是本机推算的，
+    没有证据就不能标成 reported。显式写了来源的记录两处都要照抄。
+    """
     today = config.today().isoformat()
-    aid = _add_account(alias="旧记录号")
-    _add_record(aid, "ok", checkin_date=today, gained=10, before=0, after=10, streak=3, detail={})
+    legacy = _add_account(alias="旧记录号")
+    _add_record(legacy, "ok", checkin_date=today, gained=10, before=0, after=10, streak=3, detail={})
+    reported = _add_account(alias="报连登号")
+    _add_record(reported, "ok", checkin_date=today, gained=12, before=0, after=12, streak=5,
+                detail={"streak_source": "reported"})
+
     daily = client.get("/api/checkins/daily").json()
     accounts = client.get("/api/accounts").json()
-    item = next(x for x in daily["items"] if x["account_id"] == aid)
-    acc = next(x for x in accounts if x["id"] == aid)
-    # 最小复现：daily.streak_source=""，accounts.streak_source="reported"
-    assert item["streak_days"] == acc["streak_days"] == 3
-    assert item["streak_source"] == acc["streak_source"]
+    items = {x["account_id"]: x for x in daily["items"]}
+    accs = {x["id"]: x for x in accounts}
+
+    # 缺字段：天数照旧显示，来源两处都是空串（不编成 reported / local）
+    assert items[legacy]["streak_days"] == accs[legacy]["streak_days"] == 3
+    assert items[legacy]["streak_source"] == accs[legacy]["streak_source"] == ""
+    # 显式来源：两处一致透传
+    assert items[reported]["streak_days"] == accs[reported]["streak_days"] == 5
+    assert items[reported]["streak_source"] == accs[reported]["streak_source"] == "reported"
+
+def test_balance_history_total_matches_trend_and_skips_demo_and_trash(client):
+    """余额历史的日内合计与 trend 合计同一口径：演示账号与回收站账号的采样都不计。"""
+    today = config.today().isoformat()
+    kept = _add_account(alias="在册号", credential_ref=security.encrypt(json.dumps({"token": "t-k"})))
+    demo = _add_account(alias="演示号", credential_ref=security.encrypt(json.dumps({"mock": True})))
+    gone = _add_account(alias="已删号", status="deleted")
+    for aid, balance in ((kept, 300), (demo, 900), (gone, 700)):
+        db.insert("balance_snapshots", {"account_id": aid, "day": today, "balance": balance,
+                                        "source": "reported", "ts": db.now()})
+        db.insert("balance_samples", {"account_id": aid, "ts": today + "T09:00:00",
+                                      "bucket": today + "T09:00:00", "balance": balance,
+                                      "source": "reported"})
+
+    trend = client.get("/api/credits/trend?days=7").json()
+    history = client.get("/api/credits/balance-history?days=1").json()
+    assert trend["current"] == history["total"][-1]["balance"] == 300
+    assert [row["account_id"] for row in history["series"]] == [kept]

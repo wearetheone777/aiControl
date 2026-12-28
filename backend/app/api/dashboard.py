@@ -21,8 +21,8 @@ def dashboard(request, body: dict):
         "SELECT r.result, r.gained_points, r.finished_at, a.credential_issued_at FROM checkin_records r "
         "LEFT JOIN accounts a ON a.id = r.account_id WHERE r.checkin_date = ?", (todays,))
         if not cs.stale_failure(r, r)]
-    today_points = db.scalar(
-        "SELECT COALESCE(SUM(change), 0) FROM point_ledgers WHERE substr(ts, 1, 10) = ?", (todays,)) or 0
+    # 与签到看板 / 积分中心同一口径：回收站与演示账号的流水不计
+    today_points = credit_service.ledger_points_for_day(todays)
 
     expiring = sorted((e for e in cs.expiry_list() if e["days_left"] <= 30), key=lambda x: x["days_left"])
 

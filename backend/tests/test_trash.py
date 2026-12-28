@@ -30,8 +30,8 @@ def client():
         yield c
 
 
-def add(client, alias="测试号", **extra):
-    cred = json.dumps({"mock": True, "points": 100, "signin_points": 10})
+def add(client, alias="测试号", cred=None, **extra):
+    cred = cred or json.dumps({"mock": True, "points": 100, "signin_points": 10})
     r = client.post("/api/accounts", json={"platform": "doubao", "alias": alias,
                                            "credential_ref": cred, **extra})
     assert r.status_code == 200, r.text
@@ -164,7 +164,9 @@ def test_purge_expired_service(client):
 
 
 def test_trend_and_workbench_ignore_trash(client):
-    a, b = add(client, alias="甲"), add(client, alias="乙")
+    # 合计口径同时排除演示账号：这里用真凭据，验的是「回收站账号不计入合计」这一条
+    a = add(client, alias="甲", cred=json.dumps({"token": "t-甲"}))
+    b = add(client, alias="乙", cred=json.dumps({"token": "t-乙"}))
     from app.services import credit_service as credits
     credits.snapshot(a, 500, "reported")
     credits.snapshot(b, 300, "reported")

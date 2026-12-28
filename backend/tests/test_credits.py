@@ -153,7 +153,8 @@ def test_trend_before_the_first_snapshot_has_no_invented_balance(clock):
 
 
 def test_trend_adds_accounts_and_counts_daily_gain_and_spend(clock):
-    a, b = add(cred=MOCK, alias="甲"), add(cred=MOCK, alias="乙")
+    # 合计口径排除演示账号（mock 凭据）：这条验的是「多账号相加」，给真凭据才会被算进来
+    a, b = add(cred={"token": "t-甲"}, alias="甲"), add(cred={"token": "t-乙"}, alias="乙")
     snap(a, day(-1), 100)
     snap(b, day(-1), 30)
     ledger(a, day(-1), 40)

@@ -253,6 +253,17 @@ def _calc_streak(account_id: int) -> int:
     return streak
 
 
+def streak_source_of(detail) -> str:
+    """签到记录 detail 里的连续天数来源（reported / local / platform_checkin / local_daily_points）。
+
+    老记录没有这个字段时返回空串：来源不明就不编——不能把平台没上报过的天数标成 reported。
+    签到看板（/api/checkins/daily）与账号概览（/api/accounts）都走这里，同一份记录两处标签不会不一样。
+    """
+    if not isinstance(detail, dict):
+        return ""
+    return str(detail.get("streak_source") or "")
+
+
 def _recover_bound_session(a) -> bool:
     """独立会话原则下，签到这边不再拿客户端快照/浏览器会话去恢复账号库凭据。
 
@@ -1363,7 +1374,7 @@ def account_overview(account_id: int) -> dict | None:
             days_since_latest = None
     if latest and latest["streak_days"] and days_since_latest is not None and days_since_latest <= 1:
         streak = latest["streak_days"]
-        streak_source = (db.loads(latest["detail_json"], {}) or {}).get("streak_source", "reported")
+        streak_source = streak_source_of(db.loads(latest["detail_json"], {}))
 
     meta = registry.get_platform(a["platform"]) or {}
     cred_text = ""

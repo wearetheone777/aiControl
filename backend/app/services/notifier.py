@@ -1278,8 +1278,15 @@ def report_message(now: datetime | None = None) -> dict:
     lines = [f"签到：成功 {done}" + (f" · 本来已签 {already}" if already else "")
              + (f" · 等自动补跑 {waiting}" if waiting else "") + (f" · 没签成 {failed}" if failed else "")
              + (f" · 今天没跑 {idle}" if idle else "") + f"（共 {len(active)} 个启用账号）"]
-    gains = {r["reason"]: int(r["n"]) for r in db.all(
-        "SELECT reason, SUM(change) AS n FROM point_ledgers WHERE substr(ts, 1, 10) = ? GROUP BY reason", (today,))}
+    # 报表口径：回收站（软删除）账号的流水不计——与上面的「启用账号」计数、积分中心合计同一规则。
+    # 演示账号照旧计入：日报是「账号活动报告」，MockAdapter 的模拟流水也是它在本机跑出来的活动。
+    kept = {int(a["id"]) for a in accounts if a["status"] != "deleted"}
+    gains: dict[str, int] = {}
+    for r in db.all("SELECT account_id, reason, SUM(change) AS n FROM point_ledgers "
+                    "WHERE substr(ts, 1, 10) = ? GROUP BY account_id, reason", (today,)):
+        if int(r["account_id"]) not in kept:
+            continue
+        gains[r["reason"]] = gains.get(r["reason"], 0) + int(r["n"] or 0)
     total = sum(gains.values())
     parts = "、".join(f"{_LEDGER_LABEL.get(reason, reason)} {'+' if n > 0 else ''}{n}"
                      for reason, n in sorted(gains.items()) if n and reason != "adjust")
@@ -1296,11 +1303,17 @@ def report_message(now: datetime | None = None) -> dict:
 
     # F22：近 7 天（含今天）积分进出汇总——只在窗口内真的有流水时出这一行
     week_start = (now.date() - timedelta(days=6)).isoformat()
-    week = db.one(
-        "SELECT COALESCE(SUM(CASE WHEN change > 0 THEN change ELSE 0 END), 0) AS gained, "
-        "COALESCE(SUM(CASE WHEN change < 0 THEN change ELSE 0 END), 0) AS spent "
-        "FROM point_ledgers WHERE substr(ts, 1, 10) BETWEEN ? AND ?", (week_start, today))
-    gained_7d, spent_7d = int(week["gained"] or 0) if week else 0, int(week["spent"] or 0) if week else 0
+    # 逐账号汇总再按 kept 过滤：回收站（软删除）账号的流水不计，与「今日积分」同一规则
+    gained_7d = spent_7d = 0
+    for r in db.all("SELECT account_id, change FROM point_ledgers "
+                    "WHERE substr(ts, 1, 10) BETWEEN ? AND ?", (week_start, today)):
+        if int(r["account_id"]) not in kept:
+            continue
+        change = int(r["change"] or 0)
+        if change > 0:
+            gained_7d += change
+        else:
+            spent_7d += change      # 与原来一致：消耗记成负数，净额 = 获得 + 消耗
     if gained_7d or spent_7d:
         net = gained_7d + spent_7d
         lines.append(f"近 7 天积分：获得 +{gained_7d}、消耗 {spent_7d}，净 {'+' if net >= 0 else ''}{net}")

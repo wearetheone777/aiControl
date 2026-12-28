@@ -718,12 +718,37 @@ def _write_back(run_id: int, task_id: int, status: str, units, retry_at, step: i
         _write_back_locked(run_id, task_id, status, units, retry_at, step)
 
 
+def _next_run_after_run(task_id: int) -> tuple[bool, str | None]:
+    """运行收尾该回写的 tasks.next_run：(要不要写, 值)。
+
+    任务表里的 next_run 是调度器排期的影子：定时触发后 APScheduler 已经把作业滚到下一次，
+    收尾不回写任务表就会停在旧时间，面板「下次运行」与作业总览对不上。这里读同一个作业的真实
+    next_run_time 回写，来源与 scheduler.reload 一致。
+    调度器没在运行（命令行单跑、不起调度器的测试）时返回 (False, None)：不写，保留库里原值，
+    免得把 reload 排好的时间清空。
+    """
+    if not scheduler.running():
+        return False, None
+    try:
+        job = scheduler.sched.get_job(f"task_{task_id}")
+    except Exception:                     # 调度器正在关停 / 作业存储不可用：这一次不动任务表
+        return False, None
+    when = job_next_run(job)
+    # 与 scheduler.reload 同一格式：本机 naive ISO（调度器给的是带时区的，任务表历来不带）
+    return True, when.replace(tzinfo=None).isoformat() if when is not None else None
+
+
 def _write_back_locked(run_id: int, task_id: int, status: str, units, retry_at, step: int) -> None:
+    write_next_run, next_run = _next_run_after_run(task_id)
     with db.tx() as c:
         c.execute("UPDATE task_runs SET status = ?, finished_at = ?, results_json = ?, retry_at = ? WHERE id = ?",
                   (status, db.now(), json.dumps(units, ensure_ascii=False), _iso(retry_at), run_id))
-        c.execute("UPDATE tasks SET last_run = ?, retry_at = ?, retry_step = ? WHERE id = ?",
-                  (db.now(), _iso(retry_at), step + 1 if retry_at else 0, task_id))
+        if write_next_run:
+            c.execute("UPDATE tasks SET last_run = ?, retry_at = ?, retry_step = ?, next_run = ? WHERE id = ?",
+                      (db.now(), _iso(retry_at), step + 1 if retry_at else 0, next_run, task_id))
+        else:
+            c.execute("UPDATE tasks SET last_run = ?, retry_at = ?, retry_step = ? WHERE id = ?",
+                      (db.now(), _iso(retry_at), step + 1 if retry_at else 0, task_id))
 
 
 def validate_cron(cron: str) -> CronTrigger:

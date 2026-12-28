@@ -203,29 +203,80 @@ def _window(days: int) -> list[str]:
     return [(today - timedelta(days=back)).isoformat() for back in range(days - 1, -1, -1)]
 
 
-def _daily_sums(account_id: int | None) -> dict[str, dict]:
-    """按天汇总流水的进 / 出（出的取正数）。"""
+def counted_accounts() -> list:
+    """统计口径的账号行：回收站（软删除）与演示账号（mock 凭据）都不计入真实积分合计。
+
+    积分中心、签到看板、总览的「全站合计」都从这里取账号，避免一处排除、另一处又算进去
+    （2026-12-28 契约测试：by-platform 排除演示账号，趋势合计却把它算进来）。
+    演示账号没有真实积分（MockAdapter 的余额是编出来的），回收站账号已不在用户的账号列表里，
+    两者都不该出现在「我到底有多少积分 / 今天进出了多少」这类合计里。
+    """
+    from . import maintenance
+    rows = db.all("SELECT id, platform, status, credential_ref FROM accounts "
+                  "WHERE status != 'deleted' ORDER BY id")
+    return [r for r in rows if not maintenance.is_demo_account(r)]
+
+
+def counted_account_ids() -> list[int]:
+    """counted_accounts() 的 id 版（趋势 / 按小时 / 分平台汇总共用同一份口径）。"""
+    return [int(r["id"]) for r in counted_accounts()]
+
+
+def ledger_points_for_day(day: str) -> int:
+    """某天全站流水的净增（统计口径：回收站与演示账号不计）。
+
+    签到看板的 summary.ledger_points 与总览的 today.ledger_points 都从这里取，
+    与分平台汇总 / 余额趋势的「近 N 天进出」保持同一口径。
+    """
+    allowed = set(counted_account_ids())
+    if not allowed:
+        return 0
+    rows = db.all("SELECT account_id, SUM(change) AS total FROM point_ledgers "
+                  "WHERE substr(ts, 1, 10) = ? GROUP BY account_id", (day,))
+    return int(sum(int(r["total"] or 0) for r in rows if int(r["account_id"]) in allowed))
+
+
+def _daily_sums(account_id: int | None, account_ids: list[int] | None = None) -> dict[str, dict]:
+    """按天汇总流水的进 / 出（出的取正数）。
+
+    account_id 给单个账号；不传时按统计口径汇总——account_ids 是允许计入的账号集合
+    （全站合计走 counted_account_ids()，回收站与演示账号的流水不计）。
+    """
+    where = ""
+    if account_id is not None:
+        where = " WHERE account_id = ?"
     rows = db.all(
-        "SELECT substr(ts, 1, 10) AS day, "
+        "SELECT account_id, substr(ts, 1, 10) AS day, "
         "       SUM(CASE WHEN change > 0 THEN change ELSE 0 END) AS gained, "
         "       SUM(CASE WHEN change < 0 THEN -change ELSE 0 END) AS spent "
-        "FROM point_ledgers WHERE (? IS NULL OR account_id = ?) GROUP BY day", (account_id, account_id))
-    return {r["day"]: {"gained": int(r["gained"] or 0), "spent": int(r["spent"] or 0)} for r in rows}
+        "FROM point_ledgers" + where + " GROUP BY account_id, day",
+        (int(account_id),) if account_id is not None else ())
+    allowed = None if account_ids is None else {int(i) for i in account_ids}
+    out: dict[str, dict] = {}
+    for r in rows:
+        if allowed is not None and int(r["account_id"]) not in allowed:
+            continue
+        day = out.setdefault(r["day"], {"gained": 0, "spent": 0})
+        day["gained"] += int(r["gained"] or 0)
+        day["spent"] += int(r["spent"] or 0)
+    return out
 
 
 def trend(account_id: int | None = None, days: int = 30) -> dict:
     """余额趋势：每天一个点。余额取当天最后一次快照，当天没有就沿用之前最近的（不臆造变化）。
 
-    合计口径（不传 account_id）：各账号分别沿用最近已知余额再相加，没快照的账号按 0 计。
+    合计口径（不传 account_id）：各账号分别沿用最近已知余额再相加，没快照的账号按 0 计；
+    回收站（软删除）与演示账号（mock 凭据）不计入合计——与分平台汇总、签到看板同一条规则。
+    传了 account_id 就是明确要看这一个账号，不再按统计口径过滤。
     """
     days = max(2, min(int(days) if days is not None else 30, 365))
     window = _window(days)
-    sums = _daily_sums(account_id)
     if account_id:
         accounts = [account_id]
+        sums = _daily_sums(account_id)
     else:
-        # 回收站（软删除）账号不计入合计趋势
-        accounts = [r["id"] for r in db.all("SELECT id FROM accounts WHERE status != 'deleted' ORDER BY id")]
+        accounts = counted_account_ids()
+        sums = _daily_sums(None, accounts)
     # 窗口之前也读一段：窗口内前几天可能还没有快照，要能沿用更早的余额
     floor = (date.fromisoformat(window[0]) - timedelta(days=120)).isoformat()
     rows = db.all("SELECT account_id, day, balance FROM balance_snapshots WHERE day >= ? "
@@ -282,14 +333,23 @@ def hourly(day: str | None = None, account_id: int | None = None) -> dict:
     date_str = base.isoformat()
     # ts 形如 2026-12-23T00:22:29（历史上也有用空格分隔的），小时位都是第 12–13 个字符
     rows = db.all(
-        "SELECT substr(ts, 12, 2) AS hour, COUNT(*) AS n, "
+        "SELECT account_id, substr(ts, 12, 2) AS hour, COUNT(*) AS n, "
         "       SUM(CASE WHEN change > 0 THEN change ELSE 0 END) AS gained, "
         "       SUM(CASE WHEN change < 0 THEN -change ELSE 0 END) AS spent, "
         "       SUM(CASE WHEN change > 0 AND reason IN ('signin', 'checkin') THEN change ELSE 0 END) AS signin_gained, "
         "       SUM(CASE WHEN reason IN ('signin', 'checkin') THEN 1 ELSE 0 END) AS signin_count "
         "FROM point_ledgers WHERE substr(ts, 1, 10) = ? AND (? IS NULL OR account_id = ?) "
-        "GROUP BY hour", (date_str, account_id, account_id))
-    by_hour = {str(r["hour"]): r for r in rows}
+        "GROUP BY account_id, hour", (date_str, account_id, account_id))
+    # 全站口径：回收站与演示账号的流水不计（与 _daily_sums / 分平台汇总同一规则）
+    allowed = None if account_id else set(counted_account_ids())
+    by_hour: dict[str, dict] = {}
+    for r in rows:
+        if allowed is not None and int(r["account_id"]) not in allowed:
+            continue
+        bucket = by_hour.setdefault(str(r["hour"]), {"n": 0, "gained": 0, "spent": 0,
+                                                     "signin_gained": 0, "signin_count": 0})
+        for key in ("n", "gained", "spent", "signin_gained", "signin_count"):
+            bucket[key] += int(r[key] or 0)
     hours = []
     for h in range(24):
         r = by_hour.get(f"{h:02d}")
@@ -389,6 +449,10 @@ def balance_history(days: int = 1, account_id: int | None = None) -> dict:
     rows = db.all("SELECT account_id, bucket, balance, source FROM balance_samples WHERE bucket >= ? "
                   "AND (? IS NULL OR account_id = ?) ORDER BY bucket, account_id",
                   (start + "T00:00:00", account_id, account_id))
+    # 合计口径与 trend 一致：回收站与演示账号的采样不计（明确指定 account_id 时不过滤）
+    allowed = None if account_id else set(counted_account_ids())
+    if allowed is not None:
+        rows = [r for r in rows if int(r["account_id"]) in allowed]
     ids = sorted({int(r["account_id"]) for r in rows})
     meta = {int(r["id"]): r for r in db.all(
         "SELECT id, alias, platform FROM accounts WHERE id IN (" + ",".join("?" * len(ids)) + ")", tuple(ids))} if ids else {}
@@ -632,12 +696,9 @@ def by_platform(days: int = 30) -> dict:
     余额取每个账号最近一天的快照，没有快照的账号单独计数，不按 0 冒充成「余额是零」。
     """
     from . import checkin_service as cs      # 过期清单在那边（见 _expiry_items 的说明）
-    from . import maintenance
     days = max(1, min(int(days) if days is not None else days, 365))
     since = (config.today() - timedelta(days=days - 1)).isoformat()
-    accounts = [r for r in db.all("SELECT id, platform, status, credential_ref FROM accounts "
-                                  "WHERE status != 'deleted' ORDER BY id")
-                if not maintenance.is_demo_account(r)]
+    accounts = counted_accounts()      # 回收站与演示账号都不计（与趋势 / 看板 / 总览同一份口径）
     by_id = {int(a["id"]): a for a in accounts}
     rows: dict[str, dict] = {}
     for a in accounts:

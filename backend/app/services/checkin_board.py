@@ -27,6 +27,7 @@ from ..adapters import registry
 from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 from . import account_identity, result_state
 from . import checkin_service as cs
+from . import credit_service as credits
 
 NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry")
 SUMMARY_STATES = ("success", "already", "failed", "no_activity", "not_run")
@@ -225,7 +226,7 @@ def _item(account, rec, fallback: dict | None = None) -> dict:
         "points_note": note,
         "points_change_kind": change_kind, "points_change_label": change_label,
         "streak_days": int(rec["streak_days"] or 0),
-        "streak_source": str(detail.get("streak_source") or ""),
+        "streak_source": cs.streak_source_of(detail),
         "attempts": int(rec["attempts"] or 1),
         "started_at": db.iso(rec["started_at"]), "finished_at": db.iso(rec["finished_at"]),
         "retry_after": retry_after, "retry_at": info.get("retry_at"),
@@ -269,8 +270,8 @@ def board(day: str | None = None) -> dict:
     participated = len(items) - counts["not_run"]
     gained_points = sum(item["gained_points"] for item in items if item["has_record"])
     attempts = sum(item["attempts"] for item in items if item["has_record"])
-    ledger_points = db.scalar(
-        "SELECT COALESCE(SUM(change), 0) FROM point_ledgers WHERE substr(ts, 1, 10) = ?", (date_s,)) or 0
+    # 账本净增与积分中心同一口径：回收站与演示账号的流水不计（by-platform / trend / 看板三处一致）
+    ledger_points = credits.ledger_points_for_day(date_s)
     summary = {
         "date": date_s, "today": today.isoformat(),
         "accounts_total": len(items), "participated": participated,
