@@ -37,7 +37,12 @@ def client():
     auth._failed.clear()
     auth._locked.clear()
     init_db()
+    # 先清库再启动应用。lifespan 一进来就会 init_db / custom_service.refresh / scheduler.reload +
+    # catch_up：对着上一个用例留下的任务、自定义平台、会话跑这些，等于把别人的定时任务补跑进本用例的
+    # 执行窗口（多用户用例里就是「请求打到一半，后台线程改库」）。先清库，启动阶段只看得到空库。
+    reset_data()
     with TestClient(build_app()) as c:
+        # 启动时 ensure_daily_lottery / ensure_xhx_daily_task 会补默认任务，清掉，保持用例从空库开始
         reset_data()
         yield c
 

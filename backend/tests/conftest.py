@@ -134,3 +134,31 @@ def _reset_adapter_entries():
     yield
     entries.reset()
     refresh_guard.reset()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _one_pytest_per_data_dir():
+    """同一个数据目录同一时刻只能有一个 pytest 进程在跑。
+
+    为什么（2026-12-29 排查 test_multiuser 偶发失败）：AICTRL_DATA_DIR 指向的 .testdata 是一个**可写**库，
+    各测试夹具会 init_db() + reset_data() 清 users / sessions 与全部业务表。两个进程同时用它时，任何一方
+    的一次 reset 都会删掉另一方「刚初始化好、正在用」的管理员与会话，症状是登录 / 多用户类用例偶发
+    403·401·409 失败、单跑又全绿（此时它成了被清空的那一方），且失败项每次都不一样。
+    这里用跨进程文件锁把它变成「启动即失败」的明确错误，而不是跑到一半随机翻红；租约随进程退出自动释放，
+    不会留下要人工清理的锁（与调度器 leader 锁同一套实现）。
+
+    两个进程真想并行：各给自己一个独立的 AICTRL_DATA_DIR（不同工作树本来就是这样）。
+    """
+    from app import config
+    from app.services import task_service as ts
+
+    handle = ts._try_acquire_file_lock(Path(config.DATA_DIR) / ".pytest-run.lock")
+    if handle is None:
+        pytest.exit(f"数据目录 {config.DATA_DIR} 已被另一个 pytest 进程占用：两个进程共用同一个 testdata "
+                    f"会互相清库（users / sessions 被删 → 登录与多用户用例偶发 403/401），失败项随机。"
+                    f"等它跑完，或给这次跑单独指定 AICTRL_DATA_DIR。", returncode=3)
+    try:
+        yield
+    finally:
+        ts._release_file_lock(handle)
+
