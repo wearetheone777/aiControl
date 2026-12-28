@@ -40,6 +40,9 @@ def _no_background_report_check(monkeypatch):
     from app.services import task_service as ts
 
     monkeypatch.setattr(ts, "REPORT_CHECK_DELAY", 3600)
+    # 自动备份的启动补跑同理（生产 60 秒后检查一次「今天那份是不是错过了」），测试里推到一小时后，
+    # 需要验证补跑的用例自己直接调 backup_policy.catch_up / Scheduler._backup_check_job。
+    monkeypatch.setattr(ts, "BACKUP_CHECK_DELAY", 3600)
 
 
 @pytest.fixture(autouse=True)

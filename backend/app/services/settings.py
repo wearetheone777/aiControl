@@ -74,7 +74,9 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           "expiry_forecast_days": (1, 90), "expiry_lead_days": (0, 30),
           "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60),
           # P15：保留天数（按备份文件名里的时间戳算）与自动备份总大小上限（MB，0 = 不限）
-          "auto_backup_days": (1, 3650), "auto_backup_max_mb": (0, 102400),
+          # 「份数」与「天数」是两条独立上限、同时生效（先到者删）；天数 0 = 不限，
+          # 这样「最多保留份数」才能单独说了算（此前最小是 1，份数调大也被默认 14 天卡住）
+          "auto_backup_days": (0, 3650), "auto_backup_max_mb": (0, 102400),
           # P1 错峰：多账号批量 / 调度签到时，账号之间随机等待 1–N 秒；0 = 关闭
           "checkin_jitter_seconds": (0, 60),
           # 签到失败退避重试：当天最多尝试几次（含第一次）；1 = 不重试

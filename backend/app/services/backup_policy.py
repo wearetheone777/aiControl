@@ -41,9 +41,14 @@ def _int(value, default: int, low: int, high: int) -> int:
 
 
 def policy() -> dict:
-    """当前的保留策略（设置里没有 / 写坏了都回落到模块默认值）。"""
+    """当前的保留策略（设置里没有 / 写坏了都回落到模块默认值）。
+
+    份数 / 天数 / 总体积是三条**独立**上限，同时生效：任一条超了就删最旧的（最新一份永远留着）。
+    也就是说实际保留的是「三者里最严的那个」——天数是 14、份数调到 30 时只能留 14 份左右，
+    要让份数单独说了算就把天数设成 0（= 不限天数，设置项允许 0）。
+    """
     keep = _int(st.get("auto_backup_keep"), st.AUTO_BACKUP_KEEP_DEFAULT, 1, 3650)
-    days = _int(st.get("auto_backup_days"), st.AUTO_BACKUP_DAYS_DEFAULT, 1, 3650)
+    days = _int(st.get("auto_backup_days"), st.AUTO_BACKUP_DAYS_DEFAULT, 0, 3650)
     max_mb = _int(st.get("auto_backup_max_mb"), st.AUTO_BACKUP_MAX_MB_DEFAULT, 0, 102400)
     return {"keep": keep, "days": days, "max_mb": max_mb, "max_bytes": max_mb * 1024 * 1024,
             "folder": backup_service.backups_dir(), "time": st.auto_backup_time()}
@@ -119,6 +124,7 @@ def prune(now=None, limits: dict | None = None) -> dict:
     """
     folder = Path(policy()["folder"])
     keep, days, max_bytes = _limits(limits)
+    days_cap = days if days else None            # 0 / None = 不限天数（份数单独说了算）
     entries = _own_files(folder)
     total = sum(item["size"] for item in entries)
     result = {"folder": str(folder), "keep": keep, "days": days, "max_bytes": max_bytes,
@@ -133,7 +139,7 @@ def prune(now=None, limits: dict | None = None) -> dict:
     while remaining:
         oldest = remaining[0]
         over_count = len(remaining) > keep
-        over_age = days is not None and (now_dt - oldest["at"]).days > days
+        over_age = days_cap is not None and (now_dt - oldest["at"]).days > days_cap
         over_size = max_bytes > 0 and total > max_bytes
         if not (over_count or over_age or over_size):
             break
@@ -237,8 +243,8 @@ def run(trigger: str = "scheduled", now=None) -> dict:
              f"历史记录 {result['history_total']} 条",
              (f"清理旧备份 {len(result['removed'])} 份" if result["removed"] else "没有到期的旧备份"),
              f"当前 {result['count_after']} 份、{_mb(result['bytes_after'])} MB；"
-             f"保留 {result['keep']} 份 / {result['days']} 天 / "
-             + (f"≤ {result['max_mb']} MB" if result["max_mb"] else "不限体积"),
+             + f"保留 {result['keep']} 份 / " + (f"{result['days']} 天" if result["days"] else "不限天数")
+             + " / " + (f"≤ {result['max_mb']} MB" if result["max_mb"] else "不限体积"),
              f"目录：{folder}"]
     if result["alerts"]:
         lines.extend(result["alerts"][:3])
@@ -254,6 +260,56 @@ def run(trigger: str = "scheduled", now=None) -> dict:
     result["audit"] = _audit("backup.auto.warn" if (result["alerts"] or result["skipped"]) else "backup.auto.ok",
                              result)
     return result
+
+
+# ---------------------------------------------------------------- 启用条件与启动补跑
+# 启用条件只有一条：设置里的自动备份时间（默认 03:30，留空 = 关闭），与账号角色无关。
+# multi 模式限制的是「谁能调用宿主级备份接口」（web.require_admin），不是这份作业能不能排。
+CATCH_UP_MIN_GAP_HOURS = 24     # 距上一份自动备份满这么多小时就认为今天那份错过了
+
+
+def enabled() -> tuple[bool, str]:
+    """这台设备的定时自动备份开没开、没开的原因（只看配置，不看角色）。"""
+    raw = str(st.get("auto_backup_time") or "").strip()
+    if not raw:
+        return False, "自动备份时间留空（关闭）"
+    if st.auto_backup_time() is None:
+        return False, f"自动备份时间「{raw}」不是合法的 HH:MM，作业没有排期"
+    return True, ""
+
+
+def last_backup_at() -> datetime | None:
+    """目录里最新一份本工具自动备份的时间（按文件名的时间戳）；一份都没有返回 None。"""
+    entries = _own_files(Path(policy()["folder"]))
+    return entries[-1]["at"] if entries else None
+
+
+def due(now=None) -> tuple[bool, str]:
+    """现在该不该补一份：没开 → 不补；一份都没有、或距上一份满 CATCH_UP_MIN_GAP_HOURS → 补。"""
+    ok, reason = enabled()
+    if not ok:
+        return False, reason
+    last = last_backup_at()
+    if last is None:
+        return True, "还没有任何自动备份"
+    gap_hours = (_parse_now(now) - last).total_seconds() / 3600
+    if gap_hours >= CATCH_UP_MIN_GAP_HOURS:
+        return True, f"上一份自动备份是 {last:%Y-%m-%d %H:%M:%S}，已 {gap_hours:.1f} 小时没有新的"
+    return False, f"上一份自动备份是 {last:%Y-%m-%d %H:%M:%S}（{gap_hours:.1f} 小时前），不用补"
+
+
+def catch_up(now=None) -> dict:
+    """启动补跑：桌面端 03:30 往往没在跑，CronTrigger 不会补，这里开机后补一次。
+
+    一天最多补一份（门槛 CATCH_UP_MIN_GAP_HOURS），重复启动不会反复备份。
+    返回 {ran, reason, ...run() 的结果}；ran=False 时 reason 说明为什么没补。
+    """
+    ok, reason = due(now)
+    if not ok:
+        return {"ran": False, "reason": reason}
+    out = run("catch_up", now)
+    out.update(ran=True, reason=reason)
+    return out
 
 
 def scheduled_run() -> dict:

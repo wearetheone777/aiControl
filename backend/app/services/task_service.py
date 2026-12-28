@@ -31,6 +31,7 @@ DEFAULT_STAGGER = [5, 15, 30, 60]   # 补跑阶梯：每一轮距上一轮的分
 DEFAULT_DEADLINE = "22:00"          # 当天过了这个时刻不再补跑
 MAX_STAGGER_STEPS = 12
 REPORT_CHECK_DELAY = 20   # 启动 / 改设置后隔多少秒检查一次"日报时间已过但今天还没发"
+BACKUP_CHECK_DELAY = 60   # 启动 / 改设置后隔多少秒检查"今天的自动备份是不是错过了"（错过就补一份）
 SWITCH_RESUME_DELAY = 10     # 切号期间被跳过的那一轮：隔多少秒再看一次（切号通常几秒到一两分钟）
 MAX_SWITCH_DEFERRALS = 60    # 最多顺延这么多次（约 10 分钟）；再久就不再自动补跑，等下次定时触发 / 补跑
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -1002,8 +1003,20 @@ class Scheduler:
         return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
 
     def _restore_auto_backup(self) -> str | None:
-        """定时自动备份（P14）：按设置里的 auto_backup_time 挂一个每日作业；没设置就不挂。"""
-        when = settings.auto_backup_time()
+        """定时自动备份（P14）：按设置里的 auto_backup_time 挂一个每日作业；没设置就不挂。
+
+        启用条件只有一条、而且只看配置（backup_policy.enabled）：时间留空 = 用户关掉了，
+        时间写坏了 = 说清楚为什么没排期（不再静默跳过）。与账号角色无关。
+        再排一个启动后的一次性检查（backup_check）：桌面端 03:30 通常没在跑，CronTrigger 不补跑，
+        开机后由它判断「今天那份是不是错过了」，错过就补一份（backup_policy.catch_up）。
+        """
+        from . import backup_policy
+        ok, reason = backup_policy.enabled()
+        if not ok:
+            if reason and "留空" not in reason:      # 留空是用户主动关的，不当告警
+                runlog.warn("scheduler", f"定时自动备份没有排期：{reason}")
+            return None
+        when = settings.auto_backup_time()      # enabled() 刚看过，这里再取一次防止读取间隙被改掉
         if when is None:
             return None
         hour, minute = when
@@ -1013,6 +1026,9 @@ class Scheduler:
                                      coalesce=True)
         except ValueError:
             return None
+        self.sched.add_job(self._backup_check_job, "date",
+                           run_date=config.now() + timedelta(seconds=BACKUP_CHECK_DELAY),
+                           id="backup_check", replace_existing=True)
         return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
 
     @staticmethod
@@ -1037,6 +1053,23 @@ class Scheduler:
         except Exception:
             runlog.exception("scheduler", "定时云端同步出错；不影响本地备份，下一次作业 / 面板「立即同步」仍可用")
 
+    @staticmethod
+    def _backup_check_job():
+        """启动补跑：今天那份定时自动备份错过了就补一份（一天最多一份，重复启动不重复备份）。"""
+        from . import backup_policy
+        try:
+            with db.owner_scope(None):
+                out = backup_policy.catch_up()
+        except Exception:
+            runlog.exception("scheduler", "自动备份补跑出错；不打断调度线程，下一次启动 / 面板「立即备份」仍可用")
+            return
+        if not out.get("ran"):
+            return
+        if out.get("ok"):
+            runlog.info("scheduler", f"自动备份补跑完成：{out.get('filename')}（{out.get('reason') or ''}）")
+        else:
+            runlog.warn("scheduler", f"自动备份补跑失败：{out.get('error') or ''}")
+
     def next_run(self) -> datetime | None:
         """常驻作业里最早的一个运行时间（安卓壳据此排后台唤醒）；没有作业返回 None。
 
@@ -1045,7 +1078,7 @@ class Scheduler:
         通知异步重试同理（重发晚几分钟没有影响）。
         """
         times = [job_next_run(job).replace(tzinfo=None) for job in self.sched.get_jobs()
-                 if job_next_run(job) and job.id not in ("report_check", "gw_probe", "notify_retry")]
+                 if job_next_run(job) and job.id not in ("report_check", "backup_check", "gw_probe", "notify_retry")]
         return min(times) if times else None
 
     @staticmethod
@@ -1168,9 +1201,9 @@ class Scheduler:
             return self._jobs_locked()
 
     def _jobs_locked(self):
-        # 启动后那一次性的日报补发检查是内部动作，不算进面板的作业清单
+        # 启动后那一次性的日报补发 / 自动备份补跑检查是内部动作，不算进面板的作业清单
         return sorted(({"id": j.id, "next_run": db.iso(str(job_next_run(j)))} for j in self.sched.get_jobs()
-                       if j.id != "report_check"), key=lambda x: x["id"])
+                       if j.id not in ("report_check", "backup_check")), key=lambda x: x["id"])
 
 
 scheduler = Scheduler()
