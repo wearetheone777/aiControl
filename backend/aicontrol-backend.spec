@@ -71,6 +71,8 @@ a = Analysis(
         "app.services.audit_items",
         # 账号健康总览（api 由 main 导入）：凭据状态 / 最后成功鉴权 / 近 N 天签到成功率 / 余额与来源 / 到期
         "app.api.health_overview", "app.services.account_health",
+        # 一键体检：六类现状聚合成一份可粘贴的 Markdown（api 由 main 导入，cli 是 python -m app.tools.health_report）
+        "app.api.health_report", "app.services.health_report", "app.tools.health_report",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
         # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到
