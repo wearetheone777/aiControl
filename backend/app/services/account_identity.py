@@ -14,11 +14,85 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 import urllib.parse
+from collections import OrderedDict
 from pathlib import Path
 
 from ..adapters import local
 from ..adapters.credentials import jwt_claim, pick
+
+# ---------------------------------------------------------------- 凭据 → 昵称 / 演示标记（带缓存）
+#: 缓存条目上限：一个账号一条，256 覆盖常见多用户规模，超出按最久未用淘汰
+_PROFILE_CACHE_MAX = 256
+#: 条目有效期（秒）。昵称可能来自本机客户端文件（Trae / Qoder / MiniMax 的 storage.json 等），
+#: 用户在客户端换了账号、而库里凭据没变时只有靠过期兜底；点「刷新昵称」会主动清空（见下面 clear_profile_cache）
+_PROFILE_TTL = 300.0
+_profile_cache: "OrderedDict[tuple[str, str], tuple[float, str, bool]]" = OrderedDict()
+_profile_lock = threading.Lock()
+_profile_stats = {"hit": 0, "miss": 0}
+
+
+def credential_profile(platform: str, credential_ref: str | None) -> tuple[str, bool]:
+    """凭据密文 → (平台昵称, 是否演示账号)。同一份凭据在进程内只解一次。
+
+    为什么要缓存（2026-12-29 性能测量）：/api/accounts 与 /api/checkins/daily 都是「每个账号
+    算一次昵称」，而算一次要先把 credential_ref 用 Fernet 解开（security.decrypt），其中
+    trae / qoder / dumate / 豆包 / MiniMax 五个平台还要读本机客户端的 storage.json / auth.v1.dat /
+    config.json 再解一遍（本文件 :71 _trae、:87 _qoder、:110 _dumate、:136 _doubao、:152 _minimax），
+    属于每账号每次请求都重复的磁盘读取 + 解密。而「凭据 → 昵称」只取决于凭据内容本身，
+    所以按凭据密文缓存：凭据一换（换号、续期写回）密文就变，自动落到新条目，不会串号。
+
+    键取密文而不是明文：缓存里只存昵称与演示标记，不落凭据原文。
+    """
+    ref = str(credential_ref or "")
+    if not ref:
+        return "", False
+    key = (str(platform or ""), ref)
+    now = time.monotonic()
+    with _profile_lock:
+        hit = _profile_cache.get(key)
+        if hit is not None and now - hit[0] <= _PROFILE_TTL:
+            _profile_cache.move_to_end(key)
+            _profile_stats["hit"] += 1
+            return hit[1], hit[2]
+    text = ""
+    try:
+        from .. import security
+        text = security.decrypt(ref) or ""
+    except Exception:
+        text = ""
+    name, demo = "", False
+    try:
+        from ..adapters import registry
+        from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
+        known = platform in REAL_ADAPTERS or platform in registry.custom_keys()
+        demo = is_mock_credential(text, strict=known)
+        name = "" if demo else username_of(platform, text)
+    except Exception:
+        name = ""
+    with _profile_lock:
+        _profile_stats["miss"] += 1
+        _profile_cache[key] = (now, name, demo)
+        _profile_cache.move_to_end(key)
+        while len(_profile_cache) > _PROFILE_CACHE_MAX:
+            _profile_cache.popitem(last=False)
+    return name, demo
+
+
+def profile_cache_stats() -> dict:
+    """昵称缓存的命中统计（自检与回归用）：hit / miss / size。"""
+    with _profile_lock:
+        return {"hit": _profile_stats["hit"], "miss": _profile_stats["miss"], "size": len(_profile_cache)}
+
+
+def clear_profile_cache() -> None:
+    """清空昵称缓存：凭据换过、或在客户端换了账号后点「刷新昵称」时调用。"""
+    with _profile_lock:
+        _profile_cache.clear()
+        _profile_stats["hit"] = 0
+        _profile_stats["miss"] = 0
 
 
 def username_of(platform: str, credential_text: str) -> str:

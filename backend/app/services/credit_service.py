@@ -146,6 +146,11 @@ def _safe_balance(value) -> int | None:
         return None
 
 
+def balance_of_snapshot(raw) -> int | None:
+    """余额快照里的原始值 → int / None（与 latest_balance 同一判定；批量取数时按同一口径归一）。"""
+    return _safe_balance(raw)
+
+
 def latest_balance(account_id: int) -> int | None:
     """最近一次已知余额；从没取到过返回 None（区别于余额真的是 0）。"""
     row = db.one("SELECT balance FROM balance_snapshots WHERE account_id = ? ORDER BY day DESC, id DESC LIMIT 1",

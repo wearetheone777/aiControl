@@ -22,9 +22,8 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from .. import config, db, security
+from .. import config, db
 from ..adapters import registry
-from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 from . import account_identity, rerun_policy, result_state
 from . import checkin_service as cs
 from . import credit_service as credits
@@ -82,19 +81,13 @@ def _failed_list(detail: dict) -> list[str]:
 
 
 def _username_of(account: dict) -> str:
-    """平台昵称 / 用户名（与账号详情、全局搜索同一口径）：凭据解不开或演示凭据返回空串，不拿别名冒充。"""
-    platform = account.get("platform") or ""
-    try:
-        text = security.decrypt(account.get("credential_ref") or "") if account.get("credential_ref") else ""
-    except Exception:
-        text = ""
-    try:
-        known = platform in REAL_ADAPTERS or platform in registry.custom_keys()
-        if is_mock_credential(text, strict=known):
-            return ""
-        return account_identity.username_of(platform, text) or ""
-    except Exception:
-        return ""
+    """平台昵称 / 用户名（与账号详情、全局搜索同一口径）：凭据解不开或演示凭据返回空串，不拿别名冒充。
+
+    解密与认昵称统一走 account_identity.credential_profile（按凭据密文缓存）：原来每刷一次看板
+    就要把每个账号的凭据重解一遍，trae / qoder / 豆包 / MiniMax 还要读本机客户端文件，账号越多越慢。
+    """
+    return account_identity.credential_profile(str(account.get("platform") or ""),
+                                               account.get("credential_ref"))[0]
 
 
 def _recent_days(today: date) -> list[dict]:

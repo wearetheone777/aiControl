@@ -9,6 +9,7 @@ from .. import db, security
 from ..adapters import local, registry
 from ..adapters.credentials import OWNER_AICONTROL, identity_claims, session_owner_of
 from ..adapters.local import LocalImportError
+from ..services import account_identity
 from ..services import channel_service
 from ..services import checkin_retry
 from ..services import credential_service as creds
@@ -16,7 +17,7 @@ from ..services import export_service
 from ..services import maintenance
 from ..services import proxy_service
 from ..services import runlog
-from ..services.checkin_service import account_overview, jitter
+from ..services.checkin_service import account_overview, account_overview_prefetch, jitter
 from ..services.checkin_service import run_checkin as cs_run_checkin
 from ..web import ApiError, endpoint, optional_str, path_int, query_int, require_admin, require_str
 
@@ -40,8 +41,10 @@ def _bound_proxy(body: dict):
 @endpoint("/api/accounts", methods=("GET", "POST"))
 def accounts(request, body: dict):
     if request.method == "GET":
-        rows = db.all(f"SELECT id FROM accounts WHERE {_NOT_TRASHED} ORDER BY id")
-        return [account_overview(r["id"]) for r in rows]
+        ids = [r["id"] for r in db.all(f"SELECT id FROM accounts WHERE {_NOT_TRASHED} ORDER BY id")]
+        # 五类数据各查一条取回（原来每账号 5 条，N 个账号 = 5N 次往返），payload 与逐账号查询逐字段相同
+        prefetch = account_overview_prefetch(ids)
+        return [account_overview(i, prefetch=prefetch) for i in ids]
 
     platform = require_str(body, "platform")
     entry = registry.get_platform(platform)
@@ -523,10 +526,15 @@ def refresh_nicknames(request, body: dict):
     account_id = query_int(request, "account_id")
     if account_id is not None:
         try:
-            return nickname_service.refresh_account(account_id)
+            out = nickname_service.refresh_account(account_id)
         except LookupError:
             raise ApiError(404, "账号不存在") from None
-    return nickname_service.sync_all()
+    else:
+        out = nickname_service.sync_all()
+    # 昵称解析结果在 account_identity 里按凭据密文缓存：手动刷新就是「用户认为读到的昵称不对了」，
+    # 清一次让下一次请求重新读（凭据没变时缓存不会自己失效）
+    account_identity.clear_profile_cache()
+    return out
 
 
 @endpoint("/api/accounts/{account_id}/probe", methods=("POST",))

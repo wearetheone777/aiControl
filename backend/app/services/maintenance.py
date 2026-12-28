@@ -3,9 +3,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from .. import config, db, security
+from .. import config, db
 from ..adapters import registry
-from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
 
 ACCOUNT_ROW_TABLES = ("checkin_records", "action_records", "point_ledgers", "point_expiries",
                       "balance_snapshots", "balance_samples", "account_profiles", "qwen_task_records",
@@ -107,15 +106,13 @@ def _parse(text: str):
 
 
 def is_demo_account(row) -> bool:
-    """账号凭据带 mock 标记即演示账号（与工厂选择 MockAdapter 的判定同源）。"""
-    cred_text = ""
-    if row["credential_ref"]:
-        try:
-            cred_text = security.decrypt(row["credential_ref"])
-        except Exception:
-            cred_text = ""
-    known = row["platform"] in REAL_ADAPTERS or row["platform"] in registry.custom_keys()
-    return is_mock_credential(cred_text, strict=known)
+    """账号凭据带 mock 标记即演示账号（与工厂选择 MockAdapter 的判定同源）。
+
+    走 account_identity.credential_profile 的缓存：counted_accounts() 在每次总览 / 签到看板请求里
+    都会对全表每个账号判一次演示身份，原来等于每行解一次密；判定结果只取决于凭据本身，按密文缓存即可。
+    """
+    from . import account_identity
+    return account_identity.credential_profile(str(row["platform"] or ""), row["credential_ref"])[1]
 
 
 def demo_account_ids() -> list[int]:

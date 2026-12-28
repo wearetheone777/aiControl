@@ -16,7 +16,7 @@ from .. import config, db, security
 from ..adapters import registry
 from ..adapters.base import OK_RESULTS, TERMINAL_RESULTS
 from ..adapters.credentials import merge_update
-from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
+from ..adapters.factory import REAL_ADAPTERS
 from ..serialize import account as account_json
 from . import account_identity, channel_service, checkin_retry, result_state, runlog
 from . import settings as settings
@@ -244,16 +244,21 @@ def account_write_scope(account):
     return db.owner_scope(owner, write_owner=owner)
 
 
-def _calc_streak(account_id: int) -> int:
-    """从本地签到记录推算连续天数（适配器没有上报时的兜底）。在客户端自己签过、这里记成"已签"的日子也算。"""
-    days = {r[0] for r in db.all(
-        "SELECT DISTINCT checkin_date FROM checkin_records WHERE account_id = ? AND result IN ('ok', 'already')",
-        (account_id,))}
+def _streak_from_days(days) -> int:
+    """给一组「签上了的日期」，从今天往前数连续天数（本地推算的唯一实现）。"""
     streak, d = 0, config.today()
     while d.isoformat() in days:
         streak += 1
         d -= timedelta(days=1)
     return streak
+
+
+def _calc_streak(account_id: int) -> int:
+    """从本地签到记录推算连续天数（适配器没有上报时的兜底）。在客户端自己签过、这里记成"已签"的日子也算。"""
+    days = {r[0] for r in db.all(
+        "SELECT DISTINCT checkin_date FROM checkin_records WHERE account_id = ? AND result IN ('ok', 'already')",
+        (account_id,))}
+    return _streak_from_days(days)
 
 
 def streak_source_of(detail) -> str:
@@ -1373,16 +1378,77 @@ def run_lottery(account_id: int, lottery) -> dict:
             "points_before": before, "points_after": after, "message": res.message, "detail": res.detail}
 
 
-def account_overview(account_id: int) -> dict | None:
-    """账号详情：基本信息 + 今日签到 + 积分 + 天数 + 成功/失败清单。"""
-    a = get_account(account_id)
-    if not a:
-        return None
-    todays = config.today()
-    recs = db.all(
-        "SELECT checkin_date, result, gained_points, points_before, points_after, streak_days, code, detail_json, "
-        "finished_at, channel "
-        "FROM checkin_records WHERE account_id = ? ORDER BY checkin_date DESC", (account_id,))
+def account_overview_prefetch(account_ids) -> dict:
+    """列表页一次取回 account_overview 要的五类数据，结构与逐账号查询完全一致。
+
+    为什么快（2026-12-29 实测）：/api/accounts 原来是 for 每个账号 → account_overview() → 5 条 SQL
+    （账号行、全部签到记录、余额快照、最新流水、有签到的日期）。29 个账号就是 145 次往返（外加 145 次
+    owner 作用域重写），账号越多线性增长。这里改成五类数据各查一条 IN (...)（共 5 条），SQL 次数与账号数
+    无关。索引沿用既有 UNIQUE(account_id, checkin_date) 自动索引与 ix_point_ledgers_account_ts，
+    EXPLAIN QUERY PLAN 仍是 SEARCH ... USING INDEX，没有引入新的全表扫。
+
+    返回 {"accounts": {id: row}, "records": {id: [row...]}, "snapshots": {id: 余额},
+          "ledgers": {id: 最新 balance_after}, "signed_days": {id: {日期...}}}。
+    """
+    ids = [int(i) for i in account_ids]
+    out = {"accounts": {}, "records": {}, "snapshots": {}, "ledgers": {}, "signed_days": {}}
+    if not ids:
+        return out
+    from . import credit_service as credits
+    marks = ",".join("?" for _ in ids)
+    params = tuple(ids)
+    for row in db.all(f"SELECT * FROM accounts WHERE id IN ({marks}) AND status != 'deleted'", params):
+        out["accounts"][int(row["id"])] = row
+    # 同一账号内仍按 checkin_date 倒序（与原实现只按这一列排序一致）
+    for row in db.all(
+            "SELECT account_id, checkin_date, result, gained_points, points_before, points_after, streak_days, "
+            "code, detail_json, finished_at, channel FROM checkin_records "
+            f"WHERE account_id IN ({marks}) ORDER BY account_id, checkin_date DESC", params):
+        out["records"].setdefault(int(row["account_id"]), []).append(row)
+    # 等价于每账号一条 ORDER BY day DESC, id DESC LIMIT 1
+    for row in db.all("SELECT account_id, balance FROM balance_snapshots "
+                      f"WHERE account_id IN ({marks}) ORDER BY account_id, day DESC, id DESC", params):
+        out["snapshots"].setdefault(int(row["account_id"]), credits.balance_of_snapshot(row["balance"]))
+    for row in db.all("SELECT account_id, balance_after FROM point_ledgers "
+                      f"WHERE account_id IN ({marks}) ORDER BY account_id, id DESC", params):
+        out["ledgers"].setdefault(int(row["account_id"]), int(row["balance_after"]))
+    for row in db.all("SELECT DISTINCT account_id, checkin_date FROM checkin_records "
+                      f"WHERE account_id IN ({marks}) AND result IN ('ok', 'already')", params):
+        out["signed_days"].setdefault(int(row["account_id"]), set()).add(row["checkin_date"])
+    return out
+
+
+def account_overview(account_id: int, prefetch: dict | None = None) -> dict | None:
+    """账号详情：基本信息 + 今日签到 + 积分 + 天数 + 成功/失败清单。
+
+    prefetch 是 account_overview_prefetch() 的产物（列表接口用）：给了就不再按账号各查一遍，
+    取回的数据与逐账号查询逐字段相同——两种口径必须给出同一个 payload，由
+    tests/test_perf_accounts.py 的对比用例钉死。
+    """
+    from . import credit_service as credits
+    account_id = int(account_id)
+    if prefetch is None:
+        a = get_account(account_id)
+        if not a:
+            return None
+        todays = config.today()
+        recs = db.all(
+            "SELECT checkin_date, result, gained_points, points_before, points_after, streak_days, code, detail_json, "
+            "finished_at, channel "
+            "FROM checkin_records WHERE account_id = ? ORDER BY checkin_date DESC", (account_id,))
+        snapshot = credits.latest_balance(account_id)
+        has_ledger, ledger_points = last_known_points(account_id)
+        streak = _calc_streak(account_id)
+    else:
+        a = prefetch["accounts"].get(account_id)
+        if not a:
+            return None
+        todays = config.today()
+        recs = prefetch["records"].get(account_id, [])
+        snapshot = prefetch["snapshots"].get(account_id)
+        has_ledger = account_id in prefetch["ledgers"]
+        ledger_points = prefetch["ledgers"].get(account_id, 0)
+        streak = _streak_from_days(prefetch["signed_days"].get(account_id, ()))
     today_rec = next((r for r in recs if r["checkin_date"] == todays.isoformat()), None)
     # 换过凭据后，换之前留下的当天失败记录不再算今日失败（显示「今日未签」/待签；记录本身保留在库里）
     stale_today = bool(today_rec is not None and stale_failure(a, today_rec))
@@ -1394,9 +1460,6 @@ def account_overview(account_id: int) -> dict | None:
         today_rec["result"] if today_rec else None, today_rec["code"] if today_rec else "",
         int(today_detail.get("retry_after") or 0), today_rec["finished_at"] if today_rec else None,
         checkin_after=today_detail.get("checkin_after"))
-    from . import credit_service as credits
-    snapshot = credits.latest_balance(account_id)
-    has_ledger, ledger_points = last_known_points(account_id)
     if has_ledger:
         # 有流水时沿用原口径：当前积分跟着最新流水的变动后余额（抽奖 / 消耗后要立刻反映）；
         # balance_source 的标法也沿用原样（有平台快照就标 snapshot，否则标 ledger）。
@@ -1413,8 +1476,7 @@ def account_overview(account_id: int) -> dict | None:
         points_now, balance_source = None, "none"
 
     # 连续天数以适配器上报值为准（含接入前已有的连续记录）；仅当最近一次签到在 2 天内、
-    # 连续未被中断时采用，否则回落到本地记录推算
-    streak = _calc_streak(account_id)
+    # 连续未被中断时采用，否则回落到本地记录推算（streak 已在上面的取数分支里算好）
     streak_source = "local"
     latest = recs[0] if recs else None
     days_since_latest = None
@@ -1428,15 +1490,9 @@ def account_overview(account_id: int) -> dict | None:
         streak_source = streak_source_of(db.loads(latest["detail_json"], {}))
 
     meta = registry.get_platform(a["platform"]) or {}
-    cred_text = ""
-    if a["credential_ref"]:
-        try:
-            cred_text = security.decrypt(a["credential_ref"])
-        except Exception:
-            cred_text = ""
-    known = a["platform"] in REAL_ADAPTERS or a["platform"] in registry.custom_keys()
-    demo = is_mock_credential(cred_text, strict=known)
-    username = "" if demo else account_identity.username_of(a["platform"], cred_text)
+    # 昵称与演示标记统一走 account_identity.credential_profile（按凭据密文缓存）：原来每个账号每次请求
+    # 都要重解一次凭据，trae / qoder / 豆包 / MiniMax 还要读本机客户端的 storage.json 等文件。
+    username, demo = account_identity.credential_profile(a["platform"], a["credential_ref"])
     from ..gateway.pool import edition_of as _edition_of
     return {
         **account_json(a),
