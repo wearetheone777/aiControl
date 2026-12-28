@@ -60,6 +60,16 @@
     expiring_soon: '即将到期',
     expired: '已失效',
   };
+  // 签到失败分类（后端 services/checkin_history.failure_kind）：
+  // 临时失败（可重试）/ 终态失败（不再重试）/ 需重新登录 / 未知原因。
+  // 没登记的 kind（后端以后新增的分类）一律显示「未知原因」，不把原始 code 丢给用户。
+  const CHECKIN_FAILURE_TEXT = {
+    temporary: '临时失败（可重试）',
+    terminal: '终态失败（不再重试）',
+    relogin: '需重新登录',
+    unknown: '未知原因',
+  };
+  const UNKNOWN_FAILURE = '未知原因';
   const UNKNOWN_REASON = '其他原因';
   const UNKNOWN_SOURCE = '其他来源';
   const UNKNOWN_OWNER = '未知归属';
@@ -78,5 +88,6 @@
     sessionSourceText: code => pick(SESSION_SOURCE_TEXT, code, UNKNOWN_SOURCE),
     providerAlignText: code => (code ? pick(PROVIDER_ALIGN_TEXT, code, UNKNOWN_STATE) : ''),
     credentialStateText: code => pick(CREDENTIAL_STATE_TEXT, code, UNKNOWN_STATE),
+    checkinFailureText: kind => (kind ? pick(CHECKIN_FAILURE_TEXT, kind, UNKNOWN_FAILURE) : ''),
   };
 })();

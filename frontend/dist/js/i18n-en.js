@@ -4453,7 +4453,11 @@ window.AIC_I18N_EN = {
     "提示": "Note",
     "未知步骤": "Unknown step",
     "访问令牌": "Access token",
-    "访问令牌已过期，可自动续期": "Access token expired; it can be renewed here"
+    "访问令牌已过期，可自动续期": "Access token expired; it can be renewed here",
+    "签到历史": "Check-in history",
+    "需重新登录": "Re-login required",
+    "看平台原文": "Show the platform's message",
+    "终态失败（不再重试）": "Terminal failure (no retry)"
   },
   "pattern": [
     [
@@ -6298,6 +6302,12 @@ window.AIC_I18N_EN = {
     ["^平台错误码$","Platform error code"],
     ["^HTTP 状态$","HTTP status"],
     ["^上次重新导入（(.+?)）的登录态也没通过验证：先回第 1 步，确认客户端里已经切到这个账号并重新登录。$","The session from the last re-import ($1) did not pass either: go back to step 1 and make sure the client is signed in to this account",[1]],
-    ["^(.+?)\\s*客户端$","$1 client"]
+    ["^(.+?)\\s*客户端$","$1 client"],
+    ["^近 (.+?) 天 · 成功 (.+?) / 已领取 (.+?) / 未成功 (.+?) / 无活动 (.+?) / 未参与 (.+)$","Last $1 days · success $2 / claimed $3 / failed $4 / no activity $5 / not run $6"],
+    ["^展开其余 (.+?) 天$","Show the remaining $1 days"],
+    ["^已知到账 (.+?)（(.+?) 天余额未知，不按 0 计）$","Known credited $1 ($2 day(s) with unknown balance, not counted as 0)"],
+    ["^已知到账 (.+)$","Known credited $1"],
+    ["^(.+?) 天重试过$","Retried on $1 day(s)"],
+    ["^重试过 ×(.+)$","Retried ×$1"]
   ]
 };

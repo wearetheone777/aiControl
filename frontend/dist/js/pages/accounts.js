@@ -47,17 +47,20 @@ function checkinResultSection(recs) {
   const gained = Number(latest.gained_points) || 0;
   const balanceNote = checkinBalanceSummary(detail);
   const reason = detail.message || '';
+  // 顶部的「获得积分」与下面的小表用同一套写法：0 分是「±0」，未知是「未知」，绝不写 0
+  const gainedText = checkinPointsText(gained, true, checkinStateOf(latest.result));
   const recent = recs.slice(0, 14);
   const hasLegacy = recent.some(r => !(r.channel || (r.detail_json || {}).channel));
   const rows = recent.map(r => {
     const d = r.detail_json || {};
     const b = Number(r.points_before) || 0, a = Number(r.points_after) || 0, diff = a - b;
     const diffText = diff > 0 ? `+${diff}` : diff < 0 ? `${diff}` : '±0';
-    const g = Number(r.gained_points) || 0;
+    const state = checkinStateOf(r.result);            // 与签到页同一套五态，同一记录两页同一个词
+    const g = checkinPointsText(r.gained_points, true, state);
     return `<tr>
       <td class="num muted">${esc(r.checkin_date)}</td>
-      <td>${tag(r.result)}${r.attempts > 1 ? `<span class="muted" title="当天第 ${r.attempts} 次运行"> ×${r.attempts}</span>` : ''}</td>
-      <td class="${g > 0 ? 'pos' : 'muted'}">${g > 0 ? '+' + g : '—'}</td>
+      <td>${checkinStateTag(state)}${r.attempts > 1 ? `<span class="muted" title="当天第 ${r.attempts} 次运行"> ×${r.attempts}</span>` : ''}</td>
+      <td class="${g.startsWith('+') ? 'pos' : 'muted'}">${esc(g)}</td>
       <td class="num muted">${r.points_before}<span class="arrow">${Icon('arrow', 12)}</span><b class="after">${r.points_after}</b><span class="ck-delta ${diff > 0 ? 'pos' : diff < 0 ? 'neg' : 'muted'}">${diffText}</span></td>
       <td class="wrap ck-reason" data-i18n-skip>${d.message ? `<span class="clamp2" title="${esc(d.message)}">${esc(d.message)}</span>` : '—'}</td>
       <td>${channelChip(r.channel, d)}</td>
@@ -70,7 +73,7 @@ function checkinResultSection(recs) {
         <span class="ck-when"><em>签到时间</em>${esc(fmtDT(latest.finished_at || latest.started_at))}</span>
       </div>
       <div class="ck-grid">
-        <div><span>获得积分</span><b class="${gained > 0 ? 'pos' : 'muted'}">${gained > 0 ? '+' + gained : '0'}</b></div>
+        <div><span>获得积分</span><b class="${gainedText.startsWith('+') ? 'pos' : 'muted'}">${esc(gainedText)}</b></div>
         <div><span>积分变化</span><b>${esc(before)}<span class="arrow">${Icon('arrow', 12)}</span>${esc(after)}<span class="ck-delta ${delta > 0 ? 'pos' : delta < 0 ? 'neg' : 'muted'}">（${deltaText}）</span></b></div>
         <div><span>通道</span><b>${channelChip(latest.channel, detail)}</b></div>
       </div>
@@ -82,6 +85,57 @@ function checkinResultSection(recs) {
       <tbody>${rows}</tbody>
     </table></div>
     ${hasLegacy ? '<p class="hint">标为「未记录」的是这次改动之前写入的老记录：当时没有采集通道，不按账号现在的设置倒推。</p>' : ''}`;
+}
+
+// 签到历史（2026-12-28）：最近 N 天逐日一行——日期、结果、获得积分、失败原因、通道。
+// 默认只摊开最近 7 天，其余折在「展开其余 N 天」里；失败行的类别一眼可见，点开看平台原文摘要。
+// 五态文案、得分写法、结论全部与签到页同源（ui.js 的 CHECKIN_STATE_* 与后端 checkin_history）。
+function checkinHistoryRow(g) {
+  const state = g.state || 'not_run';
+  const fail = g.failure || null;
+  const pts = checkinPointsText(g.gained_points, g.gained_known !== false, state);
+  const raw = g.message || g.platform_error_description || g.platform_error || '';
+  const failTone = !fail ? '' : (fail.kind === 'temporary' ? 'orange'
+    : (fail.kind === 'terminal' || fail.kind === 'relogin') ? 'failed' : 'gray');
+  const failTag = fail ? `<span class="tag ${failTone}">${esc(AIC_LABELS.checkinFailureText(fail.kind))}</span>` : '';
+  // 失败行：类别先摆出来（一眼看出是能等重试、还是只能本人重登），平台原文折在展开里
+  const reason = !fail
+    ? (raw ? `<span class="clamp1" data-i18n-skip title="${esc(raw)}">${esc(raw)}</span>` : '<span class="muted">—</span>')
+    : (raw
+      ? `<details class="ck-hist-why"><summary>${failTag}<span class="muted">看平台原文</span></summary><p data-i18n-skip>${esc(raw)}</p></details>`
+      : failTag);
+  const channel = g.has_record === false ? '<span class="muted">—</span>' : channelChip(g.channel, {});
+  const attempts = Number(g.attempts) || 0;
+  const retry = g.retried ? `<span class="chip" title="当天第 ${attempts} 次运行">重试过 ×${attempts}</span>` : '';
+  return `<tr class="ck-hist-row" data-role="ck-hist-row" data-state="${esc(state)}">
+      <td class="num muted">${esc(g.date)}</td>
+      <td>${checkinStateTag(state)}${retry}</td>
+      <td class="${pts.startsWith('+') ? 'pos' : 'muted'}">${esc(pts)}</td>
+      <td class="wrap">${reason}</td>
+      <td>${channel}</td>
+    </tr>`;
+}
+
+function checkinHistorySection(hist) {
+  if (!hist || !Array.isArray(hist.items) || !hist.items.length) return '';
+  const items = hist.items;
+  const folded = Math.max(1, Math.min(Number(hist.collapsed_days) || 7, items.length));
+  const sum = hist.summary || {};
+  const table = body => `<div class="table-wrap ck-hist-wrap"><table class="ck-hist">
+      <thead><tr><th>日期</th><th>结果</th><th>获得积分</th><th>失败原因</th><th>通道</th></tr></thead>
+      <tbody>${body}</tbody></table></div>`;
+  // 合计只说已知的部分：有几天余额没取到就明写「N 天未知」，绝不把未知当 0 加进去
+  const unknownDays = Number(sum.gained_unknown_days) || 0;
+  const total = Number(sum.gained_points) || 0;
+  const totalText = unknownDays
+    ? `已知到账 ${total > 0 ? '+' + total : '±0'}（${unknownDays} 天余额未知，不按 0 计）`
+    : (total > 0 ? `已知到账 +${total}` : '已知到账 ±0');
+  const retried = Number(sum.retried_days) || 0;
+  return `<div class="section-h" data-role="ck-history"><span>签到历史</span>
+      <span class="card-hint">近 ${Number(hist.days) || items.length} 天 · 成功 ${Number(sum.success) || 0} / 已领取 ${Number(sum.already) || 0} / 未成功 ${Number(sum.failed) || 0} / 无活动 ${Number(sum.no_activity) || 0} / 未参与 ${Number(sum.not_run) || 0}</span></div>
+    ${table(items.slice(0, folded).map(checkinHistoryRow).join(''))}
+    ${items.length > folded ? `<details class="ck-hist-more" data-role="ck-history-more"><summary>展开其余 ${items.length - folded} 天</summary>${table(items.slice(folded).map(checkinHistoryRow).join(''))}</details>` : ''}
+    <p class="hint" data-role="ck-history-total">${esc(totalText)}${retried ? ` · ${retried} 天重试过` : ''}</p>`;
 }
 
 // 通道下拉：不可选项留在列表里但标出原因，免得用户以为"没这个功能"。
@@ -573,9 +627,11 @@ async function openAccountDetail(id) {
   // 平台实时积分要打平台接口、可能很慢：单独发起，不挡首屏——弹窗先用本地数据画出来（含最近签到结果），
   // 实时积分回来后再补摘要和「平台真实积分」那一段
   const realPointsPromise = API.accountPoints(id, 30).catch(() => null);
-  let accts, recs, actions, catalog, proxies, campaigns, invites, community, credWatch;
+  let accts, recs, actions, catalog, proxies, campaigns, invites, community, credWatch, hist;
+  // 签到历史单独容错：它挂了不该让整个账号详情打不开（其余接口仍是硬依赖）
+  const historyPromise = (API.checkinHistory ? API.checkinHistory(id, 30).catch(() => null) : Promise.resolve(null));
   try {
-    [accts, recs, actions, catalog, proxies, campaigns, invites, community, credWatch] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null), API.accountCommunity(id).catch(() => null), (API.credentialExpiry ? API.credentialExpiry(id).catch(() => null) : Promise.resolve(null))]);
+    [accts, recs, actions, catalog, proxies, campaigns, invites, community, credWatch, hist] = await Promise.all([API.accounts(), API.checkins(id), API.accountActions(id), getActions(true), API.proxies().catch(() => []), API.accountCampaigns(id).catch(() => null), API.accountInvites(id).catch(() => null), API.accountCommunity(id).catch(() => null), (API.credentialExpiry ? API.credentialExpiry(id).catch(() => null) : Promise.resolve(null)), historyPromise]);
   } catch (err) {
     realPointsPromise.catch(() => {});
     const why = (err && err.message) || '未知错误';
@@ -591,10 +647,12 @@ async function openAccountDetail(id) {
     // 经客户端通道的日子标出通道，并给一个看留证截图的入口
     const via = (detail.channel ? `<span class="chip" title="这次动作经的通道">${esc(CHANNEL_NAME[detail.channel] || detail.channel)}</span>` : '') + signinSourceChip(detail);
     const shot = detail.screenshot ? `<button class="btn sm ghost" data-act="shot" data-arg="${esc(detail.screenshot)}">${Icon('file', 12)}截图</button>` : '';
+    const state = checkinStateOf(r.result);
+    const gainedText = checkinPointsText(r.gained_points, true, state);
     return `<tr>
       <td class="num muted">${r.checkin_date}</td>
-      <td>${tag(r.result)}${r.attempts > 1 ? `<span class="muted" title="当天第 ${r.attempts} 次运行"> ×${r.attempts}</span>` : ''}${via}</td>
-      <td class="${r.gained_points > 0 ? 'pos' : 'muted'}">${r.gained_points > 0 ? '+' + r.gained_points : '—'}</td>
+      <td>${checkinStateTag(state)}${r.attempts > 1 ? `<span class="muted" title="当天第 ${r.attempts} 次运行"> ×${r.attempts}</span>` : ''}${via}</td>
+      <td class="${gainedText.startsWith('+') ? 'pos' : 'muted'}">${esc(gainedText)}</td>
       <td class="num muted">${r.points_before}<span class="arrow">${Icon('arrow', 12)}</span><b class="after">${r.points_after}</b></td>
       <td class="num muted">${r.streak_days} 天${shot ? `<span class="sep">·</span>${shot}` : ''}</td>
     </tr>`;
@@ -723,6 +781,7 @@ async function openAccountDetail(id) {
       </div>
     </div>
     ${checkinResultSection(recs)}
+    ${checkinHistorySection(hist)}
     ${credBox}
     ${channelBox}
     ${proxyBox}

@@ -22,6 +22,45 @@ const TAG_TEXT = {
 const tag = (status, text) =>
   `<span class="tag ${TAG_CLASS[status] || 'gray'}">${esc(text ?? TAG_TEXT[status] ?? status)}</span>`;
 
+// 签到五态（key 与后端 checkin_board.SUMMARY_STATES 同名）：账号页与签到页共用这一份文案。
+// 2026-12-28 统一：already 以前在账号页写「已签到」、在签到页写「已签」，同一条记录两个词；
+// 「获得积分」一处写 0、一处写 ±0，看着像「已领取 = +0」。现在两页都从这里取，改文案只改这一处。
+const CHECKIN_STATE_NAME = {
+  success: '签到成功', already: '已领取', failed: '未成功', no_activity: '无活动', not_run: '未参与',
+};
+const CHECKIN_STATE_TONE = {
+  success: 'ok', already: 'accent', failed: 'failed', no_activity: 'gray', not_run: 'dashed',
+};
+const CHECKIN_STATE_PRIORITY = { failed: 0, not_run: 1, no_activity: 2, already: 3, success: 4 };
+
+// 适配器结果码 → 五态（与后端 checkin_board.state_of 同规则）：两页都以它为准，不各判各的
+function checkinStateOf(result) {
+  const r = String(result || '');
+  if (!r) return 'not_run';
+  if (r === 'ok') return 'success';
+  if (r === 'already') return 'already';
+  if (r === 'inactive' || r === 'unsupported' || r === 'no_entry') return 'no_activity';
+  return 'failed';
+}
+
+// 五态徽标：不认识的 state 走「未知状态」兜底，不冒充成功，也不把原始 key 丢给用户
+function checkinStateTag(state, text) {
+  const key = Object.prototype.hasOwnProperty.call(CHECKIN_STATE_NAME, state) ? state : '';
+  const label = text ?? CHECKIN_STATE_NAME[key] ?? '未知状态';
+  return `<span class="tag ${CHECKIN_STATE_TONE[key] || 'gray'}">${esc(label)}</span>`;
+}
+
+// 得分写法（两页同一套）：有到账数就显示 +n；未执行 / 无活动 / 未成功显示「—」；
+// 值未知显示「未知」（绝不写 0）；确实为 0 显示「±0」，负数原样
+function checkinPointsText(value, known = true, state = 'success') {
+  const has = value !== null && value !== undefined && value !== '' && isFinite(Number(value));
+  const n = has ? Number(value) : NaN;
+  if (known && has && n > 0) return '+' + n;
+  if (state === 'not_run' || state === 'no_activity' || state === 'failed') return '—';
+  if (!known || !has) return '未知';
+  return n < 0 ? String(n) : '±0';
+}
+
 // F13 七态结果机的徽标：状态文字以后端 today_state_text 为准（限流带"N 分钟"）。
 // 限流 / 待确认挂 data-until，每 30 秒就地更新剩余分钟，到点后停跳
 function stateTag(a) {

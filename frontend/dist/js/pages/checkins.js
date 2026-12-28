@@ -15,11 +15,9 @@ const CK_CACHE_MS = 10000;
 const CK_CHANNEL = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击',
   browser: '浏览器', mock: '演示', platform_client: '平台客户端', none: '通道不可用' };
 const CK_STATE_KEYS = ['failed', 'success', 'already', 'no_activity', 'not_run'];
-const CK_STATE_NAME = { success: '签到成功', already: '已签', failed: '未成功',
-  no_activity: '无活动', not_run: '未参与' };
-const CK_STATE_TONE = { success: 'ok', already: 'accent', failed: 'failed',
-  no_activity: 'gray', not_run: 'dashed' };
-const CK_PRIORITY = { failed: 0, not_run: 1, no_activity: 2, already: 3, success: 4 };
+// 五态文案与账号详情共用 ui.js 的同一份（2026-12-28 统一：already 两页不再一个写「已签」一个写「已签到」，
+// 得分一处写 0 一处写 ±0）。这里直接引用 ui.js 的 CHECKIN_STATE_*，不再另存一份别名——
+// 顶层不立即求值，单文件加载（本文件自己的用例）也不会因为拿不到 ui.js 而报错。
 const CK_ACCT_STATUS = { disabled: '账号停用', expired: '登录失效', restricted: '受限', deleted: '已删除' };
 
 function ckN(n) { return fmtGroup(n, unknownText()); }
@@ -101,15 +99,15 @@ function ckSortRows(rows) {
   else if (_ckSort === 'points') arr.sort((a, b) => (b.gained_points || 0) - (a.gained_points || 0) || byName(a, b));
   else if (_ckSort === 'time') arr.sort((a, b) =>
     String(b.finished_at || '').localeCompare(String(a.finished_at || '')) || byName(a, b));
-  else arr.sort((a, b) => (CK_PRIORITY[a.state] - CK_PRIORITY[b.state])
+  else arr.sort((a, b) => (CHECKIN_STATE_PRIORITY[a.state] - CHECKIN_STATE_PRIORITY[b.state])
     || String(a.platform || '').localeCompare(String(b.platform || '')) || byName(a, b));
   return arr;
 }
 
 // ---- 小部件
 function ckStateTag(x) {
-  const tone = CK_STATE_TONE[x.state] || 'gray';
-  return `<span class="tag ${tone}">${esc(CK_STATE_NAME[x.state] || x.state)}</span>`;
+  const tone = CHECKIN_STATE_TONE[x.state] || 'gray';
+  return `<span class="tag ${tone}">${esc(CHECKIN_STATE_NAME[x.state] || x.state)}</span>`;
 }
 function ckRawChips(x) {
   if (!x.has_record) return '';
@@ -338,10 +336,10 @@ function ckToolbar(board, shown) {
   const chips = [
     ['all', '全部', s.accounts_total],
     ['failed', '未成功', s.failed],
-    ['success', '签到成功', s.success],
-    ['already', '已签', s.already],
-    ['no_activity', '无活动', s.no_activity],
-    ['not_run', '未参与', s.not_run],
+    ['success', CHECKIN_STATE_NAME.success, s.success],
+    ['already', CHECKIN_STATE_NAME.already, s.already],
+    ['no_activity', CHECKIN_STATE_NAME.no_activity, s.no_activity],
+    ['not_run', CHECKIN_STATE_NAME.not_run, s.not_run],
   ].map(([key, label, count]) => `<button type="button" class="chip chip-btn ck-chip ck-chip-${key}${_ckState === key ? ' active' : ''}" data-ck-act="state" data-arg="${key}" aria-pressed="${_ckState === key}">
       <span>${esc(label)}</span><span class="ck-chip-n">${count}</span></button>`).join('');
   const platforms = [...new Set((board.items || []).map(x => x.platform))].filter(Boolean);
@@ -390,7 +388,7 @@ function ckGroupBlock(title, rows, skipTitle) {
     <div class="ck-group-head">
       <div class="ck-group-title"><b${skipTitle ? ' data-i18n-skip' : ''}>${esc(title)}</b><span class="ck-group-count">${rows.length}</span></div>
       <div class="ck-group-stats">
-        ${counts.map(([k, n]) => `<span class="ck-gstat ck-gstat-${k}"><span>${esc(CK_STATE_NAME[k])}</span><b>${n}</b></span>`).join('')}
+        ${counts.map(([k, n]) => `<span class="ck-gstat ck-gstat-${k}"><span>${esc(CHECKIN_STATE_NAME[k])}</span><b>${n}</b></span>`).join('')}
         ${gains > 0 ? `<span class="ck-gstat pos">+${ckN(gains)}<span>积分</span></span>` : ''}
       </div>
     </div>
@@ -411,7 +409,7 @@ function ckPlatformGroups(rows) {
 function ckStateGroups(rows) {
   return CK_STATE_KEYS.map(key => {
     const group = rows.filter(x => x.state === key);
-    return group.length ? ckGroupBlock(CK_STATE_NAME[key], group) : '';
+    return group.length ? ckGroupBlock(CHECKIN_STATE_NAME[key], group) : '';
   }).join('');
 }
 

@@ -124,6 +124,7 @@ const API = {
   checkins: id => API.get('/api/checkins' + (id ? '?account_id=' + id : '')),
   // F132 每日签到状态面板：按日期（YYYY-MM-DD，缺省今天）取概览 + 逐账号明细
   checkinsDaily: date => API.get('/api/checkins/daily' + csvQuery({ date })),
+  checkinHistory: (id, days) => API.get('/api/checkins/history' + csvQuery({ account_id: id, days })),
   runCheckin: id => API.post('/api/checkins/run' + (id ? '?account_id=' + id : '')),
   // 千问办公任务中心：每日任务完成与积分收支记录 / 立即执行
   qwenTaskCenter: (days, accountId) => API.get('/api/qwenwork/task-center' + csvQuery({ days, account_id: accountId })),

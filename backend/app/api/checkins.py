@@ -17,6 +17,7 @@ from starlette.responses import Response, StreamingResponse
 from ..services import auth
 from ..services import audit_items
 from ..services import checkin_board
+from ..services import checkin_history as checkin_history_service
 from ..services import export_service
 from ..services import result_state
 from ..services import runlog
@@ -69,6 +70,24 @@ def checkins_daily(request, body: dict):
         return checkin_board.board(day)
     except ValueError as e:
         raise ApiError(422, str(e)) from None
+
+
+@endpoint("/api/checkins/history")
+def checkin_history(request, body: dict):
+    """账号签到历史（账号详情的「签到历史」区）：?account_id=N&days=14（1–90，默认 14）。
+
+    逐日一条（含没跑签到的日子）：日期、结论（成功 / 已领取 / 失败 / 无活动 / 未执行）、获得积分、
+    失败分类（临时失败 / 终态失败 / 需重新登录 / 未知）、平台原文摘要、是否重试过。
+    口径与 /api/checkins/daily 同源（复用同一个日结论构造），同一账号同一天两页不会出现两种结论。
+    """
+    account_id = query_int(request, "account_id")
+    if account_id is None:
+        raise ApiError(422, "account_id 必填")
+    days = query_int(request, "days", checkin_history_service.DEFAULT_DAYS)
+    out = checkin_history_service.history(account_id, days)
+    if out is None:
+        raise ApiError(404, "账号不存在")
+    return out
 
 
 @endpoint("/api/checkins/run", methods=("POST",))
