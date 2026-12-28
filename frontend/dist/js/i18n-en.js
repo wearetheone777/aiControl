@@ -6543,7 +6543,7 @@ window.AIC_I18N_EN = {
     ["^(.+?) 笔（(.+?) 笔金额未知）$","$1 entries ($2 with an unknown amount)"],
     ["^(.+?) 个账号没有到期数据$","$1 account(s) have no expiry data"],
     ["^部分成功 (.+?) 个（不算失败）$","Partially done: $1 (not counted as failures)"],
-    ["^下次运行 (.+)$","Next run $1"],
+    ["^下次运行 (.+)$","Next run $1",[1]],
     ["^发现 (.+?) 处需要关注$","$1 thing(s) need attention"],
     ["^有 (.+?) 项读不到（未知），其余正常$","$1 item(s) could not be read (unknown); the rest are fine"],
     ["^读取失败：(.+)$","Failed to read: $1"],
