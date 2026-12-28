@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import os
+import sqlite3
 from pathlib import Path
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
@@ -248,6 +249,73 @@ def test_api_drill_returns_no_credential_fields(client):
     assert client.get("/api/backup/drill").status_code == 422
 
 
+# ⑥ 纯 sqlite 备份（没有 JSON 信封 / manifest）：历史上 aicontrol.db.bak-* 就是这种形态
+def _sqlite_backup(tmp_path, name: str = "legacy-backup.db") -> Path:
+    """造一份**真的 sqlite 二进制备份**：用 VACUUM INTO 从当前测试库拷一份干净的库文件。"""
+    import sqlite3
+
+    dest = tmp_path / name
+    with sqlite3.connect(str(config.DB_PATH)) as src:
+        src.execute("VACUUM INTO ?", (str(dest),))
+    return dest
+
+
+def _counts(report: dict) -> dict:
+    return report["reconcile"]["counts"]
+
+
+def test_sqlite_backup_is_drilled_by_integrity_and_row_counts(tmp_path):
+    _seed()
+    path = _sqlite_backup(tmp_path)
+    assert path.read_bytes()[:16].startswith(b"SQLite format 3")      # 真是二进制 sqlite，不是 JSON
+    report = backup_drill.run_drill(path, temp_root=tmp_path / "drills")
+
+    assert report["conclusion"] == "ok", report["message"]
+    assert report["file"]["kind"] == "sqlite" and report["file"]["format"] == "sqlite"
+    # 没有 manifest 就必须说清楚「只能做行数对账、无法校验 sha256」
+    assert report["manifest"]["present"] is False and report["manifest"]["ok"] is None
+    assert "manifest" in report["message"] and "无法校验 sha256" in report["message"]
+    # 降级路径的基线：源库 integrity_check + 逐表行数
+    integrity = report["reconcile"]["integrity"]
+    assert integrity["source"] == "ok" and integrity["restored"] == "ok"
+    counts = _counts(report)
+    assert counts["accounts"] == 2 and counts["checkin_records"] == 3
+    assert counts["point_ledgers"] == 2 and counts["tasks"] == 1
+    assert report["reconcile"]["ok"] is True and report["reconcile"]["differences"] == []
+    # 还原 = 拷进临时目录、用当前版本打开并迁移，跑完清理
+    assert report["restore"]["mode"] == "sqlite-copy-migrate"
+    assert report["isolation"]["temp_removed"] is True
+    assert list((tmp_path / "drills").iterdir()) == []
+    # CLI 也能跑这种形态
+    assert backup_drill_cli.main([str(path)]) == backup_drill_cli.EXIT_OK
+
+
+def test_garbage_file_gets_actionable_message(tmp_path):
+    _seed()
+    path = tmp_path / "not-a-backup.bin"
+    path.write_bytes(b"PK\x03\x04 this is a zip, not a backup\n" * 3)
+    with pytest.raises(backup_service.BackupError) as exc:
+        backup_drill.run_drill(path, temp_root=tmp_path / "drills")
+    message = str(exc.value)
+    assert "UnicodeDecodeError" not in message                     # 不许把裸解码异常甩给用户
+    assert "sqlite" in message.lower() and "备份信封" in message   # 说清它既不是信封也不是库
+    assert "not-a-backup.bin" in message                          # 指出是哪个文件
+    assert not (tmp_path / "drills").exists() or list((tmp_path / "drills").iterdir()) == []
+
+
+def test_sqlite_that_is_not_an_aictrl_db_is_refused(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "something-else.db"
+    conn = sqlite3.connect(str(path))
+    conn.execute("CREATE TABLE hello (a INTEGER)")
+    conn.commit()
+    conn.close()
+    with pytest.raises(backup_service.BackupError) as exc:
+        backup_drill.run_drill(path, temp_root=tmp_path / "drills")
+    assert "accounts" in str(exc.value)                            # 缺 accounts 表 → 不是 aiControl 的库
+    assert not (tmp_path / "drills").exists() or list((tmp_path / "drills").iterdir()) == []
+
 # ⑤ 临时文件在结束时被清理（成功 / 失败两条路径都不留）
 def test_drill_temp_dir_removed_even_when_child_fails(tmp_path, monkeypatch):
     _seed()
@@ -272,3 +340,21 @@ def test_drill_temp_dir_removed_even_when_child_fails(tmp_path, monkeypatch):
     with pytest.raises(backup_service.BackupError):
         backup_drill.run_drill(path, "wrong-passphrase", temp_root=drills)
     assert list(drills.iterdir()) == []
+
+
+# ⑦ 接口也要吃得下纯 sqlite 备份（只认 backups/ 下的文件名）
+def test_api_drill_accepts_sqlite_backup(client):
+    _seed()
+    name = "aicontrol-bak-drill.db"
+    folder = Path(backup_service.backups_dir())
+    folder.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(str(config.DB_PATH)) as src:
+        src.execute("VACUUM INTO ?", (str(folder / name),))
+    r = client.get(f"/api/backup/drill?file={name}")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True and body["data"]["conclusion"] == "ok"
+    assert body["data"]["file"]["kind"] == "sqlite"
+    assert "无法校验 sha256" in body["message"]          # 降级口径必须在结论里写清楚
+    assert body["data"]["reconcile"]["counts"]["accounts"] == 2
+    assert TOKEN_TEXT not in r.text

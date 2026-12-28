@@ -27,11 +27,13 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from . import backup_service, runlog
 
@@ -445,7 +447,7 @@ def _manifest_count_differences(declared, actual_counts: dict, covered: set) -> 
 
 
 # ---------------------------------------------------------------- 隔离子进程
-def _run_child(payload: dict, version: int, temp_dir: Path) -> dict:
+def _run_child(request: dict, temp_dir: Path) -> dict:
     """把负载喂给演练子进程（标准输入），读回它算出的库侧事实。
 
     子进程的环境：AICTRL_DATA_DIR = 本次一次性临时目录，AICTRL_SEED=0（不种管理员），AICTRL_AUTH=single，
@@ -459,10 +461,10 @@ def _run_child(payload: dict, version: int, temp_dir: Path) -> dict:
     env.update({"AICTRL_DATA_DIR": str(temp_dir), "AICTRL_SEED": "0", "AICTRL_AUTH": "single",
                 "PYTHONIOENCODING": "utf-8"})
     env["PYTHONPATH"] = str(backend) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    request = json.dumps({"payload": payload, "version": int(version)}, ensure_ascii=False)
+    body = json.dumps(request, ensure_ascii=False)
     try:
         done = subprocess.run([sys.executable, "-m", CHILD_MODULE], cwd=str(backend),
-                              input=request.encode("utf-8"), stdout=subprocess.PIPE,
+                              input=body.encode("utf-8"), stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=CHILD_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"演练子进程 {CHILD_TIMEOUT} 秒没结束，已按超时终止"}
@@ -488,6 +490,91 @@ def _cleanup(path: Path) -> bool:
     return not path.exists()
 
 
+# ---------------------------------------------------------------- 备份形态识别（信封 / 纯 sqlite）
+SQLITE_MAGIC = b"SQLite format 3\x00"
+_SQLITE_HINT = ("①文件被别的进程占用（面板 / 签到 / 备份作业正在写它）——先停掉或错开时间再试；"
+                "②文件不是完整的 sqlite 库（拷贝到一半 / 被压缩过 / 是加密容器）；"
+                "③文件其实是别的格式")
+
+
+def _sniff(path: Path) -> tuple[str, bytes]:
+    """看文件头判断这是哪种备份：json 信封 / 纯 sqlite 库 / 都不是。
+
+    历史留档（aicontrol.db.bak-*、aicontrol-bak-*.db、aicontrol-before-*.db）都是**直接拷的 sqlite 库**，
+    没有 JSON 信封也没有 manifest；以前的实现一律按文本读，一喂就抛 UnicodeDecodeError。
+    """
+    try:
+        with open(path, "rb") as fp:
+            head = fp.read(16)
+    except OSError as e:
+        raise DrillError(runlog.redact(f"备份文件读不出来：{type(e).__name__}: {e}（检查路径与权限）")) from None
+    if head.startswith(SQLITE_MAGIC):
+        return "sqlite", head
+    if head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"{"):
+        return "json", head
+    return "unknown", head
+
+
+def _unknown_message(path: Path, head: bytes, size: int) -> str:
+    """既不是信封也不是 sqlite 时给一句能照着做的提示，而不是把 UnicodeDecodeError 甩出去。"""
+    return (f"{path.name} 既不是 aiControl 的备份信封（JSON），也不是 sqlite 数据库"
+            f"（{size} 字节，前 16 字节 {head.hex() or '空'}）。"
+            f"演练只认两种形态：面板导出的 .json 备份信封，或直接拷贝的 .db / .bak sqlite 库。")
+
+
+def _load_json(path: Path) -> dict:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise DrillError(runlog.redact(f"{path.name} 读不成 JSON：{type(e).__name__}: {e}")) from None
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise DrillError(f"{path.name} 看起来是 JSON 但解析不了（{e}）：请重新导出这份备份；"
+                         f"若它是直接拷贝的 sqlite 库，请用 .db / .bak 原文件演练") from None
+
+
+def open_sqlite_ro(path: Path) -> sqlite3.Connection:
+    """只读打开一份 sqlite 备份（mode=ro + immutable，不加锁、不建 -wal、绝不写它）。"""
+    uri = "file:" + quote(path.resolve().as_posix(), safe="/:") + "?mode=ro&immutable=1"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=5)
+        conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchall()   # 真碰一下，确认能读
+        return conn
+    except sqlite3.DatabaseError as e:
+        raise DrillError(f"读不了这份 sqlite 备份 {path.name}（{e}）：{_SQLITE_HINT}") from None
+
+
+def sqlite_integrity(conn: sqlite3.Connection) -> str:
+    """PRAGMA integrity_check：返回 "ok" 或具体报错（页损坏 / 索引错乱都会写在这里）。"""
+    try:
+        row = conn.execute("PRAGMA integrity_check").fetchone()
+        return str(row[0]) if row else "unknown"
+    except sqlite3.DatabaseError as e:
+        return f"integrity_check 跑不动：{e}"
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def sqlite_tables(conn: sqlite3.Connection) -> list[str]:
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' "
+                        "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def sqlite_counts(conn: sqlite3.Connection, tables=None) -> dict:
+    """逐表 SELECT count(*)：读不动的表记 -1（单独标出来），不让整轮演练因此挂掉。"""
+    out: dict[str, int] = {}
+    for name in (sqlite_tables(conn) if tables is None else tables):
+        try:
+            out[str(name)] = int(conn.execute(f"SELECT COUNT(*) FROM {_quote_ident(name)}").fetchone()[0])
+        except sqlite3.DatabaseError:
+            out[str(name)] = -1
+    return out
+
+
 # ---------------------------------------------------------------- 主流程
 def run_drill(file, passphrase: str = "", restrict_to_backups: bool = False,
               temp_root=None, keep_temp: bool = False) -> dict:
@@ -502,16 +589,19 @@ def run_drill(file, passphrase: str = "", restrict_to_backups: bool = False,
         size = path.stat().st_size
     except OSError:
         size = 0
-    try:
-        envelope = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise DrillError(runlog.redact(f"备份文件读不出来：{type(e).__name__}: {e}")) from None
-    envelope, payload, version = load_payload(envelope, passphrase)
+    kind, head = _sniff(path)
+    if kind == "sqlite":
+        # 直接拷贝的 sqlite 库（没有信封 / 没有 manifest）：走降级路径，只做完整性 + 行数对账
+        return _run_sqlite_drill(path, size, temp_root=temp_root, keep_temp=keep_temp, started=started)
+    if kind == "unknown":
+        raise DrillError(_unknown_message(path, head, size))
+    envelope, payload, version = load_payload(_load_json(path), passphrase)
     manifest = check_manifest(payload, envelope.get("manifest"), envelope.get("tables"))
     expected = facts_from_payload(payload)
     report = {
         "conclusion": "ok", "message": "",
         "file": {"name": path.name, "size": size, "format": str(envelope.get("format") or ""),
+                 "kind": "envelope",
                  "version": version, "created_at": str(envelope.get("created_at") or ""),
                  "encryption": "local_key" if envelope.get("mode") == "local_key" else "passphrase"},
         "manifest": manifest,
@@ -529,7 +619,7 @@ def run_drill(file, passphrase: str = "", restrict_to_backups: bool = False,
                                temp_created=True)
     child: dict = {"ok": False, "error": "演练没有执行"}
     try:
-        child = _run_child(payload, version, temp_dir)
+        child = _run_child({"payload": payload, "version": int(version)}, temp_dir)
     finally:
         if keep_temp:
             report["isolation"].update(kept=True)
@@ -576,6 +666,118 @@ def run_drill(file, passphrase: str = "", restrict_to_backups: bool = False,
     return report
 
 
+def _run_sqlite_drill(path: Path, size: int, temp_root=None, keep_temp: bool = False,
+                      started: float | None = None) -> dict:
+    """纯 sqlite 备份的降级演练：integrity_check + 逐表行数 → 拷进临时库用当前版本打开并迁移 → 对账。
+
+    这类备份（历史 aicontrol.db.bak-* / aicontrol-bak-*.db / aicontrol-before-*.db）是直接拷贝的库文件，
+    没有信封也没有 manifest，所以只能做「完整性 + 行数」对账，**无法校验 sha256**——结论里必须写清这一点。
+    源文件只用 mode=ro + immutable 读，绝不写；演练用的是拷进临时目录的那一份。
+    """
+    started = started or time.monotonic()
+    conn = open_sqlite_ro(path)
+    try:
+        source_integrity = sqlite_integrity(conn)
+        source_tables = sqlite_tables(conn)
+        source_counts = sqlite_counts(conn, source_tables)
+    finally:
+        conn.close()
+    if "accounts" not in source_counts:
+        raise DrillError(f"{path.name} 是一份 sqlite 库，但不是 aiControl 的数据库（没有 accounts 表；"
+                         f"现有表：{'、'.join(source_tables[:8]) or '无'}）。版本过旧或不是本项目的库时，演练没有意义")
+    report = {
+        "conclusion": "ok", "message": "",
+        "file": {"name": path.name, "size": size, "format": "sqlite", "kind": "sqlite",
+                 "version": None, "created_at": "", "encryption": "none"},
+        "manifest": {"present": False, "ok": None, "sections": 0, "checked": [], "problems": [],
+                     "note": "纯 sqlite 备份没有 manifest：本次只做 integrity_check + 行数对账，无法校验 sha256"},
+        "isolation": {"engine": "subprocess", "data_dir": "", "db": "",
+                      "temp_created": False, "temp_removed": False, "kept": False},
+        "restore": {"ran": False, "mode": "sqlite-copy-migrate"},
+        "reconcile": {"ok": False, "differences": [], "counts": {}, "integrity": {"source": source_integrity,
+                                                                              "restored": ""},
+                      "tables_added": [], "aggregates": {}},
+        "differences": [],
+    }
+    parent = Path(temp_root) if temp_root else None
+    if parent is not None and not parent.is_dir():
+        parent.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix=DRILL_PREFIX, dir=str(parent) if parent else None))
+    report["isolation"].update(data_dir=str(temp_dir), db=str(temp_dir / "aicontrol.db"), temp_created=True)
+    child: dict = {"ok": False, "error": "演练没有执行"}
+    try:
+        try:
+            shutil.copyfile(path, temp_dir / "aicontrol.db")      # 源只读，写在自建的临时目录
+        except OSError as e:
+            raise DrillError(runlog.redact(f"把备份拷进临时目录失败：{type(e).__name__}: {e}（检查磁盘空间）")) from None
+        child = _run_child({"mode": "sqlite"}, temp_dir)
+    finally:
+        if keep_temp:
+            report["isolation"].update(kept=True)
+        else:
+            report["isolation"]["temp_removed"] = _cleanup(temp_dir)
+    if not child.get("ok"):
+        report["conclusion"] = "error"
+        report["restore"] = {"ran": False, "mode": "sqlite-copy-migrate", "error": str(child.get("error") or "")}
+        report["message"] = (f"演练没跑完：临时库打不开或迁移失败（{report['restore']['error']}）；"
+                             + ("临时目录已清理" if report["isolation"]["temp_removed"] else "临时目录按 --keep-temp 保留"))
+        report["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        return report
+    restored_counts = {str(k): int(v) for k, v in (child.get("inventory") or {}).items()}
+    applied = list(child.get("applied") or [])
+    facts = child.get("facts") or {}
+    diffs: list[dict] = []
+    for table in sorted(source_counts):
+        want = source_counts[table]
+        got = restored_counts.get(table)
+        if want < 0:
+            diffs.append({"kind": "unreadable", "table": table, "expected": 0, "actual": 0,
+                          "detail": f"{table} 在备份里读不出来（表或页损坏），无法对账"})
+            continue
+        if got is None:
+            diffs.append({"kind": "missing_table", "table": table, "expected": want, "actual": 0,
+                          "delta": -want,
+                          "detail": f"{table} 在演练库里不存在（备份里有 {want} 行）"})
+            continue
+        if got != want:
+            delta = got - want
+            diffs.append({"kind": "count", "table": table, "expected": want, "actual": got, "delta": delta,
+                          "detail": f"{table} 行数不符：备份 {want} 行 / 演练库 {got} 行"
+                                    f"（{'少' if delta < 0 else '多'} {abs(delta)} 行）"})
+    added = sorted(set(restored_counts) - set(source_counts))
+    for table in added:
+        if restored_counts[table] <= 0:
+            continue
+        diffs.append({"kind": "extra_rows", "table": table, "expected": 0, "actual": restored_counts[table],
+                      "detail": f"{table} 只在演练库里出现且有 {restored_counts[table]} 行（迁移凭空造了数据？）"})
+    report["restore"] = {"ran": True, "mode": "sqlite-copy-migrate",
+                         "summary": {"migrations": applied, "tables": len(restored_counts)},
+                         "elapsed_ms": child.get("elapsed_ms")}
+    report["reconcile"] = {
+        "ok": not diffs, "differences": diffs, "counts": restored_counts, "source_counts": source_counts,
+        "integrity": {"source": source_integrity, "restored": str(child.get("integrity") or "")},
+        "tables_added": added,
+        # tokens 在 sqlite 模式下没有意义：这份库里的凭据是用**生产 .secret.key** 加密的，
+        # 演练用的是临时目录里新生成的密钥，解不开是必然的，不代表凭据坏了 → 报 None，不拿它误导人
+        "aggregates": ({key: facts.get(key) for key in (*FACT_LABELS, *SCALAR_LABELS)} | {"tokens": None})
+        if facts else {},
+    }
+    report["differences"] = [{"stage": "reconcile", **item} for item in diffs]
+    if diffs:
+        report["conclusion"] = "inconsistent"
+        head = "；".join(str(item.get("detail") or "") for item in diffs[:4])
+        more = f"…等 {len(diffs)} 处" if len(diffs) > 4 else ""
+        report["message"] = (f"演练发现 {len(diffs)} 处不一致（这份是纯 sqlite 备份，没有 manifest："
+                             f"只能做完整性 + 行数对账，无法校验 sha256）：{head}{more}")
+    else:
+        report["message"] = (f"演练通过（{path.name} 是纯 sqlite 备份，没有 manifest：本次只做完整性 + 行数对账，"
+                             f"无法校验 sha256）：源库 integrity_check={source_integrity}，"
+                             f"拷入临时库后用当前版本打开"
+                             + (f"并补了 {len(applied)} 项迁移" if applied else "（无需迁移）")
+                             + f"，{len(source_counts)} 张表行数逐一相符；临时目录已清理")
+    report["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+    return report
+
 # ---------------------------------------------------------------- Markdown
 def _mb(size: int) -> str:
     if size >= 1024 * 1024:
@@ -588,21 +790,35 @@ _CONCLUSION_TEXT = {"ok": "一致", "inconsistent": "不一致", "error": "演�
 
 def render_markdown(report: dict) -> str:
     """把报告渲染成能直接贴给人的 Markdown。"""
-    file, manifest, isolation, reconcile = (report["file"], report["manifest"],
-                                            report["isolation"], report["reconcile"])
+    file = report.get("file") or {}
+    manifest = report.get("manifest") or {}
+    isolation = report.get("isolation") or {"db": "", "temp_removed": True, "kept": False}
+    reconcile = report.get("reconcile") or {}
     lines = [f"## 备份演练：{file['name']}",
              "",
              f"**结论：{_CONCLUSION_TEXT.get(report['conclusion'], report['conclusion'])}** — {report['message']}",
              "",
-             f"- 备份：`{file['name']}`（{_mb(int(file.get('size') or 0))}，v{file['version']}，"
-             f"{'本机密钥' if file['encryption'] == 'local_key' else '口令加密'}，生成于 {file['created_at'] or '未知'}）",
-             f"- 完整性：manifest {manifest['sections']} 段，"
-             + ("全部一致" if manifest["ok"] else f"{len(manifest['problems'])} 处不符"),
+             (f"- 备份：`{file['name']}`（{_mb(int(file.get('size') or 0))}，纯 sqlite 库，无 manifest）"
+              if file.get("kind") == "sqlite" else
+              f"- 备份：`{file['name']}`（{_mb(int(file.get('size') or 0))}，v{file['version']}，"
+              f"{'本机密钥' if file['encryption'] == 'local_key' else '口令加密'}，生成于 {file['created_at'] or '未知'}）"),
+             (f"- 完整性：manifest {manifest['sections']} 段，"
+              + ("全部一致" if manifest["ok"] else f"{len(manifest['problems'])} 处不符"))
+             if manifest.get("present") is not False else
+             (f"- 完整性：没有 manifest —— 只做 integrity_check + 行数对账，无法校验 sha256"
+              f"（源库 integrity_check={(reconcile.get('integrity') or {}).get('source') or '未取到'}）"),
              f"- 隔离：还原在临时库 `{isolation['db'] or '（未创建）'}`（子进程，AICTRL_DATA_DIR 指向一次性目录）"
              + ("，已清理" if isolation["temp_removed"] else "，按 --keep-temp 保留"),
              f"- 耗时：{report.get('elapsed_ms', 0)} ms"]
     restore = report.get("restore") or {}
-    if restore.get("ran"):
+    if restore.get("ran") and restore.get("mode") == "sqlite-copy-migrate":
+        summary = restore.get("summary") or {}
+        migrations = summary.get("migrations") or []
+        lines.append(f"- 还原：拷进临时库后用当前版本打开并迁移（补迁移 {len(migrations)} 项），"
+                     f"演练库里 {summary.get('tables', 0)} 张表、"
+                     f"integrity_check={(reconcile.get('integrity') or {}).get('restored') or '未取到'}"
+                     + (f"；迁移新增表：{'、'.join(reconcile.get('tables_added') or [])}" if reconcile.get("tables_added") else ""))
+    elif restore.get("ran"):
         summary = restore.get("summary") or {}
         history = summary.get("history") or {}
         lines.append(f"- 还原：账号 {summary.get('accounts', 0)} 个、设置 {summary.get('settings', 0)} 项、"
@@ -612,13 +828,23 @@ def render_markdown(report: dict) -> str:
     elif restore.get("error"):
         lines.append(f"- 还原：没跑完 — {restore['error']}")
     if reconcile.get("counts"):
-        lines += ["", "### 逐表对账", "", "| 表 | 演练库行数 | 结果 |", "| --- | --- | --- |"]
+        sqlite_mode = file.get("kind") == "sqlite"
         diffs_by_table = {d.get("table"): d for d in reconcile.get("differences") or []
-                          if d.get("kind") in ("count", "manifest_count", "digest", "orphan")}
-        for table, count in reconcile["counts"].items():
-            hit = diffs_by_table.get(table)
-            status = "✅" if not hit else ("❌ " + str(hit.get("detail")))
-            lines.append(f"| {table} | {count} | {status} |")
+                          if d.get("kind") in ("count", "manifest_count", "digest", "orphan",
+                                                "missing_table", "extra_rows", "unreadable")}
+        if sqlite_mode:
+            lines += ["", "### 逐表对账", "", "| 表 | 备份 | 演练库 | 结果 |", "| --- | --- | --- | --- |"]
+            source_counts = reconcile.get("source_counts") or {}
+            for table in sorted(set(source_counts) | set(reconcile["counts"])):
+                hit = diffs_by_table.get(table)
+                status = "✅" if not hit else ("❌ " + str(hit.get("detail")))
+                lines.append(f"| {table} | {source_counts.get(table, '—')} | {reconcile['counts'].get(table, '—')} | {status} |")
+        else:
+            lines += ["", "### 逐表对账", "", "| 表 | 演练库行数 | 结果 |", "| --- | --- | --- |"]
+            for table, count in reconcile["counts"].items():
+                hit = diffs_by_table.get(table)
+                status = "✅" if not hit else ("❌ " + str(hit.get("detail")))
+                lines.append(f"| {table} | {count} | {status} |")
         aggregates = reconcile.get("aggregates") or {}
         lines += ["", "### 关键聚合", ""]
         def _json(value) -> str:
@@ -632,11 +858,13 @@ def render_markdown(report: dict) -> str:
         lines.append(f"- 到期按状态：{_json(aggregates.get('expiry_by_status'))}")
         lines.append(f"- 余额快照按日期：{_json(aggregates.get('snapshot_by_day'))}")
         lines.append(f"- 任务运行按状态：{_json(aggregates.get('task_runs_by_status'))}")
-        lines.append(f"- 可解凭据：{aggregates.get('tokens')} 条（只报条数，不涉凭据内容）")
+        if aggregates.get("tokens") is not None:
+            lines.append(f"- 可解凭据：{aggregates.get('tokens')} 条（只报条数，不涉凭据内容）")
         orphans = reconcile.get("orphans") or {}
         bad = {table: count for table, count in orphans.items() if int(count or 0) > 0}
-        lines.append(f"- 孤儿行：{'无' if not bad else bad}")
-    if report["differences"]:
+        if orphans or report.get("file", {}).get("kind") != "sqlite":
+            lines.append(f"- 孤儿行：{'无' if not bad else bad}")
+    if report.get("differences"):
         lines += ["", "### 差异清单", ""]
         for item in report["differences"]:
             stage = "完整性" if item.get("stage") == "manifest" else "对账"

@@ -47,11 +47,16 @@ def main(argv=None) -> int:
         print(f"备份演练自身失败：{type(e).__name__}: {e}", file=sys.stderr)
         return EXIT_FAILED
     if args.manifest_only:
-        report = {"file": report["file"], "manifest": report["manifest"],
-                  "conclusion": "ok" if report["manifest"]["ok"] else "inconsistent",
-                  "message": (f"manifest {report['manifest']['sections']} 段全部一致"
-                              if report["manifest"]["ok"] else
-                              f"manifest 有 {len(report['manifest']['problems'])} 处不符")}
+        manifest = report["manifest"]
+        if manifest.get("present") is False:          # 纯 sqlite 备份：没有清单可核对，别假装核过
+            report = {"file": report["file"], "manifest": manifest, "conclusion": "ok",
+                      "message": "这份备份没有 manifest（直接拷贝的 sqlite 库）：只能做 integrity_check + 行数对账，"
+                                 "无法校验 sha256；去掉 --manifest-only 会跑完整演练"}
+        else:
+            report = {"file": report["file"], "manifest": manifest,
+                      "conclusion": "ok" if manifest["ok"] else "inconsistent",
+                      "message": (f"manifest {manifest['sections']} 段全部一致" if manifest["ok"]
+                                  else f"manifest 有 {len(manifest['problems'])} 处不符")}
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:

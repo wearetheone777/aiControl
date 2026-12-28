@@ -43,7 +43,28 @@ def _guard() -> str:
     return ""
 
 
+def _run_sqlite() -> dict:
+    """纯 sqlite 备份的演练：把拷进来的那份库用当前版本打开并迁移，交出表清单 / 行数 / 完整性。
+
+    这里 init_db() 就是「还原」这一步的实质：当前版本的代码能不能打开、能不能把这份旧库迁到现行 schema。
+    """
+    started = time.monotonic()
+    applied = list(db.init_db() or [])
+    conn = db.conn()
+    try:
+        facts = backup_drill.db_facts()
+    except Exception:                      # 老库缺列 / 表结构怪：拿不到聚合不算演练失败，行数对账照做
+        facts = {}
+    return {"ok": True, "mode": "sqlite",
+            "inventory": backup_drill.sqlite_counts(conn),
+            "integrity": backup_drill.sqlite_integrity(conn),
+            "applied": applied, "facts": facts,
+            "elapsed_ms": int((time.monotonic() - started) * 1000)}
+
+
 def _run(request: dict) -> dict:
+    if str(request.get("mode") or "") == "sqlite":
+        return _run_sqlite()
     payload = request.get("payload")
     if not isinstance(payload, dict):
         return {"ok": False, "error": "演练子进程收到的负载不是一个对象"}
