@@ -57,6 +57,8 @@ a = Analysis(
         "app.api.qwen_tasks", "app.services.qwen_tasks",
         # 小浣熊每日任务：api 由 main 导入，services 由 runner 的 xhx_tasks 动作按需 import
         "app.api.xhx_tasks", "app.services.xhx_tasks",
+        # 定时作业总览：调度器作业的名字 / 周期 / 下次运行 / 上次结果与耗时 / 连续失败（api 由 main 导入）
+        "app.api.jobs", "app.services.job_overview",
         # 任务可视化统一总览（WorkBuddy 成长任务 / 千问办公 / 小浣熊）
         "app.api.task_visualization", "app.services.task_visualization",
         # F131 千问办公：从本机浏览器登录态导入（不装扩展）——浏览器 Cookie 只读 + 扫描/导入服务

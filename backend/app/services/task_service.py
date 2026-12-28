@@ -15,6 +15,7 @@ import re
 import threading
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -24,6 +25,7 @@ from ..adapters.base import retryable
 from ..switcher import mutex as switch_mutex
 from . import checkin_service as cs
 from . import credential_service
+from . import job_overview
 from . import device, notifier, result_state, runner, runlog, settings
 
 MISFIRE_GRACE = 20 * 3600  # 错过后多久之内仍然补跑（秒）。每日签到当天任何时候开机都应该补上，而不是跳到明天
@@ -37,6 +39,19 @@ MAX_SWITCH_DEFERRALS = 60    # 最多顺延这么多次（约 10 分钟）；再
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
+# 内部一次性触发不算「作业」：开机补发的日报检查、自动备份补跑、错过任务的补跑、切号顺延后的重跑。
+# 它们要么是同一个作业的另一条排期，要么带着任务 id（catchup_<id> / retry_<id> / task_resume_<id>）——
+# 带上任务 id 的那些一旦混进作业清单，普通用户就能从作业编号猜到别人有第几号任务。
+INTERNAL_JOB_IDS = frozenset({"report_check", "backup_check", "credential_watch_resume"})
+INTERNAL_JOB_PREFIXES = ("catchup_", "retry_", "task_resume_", "task_retry_resume_")
+
+
+def is_internal_job(job_id) -> bool:
+    """这个调度 id 是不是内部一次性触发（不进作业清单，见 Scheduler._visible_jobs_locked）。"""
+    text = str(job_id or "")
+    return text in INTERNAL_JOB_IDS or text.startswith(INTERNAL_JOB_PREFIXES)
+
+
 def job_next_run(job):
     """安全读取作业的下次运行时间。
 
@@ -45,6 +60,15 @@ def job_next_run(job):
     当成 None 即可，运行中的行为不变。
     """
     return getattr(job, "next_run_time", None)
+
+
+def job_next_run_iso(job) -> str | None:
+    """下次运行时间（面板口径：本机时区的 naive ISO）；尚未排期就是 None。
+
+    以前这里写的是 str(job_next_run(job))，作业还没有 next_run_time 时会落成字符串 "None"。
+    """
+    when = job_next_run(job)
+    return db.iso(str(when)) if when is not None else None
 
 
 _task_locks: dict[int, threading.Lock] = {}
@@ -727,14 +751,13 @@ class Scheduler:
             return {"jobs": self._jobs_locked(), "running": bool(self._running)}
 
     def panel_snapshot(self) -> dict:
-        """给面板 /api/tasks/jobs/now 的作业清单。调度器是全局的（见 reload），普通用户只看得到
-        自己的任务作业和系统作业：别人的 task_<id> 连 id 和下次运行时间都不给。管理员与后台线程读全部。"""
-        snap = self.snapshot()
-        if not db._scope_active():
-            return snap
-        own = {f"task_{row['id']}" for row in db.all("SELECT id FROM tasks")}
-        return {**snap, "jobs": [job for job in snap["jobs"]
-                                 if not str(job["id"]).startswith("task_") or job["id"] in own]}
+        """给面板 /api/tasks/jobs/now 的作业清单 + 运行状态。
+
+        作业过滤（内部一次性触发 / 别人的任务作业）只有一份口径，见 _visible_jobs_locked：
+        调度器是全局的（见 reload），普通用户只看得到自己的任务作业和系统作业。
+        """
+        with _state_lock:
+            return {"jobs": self._jobs_locked(), "running": bool(self._running)}
 
     def reload(self):
         """从数据库重建全部启用任务的 cron 作业和待执行的补跑，并回写下次运行时间。
@@ -801,11 +824,13 @@ class Scheduler:
         return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
 
     @staticmethod
+    @job_overview.track("cred_patrol")
     def _credential_patrol_job():
         # 切号进行中：这一轮不启动——巡视会给客户端续期令牌、回写授权文件，和切号改的是同一批文件。
         # 不顺延：它按间隔跑，下一轮照常；正在跑的那一轮不打断（见 switcher.mutex）。
         if switch_mutex.suspended():
             runlog.info("scheduler", "切号互斥：凭据巡视 因切号而跳过本轮（等下一轮）")
+            job_overview.note_skip("切号进行中，本轮跳过")     # 让作业总览记「跳过」，不是「跑成功」
             return
         with switch_mutex.job_round():
             Scheduler._credential_patrol_round()
@@ -863,6 +888,7 @@ class Scheduler:
         return os.environ.get("AICTRL_CREDENTIAL_WATCH_AUTO_RENEW", "").strip() == "1"
 
     @staticmethod
+    @job_overview.track("credential_watch")
     def _credential_watch_job(deferred: int = 0):
         """每日凭据到期前瞻：只读盘点 + 通知（dedup_key 去重）；显式开启时才会续期。
 
@@ -873,6 +899,7 @@ class Scheduler:
         if switch_mutex.suspended():
             scheduler._skip_for_switch("凭据到期前瞻", scheduler._credential_watch_job, (deferred + 1,),
                                        "credential_watch_resume", deferred)
+            job_overview.note_skip("切号进行中，本轮顺延")
             return None
         with switch_mutex.job_round():
             return Scheduler._credential_watch_round()
@@ -946,6 +973,7 @@ class Scheduler:
         return None
 
     @staticmethod
+    @job_overview.track("notify_retry")
     def _notify_retry_job():
         try:
             notifier.retry_due()
@@ -964,15 +992,18 @@ class Scheduler:
         return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
 
     @staticmethod
+    @job_overview.track("gw_probe")
     def _gateway_probe_job():
         # 切号进行中：这一轮不启动——测活会拿账号凭据发请求，部分适配器遇 401 会顺手续期令牌。
         # 不顺延：5 分钟后就是下一轮。
         if switch_mutex.suspended():
             runlog.info("scheduler", "切号互斥：网关冷却测活 因切号而跳过本轮（等下一轮）")
+            job_overview.note_skip("切号进行中，本轮跳过")
             return
         from ..gateway import config as gw
         from ..gateway import pool
         if not gw.enabled() or not pool.probe_enabled():
+            job_overview.note_skip("网关没开或没开测活，本轮没有动作")
             return
         try:
             with db.owner_scope(None), switch_mutex.job_round():
@@ -1032,6 +1063,7 @@ class Scheduler:
         return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
 
     @staticmethod
+    @job_overview.track("auto_backup")
     def _auto_backup_job():
         """每日自动备份：备份 → 按保留策略清理 → 通知 + 审计（都在 backup_policy.run 里，失败不外抛）。"""
         from . import backup_policy
@@ -1078,10 +1110,11 @@ class Scheduler:
         通知异步重试同理（重发晚几分钟没有影响）。
         """
         times = [job_next_run(job).replace(tzinfo=None) for job in self.sched.get_jobs()
-                 if job_next_run(job) and job.id not in ("report_check", "backup_check", "gw_probe", "notify_retry")]
+                 if job_next_run(job) and not is_internal_job(job.id) and job.id not in ("gw_probe", "notify_retry")]
         return min(times) if times else None
 
     @staticmethod
+    @job_overview.track("report")
     def _report_job():
         notifier.report_if_due()
 
@@ -1145,7 +1178,8 @@ class Scheduler:
 
         rerun 不为 None 时隔 SWITCH_RESUME_DELAY 秒再试一次——同一个 job_id 反复覆盖，不会越排越多；
         顺延满 MAX_SWITCH_DEFERRALS 次就放弃。rerun 为 None 的作业（按间隔跑的）只跳过，等下一轮。
-        补跑作业的 id 以 task_ 开头：面板按这个前缀给普通用户过滤别人的作业。
+        顺延重跑的作业 id（task_resume_<id> / task_retry_resume_<id> / credential_watch_resume）都是内部
+        一次性触发，不进作业清单（见 is_internal_job），所以不会把别人的任务编号露给普通用户。
         """
         if rerun is None:
             runlog.info("scheduler", f"切号互斥：{label} 因切号而跳过本轮（等下一轮）")
@@ -1200,10 +1234,46 @@ class Scheduler:
         with _state_lock:
             return self._jobs_locked()
 
+    def _visible_jobs_locked(self) -> list:
+        """作业清单的唯一来源：去掉内部一次性触发，并按当前用户作用域过滤任务作业。
+
+        面板 /api/tasks/jobs/now 与定时作业总览都用它，免得两处各写一套过滤、慢慢走偏。
+        """
+        jobs = [job for job in self.sched.get_jobs() if not is_internal_job(job.id)]
+        if not db._scope_active():
+            return jobs
+        own = {f"task_{row['id']}" for row in db.all("SELECT id FROM tasks")}
+        return [job for job in jobs if not str(job.id).startswith("task_") or job.id in own]
+
     def _jobs_locked(self):
-        # 启动后那一次性的日报补发 / 自动备份补跑检查是内部动作，不算进面板的作业清单
-        return sorted(({"id": j.id, "next_run": db.iso(str(job_next_run(j)))} for j in self.sched.get_jobs()
-                       if j.id not in ("report_check", "backup_check")), key=lambda x: x["id"])
+        # 内部一次性触发（日报补发检查 / 备份补跑 / 错过任务的补跑 / 切号顺延重跑）不进清单；
+        # 尚未排期的作业 next_run 就是 null，不能写成字符串 "None"
+        return sorted(({"id": job.id, "next_run": job_next_run_iso(job)} for job in self._visible_jobs_locked()),
+                      key=lambda x: x["id"])
+
+    def job_snapshots(self) -> list[dict]:
+        """可见作业的原始快照，给定时作业总览（job_overview.overview）用。
+
+        next_run 优先取 APScheduler 排好的 next_run_time；只有调度器还没 start（读不到 next_run_time）
+        才按触发器算一次，算不出就是 None——暂停的作业、算不出来的触发器都不编占位时间。
+        task_id 从作业 id 还原，供总览去 task_runs 取执行记录。
+        """
+        with _state_lock:
+            out = []
+            for job in self._visible_jobs_locked():
+                trigger = getattr(job, "trigger", None)
+                when = job_next_run(job)
+                if when is None and not self._running and trigger is not None:
+                    try:
+                        when = trigger.get_next_fire_time(None, datetime.now(getattr(trigger, "timezone", None)
+                                                                            or ZoneInfo(config.TIMEZONE)))
+                    except Exception:
+                        when = None
+                text = str(job.id)
+                digits = text[len("task_"):] if text.startswith("task_") else ""
+                out.append({"id": text, "trigger": trigger, "next_run": when,
+                            "task_id": int(digits) if digits.isdigit() else None})
+            return out
 
 
 scheduler = Scheduler()

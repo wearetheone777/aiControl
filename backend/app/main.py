@@ -30,7 +30,7 @@ from .web import routes as api_routes
 # 路由在导入各 API 模块时注册，必须先导入再取
 from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, capture, checkins,
                   dashboard, doctor as doctor_api, export as export_api, gateway, growth as growth_api, host as host_api,
-                  inbound, login, lottery, notify,
+                  inbound, jobs as jobs_api, login, lottery, notify,
                   platforms, qwen_browser as qwen_browser_api, qwen_tasks as qwen_tasks_api, search, tasks, proxies, sync,
                   task_visualization as task_visual_api,
                   xhx_tasks as xhx_tasks_api,
