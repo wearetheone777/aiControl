@@ -1377,3 +1377,14 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 .jobs-why{display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11.5px;flex-wrap:wrap}
 .jobs-when{display:block;margin-top:3px;font-size:11.5px;color:var(--text-3)}
 
+
+/* 账号健康总览（2026-12-28）：整行可点去账号详情；需要关注的行整行标红（hover 压不过 alert 底色） */
+.hlth-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.hlth-sort{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.hlth-table{min-width:860px}
+.hlth-row{cursor:pointer}
+.hlth-row:hover>td{background:var(--surface-2)}
+.hlth-row.hlth-alert>td{background:var(--danger-soft)}
+.hlth-acct{display:flex;flex-direction:column;gap:2px;min-width:0;max-width:240px}
+.hlth-acct b,.hlth-acct small{overflow-wrap:anywhere}
+.hlth-unknown,.hlth-never{color:var(--text-3)}

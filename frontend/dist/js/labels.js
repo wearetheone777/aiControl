@@ -69,6 +69,11 @@
     relogin: '需重新登录',
     unknown: '未知原因',
   };
+  // 余额来源统一口径：积分中心「每日账目自检」与账号健康总览共用一个函数。
+  // account_health 里那条「旧版没取到余额时写的 0」也在这张表里，界面才知道它是什么
+  const BALANCE_SOURCE_TEXT = Object.assign({}, AUDIT_SOURCE_TEXT, {
+    placeholder_zero: '旧版占位值',
+  });
   const UNKNOWN_FAILURE = '未知原因';
   const UNKNOWN_REASON = '其他原因';
   const UNKNOWN_SOURCE = '其他来源';
@@ -83,6 +88,8 @@
     taskCodeText: code => pick(TASK_CODE_TEXT, code, UNKNOWN_REASON),
     auditReasonText: code => pick(AUDIT_REASON_TEXT, code, UNKNOWN_REASON),
     auditSourceText: code => (code ? pick(AUDIT_SOURCE_TEXT, code, UNKNOWN_SOURCE) : '—'),
+    // 余额来源（账号健康总览）：与上面的自检表同一套词，没登记的 code 走「其他来源」
+    balanceSourceText: code => (code ? pick(BALANCE_SOURCE_TEXT, code, UNKNOWN_SOURCE) : UNKNOWN_SOURCE),
     renewOwnerText: code => pick(RENEW_OWNER_TEXT, code, UNKNOWN_OWNER),
     renewCapabilityText: code => pick(RENEW_CAPABILITY_TEXT, code, UNKNOWN_REASON),
     sessionSourceText: code => pick(SESSION_SOURCE_TEXT, code, UNKNOWN_SOURCE),

@@ -3,6 +3,7 @@ const PAGES = {
   dashboard: ['总览', '今日签到与积分全景', pageDashboard, true],
   checkins: ['每日签到', '每天每个账号的签到状态、积分、通道与失败原因', pageCheckins, true],
   accounts: ['账号详情', '每个 AI 账号的签到与积分情况', pageAccounts],
+  health: ['账号健康', '每个账号一行：凭据状态、最后成功鉴权、近 7 天签到成功率与最近余额', pageHealth],
   credits: ['积分中心', '流水明细与过期预警', pageCredits],
   expiry: ['积分到期', '快过期积分：平台通道、账号、到期时间与紧急度', pageExpiry, true],
   tasks: ['任务可视化', '自动化任务编排与执行记录', pageTasks],
@@ -367,6 +368,10 @@ const ACT = {
   },
   go: el => render(el.dataset.arg),
   detail: el => openAccountDetail(+el.dataset.id),
+  // 账号健康：切排序（带 sort 重新取，排序只由后端算一份）/ 刷新 / 点行去账号详情
+  'health-sort': el => { healthSetSort(el.dataset.arg); return render('health'); },
+  'health-refresh': () => { hlthRefresh(); return render('health'); },
+  'health-open': el => healthOpen(el.dataset.id),
   logs: el => openTaskLogs(+el.dataset.id),
   // 账号详情里的余额趋势切换 7 / 14 / 30 天
   'trend-days': el => {

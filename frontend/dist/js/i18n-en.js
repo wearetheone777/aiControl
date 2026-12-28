@@ -4553,7 +4553,23 @@ window.AIC_I18N_EN = {
     "按平台积分时效规则估算的部分": "the part estimated from the platform's points validity rules",
     "平台没有报这条的分数，不按 0 计": "The platform did not report points for this entry, so it is not counted as 0",
     "看每次尝试": "Show each attempt",
-    "没有留下每次尝试的明细（老记录）": "No per-attempt details were recorded (older record)"
+    "没有留下每次尝试的明细（老记录）": "No per-attempt details were recorded (older record)",
+    "账号健康": "Account health",
+    "每个账号一行：凭据状态、最后成功鉴权、近 7 天签到成功率与最近余额": "One row per account: credential state, last successful auth, check-in success rate over the last 7 days and the latest balance",
+    "凭据状态": "Credential state",
+    "账号 / 平台": "Account / platform",
+    "最近余额与来源": "Latest balance and source",
+    "从未成功鉴权": "Never authenticated successfully",
+    "无签到记录": "No check-in records",
+    "旧版占位值，不按 0 计": "Legacy placeholder — not counted as 0",
+    "旧版占位值": "Legacy placeholder",
+    "严重度优先": "Severity first",
+    "最近鉴权": "Latest auth",
+    "成功率未知": "Success rate unknown",
+    "原因未知": "Reason unknown",
+    "凭据已被服务端吊销（终态，不会自动重试），从未成功鉴权过": "The credential was revoked by the server (terminal, no automatic retry); it never authenticated successfully",
+    "凭据疑似被吊销，从未成功鉴权过": "The credential looks revoked; it never authenticated successfully",
+    "凭据状态与账号详情页同一套词；成功率按签到记录算，没有记录就是未知，不按 0% 计；点一行去账号详情。": "Credential state uses the same wording as the account page; the success rate comes from check-in records — no records means unknown, never 0%; click a row to open the account"
   },
   "pattern": [
     ["^（阈值 (.+?)）$","(threshold $1)"],
@@ -6456,6 +6472,14 @@ window.AIC_I18N_EN = {
     ["^连续失败 (\\d+|\\{n\\}) 次，达到阈值 (\\d+|\\{t\\}) 次（最近一次：(.+)）$","$1 failures in a row (threshold $2) (last: $3)"],
     ["^连续失败 (\\d+|\\{n\\}) 次，达到阈值 (\\d+|\\{t\\}) 次$","$1 failures in a row (threshold $2)"],
     ["^连续失败达到 (\\d+|\\{n\\}) 次的作业标红$","Jobs with $1 failures in a row are highlighted"],
-    ["^定时作业加载失败：(.+)$","Failed to load scheduled jobs: $1",[1]]
+    ["^定时作业加载失败：(.+)$","Failed to load scheduled jobs: $1",[1]],
+    ["^每个账号一行：凭据状态、最后成功鉴权、近 (.+?) 天签到成功率、最近余额与来源$","One row per account: credential state, last successful auth, check-in success rate over the last $1 days, latest balance and its source"],
+    ["^近 (.+?) 天成功率$","Check-in success rate (last $1 days)"],
+    ["^([\\d,.]+) 积分$","$1 points"],
+    ["^(.+?)/(.+?) 次成功$","$1/$2 succeeded"],
+    ["^凭据已被服务端吊销（终态，不会自动重试），已 (.+?) 天没有成功鉴权$","The credential was revoked by the server (terminal, no automatic retry); no successful auth for $1 days"],
+    ["^凭据疑似被吊销，已 (.+?) 天没有成功鉴权$","The credential looks revoked; no successful auth for $1 days"],
+    ["^最近一次鉴权失败是临时故障（可自动重试），近 (.+?) 天 (.+?) 次签到失败$","The last auth failure was a temporary fault (auto-retried); $2 check-in failures in the last $1 days"],
+    ["^近 (.+?) 天 (.+?) 次签到里 (.+?) 次失败$","$3 of $2 check-ins failed in the last $1 days"]
   ]
 };
