@@ -1,0 +1,391 @@
+"""前端接线批（2026-12-28）：把已就绪但界面还看不见的后端能力接进面板，并为接线本身写断言。
+
+覆盖面（六条，全部用 node + vm 真跑 frontend/dist 里的页面函数，不连后端）：
+
+  ① 到期预测区：按日期分组、未知不显示 0（整日只有未知时写「未知」而不是「0 积分」）
+  ② 账目自检：异常条目展开后必须能读到类型 / 差额 / 平台原文摘要 / 建议动作
+  ③ 重算按钮的状态机：成功（已平）/ 仍异常 / 失败（带原因）三种结果都有断言，中途有 loading
+  ④ 导出入口：数据集 / 格式 / 时间范围传参正确，且导出前就展示行数、导出后写文件名与行数
+  ⑤ 签到重试：有重试的记录写「重试 N 次」，展开能看每次尝试的时间与原因
+  ⑥ 未知 i18n code / 未知数据集 / 未知问题类型一律走兜底，不把 code 丢给用户
+
+反向验证：把到期预测里「只有未知条目时合计写未知」改回写 0，① 的对应用例必须变红。
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+os.environ.setdefault("AICTRL_DATA_DIR", os.path.join(os.path.dirname(__file__), ".testdata-uiwire"))
+os.environ.setdefault("AICTRL_SEED", "0")
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+DIST = ROOT / "frontend" / "dist"
+NODE = shutil.which("node")
+
+# 页面脚本在加载时会挂 document 级委托，这里给一套最小 DOM 桩：只够让它们加载完、函数能跑，
+# 不做真实渲染（断言都落在函数返回的 HTML 字符串上）。
+_LOADER = r'''const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const dist = process.env.FE_DIST;
+const fixture = JSON.parse(fs.readFileSync(process.env.FE_FIXTURE, 'utf8'));
+function stubEl() {
+  return {
+    innerHTML: '', textContent: '', value: '', hidden: false, disabled: false, offsetWidth: 0,
+    dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, style: {},
+    appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {}, focus() {}, blur() {},
+    setAttribute() {}, removeAttribute() {}, getAttribute() { return null; }, hasAttribute() { return false; },
+    querySelector() { return null; }, querySelectorAll() { return []; }, closest() { return null; },
+    insertAdjacentHTML() {}, click() {},
+    getBoundingClientRect() { return { left: 0, top: 0, width: 600, height: 200 }; },
+  };
+}
+const ctx = {
+  console,
+  setTimeout: () => 0, clearTimeout: () => 0, setInterval: () => 0, clearInterval: () => 0,
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  navigator: { language: 'zh-CN' },
+  location: { reload() {}, href: 'http://127.0.0.1/', search: '', hash: '' },
+  URL,
+  fixture,
+  document: {
+    getElementById() { return stubEl(); }, querySelector() { return null; }, querySelectorAll() { return []; },
+    addEventListener() {}, removeEventListener() {}, createElement() { return stubEl(); },
+    body: stubEl(), documentElement: stubEl(), activeElement: null, contains() { return true; },
+    createTextNode() { return {}; }, createTreeWalker() { return { nextNode: () => null }; },
+  },
+  Icon: () => '',
+  Blob: function Blob() {},
+};
+ctx.window = ctx;
+ctx.globalThis = ctx;
+vm.createContext(ctx);
+for (const rel of (process.env.FE_LOAD || 'ui.js').split(',')) {
+  const file = path.join(dist, 'js', rel);
+  vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: rel });
+}
+(async () => {
+  const body = fs.readFileSync(process.env.FE_BODY, 'utf8');
+  const out = await vm.runInContext(body, ctx, { filename: 'body.js' });
+  process.stdout.write(JSON.stringify(out));
+})();'''
+
+
+def run_node(tmp_path, load, body, fixture=None, dist=None):
+    if NODE is None:
+        pytest.skip("没装 node：前端函数是 JS，跑不了")
+    loader = tmp_path / "loader.js"
+    loader.write_text(_LOADER, encoding="utf-8")
+    bodyf = tmp_path / "body.js"
+    bodyf.write_text(body, encoding="utf-8")
+    fixturef = tmp_path / "fixture.json"
+    fixturef.write_text(json.dumps(fixture or {}, ensure_ascii=False), encoding="utf-8")
+    env = {**os.environ, "FE_DIST": str(dist or DIST), "FE_BODY": str(bodyf),
+           "FE_LOAD": load, "FE_FIXTURE": str(fixturef)}
+    out = subprocess.run([NODE, str(loader)], capture_output=True, text=True,
+                         encoding="utf-8", timeout=60, env=env)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def item(expiry_id, account_id, alias, platform, points, *, estimated=False, label="", days_left=1,
+         day="2026-12-29"):
+    """预测条目（与 services/expiry_forecast.forecast 的字段同名）。points=None 就是「金额未知」。"""
+    return {"expiry_id": expiry_id, "account_id": account_id, "alias": alias,
+            "platform": platform, "platform_key": platform.lower(), "account_status": "active",
+            "points": points, "known": points is not None,
+            "source": "rule" if estimated else "reported", "estimated": estimated,
+            "ref_id": "" if points is None else "pkg-%d" % expiry_id, "label": label,
+            "expire_at": day, "days_left": days_left}
+
+
+FORECAST = {
+    "generated_at": "2026-12-28T09:00:00", "today": "2026-12-28", "window_days": 7,
+    "from": "2026-12-28", "to": "2027-01-04",
+    "days": [
+        {"date": "2026-12-29", "days_left": 1,
+         "items": [item(1, 1, "主号", "WorkBuddy", 500, label="Buddy 加油站签到"),
+                   item(2, 2, "副号", "Qoder", None, estimated=True)],
+         "points": 500, "count": 2, "accounts": 2, "unknown_count": 1, "partial": True,
+         "estimated_points": 0},
+        # 这一天只有金额未知的条目：合计必须是「未知」，绝不能是「0 积分」
+        {"date": "2026-12-31", "days_left": 3,
+         "items": [item(3, 2, "副号", "Qoder", None, estimated=True, days_left=3, day="2026-12-31")],
+         "points": 0, "count": 1, "accounts": 1, "unknown_count": 1, "partial": True,
+         "estimated_points": 0},
+    ],
+    "accounts": [],
+    "unknown": [{"account_id": 3, "alias": "空号", "reason": "no_expiry_records"}],
+    "total": {"points": 500, "count": 3, "accounts": 2, "unknown_count": 2,
+              "unknown_accounts": 1, "estimated_points": 0, "partial": True},
+}
+
+AUDIT_ITEM = {
+    "id": "missing_ledger@41@2026-12-26", "kind": "missing_ledger", "title": "缺流水",
+    "advice": "先点重算：能凭当天签到记录/余额采样补记就补记；仍补不上再手工核对平台账单",
+    "account_id": 41, "alias": "主号", "platform": "WorkBuddy", "date": "2026-12-26",
+    "diff": 120, "local_net": 0, "platform_delta": 120, "expected": 120, "actual": 0,
+    "severity": "info",
+    "evidence": {"today_balance": 620, "today_source": "reported", "prev_day": "2026-12-25",
+                 "prev_balance": 500, "prev_source": "balance_api", "platform_delta": 120,
+                 "local_net": 0, "local_net_ex_adjust": 0, "adjust_net": 0,
+                 "balance_samples": [600, 620], "duplicates": [], "record": None},
+    "recalc": {"count": 1, "changed": 0,
+               "last": {"ts": "2026-12-28T08:00:00", "result": "unresolved",
+                        "reason": "差额仍为 120", "username": "admin", "duration_ms": 12}},
+}
+
+
+def split_day(html, day):
+    """把某一天的区块单独切出来（按到期日断言，避免别的天的文字串进来）。"""
+    marker = 'data-fc-date="%s"' % day
+    assert marker in html, "预测区里没有 %s 这一天" % day
+    return html.split(marker)[1].split('data-fc-date="')[0]
+
+
+# ---- ① 到期预测按日聚合，未知不显示 0
+def test_forecast_groups_by_day_and_unknown_is_not_zero(tmp_path):
+    out = run_node(tmp_path, "i18n.js,labels.js,ui.js,pages/expiry.js",
+                   "(() => ({ html: expForecastCard(fixture.forecast, '') }))()",
+                   {"forecast": FORECAST})
+    html = out["html"]
+    assert html.count('class="exp-fc-day"') == 2, html[:400]          # 按日期分成两天
+    day29, day31 = split_day(html, "2026-12-29"), split_day(html, "2026-12-31")
+    # 已知的写分数 + 账号 + 来源；未知的写「未知」
+    assert "主号" in day29 and "500 积分" in day29
+    assert "平台上报" in day29 and "规则估算" in day29
+    assert "未知" in day29 and "1 条未知" in day29
+    # 关键口径：这一天只有未知条目时，合计是「未知」而不是「0 积分」
+    # （注意不能用子串判断：已知的「500 积分」里也含「0 积分」，所以按整格的写法与数字边界判）
+    assert '<span class="exp-day-sum">未知</span>' in day31, day31
+    assert '<span class="exp-day-sum">0 积分</span>' not in day31, day31
+    assert not re.search(r"(?<![\d,])0 积分", html), "整块预测区都不应出现「0 积分」"
+    # 合计 / 未知账号 / 生成时间都摊在尾部
+    assert "合计 500 积分" in html
+    assert "另有 2 条金额未知（不按 0 计）" in html
+    assert "1 个账号没有任何到期数据（未知，不当作 0）" in html
+    assert "数据生成于" in html
+    # 窗口切换按钮在（7 / 14 / 30 天）
+    for n in (7, 14, 30):
+        assert 'data-arg="%d"' % n in html
+
+
+# ---- ② 异常清单展开：类型 / 差额 / 平台原文摘要 / 建议动作
+def test_audit_item_expands_with_four_fields(tmp_path):
+    out = run_node(tmp_path, "i18n.js,labels.js,ui.js,pages/credits.js",
+                   "(() => ({ html: auditItemHtml(fixture.item, 5) }))()", {"item": AUDIT_ITEM})
+    html = out["html"]
+    assert '<details class="cr-audit-item"' in html and 'data-audit-id="missing_ledger@41@2026-12-26"' in html
+    body = html.split('<div class="cr-audit-body">')[1]
+    for label in ("类型", "差额", "平台原文摘要", "建议动作"):
+        assert '<dt>%s</dt>' % label in body, "展开里缺少「%s」" % label
+    assert "缺流水" in body                                   # 类型（后端 title / 前端枚举）
+    assert "平台变化 <b>120</b>" in body and "本地净额 <b>0</b>" in body and "阈值 5" in body
+    assert "今日余额 <b>620</b>" in body and "平台上报" in body  # 平台原文摘要
+    assert "上一快照" in body and "余额采样 <b>2</b>" in body
+    assert "先点重算" in body                                  # 建议动作（后端给的建议）
+    assert "上次重算" in body                                   # 上次重算摘要（相对时间）
+    assert "data-audit-act=\"recalc\"" in html                  # 每条都带重算按钮
+
+
+# ---- ③ 重算按钮：loading → 成功 / 仍异常 / 失败 三种结果
+def test_audit_recalc_shows_loading_and_three_outcomes(tmp_path):
+    body = r"""
+    (async () => {
+      const mk = () => ({ node: { innerHTML: '' }, btn: { dataset: {}, innerHTML: '重算', disabled: false } });
+      const cases = {};
+      let c = mk();
+      let loading = '';
+      API.auditRecalc = async () => {
+        loading = c.node.innerHTML;                       // 重算进行中的界面状态
+        return { result: 'resolved', changed: true, resolved: true,
+                 before: { diff: 120 }, after: { diff: 0 }, threshold: 5 };
+      };
+      await auditRecalcItem(c.btn, 'missing_ledger@41@2026-12-26', c.node);
+      cases.loading = loading;
+      cases.ok = c.node.innerHTML;
+
+      c = mk();
+      API.auditRecalc = async () => ({ result: 'unresolved', changed: false, resolved: false,
+        before: { diff: 120 }, after: { diff: 120 }, threshold: 5, message: '本地证据不足' });
+      await auditRecalcItem(c.btn, 'missing_ledger@41@2026-12-26', c.node);
+      cases.open = c.node.innerHTML;
+
+      c = mk();
+      API.auditRecalc = async () => { const e = new Error('HTTP 502'); e.status = 502; throw e; };
+      const failed = await auditRecalcItem(c.btn, 'missing_ledger@41@2026-12-26', c.node);
+      cases.failed = c.node.innerHTML;
+      cases.failedReturn = failed;
+      // 幂等但连点只认一次：busy 标记在，第二次不再打接口
+      return cases;
+    })()
+    """
+    out = run_node(tmp_path, "i18n.js,api.js,ui.js", body, {})
+    assert "正在重算" in out["loading"], out["loading"]           # 点了就有 loading 反馈
+    assert 'tag ok' in out["ok"] and "已重算" in out["ok"], out["ok"]
+    assert "账已平（差额 120 → 0）" in out["ok"], out["ok"]
+    assert 'tag orange' in out["open"] and "仍异常" in out["open"], out["open"]
+    assert "差额仍为 120（阈值 5）" in out["open"], out["open"]
+    assert 'tag failed' in out["failed"] and "重算失败：HTTP 502" in out["failed"], out["failed"]
+    assert out["failedReturn"] is None
+
+
+# ---- ④ 导出入口：数据集 / 格式 / 时间范围传参 + 行数与文件名
+NOW_JS = "const NOW = new Date(2026, 11, 28, 9, 0, 0).getTime();"
+
+
+def test_export_params_and_row_counts(tmp_path):
+    out = run_node(tmp_path, "i18n.js,ui.js", "(() => {" + NOW_JS + r"""
+      return {
+        ledgers: exportParams({ dataset: 'ledgers', format: 'json', range: '30' }, NOW),
+        all: exportParams({ dataset: 'accounts', format: 'csv', range: 'all' }, NOW),
+        one: exportParams({ dataset: 'checkins', format: 'csv', range: '7', account_id: 41 }, NOW),
+        ninety: exportParams({ dataset: 'expiries', format: 'csv', range: '90' }, NOW),
+        preview: exportPreviewText({ rows: 1234, limit: 50000, truncated: false }, { range: '30' }),
+        truncated: exportPreviewText({ rows: 50000, limit: 50000, truncated: true }, { range: 'all' }),
+        loading: exportPreviewText(null, { range: 'all' }),
+        failedPreview: exportPreviewText({ error: 'HTTP 422' }, { range: 'all' }),
+        done: exportOutcome({ rows: 1234, limit: 50000, truncated: false,
+                              filename: 'aicontrol-ledgers-20261228.csv' }, null, { range: '30' }),
+        doneTruncated: exportOutcome({ rows: 50000, limit: 50000, truncated: true,
+                                       filename: 'aicontrol-checkins-20261228.csv' }, null, { range: 'all' }),
+        failed: exportOutcome(null, new Error('HTTP 422'), { range: 'all' }),
+        datasetText: exportDatasetText('ledgers'),
+      };
+    })()""", {})
+    # 数据集 / 格式 / 范围 → 查询参数（近 30 天含今天，往前数 29 天）
+    assert out["ledgers"] == {"dataset": "ledgers", "format": "json",
+                              "start": "2026-11-29", "end": "2026-12-28"}, out["ledgers"]
+    assert out["all"] == {"dataset": "accounts", "format": "csv"}, out["all"]          # 全部时间不带 start/end
+    assert out["one"] == {"dataset": "checkins", "format": "csv",
+                          "start": "2026-12-22", "end": "2026-12-28", "account_id": 41}, out["one"]
+    assert out["ninety"]["start"] == "2026-09-30", out["ninety"]
+    # 导出前就展示行数范围
+    assert "将导出 1,234 行" in out["preview"] and "近 30 天" in out["preview"], out["preview"]
+    assert "上限 50,000 行" in out["preview"], out["preview"]
+    assert "将导出 50,000 行" in out["truncated"] and "只保留最新的 50,000 行" in out["truncated"], out["truncated"]
+    assert "正在统计" in out["loading"], out["loading"]
+    assert "行数统计失败：HTTP 422" in out["failedPreview"], out["failedPreview"]
+    # 导出后提示文件名与行数
+    assert out["done"]["tone"] == "ok"
+    assert out["done"]["text"] == "已导出 1,234 行 → aicontrol-ledgers-20261228.csv", out["done"]
+    assert "只保留最新的 50,000 行" in out["doneTruncated"]["text"], out["doneTruncated"]
+    assert out["failed"]["tone"] == "failed" and "导出失败：HTTP 422" in out["failed"]["text"], out["failed"]
+    assert out["datasetText"] == "积分流水"
+
+
+def test_every_page_has_an_export_entry():
+    """签到页 / 积分页 / 到期页 / 账号页各有一个导出入口，且默认指向本页数据集。"""
+    wanted = {"pages/checkins.js": "checkins", "pages/credits.js": "ledgers",
+              "pages/expiry.js": "expiries", "pages/accounts.js": "accounts"}
+    missing = []
+    for rel, dataset in wanted.items():
+        text = (DIST / "js" / rel).read_text("utf-8")
+        if 'data-export-open="%s"' % dataset not in text:
+            missing.append("%s 没有 data-export-open=\"%s\"" % (rel, dataset))
+    assert not missing, "；".join(missing)
+    api = (DIST / "js" / "api.js").read_text("utf-8")
+    for needle in ("exportPreview", "exportData", "expiryForecast", "auditItems", "auditRecalc"):
+        assert needle in api, "api.js 缺少 %s" % needle
+
+
+# ---- ⑤ 重试次数与逐次尝试明细
+HIST_RETRIED = {
+    "date": "2026-12-26", "state": "failed", "result": "failed", "code": "network_busy",
+    "gained_points": 0, "gained_known": True, "attempts": 3, "retried": True,
+    "has_record": True, "channel": "http", "message": "请求超时",
+    "failure": {"kind": "temporary", "retryable": True},
+    "attempts_log": [
+        {"n": 1, "at": "2026-12-26T09:00:00", "result": "failed", "code": "network_busy",
+         "message": "平台返回 503，隔一会儿再试"},
+        {"n": 2, "at": "2026-12-26T09:01:00", "result": "failed", "code": "timeout",
+         "message": "请求超时"},
+        {"n": 3, "at": "2026-12-26T09:06:00", "result": "ok", "code": "",
+         "message": "已签到"},
+    ],
+}
+HIST_PLAIN = {"date": "2026-12-25", "state": "success", "result": "ok", "code": "",
+              "gained_points": 5, "gained_known": True, "attempts": 1, "retried": False,
+              "has_record": True, "channel": "http", "message": "ok", "failure": None,
+              "attempts_log": []}
+
+
+def test_checkin_retry_count_and_attempt_details(tmp_path):
+    out = run_node(tmp_path, "i18n.js,labels.js,ui.js,pages/accounts.js",
+                   "(() => ({ retried: checkinHistoryRow(fixture.retried), plain: checkinHistoryRow(fixture.plain) }))()",
+                   {"retried": HIST_RETRIED, "plain": HIST_PLAIN})
+    html = out["retried"]
+    assert "重试 2 次" in html, html                       # 3 次尝试 = 重试 2 次
+    assert "看每次尝试" in html
+    assert "第 1 次" in html and "第 3 次" in html
+    assert "2026-12-26 09:06" in html                      # 每次尝试的确切时刻（title）
+    assert "network_busy" in html and "timeout" in html    # 结果码
+    assert "平台返回 503" in html and "已签到" in html       # 每次的原因
+    # 没重试过的不显示重试块，也不显示逐次尝试
+    assert "ck-hist-retry" not in out["plain"], out["plain"]
+    assert "第 1 次" not in out["plain"]
+
+
+# ---- ⑥ 未知 code / 未知数据集 / 未知类型一律兜底
+def test_unknown_codes_fall_back(tmp_path):
+    out = run_node(tmp_path, "i18n.js,ui.js", r"""
+      (() => ({
+        kindKnown: auditKindText('missing_ledger', '缺流水'),
+        kindBackend: auditKindText('brand_new_kind', '新类型'),
+        kindUnknown: auditKindText('brand_new_kind'),
+        datasetUnknown: exportDatasetText('brand_new_dataset'),
+        datasetKnown: exportDatasetText('accounts'),
+        rangeUnknown: exportRangeText('999'),
+        toneUnknown: auditResultTone('brand_new_result'),
+        resultUnknown: auditResultText({ result: 'brand_new_result' }),
+        textUnknownCode: I18N.text('no_such_code'),
+      }))()
+    """, {})
+    assert out["kindKnown"] == "缺流水"
+    assert out["kindBackend"] == "新类型"              # 后端新增类型：用后端文案
+    assert out["kindUnknown"] == "未知类型"             # 认不出且后端没给文案：兜底，不把 code 丢给用户
+    assert out["datasetUnknown"] == "未知数据集"
+    assert out["datasetKnown"] == "账号清单"
+    assert out["rangeUnknown"] == "全部时间"
+    assert out["toneUnknown"] == "failed"
+    assert out["resultUnknown"]["text"].startswith("重算失败")
+    assert out["textUnknownCode"] == ""                # i18n 对未知 code 返回空串（既有约定）
+
+
+# ---- 反向验证：把「未知不显示 0」改坏 → ① 必红
+MUTATE_FROM = "const dayPoints = knownTotal > 0 ? `${esc(expNum(knownTotal))} 积分` : esc(unknownText());"
+MUTATE_TO = "const dayPoints = `${esc(expNum(knownTotal))} 积分`;"
+
+
+def test_mutation_unknown_as_zero_turns_red(tmp_path):
+    """把「只有未知条目时合计写未知」改回写 0，① 的同一条断言必须失败。
+
+    这里真的复制一份 dist、改坏 expiry.js 再跑同一段断言，证明那几条断言不是摆设。
+    """
+    mutated = tmp_path / "dist"
+    shutil.copytree(DIST, mutated)
+    src_path = mutated / "js" / "pages" / "expiry.js"
+    src = src_path.read_text("utf-8")
+    assert MUTATE_FROM in src, "找不到到期预测的合计分支，改坏的位置变了——请同步更新这条反向用例"
+    src_path.write_text(src.replace(MUTATE_FROM, MUTATE_TO), encoding="utf-8")
+
+    out = run_node(tmp_path, "i18n.js,labels.js,ui.js,pages/expiry.js",
+                   "(() => ({ html: expForecastCard(fixture.forecast, '') }))()",
+                   {"forecast": FORECAST}, dist=mutated)
+    day31 = split_day(out["html"], "2026-12-31")
+    assert '<span class="exp-day-sum">0 积分</span>' in day31, "改坏了「未知」分支却还是没出现 0——说明用例没咬住实现"
+
+
+def test_backend_additive_bits_exist():
+    """本批只「加」不「改」：导出加了 preview，签到历史加了 attempts_log。"""
+    api_export = (ROOT / "backend" / "app" / "api" / "export.py").read_text("utf-8")
+    assert "preview" in api_export, "导出接口缺 preview（导出前的行数预览）"
+    assert "X-Export-Rows" in api_export, "导出接口的响应头丢了行数"
+    history = (ROOT / "backend" / "app" / "services" / "checkin_history.py").read_text("utf-8")
+    assert '"attempts_log"' in history and "ATTEMPTS_LOG_LIMIT" in history

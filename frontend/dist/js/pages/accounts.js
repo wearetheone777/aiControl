@@ -105,8 +105,17 @@ function checkinHistoryRow(g) {
       ? `<details class="ck-hist-why"><summary>${failTag}<span class="muted">看平台原文</span></summary><p data-i18n-skip>${esc(raw)}</p></details>`
       : failTag);
   const channel = g.has_record === false ? '<span class="muted">—</span>' : channelChip(g.channel, {});
+  // 重试次数（2026-12-28）：有重试就写「重试 N 次」，展开看每次尝试的时间与原因（后端 detail.attempts_log）
   const attempts = Number(g.attempts) || 0;
-  const retry = g.retried ? `<span class="chip" title="当天第 ${attempts} 次运行">重试过 ×${attempts}</span>` : '';
+  const logs = Array.isArray(g.attempts_log) ? g.attempts_log : [];
+  const retry = g.retried
+    ? `<details class="ck-hist-retry" data-role="ck-hist-retry" data-attempts="${attempts}">
+        <summary><span class="chip" title="${esc(aicText('ck_attempts_title', { n: attempts }) || `当天共 ${attempts} 次尝试`)}">${esc(aicText('ck_retry_count', { n: Math.max(1, attempts - 1) }) || `重试 ${attempts - 1} 次`)}</span><span class="muted">${esc(aicText('ck_attempts_show') || '看每次尝试')}</span></summary>
+        <ol class="ck-attempts">${logs.length
+          ? logs.map(checkinAttemptRow).join('')
+          : `<li class="muted">${esc(aicText('ck_attempts_missing') || '没有留下每次尝试的明细（老记录）')}</li>`}</ol>
+      </details>`
+    : '';
   return `<tr class="ck-hist-row" data-role="ck-hist-row" data-state="${esc(state)}">
       <td class="num muted">${esc(g.date)}</td>
       <td>${checkinStateTag(state)}${retry}</td>
@@ -114,6 +123,15 @@ function checkinHistoryRow(g) {
       <td class="wrap">${reason}</td>
       <td>${channel}</td>
     </tr>`;
+}
+
+// 一次尝试：第几次 / 什么时候（相对时间，悬停看确切时刻）/ 结果码 / 原因摘要
+function checkinAttemptRow(a) {
+  const n = Number(a.n) || 0;
+  const when = a.at ? `<span title="${esc(fmtDT(a.at))}">${esc(fmtRel(a.at))}</span>` : '<span class="muted">—</span>';
+  const code = a.code ? ` · <span class="mono">${esc(a.code)}</span>` : '';
+  const why = a.message ? `<div class="ck-attempt-why" data-i18n-skip>${esc(a.message)}</div>` : '';
+  return `<li>${esc(aicText('ck_attempt_no', { n }) || `第 ${n} 次`)} · ${when} · ${esc(a.result || '—')}${code}${why}</li>`;
 }
 
 function checkinHistorySection(hist) {
@@ -446,6 +464,7 @@ async function pageAccounts() {
           <button class="chip chip-btn${_acctView === 'cards' ? ' active' : ''}" type="button" data-act="acct-view" data-arg="cards">卡片</button>
         </span>
         <button class="btn sm ghost" data-act="export-accounts-csv">${Icon('send', 13)}导出 CSV</button>
+        <button class="btn sm ghost" data-export-open="accounts" title="按数据集 / 格式 / 时间范围导出（默认脱敏）">${Icon('send', 13)}导出</button>
         <button class="btn sm ghost" data-act="open-trash" title="${trashCount === null ? '回收站数量读取失败：' + esc(trashErr) : '删除的账号在这里恢复或彻底删除'}">${Icon('file', 13)}回收站${trashCount === null ? ' (?)' : (trashCount ? ` (${trashCount})` : '')}</button>
         ${trashCount === null ? `<span class="hint">${Icon('alert', 13)} 回收站数量读取失败：${esc(trashErr)} <button class="chip chip-btn" type="button" data-act="retry-page">重试</button></span>` : ''}
         ${canUseHost() && capOK('local_import') ? `<button class="btn sm" data-act="scan-all">${Icon('sparkles', 13)}发现本机账号</button>` : ''}

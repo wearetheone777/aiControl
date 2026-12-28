@@ -27,6 +27,7 @@ DEFAULT_DAYS = 14              # 接口默认窗口
 MAX_DAYS = 90                  # 上限：再长就该用 CSV 导出，不是这个列表要解决的
 COLLAPSED_DAYS = 7             # 面板默认折叠显示最近 7 天，其余展开看
 MESSAGE_LIMIT = 200            # 平台原文摘要的截断长度（列表里只放摘要，完整原文在记录详情）
+ATTEMPTS_LOG_LIMIT = 6         # 逐次尝试只摊最近的几次（detail.attempts_log 最多留 20 条）
 
 FAILURE_TEMPORARY = "temporary"
 FAILURE_TERMINAL = "terminal"
@@ -80,6 +81,33 @@ def _gained(day_item: dict, state: str) -> tuple[int | None, bool]:
     return value, True
 
 
+def _attempts_log(detail: dict) -> list[dict]:
+    """逐次尝试（detail.attempts_log）：看得清「第 1 次 503，第 2 次成了」。
+
+    只放时间 / 结果 / 结果码 / 原因摘要，够面板摊开；message 在签到时就已脱敏（checkin_service 落库前过 runlog）。
+    没有这条记录（老记录 / 只跑过一次）就是空数组——界面据此不显示「重试」。
+    """
+    raw = detail.get("attempts_log") if isinstance(detail, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    for entry in raw[-ATTEMPTS_LOG_LIMIT:]:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            n = int(entry.get("n") or 0)
+        except (TypeError, ValueError):
+            n = 0
+        out.append({
+            "n": n,
+            "at": str(entry.get("at") or ""),
+            "result": str(entry.get("result") or ""),
+            "code": str(entry.get("code") or ""),
+            "message": _clip(entry.get("message") or "", 120),
+        })
+    return out
+
+
 def _day(day: str, day_item: dict, has_record: bool) -> dict:
     detail = day_item.get("detail") if isinstance(day_item.get("detail"), dict) else {}
     state = str(day_item.get("state") or "not_run")
@@ -111,6 +139,8 @@ def _day(day: str, day_item: dict, has_record: bool) -> dict:
         "platform_error_description": _clip(detail.get("platform_error_description") or ""),
         "attempts": attempts,
         "retried": attempts > 1,
+        # 逐次尝试（第几次 / 什么时候 / 结果码 / 原因）：只在真的重试过时才有内容，界面据此折叠展开
+        "attempts_log": _attempts_log(detail) if attempts > 1 else [],
         "has_record": bool(has_record),
         "record_id": day_item.get("record_id"),
         "started_at": day_item.get("started_at"),

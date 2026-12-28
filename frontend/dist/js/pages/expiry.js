@@ -68,6 +68,7 @@ async function expLoad(force) {
 }
 function expRefresh() {
   _expCache = { at: 0, data: null };
+  _expFcCache = { at: 0, days: 0, data: null };
   return render('expiry');
 }
 // 倒计时的终点：就用后端给的 seconds_left 折算成绝对时刻，避免浏览器与服务端时区不一致
@@ -147,6 +148,108 @@ function expStats(board) {
     ${card('30 天内', 'clock', '', 'within_30d')}
     ${card('已过期未标记', 'alert', 'warn', 'overdue', true)}
   </div>`;
+}
+
+// ---- 未来 N 天到期预测（2026-12-28）：后端 expiry_forecast 的按日聚合，未知不当 0 ----
+// 只读聚合 point_expiries：按到期日分组，每组写清账号、到期分、来源记录（平台上报 / 规则估算）。
+// 金额未知的条目显示「未知」，合计只加已知部分，并明写「另有 N 条金额未知（不按 0 计）」；
+// 完全没有到期数据的账号单独数出来，绝不写「0 分到期」。窗口默认 7 天，可切 14 / 30 天。
+let _expFcDays = 7;
+let _expFcCache = { at: 0, days: 0, data: null };
+const EXP_FC_WINDOWS = [7, 14, 30];
+
+async function expFcLoad(days, force) {
+  const win = Number(days) || 7;
+  if (!force && _expFcCache.data && _expFcCache.days === win && Date.now() - _expFcCache.at < EXP_CACHE_MS) {
+    return _expFcCache.data;
+  }
+  const data = await API.expiryForecast(win);
+  _expFcCache = { at: Date.now(), days: win, data };
+  return data;
+}
+
+// 来源：平台上报 / 规则估算（estimate 是后端算好的，不按 ref_id 猜），后面跟来源标签或记录号
+function expFcSource(item) {
+  const label = item.estimated ? '规则估算' : '平台上报';
+  const detail = item.label || item.ref_id || '';
+  return `<span class="chip exp-fc-src">${esc(label)}${detail ? `<b data-i18n-skip>${esc(detail)}</b>` : ''}</span>`;
+}
+
+function expFcItem(item) {
+  const pts = item.points === null || item.points === undefined ? null : Number(item.points);
+  // 未知就是不显示数字（expNum 走「未知」占位），不写 0
+  const ptsHtml = pts === null
+    ? `<b class="exp-fc-unknown" title="${esc(aicText('fc_points_unknown') || '平台没有报这条的分数，不按 0 计')}">${esc(unknownText())}</b>`
+    : `<b>${esc(expNum(pts))}</b>`;
+  return `<div class="exp-fc-row">
+    <span class="exp-fc-who">${avatar(item.alias, item.platform_key)}
+      <b data-i18n-skip>${esc(item.alias)}</b>
+      <span class="chip" data-i18n-skip>${esc(item.platform)}</span>
+      ${expStatusTag(item.account_status)}</span>
+    <span class="exp-fc-meta">${expFcSource(item)}</span>
+    <span class="exp-fc-pts">${ptsHtml}<small>积分</small></span>
+  </div>`;
+}
+
+function expFcDay(day) {
+  const parts = [];
+  if (day.unknown_count) {
+    parts.push(`<span class="chip exp-fc-partial" title="${esc(aicText('fc_partial_title') || '这些条目平台没报分数，合计只算已知部分')}">${esc(aicText('fc_partial_chip', { n: day.unknown_count }) || `${day.unknown_count} 条未知`)}</span>`);
+  }
+  if (Number(day.estimated_points) > 0) {
+    parts.push(`<span class="chip" title="${esc(aicText('fc_est_title') || '按平台积分时效规则估算的部分')}">${esc(aicText('fc_est_chip', { n: expNum(day.estimated_points) }) || `估算占 ${expNum(day.estimated_points)} 积分`)}</span>`);
+  }
+  // 这一天只有「金额未知」的条目时，合计必须是「未知」而不是 0——合计只加已知部分
+  const knownTotal = Number(day.points) || 0;
+  const dayPoints = knownTotal > 0 ? `${esc(expNum(knownTotal))} 积分` : esc(unknownText());
+  return `<section class="exp-fc-day" data-fc-date="${esc(day.date)}">
+    <div class="exp-day-h">
+      <span class="exp-day-dot exp-tone-today"></span>
+      <b class="exp-day-date">${esc(fmtDate(day.date))}</b>
+      <span class="exp-lv">${esc(expDayRel(day.days_left))}</span>
+      <span class="exp-day-sum">${dayPoints}</span>
+      <span class="exp-day-sum">${day.count} 笔 · ${day.accounts} 个账号</span>
+      ${parts.join('')}
+    </div>
+    <div class="exp-fc-items">${(day.items || []).map(expFcItem).join('') || `<div class="ue-empty">${esc(aicText('fc_day_empty') || '这一天没有可列的到期条目')}</div>`}</div>
+  </section>`;
+}
+
+function expForecastCard(fc, err) {
+  const days = _expFcDays;
+  const windows = EXP_FC_WINDOWS.map(n =>
+    `<button type="button" class="chip chip-btn${_expFcDays === n ? ' active' : ''}" data-exp-act="forecast-days" data-arg="${n}" aria-pressed="${_expFcDays === n}">${n} 天</button>`).join('');
+  const head = `<div class="card-h cr-h"><span class="card-title">${esc(aicText('fc_title', { n: days }) || `未来 ${days} 天到期预测`)}</span>
+      <span class="card-hint">${esc(aicText('fc_hint') || '按到期日分组 · 金额未知的条目不按 0 计')}</span>
+      <span class="card-h-actions exp-fc-win" role="group" aria-label="${esc(aicText('fc_window_aria') || '预测窗口')}">${windows}</span></div>`;
+  let body;
+  if (err) {
+    body = `<div class="ue-empty">${esc(aicText('fc_load_failed', { reason: err }) || `到期预测读取失败：${err}`)}</div>
+      <div class="exp-empty-act"><button type="button" class="btn sm" data-exp-act="forecast-reload">${Icon('refresh', 12)}重试</button></div>`;
+  } else if (!fc) {
+    body = `<div class="ue-empty">${esc(aicText('fc_loading') || '正在读取到期预测…')}</div>`;
+  } else {
+    const total = fc.total || {};
+    const dayList = Array.isArray(fc.days) ? fc.days : [];
+    const unknownAccounts = Number(total.unknown_accounts) || 0;
+    // 合计只加已知部分：一条已知的都没有时写「合计 未知」，绝不写「合计 0 积分」
+    const knownTotalPoints = Number(total.points) || 0;
+    const tail = [aicText('fc_total', { n: knownTotalPoints > 0 ? `${expNum(knownTotalPoints)} 积分` : unknownText() })
+      || `合计 ${knownTotalPoints > 0 ? expNum(knownTotalPoints) + ' 积分' : unknownText()}`];
+    if (Number(total.count) > 0) tail.push(`${Number(total.count)} 笔 · ${Number(total.accounts) || 0} 个账号`);
+    if (Number(total.unknown_count) > 0) {
+      tail.push(aicText('fc_unknown_items', { n: fmtGroup(total.unknown_count) }) || `另有 ${fmtGroup(total.unknown_count)} 条金额未知（不按 0 计）`);
+    }
+    if (unknownAccounts > 0) {
+      tail.push(aicText('fc_unknown_accounts', { n: unknownAccounts }) || `${unknownAccounts} 个账号没有任何到期数据（未知，不当作 0）`);
+    }
+    if (fc.generated_at) tail.push(aicText('fc_generated_at', { at: fmtRel(fc.generated_at) }) || `数据生成于 ${fmtRel(fc.generated_at)}`);
+    body = dayList.length
+      ? `<div class="exp-fc-days">${dayList.map(expFcDay).join('')}</div>`
+      : `<div class="ue-empty">${esc(aicText('fc_empty', { n: days }) || `未来 ${days} 天没有积分到期`)}</div>`;
+    body += `<p class="hint exp-fc-total">${tail.map(esc).join(' · ')}</p>`;
+  }
+  return `<div class="card exp-fc-card" id="exp-forecast">${head}<div class="card-b">${body}</div></div>`;
 }
 
 // ---- 最近到期倒计时 + 紧急度分布
@@ -325,6 +428,7 @@ function expToolbar(all, filtered) {
         ${expHasFilter() ? `<button type="button" class="btn sm" data-exp-act="reset">重置筛选</button>` : ''}
         <button type="button" class="btn sm" data-exp-act="refresh">${Icon('refresh', 13)}刷新</button>
         <button type="button" class="btn sm" data-exp-act="rescan">${Icon('bell', 13)}重新扫描</button>
+        <button type="button" class="btn sm ghost" data-export-open="expiries" data-export-caption="到期记录">${Icon('send', 13)}导出</button>
       </div>
       <div class="exp-filter-row"><span class="exp-filter-label">紧急度</span>${chips}</div>
       <div class="exp-filter-row"><span class="exp-filter-label">视图</span>${views}</div>
@@ -479,6 +583,9 @@ function expByPlatform(rows) {
 
 async function pageExpiry() {
   const data = await expLoad(false);
+  // 到期预测单独容错：它挂了不该让整页打不开（其余区块照常渲染）
+  let fc = null, fcErr = '';
+  try { fc = await expFcLoad(_expFcDays, false); } catch (err) { fcErr = (err && err.message) || '请求异常'; }
   const board = data.board || { items: [], buckets: {}, levels: [], next: null, total: { count: 0, points: 0, accounts: 0 } };
   _expAcctMap = new Map((data.accts || []).map(a => [a.id, a]));
   const all = expPrepare(board);
@@ -502,6 +609,7 @@ async function pageExpiry() {
 
   const html = `
     ${expStats(board)}
+    ${expForecastCard(fc, fcErr)}
     <div class="exp-top">${expNextCard(board)}${expMixCard(board)}</div>
     ${expToolbar(all, filtered)}
     ${main}
@@ -518,6 +626,14 @@ function expTickCountdowns() {
   });
 }
 setInterval(expTickCountdowns, 1000);
+
+// 预测区自己的失败重试：只重取这一块（不清整页缓存）
+async function expFcReload(btn) {
+  await withLoading(btn, async () => {
+    try { await expFcLoad(_expFcDays, true); } catch (_) { /* 失败也重画：卡片里会写明原因 */ }
+    await render('expiry');
+  });
+}
 
 async function expRescan(btn) {
   await withLoading(btn, async () => {
@@ -547,6 +663,8 @@ document.addEventListener('click', e => {
     _expRemind = 'all'; _expSort = 'soonest'; _expQuery = '';
   } else if (act === 'refresh') { expRescan(el); return; }
   else if (act === 'rescan') { expRescan(el); return; }
+  else if (act === 'forecast-days') { _expFcDays = Number(arg) || 7; }
+  else if (act === 'forecast-reload') { expFcReload(el); return; }
   else return;
   render('expiry');
 });

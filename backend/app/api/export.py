@@ -29,6 +29,10 @@ def export_data(request, body: dict):
     except data_export.ExportError as e:
         raise ApiError(422, str(e)) from None
     meta = out["meta"]
+    if (params.get("preview") or "").strip().lower() in ("1", "true", "yes"):
+        # 预览（只加不改）：只回 meta（行数 / 是否截断 / 上限 / 范围 / 文件名），不把正文塞进响应。
+        # 面板在导出前先把「将导出多少行」摊给用户看，才谈得上「导出大范围先确认」。
+        return {"ok": True, "preview": True, "filename": out["filename"], **meta}
     headers = {
         "Content-Disposition": f'attachment; filename="{out["filename"]}"',
         # 截断 / 行数信息放响应头：面板不解析正文也能提示「这次只导出了最近 N 行」

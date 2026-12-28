@@ -33,6 +33,7 @@ const RP_CHANGE_TYPE = { reward: '奖励', free_grant: '免费发放' };
 const CR_CHANNEL = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击', browser: '浏览器' };
 
 function creditsClearCaches() {
+  _crAuditCache = { at: 0, key: '', data: null };          // 账目自检清单跟着一起失效
   _creditsDetailCache = { days: null, at: 0, map: null };
   _creditsOverviewCache = { at: 0, data: null };
   _creditsTrendCache = {};
@@ -964,11 +965,13 @@ async function pageCredits() {
       </div>
       ${selected ? creditsSelectedCard(selected) : `<div class="card"><div class="card-b">${emptyBlock('还没有真实账号：先在「账号详情」页添加或从本机客户端导入', 'user')}</div></div>`}
     </div>
+    ${auditSectionHtml()}
     <div class="card" id="cr-ledger">
       <div class="card-h cr-h"><span class="card-title">本地记账流水 · ${esc(selName)}</span>
         <span class="card-hint">签到 / 成长 / 任务奖励 / 抽奖 / 余额校准的本地记录（不是平台逐笔流水；最多取最近 500 条）</span>
         <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap">${ledgerScopeCtl}
-          <button class="btn sm" data-act="export-ledger-csv" title="${esc(creditsLedgerCsvHint())}">${Icon('send', 13)}导出 CSV</button></span></div>
+          <button class="btn sm" data-act="export-ledger-csv" title="${esc(creditsLedgerCsvHint())}">${Icon('send', 13)}导出 CSV</button>
+          <button class="btn sm ghost" data-export-open="ledgers" title="按数据集 / 格式 / 时间范围导出（默认脱敏）">${Icon('send', 13)}导出</button></span></div>
       <div class="card-b" style="padding-top:8px">
         <div class="cr-filters">
           <div class="cr-filter-row"><span class="cr-filter-label">类型</span>${typeChips}</div>
@@ -995,7 +998,164 @@ async function pageCredits() {
         <tbody>${erows || emptyRow(5, '暂无过期积分')}</tbody>
       </table></div></div>
     </div>`;
-  return { html, after: () => { Charts.bind(); loadComposition(false); } };
+  return { html, after: () => { Charts.bind(); loadComposition(false); loadAudit(false); } };
+}
+
+// ---- 账目自检异常清单（2026-12-28）：可逐条展开 + 单条幂等重算 ----
+// 数据来自 /api/credits/audit-items（异常条目：账号 / 日期 / 问题类型 / 差额 / 平台原文 / 建议动作）。
+// 每条可展开看四项：类型、差额（平台变化 vs 本地净额）、平台原文摘要、建议动作；
+// 「重算」是幂等的（天然键写入 + 先量差额），所以点了就执行、不弹二次确认，结果写在条目里（成功 / 仍异常 / 失败原因）。
+let _crAuditDays = 1;                    // 1 今天 / 7 近 7 天 / 31 近 31 天（后端单次上限 31 天）
+let _crAuditCache = { at: 0, key: '', data: null };
+const CR_AUDIT_MS = 15000;
+const CR_AUDIT_RANGES = [[1, '今天'], [7, '近 7 天'], [31, '近 31 天']];
+
+function auditDay(offset) {
+  const now = new Date();
+  return fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - offset * 86400000);
+}
+function auditRangeParams(days) {
+  const span = Math.max(1, Math.min(31, Number(days) || 1));
+  return { from: auditDay(span - 1), to: auditDay(0) };
+}
+
+function auditSectionHtml() {
+  const chips = CR_AUDIT_RANGES.map(([days, label]) =>
+    `<button type="button" class="chip chip-btn${_crAuditDays === days ? ' active' : ''}" data-audit-act="range" data-arg="${days}" aria-pressed="${_crAuditDays === days}">${label}</button>`).join('');
+  return `<div class="card" id="cr-audit">
+    <div class="card-h cr-h"><span class="card-title">账目自检异常清单</span>
+      <span class="card-hint">本地流水净额 vs 平台余额变化 · 逐条展开看类型 / 差额 / 平台原文 / 建议动作 · 「重算」幂等，不删数据</span>
+      <span class="card-h-actions" style="display:flex;gap:6px;flex-wrap:wrap" role="group" aria-label="自检范围">${chips}
+        <button type="button" class="btn sm ghost" data-audit-act="reload">${Icon('refresh', 12)}刷新</button></span></div>
+    <div class="card-b" id="cr-audit-body" style="padding-top:8px">${auditBodyHtml(null, '')}</div>
+  </div>`;
+}
+
+// 平台原文摘要：只放能对上的数字（今日余额 / 上一快照 / 平台变化 / 本地净额 / 采样 / 重复流水）
+function auditEvidenceParts(item) {
+  const ev = item.evidence || {};
+  const src = code => (window.AIC_LABELS && AIC_LABELS.auditSourceText ? AIC_LABELS.auditSourceText(code) : (code || ''));
+  const parts = [];
+  const add = (label, value) => { if (value !== null && value !== undefined && value !== '') parts.push(`${label} <b>${esc(value)}</b>`); };
+  add('今日余额', auditNumberText(ev.today_balance));      // 未知写「未知」，不写 0
+  if (ev.today_source) parts.push(`来源 <b>${esc(src(ev.today_source))}</b>`);
+  add('上一快照日', ev.prev_day);
+  parts.push(`上一快照 <b>${esc(auditNumberText(ev.prev_balance))}</b>`);
+  if (ev.prev_source) parts.push(`上一来源 <b>${esc(src(ev.prev_source))}</b>`);
+  parts.push(`平台变化 <b>${esc(auditNumberText(ev.platform_delta))}</b>`);
+  parts.push(`本地净额 <b>${esc(auditNumberText(ev.local_net))}</b>`);
+  if (ev.local_net_ex_adjust !== null && ev.local_net_ex_adjust !== undefined) {
+    parts.push(`不含校准 <b>${esc(auditNumberText(ev.local_net_ex_adjust))}</b>`);
+  }
+  if (ev.adjust_net !== null && ev.adjust_net !== undefined && Number(ev.adjust_net) !== 0) {
+    parts.push(`含余额校准 <b>${esc(auditNumberText(ev.adjust_net))}</b>`);
+  }
+  const samples = Array.isArray(ev.balance_samples) ? ev.balance_samples : [];
+  if (samples.length) parts.push(`余额采样 <b>${samples.length}</b>`);
+  const dups = Array.isArray(ev.duplicates) ? ev.duplicates : [];
+  if (dups.length) parts.push(`重复流水 <b>${dups.length}</b>`);
+  return parts.length ? parts.join(' · ') : esc(unknownText());
+}
+
+// 上次重算：什么时候 + 当时的结论徽标 + 后端记下的原因（不重新拼一句差额，免得又变成「未知」）
+function auditLastText(last) {
+  if (!last || !last.ts) return esc(aicText('audit_never_recalced') || '还没有重算过');
+  const tone = auditResultTone(last.result);
+  const label = auditResultLabel({ result: last.result });
+  const reason = last.reason ? ` <span data-i18n-skip>${esc(last.reason)}</span>` : '';
+  return `${esc(aicText('audit_last_prefix') || '上次重算')} <span title="${esc(fmtDT(last.ts))}">${esc(fmtRel(last.ts))}</span> <span class="tag ${esc(tone)}">${esc(label)}</span>${reason}`;
+}
+
+function auditItemHtml(item, threshold) {
+  const kind = auditKindText(item.kind, item.title);
+  const tone = auditKindTone(item.kind);
+  const diff = auditNumberText(item.diff);
+  const platform = auditNumberText(item.platform_delta);
+  const local = auditNumberText(item.local_net);
+  const rule = auditNumberText(threshold === undefined ? null : threshold);
+  const lastText = auditLastText(item.recalc && item.recalc.last ? item.recalc.last : null);
+  return `<details class="cr-audit-item" data-audit-id="${esc(item.id)}" data-audit-kind="${esc(item.kind)}">
+    <summary class="cr-audit-sum">
+      <span class="tag ${tone}">${esc(kind)}</span>
+      <b class="num">${esc(item.date || '')}</b>
+      <span class="cr-audit-who" data-i18n-skip>${esc(item.alias || '')}</span>
+      <span class="chip" data-i18n-skip>${esc(item.platform || '')}</span>
+      <span class="cr-audit-diff">差额 <b>${esc(diff)}</b></span>
+      <span class="cr-audit-state" data-audit-state></span>
+    </summary>
+    <div class="cr-audit-body">
+      <dl class="cr-audit-fields">
+        <div><dt>类型</dt><dd>${esc(kind)}</dd></div>
+        <div><dt>差额</dt><dd>平台变化 <b>${esc(platform)}</b> · 本地净额 <b>${esc(local)}</b> · 差额 <b>${esc(diff)}</b>（阈值 ${esc(rule)}）</dd></div>
+        <div><dt>平台原文摘要</dt><dd>${auditEvidenceParts(item)}</dd></div>
+        <div><dt>建议动作</dt><dd data-i18n-skip>${esc(item.advice || '—')}</dd></div>
+      </dl>
+      <div class="cr-audit-foot">
+        <button class="btn sm" type="button" data-audit-act="recalc" data-id="${esc(item.id)}">${Icon('refresh', 12)}重算</button>
+        <span class="cr-audit-result" data-audit-result role="status" aria-live="polite"></span>
+        <span class="cr-audit-last">${lastText}</span>
+      </div>
+    </div>
+  </details>`;
+}
+
+function auditBodyHtml(data, err) {
+  if (err) {
+    return `<p class="hint">${Icon('alert', 14)} ${esc(aicText('audit_load_failed', { reason: err }) || `账目自检读取失败：${err}`)}</p>${retryBlock('retry-page')}`;
+  }
+  if (!data) return `<p class="hint">${esc(aicText('audit_loading') || '正在读取账目自检…')}</p>`;
+  const items = Array.isArray(data.items) ? data.items : [];
+  const sum = data.summary || {};
+  const byKind = sum.by_kind || {};
+  const kindChips = Object.keys(byKind).filter(k => Number(byKind[k]) > 0)
+    .map(k => `<span class="tag ${auditKindTone(k)}">${esc(auditKindText(k))} <b>${Number(byKind[k])}</b></span>`).join('');
+  const head = `<div class="cr-audit-head"><span class="cr-audit-sum-text">${esc(aicText('audit_summary', { checked: fmtGroup(sum.checked || 0), open: fmtGroup(sum.open || 0) }) || `检查 ${fmtGroup(sum.checked || 0)} 条 · 异常 ${fmtGroup(sum.open || 0)} 条`)}</span>${kindChips}
+    <span class="muted">${esc(data.from || '')}${data.to && data.to !== data.from ? ' ~ ' + data.to : ''}</span></div>`;
+  if (!items.length) {
+    const emptyText = Number(data.days) > 1 ? (aicText('audit_empty_range') || '这段时间没有账目异常') : (aicText('audit_empty_today') || '今天没有账目异常');
+    return head + `<div class="ue-empty">${Icon('check', 26)}<div>${esc(emptyText)}</div></div>`;
+  }
+  return head + `<div class="cr-audit-list">${items.map(it => auditItemHtml(it, sum.threshold !== undefined ? sum.threshold : data.threshold)).join('')}</div>`;
+}
+
+async function loadAudit(force) {
+  const bodyEl = document.getElementById('cr-audit-body');
+  if (!bodyEl) return;
+  const params = auditRangeParams(_crAuditDays);
+  const key = `${params.from}|${params.to}`;
+  if (!force && _crAuditCache.data && _crAuditCache.key === key && Date.now() - _crAuditCache.at < CR_AUDIT_MS) {
+    bodyEl.innerHTML = auditBodyHtml(_crAuditCache.data, '');
+    return _crAuditCache.data;
+  }
+  bodyEl.innerHTML = auditBodyHtml(null, '');
+  try {
+    const data = await API.auditItems(params);
+    _crAuditCache = { at: Date.now(), key, data };
+    const live = document.getElementById('cr-audit-body');
+    if (live) live.innerHTML = auditBodyHtml(data, '');
+    return data;
+  } catch (err) {
+    const live = document.getElementById('cr-audit-body');
+    if (live) live.innerHTML = auditBodyHtml(null, (err && err.message) || '请求异常');
+    return null;
+  }
+}
+
+// 单条重算：loading → 结果写进条目（成功的把行首状态也改成「已平」，失败的不动状态）
+async function auditRunRecalc(btn) {
+  const id = btn.dataset.id || '';
+  const item = btn.closest ? btn.closest('[data-audit-id]') : null;
+  if (!item) return null;
+  const resultNode = item.querySelector ? item.querySelector('[data-audit-result]') : null;
+  const stateNode = item.querySelector ? item.querySelector('[data-audit-state]') : null;
+  const res = await auditRecalcItem(btn, id, resultNode);
+  if (stateNode) {
+    if (res && res.resolved) stateNode.innerHTML = `<span class="tag ok">${esc(aicText('audit_state_paid') || '账已平')}</span>`;
+    else if (res) stateNode.innerHTML = `<span class="tag orange">${esc(aicText('audit_state_open') || '仍异常')}</span>`;
+    else stateNode.innerHTML = `<span class="tag failed">${esc(aicText('audit_state_failed') || '重算失败')}</span>`;
+  }
+  if (res) { _crAuditCache = { at: 0, key: '', data: null }; }   // 下次打开重新取清单
+  return res;
 }
 
 // ---- F128 余额趋势：按账号明细 + 今日 30 分钟采样 ----
@@ -1148,3 +1308,23 @@ async function creditsSaveAlias(btn) {
     await render('credits');
   } catch (err) { toast(err.message, 'err'); }
 }
+
+// ---- 账目自检的事件委托（只认 data-audit-*，不影响别的页面）----
+// 切范围只重画这一块（不整页重取），重算不弹二次确认（幂等），结果写在条目里。
+document.addEventListener('click', e => {
+  const el = e.target && e.target.closest ? e.target.closest('[data-audit-act]') : null;
+  if (!el || !el.closest('#content')) return;
+  const act = el.dataset.auditAct, arg = el.dataset.arg || '';
+  if (act === 'range') {
+    _crAuditDays = Number(arg) || 1;
+    document.querySelectorAll('#cr-audit [data-audit-act="range"]').forEach(b => {
+      const on = b.dataset.arg === String(_crAuditDays);
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    loadAudit(false);
+    return;
+  }
+  if (act === 'reload') { loadAudit(true); return; }
+  if (act === 'recalc') { auditRunRecalc(el); }
+});

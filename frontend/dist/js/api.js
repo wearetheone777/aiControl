@@ -144,13 +144,49 @@ const API = {
   ledger: () => API.get('/api/credits/ledger'),
   // 每日账目自检：本地流水净额 vs 平台余额变化（只读）
   creditsDailyAudit: params => API.get('/api/credits/daily-audit' + csvQuery(params)),
+  // 账目自检异常清单（可逐条看：类型 / 差额 / 平台原文 / 建议动作）+ 单条幂等重算 + 重算历史
+  auditItems: (params = {}) => API.get('/api/credits/audit-items' + csvQuery(params)),
+  auditRecalc: itemId => API.post('/api/credits/audit-items/recalc' + csvQuery({ item_id: itemId }), {}),
+  auditHistory: (params = {}) => API.get('/api/credits/audit-items/history' + csvQuery(params)),
   ledgerCsv: (id, days) => API.get('/api/credits/ledger.csv' + csvQuery({ account_id: id, days })),
+  // 统一数据导出（四数据集 × CSV/JSON，默认脱敏）：导出前的行数预览 + 导出（正文与响应头一起拿）
+  exportPreview: (params = {}) => API.get('/api/export' + csvQuery({ ...params, preview: 1 })),
+  async exportData(params = {}) {
+    // 不走 API.req：导出要的是正文 + 响应头里的行数 / 截断标记 / 文件名（req 只回解析后的正文）
+    const r = await fetch('/api/export' + csvQuery(params), { headers: authHeaders({}) });
+    if (!r.ok) {
+      let detail = '';
+      try { const data = await r.json(); detail = (data && (data.detail || data.message)) || ''; } catch (e) { /* 非 JSON 错误体 */ }
+      const err = new Error(detail || 'HTTP ' + r.status);
+      err.status = r.status;
+      throw err;
+    }
+    const text = await r.text();
+    const headerNum = name => {
+      const raw = r.headers.get(name);
+      if (raw === null || raw === '') return null;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : null;
+    };
+    const disposition = r.headers.get('content-disposition') || '';
+    const named = /filename="([^"]+)"/.exec(disposition);
+    return {
+      text,
+      dataset: r.headers.get('X-Export-Dataset') || params.dataset || '',
+      format: r.headers.get('X-Export-Format') || params.format || 'csv',
+      rows: headerNum('X-Export-Rows'), limit: headerNum('X-Export-Limit'),
+      truncated: r.headers.get('X-Export-Truncated') === '1',
+      filename: named ? named[1] : ('aicontrol-' + (params.dataset || 'export') + '.' + (params.format || 'csv')),
+    };
+  },
   checkinsCsv: (id, days) => API.get('/api/checkins.csv' + csvQuery({ account_id: id, days })),
   resendNotify: id => API.post('/api/notify/resend', { id }),
   autoBackups: () => API.get('/api/backup/auto'),
   runAutoBackup: () => API.post('/api/backup/auto'),
   restoreAutoBackup: (filename, mode) => API.post('/api/backup/auto/restore', { filename, mode }),
   expiries: () => API.get('/api/credits/expiries'),
+  // 积分到期预测（只读）：未来 N 天按日聚合 + 按账号清单；金额未知的条目 points=null，不当 0
+  expiryForecast: days => API.get('/api/credits/expiry-forecast' + csvQuery({ days })),
   // F129 积分到期面板：概览口径 + 逐笔清单（平台通道、账号、紧急度、提醒状态）
   expiryBoard: () => API.get('/api/credits/expiry-board'),
   // 把 WorkBuddy 逐包「平台奖励积分」的精确到期时刻 + 来源标签同步进 point_expiries

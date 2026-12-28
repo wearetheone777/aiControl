@@ -606,3 +606,278 @@ function checkinBalanceSummary(detail) {
   return `<div class="ck-balance-note">${parts.join('<span class="sep">·</span>')}</div>`;
 }
 
+// ---- 统一数据导出（2026-12-28）：签到页 / 积分页 / 到期页 / 账号页共用同一个入口 ----
+// 口径与后端 services/data_export.py 一致：四数据集 × CSV/JSON、默认脱敏（令牌 / Cookie / 密码 / 密钥 /
+// 凭据文件路径不出现在文件里）、未知值导出为空不写 0、超出上限只保留最新 N 行。
+// 交互只有一次确认：点入口 → 弹窗里先摊开「将导出多少行、什么范围、上限多少」→ 点「导出」才落文件；
+// 结果（文件名 + 行数）写在弹窗里也弹一条提示，不再叠加第二个 confirm。
+const EXPORT_DATASETS = [
+  ['checkins', '签到记录'], ['ledgers', '积分流水'], ['expiries', '到期记录'], ['accounts', '账号清单'],
+];
+const EXPORT_FORMATS = [['csv', 'CSV（Excel 直接打开）'], ['json', 'JSON（接口字段名）']];
+const EXPORT_RANGES = [['all', '全部时间'], ['7', '近 7 天'], ['30', '近 30 天'], ['90', '近 90 天']];
+const EXPORT_DATASET_NAME = Object.fromEntries(EXPORT_DATASETS);
+const EXPORT_RANGE_NAME = Object.fromEntries(EXPORT_RANGES);
+const _exportPicks = {};                 // 每个数据集上次选的格式 / 范围（切页面回来还是那一份）
+let _exportAccount = null;               // 账号详情里导出：只导这一个账号
+
+// 数据集名：没登记的数据集不把 code 丢给用户
+function exportDatasetText(dataset) {
+  return Object.prototype.hasOwnProperty.call(EXPORT_DATASET_NAME, dataset) ? EXPORT_DATASET_NAME[dataset] : '未知数据集';
+}
+function exportRangeText(range) {
+  const key = String(range == null ? 'all' : range);
+  return EXPORT_RANGE_NAME[key] || EXPORT_RANGE_NAME.all;
+}
+// 时间范围 → {start, end}：含今天往前数 N 天（与后端 start / end 同口径）。
+// nowMs 可注入，测试里固定时钟就能断言具体日期。
+function exportRangeBounds(range, nowMs) {
+  const days = Number(range);
+  if (!Number.isFinite(days) || days <= 0) return { start: '', end: '' };
+  const now = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+  const endMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startMs = endMs - (Math.floor(days) - 1) * 86400000;
+  return { start: fmtDate(startMs), end: fmtDate(endMs) };
+}
+// 导出参数：数据集 / 格式 / 时间范围（账号详情里再带 account_id，只导这一个账号）
+function exportParams(pick, nowMs) {
+  const dataset = (pick && pick.dataset) || 'checkins';
+  const format = (pick && pick.format) || 'csv';
+  const range = String(pick && pick.range != null ? pick.range : 'all');
+  const bounds = exportRangeBounds(range, nowMs);
+  const out = { dataset, format };
+  if (bounds.start && bounds.end) { out.start = bounds.start; out.end = bounds.end; }
+  if (pick && pick.account_id) out.account_id = pick.account_id;
+  return out;
+}
+// 导出前的行数说明：先说清将导出多少行（超上限只保留最新），行数未知不写成 0
+function exportPreviewText(preview, pick) {
+  const range = exportRangeText(pick && pick.range);
+  if (!preview) return aicText('export_preview_loading') || '正在统计将导出的行数…';
+  if (preview.error) return aicText('export_preview_failed', { reason: preview.error }) || `行数统计失败：${preview.error}`;
+  const rows = Number(preview.rows);
+  const limit = Number(preview.limit);
+  const rowText = Number.isFinite(rows) ? fmtGroup(rows) : unknownText();
+  const limitText = Number.isFinite(limit) ? fmtGroup(limit) : unknownText();
+  const parts = [
+    aicText('export_rows', { n: rowText }) || `将导出 ${rowText} 行`,
+    range,
+  ];
+  if (preview.truncated) {
+    parts.push(aicText('export_kept_latest', { n: limitText }) || `已到上限，只保留最新的 ${limitText} 行`);
+  } else if (Number.isFinite(limit)) {
+    parts.push(aicText('export_cap', { n: limitText }) || `上限 ${limitText} 行`);
+  }
+  return parts.join(' · ');
+}
+// 导出结果的写法：文件名 + 行数，截断时说明只导了最新 N 行
+function exportDoneText(res, pick) {
+  const rows = res && Number.isFinite(Number(res.rows)) ? fmtGroup(res.rows) : unknownText();
+  const file = (res && res.filename) || '';
+  const base = aicText('export_done', { n: rows, file }) || `已导出 ${rows} 行 → ${file}`;
+  if (!(res && res.truncated)) return base;
+  const capped = Number.isFinite(Number(res.limit)) ? fmtGroup(res.limit) : unknownText();
+  return base + ' · ' + (aicText('export_kept_latest', { n: capped }) || `已到上限，只保留最新的 ${capped} 行`);
+}
+// 导出的结论（成功 / 失败）：页面只认 tone 与 text，不再各自拼句子
+function exportOutcome(res, err, pick) {
+  if (err) {
+    const why = (err && err.message) || '请求异常';
+    return { tone: 'failed', text: aicText('export_failed', { reason: why }) || `导出失败：${why}` };
+  }
+  return { tone: 'ok', text: exportDoneText(res, pick) };
+}
+
+function exportSelectHtml(id, options, selected) {
+  return `<select id="${id}">${options.map(([value, label]) =>
+    `<option value="${esc(value)}"${String(selected) === String(value) ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
+}
+// 弹窗里当前选的三项（换任何一项都会重新统计行数，不关弹窗）
+function exportPickFromDialog() {
+  const val = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+  return { dataset: val('export-dataset') || 'checkins', format: val('export-format') || 'csv',
+    range: val('export-range') || 'all', account_id: _exportAccount };
+}
+function exportOpen(dataset, accountId) {
+  const name = Object.prototype.hasOwnProperty.call(EXPORT_DATASET_NAME, dataset) ? dataset : 'checkins';
+  const pick = _exportPicks[name] || { format: 'csv', range: 'all' };   // 默认 CSV + 全部时间
+  _exportAccount = accountId || null;
+  const scope = _exportAccount ? ` · #${_exportAccount}` : '';
+  openModal(`导出数据 · ${exportDatasetText(name)}${scope}`, `
+    <div class="export-form">
+      <label class="field">数据集${exportSelectHtml('export-dataset', EXPORT_DATASETS, name)}</label>
+      <label class="field">格式${exportSelectHtml('export-format', EXPORT_FORMATS, pick.format)}</label>
+      <label class="field">时间范围${exportSelectHtml('export-range', EXPORT_RANGES, pick.range)}</label>
+    </div>
+    <div class="export-preview" id="export-preview" role="status" aria-live="polite">${esc(exportPreviewText(null, pick))}</div>
+    <p class="hint">默认脱敏：令牌 / Cookie / 密码 / 密钥与凭据文件路径不会出现在文件里；未知值导出为空，不写 0；超出上限只保留最新的行。</p>
+    <div class="export-result" id="export-result" role="status" aria-live="polite"></div>
+    <div class="form-foot"><button class="btn" type="button" data-export-act="close">取消</button>
+      <button class="btn primary" type="button" id="export-run" data-export-act="run">${Icon('send', 14)}导出</button></div>`);
+  exportRefreshPreview();
+}
+// 统计将导出的行数：后端 /api/export?preview=1 只回 meta（不生成正文）
+async function exportRefreshPreview() {
+  const box = document.getElementById('export-preview');
+  const pick = exportPickFromDialog();
+  _exportPicks[pick.dataset] = { format: pick.format, range: pick.range };
+  if (box) box.innerHTML = `<span class="spinner"></span><span>${esc(exportPreviewText(null, pick))}</span>`;
+  let preview = null;
+  try {
+    preview = await API.exportPreview(exportParams(pick));
+  } catch (err) {
+    preview = { error: (err && err.message) || '请求异常' };
+  }
+  const live = document.getElementById('export-preview');
+  const now = exportPickFromDialog();
+  // 中途换过选项就丢掉这次结果，免得把 A 的行数写到 B 的弹窗上
+  if (!live || now.dataset !== pick.dataset || now.format !== pick.format || now.range !== pick.range) return preview;
+  live.textContent = exportPreviewText(preview, pick);
+  return preview;
+}
+async function exportRun(btn) {
+  const pick = exportPickFromDialog();
+  const box = document.getElementById('export-result');
+  if (box) box.innerHTML = '';
+  return withLoading(btn, async () => {
+    try {
+      const res = await API.exportData(exportParams(pick));
+      downloadText(res.filename, res.text, res.format === 'json' ? 'application/json;charset=utf-8' : 'text/csv;charset=utf-8');
+      const done = exportOutcome(res, null, pick);
+      if (box) box.innerHTML = `<span class="tag ${done.tone}">${esc(aicText('export_done_tag') || '已导出')}</span><span>${esc(done.text)}</span>`;
+      toast(done.text);
+      return res;
+    } catch (err) {
+      const bad = exportOutcome(null, err, pick);
+      if (box) box.innerHTML = `<span class="tag ${bad.tone}">${esc(aicText('export_failed_tag') || '失败')}</span><span>${esc(bad.text)}</span>`;
+      toast(bad.text, 'err');
+      return null;
+    }
+  });
+}
+// 入口：任何页面上写 data-export-open="数据集"（可选 data-export-account）就是一个导出入口
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', e => {
+    const open = e.target && e.target.closest ? e.target.closest('[data-export-open]') : null;
+    if (open) { exportOpen(open.dataset.exportOpen || 'checkins', Number(open.dataset.exportAccount) || null); return; }
+    const act = e.target && e.target.closest ? e.target.closest('[data-export-act]') : null;
+    if (!act) return;
+    const kind = act.dataset.exportAct;
+    if (kind === 'close') { closeModal(); return; }
+    if (kind === 'run') { exportRun(act); }
+  });
+  document.addEventListener('change', e => {
+    const el = e.target;
+    if (!el || !el.id || !/^export-(dataset|format|range)$/.test(el.id)) return;
+    exportRefreshPreview();
+  });
+}
+
+// ---- 账目自检（2026-12-28）：异常条目里那条「重算」按钮的状态机 ----
+// 重算是幂等的（天然键写入 + 先量差额再决定写不写），所以点了就执行，不弹二次确认；
+// 结果必须写清三种：账已平 / 仍异常（带差额与阈值）/ 失败（带原因），不能只写「已重算」。
+const AUDIT_KIND_NAME = {
+  missing_ledger: '缺流水',
+  diff_over_threshold: '差额超阈',
+  duplicate_ledger: '重复入账',
+  unknown_balance: '未知余额',
+  late_reward_pending: '迟到奖励未回扫',
+};
+const AUDIT_KIND_TONE = {
+  missing_ledger: 'orange', diff_over_threshold: 'orange', duplicate_ledger: 'failed',
+  unknown_balance: 'gray', late_reward_pending: 'orange',
+};
+// 类型名：后端新增的类型用后端给的 title，认不出的走兜底，绝不把 code 丢给用户
+function auditKindText(kind, backendTitle) {
+  if (Object.prototype.hasOwnProperty.call(AUDIT_KIND_NAME, kind)) return AUDIT_KIND_NAME[kind];
+  return backendTitle ? String(backendTitle) : (aicText('audit_kind_unknown') || '未知类型');
+}
+function auditKindTone(kind) {
+  return AUDIT_KIND_TONE[kind] || 'gray';
+}
+// 数字：未知一律「未知」，不写 0（差额、阈值、余额都是这个口径）
+function auditNumberText(value) {
+  if (value === null || value === undefined || value === '') return unknownText();
+  const n = Number(value);
+  if (!Number.isFinite(n)) return unknownText();
+  return String(Math.round(n * 100) / 100);
+}
+const AUDIT_RESULT_TONE = {
+  resolved: 'ok', already_done: 'ok', noop: 'gray',
+  unresolved: 'orange', needs_review: 'orange', unknown: 'orange', error: 'failed',
+};
+// 既接受后端的结果码（resolved / unresolved / error…），也接受界面色值（ok / orange / failed / accent）：
+// 前者按表映射，后者原样放行——否则「成功」会被兜底成 failed（这条用例就是为它写的）
+const AUDIT_TONE_VALUES = ['ok', 'gray', 'orange', 'failed', 'accent'];
+function auditResultTone(result) {
+  const key = String(result || '');
+  if (AUDIT_TONE_VALUES.indexOf(key) >= 0) return key;
+  return Object.prototype.hasOwnProperty.call(AUDIT_RESULT_TONE, key) ? AUDIT_RESULT_TONE[key] : 'failed';
+}
+// 重算结果 → 一句话（成功 / 仍异常 / 失败原因都要说清）
+function auditResultText(res) {
+  const r = res || {};
+  const result = String(r.result || 'unknown');
+  const threshold = auditNumberText(r.threshold);
+  const before = auditNumberText(r.before && r.before.diff);
+  const after = auditNumberText(r.after && r.after.diff);
+  if (result === 'resolved') {
+    const text = r.changed
+      ? (aicText('audit_recalc_resolved', { before, after }) || `已重算：账已平（差额 ${before} → ${after}）`)
+      : (aicText('audit_recalc_resolved_flat', { n: after }) || `已重算：无需改动，账已平（差额 ${after}）`);
+    return { tone: 'ok', text };
+  }
+  if (result === 'already_done') return { tone: 'ok', text: aicText('audit_recalc_already') || '已重算：这天已经平了，重算不改结论' };
+  if (result === 'noop') return { tone: 'gray', text: aicText('audit_recalc_noop') || '已重算：没有需要补的，结论不变' };
+  if (result === 'unresolved') {
+    return { tone: 'orange', text: aicText('audit_recalc_unresolved', { diff: after, threshold })
+      || `仍异常：差额仍为 ${after}（阈值 ${threshold}）` };
+  }
+  if (result === 'needs_review') {
+    return { tone: 'orange', text: aicText('audit_recalc_needs_review', { reason: r.message || '' })
+      || `需要人工确认：${r.message || ''}` };
+  }
+  if (result === 'unknown') {
+    return { tone: 'orange', text: aicText('audit_recalc_unknown', { reason: r.reason || r.message || '' })
+      || `仍未知：${r.reason || r.message || ''}（不写 0）` };
+  }
+  return { tone: 'failed', text: aicText('audit_recalc_failed', { reason: r.reason || r.message || '' })
+    || `重算失败：${r.reason || r.message || ''}` };
+}
+function auditFailureText(err) {
+  const why = (err && err.message) || '请求异常';
+  return { tone: 'failed', text: aicText('audit_recalc_failed', { reason: why }) || `重算失败：${why}` };
+}
+// 结果写进条目里（不是只弹一条会消失的提示）：徽标 + 一句话
+function auditSetResult(node, outcome) {
+  if (!node) return outcome;
+  const one = outcome || {};
+  node.innerHTML = `<span class="tag ${esc(auditResultTone(one.tone || one.result))}">${esc(auditResultLabel(one))}</span>${one.text ? `<span class="cr-audit-msg">${esc(one.text)}</span>` : ''}`;
+  return outcome;
+}
+function auditResultLabel(one) {
+  const key = String((one && (one.tone || one.result)) || '');
+  if (key === 'ok') return aicText('audit_recalc_tag_done') || '已重算';
+  if (key === 'orange' || key === 'unresolved' || key === 'needs_review' || key === 'unknown') return aicText('audit_recalc_tag_open') || '仍异常';
+  if (key === 'failed' || key === 'error') return aicText('audit_recalc_tag_failed') || '失败';
+  if (key === 'accent') return aicText('audit_recalc_tag_running') || '进行中';
+  return aicText('audit_recalc_tag_done') || '已重算';
+}
+// 单条重算：按钮 loading → 结果写进条目（成功 / 仍异常 / 失败原因）；连点只认一次
+async function auditRecalcItem(btn, itemId, resultNode) {
+  if (!btn || !itemId || btn.dataset.busy === '1') return null;
+  btn.dataset.busy = '1';
+  auditSetResult(resultNode, { tone: 'accent', text: aicText('audit_recalc_running') || '正在重算…' });
+  try {
+    const res = await withLoading(btn, () => API.auditRecalc(itemId));
+    auditSetResult(resultNode, auditResultText(res));
+    return res;
+  } catch (err) {
+    auditSetResult(resultNode, auditFailureText(err));
+    return null;
+  } finally {
+    delete btn.dataset.busy;
+  }
+}
+
+

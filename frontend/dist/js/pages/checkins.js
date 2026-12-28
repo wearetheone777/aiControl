@@ -376,7 +376,8 @@ function ckToolbar(board, shown) {
         <button type="button" class="btn sm${_ckGroup === 'state' ? ' active' : ''}" data-ck-act="group" data-arg="state">按状态</button>
       </span>
     </div>
-    <div class="ck-filter-summary">筛选结果：${shown.length} 个账号 · 成功 ${succ} · 未成功 ${fail} · 得分 ${ckSigned(gained)}</div>
+    <div class="ck-filter-summary">筛选结果：${shown.length} 个账号 · 成功 ${succ} · 未成功 ${fail} · 得分 ${ckSigned(gained)}
+      <span class="ck-export"><button type="button" class="btn sm ghost" data-export-open="checkins" title="按数据集 / 格式 / 时间范围导出（默认脱敏）">${Icon('send', 13)}导出</button></span></div>
   </div>`;
 }
 
