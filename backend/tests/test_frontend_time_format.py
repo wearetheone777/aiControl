@@ -198,22 +198,67 @@ def test_threshold_table(tmp_path):
 
 
 def test_last_auth_never_says_zero_days_ago(tmp_path):
-    """真实 bug 回归：账号页「最后成功鉴权」不能在刚鉴权过时写「0 天前」"""
+    """真实 bug 回归：账号页「最后成功鉴权」不能在刚鉴权过时写「0 天前」
+
+    2026-12-28 修正本条断言（旧断言与口径冲突 + 依赖真机时钟）：
+      ① 口径是「同一天且 diff < 6 小时 → N 小时前」，3 小时前就应当是「3 小时前」；
+         「今天 HH:mm」是同日超过 6 小时那一档，旧断言「今天 12:00」把 3 小时前错按到了那一档。
+      ② credLastAuthHtml 内部调 fmtRel 时没传 now，读的是真机 Date.now()，而本文件把 NOW
+         钉在 2026-12-28 15:00 构造 12:00：07:16 跑（12:00 在未来→未来档「今天 12:00」）10 passed，
+         13:21 跑（12:00 在 1 小时前→「1 小时前」）就红。同一份代码两种结果，是断言没钉时钟。
+    所以这里先把 Date.now 钉到 NOW，再按口径断言。
+    """
     out = run_node(tmp_path, "(() => {" + NOW_JS + r"""
+      Date.now = () => NOW;                       // 控件内部 fmtRel 读 Date.now：先钉住时钟再断言
       const cw = { account_id: 1, last_auth_ok_at: new Date(NOW - 3 * 3600 * 1000).toISOString(),
                    days_since_auth_ok: 0, days_since_auth_ok_anchor: 'auth_ok' };
       const iso = new Date(NOW - 3 * 3600 * 1000).toISOString();
       return {
+        fixture: fmtDT(new Date(NOW - 3 * 3600 * 1000)),
         html: credLastAuthHtml(cw),
         nanDays: credLastAuthHtml({ account_id: 1, last_auth_ok_at: iso, days_since_auth_ok: NaN }),
         none: credLastAuthHtml(null),
       };
     })()""", load="i18n.js,labels.js,ui.js,pages/accounts.js")
+    assert out["fixture"] == "2026-12-28 12:00", out     # 前提：3 小时前确实是同日 12:00
     assert "0 天前" not in out["html"], out
-    assert "今天 12:00" in out["html"], out
+    assert "3 小时前" in out["html"], out                # 同日 < 6 小时 → 「N 小时前」
+    assert "今天 12:00" not in out["html"], out          # 同日 > 6 小时才用「今天 HH:mm」，不能提前用
+    assert 'title="2026-12-28 12:00"' in out["html"], out  # 悬停仍给确切时刻
     assert "NaN" not in out["nanDays"], out
     assert "0" not in out["none"], out
     assert out["none"] == "未知", out
+
+
+def test_last_auth_same_day_three_tiers(tmp_path):
+    """回归守卫：同一天的三档（<1 分钟 / <6 小时 / >6 小时）都走真实控件，且任何一档都不许出现「0 天前」。
+
+    同一个 12:00 的凭据，把时钟钉到 12:00:30 / 15:00 / 19:00：
+    只认真机时钟、或把同日一律说成「今天 HH:mm」、或按 24 小时整数舍入成「0 天前」的实现，
+    都会让这里的三档不再分别是「刚刚 / 3 小时前 / 今天 12:00」而变红。
+    """
+    out = run_node(tmp_path, r"""
+      (() => {
+        const cw = { account_id: 1, last_auth_ok_at: new Date(2026, 11, 28, 12, 0, 0).toISOString() };
+        const at = (y, mo, d, h, mi, s) => {
+          Date.now = () => new Date(y, mo, d, h, mi, s).getTime();
+          return credLastAuthHtml(cw);
+        };
+        return {
+          fresh: at(2026, 11, 28, 12, 0, 30),    // 30 秒前
+          hours: at(2026, 11, 28, 15, 0, 0),     // 3 小时前（同日 < 6 小时）
+          clock: at(2026, 11, 28, 19, 0, 0),     // 7 小时前（同日 > 6 小时）
+        };
+      })()
+    """, load="i18n.js,labels.js,ui.js,pages/accounts.js")
+    assert "刚刚" in out["fresh"], out
+    assert "3 小时前" in out["hours"], out
+    assert "今天 12:00" in out["clock"], out
+    assert len({out["fresh"], out["hours"], out["clock"]}) == 3, out   # 三档必须真的不同
+    for k, v in out.items():
+        assert 'title="2026-12-28 12:00"' in v, (k, v)                 # 每档都保留确切时刻
+        for bad in ("0 天前", "0 小时前", "0 分钟前"):
+            assert bad not in v, (k, bad, v)
 
 
 def test_mutation_wrong_threshold_turns_red(tmp_path):
