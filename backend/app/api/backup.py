@@ -1,7 +1,7 @@
 """备份 API：导出口令加密的备份文件、导入前先看内容、导入还原。"""
 from __future__ import annotations
 
-from ..services import backup_service
+from ..services import backup_drill, backup_service
 from ..web import ApiError, endpoint
 
 
@@ -103,6 +103,31 @@ def auto_backups(request, body: dict):
                                  "max_mb": current["max_mb"],
                                  "dir": str(current["folder"]),
                                  "time": st.get("auto_backup_time") or ""}}
+
+
+@endpoint("/api/backup/drill", methods=("GET", "POST"), admin=True)
+def drill_backup(request, body: dict):
+    """只读演练：校验备份 manifest（行数 / sha256）+ 在临时库里真还原一遍并对账，不碰生产库。
+
+    GET  /api/backup/drill?file=auto-....json           backups/ 下的文件名（本机密钥备份）
+    POST /api/backup/drill {"file": "...", "passphrase": "..."}   口令备份走这里
+
+    只接受 backups/ 目录下的**文件名**，不接路径（接口不能变成「读服务器任意文件」的探针）。
+    返回 data.conclusion = ok / inconsistent / error，data.differences 是逐条差异清单，
+    data.markdown 是同一份结论的 Markdown；全程不含任何凭据字段（凭据只报可解条数）。
+    """
+    if request.method == "POST":
+        name = str(body.get("file") or "")
+        passphrase = str(body.get("passphrase") or "")
+    else:
+        name = str(request.query_params.get("file") or "")
+        passphrase = ""
+    try:
+        report = backup_drill.run_drill(name, passphrase, restrict_to_backups=True)
+    except backup_service.BackupError as e:      # DrillError 也继承它：文件不对 / 口令不对都是 422
+        raise _error(e) from None
+    report["markdown"] = backup_drill.render_markdown(report)
+    return {"ok": True, "message": report["message"], "data": report}
 
 
 @endpoint("/api/backup/auto/restore", methods=("POST",), admin=True)
