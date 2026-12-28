@@ -193,6 +193,8 @@ const API = {
   expiryBoard: () => API.get('/api/credits/expiry-board'),
   // 账号健康总览（只读聚合）：每账号一行，sort=severity|name|last_auth|platform，days 默认 7
   healthAccounts: (params = {}) => API.get('/api/health/accounts' + csvQuery(params)),
+  // 一键体检报告（只读聚合）：六类现状 + 与命令行同一份 Markdown，days=1..30（面板给 7 / 14 / 30）
+  healthReport: (params = {}) => API.get('/api/health/report' + csvQuery(params)),
   // 把 WorkBuddy 逐包「平台奖励积分」的精确到期时刻 + 来源标签同步进 point_expiries
   expirySync: accountId => API.post('/api/credits/expiry-sync' + csvQuery({ account_id: accountId })),
   // 余额趋势：accountId 传空是全部账号合计，days 是 7 / 14 / 30

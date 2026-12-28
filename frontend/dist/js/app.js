@@ -1,6 +1,7 @@
 // 应用入口：路由、渲染、事件委托
 const PAGES = {
   dashboard: ['总览', '今日签到与积分全景', pageDashboard, true],
+  report: ['体检报告', '一键体检：凭据 / 签到 / 账目 / 到期 / 作业 / 通知六类现状，可复制成 Markdown', pageHealthReport],
   checkins: ['每日签到', '每天每个账号的签到状态、积分、通道与失败原因', pageCheckins, true],
   accounts: ['账号详情', '每个 AI 账号的签到与积分情况', pageAccounts],
   health: ['账号健康', '每个账号一行：凭据状态、最后成功鉴权、近 7 天签到成功率与最近余额', pageHealth],
@@ -372,6 +373,11 @@ const ACT = {
   'health-sort': el => { healthSetSort(el.dataset.arg); return render('health'); },
   'health-refresh': () => { hlthRefresh(); return render('health'); },
   'health-open': el => healthOpen(el.dataset.id),
+  // 体检报告：切窗口（窗口变了就重新聚合）/ 切视图（用同一份结果，不重取）/ 重新体检 / 复制 Markdown
+  'rpt-days': el => { rptSetDays(el.dataset.arg); return render(current); },
+  'rpt-view': el => { rptSetView(el.dataset.arg); return render(current); },
+  'rpt-refresh': el => withLoading(el, async () => { rptRefresh(); await render(current); }),
+  'rpt-copy': el => withLoading(el, () => rptCopyReport()),
   logs: el => openTaskLogs(+el.dataset.id),
   // 账号详情里的余额趋势切换 7 / 14 / 30 天
   'trend-days': el => {
