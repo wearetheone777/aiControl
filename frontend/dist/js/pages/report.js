@@ -117,6 +117,12 @@ const RPT_STAT_ZH = {
   failure_count: '上次失败', partial_count: '部分成功', never_run: '还没跑过',
   channels: '通知渠道', undelivered: '未送达',
 };
+// 同一个 key 在不同节里含义不同：total 在凭据里是账号数、在作业里是作业数、在通知里是通知条数。
+// 节内覆盖优先，认不出的节仍用通用名（不把 key 直接显示给用户）
+const RPT_STAT_SCOPE = {
+  jobs: { total: ['rpt_stat_jobs_total', '作业总数'] },
+  notify: { total: ['rpt_stat_notify_total', '通知条数'] },
+};
 // 比率（后端给 0..1 的小数）与积分：nil 一律「未知」——这是本次最要紧的一条口径
 const RPT_STAT_PCT = { success_rate: true };
 const RPT_STAT_POINTS = { points: true, estimated_points: true };
@@ -135,10 +141,12 @@ function rptStatValue(key, value) {
   return { text: fmtGroup(n, unknownText()), known: true };
 }
 
-function rptStatsHtml(stats) {
+function rptStatsHtml(sectionKey, stats) {
   const src = stats || {};
-  const chips = Object.keys(src).filter(key => RPT_STAT_LABELS[key]).map(key => {
-    const label = aicText(RPT_STAT_LABELS[key]) || RPT_STAT_ZH[key];
+  const scoped = RPT_STAT_SCOPE[String(sectionKey || '')] || {};
+  const chips = Object.keys(src).filter(key => scoped[key] || RPT_STAT_LABELS[key]).map(key => {
+    const own = scoped[key];
+    const label = own ? (aicText(own[0]) || own[1]) : (aicText(RPT_STAT_LABELS[key]) || RPT_STAT_ZH[key]);
     if (!label) return '';                       // 词条没登记：这项不显示，也不退化成原始 key
     const value = rptStatValue(key, src[key]);
     return '<span class="rpt-stat" data-stat="' + esc(key) + '" data-known="' + (value.known ? '1' : '0') + '">'
@@ -184,7 +192,7 @@ function rptSectionHtml(section, index) {
     + '<b class="rpt-sec-label">' + esc(label) + '</b>'
     + rptStatusTag(sec.status) + countChip
     + '<span class="rpt-sec-conclusion">' + esc(rptMask(String(sec.conclusion || ''))) + '</span></summary>'
-    + '<div class="rpt-sec-b">' + rptStatsHtml(sec.stats) + top + items + '</div></details>';
+    + '<div class="rpt-sec-b">' + rptStatsHtml(key, sec.stats) + top + items + '</div></details>';
 }
 
 function rptHeadline(report) {

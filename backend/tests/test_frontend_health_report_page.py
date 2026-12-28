@@ -12,7 +12,8 @@
   ⑥ 未知与无样本如实显示（「未知」/「无样本」），整页不出现 0%；
   ⑦ 未知 i18n code / 未知状态码一律走兜底，新增文案中英齐全。
 
-另加一条安全用例（⑧）：渲染里不出现像令牌的长串与凭据文件路径。
+另加两条：⑧ 渲染里不出现像令牌的长串与凭据文件路径；⑨ 同一个 key 在不同节含义不同（total 在凭据里是账号数、
+在作业里是作业数、在通知里是通知条数），数字格不能张冠李戴。
 
 反向验证：把 ⑥ 的「拿不到就当未知」改成「拿不到按 0 算」，⑥ 必须随之变红。
 
@@ -417,3 +418,28 @@ def test_token_and_credential_path_are_masked(tmp_path):
     assert TOKEN not in out["tail"] and "***" in out["tail"]
     assert "credentials.json" not in out["path"] and "***" in out["path"]
     assert out["plain"] == "主号（WorkBuddy）：鉴权失败"
+
+
+# ================================================================ ⑨ 同一个 key 在不同节含义不同
+@needs_node
+def test_same_stat_key_means_different_things_per_section(tmp_path):
+    out = run_node(tmp_path, STUB + r"""
+      const page = await pageHealthReport();
+      const html = page.html;
+      const cut = key => {
+        const i = html.indexOf('data-role="rpt-section" data-key="' + key + '"');
+        if (i < 0) return '';
+        const rest = html.slice(i);
+        return rest.slice(0, rest.indexOf('</details>')).replace(/<[^>]+>/g, ' ');
+      };
+      const { t } = window.AIC_I18N_CORE;
+      return { jobs: cut('jobs'), notify: cut('notify'), credential: cut('credential'),
+               jobsEn: t('作业总数'), notifyEn: t('通知条数') };
+    """, FIXTURE)
+    # 作业节的 total 是作业数，不能写成「账号总数」
+    assert "作业总数" in out["jobs"] and "账号总数" not in out["jobs"], out["jobs"]
+    # 通知节的 total 是通知条数
+    assert "通知条数" in out["notify"] and "账号总数" not in out["notify"], out["notify"]
+    # 凭据节的 total 才是账号总数
+    assert "账号总数" in out["credential"]
+    assert out["jobsEn"] == "Jobs" and out["notifyEn"] == "Notifications"

@@ -483,6 +483,8 @@
     rpt_stat_failures: '上次失败',
     rpt_stat_partial: '部分成功',
     rpt_stat_never_run: '还没跑过',
+    rpt_stat_jobs_total: '作业总数',
+    rpt_stat_notify_total: '通知条数',
     rpt_stat_channels: '通知渠道',
     rpt_stat_undelivered: '未送达',
   };

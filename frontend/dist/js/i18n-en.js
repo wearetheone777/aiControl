@@ -4663,7 +4663,8 @@ window.AIC_I18N_EN = {
     "估算积分": "Estimated points",
     "无到期数据账号": "Accounts without expiry data",
     "上次失败": "Last failures",
-    "还没跑过": "Not run yet"
+    "还没跑过": "Not run yet",
+    "通知条数": "Notifications"
   },
   "pattern": [
     ["^窗口 (.+?) → (.+?) · 已知 (.+?) 天 · 未知 (.+?) 天$","$1 → $2 · $3 known day(s) · $4 unknown"],
