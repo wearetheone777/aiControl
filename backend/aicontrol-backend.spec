@@ -22,6 +22,8 @@ a = Analysis(
         "app.api.accounts", "app.api.actions", "app.api.backup", "app.api.checkins", "app.api.dashboard",
         "app.api.host", "app.api.inbound", "app.api.login", "app.api.lottery", "app.api.notify", "app.api.platforms",
         "app.api.tasks",
+        # 数据导出（CSV / JSON）：签到记录 / 积分流水 / 到期记录 / 账号清单，默认脱敏
+        "app.services.data_export", "app.api.export",
         "app.api.proxies", "app.api.sync",
         "app.adapters.mock", "app.adapters.registry",
         # 真实签到适配器：工厂按平台名查表构造，静态分析看不到，显式列出防漏

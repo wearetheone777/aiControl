@@ -1,0 +1,41 @@
+"""数据导出 API（只读）：GET /api/export?dataset=&format=&start=&end=&account_id=&limit=。
+
+把签到记录 / 积分流水 / 到期记录 / 账号清单导成 CSV 或 JSON，默认脱敏（令牌、Cookie、密码、密钥、
+完整 auth 文件路径不出现在内容里；账号只给来源类型）。是否被行数上限截断放在响应头，JSON 里另带 meta。
+"""
+from __future__ import annotations
+
+from starlette.responses import Response
+
+from ..services import data_export
+from ..web import ApiError, endpoint, query_int
+
+
+def _flag(value: bool) -> str:
+    return "1" if value else "0"
+
+
+@endpoint("/api/export")
+def export_data(request, body: dict):
+    params = request.query_params
+    dataset = (params.get("dataset") or "").strip().lower()
+    if not dataset:
+        raise ApiError(422, f"dataset 必填，可选：{' / '.join(data_export.DATASETS)}")
+    fmt = (params.get("format") or "csv").strip().lower()
+    try:
+        out = data_export.build(dataset, fmt, start=params.get("start"), end=params.get("end"),
+                                account_id=query_int(request, "account_id"),
+                                limit=query_int(request, "limit"))
+    except data_export.ExportError as e:
+        raise ApiError(422, str(e)) from None
+    meta = out["meta"]
+    headers = {
+        "Content-Disposition": f'attachment; filename="{out["filename"]}"',
+        # 截断 / 行数信息放响应头：面板不解析正文也能提示「这次只导出了最近 N 行」
+        "X-Export-Dataset": meta["dataset"],
+        "X-Export-Format": meta["format"],
+        "X-Export-Rows": str(meta["rows"]),
+        "X-Export-Limit": str(meta["limit"]),
+        "X-Export-Truncated": _flag(meta["truncated"]),
+    }
+    return Response(out["text"], media_type=out["media_type"], headers=headers)
