@@ -43,7 +43,9 @@ def dashboard(request, body: dict):
         "today": {
             "success": sum(1 for r in recs if r["result"] == "ok"),
             "already": sum(1 for r in recs if r["result"] == "already"),
-            "failed": sum(1 for r in recs if r["result"] in cs.PROBLEM_RESULTS),
+            # 平台没有这个动作（no_entry，例如 unimplemented / 根本没有签到接口）不是「今天没签成」：
+            # 与签到页的「无活动」同口径地不进失败，否则首页失败数会凭空虚高（2026-12-28 校对口径时发现）
+            "failed": sum(1 for r in recs if r["result"] in cs.PROBLEM_RESULTS and r["result"] != "no_entry"),
             "gained_points": sum(r["gained_points"] for r in recs),
             "ledger_points": int(today_points),
         },

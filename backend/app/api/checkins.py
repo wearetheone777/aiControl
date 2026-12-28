@@ -6,7 +6,6 @@ import threading
 import time
 
 from .. import db
-from ..adapters.base import OK_RESULTS
 from ..serialize import checkin as checkin_json, ledger as ledger_json
 from ..services import checkin_retry
 from ..services import checkin_service as cs
@@ -18,12 +17,16 @@ from ..services import auth
 from ..services import audit_items
 from ..services import checkin_board
 from ..services import checkin_history as checkin_history_service
+from ..services import checkin_quality
 from ..services import export_service
 from ..services import result_state
 from ..services import runlog
 from ..web import ApiError, endpoint, query_int, query_limit, query_offset, request_owner
 
 MAX_STREAM_IDS = 200           # 批量签到一次最多选多少个账号
+# 批量结果里的「成功」只认这两个：adapters.base.OK_RESULTS 还含 inactive（平台本期没有签到活动），
+# 那是「已了结」不是「签上了」——直接拿它数成功，会把「没有签到活动」的账号报成签到成功。
+SUCCESS_RESULTS = ("ok", "already")
 EXPIRE_CHECK_INTERVAL = 60.0   # 过期检查（可能发通知）的两次触发最短间隔（秒）
 _expire_lock = threading.Lock()
 _expire_last = 0.0             # 上次触发时刻（time.monotonic）；0 表示还没触发过
@@ -90,6 +93,54 @@ def checkin_history(request, body: dict):
     return out
 
 
+def _batch_counts(results: list[dict]) -> dict:
+    """批量签到结果分类计数：成功只算 ok / already，无活动与失败分开数。
+
+    为什么要和 adapters.base.OK_RESULTS 区分开（2026-12-28 校对 checkin_records 字段时发现）：
+    OK_RESULTS 里还有 inactive（平台本期没有签到活动），用它数「成功」会让「签到完成：成功 N/M」
+    把没有签到活动的账号算成签上了，与签到页「成功 / 已签 / 无活动 / 未成功」的五态互相矛盾。
+    无活动既不是成功也不是失败，按签到页同口径单列，别让统计口径漂移。
+    """
+    counts = {"success": 0, "already": 0, "no_activity": 0, "failed": 0}
+    for item in results:
+        result = str(item.get("result") or "")
+        if result == "ok":
+            counts["success"] += 1
+        elif result == "already":
+            counts["already"] += 1
+        elif result in checkin_board.NO_ACTIVITY_RESULTS:
+            counts["no_activity"] += 1
+        else:
+            counts["failed"] += 1
+    return counts
+
+
+def _batch_message(counts: dict, total: int) -> str:
+    """一句结论：成功 N/M，后面只在真有时补「已签 / 无活动 / 失败」。"""
+    message = f"签到完成：成功{counts['success']}/{total}"
+    extra = [piece for piece, value in ((f"已签 {counts['already']}", counts["already"]),
+                                        (f"无活动 {counts['no_activity']}", counts["no_activity"]),
+                                        (f"失败 {counts['failed']}", counts["failed"])) if value]
+    return f"{message}（{' · '.join(extra)}）" if extra else message
+
+
+@endpoint("/api/checkins/quality")
+def checkins_quality(request, body: dict):
+    """签到质量报表：?days=7（1–30，超过 30 截断并在 notes 里说明）&platform=&group_by=account。
+
+    按平台聚合近 N 天的成功率（成功+已领取 / 可判定结果的记录）、失败分类分布
+    （临时 / 终态 / 需重登 / 未知）、平均耗时与 P95、重试占比，并与紧邻的上一周期对比差值。
+    样本为 0 时比率一律 null + no_data=true（不写 0%）；无活动与未知值不计入分母。
+    """
+    days = query_int(request, "days")
+    platform = (request.query_params.get("platform") or "").strip() or None
+    group_by = (request.query_params.get("group_by") or "").strip() or None
+    try:
+        return checkin_quality.report(days=days, platform=platform, group_by=group_by)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+
+
 @endpoint("/api/checkins/run", methods=("POST",))
 def run_checkins(request, body: dict):
     account_id = query_int(request, "account_id")
@@ -106,8 +157,9 @@ def run_checkins(request, body: dict):
             results.append({"account_id": account_id, "alias": row["alias"] if row else "",
                             "platform": row["platform"] if row else "", "result": "failed",
                             "message": runlog.redact(f"{type(e).__name__}: {e}")})
-    ok = sum(1 for r in results if r.get("result") in OK_RESULTS)
-    return {"ok": ok > 0, "message": f"签到完成：成功{ok}/{len(results)}", "data": results}
+    counts = _batch_counts(results)
+    return {"ok": counts["success"] > 0, "message": _batch_message(counts, len(results)),
+            "data": results, **counts}
 
 
 def _sse(event: dict) -> str:
@@ -140,7 +192,7 @@ def _stream_events(queue: list[dict], owner_id: int | None, write_owner: int | N
                 r = scoped(lambda: cs.run_checkin(item["id"], wait_budget=budget))
                 state = result_state.describe(r.get("result"), r.get("code", ""), r.get("retry_after", 0),
                                               checkin_after=r.get("checkin_after"))
-                result = {"ok": r.get("result") in OK_RESULTS, "result": r.get("result"),
+                result = {"ok": r.get("result") in SUCCESS_RESULTS, "result": r.get("result"),
                           "gained_points": r.get("gained_points", 0), "message": r.get("message", ""),
                           "state": state["state"], "state_kind": state["kind"], "state_text": state["text"],
                           "retry_at": state["retry_at"]}

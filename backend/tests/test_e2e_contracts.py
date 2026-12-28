@@ -218,7 +218,8 @@ def test_deleted_account_today_ledger_counted_consistently(client):
     assert by_platform["total"]["gained"] == trend["points"][-1]["gained"] == daily["summary"]["ledger_points"]
 
 
-@pytest.mark.xfail(strict=True, reason="发现但未修：no_entry 在 dashboard 计入 failed，在 daily 归 no_activity")
+# 2026-12-28 修好（原为 strict xfail「发现但未修：no_entry 在 dashboard 计入 failed，在 daily 归 no_activity」）：
+# dashboard 今日失败不再把 no_entry 算进去，与签到页「无活动」同口径，本用例转成普通回归。
 def test_dashboard_and_daily_failed_counts_agree_for_no_entry(client):
     today = config.today().isoformat()
     aid = _add_account(alias="无入口号")

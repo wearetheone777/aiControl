@@ -44,6 +44,8 @@ a = Analysis(
         # 签到失败的退避重试策略（checkin_service 顶层导入；集中次数上限 / 间隔 / 分级）
         "app.services.checkin_retry",
         "app.services.checkin_board", "app.services.checkin_history",
+        # 签到质量报表（api.checkins 的 /api/checkins/quality 调用）：近 N 天分平台成功率 / 失败分类 / 耗时 / 重试
+        "app.services.checkin_quality",
         "app.services.custom_service", "app.services.backup_service", "app.services.proxy_service",
         # F02 补 本地抓包代理（MITM）与它的接口：按需由面板调用
         "app.services.capture_proxy", "app.api.capture",
