@@ -330,7 +330,6 @@ BACKEND_ORIGIN = {
     "演练：只列出不续期": "services/credential_service.py",
     "该在什么时候把积分用掉": "services/credit_service.py",
     "累计口径，不入账": "adapters/doubao.py",
-    "无到期字段": "adapters/qwenwork.py",
     "积分到期同步": "services/runner.py",
     "签到目标": "services/custom_service.py",
     "面板里配置的自定义平台": "services/custom_service.py",

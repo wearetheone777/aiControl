@@ -1230,6 +1230,71 @@ def read_qwenwork(root: Path, edition: str | None = None) -> dict:
     return cred
 
 
+# ---- 千问办公：magpie plugin-auth.json 里的登录态（只读）
+def qwenwork_magpie_keys() -> list[str]:
+    """magpie plugin-auth.json 里的千问办公条目（qwenwork / qwenwork#xxxxxx）；文件不在时返回空。"""
+    try:
+        data = _read_json(_magpie_auth_path())
+    except LocalImportError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    return sorted(k for k in data if k == "qwenwork" or k.startswith("qwenwork#"))
+
+
+def read_qwenwork_magpie(key: str | None = None, *, uid: str = "", email: str = "") -> dict:
+    """只读：把 magpie 的千问办公登录态（deviceToken）转成适配器凭据。
+
+    **只读、不回写、不刷新**：千问的 /api/v1/deviceToken/refresh 是一次性轮换，magpie 在 401 时
+    会调它并落盘换出来的新令牌；aiControl 若也去刷一次，两边先刷的那份立刻被对方作废，等于互相
+    踢下线。所以这里只取 magpie 已经续好的那份（它刷完 aiControl 跟着用就行）。
+
+    key 缺省时按 uid / email 匹配唯一一条；两样都没给、或匹配不到、或多条命中都返回空 dict——
+    宁可判「读不到」，也不能猜成别的账号（deviceToken 就是账号全权）。
+    """
+    data = _read_json(_magpie_auth_path())
+    if not isinstance(data, dict):
+        return {}
+    candidates = [k for k in data if k == "qwenwork" or k.startswith("qwenwork#")]
+    if key:
+        chosen = key if isinstance(data.get(key), dict) else ""
+    else:
+        uid, email = str(uid or "").strip(), str(email or "").strip().lower()
+        if not uid and not email:
+            return {}
+        hits = []
+        for name in candidates:
+            entry = data.get(name)
+            if not isinstance(entry, dict):
+                continue
+            entry_uid = str(entry.get("uid") or "").strip()
+            entry_email = str(entry.get("email") or "").strip().lower()
+            same = (uid and entry_uid and uid == entry_uid) or (email and entry_email and email == entry_email)
+            if same:
+                hits.append(name)
+        chosen = hits[0] if len(hits) == 1 else ""
+    if not chosen:
+        return {}
+    entry = data.get(chosen)
+    if not isinstance(entry, dict):
+        return {}
+    token = str(entry.get("deviceToken") or entry.get("access") or "").strip()
+    if not token:
+        return {}
+    cred = {"token": token, "edition": "cn", "magpie_key": chosen, "source": f"magpie:{chosen}"}
+    if entry.get("uid"):
+        cred["uid"] = str(entry["uid"])
+    if entry.get("email"):
+        cred["email"] = str(entry["email"])
+    if entry.get("name"):
+        cred["username"] = str(entry["name"])
+    if entry.get("accountId"):
+        cred["accountId"] = str(entry["accountId"])
+        
+    cred["_label"] = f"千问办公（magpie {entry.get('name') or chosen}）"
+    return cred
+
+
 # ---------------------------------------------------------------- 商汤小浣熊（桌面客户端）
 _RACCOON_DESKTOP_AUTH = (".office-raccoon", "agent", "config", "auth.json")
 

@@ -145,10 +145,17 @@ def test_missing_quota_or_all_null_is_failed():
     assert qw(fake).balance().result == "no_session"
 
 
-def test_balance_points_detail_marks_no_expiry_field():
-    fake = Fake({CTX: [(200, ctx())]})
+def test_balance_points_detail_reports_wallet_expiry():
+    """分池接口（/api/v1/adapter/user/wallets）给了到期时间：不再写死「无到期字段」。"""
+    payload = {"code": "ok", "data": {
+        "monthly_credits": {"total_balance": 104.0},
+        "active_wallets": {"total": 2, "page_size": 20, "page_number": 1, "wallets": [
+            {"balance": 94.3085, "valid_to": "2027-01-20T21:26:24.835+08:00"},
+            {"balance": 9.6708, "valid_to": "2027-01-19T01:32:40.685+08:00"}]}}}
+    fake = Fake({CTX: [(200, ctx())], ("GET", "/api/v1/adapter/user/wallets"): [(200, payload)]})
     out = qw(fake).points_detail()
-    assert out["ok"] is True and out["expiry_note"] == "无到期字段"
+    assert out["ok"] is True and "无到期字段" not in out["expiry_note"]
+    assert out["expiries"][0] == {"expire_at": "2027-01-19", "points": 10, "label": "积分批次到期"}
 
 
 def test_checkin_is_unsupported_and_sends_nothing():
