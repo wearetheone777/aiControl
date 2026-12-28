@@ -136,6 +136,19 @@ def test_three_consecutive_failures_raise_attention(client, monkeypatch):
     assert [other for other in jobs.values() if other["needs_attention"]] == [job]
 
 
+def test_failure_text_also_reports_wait_lines():
+    """补跑次数用完的失败只剩 WAIT 行：不给原因的话面板只有「连续失败 N 次」，还得人工翻日志。"""
+    log = """[08:25:00] 开始任务: 小浣熊每日任务
+[08:25:47] [OK] 账号/平台 任务·每日积分: 已领取
+[08:28:11] [WAIT] 账号/平台 任务·新人任务: 新人任务已完成 4/5；未完成：30 日内首次付费，需平台业务条件（补跑不会变）（码 unfinished）
+"""
+    text = job_overview._failure_text(log)
+    assert text and "[WAIT]" in text, text          # 摘要带行首时间戳，按包含判
+    assert "新人任务已完成 4/5" in text and "需平台业务条件" in text
+    # 全成功的运行没有失败原因（不编一个出来）
+    assert job_overview._failure_text("[08:00:00] [OK] 账号/平台 任务: 完成\n") is None
+
+
 # ⑤ 作业清单与调度注册集合一致：面板 / 总览 / 调度器三者同集合，内部一次性触发不外漏
 def test_job_list_matches_scheduler_registry(client):
     task = make_task(client)

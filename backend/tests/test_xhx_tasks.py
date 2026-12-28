@@ -1210,3 +1210,85 @@ def test_xhx_tasks_transient_desktop_failure_is_retryable(monkeypatch):
     assert item.get("retry_after") == 900
     row = db.one("SELECT * FROM xhx_task_records WHERE account_id = ? AND task_key = 'daily_points'", (aid,))
     assert row["status"] == "failed"
+
+
+# ------------------------------------------------------------------ 失败分层：需平台业务条件 vs 真失败
+def test_newcomer_partial_stays_manual_not_failed(monkeypatch):
+    """新人任务 4/5（未完成：30 日内首次付费）→ manual：不算失败、不重试，平台原文照带。"""
+    today = freeze_today(monkeypatch)
+    route_all(monkeypatch, full_fake(today, complete=False))
+    aid = add()
+    items = {i["target"]: i for i in xhx_tasks.run_account(aid, {"tasks": ["newcomer_tasks"]}, force=True)}
+    item = items["newcomer_tasks"]
+    assert item["result"] == "manual" and item["code"] == "unfinished", item
+    assert "已完成 4/5" in item["message"] and "30 日内首次付费" in item["message"]
+    row = db.one("SELECT * FROM xhx_task_records WHERE account_id = ? AND task_key = 'newcomer_tasks'", (aid,))
+    assert row["status"] == "manual"
+
+
+def test_manual_result_is_not_retryable():
+    from app.adapters import base
+    # 老口径：同一件事被记成 failed，于是补跑阶梯连排 4 次、每次 1 秒空转（2026-12-28 面板「连续失败 4 次」）
+    assert base.retryable("failed", "unfinished") is True
+    # 需平台业务条件：补跑阶梯一次都不该再排
+    assert base.retryable("manual", "unfinished") is False
+    # 真失败仍然可重试，别顺手把瞬时失败也堵死
+    assert base.retryable("failed", "desktop_required") is True
+
+
+def test_task_with_only_manual_item_is_partial_and_not_retried(monkeypatch):
+    """任务里只剩需平台条件的项：结论 partial、不排补跑、不告警，日志写明分层与耗时。"""
+    from app import seed
+    from app.services import task_service
+    add(alias="需平台条件号")
+    task_id = seed.ensure_xhx_daily_task()[0]
+
+    def fake_run(account_id, opts=None, *, force=False):
+        return [xhx_tasks._item("newcomer_tasks", "manual", "新人任务已完成 4/5；未完成：30 日内首次付费",
+                                code="unfinished")]
+
+    monkeypatch.setattr(xhx_tasks, "run_account", fake_run)
+    alerts = []
+    monkeypatch.setattr(task_service.notifier, "failed_event", lambda *a, **kw: alerts.append(a))
+    out = task_service.run_task(task_id, kind="schedule")
+    # 返回体保持既有键集（对外契约不动）：manual 的条数只出现在日志摘要里
+    assert (out["status"], out["ok"], out["failed"]) == ("partial", 0, 0), out
+    assert out["retry_at"] is None and out["pending"] == 0, out
+    assert alerts == []
+    log = out["log"]
+    assert "[MANUAL]" in log and "需平台业务条件" in log, log
+    assert "[FAIL]" not in log
+    assert "需平台条件 1 项" in log
+    row = db.one("SELECT retry_at, retry_step FROM tasks WHERE id = ?", (task_id,))
+    assert row["retry_at"] is None and int(row["retry_step"] or 0) == 0
+    unit = out["results"][0]
+    assert unit["failure"] == {"kind": "manual", "label": task_service.LAYER_TEXT["manual"],
+                               "code": "unfinished", "retryable": False}
+    assert isinstance(unit["elapsed_ms"], int) and unit["elapsed_ms"] >= 0
+
+
+def test_failed_item_logs_layer_code_and_duration(monkeypatch):
+    """真失败仍要能看出层级：日志行带「分类 + 结果码 + 耗时」，unit 落 failure 字段。"""
+    from app import seed
+    from app.services import task_service
+    add(alias="客户端没起来号")
+    task_id = seed.ensure_xhx_daily_task()[0]
+
+    def fake_run(account_id, opts=None, *, force=False):
+        return [xhx_tasks._item("community_daily", "failed", "自动经桌面客户端打卡失败：没找到商汤小浣熊桌面客户端",
+                                code="desktop_required")]
+
+    monkeypatch.setattr(xhx_tasks, "run_account", fake_run)
+    monkeypatch.setattr(task_service.notifier, "failed_event", lambda *a, **kw: {})
+    out = task_service.run_task(task_id, kind="schedule")
+    assert out["status"] == "failed" and out["failed"] == 1
+    assert out["retry_at"], out
+    log = out["log"]
+    # 可补跑的失败在日志里是 WAIT（等补跑），不是 FAIL（要人处理）——沿用既有口径
+    assert "[WAIT]" in log and "临时失败" in log and "码 desktop_required" in log, log
+    # 耗时只进 unit：日志里不出现，两次运行的日志才可比
+    unit = out["results"][0]
+    assert unit["failure"] == {"kind": "temporary", "label": task_service.LAYER_TEXT["temporary"],
+                               "code": "desktop_required", "retryable": True}
+    assert unit["elapsed_ms"] >= 0
+

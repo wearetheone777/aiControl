@@ -268,10 +268,16 @@ def describe_trigger(trigger, cron_hint: str | None = None) -> dict:
 
 # ------------------------------------------------------------------ 上一次执行
 def _failure_text(log) -> str | None:
-    """运行记录里最后一条失败行（已脱敏、截断）——「最近失败原因摘要」就是它。"""
+    """运行记录里最后一条没成功的行（已脱敏、截断）——「最近失败原因摘要」就是它。
+
+    WAIT 也算失败行：补跑次数用完仍然没成的运行，日志里只剩「等补跑」的 WAIT 行，不算进来的话
+    面板只有「连续失败 N 次」却给不出原因，还得人工去翻执行日志（2026-12-28 小浣熊每日任务那次就是这样）。
+    """
     for line in reversed(str(log or "").splitlines()):
         text = line.strip()
-        if text.startswith("[FAIL]") or text.startswith("[ERROR]"):
+        # 日志行前面还有 [HH:MM:SS] 时间戳，标记不在行首：按「包含」判，不能拿 startswith 判
+        # （2026-12-28 修：原来是 startswith，用户任务的「最近失败原因」因此一直是空的）
+        if any(mark in text for mark in ("[FAIL]", "[ERROR]", "[WAIT]")):
             return _clip(runlog.redact(text))
     return None
 

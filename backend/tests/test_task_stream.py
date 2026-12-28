@@ -141,9 +141,11 @@ def test_stream_reports_each_account_as_it_finishes(client, clock, no_real_retry
         "partial", "2026-12-19T08:05:00", "2026-12-19T08:00:00.000000")
     # 日志和同步执行同一口径；Mock 失败没有平台冷却时间（retry_after=0），所以 WAIT 行不带「N 分钟后可再试」，
     # 几点补跑由阶梯决定，写在最后一行
+    # 2026-12-28 起失败行尾部带「属于哪一层 + 结果码」（耗时只进 unit，不进日志，两次运行才可比）
     assert [line.split("] ", 1)[1] for line in run["log"].splitlines()] == [
         "开始任务: 测试任务", "[OK] 小A/doubao 签到: 签到成功（+10）",
-        "[WAIT] 失败号/doubao 签到: 模拟签到失败", "[FAIL] 失效号/doubao 签到: 登录态失效",
+        "[WAIT] 失败号/doubao 签到: 模拟签到失败，临时失败（按补跑阶梯再试）",
+        "[FAIL] 失效号/doubao 签到: 登录态失效，需重新登录（补跑不会变）",
         "完成: 成功1 失败2 共3", "待补跑 1 项：08:05 做第 1/4 次补跑"]
 
 

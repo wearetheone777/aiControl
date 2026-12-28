@@ -23,6 +23,10 @@ OK_RESULTS = ("ok", "already", "inactive")
 # 账号所在的平台没有这个动作（Trae 没有成长中心之类）：不是失败，当天也不用再试
 UNSUPPORTED = "unsupported"
 SETTLED_RESULTS = (*TERMINAL_RESULTS, UNSUPPORTED)
+# 自动化做不到、只能等平台侧业务条件（真实付费、被邀请人后续行为）的项：既不是失败，也不是瞬时失败。
+# 再查一百次也还是同一个「已完成 4/5；未完成：30 日内首次付费」，所以补跑阶梯不重试（见 retryable）；
+# 任务结论也不算失败，但会单独报「需平台条件 N 项」（见 task_service._classify）。
+MANUAL = "manual"
 # 配置问题：再试多少次结果都一样，补跑阶梯不再重试。
 # 末尾几个是客户端通道的：没装客户端、宿主不支持、通道被关、客户端里登录的不是这个账号
 # 当天不自动重试的失败码：凭据/配置问题，以及豆包 710010702（裸接口被风控拒绝；
@@ -44,6 +48,8 @@ def retryable(result: str, code: str = "") -> bool:
     """
     if str(code or "") in NO_RETRY_CODES:
         return False
+    if result == MANUAL:
+        return False          # 需平台业务条件：重试结果不会变，别拿补跑次数去空转
     if result == "cooldown":
         return True
     return result == "failed"

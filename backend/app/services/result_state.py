@@ -9,6 +9,9 @@
   failed       失败      failed / device_rejected / restricted / channel_blocked / dry_run 与未知结果
   no_session   令牌失效  no_session（要重新登录）
 
+manual（需平台业务条件：真实付费 / 被邀请人行为）归到 none（无可领）——它既不是失败，也没有可自动领取的项；
+具体原因在 message 与运行日志的失败分层里（2026-12-28 补，七态本身不变）。
+
 这里只做"结果码 → 展示态"的映射与倒计时换算，不改执行逻辑：重试策略仍在 adapters/base.py
 的 retryable() 与 runner 的补跑阶梯里，两边共用同一批结果码。
 """
@@ -45,6 +48,8 @@ def state_of(result: str | None, code: str = "") -> str:
         return "none"
     if result in SESSION_RESULTS:
         return "no_session"
+    if result == "manual":              # 需平台业务条件：不是失败，也没有可领的项（原因看 message）
+        return "none"
     if result == "cooldown":
         return "unconfirmed" if str(code or "") == "unconfirmed" else "limited"
     return "failed"

@@ -14,6 +14,7 @@ import os
 import re
 import threading
 from datetime import datetime, time, timedelta
+from time import monotonic as _monotonic   # 计时用：datetime.time 的名字被上面的 time 占了
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -21,8 +22,9 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from .. import config, db
-from ..adapters.base import retryable
+from ..adapters.base import MANUAL, retryable
 from ..switcher import mutex as switch_mutex
+from . import checkin_history
 from . import checkin_service as cs
 from . import credential_service
 from . import job_overview
@@ -306,10 +308,32 @@ def _account_ids(action: dict) -> list[int]:
         "SELECT id FROM accounts WHERE platform = ? AND status = 'active' ORDER BY id", (platform,))]
 
 
+# 失败分层的中文说明：日志、落库的 failure 字段、面板都取这一份，避免同一件事三种说法
+LAYER_TEXT = {
+    "temporary": "临时失败（按补跑阶梯再试）",
+    "terminal": "终态失败（补跑不会变，已停止重试）",
+    "relogin": "需重新登录（补跑不会变）",
+    "manual": "需平台业务条件（补跑不会变）",
+    "unknown": "未分类失败（不自动重试）",
+}
+
+
+def _failure_layer(unit: dict, state: str) -> str:
+    """这一项属于哪一层：临时 / 终态 / 需重登 / 需平台条件 / 未分类（与 checkin_history 三段式同源）。"""
+    if state == "manual":
+        return "manual"
+    kind = checkin_history.failure_kind(unit.get("result"), unit.get("code", ""), unit.get("detail"))
+    if kind:
+        return kind
+    return "temporary" if state == "pending" else "unknown"
+
+
 def _classify(unit: dict) -> str:
-    """done（当天了结）/ pending（等补跑）/ fail（要人处理）。"""
+    """done（当天了结）/ pending（等补跑）/ manual（需平台业务条件）/ fail（要人处理）。"""
     if unit["result"] in runner.DONE_RESULTS:
         return "done"
+    if unit["result"] == MANUAL:
+        return "manual"
     return "pending" if retryable(unit["result"], unit.get("code", "")) else "fail"
 
 
@@ -344,13 +368,20 @@ def _log_unit(run_id: int, unit: dict, kind: str) -> None:
         gained = f"（+{unit['gained_points']}）" if unit["gained_points"] > 0 else ""
         # dry_run 和"只查不做但查到了可做的事"都记 DRY：这一项没有真的执行
         dry = unit["result"] == "dry_run" or (unit["result"] == "already" and unit.get("detail", {}).get("actionable"))
-        mark = "DRY" if dry else {"done": "OK", "pending": "WAIT", "fail": "FAIL"}[kind]
+        mark = "DRY" if dry else {"done": "OK", "pending": "WAIT", "manual": "MANUAL", "fail": "FAIL"}[kind]
     wait = ""
     if kind == "pending":
         wait = f"，{_wait_text(unit['retry_after'])}后可再试" if unit["retry_after"] else ""
         if unit.get("checkin_after"):                    # F14：平台给了开窗时刻，日志里写几点补
             wait += f"，{str(unit['checkin_after'])[11:16]} 开窗后补跑"
-    _log(run_id, f"[{mark}] {unit['alias']}/{unit['platform']} {_label(unit)}: {unit['message']}{gained}{wait}")
+    # 不是成功的那几项：把「属于哪一层 + 结果码」直接写进日志行——下次失败不用再翻记录去猜分层。
+    # 耗时只进 unit（results_json / 执行记录），不进日志文本：日志要保持两次运行可比（流式与同步同一口径）
+    layer = ""
+    if not unit.get("skipped") and kind in ("pending", "manual", "fail"):
+        name = _failure_layer(unit, kind)
+        code = str(unit.get("code") or "")
+        layer = f"，{LAYER_TEXT[name]}" + (f"（码 {code}）" if code else "")
+    _log(run_id, f"[{mark}] {unit['alias']}/{unit['platform']} {_label(unit)}: {unit['message']}{gained}{wait}{layer}")
 
 
 # ------------------------------------------------------------------ 实时进度（流式接口用）
@@ -510,7 +541,7 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
     head = f"第 {step}/{len(stagger)} 次补跑" if retry_run else "开始任务"
     _log(run_id, f"{head}: {task['name']}")
     units: list[dict] = []
-    ok = failed = total = skipped = 0
+    ok = failed = total = skipped = manual = 0
     aborted = False
     emit = _emitter(progress)      # 不传回调时是 None：下面每处进度都跳过，和原来完全一样
     try:
@@ -569,6 +600,7 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
                     cs.jitter(account_index, len(account_ids))
                     if emit:                      # 等待期间客户端断开的：这一项还没开始，不再执行
                         emit.check()
+                clock = _monotonic()
                 try:
                     results = runner.run_action(account_id, act, action.get("options"), only_pending=retry_run)
                 except Exception as e:  # 单个账号出错不影响其余账号；错误原样留给日志
@@ -578,9 +610,16 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
                                 "target_name": runner.ACTION_NAMES[act], "result": "failed", "code": "exception",
                                 "gained_points": 0, "writes": 0, "attempts": 1, "retry_after": 0,
                                 "message": f"{type(e).__name__}: {e}", "skipped": False, "detail": {}}]
+                elapsed_ms = int((_monotonic() - clock) * 1000)   # 这个账号 × 这个动作这一轮的实际耗时
                 for number, unit in enumerate(results):
                     units.append(unit)
                     state = _classify(unit)
+                    if state in ("pending", "manual", "fail") and not unit.get("skipped"):
+                        # 失败分层 + 结果码 + 耗时跟着 unit 一起落库：面板、日志、执行记录读到的都是同一份
+                        layer = _failure_layer(unit, state)
+                        unit["elapsed_ms"] = elapsed_ms
+                        unit["failure"] = {"kind": layer, "label": LAYER_TEXT[layer],
+                                           "code": unit.get("code") or "", "retryable": state == "pending"}
                     if unit.get("skipped"):
                         skipped += 1
                         if retry_run:
@@ -588,6 +627,8 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
                     total += 1
                     if state == "done":
                         ok += 1
+                    elif state == "manual":
+                        manual += 1
                     else:
                         failed += 1
                     _log_unit(run_id, unit, state)
@@ -603,12 +644,19 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
 
     if aborted:                  # 中止的运行不算"全部完成"：跑了并有成功的记部分完成，否则记未完成
         status = "partial" if ok else "failed"
+    elif failed:
+        status = "partial" if ok else "failed"
+    elif manual:
+        # 自动化能做的都做了，剩下的是要平台业务条件（真实付费 / 被邀请人行为）才能完成的项：
+        # 记「部分完成」而不是失败——它不是自动化没干成，也不该把补跑阶梯和「需要关注」拖起来
+        status = "partial"
     else:
-        status = "success" if failed == 0 else ("partial" if ok else "failed")
+        status = "success"
     tail = f"（另有 {skipped} 项当天已有结论，未重复执行）" if skipped else ""
-    _log(run_id, f"完成: 成功{ok} 失败{failed} 共{total}{tail}" + ("（已中止）" if aborted else ""))
+    manual_tail = f"，需平台条件 {manual} 项（不补跑）" if manual else ""
+    _log(run_id, f"完成: 成功{ok} 失败{failed} 共{total}{manual_tail}{tail}" + ("（已中止）" if aborted else ""))
     # 运行日志里留一行摘要：后台跑的任务在「运行日志」页看得到它什么时候跑过、结果如何（明细仍在执行日志里）
-    summary = f"任务「{task['name']}」{'第 ' + str(step) + ' 次补跑' if retry_run else '定时 / 手动运行'}：成功{ok} 失败{failed} 共{total}{tail}"
+    summary = f"任务「{task['name']}」{'第 ' + str(step) + ' 次补跑' if retry_run else '定时 / 手动运行'}：成功{ok} 失败{failed} 共{total}{manual_tail}{tail}"
     if aborted:
         summary += "，已中止（客户端断开连接）"
     (runlog.warn if failed else runlog.info)("task", summary)

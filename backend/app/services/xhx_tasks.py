@@ -21,7 +21,7 @@ from datetime import date, timedelta
 from urllib.parse import quote
 
 from .. import config, db
-from ..adapters.base import AdapterResult
+from ..adapters.base import MANUAL, AdapterResult
 from . import channel_service, runlog, xhx_desktop
 from . import checkin_service as cs
 from .locks import account_lock
@@ -454,7 +454,9 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
                         msg = f"新人任务已完成 {done}/{total}" + ("；未完成：" + "、".join(pending_names) if pending_names else "")
                     _save_record(account_id, today, "newcomer_tasks", status, message=msg,
                                  detail={"newcomer": newcomer, "invitee": invitee, "done": done, "total": total})
-                    result = "ok" if status == "done" else "failed"
+                    # 未完成的项（30 日内首次付费 / 被邀请人后续行为）要等平台侧业务条件，自动化再做一百次
+                    # 也还是 4/5：记 manual 而不是 failed——补跑阶梯不重试，任务结论不算失败，平台原文照带
+                    result = "ok" if status == "done" else MANUAL
                     items.append(_item("newcomer_tasks", result, msg, code="" if result == "ok" else "unfinished",
                                        detail={"newcomer": newcomer, "invitee": invitee, "done": done, "total": total}))
                 if "invite_friends" in wanted:
