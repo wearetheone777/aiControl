@@ -10,7 +10,7 @@ from starlette.responses import Response, StreamingResponse
 from .. import db
 from ..adapters import registry
 from ..serialize import task as task_json, task_run as task_run_json
-from ..services import export_service, runner, runlog, task_templates as templates
+from ..services import export_service, rerun_service, runner, runlog, task_templates as templates
 from ..services.task_service import (TaskAborted, TaskBusy, mark_interrupted, normalize_options, public_options,
                                      run_task, scheduler, task_lock, task_running, validate_cron)
 from ..web import ApiError, endpoint, path_int, path_key, query_int, query_limit, query_offset, redact_payload
@@ -24,7 +24,9 @@ def _get_task(task_id: int):
 
 
 def _task_out(task) -> dict:
-    return {**task_json(task), "options": public_options(task)}
+    # 最近一次运行的摘要 + 「能不能手动补跑」：面板据 rerun.allowed 决定给不给「重新跑」，
+    # 判定与 /api/tasks/{id}/rerun 用的是同一份（services/rerun_policy.py），不会按钮能点、点下去被拒。
+    return {**task_json(task), "options": public_options(task), **rerun_service.task_status(task["id"])}
 
 
 def _validated_actions(actions) -> str:

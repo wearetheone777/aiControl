@@ -1277,6 +1277,11 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 .ck-dl dd{margin:0;color:var(--text-2);word-break:break-all;font-variant-numeric:tabular-nums}
 .ck-json{margin:0;padding:8px 10px;border-radius:7px;background:var(--log-bg);border:1px solid var(--line);font-family:var(--mono);font-size:11px;line-height:1.5;color:var(--text-2);overflow-x:auto;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow-y:auto}
 .ck-empty-act{display:flex;justify-content:center;gap:8px;padding:4px 0 6px}
+/* 手动补跑的确认弹窗（2026-12-28）：一行一项、单列排——值可能是很长的平台原文 */
+.ck-dl.confirm-dl{grid-template-columns:1fr;gap:9px}
+.ck-dl.confirm-dl>div{flex-direction:column;gap:2px}
+.ck-dl.confirm-dl dt{font-size:11px}
+.ck-dl.confirm-dl dd{font-size:12.5px;line-height:1.55}
 .ck-foot-hint{margin-top:12px}
 
 @media (max-width:1100px){

@@ -398,6 +398,42 @@ async function withLoading(btn, fn) {
   finally { btn.disabled = false; btn.innerHTML = html; }
 }
 
+// 手动补跑这类「真的会向平台发一次请求、发出就撤不回」的动作，点下去先弹一次确认：
+// 逐项列出目标、上次的结果与原因、这次将要做什么。确认按钮自己带 loading，执行完由调用方关窗并刷新。
+function openConfirm(title, lines, okText, onOk) {
+  const rows = (lines || []).filter(Boolean).map(([key, value]) =>
+    `<div><dt>${esc(key)}</dt><dd>${esc(value === undefined || value === null || value === '' ? '—' : String(value))}</dd></div>`).join('');
+  openModal(title, `<dl class="ck-dl confirm-dl">${rows}</dl>
+    <p class="hint">确认后就会真的向平台发一次请求，发出后撤不回来；跑完界面上会逐条显示结果。</p>
+    <div class="form-foot stick"><button class="btn" type="button" data-act="close-modal">取消</button>
+      <button class="btn primary" type="button" id="confirm-ok">${Icon('play', 13)}${esc(okText || '确认执行')}</button></div>`);
+  const btn = document.getElementById('confirm-ok');
+  btn.addEventListener('click', () => onOk(btn));
+  return btn;
+}
+
+// 批量补跑的结果清单：真的跑了的（含「未重复执行」）与被跳过的（带原因）各占一行，逐条看得到结果
+function openRerunResults(out, title = '补跑结果') {
+  const data = out || {};
+  const line = (x, skipped) => {
+    const t = x.target || {};
+    const name = t.alias || t.name || (t.account_id ? '#' + t.account_id : '#' + (t.id === undefined ? '' : t.id));
+    const status = skipped ? '已跳过'
+      : x.status === 'deduped' ? '未重复执行'
+        : x.status === 'ran' ? (x.ok ? '已跑完' : '跑了但没成功') : (x.status || '—');
+    const tone = skipped || x.status === 'deduped' ? 'gray' : (x.status === 'ran' && x.ok ? 'ok' : 'failed');
+    return `<tr><td>${esc(name)}</td><td>${tag(tone, status)}</td><td>${esc(x.message || '')}</td></tr>`;
+  };
+  const rows = [...(data.results || []).map(x => line(x, false)),
+    ...(data.skipped_items || []).map(x => line(x, true))].join('');
+  let summary = `执行 ${data.ran ?? 0} · 跳过 ${data.skipped ?? 0}`;
+  if (data.deduped) summary += ` · 未重复执行 ${data.deduped}`;
+  openModal(title, `<p class="hint">${esc(summary)}</p>
+    <div class="table-wrap"><table class="table"><thead><tr><th>目标</th><th>结果</th><th>说明</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="3" class="muted">这次没有可执行的目标</td></tr>'}</tbody></table></div>
+    <div class="form-foot stick"><button class="btn" type="button" data-act="close-modal">关闭</button></div>`);
+}
+
 function cronText(cron) {
   const p = String(cron || '').trim().split(/\s+/);
   if (p.length === 5 && p[2] === '*' && p[3] === '*') {

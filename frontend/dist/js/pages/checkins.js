@@ -10,6 +10,7 @@ let _ckSort = 'problem';      // problem 问题优先 / account 按账号 / poin
 let _ckGroup = 'list';        // list 列表 / platform 按平台 / state 按状态
 let _ckLastDate = '';         // 最近一次渲染的日期与今天（日期前后切换用）
 let _ckLastToday = '';
+let _ckBoard = null;          // 最近一次取到的看板（手动补跑的确认弹窗要读「目标账号 + 上次失败原因」）
 const _ckCache = new Map();   // 日期 -> {at, data}
 const CK_CACHE_MS = 10000;
 const CK_CHANNEL = { http: 'HTTP 接口', rpc: '客户端代发', cdp: '客户端接管', gui: '界面点击',
@@ -236,7 +237,7 @@ function ckRow(x) {
         </div>
         ${sub}
       </div>
-      <div class="ck-state-col">${ckStateTag(x)}${ckRawChips(x)}</div>
+      <div class="ck-state-col">${ckStateTag(x)}${ckRawChips(x)}${ckRerunChip(x)}</div>
     </div>
     ${ckFacts(x)}
     ${ckReason(x)}
@@ -654,6 +655,8 @@ function ckFailedBlock(board) {
       <div class="ck-alert-main"><b>当天没有未成功账号</b><small>没有失败 / 限流 / 登录失效的账号</small></div>
     </div>`;
   }
+  // 只有后端判定可重跑的才进批量（已成功 / 终态失败 / 待完成条件 / 需重新登录都不算）
+  const rerunnable = bad.filter(ckRerunAllowed);
   const items = bad.map(x => {
     const { alias, name, aliasDiffers } = ckDisplay(x);
     const aliasAlt = aliasDiffers
@@ -677,6 +680,7 @@ function ckFailedBlock(board) {
       <span class="ck-alert-ico">${Icon('alert', 16)}</span>
       <div class="ck-alert-main"><b>未成功账号</b><span class="ck-alert-count">${bad.length}</span>
         <small>以下账号当天签到未成功，点开下方明细可看失败原因与诊断细节</small></div>
+      ${rerunnable.length ? `<button type="button" class="btn sm primary" data-ck-act="rerun-all">${Icon('refresh', 13)}重跑可重跑失败（${rerunnable.length}）</button>` : ''}
       ${_ckState === 'failed' ? '' : `<button type="button" class="btn sm" data-ck-act="state" data-arg="failed">只看未成功</button>`}
     </div>
     <div class="ck-alert-list">${items}</div>
@@ -767,6 +771,94 @@ function ckStateGroups(rows) {
   }).join('');
 }
 
+// ---- 手动补跑（2026-12-28）：可重跑的行给「重新跑」，可重跑失败还能一键批量
+//
+// 能不能重跑只认后端 board.items[].rerun（allowed + reason）：终态失败（凭据被吊销、设备被占用）、
+// 待完成条件（如「30 日内首次付费」）、已成功、需重新登录、回收站里的账号——后端一律拒，前端不另写规则，
+// 这里只负责把原因原样显示出来，并在点下去之前弹一次确认（目标账号 / 上次失败原因 / 将做什么）。
+function ckRerunAllowed(x) { return !!(x && x.rerun && x.rerun.allowed); }
+function ckRerunChip(x) {
+  if (!x.has_record) return '';
+  if (ckRerunAllowed(x)) {
+    return `<button type="button" class="btn sm ghost ck-rerun" data-ck-act="rerun" data-arg="${x.record_id}" title="重新向平台发一次签到请求">${Icon('refresh', 12)}<span>重新跑</span></button>`;
+  }
+  const why = (x.rerun && x.rerun.reason) || '';
+  if (!why) return '';
+  return `<span class="chip ck-muted-chip ck-rerun-off" title="${esc(why)}">不可重跑</span>`;
+}
+function ckRerunWho(x) {
+  const { name, alias } = ckDisplay(x);
+  return (alias && alias !== name ? name + '（' + alias + '）' : name) + ' · '
+    + (x.platform_name || x.platform || '未知平台') + ' · #' + x.account_id;
+}
+function ckRerunLines(x) {
+  return [
+    ['目标账号', ckRerunWho(x)],
+    ['上次结果', (CHECKIN_STATE_NAME[x.state] || x.state) + (x.result ? ' · ' + x.result : '')
+      + (x.code ? '（' + x.code + '）' : '') + (x.finished_at ? ' · ' + fmtDT(x.finished_at) : '')],
+    ['上次失败原因', x.message || '平台没有给出文字原因'],
+    ['尝试次数', `已试 ${x.attempts || 1} 次，这次会是第 ${(Number(x.attempts) || 1) + 1} 次`],
+    ['将做什么', '对这一条签到记录重新向平台发一次签到请求；只更新当天这一条记录，尝试记录里多一行'],
+    ['不会做的', '不改自动补跑的间隔与截止时间；终态失败、待完成条件、已成功的记录不会被重跑'],
+  ];
+}
+function ckRerunBatchLines(rows, date) {
+  const names = rows.slice(0, 6).map(x => ckDisplay(x).name).join('、') + (rows.length > 6 ? ' 等' : '');
+  return [
+    ['目标账号', `${rows.length} 个可重跑的账号：${names}`],
+    ['上次结果', '都是未成功、且属于临时失败（限流 / 网络 / 平台短暂异常）的记录'],
+    ['将做什么', '逐条重新发一次签到请求（一次跑一条），结果逐条列出来'],
+    ['不会做的', '不会把已成功 / 终态失败 / 待完成条件 / 需重新登录的记录带进去（后端再筛一遍）'],
+    ['日期', date || '今天'],
+  ];
+}
+async function ckRunRerun(btn, rows) {
+  await withLoading(btn, async () => {
+    let out = null, err = null;
+    try {
+      out = rows.length === 1
+        ? await API.rerunCheckin(rows[0].record_id)
+        : await API.rerunBatch(rows.map(x => ({ kind: 'checkin', id: x.record_id })));
+    } catch (e) { err = e; }
+    closeModal();
+    _ckCache.clear();
+    await render('checkins');
+    if (err) return toast(err.message, 'err');
+    if (rows.length === 1) return toast(out.message || '重跑完成', out.ok ? 'ok' : 'err');
+    openRerunResults(out, '签到补跑结果');
+    if (!out.ok) toast('这次没有成功的补跑，逐条看结果清单', 'err');
+  });
+}
+function ckAskRerun(rows) {
+  if (!rows.length) return toast('这些记录已经不在当前这一天里，刷新后再试', 'err');
+  if (rows.length === 1) {
+    return openConfirm('重新跑这次签到？', ckRerunLines(rows[0]), '重新跑', btn => ckRunRerun(btn, rows));
+  }
+  openConfirm(`重跑这 ${rows.length} 个可重跑失败？`, ckRerunBatchLines(rows, _ckLastDate), '重新跑',
+    btn => ckRunRerun(btn, rows));
+}
+function ckRerunSingle(recordId) {
+  const row = ((_ckBoard && _ckBoard.items) || []).find(x => String(x.record_id) === String(recordId));
+  if (!row) return toast('这条记录已经不在当前这一天里，刷新后再试', 'err');
+  ckAskRerun([row]);
+}
+// 「重跑今天所有可重跑失败」：勾选集合由后端按看板自己挑（/api/checkins/rerun-failures），
+// 面板只传日期——不可重跑的不可能被带进去。
+function ckRerunAllFailed() {
+  const rows = ((_ckBoard && _ckBoard.items) || []).filter(x => x.state === 'failed' && ckRerunAllowed(x));
+  if (!rows.length) return toast('这一天没有可重跑的失败（终态失败与待完成条件不会被重跑）', 'err');
+  openConfirm(`重跑 ${_ckLastDate || '今天'} 所有可重跑失败？`, ckRerunBatchLines(rows, _ckLastDate), '全部重跑',
+    btn => withLoading(btn, async () => {
+      let out = null, err = null;
+      try { out = await API.rerunFailures(_ckDate || ''); } catch (e) { err = e; }
+      closeModal();
+      _ckCache.clear();
+      await render('checkins');
+      if (err) return toast(err.message, 'err');
+      openRerunResults(out, '签到补跑结果');
+    }));
+}
+
 // ---- 页面
 async function pageCheckins() {
   const board = await ckLoad(false);
@@ -774,6 +866,7 @@ async function pageCheckins() {
   const all = board.items || [];
   _ckLastDate = board.date;
   _ckLastToday = board.today;
+  _ckBoard = board;
   const filtered = ckSortRows(ckFilter(all));
   const hasAccounts = (s.accounts_total || 0) > 0;
   const hasRecords = (s.participated || 0) > 0;
@@ -832,6 +925,8 @@ document.addEventListener('click', e => {
   else if (act === 'reset') ckResetFilters();
   else if (act === 'refresh') { ckRefresh(); return; }
   else if (act === 'balance') { ckRefreshBalance(Number(arg)); return; }
+  else if (act === 'rerun') { ckRerunSingle(arg); return; }
+  else if (act === 'rerun-all') { ckRerunAllFailed(); return; }
   else if (act === 'today') _ckDate = '';
   else if (act === 'date') _ckDate = arg || '';
   else if (act === 'prev') _ckDate = ckAddDays(_ckLastDate, -1);

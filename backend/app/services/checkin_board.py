@@ -25,7 +25,7 @@ from datetime import date, timedelta
 from .. import config, db, security
 from ..adapters import registry
 from ..adapters.factory import REAL_ADAPTERS, is_mock_credential
-from . import account_identity, result_state
+from . import account_identity, rerun_policy, result_state
 from . import checkin_service as cs
 from . import credit_service as credits
 
@@ -185,6 +185,9 @@ def _item(account, rec, fallback: dict | None = None) -> dict:
             "streak_days": 0, "streak_source": "", "attempts": 0,
             "started_at": None, "finished_at": None, "retry_after": 0, "retry_at": None,
             "retry_seconds": 0, "state_kind": "", "state_text": "", "checkin_after": None,
+            # 当天没有记录：没有可重跑的目标（面板不画「重新跑」）
+            "rerun": rerun_policy.decide_checkin(result="", has_record=False,
+                                                 account_status=base["account_status"]),
         }
     detail = db.loads(rec["detail_json"], {})
     if not isinstance(detail, dict):
@@ -233,6 +236,11 @@ def _item(account, rec, fallback: dict | None = None) -> dict:
         "retry_seconds": int(info.get("retry_after") or 0),
         "state_kind": info.get("kind", ""), "state_text": info.get("text", ""),
         "checkin_after": checkin_after,
+        # 能不能手动重跑（终态失败 / 待完成条件 / 已成功 → allowed=false 且带原因）：
+        # 与 /api/checkins/{id}/rerun 同一份判定，面板只认这一份，不在前端另写一套规则
+        "rerun": rerun_policy.decide_checkin(result=result, code=code, detail=detail,
+                                             account_status=base["account_status"],
+                                             message=_message_of(detail)),
     }
 
 

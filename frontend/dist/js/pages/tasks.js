@@ -21,8 +21,15 @@ async function pageTasksAuto() {
   const head = jobs.running
     ? `<span class="card-hint"><i class="dot"></i>调度器运行中 · ${list.length - (report ? 1 : 0)} 个任务作业${report ? ` · 日报 ${fmtDT(report.next_run).slice(11)}` : ''}</span>`
     : `<span class="card-hint off"><i class="dot"></i>调度器未启动</span>`;
+  // 可重跑的失败任务：按钮与批量都只认后端 /api/tasks 的 rerun.allowed（与接口同一份判定）
+  const rerunnableTasks = tasks.filter(t => t.rerun && t.rerun.allowed);
   const body = tasks.map(t => {
     const steps = (t.adapter_actions || []).map(actionChip).join(' ');
+    const rr = t.rerun || {};
+    const lastBad = t.last_run_summary && t.last_run_summary.status && t.last_run_summary.status !== 'success';
+    const rerunChip = rr.allowed
+      ? `<button class="btn sm" data-act="rerun-task" data-id="${t.id}" title="按最近一次运行再跑一遍（只重跑有意义的项）">${Icon('refresh', 13)}重新跑</button>`
+      : (lastBad ? `<span class="chip" title="${esc(rr.reason || '不可重跑')}">不可重跑</span>` : '');
     const retry = t.retry_at
       ? `<button class="chip orange" data-act="cancel-retry" data-id="${t.id}" title="取消这次补跑">${Icon('clock', 12)}${fmtDT(t.retry_at)} 补跑 · 取消</button>` : '';
     return `<div class="task">
@@ -36,6 +43,7 @@ async function pageTasksAuto() {
         <span>下次运行<b>${t.next_run ? fmtDT(t.next_run) : '—'}</b></span>
       </div>
       <div class="task-actions">
+        ${rerunChip}
         <label class="switch" title="${t.enabled ? '停用任务' : '启用任务'}"><input type="checkbox" data-act="toggle" data-id="${t.id}"${t.enabled ? ' checked' : ''}><i></i></label>
         <button class="btn sm" data-act="edit-task" data-id="${t.id}">${Icon('file', 14)}编辑</button>
         <button class="btn sm" data-act="logs" data-id="${t.id}">日志</button>
@@ -46,6 +54,7 @@ async function pageTasksAuto() {
   return `<div class="card">
     <div class="card-h"><span class="card-title">自动化任务</span>${head}
       <span class="card-h-actions" style="display:flex;gap:6px">
+        ${rerunnableTasks.length ? `<button class="btn sm ghost" data-act="rerun-tasks-all">${Icon('refresh', 13)}重跑可重跑失败（${rerunnableTasks.length}）</button>` : ''}
         <button class="btn sm ghost" data-act="export-task-runs-csv">${Icon('send', 13)}导出日志 CSV</button>
         <button class="btn sm" data-act="new-from-template" title="从内置模板一键创建">${Icon('file', 14)}从模板新建</button>
         <button class="btn primary sm" data-act="new-task">${Icon('tasks', 14)}新建任务</button>
@@ -247,6 +256,58 @@ async function cancelRetry(btn) {
     toast('已取消补跑');
     await render(current);
   } catch (err) { toast(err.message, 'err'); }
+}
+
+// ---------------------------------------------------------------- 手动补跑（2026-12-28）
+// 只给「最近一次运行里有临时失败」的任务（后端 /api/tasks 的 rerun.allowed，与 /rerun 接口同一份判定）。
+// 点下去先弹一次确认（目标任务 / 上次运行 / 能不能重跑与原因 / 将做什么），跑完新增一条 kind=rerun 的执行记录。
+function taskRerunLines(t) {
+  const lr = t.last_run_summary || {};
+  const rr = t.rerun || {};
+  const last = lr.id
+    ? '#' + lr.id + ' · ' + (RUN_NAME[lr.status] || lr.status || '—') + (lr.finished_at ? ' · ' + fmtDT(lr.finished_at) : '')
+    : '还没有运行记录';
+  return [
+    ['目标任务', (t.name || '#' + t.id) + '（#' + t.id + '）'],
+    ['上次运行', last],
+    ['能不能重跑', rr.allowed ? '可以：上次有临时失败（限流 / 网络 / 平台短暂异常）' : (rr.reason || '不可重跑')],
+    ['将做什么', '把任务的动作再跑一遍（当天已有结论的签到会幂等跳过），新增一条执行记录，日志最前面标 [RERUN]'],
+    ['不会做的', '不改自动补跑的间隔与截止时间；终态失败、待完成条件、已成功的任务不会被重跑'],
+  ];
+}
+async function rerunTaskConfirm(id) {
+  let tasks = [];
+  try { tasks = await API.tasks(); } catch (err) { return toast(err.message, 'err'); }
+  const t = tasks.find(x => x.id === Number(id));
+  if (!t) return toast('任务不存在', 'err');
+  if (!(t.rerun && t.rerun.allowed)) return toast((t.rerun && t.rerun.reason) || '这个任务不能重跑', 'err');
+  openConfirm(`重新跑任务「${t.name || t.id}」？`, taskRerunLines(t), '重新跑', btn => withLoading(btn, async () => {
+    let out = null, err = null;
+    try { out = await API.rerunTask(t.id); } catch (e) { err = e; }
+    closeModal();
+    await render(current);
+    if (err) return toast(err.message, 'err');
+    toast(out.message || '补跑完成', out.ok ? 'ok' : 'err');
+  }));
+}
+async function rerunTasksAll() {
+  let tasks = [];
+  try { tasks = await API.tasks(); } catch (err) { return toast(err.message, 'err'); }
+  const targets = tasks.filter(t => t.rerun && t.rerun.allowed);
+  if (!targets.length) return toast('没有可重跑的失败任务（终态失败与待完成条件不会被重跑）', 'err');
+  const names = targets.slice(0, 6).map(t => t.name || '#' + t.id).join('、') + (targets.length > 6 ? ' 等' : '');
+  openConfirm(`重跑这 ${targets.length} 个可重跑的失败任务？`, [
+    ['目标任务', names],
+    ['将做什么', '逐个任务再跑一遍（一次一个），每个任务新增一条执行记录（kind=rerun），结果逐条列出来'],
+    ['不会做的', '不改自动补跑策略；不可重跑的任务会被后端再筛一遍，不会被执行'],
+  ], '全部重跑', btn => withLoading(btn, async () => {
+    let out = null, err = null;
+    try { out = await API.rerunBatch(targets.map(t => ({ kind: 'task', id: t.id }))); } catch (e) { err = e; }
+    closeModal();
+    await render(current);
+    if (err) return toast(err.message, 'err');
+    openRerunResults(out, '任务补跑结果');
+  }));
 }
 
 // ---------------------------------------------------------------- 模板

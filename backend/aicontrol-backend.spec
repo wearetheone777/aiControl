@@ -43,6 +43,8 @@ a = Analysis(
         "app.services.checkin_board",
         # 签到失败的退避重试策略（checkin_service 顶层导入；集中次数上限 / 间隔 / 分级）
         "app.services.checkin_retry",
+        # 面板一键补跑：准入判定（看板 / 任务列表 / 接口共用）、执行与幂等窗口、四个补跑接口
+        "app.services.rerun_policy", "app.services.rerun_service", "app.api.rerun",
         "app.services.checkin_board", "app.services.checkin_history",
         # 签到质量报表（api.checkins 的 /api/checkins/quality 调用）：近 N 天分平台成功率 / 失败分类 / 耗时 / 重试
         "app.services.checkin_quality",

@@ -128,6 +128,12 @@ const API = {
   checkinsQuality: (params = {}) => API.get('/api/checkins/quality' + csvQuery(params)),
   checkinHistory: (id, days) => API.get('/api/checkins/history' + csvQuery({ account_id: id, days })),
   runCheckin: id => API.post('/api/checkins/run' + (id ? '?account_id=' + id : '')),
+  // 面板一键补跑（2026-12-28）：单条签到记录 / 单个任务 / 显式批量 / 某一天所有可重跑失败。
+  // 能不能跑由后端复判（终态失败 / 待完成条件 / 已成功一律 409 并带原因），前端只负责把它显示出来。
+  rerunCheckin: id => API.post('/api/checkins/' + id + '/rerun', {}),
+  rerunTask: id => API.post('/api/tasks/' + id + '/rerun', {}),
+  rerunBatch: targets => API.post('/api/rerun/batch', { targets }),
+  rerunFailures: date => API.post('/api/checkins/rerun-failures' + csvQuery({ date }), {}),
   // 千问办公任务中心：每日任务完成与积分收支记录 / 立即执行
   qwenTaskCenter: (days, accountId) => API.get('/api/qwenwork/task-center' + csvQuery({ days, account_id: accountId })),
   qwenTaskCenterRun: (accountId, dryRun) => API.post('/api/qwenwork/task-center/run',

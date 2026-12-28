@@ -795,6 +795,9 @@ const ACT = {
   }),
   // F12 后续：「立即运行」走实时进度弹窗（逐项出结果），跑完在里面给「执行日志」入口
   'run-task': el => runTaskStream(+el.dataset.id, el.dataset.name || ''),
+  // 手动补跑（2026-12-28）：只给后端判定可重跑的任务，点击先弹一次确认；批量同样只带可重跑项
+  'rerun-task': el => rerunTaskConfirm(+el.dataset.id),
+  'rerun-tasks-all': () => rerunTasksAll(),
   'test-channel': el => withLoading(el, async () => {
     // 测试用的是存下来的值：先把这一个渠道的设置存了再发
     const body = {};
