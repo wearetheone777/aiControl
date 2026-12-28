@@ -278,16 +278,17 @@ def _account_rows(start, end, account_id, limit) -> tuple[list[dict], bool]:
         "a.last_checkin_at, a.credential_ref, a.credential_issued_at, "
         "r.result AS today_result, r.gained_points AS today_gained, r.finished_at AS today_finished_at "
         "FROM accounts a LEFT JOIN checkin_records r ON r.account_id = a.id AND r.checkin_date = ? "
-        "WHERE " + " AND ".join(where) + " ORDER BY a.id LIMIT ?",
+        "WHERE " + " AND ".join(where) + " ORDER BY a.id DESC LIMIT ?",
         (today,) + tuple(params) + (limit + 1,))
     truncated = len(rows) > limit
+    rows = rows[:limit][::-1]        # 与其它数据集同口径：截断保留最新的 N 个账号，再翻回 id 正序
     expiry_map = {
         row["account_id"]: int(row["exp"] or 0)
         for row in db.all("SELECT account_id, SUM(points) AS exp FROM point_expiries "
                           "WHERE expire_at = ? GROUP BY account_id", (today,))
     }
     out = []
-    for r in rows[:limit]:
+    for r in rows:
         tags = db.loads(r["tags"], [])
         today_result, today_gained = r["today_result"], r["today_gained"]
         if today_result and cs.stale_failure({"credential_issued_at": r["credential_issued_at"]},

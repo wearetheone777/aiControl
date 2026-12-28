@@ -285,6 +285,14 @@ def test_all_four_datasets_export_csv_and_json():
     assert expiries[0]["points"] == 10 and expiries[0]["expire_at"] == "2026-12-25"
     assert expiries[0]["estimated"] is False
 
+def test_accounts_truncation_keeps_newest_accounts():
+    """账号数据集也按「保留最新 N 个」截断（与签到 / 流水同口径），输出仍是 id 正序。"""
+    ids = [_account("doubao", "号" + str(i)) for i in range(5)]
+    payload = json.loads(data_export.build("accounts", "json", limit=2)["text"])
+    assert payload["truncated"] is True
+    assert [r["id"] for r in payload["rows"]] == [ids[3], ids[4]]
+
+
 # ─────────────────────────────────────────── 盘点：既有 CSV 导出（export_service）无 BOM / 换行 / 转义缺陷
 def test_legacy_csv_export_has_bom_crlf_and_escaping():
     """既是盘点结论也是回归锁：老导出的 BOM、CRLF、引号转义、公式前缀转义都在，本批不改它的输出格式。"""
