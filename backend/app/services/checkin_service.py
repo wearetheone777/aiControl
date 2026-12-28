@@ -1332,9 +1332,23 @@ def account_overview(account_id: int) -> dict | None:
         today_rec["result"] if today_rec else None, today_rec["code"] if today_rec else "",
         int(today_detail.get("retry_after") or 0), today_rec["finished_at"] if today_rec else None,
         checkin_after=today_detail.get("checkin_after"))
-    has_ledger, points_now = last_known_points(account_id)
-    if not has_ledger:
-        points_now = today_rec["points_after"] if today_rec else 0
+    from . import credit_service as credits
+    snapshot = credits.latest_balance(account_id)
+    has_ledger, ledger_points = last_known_points(account_id)
+    if has_ledger:
+        # 有流水时沿用原口径：当前积分跟着最新流水的变动后余额（抽奖 / 消耗后要立刻反映）；
+        # balance_source 的标法也沿用原样（有平台快照就标 snapshot，否则标 ledger）。
+        points_now = ledger_points
+        balance_source = "snapshot" if snapshot is not None else "ledger"
+    elif snapshot is not None:
+        points_now, balance_source = snapshot, "snapshot"
+    elif today_rec is not None:
+        # 没有流水也没有快照：只能看今天这条记录；未知就是 None，不拿占位 0 冒充余额
+        points_now, _basis = points_after_of(today_detail, today_rec["points_before"],
+                                             today_rec["points_after"], today_rec["result"])
+        balance_source = "none"
+    else:
+        points_now, balance_source = None, "none"
 
     # 连续天数以适配器上报值为准（含接入前已有的连续记录）；仅当最近一次签到在 2 天内、
     # 连续未被中断时采用，否则回落到本地记录推算
@@ -1351,8 +1365,6 @@ def account_overview(account_id: int) -> dict | None:
         streak = latest["streak_days"]
         streak_source = (db.loads(latest["detail_json"], {}) or {}).get("streak_source", "reported")
 
-    from . import credit_service as credits
-    snapshot = credits.latest_balance(account_id)
     meta = registry.get_platform(a["platform"]) or {}
     cred_text = ""
     if a["credential_ref"]:
@@ -1399,8 +1411,8 @@ def account_overview(account_id: int) -> dict | None:
         "streak_days": streak,
         # local 表示这台机器按签到记录数出来的，面板要写"本期累计"而不是"连续"
         "streak_source": streak_source,
-        # 余额来源：snapshot 是平台回读到的真实余额快照，ledger 只是本地流水推算
-        "balance_source": "snapshot" if snapshot is not None else ("ledger" if has_ledger else "none"),
+        # 余额来源：snapshot 是平台回读到的真实余额快照，ledger 只是本地流水推算，none 是未知
+        "balance_source": balance_source,
         "validity": credits.rule_for(a["platform"]),
         "success_list": [{"date": r["checkin_date"], "gained": r["gained_points"]}
                          for r in recs if r["result"] == "ok"][:30],

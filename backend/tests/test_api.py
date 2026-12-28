@@ -110,7 +110,9 @@ def test_platform_catalog(client):
 def test_account_crud(client):
     a = make_account(client)
     assert a["has_credential"] is True and a["today_result"] is None and a["streak_days"] == 0
-    assert a["points_after"] == 0 and a["platform_name"] == "豆包"
+    # 刚建的账号还没有流水 / 快照 / 签到记录 → 余额是「未知」（None），不是 0。
+    # 旧断言锁定的是「没有数据就写 0」的占位口径（2026-12-28 全库审计 D1）。
+    assert a["points_after"] is None and a["platform_name"] == "豆包"
 
     got = client.get(f"/api/accounts/{a['id']}").json()
     assert got["alias"] == "测试号" and got["verified"] is True

@@ -52,6 +52,20 @@ def _csv(header: tuple[str, ...], rows: list[list]) -> str:
     return "﻿" + buf.getvalue()
 
 
+def _points_after_value(detail, before, after, result: str, code: str):
+    """签到后余额：与看板 / 新导出（data_export）同一判定，未知返回 None → CSV 空串。
+
+    旧版这里直接导出列值，老记录里「平台没给余额」的占位 0 就变成真的「0」（2026-12-28 全库审计 D3）。
+    """
+    detail = detail if isinstance(detail, dict) else {}
+    try:
+        from . import checkin_board
+        value, _basis = checkin_board._points_after_of(detail, before, after, result, str(code or ""))
+        return value
+    except Exception:                     # noqa: BLE001 - 判定链路异常不能把整份导出弄挂，退回未知
+        return None
+
+
 def _since(days: int | None) -> str:
     if not days or days <= 0:
         return ""
@@ -93,8 +107,8 @@ def checkins_csv(account_id: int | None = None, days: int | None = None) -> str:
         where.append("c.checkin_date >= ?")
         params.append(since)
     rows = db.all(
-        "SELECT c.checkin_date, c.result, c.gained_points, c.points_before, c.points_after, c.streak_days, "
-        "c.attempts, c.code, COALESCE(a.alias, '') AS alias, COALESCE(a.platform, '') AS platform "
+        "SELECT c.checkin_date, c.result, c.gained_points, c.points_before, c.points_after, c.detail_json, "
+        "c.streak_days, c.attempts, c.code, COALESCE(a.alias, '') AS alias, COALESCE(a.platform, '') AS platform "
         "FROM checkin_records c LEFT JOIN accounts a ON a.id = c.account_id "
         "WHERE " + " AND ".join(where) + " ORDER BY c.id ASC", tuple(params))
     out = []
@@ -106,8 +120,10 @@ def checkins_csv(account_id: int | None = None, days: int | None = None) -> str:
             name = registry.platform_name(platform) if platform else ""
         except Exception:
             name = platform
+        after_value = _points_after_value(db.loads(r["detail_json"], {}), r["points_before"], r["points_after"],
+                                          r["result"], r["code"])
         out.append([r["checkin_date"], r["alias"], name, r["result"], r["gained_points"], r["points_before"],
-                    r["points_after"], r["streak_days"], r["attempts"], r["code"]])
+                    after_value, r["streak_days"], r["attempts"], r["code"]])
     return _csv(CHECKIN_COLUMNS, out)
 
 

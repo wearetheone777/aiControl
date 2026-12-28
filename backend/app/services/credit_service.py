@@ -181,8 +181,15 @@ def codearts_points_detail(account_id: int, days: int = 30, limit: int = 30) -> 
                 "balance": None, "error": result.message or "CodeArts 余额查询失败",
                 "fetched_at": fetched, "days": days, "limit": limit}
     detail = result.detail or {}
-    points = int(result.points_after or detail.get("points") or 0)
-    balance = {"points": points,
+    # 平台给了 0 是真 0；两处都没有就是未知（None + points_known=false），不拿 0 冒充分值（2026-12-28 全库审计 D2）。
+    raw_points = result.points_after if result.points_after is not None else detail.get("points")
+    points = None
+    if raw_points is not None and not isinstance(raw_points, bool):
+        try:
+            points = int(raw_points)
+        except (TypeError, ValueError):
+            points = None
+    balance = {"points": points, "points_known": points is not None,
                "total": int(detail.get("total") or 0),
                "used": int(detail.get("used") or 0),
                "expiring": int(detail.get("expiring") or 0),
@@ -550,13 +557,24 @@ def daily_audit(day: str | None = None, account_id: int | None = None,
         led_row = ledger.get(aid)
         local_net = float(led_row["net"] if led_row is not None else 0 or 0)
         adjust_net = float(led_row["adjust"] if led_row is not None else 0 or 0)
+        today_placeholder = False
+        # 当天的 reported=0 也是老版本的「没取到余额」占位符（同一旧缺陷的对偶面，先前只修了昨日侧）：
+        # 前一天有真值、当天流水又没有任何变动时，这个 0 既可能是没取到、也可能是真清零，分不清就当未知——
+        # 不拿它算 platform_delta（否则 15,470 → 0 的假暴跌会被报成账目不平）。有流水变动（真消耗到 0）
+        # 仍按真 0 判（2026-12-28 全库审计 D4）。
+        if (today_hit is not None and today_hit[1] == 0 and today_hit[2] == "reported"
+                and local_net == 0 and (prev_hit is None or prev_hit[1] > 0)):
+            today_hit = None
+            today_placeholder = True
         late = None
         late_pending = False
         if today_hit is None or prev_hit is None:
             platform_delta = None
             diff = None
             anomaly = False
-            reasons = ["no_snapshot"] if today_hit is None else ["no_prev_snapshot"]
+            # 原因要写清：占位符（reported=0 分不清真假）/ 完全没有快照 / 只有今天没有昨天
+            reasons = (["reported_zero_placeholder"] if today_placeholder
+                       else ["no_snapshot"] if today_hit is None else ["no_prev_snapshot"])
         else:
             platform_delta = today_hit[1] - prev_hit[1]
             diff = round(local_net - platform_delta, 4)
