@@ -836,8 +836,10 @@ def test_doubao_browser_login_waits_for_the_session_cookie(tmp_path, monkeypatch
     flow._cookies = lambda: cookies
     done = flow.poll()
     assert (done["status"], done["credential"]) == ("ok", {"cookie": "sessionid=s1; sid_guard=g1"})
+    # MiniMax 现在有自己的设备授权（不借客户端登录态），不再是「没有登录流程」的平台
+    assert login_service.build_flow("minimax").kind == "device"
     # 没有浏览器登录流程的平台如实拒绝
-    for platform in ("youdao", "zhipu", "minimax"):
+    for platform in ("youdao", "zhipu"):
         with pytest.raises(login_service.LoginError):
             login_service.build_flow(platform)
 

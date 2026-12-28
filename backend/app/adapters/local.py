@@ -8,7 +8,9 @@
   百度搭子    Minatoxiaohu/agent-auto-signin    auth.json + .cookie-key（AES-256-GCM）
   豆包工作    Chromium 内核桌面端              Cookies 库里的 v10 Cookie；密钥在 Local State（DPAPI 保护）
   有道 LobsterAI  L0NE-6/LobsterAI-AutoCheckin  lobsterai.sqlite 的 kv 表（明文 JSON）
-  MiniMax Code  borncode-app/dsh-minimax-auth  ~/.minimax/auth/prod/<region>/mcode-public/auth.json（OAuth 授权）
+  MiniMax Code  borncode-app/dsh-minimax-auth  客户端 auth.json（OAuth 授权）——仅在兜底开关打开时读取：
+             MiniMax 现在默认走自己的设备授权（logins/minimax.py），客户端那枚 refreshToken 是一次性的，
+             两边各自续期会互相踢下线（见 registry.local_import_opt_in）
 只在桌面端有意义：安卓端没有这些目录，scan 会如实返回"未安装"。
 """
 from __future__ import annotations
@@ -32,6 +34,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .. import config
 from ..channels import keys
 from .credentials import jwt_uid, pick
 
@@ -1066,6 +1069,11 @@ def read_lobsterai(path: Path) -> dict:
 
 
 # ---------------------------------------------------------------- 对外接口
+def minimax_local_import_enabled() -> bool:
+    """MiniMax 旧「从本机客户端导入」兜底通道是否开启（默认关，见 config.local_import_opt_in）。"""
+    return config.local_import_opt_in("minimax")
+
+
 def minimax_auth_files() -> list[Path]:
     """MiniMax Code 的 OAuth 授权文件（国内版 cn / 国际版 en 各一份）。"""
     root = _env_dir("MINIMAX_HOME", ".minimax") / "auth" / "prod"
@@ -1086,7 +1094,9 @@ def read_minimax(path: Path) -> dict:
     edition = "cn" if region == "cn" else "intl"
     cred = {"accessToken": record["accessToken"], "refreshToken": pick(record, "refreshToken"),
             "expiresAtMs": record.get("expiresAtMs"), "edition": edition, "authFile": str(path)}
-    cred["_label"] = f"MiniMax Code（{'国内版' if edition == 'cn' else '国际版'}）"
+    # 兜底通道开着时标签上直说风险：这是唯一会出现「与客户端抢同一个一次性 refresh」的路径
+    risk = "，与客户端共用一次性 refresh，有互踢风险" if minimax_local_import_enabled() else ""
+    cred["_label"] = f"MiniMax Code（{'国内版' if edition == 'cn' else '国际版'}）{risk}"
     return cred
 
 
@@ -1463,8 +1473,12 @@ def _candidates(platform: str) -> list[tuple]:
         return [("cn", f"豆包工作（{p.name}）", str(p), (lambda p=p: read_doubao_work(p)))
                 for p in doubao_work_profiles()]
     if platform == "minimax":
+        # 兜底通道默认关：MiniMax 走自己的设备授权，连客户端 auth 目录都不去列，更不会读
+        if not minimax_local_import_enabled():
+            return []
         return [(("cn" if p.parents[1].name == "cn" else "intl"),
-                 f"MiniMax Code（{'国内版' if p.parents[1].name == 'cn' else '国际版'}）", str(p),
+                 f"MiniMax Code（{'国内版' if p.parents[1].name == 'cn' else '国际版'}；"
+                 f"与客户端共用一次性 refresh，有互踢风险）", str(p),
                  (lambda p=p: read_minimax(p)))
                 for p in minimax_auth_files()]
     if platform == "qwenwork":

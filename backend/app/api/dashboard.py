@@ -5,6 +5,7 @@ from datetime import timedelta
 
 from .. import config, db
 from ..adapters.factory import REAL_ADAPTERS
+from ..adapters import registry
 from ..adapters.registry import TIER_LABELS, all_platforms
 from ..services import channel_service
 from ..services import checkin_service as cs
@@ -108,6 +109,7 @@ def platforms(request, body: dict):
     catalog_entries = {key: meta for key, meta in all_platforms().items() if not meta.get("custom")}
     catalog_entries.update(custom)
     return [{"key": key, **meta, "tier_label": TIER_LABELS.get(meta.get("tier"), ""),
-             "real": key in REAL_ADAPTERS or bool(meta.get("custom")), "local_import": bool(meta.get("local_import")),
+             "real": key in REAL_ADAPTERS or bool(meta.get("custom")),
+             "local_import": registry.local_import_allowed(key),
              "channels": channel_service.options(key)}
             for key, meta in catalog_entries.items()]

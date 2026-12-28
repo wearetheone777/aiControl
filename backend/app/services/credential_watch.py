@@ -170,6 +170,9 @@ def _client_snapshot(platform: str, cred: dict) -> tuple[dict | None, float]:
         mtime = target.stat().st_mtime
         if platform == "minimax":
             from ..adapters import local
+            if not local.minimax_local_import_enabled():
+                # MiniMax 已改用自己的设备授权：兜底开关关着时不读客户端 auth.json（一次性 refresh 互踢）
+                return None, 0.0
             data = local.read_minimax(target)
         else:
             data = json.loads(target.read_text(encoding="utf-8", errors="ignore") or "{}")

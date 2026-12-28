@@ -133,8 +133,12 @@ def import_local(request, body: dict):
     require_admin(request)
     platform = require_str(body, "platform")
     source = require_str(body, "source")
-    if not (registry.get_platform(platform) or {}).get("local_import"):
+    if not registry.local_import_allowed(platform):
         raise ApiError(422, f"{registry.platform_name(platform)} 不支持从本机客户端导入")
+    warning = (registry.get_platform(platform) or {}).get("local_import_warning")
+    if warning:
+        # 兜底通道唯一的开启方式是显式设置开关：这里把风险写进运行日志，别让用户以为和以前一样
+        runlog.warn("import", f"{registry.platform_name(platform)}：本次从本机客户端导入走的是兜底通道，{warning}")
     target = optional_str(body, "account_id")
     target_id = None
     if target:
@@ -316,7 +320,7 @@ def import_batch(request, body: dict):
         platform = str(item.get("platform") or "")
         source = str(item.get("source") or "")
         try:
-            if not (registry.get_platform(platform) or {}).get("local_import"):
+            if not registry.local_import_allowed(platform):
                 raise ValueError("这个平台不支持从本机客户端导入")
             if not source:
                 raise ValueError("缺少来源")

@@ -133,8 +133,12 @@ def _write_minimax_auth(path, expires_in_hours, mtime_hours_ago=0.5):
     os.utime(path, (stamp, stamp))
 
 
-def test_client_authfile_newer_than_db_snapshot_wins(tmp_path):
-    """① 客户端文件已续期、库内还是旧快照：状态与剩余时间以 auth.json 为准。"""
+def test_client_authfile_newer_than_db_snapshot_wins(tmp_path, monkeypatch):
+    """① 客户端文件已续期、库内还是旧快照：状态与剩余时间以 auth.json 为准。
+
+    这条走的是 MiniMax 的兜底通道（从本机客户端导入），默认关着；显式开启后才读客户端文件。
+    """
+    monkeypatch.setenv("AICTRL_MINIMAX_LOCAL_IMPORT", "1")
     auth_file = tmp_path / "auth.json"
     _write_minimax_auth(auth_file, expires_in_hours=11.5, mtime_hours_ago=0.5)
     stale = {**CLIENT_POINTER,

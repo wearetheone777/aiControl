@@ -3,8 +3,10 @@
 接口与签名来自公开实现 borncode-app/dsh-minimax-checkin（MIT）：
   GET  /minimax-cloud/api/v1/signin/status   今日面板（days 列表里今日 status=2 可领 / 3 已领）
   POST /minimax-cloud/api/v1/signin/claim    领取；claim_result=1 领到、2 今天已领过
-登录态借用本机 MiniMax Code 客户端的 OAuth 授权（~/.minimax/auth/prod/<region>/mcode-public/auth.json），
-刷新走 OAuth2 的 refresh_token 端点（新令牌会通过 credential_update 写回账号库）。
+登录态默认走 aiControl 自己的设备授权（logins/minimax.py：client mcode-public + PKCE，端点与行号见那边注释），
+刷新走 OAuth2 的 refresh_token 端点（新令牌通过 credential_update 写回账号库），同一账号并发续期走进程内单飞。
+旧的「从本机客户端导入登录态」通道已默认关闭（registry.local_import_opt_in + AICTRL_MINIMAX_LOCAL_IMPORT）：
+MiniMax 的 refreshToken 是一次性的，客户端与 aiControl 各自续期会互相作废、把对方踢下线（2026-12-22 已真实发生）。
 
 请求要带客户端同款签名头：
   x-timestamp  Unix 秒
@@ -43,6 +45,19 @@ TOKEN_CLIENT_ID = "mcode-public"
 TOKEN_SCOPE = "agent.default"
 TOKEN_AUDIENCE = "agent-backend"
 USER_AGENT = "MiniMaxCode"
+
+
+def local_import_enabled() -> bool:
+    """旧的「从本机客户端导入」兜底通道是否被显式开启。默认关：MiniMax 现在用自己的设备授权令牌。
+
+    开启后仍与客户端共用同一枚一次性 refreshToken（互踢风险由用户自己承担），并且只做只读同步、不代刷。
+    """
+    try:
+        from . import local
+        return local.minimax_local_import_enabled()
+    except Exception:
+        return False
+
 
 # 每日面板里一天的状态
 DAY_UPCOMING, DAY_CLAIMABLE, DAY_CLAIMED, DAY_DISABLED = 1, 2, 3, 4
@@ -204,9 +219,11 @@ class MiniMaxAdapter(HttpAdapter):
         self.account_origin = pick(self.cred, "accountBase") or ACCOUNT_BASE[self.edition]
         self._session_dead = False
         self.auth_file = pick(self.cred, "authFile")
+        # 旧导入通道默认关：关着的时候连客户端文件都不读（这里只是把开关状态记下来）。
+        self.local_import = bool(self.auth_file) and local_import_enabled()
         if self.auth_file:
-            # 本机 MiniMax Code 导入的凭据由客户端续期：共享 refreshToken 是一次性的，
-            # 两边都能续会互相作废（2026-12-22：后台代刷后客户端被清登录态）。这里只同步文件，不主动刷新。
+            # 客户端导入的凭据由客户端续期：即便兜底开关打开了也只读同步，绝不代刷
+            # （共享的 refreshToken 是一次性的，两边都能续会互相作废：2026-12-22 后台代刷后客户端被清登录态）。
             self.allow_refresh = False
         self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
                                                   self.credential)
@@ -228,9 +245,10 @@ class MiniMaxAdapter(HttpAdapter):
         return self._call(method, path, body if body is not None else {}, params=params)
 
     def _refresh(self) -> bool:
-        """用 refreshToken 换新令牌（OAuth2，令牌会轮换）。失败区分会话失效与暂时性错误。
+        """用自己的 refreshToken 换新令牌（OAuth2，令牌会轮换）。失败区分会话失效与暂时性错误。
 
         同一账号并发 401 时走进程内单飞：只发一次续期请求，等待方复用同一结果。
+        客户端导入的凭据（authFile）永不由这里续：那枚 refresh 与客户端共用，代刷就是互踢。
         """
         if pick(self.cred, "authFile"):
             return False
@@ -277,12 +295,14 @@ class MiniMaxAdapter(HttpAdapter):
         return True
 
     def _sync_from_client(self) -> bool:
-        """客户端自己续过期了：从 authFile 重读最新令牌（只读文件，不刷新、不轮换）。
+        """旧导入通道（默认关）才会走这里：从 authFile 重读客户端已经续好的令牌（只读，不刷新、不轮换）。
 
         MiniMax Code 的 accessToken 只有 12 小时，客户端会持续续期并轮换 refreshToken，库里那份快照
         很快就会落后（401 invalid access token）。文件里带了和手头不一样的新令牌就采用它，
-        并挂上 credential_update 让调用方写回账号库。
+        并挂上 credential_update 让调用方写回账号库。开关关着时连文件都不打开。
         """
+        if not self.local_import:
+            return False
         auth_file = pick(self.cred, "authFile")
         if not auth_file:
             return False
@@ -325,22 +345,16 @@ class MiniMaxAdapter(HttpAdapter):
                                                   detail={"network_error": str(e)[:120]})
             raise
         if read_only:
-            if reply.status == 401 and self._sync_from_client():
-                reply = self._signed(method, path, body, params)      # 客户端已经自己续过期：用它的新令牌重试
-            if reply.status == 401 and self.refresh_token and self._refresh():
+            if reply.status == 401 and self._recover_session():
                 reply = self._signed(method, path, body, params)
         elif reply.status == 401:
             # 写请求已经发出：只续期并带回新凭据，不自动重发（避免重复领取）
-            refreshed = self._sync_from_client()
-            if not refreshed and self.refresh_token:
-                refreshed = self._refresh()
-            if refreshed:
+            if self._recover_session():
                 return reply, AdapterResult(
                     result="cooldown", code="auth_refreshed", retry_after=300,
                     message="签到请求被鉴权拒绝，已续期凭据但未自动重发写请求（避免重复领取），稍后自动复核")
         if reply.status == 401:
-            return reply, AdapterResult(result="no_session", session_valid=False, code="401",
-                                        message=self._lost_message("MiniMax 登录态失效"))
+            return reply, self._reauth_required()
         if write and reply.status >= 500:
             return reply, write_result_unknown("MiniMax 签到", writes=1, detail={"http_status": reply.status},
                                                reason=f"HTTP {reply.status}")
@@ -360,13 +374,29 @@ class MiniMaxAdapter(HttpAdapter):
                                         message=f"MiniMax 接口失败（HTTP {reply.status}）")
         return reply, None
 
-    def _lost_message(self, base: str) -> str:
-        """客户端导入的账号丢了会话时，提示去客户端续期，不鼓励重新导入（续期后测试连接即可）。"""
+    def _recover_session(self) -> bool:
+        """401 之后的恢复：先用自己那枚 refreshToken 续期；旧导入凭据只在兜底开关打开时做只读同步。
+
+        绝不静默回退到「读客户端 auth.json」——那是互踢的根源。两条路都不通时由调用方给出
+        「重新做设备授权」的恢复路径（_reauth_required）。
+        """
         if pick(self.cred, "authFile"):
-            return "MiniMax Code 客户端登录态已过期或尚未续期：请打开 MiniMax Code 让客户端自动续期（必要时重新登录），再点「测试连接」；aiControl 不会代客户端刷新令牌"
-        if base == "MiniMax 登录态失效":
-            return "MiniMax 登录态失效，请在 MiniMax Code 里重新登录后再导入"
-        return f"{base}，请在 MiniMax Code 里重新登录后再导入"
+            return self._sync_from_client()          # 只读同步；开关关着时它直接返回 False
+        if self.refresh_token and self._refresh():
+            return True
+        return False
+
+    def _reauth_required(self) -> AdapterResult:
+        """登录态没了：引导重新走设备授权，而不是去读客户端文件。"""
+        return AdapterResult(result="no_session", session_valid=False, code="reauth_required",
+                             message=self._lost_message("MiniMax 登录态失效"))
+
+    def _lost_message(self, base: str) -> str:
+        """丢了会话的文案：一律指向面板的「MiniMax 设备授权」，旧导入通道只作兜底说明。"""
+        if pick(self.cred, "authFile"):
+            return ("MiniMax 登录态已失效：旧的「从本机客户端导入」通道已默认停用"
+                    "（与客户端共用一次性 refreshToken 会互踢），请重新做 MiniMax 设备授权")
+        return f"{base}，请重新做 MiniMax 设备授权（aiControl 用自己的令牌，不读取客户端登录态）"
 
     def _status(self) -> tuple[dict | None, AdapterResult | None]:
         reply, failed = self._request_checked("GET", SIGNIN_PATH + "/status")
@@ -375,12 +405,18 @@ class MiniMaxAdapter(HttpAdapter):
         return normalize_panel(_data(reply)), None
 
     def _ensure_token(self) -> AdapterResult | None:
-        """令牌快到（或已过）有效期：先从客户端文件同步，必要时续期；会话真死了返回失败结果。"""
-        if self._token_due():
-            self._sync_from_client()
-            if self._token_due() and not pick(self.cred, "authFile") and self._refresh() is False and self._session_dead:
-                return AdapterResult(result="no_session", session_valid=False, code="invalid_grant",
-                                     message="MiniMax 登录态已过期且续期被拒，请在 MiniMax Code 里重新登录后再导入")
+        """令牌快到（或已过）有效期：用自己的 refreshToken 续期；续期被拒就引导重新做设备授权。
+
+        客户端导入的旧凭据不在这里续：那枚 refresh 与客户端共用，代刷就是互踢。
+        """
+        if not self._token_due():
+            return None
+        if self.auth_file and self._sync_from_client():
+            return None
+        if self._token_due() and not self.auth_file and self._refresh():
+            return None
+        if self._session_dead:
+            return self._reauth_required()
         return None
 
     # ---- 四个动作
@@ -536,6 +572,5 @@ class MiniMaxAdapter(HttpAdapter):
         if self._refresh():
             return AdapterResult(result="ok", code="0", message="accessToken 已续期，新凭据已写回账号")
         if self._session_dead:
-            return AdapterResult(result="no_session", session_valid=False, code="invalid_grant",
-                                 message="MiniMax 续期被拒，请在 MiniMax Code 里重新登录后再导入")
+            return self._reauth_required()
         return AdapterResult(result="failed", message="续期失败：服务端暂时不可用，稍后再试")

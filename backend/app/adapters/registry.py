@@ -283,9 +283,17 @@ PLATFORMS: dict[str, dict] = {
     # ---- B：有参考实现，待实装 ----
     "minimax": {
         "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
-        "note": "MiniMax Code 每日签到 + 积分余额（会员摘要给总额 / 购买与签到赠送拆分，credit/details 给逐包剩余与到期日；借用本机 MiniMax Code 客户端的 OAuth 登录态，签名 HTTP 接口）",
-        "local_import": True,
+        "note": "MiniMax Code 每日签到 + 积分余额（会员摘要给总额 / 购买与签到赠送拆分，credit/details 给逐包剩余与到期日）；"
+                "登录态走 aiControl 自己的设备授权（client mcode-public + PKCE），不读也不改 MiniMax Code 客户端的登录态",
+        # 旧「从本机客户端导入」通道保留为兜底，默认关：它和客户端共用同一枚一次性 refreshToken
+        "local_import": False,
+        "local_import_opt_in": True,
+        "local_import_warning": "会与 MiniMax Code 客户端共用同一枚一次性 refreshToken：两边各自续期会互相作废、"
+                                "把对方踢下线（2026-12-22 已真实发生）",
         "validity": {"kind": "rolling", "days": 30, "note": "每笔积分 30 天内有效"},
+        "login": {"kind": "device", "editions": True,
+                  "hint": "打开 MiniMax 授权页，确认面板给出的设备码即完成授权；拿到的是 aiControl 自己的令牌，"
+                          "之后由本程序单飞续期，不碰客户端登录态。"},
         "fields": [
             {"key": "accessToken", "label": "accessToken", "secret": True, "required": True},
             {"key": "refreshToken", "label": "refreshToken（可选，用于自动续期）", "secret": True},
@@ -362,6 +370,21 @@ def get_platform(key: str) -> Optional[dict]:
 def platform_name(key: str) -> str:
     p = get_platform(key)
     return p["name"] if p else key
+
+
+def local_import_allowed(key: str) -> bool:
+    """这个平台此刻能不能从本机已登录的客户端导入登录态。
+
+    默认只看 local_import；标了 local_import_opt_in 的平台（MiniMax）是兜底通道，必须显式设置
+    AICTRL_<平台>_LOCAL_IMPORT=1 才放行——它的 refreshToken 与客户端共用会互相踢下线。
+    """
+    meta = get_platform(key) or {}
+    if meta.get("local_import"):
+        return True
+    if not meta.get("local_import_opt_in"):
+        return False
+    from .. import config          # 延迟导入：registry 在导入期被很多模块引用
+    return bool(config.local_import_opt_in(key))
 
 
 def has_checkin(key: str, edition: str = "cn") -> bool:

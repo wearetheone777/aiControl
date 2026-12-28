@@ -26,6 +26,7 @@ from ..logins.browser import BrowserCookieFlow
 from ..logins.dumate_qr import DumateQrFlow
 from ..logins.huawei import HuaweiCloudLoginFlow
 from ..logins.host import HostedCookieFlow, HostedLogin, normalize_cookies
+from ..logins.minimax import MiniMaxDeviceFlow
 from ..logins.qoder import QoderLoginFlow
 from ..logins.raccoon import RaccoonLoginFlow
 from ..logins.trae import TraeLoginFlow
@@ -156,6 +157,11 @@ def build_flow(platform: str, options: dict | None = None, account_id: int | Non
         # 浏览器 OAuth 回环（/code/authorize → 127.0.0.1 回调 → login_with_authorization_code 换 token）；
         # 应用内登录页那边拿不到本机回环，用粘贴 office-raccoon://auth/callback 链接这条路。
         flow = RaccoonLoginFlow(open_browser=open_in_app) if in_app else RaccoonLoginFlow()
+    elif platform == "minimax":
+        # aiControl 自己的设备授权（mcode-public + PKCE）：不借客户端登录态，避免一次性 refresh 互踢
+        flow = MiniMaxDeviceFlow("intl" if edition in ("intl", "en", "international") else "cn",
+                                 open_browser=open_in_app) if in_app else \
+            MiniMaxDeviceFlow("intl" if edition in ("intl", "en", "international") else "cn")
     elif platform == "workbuddy":
         if str(options.get("method") or "") == "qr":
             # 扫码登录是纯 HTTP 流程：二维码直接在面板里显示，不打开浏览器

@@ -10,6 +10,16 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = Path(os.getenv("AICTRL_DATA_DIR", str(BASE_DIR / "data")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def local_import_opt_in(platform: str) -> bool:
+    """「从本机客户端导入登录态」这个兜底通道是否被显式开启（默认关）。
+
+    MiniMax 这类平台的 refreshToken 是一次性的：和客户端共用会互相踢下线，所以这个通道默认关闭，
+    只有显式设置 AICTRL_<平台>_LOCAL_IMPORT=1 才打开（registry.local_import_allowed 按此判定）。
+    """
+    name = f"AICTRL_{str(platform or '').strip().upper()}_LOCAL_IMPORT"
+    return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
+
 DB_PATH = DATA_DIR / "aicontrol.db"
 DATABASE_URL = os.getenv("AICTRL_DATABASE_URL", "sqlite:///" + str(DB_PATH).replace("\\", "/"))
 

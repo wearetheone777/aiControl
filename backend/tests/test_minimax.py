@@ -127,10 +127,12 @@ def test_401_refreshes_token_and_retries():
 
 
 def test_invalid_grant_marks_session_expired():
+    """续期被拒：会话失效，并且恢复路径指向重新做设备授权（不再回退读客户端文件）。"""
     fake = Fake({STATUS: [(401, {"error": "unauthorized"})],
                  TOKEN: [(400, {"error": "invalid_grant", "error_description": "refresh token no longer usable"})]})
     res = mm(fake).probe()
-    assert (res.result, res.session_valid, res.code) == ("no_session", False, "401")
+    assert (res.result, res.session_valid, res.code) == ("no_session", False, "reauth_required")
+    assert "设备授权" in res.message
 
 
 def test_token_expiring_in_hours_is_not_refreshed_every_run():
@@ -202,8 +204,12 @@ def _write_auth(tmp_path, access="client-access-2", refresh="client-refresh-2", 
     return auth
 
 
-def test_401_uses_newer_client_token_before_refreshing(tmp_path):
-    """库里快照过期（401）时，先看 MiniMax Code 的 authFile 里有没有更新的令牌——有就用它重试，不轮换 refreshToken。"""
+def test_401_uses_newer_client_token_before_refreshing(tmp_path, monkeypatch):
+    """兜底通道（显式开启）下：库里快照过期（401）时读 authFile 里更新的令牌重试，不轮换 refreshToken。
+
+    默认关着——默认走自己的设备授权，连客户端文件都不读（见 test_minimax_device.py）。
+    """
+    monkeypatch.setenv("AICTRL_MINIMAX_LOCAL_IMPORT", "1")
     auth = _write_auth(tmp_path)
     fake = Fake({STATUS: [(401, {"error": "unauthorized"}), panel(UNCLAIMED)]})
     res = mm(fake, authFile=str(auth)).probe()
@@ -215,8 +221,9 @@ def test_401_uses_newer_client_token_before_refreshing(tmp_path):
     assert update["expiresAtMs"] > int(time.time() * 1000)
 
 
-def test_token_due_syncs_from_client_before_refreshing(tmp_path):
-    """快到期的预检也一样：客户端那份更新就先用它，不去自己续期。"""
+def test_token_due_syncs_from_client_before_refreshing(tmp_path, monkeypatch):
+    """兜底通道开启时，快到期的预检也一样：客户端那份更新就先用它，不去自己续期。"""
+    monkeypatch.setenv("AICTRL_MINIMAX_LOCAL_IMPORT", "1")
     auth = _write_auth(tmp_path)
     fake = Fake({STATUS: [panel(UNCLAIMED)]})
     soon = {"accessToken": "mm-access-1", "refreshToken": "mm-refresh-1",
@@ -227,15 +234,17 @@ def test_token_due_syncs_from_client_before_refreshing(tmp_path):
     assert res.detail["credential_update"]["accessToken"] == "client-access-2"
 
 
-def test_client_auth_file_never_refreshes_shared_token(tmp_path):
+def test_client_auth_file_never_refreshes_shared_token(tmp_path, monkeypatch):
     """客户端 authFile 与库内是同一枚过期令牌时：不打 OAuth 续期、不改客户端文件；手填凭据才走 refresh。"""
+    monkeypatch.setenv("AICTRL_MINIMAX_LOCAL_IMPORT", "1")      # 兜底通道：这里验证的是「只同步不代刷」
     auth = _write_auth(tmp_path, access="mm-access-1", refresh="mm-refresh-1")
     fake = Fake({STATUS: [(401, {"error": "unauthorized"})],
                  TOKEN: [(200, {"access_token": "mm-access-X", "refresh_token": "mm-refresh-X", "expires_in": 43200})]})
     res = mm(fake, authFile=str(auth), expiresAtMs=int((time.time() - 60) * 1000)).probe()
     assert (res.result, res.session_valid) == ("no_session", False)
     assert TOKEN[1] not in fake.paths() and fake.paths() == [STATUS_PATH]
-    assert "MiniMax Code" in res.message and "测试连接" in res.message
+    # 文案指向重新做设备授权，并点名旧导入通道与客户端共用一次性 refresh 的互踢风险
+    assert "设备授权" in res.message and "互踢" in res.message
     rec = json.loads(auth.read_text(encoding="utf-8"))["records"]["k"]
     assert (rec["accessToken"], rec["refreshToken"]) == ("mm-access-1", "mm-refresh-1")
 
@@ -315,4 +324,4 @@ def test_balance_session_expired_returns_no_session():
         TOKEN: [(400, {"error": "invalid_grant"})],
     })
     res = mm(fake).balance()
-    assert (res.result, res.session_valid, res.code) == ("no_session", False, "401")
+    assert (res.result, res.session_valid, res.code) == ("no_session", False, "reauth_required")
