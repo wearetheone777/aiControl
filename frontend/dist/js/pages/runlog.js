@@ -28,7 +28,7 @@ function runlogMsg(m) {
 }
 
 function runlogLine(x) {
-  const [tone, label] = RL_TAG[x.level] || ['gray', x.level];
+  const [tone, label] = RL_TAG[x.level] || ['gray', aicText('rl_level_unknown') || '未知级别'];
   return `<div class="rl-line"><span class="rl-time" title="${esc(x.time)}">${esc(fmtDTSec(x.time))}</span>${tag(tone, label)}
     <span class="rl-src" title="${esc(x.source)}">${esc(x.source)}</span>${runlogMsg(x.message)}</div>`;
 }
@@ -36,13 +36,19 @@ function runlogLine(x) {
 function runlogListHtml(r) {
   _rlLast = r;
   const lines = r.lines || [], files = r.files || [];
-  const total = files.reduce((sum, f) => sum + f.bytes, 0);
+  // 2026-12-28：计数 / 字节数取不到时写「未知」，不再被 Number(...)||0 兜成 0（旧写法会把空值显示成 0 B）
+  const num = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
+  const total = files.reduce((sum, f) => sum + (num(f && f.bytes) || 0), 0);
+  const sizeText = num(r.file_bytes) === null ? (aicText('value_unknown') || '未知') : fmtBytes(r.file_bytes);
+  const backups = files.length > 1
+    ? `（另有 ${files.length - 1} 个轮转备份，合计 ${files.every(f => num(f && f.bytes) !== null) ? fmtBytes(total) : (aicText('value_unknown') || '未知')}）`
+    : '';
   const empty = r.scanned ? '没有符合条件的日志' : '还没有日志：接口异常、调度器或网关报错时会记在这里';
   const note = [
-    `按时间先后 · 共 ${r.returned} 条（扫描 ${r.scanned} 条）`,
+    `按时间先后 · 共 ${fmtInt(r.returned, aicText('value_unknown') || '未知')} 条（扫描 ${fmtInt(r.scanned, aicText('value_unknown') || '未知')} 条）`,
     r.truncated ? `符合条件的超过 ${RL_LIMIT} 条，只显示最新 ${RL_LIMIT} 条` : '',
     r.origin === 'file' ? '进程刚启动或日志刚清空，显示的是日志文件回读' : '',
-    `日志文件 ${fmtBytes(r.file_bytes)}` + (files.length > 1 ? `（另有 ${files.length - 1} 个轮转备份，合计 ${fmtBytes(total)}）` : ''),
+    `日志文件 ${sizeText}` + backups,
     `目录 ${r.folder}`,
   ].filter(Boolean).join(' · ');
   return `<div class="rl-list" id="rl-list">${lines.map(runlogLine).join('') || emptyBlock(empty, 'file')}</div>

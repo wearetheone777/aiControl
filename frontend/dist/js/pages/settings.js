@@ -231,19 +231,26 @@ function notesTable(notes, channels) {
     `<button class="chip chip-btn${_noteFilter === key ? ' active' : ''}" type="button" data-act="filter-notes" data-arg="${key}">${label}</button>`;
   const rows = notes.map(n => {
     const [icon, name] = names[n.channel] || ['bell', n.channel];
+    // 2026-12-28：状态、原因、时间、重发口径统一到通知历史页那份（nbStatusTag / nbReasonText / nbTimeHtml）——
+    // 之前这里用 tag(n.status)，未送达只写一个「失败」、新状态码原样透出、没时间写成「—」，三处都不符合口径
+    const info = nbStatusInfo(n.status);
+    const retryHint = (n.status === 'failed' && n.retry_at)
+      ? ` <span class="hint" title="瞬时错误会每 5 分钟自动重发一次，最多 ${AUTO_RETRY_MAX} 次">自动重试 ${fmtInt(n.retry_count, unknownText())}/${AUTO_RETRY_MAX} · ${esc(fmtDT(n.retry_at).slice(11))}</span>`
+      : '';
+    const resend = (!info.delivered && n.channel !== 'none' && NB_RESENDABLE.indexOf(String(n.status)) >= 0)
+      ? ` <button class="btn sm ghost" data-act="resend-notify" data-id="${n.id}">重发</button>` : '';
     return `<tr>
       <td><span class="chip">${Icon(icon, 13)}${esc(name)}</span></td>
-      <td>${tag({ critical: 'red', warn: 'warn' }[n.level] || 'accent', EVENT_NAME[n.event] || n.event || '通知')}</td>
-      <td><div class="cell-inline"><b>${esc(n.title || '—')}</b>${n.error ? `<small title="${esc(n.error)}">${esc(n.error)}</small>` : ''}</div></td>
-      <td>${tag(n.status)}${n.status === 'failed' && n.channel !== 'none'
-        ? (n.retry_at ? ` <span class="hint" title="瞬时错误会每 5 分钟自动重发一次，最多 ${AUTO_RETRY_MAX} 次">自动重试 ${n.retry_count || 0}/${AUTO_RETRY_MAX} · ${fmtDT(n.retry_at).slice(11)}</span>` : '')
-        + ` <button class="btn sm ghost" data-act="resend-notify" data-id="${n.id}">重发</button>` : ''}</td>
-      <td class="num muted">${n.sent_at ? fmtDT(n.sent_at) : '—'}</td>
+      <td>${tag({ critical: 'red', warn: 'warn' }[n.level] || 'accent', nbEventName(n.event) || (aicText('nb_title') || '通知'))}</td>
+      <td><div class="cell-inline"><b>${esc(n.title || aicText('nb_untitled') || '—')}</b></div></td>
+      <td>${nbStatusTag(n.status)}${info.delivered ? '' : `<small class="nb-why" title="${esc(nbReasonText(n))}"><span class="nb-why-k">${esc(aicText('nb_reason') || '原因')}</span> <span class="nb-why-v">${esc(nbReasonText(n))}</span></small>`}${retryHint}${resend}</td>
+      <td class="num muted">${nbTimeHtml(n)}</td>
     </tr>`;
   }).join('');
   return `<div class="card">
     <div class="card-h"><span class="card-title">通知记录</span><span class="card-hint">最近 200 条</span>
-      <span class="card-h-actions">${filter('', '全部')}${filter('alerts', '只看告警')}${filter('daily_report', '日报')}</span></div>
+      <span class="card-h-actions">${filter('', '全部')}${filter('alerts', '只看告警')}${filter('daily_report', '日报')}
+        <button class="btn sm" type="button" data-act="go-page" data-arg="notify-history" title="按渠道 / 状态 / 时间筛，未送达可重投">${Icon('mail', 13)}通知历史</button></span></div>
     <div class="card-b" style="padding-top:6px"><div class="table-wrap"><table>
       <thead><tr><th>渠道</th><th>事件</th><th>标题</th><th>状态</th><th>时间</th></tr></thead>
       <tbody>${rows || emptyRow(5, '暂无通知记录', 'bell')}</tbody>

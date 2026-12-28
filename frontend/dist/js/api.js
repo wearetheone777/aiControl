@@ -216,6 +216,10 @@ const API = {
   runAction: (id, body) => API.post('/api/accounts/' + id + '/actions/run', body),
   lotteries: () => API.get('/api/lottery'),
   notifications: event => API.get('/api/notify' + (event ? '?event=' + encodeURIComponent(event) : '')),
+  // 通知历史页：渠道 / 状态 / 时间筛选（status=undelivered 是全部未送达）+ 未送达重投（服务端原子幂等）
+  notifyHistory: (params = {}) => API.get('/api/notify' + csvQuery(params)),
+  // 定时作业区：周期 / 下次运行 / 上次结果与耗时 / 连续失败（从未运行 last_run=null）
+  jobsOverview: () => API.get('/api/jobs/overview'),
   notifyConfig: () => API.get('/api/notify/config'),
   saveNotifyConfig: body => API.put('/api/notify/config', body),
   testChannel: key => API.post('/api/notify/test', { channel: key }),

@@ -245,6 +245,13 @@ function aicText(code, params) {
   return (window.I18N && I18N.text) ? I18N.text(code, params) : '';
 }
 
+// 词条兜底：aicText 拿不到时用带占位符的整句模板拼出原文（与 i18n.js 的 TEXT 同一套 {name} 写法）。
+// 整句模板是个字符串字面量，英文界面下照样能被 i18n-en.js 的正则词条整段翻掉——
+// 所以页面里不要用「半句 + 值 + 半句」拼中文，那样每一段都会漏翻
+function fillTpl(tpl, params) {
+  return String(tpl).replace(/\{(\w+)\}/g, (all, name) => (params && params[name] != null ? String(params[name]) : ''));
+}
+
 // 凭据活性状态码 → 文案（i18n.js 的 codeText，没登记的 code 走统一兜底）
 function aicCodeText(code) {
   return (window.I18N && I18N.codeText) ? I18N.codeText(code) : '';

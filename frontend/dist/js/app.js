@@ -12,6 +12,8 @@ const PAGES = {
   'xhx-tasks': ['小浣熊每日任务', '小浣熊每日任务状态、积分、历史与手动执行', pageXhxTasks],
   gateway: ['API 网关', '账号池的兼容接口、Key 与用量', pageGateway],
   runlog: ['运行日志', '服务端运行日志（写盘前已脱敏）', pageRunlog],
+  jobs: ['定时作业', '周期、下次运行、上次结果与连续失败', pageJobs],
+  'notify-history': ['通知历史', '按渠道 / 状态 / 时间筛选，未送达可重投', pageNotifyHistory],
   switcher: ['客户端账号', '把本机客户端一键切到指定账号的登录态', pageSwitcher],
   settings: ['通知与平台', '通知通道配置与平台支持清单', pageSettings],
   admin: ['用户与审计', '多用户账号、操作审计与全局设置', pageAdmin],
@@ -634,6 +636,14 @@ const ACT = {
     try { const r = await API.resendNotify(+el.dataset.id); toast(r.message, r.ok ? 'ok' : 'err'); await render(current); }
     catch (err) { toast(err.message, 'err'); }
   }),
+  // 通知历史页：重投（第一次点只是确认，第二次才发；服务端原子认领，重复点不会重复发）、展开原因、刷新
+  'nb-resend': el => nbResend(el),
+  'nb-detail': el => nbToggleDetail(el),
+  'nb-refresh': el => withLoading(el, () => nbRefreshList()),
+  // 定时作业区：重新取一次总览（汇总与表格一起更新）
+  'jobs-refresh': el => withLoading(el, () => render('jobs')),
+  // 页面内跳转（设置页的通知记录 → 通知历史）
+  'go-page': el => render(el.dataset.arg),
   // 备份
   // F81 导出备份：先看导出预览（带不带凭据、各导出多少），确认后才加密落盘
   'export-backup': el => {
