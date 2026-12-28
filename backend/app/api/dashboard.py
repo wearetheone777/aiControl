@@ -30,9 +30,14 @@ def dashboard(request, body: dict):
     trend = []
     for back in range(6, -1, -1):
         day = (today - timedelta(days=back)).isoformat()
-        row = db.one("SELECT COUNT(*) AS n, COALESCE(SUM(gained_points), 0) AS gain FROM checkin_records "
-                     "WHERE checkin_date = ? AND result = 'ok'", (day,))
-        trend.append({"date": day, "success": row["n"], "points": int(row["gain"] or 0)})
+        # records = 当天有没有任何签到记录：0 条说明那天没跑（未知），不是「成功 0 次」。
+        # 面板据此把「没跑的日子」断开，不再画成 0（2026-12-28 趋势批顺手修）。
+        row = db.one("SELECT COUNT(*) AS records, "
+                     "COALESCE(SUM(CASE WHEN result = 'ok' THEN 1 ELSE 0 END), 0) AS n, "
+                     "COALESCE(SUM(CASE WHEN result = 'ok' THEN gained_points ELSE 0 END), 0) AS gain "
+                     "FROM checkin_records WHERE checkin_date = ?", (day,))
+        trend.append({"date": day, "success": int(row["n"] or 0), "points": int(row["gain"] or 0),
+                      "records": int(row["records"] or 0)})
 
     return {
         "accounts": {

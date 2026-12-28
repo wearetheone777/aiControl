@@ -152,8 +152,10 @@ def test_trend_for_seven_and_thirty_days_stays_daily(client, clock):
     week = client.get("/api/credits/trend?days=7").json()
     assert week["days"] == 7 and len(week["points"]) == 7
     assert all("date" in p and "hours" not in p for p in week["points"])
+    # known：这天有没有可沿用的余额快照（false = 未知，面板断开而不是画成 0）
     assert week["points"][-1] == {"date": "2026-12-23", "balance": week["points"][-1]["balance"],
-                                  "gained": 125, "spent": 0, "observed": week["points"][-1]["observed"]}
+                                  "gained": 125, "spent": 0, "observed": week["points"][-1]["observed"],
+                                  "known": week["points"][-1]["known"]}
     month = client.get("/api/credits/trend?days=30").json()
     assert month["days"] == 30 and len(month["points"]) == 30
     assert sum(p["gained"] for p in month["points"]) == 125

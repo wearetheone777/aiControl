@@ -869,10 +869,30 @@ html[data-font="large"]{zoom:1.08}
 .cr-chart .cr-guide{stroke:var(--guide);stroke-dasharray:3 4;stroke-width:1}
 .cr-chart .cr-hit{cursor:crosshair}
 .cr-chart .cr-hit:hover{fill:var(--accent-soft);opacity:.35}
-.cr-tip{position:absolute;transform:translate(-50%,-120%);pointer-events:none;background:var(--tip-bg);color:var(--tip-fg);font-size:12px;line-height:1.5;padding:5px 9px;border-radius:8px;white-space:nowrap;opacity:0;visibility:hidden;transition:opacity .12s;z-index:3;box-shadow:var(--shadow-md);max-width:calc(100% - 16px);overflow:hidden;text-overflow:ellipsis}
+.tr-tip,.cr-tip{position:absolute;transform:translate(-50%,-120%);pointer-events:none;background:var(--tip-bg);color:var(--tip-fg);font-size:12px;line-height:1.5;padding:5px 9px;border-radius:8px;white-space:nowrap;opacity:0;visibility:hidden;transition:opacity .12s;z-index:3;box-shadow:var(--shadow-md);max-width:calc(100% - 16px);overflow:hidden;text-overflow:ellipsis}
 .card-h.cr-h{flex-wrap:wrap}
 .card-h.cr-h .card-hint{white-space:normal;min-width:0;line-height:1.45;max-width:100%}
-.cr-tip.on{opacity:1;visibility:visible}
+.tr-tip.on,.cr-tip.on{opacity:1;visibility:visible}
+/* 30 天趋势（TrendsUI + Charts.trend）：多条序列、未知段断开（不画成 0）、空白=未知 */
+.tr-chart{position:relative;margin:2px 0 6px}
+.tr-chart svg{display:block;width:100%;height:auto;overflow:visible}
+.tr-chart .tr-grid{stroke:var(--grid);stroke-width:1}
+.tr-chart .tr-axis{stroke:var(--axis);stroke-width:1}
+.tr-chart .tr-ax{fill:var(--text-3);font-size:10px;font-variant-numeric:tabular-nums}
+.tr-chart .tr-val{font-weight:700;font-size:11px}
+.tr-chart .tr-line{fill:none;stroke-width:2.25;stroke-linecap:round;stroke-linejoin:round}
+.tr-chart .tr-dot{fill:var(--dot-bg);stroke-width:2}
+.tr-chart .tr-guide{stroke:var(--guide);stroke-dasharray:3 4;stroke-width:1}
+.tr-chart .tr-hit{cursor:crosshair}
+.tr-chart .tr-hit:hover{fill:var(--accent-soft);opacity:.35}
+.tr-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:4px 0 2px;font-size:12px;color:var(--text-2)}
+.tr-leg{display:inline-flex;align-items:center;gap:6px}
+.tr-leg b{font-variant-numeric:tabular-nums;color:var(--text)}
+.tr-sw{display:inline-block;width:10px;height:10px;border-radius:3px}
+.tr-sw-gap{background:transparent;border:1px dashed var(--text-3)}
+.tr-leg-gap{color:var(--text-3)}
+.tr-sum{margin:2px 0 4px}
+.tr-table{margin-top:8px}
 .cr-trend-meta{margin-top:6px}
 .cr-trend-note{margin-top:6px}
 .cr-note-diff{margin-left:8px;color:var(--text-2)}

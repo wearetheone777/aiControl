@@ -388,6 +388,38 @@
     dh_jobs_next: '下次运行 {rel}',
     dh_jobs_no_next: '下次运行未知',
     dh_jobs_partial: '部分成功 {n} 个（不算失败）',
+    // ---- 30 天趋势区（js/trends.js，GET /api/trends，2026-12-28）----
+    // 三条线：余额 / 签到成功率 / 到期积分。未知日 known=false、value=null —— 图上断开，
+    // 图例里写明「空白=未知（断开，不画成 0）」；单位与小数位跟页面其它地方一致（比率一位小数）。
+    tr_title: '30 天趋势',
+    tr_hint: '按天聚合 · 空白=未知（不画成 0）',
+    tr_group_total: '合计',
+    tr_legend_gap: '空白=未知（断开，不画成 0）',
+    tr_legend_more: '图上只画最近值最高的 {n} 条，其余见下表',
+    tr_col_name: '名称',
+    tr_col_current: '最近已知',
+    tr_col_change: '区间变化',
+    tr_col_known: '已知天数',
+    tr_sum: '窗口 {from} → {to} · 已知 {known} 天 · 未知 {unknown} 天',
+    tr_loading: '正在读取趋势…',
+    tr_load_failed: '趋势加载失败：{reason}',
+    tr_empty_balance: '这段时间还没有余额快照：签到或刷新余额后每天会记一次',
+    tr_empty_rate: '这段时间还没有可判定的签到记录',
+    tr_empty_expiry: '还没有任何到期记录：同步到期数据后这里会有走势',
+    tr_tip_balance: '{date} · 余额 {value}',
+    tr_tip_balance_partial: '{date} · 余额 {value}（{known}/{total} 个账号有快照，其余未计入）',
+    tr_tip_balance_unknown: '{date} · 余额未知（当天及之前没有余额快照）',
+    tr_tip_rate: '{date} · 成功率 {value} · {signed}/{samples} 次成功',
+    tr_tip_rate_unknown: '{date} · 成功率未知（当天没有可判定的签到）',
+    tr_tip_expiry: '{date} · 到期 {value} · {count} 笔',
+    tr_tip_expiry_partial: '{date} · 到期 {value} · {count} 笔（{unknown} 笔金额未知，不按 0 计）',
+    tr_tip_expiry_unknown: '{date} · 到期数据未知（还没有任何到期记录）',
+    // 总览两卡片（2026-12-28 顺手修）：没数据的日子写「未知」，不画成 0
+    dash_trend_hint: '成功次数 · 空白=当天没有签到记录',
+    dash_trend_empty: '这 7 天还没有签到记录',
+    dash_trend_unknown: '未知（当天没有签到记录）',
+    dash_balance_empty_window: '这段窗口里还没有余额快照',
+    dash_balance_unknown: '未知（当天及之前没有快照）',
   };
   function text(code, params) {
     if (!Object.prototype.hasOwnProperty.call(TEXT, code)) return '';

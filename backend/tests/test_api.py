@@ -98,7 +98,8 @@ def test_dashboard_shape(client):
                                "concluded_not_signed", "not_succeeded", "failed_by_result",
                                "stale_ignored", "gained_points", "ledger_points", "deleted", "inactive"}
     assert set(d["expiring"]) == {"count", "points_7d", "items"}
-    assert len(d["trend"]) == 7 and set(d["trend"][0]) == {"date", "success", "points"}
+    # records = 当天任何签到记录的条数（0 = 那天没跑，面板据此断开而不是画成「成功 0 次」）
+    assert len(d["trend"]) == 7 and set(d["trend"][0]) == {"date", "success", "points", "records"}
     assert d["trend"][-1]["date"] == TODAY
     assert set(d["tasks"]) == {"total", "enabled", "last_run"}
 

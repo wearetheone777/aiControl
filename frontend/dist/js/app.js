@@ -461,6 +461,10 @@ const ACT = {
   'credits-trend-scope': el => { _creditsTrendScope = el.dataset.arg === 'one' ? 'one' : 'all'; render(current); },
   // F133 积分进出窗口：一天以内按小时 / 7·14·30 天按天
   'credits-flow-days': el => { _creditsFlowDays = el.dataset.arg || 'today'; render(current); },
+  // 30 天趋势区（余额 / 签到成功率 / 到期积分）：三指标切换、窗口 7/14/30、合计 / 按账号 / 按平台
+  'trends-metric': el => { _trendsMetric = el.dataset.arg || 'balance'; _trendsGroup = ''; render(current); },
+  'trends-days': el => { _trendsDays = +el.dataset.arg || 30; render(current); },
+  'trends-group': el => { _trendsGroup = el.dataset.arg || ''; render(current); },
   'credits-ecal-day': el => {
     const off = +el.dataset.arg;
     _creditsEcalDay = _creditsEcalDay === off ? null : off;

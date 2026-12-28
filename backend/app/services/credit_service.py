@@ -291,18 +291,21 @@ def trend(account_id: int | None = None, days: int = 30) -> dict:
 
     points, observed = [], 0
     for day in window:
-        balance, hit = 0, False
+        balance, hit, known_any = 0, False, False
         for acc in accounts:
             known = by_account.get(acc, {})
             value = _last_known(known, day)
             if value is None:
                 continue
             balance += value
+            known_any = True
             if day in known:
                 hit = True
         sums_day = sums.get(day, {})
+        # known：这天有没有「可沿用的余额」。false 表示一个快照都没有（余额其实是未知的，
+        # balance 里的 0 只是占位）——面板按 known 断开折线，不再画成 0（2026-12-28 趋势批）。
         points.append({"date": day, "balance": balance, "gained": int(sums_day.get("gained", 0)),
-                       "spent": int(sums_day.get("spent", 0)), "observed": hit})
+                       "spent": int(sums_day.get("spent", 0)), "observed": hit, "known": known_any})
         observed += 1 if hit else 0
 
     first = next((p["balance"] for p in points if p["observed"]), None)

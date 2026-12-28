@@ -451,7 +451,12 @@ let _chartSeq = 0;
 // observed === false 的点（余额沿用之前一次的快照）画成空心，免得把"没有新数据"看成"余额没变"。
 function renderChart(root, pts, opts = {}) {
   if (!root || !pts.length) return;
-  const tipText = opts.tip || (p => `<b>${p.value}</b> ${esc(opts.unit || '次成功')} · ${esc(p.label)}`);
+  // 未知点（value=null 或 known=false）不参与折线：既不连线、也不补 0（2026-12-28 趋势批）
+  const isKnown = p => !!p && p.known !== false && p.value !== null && p.value !== undefined
+    && Number.isFinite(Number(p.value));
+  const tipText = opts.tip || (p => isKnown(p)
+    ? `<b>${p.value}</b> ${esc(opts.unit || '次成功')} · ${esc(p.label)}`
+    : `${esc(unknownText())} · ${esc(p.label)}`);
   let lastW = 0;
   const draw = () => {
     const w = Math.max(280, Math.floor(root.clientWidth));
@@ -459,32 +464,49 @@ function renderChart(root, pts, opts = {}) {
     lastW = w;
     const H = 208, pl = 34, pr = 12, pt = 30, pb = 30;
     const iw = w - pl - pr, ih = H - pt - pb, base = pt + ih;
-    const max = Math.max(1, ...pts.map(p => p.value));
+    const known = pts.filter(isKnown).map(p => Number(p.value));
+    if (!known.length) {                 // 整段都没有数据：不画一条 0 线出来
+      root.innerHTML = `<p class="hint">${esc(opts.empty || unknownText())}</p>`;
+      return;
+    }
+    const max = Math.max(1, ...known);
     const X = i => pl + (pts.length > 1 ? i * iw / (pts.length - 1) : iw / 2);
     const Y = v => pt + ih - v / max * ih;
-    const P = pts.map((p, i) => [X(i), Y(p.value)]);
-    let line = `M${P[0][0]},${P[0][1]}`;
-    for (let i = 1; i < P.length; i++) {
-      const [x0, y0] = P[i - 1], [x1, y1] = P[i], cx = (x0 + x1) / 2;
-      line += ` C${cx},${y0} ${cx},${y1} ${x1},${y1}`;
-    }
+    const P = pts.map((p, i) => [X(i), isKnown(p) ? Y(Number(p.value)) : null]);
+    // 连续已知的点各自连成一段（未知处断开，绝不连到 0）
+    let line = '', area = '', runs = 0, run = [];
+    const flush = () => {
+      if (!run.length) return;
+      runs += 1;
+      let d = `M${run[0][0]},${run[0][1]}`;
+      for (let k = 1; k < run.length; k++) {
+        const [x0, y0] = run[k - 1], [x1, y1] = run[k], cx = (x0 + x1) / 2;
+        d += ` C${cx},${y0} ${cx},${y1} ${x1},${y1}`;
+      }
+      line += (line ? ' ' : '') + d;
+      if (run.length > 1) area += `${d} L${run[run.length - 1][0]},${base} L${run[0][0]},${base} Z `;
+      run = [];
+    };
+    P.forEach((p, i) => { if (p[1] === null) flush(); else run.push(p); });
+    flush();
     const gid = 'cg' + (++_chartSeq);
     const every = iw / pts.length < 48 ? 2 : 1;
-    const [lx, ly] = P[P.length - 1];
+    const lastIdx = pts.reduce((acc, p, i) => (isKnown(p) ? i : acc), -1);
+    const [lx, ly] = lastIdx < 0 ? [pl, base] : P[lastIdx];
     const parts = [
       `<defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".2"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>`,
       `<line x1="${pl}" x2="${w - pr}" y1="${pt}" y2="${pt}" stroke="var(--grid)" stroke-dasharray="3 5"/>`,
       `<line x1="${pl}" x2="${w - pr}" y1="${base}" y2="${base}" stroke="var(--axis)"/>`,
       `<text x="${pl - 10}" y="${pt + 4}" text-anchor="end" class="ax">${max}</text>`,
       `<text x="${pl - 10}" y="${base + 4}" text-anchor="end" class="ax">0</text>`,
-      `<path d="${line} L${lx},${base} L${P[0][0]},${base} Z" fill="url(#${gid})"/>`,
-      `<path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>`,
-      ...P.map(([x, y], i) => pts[i].observed === false
+      area ? `<path d="${area}" fill="url(#${gid})"/>` : '',
+      `<path d="${line}" data-runs="${runs}" fill="none" stroke="var(--accent)" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>`,
+      ...P.map(([x, y], i) => !isKnown(pts[i]) ? '' : pts[i].observed === false
         ? `<circle cx="${x}" cy="${y}" r="2.5" fill="var(--dot-bg)" stroke="var(--dot-stroke)" stroke-width="2"/>`
         : `<circle cx="${x}" cy="${y}" r="3" fill="var(--dot-bg)" stroke="var(--dot-stroke-2)" stroke-width="2"/>`),
-      ...(pts[P.length - 1].value > 0 ? [`<circle cx="${lx}" cy="${ly}" r="10" fill="var(--accent)" opacity=".14"/>`,
+      ...(lastIdx >= 0 && Number(pts[lastIdx].value) > 0 ? [`<circle cx="${lx}" cy="${ly}" r="10" fill="var(--accent)" opacity=".14"/>`,
         `<circle cx="${lx}" cy="${ly}" r="4.5" fill="var(--accent)"/>`,
-        `<text x="${lx}" y="${ly - 14}" text-anchor="end" class="ax val">${pts[P.length - 1].value}</text>`] : []),
+        `<text x="${lx}" y="${ly - 14}" text-anchor="end" class="ax val">${pts[lastIdx].value}</text>`] : []),
       ...pts.map((p, i) => i % every ? '' : `<text x="${P[i][0]}" y="${H - 6}" text-anchor="middle" class="ax">${esc(p.label)}</text>`),
       `<line class="guide" y1="${pt - 4}" y2="${base}" stroke="var(--guide)" stroke-dasharray="3 4" opacity="0"/>`,
       `<circle class="halo" r="10" fill="var(--accent)" opacity="0"/>`,
@@ -498,7 +520,9 @@ function renderChart(root, pts, opts = {}) {
       const x = (ev.clientX - r.left) * w / r.width;
       let idx = 0, best = Infinity;
       P.forEach(([px], i) => { const d = Math.abs(px - x); if (d < best) { best = d; idx = i; } });
-      const [px, py] = P[idx];
+      // 悬停在未知日：引导线落在该列中间，不假装那里有个 0
+      const py = P[idx][1] === null ? pt + ih / 2 : P[idx][1];
+      const px = P[idx][0];
       guide.setAttribute('x1', px); guide.setAttribute('x2', px); guide.setAttribute('opacity', 1);
       halo.setAttribute('cx', px); halo.setAttribute('cy', py); halo.setAttribute('opacity', .16);
       hd.setAttribute('cx', px); hd.setAttribute('cy', py); hd.setAttribute('opacity', 1);

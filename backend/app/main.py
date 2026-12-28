@@ -35,6 +35,7 @@ from .api import (accounts, actions, admin, auth as auth_api, backup, browser as
                   inbound, jobs as jobs_api, login, lottery, notify,
                   platforms, qwen_browser as qwen_browser_api, qwen_tasks as qwen_tasks_api, search, tasks, proxies, sync,
                   task_visualization as task_visual_api,
+                  trends as trends_api,
                   xhx_tasks as xhx_tasks_api,
                   switcher as switcher_api, runlog as runlog_api)  # noqa: F401
 

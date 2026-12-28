@@ -201,6 +201,9 @@ const API = {
   // F133 积分中心「一天以内」：该日 0–23 时每小时一个桶（签到得分 / 获得 / 消耗 / 笔数）
   creditsHourly: (accountId, date) => API.get('/api/credits/hourly' + csvQuery({ account_id: accountId, date })),
   creditPlatforms: days => API.get('/api/credits/by-platform' + (days ? '?days=' + days : '')),
+  // 30 天趋势（余额 / 签到成功率 / 到期积分）：metric=balance|checkin_rate|expiry，group_by=account|platform
+  // 未知日由后端给 value=null + known=false，前端据此断开，不画成 0
+  trends: (params = {}) => API.get('/api/trends' + csvQuery(params)),
   todos: () => API.get('/api/dashboard/todos'),
   expireCheck: notify => API.post('/api/credits/expire-check?notify=' + (notify ? 'true' : 'false')),
   tasks: () => API.get('/api/tasks'),

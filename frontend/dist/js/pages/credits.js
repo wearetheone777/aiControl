@@ -8,6 +8,10 @@ let _creditsLedgerAll = false;    // 本地流水：false 只看当前账号，t
 let _creditsTrendDays = 30;       // 余额趋势窗口：7 / 14 / 30 天
 let _creditsFlowDays = 'today';   // 积分进出窗口：today 一天以内按小时 / 7·14·30 按天
 let _creditsTrendScope = 'all';   // 余额趋势范围：all 全站 / one 当前选中账号
+let _trendsMetric = 'balance';    // 30 天趋势指标：balance 余额 / checkin_rate 签到成功率 / expiry 到期积分
+let _trendsDays = 30;             // 30 天趋势窗口：7 / 14 / 30 天
+let _trendsGroup = '';            // 30 天趋势分组：'' 合计 / account 逐账号 / platform 逐平台
+let _trendsCache = { key: '', at: 0, data: null };   // 同参数 60 秒内复用（切指标 / 窗口 / 分组才重取）
 let _creditsEcalDay = null;       // 到期日历展开的日期（距今天数，0 = 今天）
 let _creditsLedgerType = 'all';   // 本地流水类型筛选
 let _creditsLedgerTime = 'all';   // 本地流水时间筛选：all / 7 / 30 / 90
@@ -37,6 +41,7 @@ function creditsClearCaches() {
   _creditsDetailCache = { days: null, at: 0, map: null };
   _creditsOverviewCache = { at: 0, data: null };
   _creditsTrendCache = {};
+  _trendsCache = { key: '', at: 0, data: null };
   _creditsDetailJob = null;
   _creditsAutoSel = null;
 }
@@ -297,6 +302,18 @@ async function creditsTrendData(scope, accountId, days) {
   if (hit && Date.now() - hit.at < CREDITS_TREND_MS) return hit.data;
   const data = await API.creditTrend(scope === 'one' ? accountId : null, days);
   _creditsTrendCache[key] = { at: Date.now(), data };
+  return data;
+}
+
+// 30 天趋势（余额 / 签到成功率 / 到期积分）：只读接口，未知日由后端给 value=null + known=false，
+// 前端按 known 断开折线（不画成 0）。同一组参数 60 秒内复用，切指标 / 窗口 / 分组才重新取。
+async function trendsLoad(metric, days, group) {
+  const key = `${metric}|${days}|${group || ''}`;
+  if (_trendsCache.key === key && _trendsCache.data && Date.now() - _trendsCache.at < CREDITS_TREND_MS) {
+    return _trendsCache.data;
+  }
+  const data = await API.trends({ metric, days, group_by: group || '' });
+  _trendsCache = { key, at: Date.now(), data };
   return data;
 }
 
@@ -768,6 +785,10 @@ async function pageCredits() {
     catch (err) { flow = null; }
   }
 
+  // 30 天趋势（余额 / 签到成功率 / 到期积分）：失败只影响这一块，不影响页面其它区
+  let trends = null, trendsErr = '';
+  try { trends = await trendsLoad(_trendsMetric, _trendsDays, _trendsGroup); }
+  catch (err) { trendsErr = (err && err.message) || '加载失败'; }
   const st = crExpStats(exp);
   const urgent = creditsUrgent(exp);
   const urgentTotal = urgent.reduce((s, x) => s + Number(x.points || 0), 0);
@@ -820,7 +841,7 @@ async function pageCredits() {
         <span>记账净额 <b class="${ledgerNet >= 0 ? 'pos' : 'neg'}">${crSigned(ledgerNet)}</b></span>
         <span class="muted"><span>有快照 ${trend.coverage.observed}/${trend.coverage.days} 天</span></span>
       </div>
-      <p class="hint cr-trend-note">实线 / 圆点：当天有余额快照；虚线：当天没有快照，沿用上一次快照。${trend.change === null || trend.change === undefined ? '' : `<span class="cr-note-diff">区间首末快照差 ${crSigned(trend.change)}</span>`}</p>`;
+      <p class="hint cr-trend-note">实线 / 圆点：当天有余额快照；虚线：当天没有快照，沿用上一次快照。<span>空白：那天还没有任何快照（未知，不画成 0）。</span>${trend.change === null || trend.change === undefined ? '' : `<span class="cr-note-diff">区间首末快照差 ${crSigned(trend.change)}</span>`}</p>`;
   }
   // 积分进出：一天以内按小时分桶（签到得分 / 获得 / 消耗 / 笔数），7 / 14 / 30 天仍是按天
   const flowCtl = [['today', '一天以内 · 按小时'], ['7', '7 天'], ['14', '14 天'], ['30', '30 天']].map(([v, label]) =>
@@ -843,6 +864,8 @@ async function pageCredits() {
       ${creditsIntraday(intraday, trendScope === 'one' && selected ? selected.a.alias : '全站', intradayErr)}
     </div>
   </div>`;
+  // 30 天趋势卡：三条线（余额 / 签到成功率 / 到期积分）可切，窗口 7/14/30，未知段断开
+  const trendsCard = TrendsUI.cardHtml(trends, { metric: _trendsMetric, days: _trendsDays, group: _trendsGroup }, trendsErr);
   const compositionCard = `<div class="card" id="cr-composition-card">
     <div class="card-h cr-h"><span class="card-title">积分构成</span>
       <span class="card-hint">余额由哪些积分包组成（逐包名称 / 剩余 / 到期）+ 套餐类型；逐包只读查询</span>
@@ -934,6 +957,7 @@ async function pageCredits() {
 
   const html = `
     ${pendingNotice}${hero}
+    ${trendsCard}
     <div class="cr-main-grid">${trendCard}${riskCol}</div>
     ${compositionCard}
     <div class="cr-two">${calendarCard}${expiringCard}</div>

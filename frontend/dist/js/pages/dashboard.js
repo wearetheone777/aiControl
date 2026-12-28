@@ -213,7 +213,20 @@ async function pageDashboard() {
         ${x.action === 'checkin' ? '' : `data-arg="${x.page}"`}>${x.action === 'checkin' ? '去签到' : '查看'}</button>
     </div>`).join('') : `<div class="all-clear">${Icon('check', 16)}一切正常，没有要处理的事</div>`;
 
-  const balancePoints = (trend?.points || []).map(p => ({ label: p.date.slice(5), value: p.balance, observed: p.observed }));
+  // 未知日（known=false，一个快照都没有）给 null：renderChart 会断开，不再把「没快照」画成余额 0
+  const balancePoints = (trend?.points || []).map(p => ({
+    label: p.date.slice(5),
+    value: p.known === false ? null : p.balance,
+    known: p.known !== false,
+    observed: p.observed,
+  }));
+  // 近 7 日签到趋势：当天一条签到记录都没有就是未知（那天没跑），不是「成功 0 次」
+  const signinPoints = (d.trend || []).map(x => ({
+    label: x.date.slice(5),
+    value: x.records ? x.success : null,
+    known: !!x.records,
+    records: x.records || 0,
+  }));
   const change = trend?.change;
   const balanceCard = trendErr ? emptyBlock('余额趋势加载失败：' + trendErr, 'alert') + retryBlock() : trend && !trend.empty ? `
     <div class="chart" id="balance-chart"></div>
@@ -238,7 +251,7 @@ async function pageDashboard() {
           todosErr ? esc('待办读取失败：' + todosErr) : (todos.count ? `共 ${todos.issues} 件事 · 7 天内过期 ${fmtInt(e.points_7d, dhUnknown())} 分` : '一切正常'), !!todosErr)}
       </div>` : '';
   const trendCard = `<div class="card">
-          <div class="card-h"><span class="card-title">近 7 日签到趋势</span><span class="card-hint">成功次数</span></div>
+          <div class="card-h"><span class="card-title">近 7 日签到趋势</span><span class="card-hint">${esc(dhText('dash_trend_hint', '成功次数 · 空白=当天没有签到记录'))}</span></div>
           <div class="card-b"><div class="chart" id="trend-chart"></div></div>
         </div>`;
   const balanceCardHtml = `<div class="card">
@@ -269,11 +282,19 @@ async function pageDashboard() {
   return {
     html: `<div class="dash-grid">${healthCard}${shown.join('')}${allHidden}</div>`,
     after: () => {
-      renderChart(document.getElementById('trend-chart'),
-        d.trend.map(x => ({ label: x.date.slice(5), value: x.success })));
+      renderChart(document.getElementById('trend-chart'), signinPoints, {
+        unit: '次成功',
+        empty: dhText('dash_trend_empty', '这 7 天还没有签到记录'),
+        tip: p => (p.known === false || p.value === null
+          ? `${esc(p.label)} · ${esc(dhText('dash_trend_unknown', '未知（当天没有签到记录）'))}`
+          : `<b>${p.value}</b> 次成功 · ${esc(p.label)} · ${p.records} 条记录`),
+      });
       if (balancePoints.length) {
         renderChart(document.getElementById('balance-chart'), balancePoints, {
-          tip: p => `<b>${p.value}</b> 积分 · ${esc(p.label)}${p.observed ? '' : '（沿用上次快照）'}`,
+          empty: dhText('dash_balance_empty_window', '这段窗口里还没有余额快照'),
+          tip: p => (p.known === false || p.value === null
+            ? `${esc(p.label)} · ${esc(dhText('dash_balance_unknown', '未知（当天及之前没有快照）'))}`
+            : `<b>${p.value}</b> 积分 · ${esc(p.label)}${p.observed ? '' : '（沿用上次快照）'}`),
         });
       }
     },

@@ -48,6 +48,8 @@ a = Analysis(
         "app.services.checkin_quality",
         # 今日签到结论的单一真源（健康摘要 / 总览统计卡 / 待办三处共用）；不登记会在桌面打包里漏掉
         "app.services.checkin_tally",
+        # 近 N 天趋势（余额 / 签到成功率 / 到期积分，api.trends 调用；未知日 value=null）
+        "app.services.trends", "app.api.trends",
         "app.services.custom_service", "app.services.backup_service", "app.services.proxy_service",
         # F02 补 本地抓包代理（MITM）与它的接口：按需由面板调用
         "app.services.capture_proxy", "app.api.capture",
