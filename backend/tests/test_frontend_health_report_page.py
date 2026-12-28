@@ -392,7 +392,7 @@ def test_unknown_codes_fall_back_and_bilingual(tmp_path):
     assert en["statTotal"] == "Accounts"
     assert en["statRate"] == "Success rate"
     assert en["statUnknown"] == "Amount unknown"
-    assert en["sectionCount"] == "3 items"
+    assert en["sectionCount"] == "3 item(s)"
     assert en["headline"] == "2 need attention, 3 unknown"
     assert en["itemAdvice"] == "Advice:"
     assert en["daysChip"] == "14 days"
