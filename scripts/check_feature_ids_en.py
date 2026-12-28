@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""FEATURE-BACKLOG 中英双语 F 编号与条目一致性只读自检（不修改任何文件）。
+"""FEATURE-BACKLOG 中英双语 F2xx 编号与条目一致性只读自检（不修改任何文件）。
 
 背景：`docs/FEATURE-BACKLOG.en.md` 是 `docs/FEATURE-BACKLOG.md` 的英文镜像。
 中文版新增条目后，英文版可能只漏了「条目本身」而不只是编号；
 `scripts/check_feature_ids.py` 只核中文版的编号唯一性与引用，查不出这种镜像缺口
 （2026-12-28 实测：英文版缺 F207 与 F208–F213 共 7 条，编号集合看起来仍在）。
 
+2026-12-28 第二批补齐 F200–F205 之后，本脚本不再保留「窗口豁免」：
+**F2xx 全集严格比对，没有例外**，避免历史缺口被 `--window` 掩盖后再次回流。
+
 检查项（全部只读）：
-  ① 编号集合：默认窗口 206-238 内，英文版编号集合必须与中文版完全相等
-     （缺的 / 多的逐条列出）。窗口外的 F2xx 差异只作 HINT 提示、不计失败，
-     避免把历史遗留缺口误算成本次改动的回归。
+  ① 编号集合：F2xx 全集内，英文版编号集合必须与中文版完全相等
+     （缺的 / 多的逐条列出，均计失败，不再有 HINT 豁免）。
   ② 无重复：两份文件里的行首编号都不得重复。
-  ③ 条目非空：英文版窗口内每行的「功能」列不得为空或占位，状态 / 来源 / 说明列
+  ③ 条目非空：英文版每条 F2xx 行的「功能」列不得为空或占位，状态 / 来源 / 说明列
      都必须有内容，且整行长度不低于阈值（防止只登记编号、正文留空）。
   ④ 编号升序：英文版 F2xx 行按文件顺序必须严格升序（不跳号、不回调）。
   ⑤ 对照表：`--table` 时逐条打印「编号 → 中文标题 → 英文标题」。
 
 用法：
-  python scripts/check_feature_ids_en.py [--root PATH] [--window 206-238] [--table]
+  python scripts/check_feature_ids_en.py [--root PATH] [--table] [--title-width N]
 
 退出码：0 全部通过；1 发现不一致；2 用法 / 环境错误（找不到文件）。
 """
@@ -29,6 +31,9 @@ from pathlib import Path
 
 ROW_RE = re.compile(r"^\|\s*(F\d{3})\s*\|")
 TITLE_SPLIT_RE = re.compile(r"[：:。]")
+
+# 参与严格比对的编号前缀：F2xx 全集（F200–F238），没有窗口豁免
+TRACKED_PREFIX = "F2"
 
 # 列顺序：| # | 功能 / Feature | 状态 / Status | 来源 / Source | 优先级 | 工作量 | 说明 / 验收 |
 COL_ID, COL_FEATURE, COL_STATUS, COL_SOURCE = 0, 1, 2, 3
@@ -66,16 +71,8 @@ def parse_rows(path):
     return rows
 
 
-def parse_window(s):
-    a, _, b = s.partition("-")
-    lo, hi = int(a), int(b or a)
-    if lo > hi:
-        lo, hi = hi, lo
-    return lo, hi
-
-
-def in_window(rid, lo, hi):
-    return lo <= int(rid[1:]) <= hi
+def is_tracked(rid):
+    return rid.startswith(TRACKED_PREFIX)
 
 
 def is_placeholder(cell):
@@ -103,9 +100,10 @@ def check_duplicates(name, rows, failures):
     return len(seen)
 
 
-def check_set_parity(cn_rows, en_rows, lo, hi, failures, hints):
-    cn = {r["id"] for r in cn_rows if in_window(r["id"], lo, hi)}
-    en = {r["id"] for r in en_rows if in_window(r["id"], lo, hi)}
+def check_set_parity(cn_rows, en_rows, failures):
+    """F2xx 全集严格比对：缺的 / 多的都算失败，没有窗口豁免。"""
+    cn = {r["id"] for r in cn_rows if is_tracked(r["id"])}
+    en = {r["id"] for r in en_rows if is_tracked(r["id"])}
     missing = sorted(cn - en)
     extra = sorted(en - cn)
     if missing:
@@ -114,26 +112,13 @@ def check_set_parity(cn_rows, en_rows, lo, hi, failures, hints):
     if extra:
         failures.append(
             "英文版多出编号 %d 个：%s" % (len(extra), ", ".join(extra)))
-    # 窗口外的 F2xx 差异只提示，不计失败（历史遗留，另行排期）
-    def f2xx(rows):
-        return {r["id"] for r in rows if r["id"].startswith("F2")}
-
-    win = {r["id"] for r in cn_rows if in_window(r["id"], lo, hi)}
-    out_cn = f2xx(cn_rows) - win
-    out_en = f2xx(en_rows) - {r["id"] for r in en_rows if in_window(r["id"], lo, hi)}
-    if out_cn - out_en:
-        hints.append(
-            "窗口外 F2xx 英文版缺失（不计失败）：%s" % ", ".join(sorted(out_cn - out_en)))
-    if out_en - out_cn:
-        hints.append(
-            "窗口外 F2xx 英文版多出（不计失败）：%s" % ", ".join(sorted(out_en - out_cn)))
     return cn, en
 
 
-def check_entries(en_rows, lo, hi, failures):
+def check_entries(en_rows, failures):
     checked = 0
     for r in en_rows:
-        if not in_window(r["id"], lo, hi):
+        if not is_tracked(r["id"]):
             continue
         checked += 1
         cells = r["cells"]
@@ -161,7 +146,7 @@ def check_entries(en_rows, lo, hi, failures):
 
 
 def check_ascending(en_rows, failures):
-    f2 = [r for r in en_rows if r["id"].startswith("F2")]
+    f2 = [r for r in en_rows if is_tracked(r["id"])]
     nums = [int(r["id"][1:]) for r in f2]
     for prev, cur in zip(f2, f2[1:]):
         if int(prev["id"][1:]) >= int(cur["id"][1:]):
@@ -175,11 +160,11 @@ def check_ascending(en_rows, failures):
     return gaps
 
 
-def print_table(cn_rows, en_rows, lo, hi, width):
+def print_table(cn_rows, en_rows, width):
     cn = {r["id"]: r for r in cn_rows}
     en = {r["id"]: r for r in en_rows}
-    ids = sorted({i for i in list(cn) + list(en) if in_window(i, lo, hi)})
-    print("\n编号 → 中文标题 → 英文标题（窗口 F%03d–F%03d）" % (lo, hi))
+    ids = sorted({i for i in list(cn) + list(en) if is_tracked(i)})
+    print("\n编号 → 中文标题 → 英文标题（F2xx 全集）")
     for rid in ids:
         c = short_title(cn[rid]["cells"][COL_FEATURE], width) if rid in cn and len(cn[rid]["cells"]) > 1 else "<缺失>"
         e = short_title(en[rid]["cells"][COL_FEATURE], width) if rid in en and len(en[rid]["cells"]) > 1 else "<缺失>"
@@ -188,10 +173,8 @@ def print_table(cn_rows, en_rows, lo, hi, width):
 
 def main():
     setup_stdout()
-    ap = argparse.ArgumentParser(description="FEATURE-BACKLOG 中英双语 F 编号一致性只读自检")
+    ap = argparse.ArgumentParser(description="FEATURE-BACKLOG 中英双语 F2xx 编号一致性只读自检（全集严格比对）")
     ap.add_argument("--root", default=None, help="仓库根目录（默认脚本所在仓库）")
-    ap.add_argument("--window", default="206-238",
-                    help="必须严格对齐的编号区间，默认 206-238")
     ap.add_argument("--table", action="store_true", help="打印「编号 → 中文标题 → 英文标题」对照表")
     ap.add_argument("--title-width", type=int, default=58, dest="title_width",
                     help="对照表标题截断宽度（0 = 不截断），默认 58")
@@ -204,44 +187,35 @@ def main():
         if not p.exists():
             print("[ERROR] 找不到 %s（root=%s）" % (p, root))
             return 2
-    try:
-        lo, hi = parse_window(args.window)
-    except ValueError:
-        print("[ERROR] --window 需要形如 206-238")
-        return 2
 
     cn_rows = parse_rows(cn_path)
     en_rows = parse_rows(en_path)
-    failures, hints = [], []
+    failures = []
 
     n_cn = check_duplicates("中文版", cn_rows, failures)
     n_en = check_duplicates("英文版", en_rows, failures)
-    cn_ids, en_ids = check_set_parity(cn_rows, en_rows, lo, hi, failures, hints)
-    checked = check_entries(en_rows, lo, hi, failures)
+    cn_ids, en_ids = check_set_parity(cn_rows, en_rows, failures)
+    checked = check_entries(en_rows, failures)
     gaps = check_ascending(en_rows, failures)
 
-    print("== FEATURE-BACKLOG 中英一致性自检 ==")
+    print("== FEATURE-BACKLOG 中英一致性自检（F2xx 全集严格比对）==")
     print("中文版：%s（登记行 %d，唯一编号 %d）" % (cn_path.name, len(cn_rows), n_cn))
     print("英文版：%s（登记行 %d，唯一编号 %d）" % (en_path.name, len(en_rows), n_en))
     print(
-        "① 编号集合：窗口 F%03d–F%03d 中文 %d 个 / 英文 %d 个 → %s"
-        % (lo, hi, len(cn_ids), len(en_ids), "相等" if cn_ids == en_ids else "不等"))
+        "① 编号集合：F2xx 全集 中文 %d 个 / 英文 %d 个 → %s"
+        % (len(cn_ids), len(en_ids), "相等" if cn_ids == en_ids else "不等"))
     print("② 无重复：%s" % ("通过" if not any("重复登记" in f for f in failures) else "失败"))
-    print("③ 条目非空：窗口内 %d 条英文行已检查 → %s" % (checked, "通过" if not any(
+    print("③ 条目非空：F2xx 共 %d 条英文行已检查 → %s" % (checked, "通过" if not any(
         ("为空" in f or "过短" in f or "列数为" in f or "疑似占位" in f) for f in failures) else "失败"))
     print("④ 编号升序：%s%s" % ("通过" if not any("未按升序" in f for f in failures) else "失败",
                             "（跳号：%s）" % ", ".join(gaps) if gaps else "（F2xx 连续无跳号）"))
 
-    if hints:
-        print("\n[HINT]")
-        for h in hints:
-            print("  - " + h)
     if failures:
         print("\n[FAIL]")
         for f in failures:
             print("  - " + f)
     if args.table:
-        print_table(cn_rows, en_rows, lo, hi, args.title_width)
+        print_table(cn_rows, en_rows, args.title_width)
 
     print("\n结果：%s" % ("通过（无冲突）" if not failures else "发现 %d 处不一致" % len(failures)))
     return 0 if not failures else 1
