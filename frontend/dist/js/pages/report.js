@@ -62,6 +62,35 @@ function rptMask(value) {
   return out;
 }
 
+// ---- 语言与取值（2026-12-29）：正文那句话后端给两份——中文成品与英文成品（conclusion/conclusion_en、
+// what/what_en、advice/advice_en、advice_items[].text/text_en）。英文界面下优先用英文那一份，
+// 后端没给英文时才在字典里找，字典也没有就给一句 ASCII 兜底，绝不把中文丢进英文界面（这是之前的缺陷）。
+const RPT_HAS_CJK = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/;
+const RPT_EN_FALLBACK = '(text unavailable)';
+
+function rptLangIsEn() {
+  const lang = window.I18N && I18N.lang;
+  if (lang === 'en' || lang === 'zh') return lang === 'en';
+  const html = document.documentElement && document.documentElement.lang;
+  return String(html || '').toLowerCase().indexOf('en') === 0;
+}
+
+// 字典兜底：后端没给英文成品时，把中文那一份交给 i18n-en.js 的正则词条翻一遍；翻不干净就算没有
+function rptEnglishOf(text) {
+  const raw = String(text === null || text === undefined ? '' : text).trim();
+  if (!raw) return '';
+  const core = window.AIC_I18N_CORE;
+  const out = core && core.translate ? String(core.translate(raw, 0)) : raw;
+  return RPT_HAS_CJK.test(out) ? '' : out;
+}
+
+// 一句正文按语言取：中文界面用中文成品（与改动前逐字一致），英文界面用英文成品
+function rptText(zh, en) {
+  if (!rptLangIsEn()) return String(zh === null || zh === undefined ? '' : zh);
+  const english = String(en === null || en === undefined ? '' : en).trim();
+  return english || rptEnglishOf(zh) || RPT_EN_FALLBACK;
+}
+
 // ---- 词条：页面只传 code 与参数，中文原文集中在 i18n.js 的 TEXT 表里；英文由 i18n-en.js 给
 
 // 六节的中文兜底名：和 i18n.js 的 rpt_sec_* 同一套（词条没加载 / 漏登记时不让节名变成 code）
@@ -159,9 +188,9 @@ function rptStatsHtml(sectionKey, stats) {
 // 一条「最需处理」：谁 + 什么事 + 建议怎么办（后端已把 who/what/advice 各压成一行并脱敏）
 function rptItemHtml(item, index) {
   const row = item || {};
-  const who = String(row.who || '').trim();
-  const what = String(row.what || '').trim();
-  const advice = String(row.advice || '').trim();
+  const who = String(rptText(row.who, row.who_en) || '').trim();
+  const what = String(rptText(row.what, row.what_en) || '').trim();
+  const advice = String(rptText(row.advice, row.advice_en) || '').trim();
   const body = who
     ? '<b data-i18n-skip>' + esc(rptMask(who)) + '</b> ' + esc(rptMask(what))
     : esc(rptMask(what));
@@ -191,11 +220,15 @@ function rptSectionHtml(section, index) {
     + '<summary><span class="rpt-sec-no">' + (index + 1) + '.</span>'
     + '<b class="rpt-sec-label">' + esc(label) + '</b>'
     + rptStatusTag(sec.status) + countChip
-    + '<span class="rpt-sec-conclusion">' + esc(rptMask(String(sec.conclusion || ''))) + '</span></summary>'
+    + '<span class="rpt-sec-conclusion">' + esc(rptMask(String(rptText(sec.conclusion, sec.conclusion_en) || '')))
+    + '</span></summary>'
     + '<div class="rpt-sec-b">' + rptStatsHtml(key, sec.stats) + top + items + '</div></details>';
 }
 
 function rptHeadline(report) {
+  // 后端按语言给了一份成品（headline / headline_en）：有就直接用，词条还没加载也不会闪成 code
+  const given = (report && (rptLangIsEn() ? report.headline_en : report.headline)) || '';
+  if (String(given).trim()) return String(given).trim();
   const total = Number(report.total_attention) || 0;
   const unknown = Number(report.unknown_sections) || 0;
   if (!total && !unknown) return aicText('rpt_headline_ok') || '六类均正常';
@@ -205,8 +238,9 @@ function rptHeadline(report) {
     || fillTpl('需关注 {n} 项，{u} 类未知', { n: total, u: unknown });
 }
 
-function rptAdviceHtml(advice) {
-  const rows = (advice || []).map(text => String(text || '').trim()).filter(Boolean);
+function rptAdviceHtml(advice, items) {
+  const pairs = (items && items.length ? items : (advice || []).map(text => ({ text })));
+  const rows = pairs.map(pair => String(rptText(pair.text, pair.text_en) || '').trim()).filter(Boolean);
   if (!rows.length) return '<p class="hint">' + esc(aicText('rpt_advice_empty') || '暂无建议动作') + '</p>';
   return '<ol class="report-lines">' + rows.map(text =>
     '<li data-role="rpt-advice-item">' + esc(rptMask(text)) + '</li>').join('') + '</ol>';
@@ -253,8 +287,10 @@ function rptGeneratedHtml(data) {
     + esc(text) + '</span>' + version;
 }
 
+// 原始 Markdown：中文界面给中文那一份，英文界面给英文那一份（后端 markdown_en 与 markdown 同一套口径）
 function rptMarkdownText() {
   const data = (_rptLast || {}).data || {};
+  if (rptLangIsEn() && typeof data.markdown_en === 'string' && data.markdown_en) return data.markdown_en;
   return typeof data.markdown === 'string' ? data.markdown : '';
 }
 
@@ -318,7 +354,7 @@ function rptCardHtml(data) {
   const extra = Object.keys(sections).map(key => sections[key])
     .filter(sec => sec && RPT_SECTION_ORDER.indexOf(String(sec.key)) < 0);
   const all = oredered.concat(extra);            // 后端以后多出一类也照常显示，不悄悄吞掉
-  const markdown = typeof data.markdown === 'string' ? data.markdown : '';
+  const markdown = rptMarkdownText();
   const chars = aicText('rpt_chars', { n: markdown.length }) || fillTpl('{n} 字', { n: markdown.length });
   return '<div class="card rpt-card" data-page="report">'
     + '<div class="card-h"><span class="card-title">' + Icon('file', 15)
@@ -332,12 +368,14 @@ function rptCardHtml(data) {
     + esc(aicText('rpt_refresh') || '重新体检') + '</button></span></div>'
     + '<div class="card-b">'
     + '<div class="rpt-head"><b class="rpt-headline" data-role="rpt-headline">'
-    + esc(rptHeadline({ total_attention: data.total_attention, unknown_sections: data.unknown_sections }))
+    + esc(rptHeadline({ total_attention: data.total_attention, unknown_sections: data.unknown_sections,
+      headline: report.headline, headline_en: report.headline_en }))
     + '</b>' + rptViewsHtml() + '</div>'
     + '<div class="rpt-pane" data-role="rpt-pane-render"' + (view === 'render' ? '' : ' hidden') + '>'
     + all.map((sec, index) => rptSectionHtml(sec, index)).join('')
     + '<div class="rpt-advice" data-role="rpt-advice"><b>'
-    + esc(aicText('rpt_advice_title') || '建议动作') + '</b>' + rptAdviceHtml(report.advice) + '</div>'
+    + esc(aicText('rpt_advice_title') || '建议动作') + '</b>'
+    + rptAdviceHtml(report.advice, report.advice_items) + '</div>'
     + '</div>'
     + '<div class="rpt-pane rpt-raw" data-role="rpt-pane-markdown"' + (view === 'markdown' ? '' : ' hidden') + '>'
     + '<textarea class="rpt-md" data-role="rpt-markdown" readonly spellcheck="false" aria-label="'
@@ -365,7 +403,7 @@ async function pageHealthReport(opts) {
       after() {},
     };
   }
-  if (!data || !data.markdown) {
+  if (!data || !(data.markdown || data.markdown_en)) {
     return {
       html: '<div class="card rpt-card" data-page="report"><div class="card-b">'
         + emptyBlock(aicText('rpt_empty') || '报告是空的：稍后重试或到运行日志看原因', 'inbox')

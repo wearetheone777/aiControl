@@ -5,6 +5,7 @@
   python -m app.tools.health_report --days 14                窗口 1..30 天
   python -m app.tools.health_report --at 2026-12-28T09:00:00 按指定时刻重现一份（复盘 / 对数用）
   python -m app.tools.health_report --json                   结构与 Markdown 一起输出（脚本消费）
+  python -m app.tools.health_report --lang en                英文那一份（英文界面 / 英文使用方要的）
 
 只读：不发请求、不改库、不发通知。退出码 0=出了报告 / 2=库不存在（不建空库）/ 3=体检本身失败。
 """
@@ -30,6 +31,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--days", type=int, default=None, help="窗口天数（1..30，默认 7）")
     parser.add_argument("--at", default="", help="按这个时刻出报告（ISO，例如 2026-12-28T09:00:00）")
     parser.add_argument("--json", action="store_true", help="连结构一起输出（JSON）")
+    parser.add_argument("--lang", choices=("zh", "en"), default="zh",
+                        help="打印哪一种语言的 Markdown（默认 zh；en 走 markdown_en）")
     return parser
 
 
@@ -57,7 +60,7 @@ def main(argv=None) -> int:
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
-        print(out["markdown"])
+        print(out["markdown_en"] if args.lang == "en" else out["markdown"])
     return EXIT_OK
 
 

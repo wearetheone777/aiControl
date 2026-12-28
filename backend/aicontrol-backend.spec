@@ -78,7 +78,8 @@ a = Analysis(
         # 账号健康总览（api 由 main 导入）：凭据状态 / 最后成功鉴权 / 近 N 天签到成功率 / 余额与来源 / 到期
         "app.api.health_overview", "app.services.account_health",
         # 一键体检：六类现状聚合成一份可粘贴的 Markdown（api 由 main 导入，cli 是 python -m app.tools.health_report）
-        "app.api.health_report", "app.services.health_report", "app.tools.health_report",
+        "app.api.health_report", "app.services.health_report", "app.services.report_text",
+        "app.tools.health_report",
         # 备份还原演练（2026-12-29）：只读核对 manifest + 临时库里还原对账；worker 是被 services.backup_drill
         # 以 python -m app.tools.backup_drill_worker 起的子进程，静态分析看不到，必须显式登记
         "app.services.backup_drill", "app.tools.backup_drill", "app.tools.backup_drill_worker",

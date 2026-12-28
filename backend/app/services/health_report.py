@@ -10,13 +10,20 @@
   · 作业周期 / 下次运行 / 连续失败 / partial     → services.job_overview；
   · 未送达与原因                               → services.notifier.history。
 
+多语言（2026-12-29）：面向用户的整句不再在这里拼。每个结论句、每条「什么事 / 该怎么办」、末尾的建议动作，
+都先说成一条消息（services/report_text 的 code + 参数），再由那一张表渲染成中文与英文两份成品：
+
+  · conclusion / what / advice 仍是中文成品（接口字段与 Markdown 的老口径，逐字等于改动前）；
+  · conclusion_en / what_en / advice_en 是同一句的英文成品，英文界面直接用它；
+  · conclusion_msg / what_msg / advice_msg 给结构化 code + 参数，页面与以后的界面按语言自己渲染。
+
 口径（与 docs/UNKNOWN-ZERO-AUDIT.md 一致）：拿不到、没样本一律写「未知 / 无样本」，绝不写 0；
 六类都正常就在抬头写明「六类均正常」，不凑条目。
 
 安全：只写账号别名与平台名；所有文本出口先过 runlog.redact，再抹掉 Bearer / Basic 凭据头与凭据文件路径；
 不读、不写、不回传任何令牌、Cookie、凭据路径或 credential_ref。
 
-长度：整篇 ≤ MAX_CHARS（2000）字；超了先撤「最不重要的条目」，六节结论一条都不删。
+长度：整篇 ≤ MAX_CHARS（2000）字；超了先撤「最不重要的条目」，六节结论一条都不删（中英各自算各自的长度）。
 """
 from __future__ import annotations
 
@@ -27,11 +34,12 @@ from datetime import date, datetime, timedelta
 from .. import config
 from ..adapters import registry
 from . import (account_health, audit_items, checkin_quality, checkin_tally, expiry_forecast,
-               job_overview, notifier, runlog)
+               job_overview, notifier, report_text, runlog)
+from .report_text import mlist, msg, plural
 
 SECTION_ORDER = ("credential", "checkin", "ledger", "expiry", "jobs", "notify")
-SECTION_LABELS = {"credential": "凭据", "checkin": "签到", "ledger": "账目",
-                  "expiry": "到期", "jobs": "作业", "notify": "通知"}
+#: 节名（中文这一份仍是接口里的 label 字段，英文在 services/report_text.SECTION_LABELS）
+SECTION_LABELS = {key: report_text.SECTION_LABELS[key][0] for key in SECTION_ORDER}
 DEFAULT_DAYS = 7
 MAX_DAYS = 30
 TOP_N = 3                 # 每节「最需处理」最多列几条
@@ -39,27 +47,6 @@ MAX_CHARS = 2000          # 整篇上限（可直接粘进聊天框的量级）
 MAX_ADVICE = 5            # 末尾「建议动作」最多几条
 UNKNOWN = "未知"
 NO_SAMPLE = "无样本"
-TRUNCATE_NOTE = "（已压缩：条目按重要度截断，六节结论没删）"
-
-#: 某类没样本时，「建议动作」里给一句怎么把话说清楚（不写笼统的「需人工」）
-UNKNOWN_HINT = {
-    "credential": "先在「账号」页导入或重新登录一个账号，才有凭据现状可看",
-    "checkin": "先跑一轮签到，成功率才有样本",
-    "ledger": "签到与余额读数各跑一天，账目才有可自检的样本",
-    "expiry": "到期数据要平台上报或规则估算一次才有",
-    "jobs": "确认服务在跑、作业已排期，作业总览才有上次结果",
-    "notify": "到「通知」页配置一个渠道并发一条测试，送达情况才有样本",
-}
-
-#: 凭据类的「下一步」短动作（认不出状态才回落到整句提示）
-_STATE_ADVICE = {
-    "revoked": "到「账号详情」重新登录或重新导入凭据（终态，不会自动重试）",
-    "stale": "先在官方客户端确认已登录，再回面板点「测试连接」同步",
-    "transient": "等自动重试；连续失败再查渠道与网络",
-}
-
-#: 签到失败分类的中文短标签（口径来自 checkin_history.failure_kind；面板里对应四类失败）
-_KIND_LABEL = {"temporary": "临时故障", "terminal": "终态失败", "relogin": "需重新登录", "unknown": "说不清"}
 
 #: 账目类的问题严重度（与 audit_items._PRIORITY 同序，数字大 = 更要先看）
 _LEDGER_RANK = {"duplicate_ledger": 5, "late_reward_pending": 4, "missing_ledger": 3,
@@ -106,27 +93,48 @@ def _version() -> dict:
     return {"git": rev} if rev else {}
 
 
-def _item(rank, who, what, advice) -> dict:
-    return {"rank": round(float(rank), 4), "who": _clean(who, 36),
-            "what": _clean(what, 150), "advice": _clean(advice, 80)}
+def _say(node: dict, limit: int = 120) -> dict:
+    """一条面向用户的消息：code + 参数，加上中文成品与英文成品。
+
+    三份东西缺一不可——页面按语言取成品，程序与测试认 code + 参数（不再靠正则去猜一句中文长句）。
+    英文比中文占地方（同一个意思要多 6 成字符），所以英文那一份按 1.8 倍放宽截断，避免半句话被砍掉。
+    """
+    return {"code": node["code"], "params": node["params"],
+            "text": _clean(report_text.render(node), limit),
+            "text_en": _clean(report_text.render(node, "en"), max(limit, int(round(limit * 1.8))))}
 
 
-def _section(key: str, conclusion: str, stats: dict, items: list, *, status: str | None = None) -> dict:
+def _item(rank, who, what, advice, *, who_en=None) -> dict:
+    """一条「最需处理」：谁（数据，不翻）+ 什么事 + 该怎么办（后两者都是消息）。"""
+    said_what = _say(what, 150)
+    said_advice = _say(advice, 80)
+    return {"rank": round(float(rank), 4),
+            "who": _clean(who, 36), "who_en": _clean(who if who_en is None else who_en, 36),
+            "what": said_what["text"], "what_en": said_what["text_en"],
+            "what_msg": {"code": said_what["code"], "params": said_what["params"]},
+            "advice": said_advice["text"], "advice_en": said_advice["text_en"],
+            "advice_msg": {"code": said_advice["code"], "params": said_advice["params"]}}
+
+
+def _section(key: str, message: dict, stats: dict, items: list, *, status: str | None = None) -> dict:
     """一节：一句结论 + 关键数字 + 最需处理的前 TOP_N 条（按 rank 从大到小）。"""
     ordered = sorted(items, key=lambda item: item["rank"], reverse=True)
     if status is None:
         status = "attention" if ordered else "ok"
-    return {"key": key, "label": SECTION_LABELS[key], "status": status,
-            "conclusion": _clean(conclusion, 120), "stats": stats,
-            "items": ordered[:TOP_N], "count": len(ordered)}
+    said = _say(message, 120)
+    return {"key": key, "label": SECTION_LABELS[key], "label_en": report_text.SECTION_LABELS[key][1],
+            "status": status, "conclusion": said["text"], "conclusion_en": said["text_en"],
+            "conclusion_msg": {"code": said["code"], "params": said["params"]},
+            "stats": stats, "items": ordered[:TOP_N], "count": len(ordered)}
 
 
 def _failed(key: str, exc: BaseException) -> dict:
     """这一类自己检查出错：记一条问题，而不是当成 0（「看不到」不等于「没问题」）。"""
     runlog.warn("health", f"一键体检：{SECTION_LABELS[key]}这一类检查出错（{type(exc).__name__}）")
-    return _section(key, f"{SECTION_LABELS[key]}：检查出错（{type(exc).__name__}），这一类结论不可信",
-                    {}, [_item(999, "", f"检查出错（{type(exc).__name__}）",
-                              "看运行日志里的堆栈，修好后重新体检")], status="unknown")
+    error = type(exc).__name__
+    return _section(key, msg("section.failed", label=msg(f"section.{key}"), error=error), {},
+                    [_item(999, "", msg("section.failed.what", error=error), msg("section.failed.advice"))],
+                    status="unknown")
 
 
 # ------------------------------------------------------------------ 六类
@@ -142,13 +150,13 @@ def _credential_section(now_dt: datetime, days: int) -> dict:
     unknown_state = int(by_state.get("unknown", 0))
     needs = int(counts["needs_attention"])
     if total == 0:
-        conclusion = f"在册账号 0 个（{NO_SAMPLE}）：先导入一个账号，才有凭据现状可看"
+        message = msg("credential.none")
         status = "unknown"
     else:
-        conclusion = (f"在册账号 {total} 个：正常 {int(by_state.get('alive', 0))}、已吊销 {revoked}、"
-                      f"疑似吊销 {stale}、临时失败 {transient}"
-                      + (f"、活性{UNKNOWN} {unknown_state}" if unknown_state else "")
-                      + f"；需处理 {needs} 个")
+        message = msg("credential.summary", total=total, alive=int(by_state.get("alive", 0)),
+                      revoked=revoked, stale=stale, transient=transient, needs=needs,
+                      account_plural=plural(total, "account", "accounts"),
+                      unknown=msg("credential.summary.unknown", n=unknown_state) if unknown_state else None)
         status = "attention" if needs else "ok"
     items = []
     for entry in rep["accounts"]:
@@ -162,22 +170,27 @@ def _credential_section(now_dt: datetime, days: int) -> dict:
         rank = 100 - severity
         since = entry.get("days_since_auth_ok")
         rank += 0.0 if since is None else min(float(since), 30.0) / 100.0
-        items.append(_item(rank, f"{entry['alias']}（{entry['platform_name']}）",
-                           entry.get("attention_reason") or entry.get("credential_reason") or "需要处理",
-                           _STATE_ADVICE.get(state, "到「账号」页点「测试连接」看明细")))
+        reason = entry.get("attention_reason") or entry.get("credential_reason") or ""
+        state_code = state if state in ("revoked", "stale", "transient") else "unknown"
+        what = msg(f"credential.item.{state_code}", reason=reason) if reason else msg("credential.item.generic")
+        advice = msg(f"credential.advice.{state}") if state in ("revoked", "stale", "transient") \
+            else msg("credential.advice.default")
+        platform_name = str(entry["platform_name"])
+        items.append(_item(rank, f"{entry['alias']}（{platform_name}）", what, advice,
+                           who_en=f"{entry['alias']} ({report_text.platform_en(platform_name)})"))
     stats = {"total": total, "revoked": revoked, "stale": stale, "transient": transient,
              "unknown_state": unknown_state, "needs_attention": needs,
              "unknown_balance": int(counts["unknown_balance"]),
              "unknown_checkin_rate": int(counts["unknown_checkin_rate"])}
-    return _section("credential", conclusion, stats, items, status=status)
+    return _section("credential", message, stats, items, status=status)
 
 
 def _pct(value) -> str:
     return UNKNOWN if value is None else f"{round(float(value) * 100, 1)}%"
 
 
-def _today_checkin(now_dt: datetime) -> tuple[str, dict]:
-    """今天的一行结论 + 数字（全部来自 checkin_tally，与首页统计卡 / 待办是同一个数）。
+def _today_checkin(now_dt: datetime) -> tuple[dict, dict]:
+    """今天的一行结论（消息）+ 数字（全部来自 checkin_tally，与首页统计卡 / 待办是同一个数）。
 
     为什么单独给「今天」一行：这一节原来只有「近 N 天」的窗口数字（走 checkin_quality，只算
     在册非演示账号），首页统计卡与待办又各用自己的 SQL，于是同一页出现 1 / 2 / 5 三个
@@ -195,17 +208,19 @@ def _today_checkin(now_dt: datetime) -> tuple[str, dict]:
              "deleted_records": int(deleted["records"]),
              "inactive_accounts": int(tally["inactive"]["accounts"])}
     if not active["accounts"]:
-        return f"今天没有在册且启用的账号（{NO_SAMPLE}）", stats
-    parts = checkin_tally.breakdown(active, ("failed", "retrying", "no_activity"))
-    line = (f"今天：在册且启用 {active['accounts']} 个，已签 {active['signed']}、"
-            f"没签成 {active['concluded_not_signed']}")
-    if parts:
-        line += f"（{parts}）"
-    if int(active["not_run"]):
-        line += f"，未开始 {int(active['not_run'])}"
-    if int(deleted["records"]):
-        line += f"；回收站 {int(deleted['records'])} 个账号今天有记录不计入"
-    return line, stats
+        return msg("checkin.today.none"), stats
+    # 分项文字与待办、首页统计卡同源（checkin_tally.BREAKDOWN_PARTS），这里只挑非 0 的项
+    parts = [msg(f"checkin.part.{state}", n=int(active[state])) for state in ("failed", "retrying", "no_activity")
+             if int(active.get(state) or 0)]
+    accounts = int(active["accounts"])
+    return msg("checkin.today", accounts=accounts, signed=int(active["signed"]),
+               concluded=int(active["concluded_not_signed"]),
+               account_plural=plural(accounts, "account", "accounts"),
+               parts=msg("checkin.today.parts", items=mlist(parts)) if parts else None,
+               not_run=msg("checkin.today.not_run", n=int(active["not_run"])) if int(active["not_run"]) else None,
+               deleted=msg("checkin.today.deleted", n=int(deleted["records"]),
+                           account_plural=plural(int(deleted["records"]), "account", "accounts"))
+               if int(deleted["records"]) else None), stats
 
 
 def _checkin_section(now_dt: datetime, days: int) -> dict:
@@ -214,21 +229,21 @@ def _checkin_section(now_dt: datetime, days: int) -> dict:
     rate = summary["success_rate"]
     no_data = bool(summary["no_data"])
     failed = int(summary["failed"])
-    today_line, today_stats = _today_checkin(now_dt)
+    today_msg, today_stats = _today_checkin(now_dt)
     if no_data:
-        conclusion = (f"{today_line}；近 {days} 天没有可判定的签到记录：成功率{UNKNOWN}"
-                      f"（{int(summary['no_activity'])} 条无活动记录不进分母）")
+        message = msg("checkin.nodata", today=today_msg, days=days,
+                      no_activity=int(summary["no_activity"]))
         status = "unknown"
     else:
         # 窗口口径是在册（含停用 / 失效），今天口径是「在册且启用」：写清范围，避免两个数看着打架
-        line = (f"近 {days} 天（在册，含停用 / 失效）成功率 {_pct(rate)}"
-                f"（{int(summary['signed'])}/{int(summary['attempt_records'])} 条），失败 {failed} 条")
         delta = summary.get("success_rate_delta")
         if delta is None:
-            line += "；上期无样本"
+            delta_msg = msg("checkin.delta.none")
         else:
-            line += f"；比上期{'+' if delta >= 0 else ''}{round(float(delta) * 100, 1)}pp"
-        conclusion = f"{today_line}；{line}"
+            delta_msg = msg("checkin.delta", sign="+" if delta >= 0 else "", pct=round(float(delta) * 100, 1))
+        message = msg("checkin.window", today=today_msg, days=days, rate=_pct(rate),
+                      signed=int(summary["signed"]), attempts=int(summary["attempt_records"]),
+                      failed=failed, delta=delta_msg)
         status = "attention" if (failed or today_stats["concluded_not_signed"]) else "ok"
     items = []
     for platform in rep["platforms"]:
@@ -238,11 +253,19 @@ def _checkin_section(now_dt: datetime, days: int) -> dict:
         platform_rate = platform["success_rate"]
         rank = count * 100 + (0 if platform_rate is None else (1 - float(platform_rate)) * 50)
         kinds = {key: value for key, value in (platform.get("failure_kinds") or {}).items() if value}
-        kind_text = "、".join(f"{_KIND_LABEL.get(key, key)} {kinds[key]}"
-                              for key in sorted(kinds, key=lambda key: -kinds[key]))
-        what = f"失败 {count} 条，成功率 {_pct(platform_rate)}" + (f"（{kind_text}）" if kind_text else "")
-        items.append(_item(rank, platform.get("platform_name") or platform.get("platform") or "未知平台",
-                           what, "到「签到」页看失败明细；同一账号反复失败按凭据提示重新登录"))
+        kind_parts = []
+        for key in sorted(kinds, key=lambda key: -kinds[key]):
+            if key in report_text.CHECKIN_KIND:
+                kind_parts.append(msg(f"checkin.kind.{key}", n=int(kinds[key])))
+            else:
+                # 认不出的分类：中文照原样带上分类码（不丢信息），英文给「other」
+                kind_parts.append(msg("checkin.kind.other", n=int(kinds[key]), label=key))
+        name = platform.get("platform_name") or platform.get("platform") or "未知平台"
+        items.append(_item(rank, name,
+                           msg("checkin.item.what", count=count, rate=_pct(platform_rate),
+                               kinds=msg("checkin.item.kinds", items=mlist(kind_parts)) if kind_parts else None),
+                           msg("checkin.advice"),
+                           who_en=report_text.platform_en(name)))
     duration = summary.get("duration") or {}
     stats = {"success_rate": rate, "attempt_records": int(summary["attempt_records"]),
              "failed": failed, "no_activity": int(summary["no_activity"]), "no_data": no_data,
@@ -256,7 +279,7 @@ def _checkin_section(now_dt: datetime, days: int) -> dict:
              "avg_ms": duration.get("avg_ms"), "p95_ms": duration.get("p95_ms"),
              "duration_samples": duration.get("samples"),
              "duration_missing": duration.get("missing")}
-    return _section("checkin", conclusion, stats, items, status=status)
+    return _section("checkin", message, stats, items, status=status)
 
 
 def _ledger_section(now_dt: datetime, days: int) -> dict:
@@ -267,17 +290,19 @@ def _ledger_section(now_dt: datetime, days: int) -> dict:
     summary = out["summary"]
     checked = int(summary["checked"])
     issues = [item for item in out["items"] if item["kind"] != "ok"]
+    day_word = plural(checked, "account-day", "account-days")
     if checked == 0:
-        conclusion = f"近 {span} 天没有可自检的账目（{NO_SAMPLE}）：先跑一轮签到与余额读数"
+        message = msg("ledger.none", days=span)
         status = "unknown"
     elif not issues:
-        conclusion = f"近 {span} 天自检 {checked} 个账号日，账目都对得上"
+        message = msg("ledger.ok", days=span, checked=checked, day_plural=day_word)
         status = "ok"
     else:
-        kinds = summary["by_kind"]
-        detail = "、".join(f"{audit_items.KINDS[key]['title']} {value}" for key, value in kinds.items()
-                          if value and key in audit_items.KINDS)
-        conclusion = f"近 {span} 天自检 {checked} 个账号日，异常 {len(issues)} 条（{detail}）"
+        detail = [msg(f"ledger.count.{key}", n=value) for key, value in summary["by_kind"].items()
+                  if value and key in audit_items.KINDS]
+        message = msg("ledger.issues", days=span, checked=checked, count=len(issues),
+                      detail=mlist(detail), day_plural=day_word,
+                      issue_plural=plural(len(issues), "issue", "issues"))
         status = "attention"
     items = []
     for issue in issues:
@@ -286,17 +311,33 @@ def _ledger_section(now_dt: datetime, days: int) -> dict:
         except ValueError:
             days_ago = span
         rank = _LEDGER_RANK.get(str(issue.get("kind")), 0) * 100 + max(0, 30 - days_ago)
+        kind = str(issue.get("kind") or "")
         platform = str(issue.get("platform") or "")
         who = f"{issue.get('alias') or '#' + str(issue.get('account_id'))}"
         if platform:
             who += f"（{registry.platform_name(platform)}）"
-        what = f"{issue.get('title') or '账目异常'}（{str(issue.get('date'))[5:]}）"
-        if issue.get("diff") is not None:
-            what += f"：差额 {issue['diff']}"
-        items.append(_item(rank, who, what, issue.get("advice") or "到「账目」页对这一条点重算"))
+        diff = issue.get("diff")
+        what = msg("ledger.item.what",
+                   title=msg(f"ledger.item.title.{kind}") if kind in audit_items.KINDS
+                   else msg("ledger.item.title.passthrough",
+                            title=issue.get("title") or report_text.render(msg("ledger.item.title.other"))),
+                   date=str(issue.get("date"))[5:],
+                   diff=msg("ledger.item.diff", diff=diff) if diff is not None else None)
+        raw_advice = issue.get("advice")
+        if kind in audit_items.KINDS:
+            advice = msg(f"ledger.advice.{kind}")
+        elif raw_advice:
+            advice = msg("ledger.item.advice.other", advice=raw_advice)
+        else:
+            advice = msg("ledger.item.advice.default")
+        who_en = who
+        if platform:
+            name = registry.platform_name(platform)
+            who_en = who.replace(f"（{name}）", f" ({report_text.platform_en(name)})")
+        items.append(_item(rank, who, what, advice, who_en=who_en))
     stats = {"checked": checked, "items": len(issues), "days": span,
              "by_kind": {key: value for key, value in summary["by_kind"].items() if value}}
-    return _section("ledger", conclusion, stats, items, status=status)
+    return _section("ledger", message, stats, items, status=status)
 
 
 def _expiry_section(now_dt: datetime, days: int) -> dict:
@@ -306,18 +347,19 @@ def _expiry_section(now_dt: datetime, days: int) -> dict:
     count = int(total["count"])
     unknown = int(total["unknown_count"])
     points = total["points"] if count - unknown > 0 else None
+    entry_word = plural(count, "entry", "entries")
     if count == 0:
         unknown_accounts = int(total.get("unknown_accounts") or 0)
-        conclusion = (f"未来 {win} 天没有已知到期；{unknown_accounts} 个账号没有到期数据（{UNKNOWN}）"
-                      if unknown_accounts else f"未来 {win} 天没有已知到期（{NO_SAMPLE}）")
+        message = (msg("expiry.none.unknown", days=win, n=unknown_accounts,
+                       account_plural=plural(unknown_accounts, "account", "accounts"))
+                   if unknown_accounts else msg("expiry.none", days=win))
         status = "unknown"
     else:
         if points is None:
-            conclusion = f"未来 {win} 天 {count} 笔到期，金额全部{UNKNOWN}"
+            message = msg("expiry.unknown_amount", days=win, count=count, entry_plural=entry_word)
         else:
-            conclusion = f"未来 {win} 天 {count} 笔到期共 {points} 积分"
-            if unknown:
-                conclusion += f"（另有 {unknown} 笔金额{UNKNOWN}）"
+            message = msg("expiry.known", days=win, count=count, points=points, entry_plural=entry_word,
+                          extra=msg("expiry.extra", n=unknown) if unknown else None)
         status = "attention" if points else "ok"
     items = []
     for day in fc["days"]:
@@ -325,15 +367,18 @@ def _expiry_section(now_dt: datetime, days: int) -> dict:
             left = int(entry["days_left"])
             worth = float(entry["points"] or 0)
             rank = 100 - left + worth / 1_000_000
-            amount = f"{entry['points']} 积分" if entry["points"] is not None else f"金额{UNKNOWN}"
+            amount = (msg("expiry.amount.points", n=entry["points"]) if entry["points"] is not None
+                      else msg("expiry.amount.unknown"))
             items.append(_item(rank, f"{entry['alias']}（{entry['platform']}）",
-                               f"{amount}，{entry['expire_at']} 到期（{left} 天后）",
-                               "到期前用掉或转成长期额度" if entry["points"] is not None
-                               else "金额未知：先到平台页面确认具体数额，再决定怎么用"))
+                               msg("expiry.item.what", amount=amount, expire_at=entry["expire_at"], left=left,
+                                   day_plural=plural(left, "day", "days")),
+                               msg("expiry.advice.use") if entry["points"] is not None
+                               else msg("expiry.advice.unknown"),
+                               who_en=f"{entry['alias']} ({report_text.platform_en(entry['platform'])})"))
     stats = {"points": points, "count": count, "unknown_count": unknown,
              "estimated_points": total.get("estimated_points"),
              "unknown_accounts": int(total.get("unknown_accounts") or 0), "days": win}
-    return _section("expiry", conclusion, stats, items, status=status)
+    return _section("expiry", message, stats, items, status=status)
 
 
 def _jobs_section(now_dt: datetime, days: int) -> dict:
@@ -341,26 +386,30 @@ def _jobs_section(now_dt: datetime, days: int) -> dict:
     summary = ov["summary"]
     total = int(summary["total"])
     if total == 0:
-        conclusion = f"调度器里没有作业（{NO_SAMPLE}）：服务可能没在跑，或这一进程没有排期"
+        message = msg("jobs.none")
         status = "unknown"
     else:
         needs = int(summary["needs_attention"])
-        conclusion = (f"{total} 个作业：需关注 {needs}，上次失败 {int(summary['failure_count'])}，"
-                      f"部分成功 {int(summary['partial_count'])}")
-        if int(summary["never_run"]):
-            conclusion += f"；{int(summary['never_run'])} 个还没跑过（上次结果{UNKNOWN}）"
+        message = msg("jobs.summary", total=total, needs=needs,
+                      failures=int(summary["failure_count"]), partial=int(summary["partial_count"]),
+                      job_plural=plural(total, "job", "jobs"),
+                      never=msg("jobs.never", n=int(summary["never_run"])) if int(summary["never_run"]) else None)
         status = "attention" if needs else "ok"
     items = []
     for job_entry in ov["jobs"]:
         if not job_entry.get("needs_attention"):
             continue
-        reason = job_entry.get("attention_reason") or f"连续失败 {job_entry.get('consecutive_failures')} 次"
-        items.append(_item(100 + int(job_entry.get("consecutive_failures") or 0), job_entry.get("label") or "",
-                           reason, "到「作业」页看运行日志，先修最近一次的错误"))
+        failures = int(job_entry.get("consecutive_failures") or 0)
+        reason = job_entry.get("attention_reason")
+        items.append(_item(100 + failures, job_entry.get("label") or "",
+                           # 中文用 job_overview 给的原文（含阈值与最近一次的错误），英文只说几次连续失败
+                           msg("jobs.item.attention", reason=reason, n=failures) if reason
+                           else msg("jobs.item.failures", n=failures),
+                           msg("jobs.advice")))
     stats = {"total": total, "needs_attention": int(summary["needs_attention"]),
              "failure_count": int(summary["failure_count"]), "partial_count": int(summary["partial_count"]),
              "never_run": int(summary["never_run"])}
-    return _section("jobs", conclusion, stats, items, status=status)
+    return _section("jobs", message, stats, items, status=status)
 
 
 def _notify_section(now_dt: datetime, days: int) -> dict:
@@ -370,16 +419,19 @@ def _notify_section(now_dt: datetime, days: int) -> dict:
     undelivered = [row for row in rows
                    if str(row["status"]) in (*notifier.UNDELIVERED_STATUSES, "sending")]
     if not channels:
-        conclusion = f"没有配置任何通知渠道：告警发不出去，送达情况{UNKNOWN}"
+        message = msg("notify.no_channel")
         status = "unknown"
     elif undelivered:
-        conclusion = f"近 {days} 天 {len(undelivered)} 条通知没送达（共 {len(rows)} 条）"
+        message = msg("notify.undelivered", days=days, n=len(undelivered), total=len(rows),
+                      notice_plural=plural(len(undelivered), "notification", "notifications"))
         status = "attention"
     elif rows:
-        conclusion = f"近 {days} 天 {len(rows)} 条通知全部送达"
+        message = msg("notify.delivered", days=days, total=len(rows),
+                      notice_plural=plural(len(rows), "notification", "notifications"),
+                      note_verb=plural(len(rows), "was", "were"))
         status = "ok"
     else:
-        conclusion = f"近 {days} 天没有发过通知（送达情况{NO_SAMPLE}）"
+        message = msg("notify.none_sent", days=days)
         status = "unknown"
     groups: dict[tuple, list] = {}
     for row in undelivered:
@@ -388,16 +440,25 @@ def _notify_section(now_dt: datetime, days: int) -> dict:
     items = []
     for (channel, event), mine in groups.items():
         first = mine[0]
-        reason = _clean(first["error"] or "", 60) or f"状态 {first['status']}"
-        label = f"{channel} 渠道" + (f"「{event}」" if event else "")
-        items.append(_item(len(mine), label, f"{len(mine)} 条：{reason}",
-                           "检查渠道配置与网络；到「通知」页对失败的记录点重发"))
+        # 平台的错误原文是数据，不翻译：中文照原文给；英文只在原文本身就是英文时带上，
+        # 否则（平台回的是中文）只说状态码——英文界面不允许出现中文原文
+        raw_reason = _clean(first["error"] or "", 60)
+        status_node = msg("notify.item.status", status=first["status"])
+        reason_zh = raw_reason or status_node
+        reason_en = raw_reason if raw_reason and not report_text.has_cjk(raw_reason) else status_node
+        who_node = msg("notify.item.who_event", channel=channel, event=event) if event \
+            else msg("notify.item.who", channel=channel)
+        items.append(_item(len(mine), report_text.render(who_node),
+                           msg("notify.item.what", n=len(mine), reason=reason_zh, reason_en=reason_en,
+                               notice_plural=plural(len(mine), "notification", "notifications")),
+                           msg("notify.item.advice"), who_en=report_text.render(who_node, "en")))
     if not channels:
-        items.append(_item(200, "通知渠道", "一个渠道都没配，告警无法发出",
-                           "到「通知」页配置一个渠道（Webhook / 邮件 / 飞书任选）"))
+        items.append(_item(200, report_text.render(msg("notify.item.no_channel_who")),
+                           msg("notify.item.no_channel"), msg("notify.advice.configure"),
+                           who_en=report_text.render(msg("notify.item.no_channel_who"), "en")))
     stats = {"channels": len(channels), "window": days, "total": len(rows),
              "undelivered": len(undelivered)}
-    return _section("notify", conclusion, stats, items, status=status)
+    return _section("notify", message, stats, items, status=status)
 
 
 _COLLECTORS = {"credential": _credential_section, "checkin": _checkin_section,
@@ -406,32 +467,49 @@ _COLLECTORS = {"credential": _credential_section, "checkin": _checkin_section,
 
 
 # ------------------------------------------------------------------ 汇总与排版
+
 def _advice(sections: dict) -> list:
-    """末尾的「建议动作」：每节取最需处理那条的建议；没样本的写清怎么补样本。"""
+    """末尾的「建议动作」：每节取最需处理那条的建议；没样本的写清怎么补样本。
+
+    每条都是消息（节名 + 正文），所以中文与英文各自能整句给出来，不再拼「标签：中文长句」。
+    """
     out = []
     for key in SECTION_ORDER:
         section = sections[key]
+        label = msg(f"section.{key}")
         if section["items"]:
             first = section["items"][0]
-            out.append(f"{section['label']}：{first['advice'] or first['what']}")
+            body = first["advice_msg"] if first["advice"] else first["what_msg"]
+            out.append(_say(msg("advice.item", label=label, text=body), 200))
         elif section["status"] == "unknown":
-            out.append(f"{section['label']}：{UNKNOWN_HINT[key]}")
+            out.append(_say(msg("advice.hint", label=label, hint=msg(f"hint.{key}")), 200))
     if not out:
-        out.append("六类均正常，暂时不用处理；过几天再看一次。")
+        out.append(_say(msg("advice.none"), 200))
     return out[:MAX_ADVICE]
 
 
-def _headline(report: dict) -> str:
+def _headline_node(report: dict) -> dict:
+    """抬头那句「六类均正常 / 需关注 N 项」：前端也算一份（切窗口时不闪），这里给出权威的一份。"""
     total = int(report["total_attention"])
     unknown = int(report["unknown_sections"])
+    area_word = plural(unknown, "area", "areas")
+    item_word = plural(total, "item", "items")
     if not total and not unknown:
-        return "六类均正常"
+        return msg("headline.ok")
     if not total:
-        return f"没有需关注项，{unknown} 类{UNKNOWN}"
-    return f"需关注 {total} 项" + (f"，{unknown} 类{UNKNOWN}" if unknown else "")
+        return msg("headline.unknown_only", n=unknown, area_plural=area_word)
+    if not unknown:
+        return msg("headline.attention", n=total, item_plural=item_word, item_verb=plural(total, "needs", "need"))
+    return msg("headline.attention_unknown", n=total, u=unknown, item_plural=item_word,
+               item_verb=plural(total, "needs", "need"), area_plural=area_word)
 
 
-def _fit(lines: list, limit: int) -> str:
+def _headline(report: dict, lang: str = "zh") -> str:
+    """抬头的成品句（中文 / 英文）。"""
+    return report_text.render(_headline_node(report), lang)
+
+
+def _fit(lines: list, limit: int, note: str) -> str:
     """把正文压进 limit：先撤条目（从最不重要的尾部开始），再撤建议动作，六节结论一条不删。"""
     kept = list(lines)
 
@@ -439,7 +517,7 @@ def _fit(lines: list, limit: int) -> str:
         return len("\n".join(text for _kind, text in candidate))
 
     dropped = 0
-    while kept and size(kept) + len(TRUNCATE_NOTE) + 1 > limit:
+    while kept and size(kept) + len(note) + 1 > limit:
         index = next((i for i in range(len(kept) - 1, -1, -1) if kept[i][0] == "bullet"), None)
         if index is None:
             advice_left = sum(1 for kind, _text in kept if kind == "advice")
@@ -451,40 +529,51 @@ def _fit(lines: list, limit: int) -> str:
         dropped += 1
     truncated = dropped > 0
     if truncated:
-        kept.append(("note", TRUNCATE_NOTE))
+        kept.append(("note", note))
     body = "\n".join(text for _kind, text in kept)
     if len(body) > limit:                      # 极端情况：单行就超，只能硬截
         body = body[: max(0, limit - 1)] + "…"
     return body
 
 
-def render(report: dict, limit: int | None = None) -> str:
-    """把 collect() 的结果排成一份 Markdown（≤ limit 字，默认 MAX_CHARS）。"""
+def render(report: dict, limit: int | None = None, lang: str = "zh") -> str:
+    """把 collect() 的结果排成一份 Markdown（≤ limit 字，默认 MAX_CHARS）。lang="en" 出英文那一份。"""
+    lang = "en" if str(lang).lower() == "en" else "zh"
+    en = lang == "en"
     limit = MAX_CHARS if limit is None else max(160, int(limit))
     stamp = str(report.get("generated_at") or "").replace("T", " ")[:16]
     rev = (report.get("version") or {}).get("git")
-    lines = [("fixed", f"# aiControl 体检报告 · {stamp}" + (f"（{rev}）" if rev else "")),
-             ("fixed", f"近 {int(report['days'])} 天窗口 · {_headline(report)}")]
+    headline = report.get("headline_en" if en else "headline") or _headline(report, lang)
+    lines = [("fixed", report_text.render(msg("md.title", stamp=stamp,
+                                              rev=msg("md.rev", rev=rev) if rev else None), lang)),
+             ("fixed", report_text.render(msg("md.window", days=int(report["days"]), headline=headline), lang))]
     for index, key in enumerate(SECTION_ORDER, start=1):
         section = report["sections"][key]
-        lines.append(("fixed", f"## {index}. {section['label']}"))
-        lines.append(("fixed", f"结论：{section['conclusion']}"))
+        label = section.get("label_en" if en else "label") or SECTION_LABELS[key]
+        conclusion = section.get("conclusion_en" if en else "conclusion") or ""
+        lines.append(("fixed", report_text.render(msg("md.section", index=index, label=label), lang)))
+        lines.append(("fixed", report_text.render(msg("md.conclusion", text=conclusion), lang)))
         for item in section["items"]:
-            text = f"- {item['who']}：{item['what']}" if item["who"] else f"- {item['what']}"
-            if item["advice"]:
-                text += f"｜建议：{item['advice']}"
-            lines.append(("bullet", text))
-    lines.append(("fixed", "## 建议动作"))
-    for index, text in enumerate(report.get("advice") or [], start=1):
-        lines.append(("advice", f"{index}. {text}"))
-    return _fit(lines, limit)
+            who = item.get("who_en" if en else "who") or ""
+            what = item.get("what_en" if en else "what") or ""
+            advice = item.get("advice_en" if en else "advice") or ""
+            part = report_text.render(msg("md.advice_part", advice=advice), lang) if advice else None
+            node = (msg("md.bullet_who", who=who, what=what, advice=part) if who
+                    else msg("md.bullet", what=what, advice=part))
+            lines.append(("bullet", report_text.render(node, lang)))
+    lines.append(("fixed", report_text.render(msg("md.advice_title"), lang)))
+    for index, item in enumerate(report.get("advice_items") or [], start=1):
+        text = (item.get("text_en") if en else item.get("text")) or ""
+        lines.append(("advice", report_text.render(msg("md.advice_item", index=index, text=text), lang)))
+    return _fit(lines, limit, report_text.render(msg("md.truncated"), lang))
 
 
 def collect(days=None, now=None, limit=None) -> dict:
     """扫一遍六类现状并排版成 Markdown（只读：不发请求、不改库、不发通知）。
 
-    返回 {markdown, chars, generated_at, days, version, counts, total_attention,
+    返回 {markdown, markdown_en, chars, chars_en, generated_at, days, version, counts, total_attention,
          unknown_sections, report}。某一类自己炸了只让那一类标「检查出错」，不拖垮整份报告。
+    markdown 是中文那一份（与命令行同一个口径），markdown_en 是英文界面 / 英文使用方要的那一份。
     """
     now_dt = _now(now)
     win = _clamp(days)
@@ -501,9 +590,17 @@ def collect(days=None, now=None, limit=None) -> dict:
               "total_attention": sum(counts.values()),
               "unknown_sections": len([key for key in SECTION_ORDER
                                        if sections[key]["status"] == "unknown"])}
-    report["advice"] = _advice(sections)
+    advice_items = _advice(sections)
+    headline = _headline_node(report)
+    report["advice_items"] = advice_items
+    report["advice"] = [item["text"] for item in advice_items]
+    report["headline_msg"] = {"code": headline["code"], "params": headline["params"]}
+    report["headline"] = report_text.render(headline)
+    report["headline_en"] = report_text.render(headline, "en")
     markdown = render(report, limit)
-    return {"markdown": markdown, "chars": len(markdown), "generated_at": report["generated_at"],
+    markdown_en = render(report, limit, "en")
+    return {"markdown": markdown, "markdown_en": markdown_en, "chars": len(markdown),
+            "chars_en": len(markdown_en), "generated_at": report["generated_at"],
             "days": win, "version": report["version"], "counts": counts,
             "total_attention": report["total_attention"],
             "unknown_sections": report["unknown_sections"], "report": report}
