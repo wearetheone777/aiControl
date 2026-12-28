@@ -9,7 +9,8 @@
   · 凭据：``credential_watch.inspect_credentials`` 的 expired / expiring_soon（含疑似被吊销）；
   · provider 对齐：``credential_watch.provider_alignment_report`` 的 misaligned（错位）/ no_quota（无法判定）；
   · 账目：``audit_items.collect`` 当天区间里的异常条目数；
-  · 签到：当天 ``checkin_records`` 的失败条数与平台分布（换过凭据的旧失败按 ``checkin_service.stale_failure`` 剔除）；
+  · 签到：当天 ``checkin_records`` 的失败条数与平台分布（换过凭据的旧失败按 ``checkin_service.stale_failure`` 剔除）。
+    「失败」与「需你处理」（登录失效这类，三态 partial）分开计数、不混算，「等自动补跑」单列（2026-12-28 三态口径）；
   · 备份：当天审计里的 ``backup.auto.failed`` / 清理跳过，加上「最新一份还新不新鲜、能不能过校验」。
 
 纪律：
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from .. import config, db
 from ..adapters import registry
-from . import runlog, settings
+from . import result_state, runlog, settings
 
 # 通知事件名（通知历史按它筛）与去重键前缀
 EVENT = "daily_digest"
@@ -42,8 +43,12 @@ SECTION_ORDER = ("credential", "provider", "ledger", "checkin", "backup")
 SECTION_LABELS = {"credential": "凭据", "provider": "provider 对齐", "ledger": "账目",
                   "checkin": "签到", "backup": "备份"}
 
-# 签到结果里不算「失败」的：没签到动作 / 已经成功 / 换凭据前的旧结论
-_CHECKIN_SKIP = ("ok", "already", "inactive", "no_session", "unsupported", "no_entry")
+# 签到结果里不算「失败」的：没签到动作 / 已经成功 / 换凭据前的旧结论。
+# no_session（以及凭据类码）不在这里：它是「需你处理」（三态 partial），单列一类，不和失败混算。
+_CHECKIN_SKIP = ("ok", "already", "inactive", "unsupported", "no_entry")
+# 三态 partial 里「要本人动手」的那类，写清要做什么（别让人以为这是自动化没干成）
+_CHECKIN_HUMAN = {"no_session": "登录态失效"}
+_CHECKIN_HUMAN_ADVICE = "到「账号」页给这个账号重新登录 / 更新凭据；这一项不占补跑阶梯"
 _CHECKIN_LABEL = {"failed": "没签成", "device_rejected": "设备号被占", "channel_blocked": "被平台拦截"}
 _CHECKIN_ADVICE = {
     "device_rejected": "这个平台的设备号被别的账号占了：先在平台网页确认本账号状态，必要时重新导入设备标识",
@@ -189,14 +194,20 @@ def _ledger_section(now_dt: datetime, day: str) -> dict:
 
 
 def _checkin_section(now_dt: datetime, day: str) -> dict:
-    """签到：当天失败条数与平台分布；cooldown（等补跑）单列，不算失败。"""
+    """签到：当天失败条数与平台分布。
+
+    三态口径（result_state.outcome_of）——「失败 / 需你处理 / 等自动补跑」三类分开数：
+      · 失败：真失败（没签成 / 设备被占 / 被拦截…），count 里算它；
+      · 需你处理：登录失效、凭据要重导这类（三态 partial）——单独计数，不与失败混算，但一样算「要人看」；
+      · 等自动补跑：cooldown，补跑阶梯还排着队，不算失败。
+    """
     from . import checkin_service as cs
 
     rows = db.all("SELECT r.account_id, r.result, r.detail_json, r.finished_at, "
                   "a.alias, a.platform, a.credential_issued_at "
                   "FROM checkin_records r LEFT JOIN accounts a ON a.id = r.account_id "
                   "WHERE r.checkin_date = ? ORDER BY r.id", (day,))
-    failed, waiting, by_platform = [], 0, {}
+    failed, needs_you, waiting, by_platform = [], [], 0, {}
     for row in rows:
         result = str(row["result"] or "")
         if result in _CHECKIN_SKIP:
@@ -206,17 +217,31 @@ def _checkin_section(now_dt: datetime, day: str) -> dict:
         if result == "cooldown":
             waiting += 1
             continue
+        detail = db.loads(row["detail_json"], {}) or {}
         platform = str(row["platform"] or "")
         name = registry.platform_name(platform) if platform else "未知平台"
+        who = f"{row['alias'] or ('#' + str(row['account_id']))}（{name}）"
+        text = detail.get("message") or result
+        if result_state.outcome_of(result, detail.get("code") or "") == result_state.OUTCOME_PARTIAL:
+            needs_you.append(_entry(who, f"需你处理 · {_CHECKIN_HUMAN.get(result, '要本人处理')}：{text}",
+                                    _CHECKIN_HUMAN_ADVICE))
+            continue
         by_platform[name] = by_platform.get(name, 0) + 1
-        detail = db.loads(row["detail_json"], {}) or {}
-        failed.append(_entry(f"{row['alias'] or ('#' + str(row['account_id']))}（{name}）",
-                             f"{_CHECKIN_LABEL.get(result, '没签成')}：{detail.get('message') or result}",
+        failed.append(_entry(who, f"{_CHECKIN_LABEL.get(result, '没签成')}：{text}",
                              _CHECKIN_ADVICE.get(result, _DEFAULT_CHECKIN_ADVICE)))
     dist = " · ".join(f"{name} {count}" for name, count in
                       sorted(by_platform.items(), key=lambda pair: (-pair[1], pair[0])))
-    detail = dist + (f" · 等自动补跑 {waiting}" if waiting else "")
-    return _section("checkin", failed, detail, waiting=waiting, platforms=by_platform)
+    parts = [dist] if dist else []
+    if failed:
+        parts.append(f"失败 {len(failed)}")
+    if needs_you:
+        parts.append(f"需你处理 {len(needs_you)}")
+    if waiting:
+        parts.append(f"等自动补跑 {waiting}")
+    # count 是「要你动手的项」= 失败 + 需你处理（两边各自还带独立计数，不混算）；等补跑的不算进来
+    return _section("checkin", failed + needs_you, " · ".join(parts),
+                    count=len(failed) + len(needs_you), failed=len(failed), needs_you=len(needs_you),
+                    waiting=waiting, platforms=by_platform)
 
 
 def _newest_backup(backup_service) -> str:

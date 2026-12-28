@@ -542,6 +542,9 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
     _log(run_id, f"{head}: {task['name']}")
     units: list[dict] = []
     ok = failed = total = skipped = manual = 0
+    # 整轮级失败（不产生 unit 的那种）：过期检查的通知没发出去、未知动作、动作找不到账号。
+    # 它们没有单元可归，但这一轮确实没成，结论里必须算进来（见下面的三态收尾）。
+    blocking = 0
     aborted = False
     emit = _emitter(progress)      # 不传回调时是 None：下面每处进度都跳过，和原来完全一样
     try:
@@ -564,6 +567,7 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
                           if res["status"] == "failed"]
                 if broken:
                     failed += 1
+                    blocking += 1
                     message = "通知没发出去 " + "；".join(broken)
                     _log(run_id, f"[FAIL] 过期检查: {message}")
                 else:
@@ -581,6 +585,7 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
                     emit(lambda: _step_event(index, f"{index}:-", act, message))
                 _log(run_id, f"[FAIL] {message}")
                 failed += 1
+                blocking += 1
                 total += 1
                 continue
             account_ids = _account_ids(action)
@@ -590,6 +595,7 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
                     emit(lambda: _step_event(index, f"{index}:-", act, message, platform=action.get("platform", "")))
                 _log(run_id, f"[FAIL] {message}")
                 failed += 1
+                blocking += 1
                 total += 1
                 continue
 
@@ -642,29 +648,47 @@ def _run(task, kind: str, step: int, progress=None) -> dict:
         _write_back(run_id, task_id, "failed", runlog.redact_deep(units), None, step)
         raise
 
+    # 补跑排在哪一轮先算出来：整轮结论要用到它——「还有补跑机会」与「阶梯用完 / 过了截止」是两件事
+    pending = [unit["retry_after"] for unit in units if _classify(unit) == "pending"]
+    opens_at = [unit["checkin_after"] for unit in units
+                if _classify(unit) == "pending" and unit.get("checkin_after")]
+    retry_at = plan_retry(options, pending, config.now(), step, opens_at)
+
+    # 整轮结论按三态口径落库（定义原文见 result_state 的「三态口径」注释块）：
+    #   settled  真失败且今天不会再自动有机会（不可重试的终态错误，或可重试但阶梯用完 / 过了截止）
+    #   real     真失败但下一轮还排得上队——这一轮不算失败，等补跑
+    #   partial  需平台业务条件 / 需人工 / 无活动：不是「自动化没干成」，也不算失败
+    # 只有 settled 把整轮落成 failed。2026-12-28 之前只要 ok>0 就一律记 partial，真失败被「部分成功」
+    # 吞掉，于是出现「部分成功 + 连续失败 0 次」并排——那正是这次要修的自相矛盾。
+    # 跳过的项也一起算：它们要么是「当天早有结论」，要么是「账号已终态（受限 / 已标失效）」——
+    # 这两种的结论仍然是这一轮的结果，和下面 ok / failed 计数（同样不排除 skipped）保持同一份账。
+    real = [unit for unit in units if result_state.is_failure(unit.get("result"), unit.get("code") or "")]
+    settled = [unit for unit in real if _classify(unit) == "fail" or retry_at is None]
+    partial = [unit for unit in units
+               if result_state.outcome_of(unit.get("result"), unit.get("code") or "") == result_state.OUTCOME_PARTIAL]
     if aborted:                  # 中止的运行不算"全部完成"：跑了并有成功的记部分完成，否则记未完成
         status = "partial" if ok else "failed"
-    elif failed:
+    elif settled:
+        status = "failed"
+    elif real or blocking:       # 还有补跑机会 / 只有整轮级失败：有成功项就记部分完成，别一刀切成失败
         status = "partial" if ok else "failed"
-    elif manual:
-        # 自动化能做的都做了，剩下的是要平台业务条件（真实付费 / 被邀请人行为）才能完成的项：
+    elif partial:
+        # 自动化能做的都做了，剩下的是要平台业务条件（真实付费 / 被邀请人行为）或本人重新登录才能完成的项：
         # 记「部分完成」而不是失败——它不是自动化没干成，也不该把补跑阶梯和「需要关注」拖起来
         status = "partial"
     else:
         status = "success"
     tail = f"（另有 {skipped} 项当天已有结论，未重复执行）" if skipped else ""
     manual_tail = f"，需平台条件 {manual} 项（不补跑）" if manual else ""
-    _log(run_id, f"完成: 成功{ok} 失败{failed} 共{total}{manual_tail}{tail}" + ("（已中止）" if aborted else ""))
+    # 需人工的项（登录失效 / 凭据要重导）也不算失败：单列一句，别和「需平台条件」混在一起看
+    needs_you = [unit for unit in partial if str(unit.get("result") or "") not in result_state.NO_ACTIVITY_RESULTS]
+    human_tail = f"，需你处理 {len(needs_you) - manual} 项（不补跑）" if len(needs_you) > manual else ""
+    _log(run_id, f"完成: 成功{ok} 失败{failed} 共{total}{manual_tail}{human_tail}{tail}" + ("（已中止）" if aborted else ""))
     # 运行日志里留一行摘要：后台跑的任务在「运行日志」页看得到它什么时候跑过、结果如何（明细仍在执行日志里）
-    summary = f"任务「{task['name']}」{'第 ' + str(step) + ' 次补跑' if retry_run else '定时 / 手动运行'}：成功{ok} 失败{failed} 共{total}{manual_tail}{tail}"
+    summary = f"任务「{task['name']}」{'第 ' + str(step) + ' 次补跑' if retry_run else '定时 / 手动运行'}：成功{ok} 失败{failed} 共{total}{manual_tail}{human_tail}{tail}"
     if aborted:
         summary += "，已中止（客户端断开连接）"
     (runlog.warn if failed else runlog.info)("task", summary)
-
-    pending = [unit["retry_after"] for unit in units if _classify(unit) == "pending"]
-    opens_at = [unit["checkin_after"] for unit in units
-                if _classify(unit) == "pending" and unit.get("checkin_after")]
-    retry_at = plan_retry(options, pending, config.now(), step, opens_at)
     if pending:
         if retry_at:
             _log(run_id, f"待补跑 {len(pending)} 项：{retry_at:%H:%M} 做第 {step + 1}/{len(stagger)} 次补跑")

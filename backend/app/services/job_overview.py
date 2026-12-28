@@ -283,7 +283,11 @@ def _failure_text(log) -> str | None:
 
 
 def _from_task_runs(task_id: int) -> dict:
-    """用户任务作业：上一次执行直接读 task_runs（落库的才是真的），连续失败按最近若干次倒数。"""
+    """用户任务作业：上一次执行直接读 task_runs（落库的才是真的），连续失败按最近若干次倒数。
+
+    连续失败只数 status='failed'（三态口径见 result_state）：partial 是「剩下的是自动化做不到 / 要人等 /
+    还没到能做的时机」，它一出现就打断连续计数——不会再有「部分成功」和「连续失败 3 次」并排的场面。
+    """
     rows = db.all("SELECT id, status, started_at, finished_at FROM task_runs "
                   "WHERE task_id = ? AND status <> 'running' ORDER BY id DESC LIMIT ?",
                   (task_id, HISTORY_LIMIT))
@@ -379,6 +383,10 @@ def overview(now: datetime | None = None) -> dict:
             "needs_attention": len([job for job in jobs if job["needs_attention"]]),
             "system": len([job for job in jobs if job["kind"] == "system"]),
             "task": len([job for job in jobs if job["kind"] == "task"]),
+            # 三态口径（result_state.OUTCOME_*）：失败与部分成功分开数。partial 只表示「剩下的是自动化做不到 /
+            # 要人等 / 还没到能做的时机」，不进连续失败，所以这里与 failure_count 各算各的，不互相折算。
+            "failure_count": len([job for job in jobs if (job.get("last_run") or {}).get("status") == "failed"]),
+            "partial_count": len([job for job in jobs if (job.get("last_run") or {}).get("status") == "partial"]),
         },
         "jobs": jobs,
     }

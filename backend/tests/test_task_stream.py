@@ -146,7 +146,8 @@ def test_stream_reports_each_account_as_it_finishes(client, clock, no_real_retry
         "开始任务: 测试任务", "[OK] 小A/doubao 签到: 签到成功（+10）",
         "[WAIT] 失败号/doubao 签到: 模拟签到失败，临时失败（按补跑阶梯再试）",
         "[FAIL] 失效号/doubao 签到: 登录态失效，需重新登录（补跑不会变）",
-        "完成: 成功1 失败2 共3", "待补跑 1 项：08:05 做第 1/4 次补跑"]
+        # 2026-12-28 三态口径：需人工的项（登录失效）单列一句，不并进「失败」里
+        "完成: 成功1 失败2 共3，需你处理 1 项（不补跑）", "待补跑 1 项：08:05 做第 1/4 次补跑"]
 
 
 def test_stream_follows_the_actions_and_skips_accounts_that_dropped_out(client):
