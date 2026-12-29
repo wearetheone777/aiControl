@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import secrets
 import threading
 import time
@@ -51,6 +52,13 @@ WAIT_SECONDS = 600
 FATAL_ERRORS = ("access_denied", "denied", "expired_token", "expired", "invalid_grant",
                 "invalid_client", "unauthorized_client")
 PENDING_ERRORS = ("authorization_pending", "slow_down")
+log = logging.getLogger(__name__)
+
+
+def _fallback_identity(access: str) -> dict:
+    """身份接口拿不到时的回退来源：只读 JWT 里的用户标识（不猜登录名、不编造假标识）。"""
+    uid = jwt_uid(access)
+    return {"uid": str(uid)} if uid else {}
 
 
 def _b64url(data: bytes) -> str:
@@ -215,18 +223,35 @@ class MiniMaxDeviceFlow(LoginFlow):
         # 都是既有字段，落进去以后判重认得出账号、别名也能挂上可辨识后缀。
         # 平台没给身份就什么都不落——不编造标识（没有标识时面板改用别的可靠特征区分账号）。
         identity = self._identity(access)
+        if identity is None:
+            identity = {}
         if identity.get("uid"):
             credential["uid"] = identity["uid"]
         if identity.get("label"):
             credential["username"] = identity["label"]
-        return {"status": OK, "message": "登录成功（aiControl 自己的设备授权令牌）",
-                "label": None, "credential": credential}
+        result = {"status": OK, "message": "登录成功（aiControl 自己的设备授权令牌）",
+                  "label": None, "credential": credential}
+        if identity is None:
+            result["identity_unknown"] = True
+        elif not identity.get("uid") and not identity.get("label"):
+            # 接口通了但上游没给身份字段：同样让调用方知道身份待确认
+            result["identity_unknown"] = True
+        return result
 
-    def _identity(self, access: str) -> dict:
-        """问平台账号接口要身份（realUserID / 登录名）。取不到就空 dict，不影响登录本身。"""
+    def _identity(self, access: str) -> dict | None:
+        """问平台账号接口要身份（realUserID / 登录名）；失败记 warning 并回退到 jwt_uid。
+
+        只记异常类型与消息，绝不记 accessToken / refreshToken 等凭据明文。
+        回退也拿不到时明确返回 None（身份未知），不静默返回空 dict 让调用方误以为「平台确认无身份」。
+        """
         if not access:
-            return {}
+            return None
         try:
             return fetch_identity(access, self.edition, transport=self.transport)
-        except Exception:
-            return {}
+        except Exception as e:
+            log.warning("MiniMax 身份接口失败，回退到 JWT 身份来源：%s: %s", type(e).__name__, e)
+            fallback = _fallback_identity(access)
+            if fallback:
+                return fallback
+            log.warning("MiniMax 身份待确认：身份接口与回退来源都拿不到账号标识")
+            return None

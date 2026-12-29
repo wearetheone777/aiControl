@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 import urllib.parse
@@ -68,6 +69,7 @@ def _doubao_credential(cookies: list) -> dict:
 
 #: 别名里的身份后缀分隔符：<基础别名> · <平台给的标识>
 IDENTITY_SEP = " · "
+log = logging.getLogger(__name__)
 
 
 def _identity_label(credential: dict) -> str:
@@ -336,6 +338,10 @@ def _write_account(flow, result: dict) -> dict:
     identity = ""
     if (registry.get_platform(flow.platform) or {}).get("alias_identity"):
         identity = _identity_label(json.loads(cred_json) if cred_json else {})
+        if not identity:
+            # 身份未知：不伪造后缀（绝不把别的账号标识挂到这一行），但留一条可观测告警
+            log.warning("MiniMax 身份待确认（账号 #%s）：凭据里没有平台给的 uid / username，别名不挂身份后缀",
+                        flow.account_id or "新建")
     replacing = False
     if flow.account_id:
         replacing = True

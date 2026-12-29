@@ -124,6 +124,74 @@ def test_device_flow_identity_failure_does_not_break_the_login():
     assert "uid" not in out["credential"]
 
 
+def test_identity_failure_falls_back_to_jwt_uid_and_warns(monkeypatch, caplog):
+    """身份接口抛异常：记 warning（只记异常类型与消息，绝不记令牌）+ 回退到 jwt_uid，不写假标识。"""
+    import base64
+    import logging
+
+    from app.logins import minimax as login_minimax
+
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": "582338686046400520"}).encode()).decode().rstrip("=")
+    token = f"hdr.{payload}.sig"
+    calls = {"identity": 0, "fallback": 0}
+
+    def fail_identity(*args, **kwargs):
+        calls["identity"] += 1
+        raise RuntimeError("identity upstream exploded")
+
+    def fallback_identity(access):
+        calls["fallback"] += 1
+        from app.adapters.credentials import jwt_uid
+        return {"uid": jwt_uid(access)} if jwt_uid(access) else {}
+
+    monkeypatch.setattr(login_minimax, "fetch_identity", fail_identity)
+    monkeypatch.setattr(login_minimax, "_fallback_identity", fallback_identity)
+    fake = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, {
+        **TOKEN_ANSWER, "access_token": token})]})
+    flow = MiniMaxDeviceFlow("cn", transport=fake, open_browser=lambda url: None)
+    with caplog.at_level(logging.WARNING, logger="app.logins.minimax"):
+        flow.start()
+        flow.min_interval = flow.wait = 0.0
+        out = flow.poll()
+    assert out["status"] == OK
+    assert calls == {"identity": 1, "fallback": 1}
+    cred = out["credential"]
+    assert cred["uid"] == "582338686046400520"
+    assert "username" not in cred
+    warns = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warns) == 1 and "RuntimeError" in warns[0] and "identity upstream exploded" in warns[0]
+    assert token not in " ".join(warns) and "accessToken" not in " ".join(warns)
+
+
+def test_identity_unknown_explicitly_marks_unconfirmed(monkeypatch, caplog):
+    """取身份彻底失败时返回 None 而非静默空 dict；不造假后缀，日志留痕「身份待确认」。"""
+    import logging
+
+    from app.logins import minimax as login_minimax
+
+    def fail_identity(*args, **kwargs):
+        raise RuntimeError("identity upstream down")
+
+    monkeypatch.setattr(login_minimax, "fetch_identity", fail_identity)
+    fake = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, TOKEN_ANSWER)]})
+    flow = MiniMaxDeviceFlow("cn", transport=fake, open_browser=lambda url: None)
+    with caplog.at_level(logging.WARNING):
+        flow.start()
+        flow.min_interval = flow.wait = 0.0
+        out = flow.poll()
+    assert out["status"] == OK
+    assert "uid" not in out["credential"] and "username" not in out["credential"]
+    assert out.get("identity_unknown") is True
+    # 落库后别名保持基础别名，不挂假后缀；日志有可观测告警
+    monkeypatch.setattr(login_service.creds, "probe_account",
+                        lambda account_id: {"ok": True, "result": "ok", "message": "", "data": {}})
+    session_id = manager.register(flow)
+    saved = login_service.status(session_id)
+    row = db.one("SELECT alias FROM accounts WHERE id = ?", (saved["account"]["id"],))
+    assert row["alias"] == "MiniMax"
+    assert any(r.levelno >= logging.WARNING and "身份待确认" in r.getMessage() for r in caplog.records)
+
+
 # ------------------------------------------------------------- ⑦ 别名带可辨识后缀
 def _saved_account(flow, out, monkeypatch):
     """把授权结果按面板同一条路径落库，返回账号 id。"""
