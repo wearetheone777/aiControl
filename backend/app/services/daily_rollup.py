@@ -82,6 +82,23 @@ def _failed(key: str, exc: BaseException) -> dict:
 
 
 # ------------------------------------------------------------------ 凭据：未读告警
+def _relative_sentence(item: dict) -> str:
+    """相对时间的中文整句。
+
+    ``relative`` 自 2026-12-29 告警 i18n 起变成结构化消息 ``{code, params}``（英文侧按 code 渲染），
+    中文整句改由 ``relative_text`` 提供；这里若还拿 ``relative`` 去 ``str()``，日报里就会印出
+    ``{'code': 'relative.expired', 'params': {'hours': '2.5'}}`` 这种原始 JSON。
+    老结构（``relative`` 本身就是整句）仍照旧读；认不出来写「到期时间未知」，不编时间。
+    """
+    text = str(item.get("relative_text") or "").strip()
+    if text:
+        return text
+    legacy = item.get("relative")
+    if isinstance(legacy, str) and legacy.strip():          # 老结构 / 手写条目：仍是整句
+        return legacy.strip()
+    return "到期时间未知"
+
+
 def _urgency(item: dict) -> tuple:
     """最紧迫的排序键：已过期的排最前（过期越久越前），其次按剩余小时从少到多，未知时间的放最后。"""
     try:
@@ -123,7 +140,7 @@ def credential_alerts(now_dt: datetime) -> dict:
     if platform:
         who = f"{who}（{registry.platform_name(platform)}）"
     kind_label = str(urgent.get("kind_label") or "凭据告警")
-    relative = str(urgent.get("relative") or "到期时间未知")
+    relative = _relative_sentence(urgent)
     when = _stamp(urgent.get("expire_at"))
     tail = f"（到期 {when}）" if when else "（到期时间未知）"
     return _block("credential_alerts", "attention",

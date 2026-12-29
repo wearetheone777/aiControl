@@ -59,14 +59,15 @@ def overview(client) -> dict:
     return r.json()
 
 
-# ① 六个作业都在，且每个都带下次运行时间、名字、周期
+# ① 七个作业都在，且每个都带下次运行时间、名字、周期
 def test_every_job_has_name_schedule_and_next_run(client):
     task = make_task(client)
     out = overview(client)
     jobs = {job["id"]: job for job in out["jobs"]}
-    assert set(jobs) == {"auto_backup", "cred_patrol", "credential_watch", "daily_digest", "report",
+    # backup_drill（每日备份还原演练，03:45）是 196ef79 新增的常驻作业：它也是系统作业，计入 system
+    assert set(jobs) == {"auto_backup", "backup_drill", "cred_patrol", "credential_watch", "daily_digest", "report",
                          f"task_{task['id']}"}
-    assert out["summary"]["total"] == 6 and out["summary"]["task"] == 1 and out["summary"]["system"] == 5
+    assert out["summary"]["total"] == 7 and out["summary"]["task"] == 1 and out["summary"]["system"] == 6
     for job_id, job in jobs.items():
         assert job["next_run"], f"{job_id} 没有下次运行时间：{job}"
         assert job["label"], job_id
@@ -77,6 +78,9 @@ def test_every_job_has_name_schedule_and_next_run(client):
     assert jobs["auto_backup"]["schedule"]["description"] == "每天 03:30"
     assert jobs["daily_digest"]["schedule"]["description"] == "每天 21:00"
     assert jobs["credential_watch"]["schedule"]["cron"] == "30 7 * * *"
+    # 演练紧随自动备份（默认 03:45）：这条断言盯住新作业的周期，别再漏登记
+    assert jobs["backup_drill"]["schedule"]["description"] == "每天 03:45"
+    assert jobs["backup_drill"]["label"] == "备份还原演练"
     assert "小时" in jobs["cred_patrol"]["schedule"]["description"]
     assert jobs[f"task_{task['id']}"]["schedule"]["cron"] == "0 8 * * *"
 
