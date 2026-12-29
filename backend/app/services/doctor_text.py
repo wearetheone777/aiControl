@@ -62,6 +62,7 @@ JOB_EN = {
     "auto_backup": "Scheduled backup",
     "backup_drill": "Backup restore drill",
     "daily_digest": "Daily anomaly digest",
+    "cred_weekly": "Credential health weekly archive",
     "gw_probe": "Gateway cooldown probe",
     "notify_retry": "Notification retry",
 }

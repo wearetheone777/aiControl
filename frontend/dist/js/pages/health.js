@@ -373,7 +373,13 @@ function weeklyWeeksHtml(history) {
       + week + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
   }).join('');
   const items = history || [];
-  if (!items.length) return '<span class="wk-weeks">' + chips + '</span>';
+  // 还没有任何存档时不能什么都不显示（2026-12-29）：说清「现在没有」以及什么时候会有，
+  // 不让人以为下拉坏了。存档由每周一 09:00 的作业生成，读的是那一刻的库。
+  if (!items.length) {
+    return '<span class="wk-weeks">' + chips + '</span>'
+      + '<span class="hint" data-role="weekly-archive-empty">'
+      + esc(wkText('wk_archive_empty', '还没有存档，周一 09:00 自动生成')) + '</span>';
+  }
   // 历史周只列**已存档**的那些（每周一生成一条）；选中的那一周用 selected 标住
   const options = items.map(function (item) {
     const start = String((item && item.week_start) || '');

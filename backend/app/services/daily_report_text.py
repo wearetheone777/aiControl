@@ -45,6 +45,21 @@ def data_en(text: str, limit: int = 160) -> str:
     return raw if len(raw) <= limit else raw[: max(1, limit - 1)].rstrip(" ,.;") + "…"
 
 
+#: 机器码 → 英文显示名。全 ASCII 的名字会被当成「原文本来就是英文」直接印出去，
+#: 于是平台侧的任务 key 在英文正文里就成了原始 key（如「新人任务」显示 newcomer_tasks）。
+#: 只在英文正文里用；中文侧照旧走适配器/任务表给的原名。
+CODE_EN = {
+    "newcomer_tasks": "Newcomer tasks",
+}
+
+#: 面板自带的默认任务名（seed.py 建的）英文名。这几个是产品文案，不是用户起的名字；
+#: 表里没有的名字按数据照原文（task_en 的口径）。
+TASK_EN = {
+    "每日全平台签到": "Daily check-in on every platform",
+    "午间补跑 + 过期检查": "Midday makeup run + expiry check",
+}
+
+
 def name_en(what: str, *fallbacks, generic: str = "Action") -> str:
     """动作 / 目标 / 成长项的显示名进英文：原文是英文就照原样，是中文就退回机器码，都不印中文。
 
@@ -54,8 +69,20 @@ def name_en(what: str, *fallbacks, generic: str = "Action") -> str:
     for item in (what, *fallbacks):
         text = str(item or "").strip()
         if text and not has_cjk(text):
-            return text
+            return CODE_EN.get(text, text)
     return generic
+
+
+def task_en(name: str) -> str:
+    """任务名进英文正文：面板自带的默认任务名给译名，其余照原文。
+
+    面板 seed 出来的两个默认任务（seed.py）是产品给的文案，英文正文里给译名；
+    用户自己起的 / 改过的任务名属于数据，照原文显示，不机翻（与「任务名是数据」同一口径）。
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    return TASK_EN.get(raw, raw)
 
 
 def who(alias: str, platform: str) -> dict:
@@ -115,7 +142,8 @@ MESSAGES: dict[str, dict] = {
     "daily.streak.continuous": {"zh": "连续", "en": "in a row"},
     "daily.streak.platform": {"zh": "累计打卡", "en": "in total"},
     # ---- 下次任务 / 等待补跑
-    "daily.upcoming": {"zh": "{what}：{name} · {stamp}", "en": "{what}: {name} · {stamp}"},
+    # 英文侧的 {name_en}：默认任务名给译名、用户起的名字照原文（见 task_en）；中文照旧用 {name}
+    "daily.upcoming": {"zh": "{what}：{name} · {stamp}", "en": "{what}: {name_en} · {stamp}"},
     "daily.upcoming.retry": {"zh": "等待补跑", "en": "Waiting to retry"},
     "daily.upcoming.next": {"zh": "下次任务", "en": "Next job"},
     # ---- 需要处理

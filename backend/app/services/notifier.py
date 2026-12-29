@@ -1389,7 +1389,7 @@ def report_blocks(now: datetime | None = None) -> dict:
         stamp = f"{when[5:10]} {when[11:16]}" if len(when) >= 16 else when
         nodes.append(dtext.build("daily.upcoming",
                                  what=dtext.msg("daily.upcoming.retry" if is_retry else "daily.upcoming.next"),
-                                 name=name, stamp=stamp))
+                                 name=name, name_en=dtext.task_en(name), stamp=stamp))
 
     if todo:
         nodes.append(dtext.msg("daily.todo.heading"))

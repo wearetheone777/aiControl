@@ -704,6 +704,11 @@ BACKEND_ORIGIN = {
     "MiniMax-演示": "seed.py",
     "百度搭子积分抽奖": "seed.py",
     "午间补跑 + 过期检查": "seed.py",
+    "每日全平台签到": "seed.py",
+    # 常驻作业名（job_overview.SYSTEM_LABELS）与提前量来源名（services/cred_lead_hours.SOURCE_LABELS）：
+    # 面板只是显示后端给的标签，字典里按后端源码登记（2026-12-29 ui-residue 批补的 cred_weekly 与内置默认）
+    "凭据健康周报存档": "services/job_overview.py",
+    "内置默认": "services/cred_lead_hours.py",
     "ima 每日抽奖": "seed.py",
     "不能把 owner_id=0 的全局数据当成孤儿数据": "services/auth.py",
     "mode 只能是 keep / transfer / purge": "services/auth.py",

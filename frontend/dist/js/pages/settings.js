@@ -43,6 +43,22 @@ function inboundCard(cfg) {
   </div>`;
 }
 
+// 凭据到期预警提前量（2026-12-29）：只展示后端算好的生效值，前端不重算——
+// 口径唯一落点是 services/cred_lead_hours.describe()（平台覆盖 > 全局设置 > 环境变量 > 内置 72 小时）。
+// 每一段都是独立文本节点（英文界面按节点翻译，不靠整句正则猜）。
+function credLeadLine(cfg) {
+  const eff = (cfg && cfg.cred_expiry_lead_effective) || {};
+  const hours = eff.default_hours != null ? eff.default_hours : (cfg && cfg.cred_expiry_lead_hours);
+  if (hours == null) return '';
+  const source = eff.default_source_label ? `<span>（${esc(eff.default_source_label)}）</span>` : '';
+  const rows = Array.isArray(eff.overrides) ? eff.overrides : [];
+  const list = rows.length
+    ? `<span>${rows.map(row => esc(row.platform_name || row.platform) + ' ' + fmtInt(row.hours) + ' 小时').join('、')}</span>`
+    : '<span>未单独设置</span>';
+  return `<p class="hint" data-role="cred-lead-hours"><span>凭据到期预警提前量</span><span>：</span>`
+    + `<span>全局 ${fmtInt(hours)} 小时</span>${source}<span> · </span><span>平台覆盖</span><span>：</span>${list}</p>`;
+}
+
 function eventsCard(cfg) {
   return `<div class="card">
     <div class="card-h"><span class="card-title">告警事件</span><span class="card-hint">出问题才发，正常时安静 · 同一账号同一事件当天只发一次</span></div>
@@ -60,6 +76,7 @@ function eventsCard(cfg) {
         <label class="field">凭据巡视间隔（小时）<input name="credential_patrol_hours" type="number" min="0" max="168" value="${cfg.credential_patrol_hours ?? 6}"><small class="hint">每隔几小时看一遍凭据；0 = 关闭（改完保存后按新间隔重排）</small></label>
         <label class="field">续期令牌满几天主动续<input name="credential_renew_age_days" type="number" min="1" max="365" value="${cfg.credential_renew_age_days ?? 15}"><small class="hint">等 accessToken 过期再续风险太大；客户端正在登录的账号不插手</small></label>`}
       </div>
+      ${credLeadLine(cfg)}
       <p class="hint">被限流、网络不通这类还会自动补跑的不算问题，等当天补跑结束仍没成才报。登录凭证只提醒不能自动续期的（凭据里没有续期令牌的）；到点时没开机，日报会在下次启动时补发。</p>
     </div>
   </div>`;
@@ -284,7 +301,7 @@ async function openReportPreview() {
     const r = await API.reportPreview();
     openModal('今天的日报', `
       <p class="hint">这是现在发出去会看到的内容。预览本身不发送。</p>
-      <ul class="report-lines">${reportPreviewLines(r.data).map(line => `<li>${esc(line)}</li>`).join('')}</ul>
+      <ul class="report-lines">${reportPreviewLines(r.data).map(line => `<li data-i18n-skip>${esc(line)}</li>`).join('')}</ul>
       <div class="form-foot stick"><span class="hint">${esc(reportPreviewTitle(r.data))}</span>
         <button class="btn primary" data-act="send-report">${Icon('send', 14)}立即发送</button></div>`);
   } catch (err) { toast(err.message, 'err'); }
@@ -611,7 +628,7 @@ function occupancyBox(info) {
   return `<div class="section-h" style="margin-top:14px"><span>备份占用</span></div>
     <div class="form-grid">
       <label class="field">备份总数<div class="mono">${fmtInt(occ.count)} 个文件</div></label>
-      <label class="field">备份总占用<div class="mono">${fmtBytes(occ.bytes)}（${fmtNum(occ.mb)} MB）</div></label>
+      <label class="field">备份总占用<div class="mono">${fmtBytes(occ.bytes)}（${fmtInt(occ.bytes)} 字节）</div></label>
       <label class="field">最老一份<div class="mono">${occ.oldest_at ? esc(fmtDT(occ.oldest_at)) : '—'}</div></label>
       <label class="field">最新一份<div class="mono">${occ.newest_at ? esc(fmtDT(occ.newest_at)) : '—'}</div></label>
     </div>
@@ -715,13 +732,15 @@ async function loadSyncFiles() {
   _syncFiles = (await API.syncList()).data.files;
 }
 
+// 这两块（定时自动备份 / 云端同步）的接口都是管理员接口：多用户下的普通用户不显示，判定写在下面两行模板表达式里。
+// 提醒后人别在模板里写行内 `//` 注释——那是模板字符串的正文，会原样渲染到页面上（2026-12-29 修）。
 function backupCard() {
   return `<div class="card">
     <div class="card-h"><span class="card-title">备份与迁移</span><span class="card-hint">账号凭据 + 通知设置 + 自定义平台 + 网关 Key / 模型路由</span> <span class="chip mono">v2 · SHA-256</span></div>
     <div class="card-b">
       <p class="hint"><span>签到记录</span> + <span>任务</span> <span class="mono">· v2 · 8+1 tables · zlib · SHA-256</span></p>
-      ${AUTH.mode === 'multi' && !isAdmin() ? '' : autoBackupBox()}   // 定时自动备份仅管理员可用
-      ${AUTH.mode === 'multi' && !isAdmin() ? '' : syncBox()}      // 云端同步仅管理员可用
+      ${AUTH.mode === 'multi' && !isAdmin() ? '' : autoBackupBox()}
+      ${AUTH.mode === 'multi' && !isAdmin() ? '' : syncBox()}
       <div class="section-h"><span>口令备份（跨机器搬运）</span></div>
       <label class="field" style="max-width:340px">备份口令<input id="bk-pass" type="password" autocomplete="new-password" placeholder="导出和导入要用同一个口令"></label>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="bk-include-cred" checked>
@@ -965,6 +984,8 @@ async function pageSettings() {
   const pending = _platforms.filter(p => p.verified && !p.real);
   const rest = _platforms.filter(p => !p.verified);
 
+  // 诊断包 / 入站回调这类接口多用户下只有管理员能调：普通用户不显示对应的块（canUseAdminApi()）。
+  // 这类判定只能写成表达式，别在模板里写行内 `//` 注释——那会被当正文渲染出来（2026-12-29 修）。
   return `
     <form id="notify-form" class="notify-form" autocomplete="off">
       ${eventsCard(cfg)}
@@ -982,7 +1003,7 @@ async function pageSettings() {
     ${proxyCard(proxies, cfg.proxy_group_cooldown_minutes, _settingsErrs.proxies)}
     ${canUseAdminApi() ? dnsCard(cfg) : ''}
     ${backupCard()}
-    ${canUseAdminApi() ? diagCard() : ''}   // 诊断包的接口多用户下仅管理员
+    ${canUseAdminApi() ? diagCard() : ''}
     ${storageInfo ? storageCard(storageInfo) : ''}
     ${growthForm(catalog.growth)}
     <div class="card">
