@@ -258,13 +258,34 @@ function notesTable(notes, channels) {
   </div>`;
 }
 
+// 日报预览按当前语言取正文（2026-12-29）：后端同时给中文成品 lines 与英文成品 lines_en。
+// 中文界面照旧用 lines（一个字都不变）；英文界面用 lines_en，后端还没升级给不出英文时给 ASCII 兜底，
+// 绝不把中文长句当正文显示（与报告页 RPT_EN_FALLBACK 同一口径）。发到渠道的日报仍是中文。
+const REPORT_EN_FALLBACK = '(text unavailable)';
+function reportPreviewIsEn() {
+  const lang = window.I18N && window.I18N.lang;
+  if (lang === 'en' || lang === 'zh') return lang === 'en';
+  const html = document.documentElement && document.documentElement.lang;
+  return String(html || '').toLowerCase().indexOf('en') === 0;
+}
+function reportPreviewLines(data) {
+  const zh = (data && Array.isArray(data.lines)) ? data.lines : [];
+  const en = (data && Array.isArray(data.lines_en)) ? data.lines_en : null;
+  if (!reportPreviewIsEn()) return zh;
+  return en && en.length ? en : zh.map(() => REPORT_EN_FALLBACK);
+}
+function reportPreviewTitle(data) {
+  if (!reportPreviewIsEn()) return (data && data.title) || '';
+  return (data && data.title_en) || REPORT_EN_FALLBACK;
+}
+
 async function openReportPreview() {
   try {
     const r = await API.reportPreview();
     openModal('今天的日报', `
       <p class="hint">这是现在发出去会看到的内容。预览本身不发送。</p>
-      <ul class="report-lines">${r.data.lines.map(line => `<li>${esc(line)}</li>`).join('')}</ul>
-      <div class="form-foot stick"><span class="hint">${esc(r.data.title)}</span>
+      <ul class="report-lines">${reportPreviewLines(r.data).map(line => `<li>${esc(line)}</li>`).join('')}</ul>
+      <div class="form-foot stick"><span class="hint">${esc(reportPreviewTitle(r.data))}</span>
         <button class="btn primary" data-act="send-report">${Icon('send', 14)}立即发送</button></div>`);
   } catch (err) { toast(err.message, 'err'); }
 }

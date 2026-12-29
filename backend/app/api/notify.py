@@ -101,8 +101,13 @@ def report(request, body: dict):
     msg = notifier.report_message()
     # markdown 是同一份内容的 Markdown 版（2026-12-29 追加）：老字段 title / lines / text / level 口径不变，
     # 只是多了这一份「能直接粘给人」的成品；追加的三块昨日结论也在里面。
+    # 两种语言（2026-12-29 二轮）：老字段一律还是中文（发到渠道的也是中文），另给英文成品与结构化 blocks，
+    # 界面按当前语言取——英文页面不再把中文长句当正文显示。
     data = {"title": msg["title"], "lines": msg["lines"], "text": notifier.plain(msg), "level": msg["level"],
-            "markdown": notifier.report_markdown(msg=msg)}
+            "markdown": notifier.report_markdown(msg=msg),
+            "title_en": msg["title_en"], "lines_en": msg["lines_en"],
+            "text_en": "\n".join([msg["title_en"], *msg["lines_en"]]),
+            "markdown_en": notifier.report_markdown(msg=msg, lang="en"), "blocks": msg["blocks"]}
     if request.method == "GET":
         return {"ok": True, "message": "日报预览", "data": data}
     r = notifier.daily_report(force=True)

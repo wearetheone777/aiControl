@@ -33,9 +33,6 @@ from . import device, runlog, settings
 TRANSPORT = None      # 测试里换成 httpx.MockTransport
 # 飞书卡片标题栏、邮件标题的颜色
 _COLORS = {"critical": ("red", "#d00"), "warn": ("orange", "#c96a00"), "info": ("blue", "#333")}
-_WEEKDAYS = "一二三四五六日"
-_CHECKIN_LABEL = {"cooldown": "等自动补跑", "failed": "没签成", "device_rejected": "设备号被占",
-                  "channel_blocked": "被平台拦截"}
 _LEDGER_LABEL = {"signin": "签到", "growth": "成长中心", "claim": "任务奖励", "lottery": "抽奖", "adjust": "余额校准"}
 
 
@@ -1213,27 +1210,46 @@ def check_credentials(do_notify: bool = True) -> list[dict]:
 
 
 # ------------------------------------------------------------------ 日报
-def report_message(now: datetime | None = None) -> dict:
-    """当天汇总：签到、积分、要处理的事、即将过期的积分。全部正常时只有一行"一切正常"。
+#: 签到结果的标签（日报「需要处理」逐条用的 code；文案在 services/daily_report_text 的词条表里）
+_CHECKIN_LABEL_CODE = {"cooldown": "daily.checkin.label.cooldown", "failed": "daily.checkin.label.failed",
+                       "device_rejected": "daily.checkin.label.device_rejected",
+                       "channel_blocked": "daily.checkin.label.channel_blocked"}
+#: 积分来源的标签（同上；认不出的来源按原码透传，不当成中文长句翻译）
+_POINTS_REASON_CODE = {"signin": "daily.points.reason.signin", "growth": "daily.points.reason.growth",
+                       "claim": "daily.points.reason.claim", "lottery": "daily.points.reason.lottery"}
 
-    F22 增强：近 7 天积分进出（获得 / 消耗 / 净）、最长连登账号与天数、下一次任务（或等待补跑）的时间。
+
+def report_blocks(now: datetime | None = None) -> dict:
+    """日报正文的结构化版本：{title, level, blocks}——每行都是 daily_report_text 的一条 code + 参数。
+
+    为什么（2026-12-29）：英文界面下日报正文中英混排（"Check in: 21 succeeded · 本来已签 3 · 等自动补跑 1"），
+    根因是这里只用 f-string 拼中文长句。现在同一份取数结果先落成结构化消息，再由同一套模板渲染两份成品：
+    中文逐字等于改动前（tests/test_daily_report_i18n.py 有基线快照守着），英文由同一份参数渲染。
+    取数来源、口径与 level 的判定与改动前完全一致，没有换任何一个数据来源。
     """
     from . import checkin_service as cs
     from . import credential_service as creds
+    from . import daily_report_text as dtext
 
     now = now or config.now()
     today = now.date().isoformat()
     accounts = db.all("SELECT * FROM accounts ORDER BY id")
     active = [a for a in accounts if a["status"] == "active"]
     by_id = {a["id"]: a for a in accounts}
-    label = lambda a: f"{a['alias']}（{registry.platform_name(a['platform'])}）"  # noqa: E731
 
-    todo: list[str] = []
+    def label(account):
+        """「账号别名（平台名）」：别名与平台名是数据，英文侧只把平台显示名换成英译名。"""
+        return dtext.who(account["alias"], registry.platform_name(account["platform"]))
+
+    todo: list[dict] = []
     level = "info"
-    for status, name in (("expired", "登录失效"), ("restricted", "账号受限")):
+    for status, what in (("expired", "daily.todo.status.expired"),
+                         ("restricted", "daily.todo.status.restricted")):
         names = [a["alias"] for a in accounts if a["status"] == status]
         if names:
-            todo.append(f"{name}：" + "、".join(names[:6]) + (f" 等 {len(names)} 个" if len(names) > 6 else ""))
+            more = dtext.build("daily.todo.accounts.more", n=len(names)) if len(names) > 6 else ""
+            todo.append(dtext.build("daily.todo.accounts", what=dtext.msg(what),
+                                    names=dtext.mlist(names[:6]), more=more))
             level = "critical"
 
     recs = db.all("SELECT r.account_id, r.result, r.detail_json, r.finished_at, a.credential_issued_at "
@@ -1252,8 +1268,12 @@ def report_message(now: datetime | None = None) -> dict:
         else:
             failed += 1
             level = "warn"
-        todo.append(f"{_CHECKIN_LABEL.get(r['result'], '没签成')}：{label(by_id[r['account_id']])}"
-                    f"——{db.loads(r['detail_json'], {}).get('message', '')}")
+        reason = db.loads(r["detail_json"], {}).get("message", "")
+        todo.append(dtext.build("daily.todo.checkin",
+                                what=dtext.msg(_CHECKIN_LABEL_CODE.get(r["result"],
+                                                                      "daily.checkin.label.failed")),
+                                who=label(by_id[r["account_id"]]), reason=reason,
+                                reason_en=dtext.data_en(reason)))
     idle = sum(1 for a in active if a["id"] not in {r["account_id"] for r in recs})
 
     others = db.all(
@@ -1263,21 +1283,37 @@ def report_message(now: datetime | None = None) -> dict:
         (today,))
     for r in others[:4]:
         detail = db.loads(r["detail_json"], {})
-        todo.append(f"{detail.get('name') or r['target'] or r['action']} "
-                    f"{'等自动补跑' if r['result'] == 'cooldown' else '没做成'}：{label(r)}——{detail.get('message', '')}")
+        reason = detail.get("message", "")
+        todo.append(dtext.build("daily.todo.action",
+                                action=detail.get("name") or r["target"] or r["action"],
+                                action_en=dtext.name_en(detail.get("name"), r["target"], r["action"]),
+                                what=dtext.msg("daily.todo.action.waiting" if r["result"] == "cooldown"
+                                               else "daily.todo.action.failed"),
+                                who=dtext.who(r["alias"], registry.platform_name(r["platform"])),
+                                reason=reason, reason_en=dtext.data_en(reason)))
 
     for a in active:
         risk = creds.expiry_risk_detail(a)
         days = risk["days_left"] if risk else None
         if days is not None and days <= settings.cred_warn_days():
-            what = "续期令牌" if risk["kind"] == "refresh" else "登录凭证"
-            why = "续期令牌到期后要重新登录" if risk["kind"] == "refresh" else "不会自动续期"
-            todo.append(f"{what}{'已过期' if days <= 0 else f'还有 {days} 天过期'}：{label(a)}（{why}）")
+            refresh = risk["kind"] == "refresh"
+            gone = days <= 0
+            if gone:
+                what = dtext.msg("daily.cred.refresh.gone" if refresh else "daily.cred.access.gone")
+            else:
+                what = dtext.build("daily.cred.refresh.left" if refresh else "daily.cred.access.left", n=days)
+            todo.append(dtext.build("daily.todo.credential", what=what, who=label(a),
+                                    why=dtext.msg("daily.cred.why.refresh" if refresh
+                                                  else "daily.cred.why.access")))
             level = "critical" if days <= 1 else (level if level == "critical" else "warn")
 
-    lines = [f"签到：成功 {done}" + (f" · 本来已签 {already}" if already else "")
-             + (f" · 等自动补跑 {waiting}" if waiting else "") + (f" · 没签成 {failed}" if failed else "")
-             + (f" · 今天没跑 {idle}" if idle else "") + f"（共 {len(active)} 个启用账号）"]
+    nodes: list[dict] = []
+    nodes.append(dtext.build("daily.checkin", done=done,
+                            already=dtext.build("daily.checkin.already", n=already) if already else "",
+                            waiting=dtext.build("daily.checkin.waiting", n=waiting) if waiting else "",
+                            failed=dtext.build("daily.checkin.failed", n=failed) if failed else "",
+                            idle=dtext.build("daily.checkin.idle", n=idle) if idle else "",
+                            active=len(active)))
     # 报表口径：回收站（软删除）账号的流水不计——与上面的「启用账号」计数、积分中心合计同一规则。
     # 演示账号照旧计入：日报是「账号活动报告」，MockAdapter 的模拟流水也是它在本机跑出来的活动。
     kept = {int(a["id"]) for a in accounts if a["status"] != "deleted"}
@@ -1288,18 +1324,25 @@ def report_message(now: datetime | None = None) -> dict:
             continue
         gains[r["reason"]] = gains.get(r["reason"], 0) + int(r["n"] or 0)
     total = sum(gains.values())
-    parts = "、".join(f"{_LEDGER_LABEL.get(reason, reason)} {'+' if n > 0 else ''}{n}"
-                     for reason, n in sorted(gains.items()) if n and reason != "adjust")
-    if gains.get("adjust"):
-        parts += f"、余额校准 {'+' if gains['adjust'] > 0 else ''}{gains['adjust']}"
+    reason_nodes: list[dict] = []
+    for reason, n in sorted(gains.items()):
+        if not n or reason == "adjust":
+            continue
+        reason_nodes.append(dtext.build(_POINTS_REASON_CODE.get(reason, "daily.points.reason.other"),
+                                        n=f"{'+' if n > 0 else ''}{n}",
+                                        label=_LEDGER_LABEL.get(reason, reason)))
+    if gains.get("adjust"):                        # 余额校准固定排在最后（与改动前同序）
+        n = gains["adjust"]
+        reason_nodes.append(dtext.build("daily.points.reason.adjust", n=f"{'+' if n > 0 else ''}{n}"))
     # 余额优先用快照（平台真实值），从没取到过余额的账号退回本地流水
     from . import credit_service as credits
     known = [credits.latest_balance(a["id"]) for a in active]
     known = [value if value is not None else cs.last_known_points(a["id"])[1]
              for a, value in zip(active, known)]
     balance = sum(known)
-    lines.append(f"今日积分：{'+' if total > 0 else ''}{total}" + (f"（{parts}）" if parts else "")
-                 + f"，当前余额合计 {balance}")
+    nodes.append(dtext.build("daily.points", total=f"{'+' if total > 0 else ''}{total}",
+                             parts=dtext.build("daily.points.parts", items=dtext.mlist(reason_nodes))
+                             if reason_nodes else "", balance=balance))
 
     # F22：近 7 天（含今天）积分进出汇总——只在窗口内真的有流水时出这一行
     week_start = (now.date() - timedelta(days=6)).isoformat()
@@ -1316,7 +1359,8 @@ def report_message(now: datetime | None = None) -> dict:
             spent_7d += change      # 与原来一致：消耗记成负数，净额 = 获得 + 消耗
     if gained_7d or spent_7d:
         net = gained_7d + spent_7d
-        lines.append(f"近 7 天积分：获得 +{gained_7d}、消耗 {spent_7d}，净 {'+' if net >= 0 else ''}{net}")
+        nodes.append(dtext.build("daily.points.week", gained=gained_7d, spent=spent_7d,
+                                 spent_abs=abs(spent_7d), net=f"{'+' if net >= 0 else ''}{net}"))
 
     # F22：今天已签账号里最长的连登（1 天不算连登，不出这一行）
     streak = db.one(
@@ -1325,8 +1369,9 @@ def report_message(now: datetime | None = None) -> dict:
         "ORDER BY r.streak_days DESC, r.id ASC LIMIT 1", (today,))
     if streak and int(streak["streak_days"] or 0) > 1:
         streak_source = (db.loads(streak["detail_json"], {}) or {}).get("streak_source", "")
-        label = "累计打卡" if streak_source == "platform_checkin" else "连续"
-        lines.append(f"最长连登：{streak['alias']} {label} {int(streak['streak_days'])} 天")
+        kind = "daily.streak.platform" if streak_source == "platform_checkin" else "daily.streak.continuous"
+        nodes.append(dtext.build("daily.streak", alias=streak["alias"], kind=dtext.msg(kind),
+                                 days=int(streak["streak_days"])))
 
     # F22：最近一次要跑的任务（有等待补跑的优先说补跑）
     upcoming = []
@@ -1342,69 +1387,112 @@ def report_message(now: datetime | None = None) -> dict:
         upcoming.sort(key=lambda item: item[0])
         when, name, is_retry = upcoming[0]
         stamp = f"{when[5:10]} {when[11:16]}" if len(when) >= 16 else when
-        lines.append(f"{'等待补跑' if is_retry else '下次任务'}：{name} · {stamp}")
+        nodes.append(dtext.build("daily.upcoming",
+                                 what=dtext.msg("daily.upcoming.retry" if is_retry else "daily.upcoming.next"),
+                                 name=name, stamp=stamp))
 
     if todo:
-        lines.append("需要处理：")
-        lines.extend(todo[:10])
+        nodes.append(dtext.msg("daily.todo.heading"))
+        nodes.extend(todo[:10])
         if len(todo) > 10:
-            lines.append(f"另有 {len(todo) - 10} 项，详见面板")
+            nodes.append(dtext.build("daily.todo.more", n=len(todo) - 10))
     else:
-        lines.append("一切正常，没有需要处理的事项。")
+        nodes.append(dtext.msg("daily.todo.none"))
 
     warn_days, _ = settings.expire_days()
     expiring = [e for e in cs.expiry_list() if 0 <= e["days_left"] <= warn_days]
     if expiring:
         est = sum(1 for e in expiring if e["estimated"])
-        lines.append(f"即将过期的积分：{len(expiring)} 项共 {sum(e['points'] for e in expiring)} 分（{warn_days} 天内"
-                     + (f"，其中 {est} 项按平台积分时效规则估算" if est else "") + "）——"
-                     + "；".join(f"{e['alias']} {e['points']} 分 {e['days_left']} 天后" for e in expiring[:3])
-                     + ("…" if len(expiring) > 3 else ""))
+        item_nodes = [dtext.build("daily.expiring.item", alias=e["alias"], points=e["points"],
+                                  days=e["days_left"]) for e in expiring[:3]]
+        nodes.append(dtext.build("daily.expiring", count=len(expiring),
+                                 points=sum(e["points"] for e in expiring), days=warn_days,
+                                 # 列表连接符两种语言不同（中文「；」/ 英文「; 」），句子仍在词条表里
+                                 items=dtext.join(item_nodes, "zh"),
+                                 items_en=dtext.join(item_nodes, "en"),
+                                 est=dtext.build("daily.expiring.est", n=est) if est else "",
+                                 more=dtext.msg("daily.expiring.more") if len(expiring) > 3 else ""))
 
     growth = db.all("SELECT target, detail_json, SUM(gained_points) AS n FROM action_records "
                     "WHERE checkin_date = ? AND action = 'growth' GROUP BY target ORDER BY MIN(id)", (today,))
-    got = [f"{db.loads(r['detail_json'], {}).get('name') or r['target']} +{int(r['n'])}" for r in growth if r["n"]]
+    got = []
+    for r in growth:
+        if not r["n"]:
+            continue
+        name = db.loads(r["detail_json"], {}).get("name") or r["target"]
+        got.append(dtext.build("daily.growth.item", name=name, n=int(r["n"]),
+                               name_en=dtext.name_en(name, r["target"], generic="Growth item")))
     if got:
-        lines.append("成长中心：" + "、".join(got))
+        nodes.append(dtext.build("daily.growth", items=dtext.mlist(got)))
     # 2026-12-29：日报尾部追加三块昨日结论（凭据未读告警 / 备份演练 / 签到与积分）。
     # 只追加：上面这些段落一个字都不改；三块各自的取数与口径在 services/daily_rollup。
-    lines.extend(_rollup_lines(now))
-    return message(f"aiControl 日报 · {now:%m-%d} 周{_WEEKDAYS[now.weekday()]}", lines, level)
+    nodes.extend(_rollup_nodes(now))
+    return {"title": dtext.title(now), "level": level, "blocks": nodes}
 
 
-def _rollup_lines(now) -> list[str]:
-    """三块昨日结论（只读）。这一块自己出错也不拖垮整份日报，只写一句「检查出错」。"""
+def report_message(now: datetime | None = None, lang: str = "zh") -> dict:
+    """当天汇总：签到、积分、要处理的事、即将过期的积分。全部正常时只有一行"一切正常"。
+
+    F22 增强：近 7 天积分进出（获得 / 消耗 / 净）、最长连登账号与天数、下一次任务（或等待补跑）的时间。
+
+    两种语言（2026-12-29）：lang 决定 title / lines 用哪种语言；不传就是中文，与改动前逐字一致。
+    另外一律带上双语成品（title_zh / title_en / lines_zh / lines_en）与结构化 blocks，界面按语言取，
+    发到通知渠道的仍是中文（日报是账号活动报告，渠道不跟界面的语言走）。
+    """
+    from . import daily_report_text as dtext
+
+    built = report_blocks(now)
+    title_zh, title_en = dtext.render(built["title"], "zh"), dtext.render(built["title"], "en")
+    lines_zh = [line for line in (dtext.render(node, "zh") for node in built["blocks"]) if line]
+    lines_en = [line for line in (dtext.render(node, "en") for node in built["blocks"]) if line]
+    english = str(lang).lower() == "en"
+    return {"title": title_en if english else title_zh, "lines": lines_en if english else lines_zh,
+            "level": built["level"], "title_zh": title_zh, "title_en": title_en,
+            "lines_zh": lines_zh, "lines_en": lines_en, "blocks": built["blocks"]}
+
+
+def _rollup_nodes(now) -> list[dict]:
+    """三块昨日结论的消息节点（只读）。这一块自己出错也不拖垮整份日报，只写一句「检查出错」。"""
+    from . import daily_report_text as dtext
     from . import daily_rollup
 
     try:
-        return daily_rollup.lines(now=now)
+        return dtext.rollup_nodes(daily_rollup.collect(now=now))
     except Exception as e:                          # noqa: BLE001 - 附录坏了不能把整条日报吞掉
         runlog.warn("notify", f"日报昨日结论：整块检查出错（{type(e).__name__}: {e}）")
-        return [daily_rollup.ROLLUP_HEADING,
-                f"昨日结论：检查出错（{type(e).__name__}），这三块今天的结论不可信"]
+        return [dtext.build("daily.rollup.heading", line=daily_rollup.ROLLUP_HEADING),
+                dtext.build("daily.rollup.failed", error=type(e).__name__,
+                            line=f"昨日结论：检查出错（{type(e).__name__}），这三块今天的结论不可信")]
 
 
-def report_markdown(now: datetime | None = None, msg: dict | None = None) -> str:
+def report_markdown(now: datetime | None = None, msg: dict | None = None, lang: str = "zh") -> str:
     """把日报排成一份 Markdown（与面板预览 / 通知同一份内容，可以单独粘给人）。
 
     老段落一行不动，只逐行排成列表（「需要处理：」这种结尾带冒号的行当小标题加粗）；
-    追加的三块昨日结论单独成「### 昨日结论」一节。
+    追加的三块昨日结论单独成「### 昨日结论」一节。lang="en" 时用同一份内容的英文成品。
     """
     from . import daily_rollup
 
-    payload = msg or report_message(now)
-    lines = [str(line) for line in (payload.get("lines") or [])]
-    head = daily_rollup.ROLLUP_HEADING
-    if head in lines:
+    english = str(lang).lower() == "en"
+    payload = msg or report_message(now, lang=lang)
+    lines = [str(line) for line in ((payload.get("lines_en") if english else payload.get("lines_zh"))
+                                    or payload.get("lines") or [])]
+    head = daily_rollup.ROLLUP_HEADING if not english else None
+    if head is not None and head in lines:
         cut = lines.index(head)
         body, rollup = lines[:cut], lines[cut + 1:]
+    elif english:
+        # 英文那一份的小标题是英文的，切点按位置找：抬头之后的最后四行是「小标题 + 三块」
+        cut = len(lines) - 4 if len(lines) >= 4 and "Yesterday" in lines[-4] else len(lines)
+        body, rollup = lines[:cut], (lines[cut + 1:] if cut < len(lines) else [])
     else:
         body, rollup = lines, []
-    out = [f"## {payload.get('title') or 'aiControl 日报'}", ""]
+    title = (payload.get("title_en") if english else payload.get("title_zh")) or payload.get("title")
+    out = [f"## {title or 'aiControl 日报'}", ""]
     for line in body:
-        out.append(f"**{_escape_md(line)}**" if line.endswith("：") else f"- {_escape_md(line)}")
+        out.append(f"**{_escape_md(line)}**" if line.endswith(("：", ":")) else f"- {_escape_md(line)}")
     if rollup:
-        out.extend(["", "### 昨日结论", ""])
+        out.extend(["", "### Yesterday's results" if english else "### 昨日结论", ""])
         out.extend(f"- {_escape_md(line)}" for line in rollup)
     return "\n".join(out)
 
