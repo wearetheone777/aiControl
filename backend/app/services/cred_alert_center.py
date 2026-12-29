@@ -48,6 +48,22 @@ KIND_LABELS = {
     "cred_weekly_failed": "凭据健康周报生成失败",
 }
 
+#: 英文侧的同一张映射（2026-12-29）：**键与 KIND_LABELS 必须一一对应**，认不出的 kind 走
+#: KIND_LABEL_UNKNOWN_EN。英文界面按 kind 码取这一张（前端 js/i18n.js 的 ALERT_TEXT 同源同义），
+#: 后端出英文文本（services/doctor_text）也取这一张——英文标签只有这一份，避免两处各说各的。
+KIND_LABELS_EN = {
+    NO_SESSION: "Signed out",
+    EXPIRED: "Credential expired",
+    EXPIRING_SOON: "Credential expiring soon",
+    RENEW_FAILED: "Renewal failed",
+    "backup_drill_inconsistent": "Backup drill found differences",
+    "backup_drill_failed": "Backup drill failed",
+    "checkin_failure_streak": "Repeated check-in failures (same root cause)",
+    # 周报批次（dev 3468acd）新增的 kind：英文侧必须跟上，否则一一对应断言的英文界面会退成兜底
+    "cred_weekly_failed": "Credential health weekly report failed",
+}
+KIND_LABEL_UNKNOWN_EN = "Credential alert"
+
 #: 去重键的列（顺序即 SQL 条件顺序）。**日期必须在里面**：缺日期 = 第二天起的新告警永远进不来。
 KEY_COLUMNS = ("account_id", "kind", "event_date")
 

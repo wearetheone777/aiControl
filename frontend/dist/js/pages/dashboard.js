@@ -186,9 +186,21 @@ function dashHealthCardHtml(model) {
 // 口径：没有未读就整块不渲染（不占空间）；接口读不到也不渲染，绝不让首页开天窗或报错。
 const CRED_ALERT_KIND_TAG = { no_session: 'failed', expired: 'failed', renew_failed: 'orange', expiring_soon: 'warn',
   // 备份演练的结论也进这个台账（同一个去重口径、同一个未读出口），但它不是账号问题
-  backup_drill_inconsistent: 'failed', backup_drill_failed: 'failed' };
-// 系统级告警（没有对应账号）：不显示「还剩多久」（没有到期时间），也不给「去处理」（没有账号详情可跳）
+  backup_drill_inconsistent: 'failed', backup_drill_failed: 'failed',
+  // 签到同根因连续失败（2026-12-29）：有账号可跳、要人去看失败明细，所以是需关注而不是失败
+  checkin_failure_streak: 'orange' };
+// 系统级告警（没有对应账号）：不给「去处理」（没有账号详情可跳）
 const CRED_ALERT_SYSTEM_KINDS = { backup_drill_inconsistent: 1, backup_drill_failed: 1 };
+// 没有到期时间的类型：不显示「还剩多久」。签到连续失败说的是签到，跟 token 到期没有关系，
+// 写成「到期时间未知」会让人以为凭据出了问题
+const CRED_ALERT_NO_EXPIRY = { backup_drill_inconsistent: 1, backup_drill_failed: 1,
+  checkin_failure_streak: 1 };
+// 原因认不出时的兜底句按 kind 选：对着签到告警说「凭据需要处理」是错的
+const CRED_ALERT_REASON_FALLBACK = {
+  backup_drill_inconsistent: 'cred_alert_reason_system_unknown',
+  backup_drill_failed: 'cred_alert_reason_system_unknown',
+  checkin_failure_streak: 'cred_alert_reason_checkin_failure_streak',
+};
 
 // 告警条的全部文案走 code（js/i18n.js 的 ALERT_TEXT 中英各一份）：标题、数量单位、列名、
 // 类型标签、原因与剩余时间都不在这里拼中文——英文界面曾出现「13 items凭据告警未读」，
@@ -201,7 +213,11 @@ const credAlertEn = () => !!(window.I18N && I18N.lang === 'en');
 // 类型标签：中文沿用后端 kind_label（与改动前一致），英文按 kind 码出英文；未知 kind 走兜底
 function credAlertKindText(item) {
   const kind = String((item && item.kind) || '');
-  const label = credAlertText('cred_alert_kind_' + kind);
+  const code = 'cred_alert_kind_' + kind;
+  // 登记过才用这条；没登记的 kind 走「Credential alert / 凭据告警」短标签，
+  // 不拿 alertText 的兜底长句（那是「原因」用的句子，摆在标签位置读不通）
+  const known = !!(window.I18N && I18N.hasAlertText && I18N.hasAlertText(code));
+  const label = known ? credAlertText(code) : '';
   if (credAlertEn()) return label || credAlertText('cred_alert_kind_unknown');
   return String((item && item.kind_label) || '') || label || '凭据告警';
 }
@@ -222,8 +238,7 @@ function credAlertReasonText(item) {
   }
   // 老接口 / 老库只有字符串原因时没有 code 可用：给英文兜底句，不回落到中文
   // 系统级告警（备份演练）写台账时只给中文原文，没有结构化码：兜底句不能说「凭据」
-  const unknownCode = CRED_ALERT_SYSTEM_KINDS[row.kind]
-    ? 'cred_alert_reason_system_unknown' : 'cred_alert_reason_unknown';
+  const unknownCode = CRED_ALERT_REASON_FALLBACK[row.kind] || 'cred_alert_reason_unknown';
   const code = codeOf(msg);
   const main = code && code !== 'unknown' ? credAlertText(code, msg.params) : credAlertText(unknownCode);
   return codeOf(detail) ? main + '; ' + credAlertText(codeOf(detail), detail.params) : main;
@@ -271,9 +286,9 @@ function credAlertRowHtml(item) {
   const id = esc(String(item.id || ''));
   const accountId = esc(String(item.account_id || ''));
   const cls = CRED_ALERT_KIND_TAG[item.kind] || 'warn';
-  // 系统级告警（备份演练结论）：没有到期时间，也不显示「还剩多久」
+  // 系统级告警（备份演练结论）：不给「去处理」（没有账号详情可跳）；「还剩多久」另看 CRED_ALERT_NO_EXPIRY
   const system = !!CRED_ALERT_SYSTEM_KINDS[item.kind];
-  const rel = system ? '' : credAlertRelativeText(item);
+  const rel = CRED_ALERT_NO_EXPIRY[item.kind] ? '' : credAlertRelativeText(item);
   const tail = rel ? ` · <span data-role="cred-alert-relative">${esc(rel)}</span>` : '';
   const attempt = credAlertAttemptText(item);
   // 老接口（没有 actions）时退回改动前的单个「去处理」：面板升级不该让行变成没有出口

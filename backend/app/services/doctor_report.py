@@ -7,7 +7,7 @@
   · 凭据未读与需处理项   → services.cred_alert_center（summary(sync=False) / collect，只读）；
   · 签到成功 / 失败 / 根因 → services.checkin_quality + services.checkin_failure_reason（口径真源）；
   · 备份演练最近一次结论 → backup_drill_runs 台账（drill_ledger 写的同一张表）+ services.backup_drill_job 的四态标签；
-  · 作业调度            → services.job_overview（/api/jobs/overview 的底层实现）；
+  · 作业调度            → services.job_overview（/api/jobs/overview 的底层实现）+ 库里任务（见下）；
   · 关键接口耗时        → 进程内 ASGI 采样 /api/accounts 与 /api/checkins/daily，各取中位数。
 
 三态（每块有且只有一个，**未知既不当正常也不当失败**）：
@@ -15,6 +15,18 @@
   ok        正常    —— 取到了数，且没有需要人处理的东西；
   attention 需关注  —— 取到了数，且有需要人处理的东西，后面跟一句可执行下一步；
   unknown   未知    —— 这块没取到 / 没有样本 / 该看的对象不存在（例如还没跑过演练）。
+
+文案（2026-12-29 第二批）：每句话都是一条消息（code + 参数），中文与英文各渲染一份——
+block["summary"] 是中文、block["summary_en"] 是英文，其余字段同理；词条表与渲染器在
+services/doctor_text.py（与 report_text / daily_report_text 打工同一套）。中文逐字等于改动前的原文，
+英文缺词条时给 ASCII 兜底，绝不把中文丢给英文界面。
+
+作业一块的取数口径（2026-12-29 第三批：面板与 CLI 结论不一致的根因就是这里）：作业清单一部分来自
+**本进程的调度器快照**（常驻作业只在服务进程里看得见），另一部分是**库里的任务**（task_runs 落库，
+任何进程都看得到）。两条来源在面板与命令行里天然不同，所以本模块把两边都算上、按「库 + 快照」合并：
+任务一律从库里算（两个进程的数字因此必然相同），常驻作业只在有快照时补进来；结论里始终写明
+**数据来源与取数时间**（lines 的第一行、stats["data_source"] / stats["generated_at"]），
+同一时刻两边只差「常驻作业可见与否」，且这一点被写出来，不再静默不一致。
 
 退出码：0 五块全正常；1 有需关注项或未知项（未知不能当 0）；2 采数本身出错（输出里点名哪块没取到）。
 
@@ -28,17 +40,17 @@ from datetime import date, datetime, timedelta
 
 from .. import config, db
 from . import (backup_drill_job, checkin_failure_reason, checkin_quality, cred_alert_center,
-               job_overview, runlog)
+               doctor_text, job_overview, report_text, runlog)
+from .doctor_text import mlist, msg, plural
 
 OK = "ok"
 ATTENTION = "attention"
 UNKNOWN = "unknown"
 STATUSES = (OK, ATTENTION, UNKNOWN)
-STATUS_TEXT = {OK: "正常", ATTENTION: "需关注", UNKNOWN: "未知"}
+STATUS_TEXT = {status: doctor_text.status_text(status) for status in STATUSES}
 
 BLOCKS = ("credential", "checkin", "drill", "jobs", "perf")
-LABELS = {"credential": "凭据", "checkin": "签到", "drill": "备份演练", "jobs": "作业调度",
-          "perf": "性能"}
+LABELS = {key: doctor_text.block_label(key) for key in BLOCKS}
 
 DEFAULT_DAYS = 7
 MAX_DAYS = 30
@@ -56,24 +68,24 @@ DRILL_STALE_DAYS = 7
 _KIND_RANK = {cred_alert_center.NO_SESSION: 0, cred_alert_center.EXPIRED: 1,
               cred_alert_center.RENEW_FAILED: 2, cred_alert_center.EXPIRING_SOON: 3}
 
-#: 每类凭据问题的兜底下一步（credential_watch 给了 action_label 就用它，这里只补空缺）
+#: 每类凭据问题的兜底下一步（词条码；credential_watch 给了 action_label 就用它，这里只补空缺）
 _KIND_NEXT = {
-    cred_alert_center.NO_SESSION: "打开官方客户端重新登录这个账号",
-    cred_alert_center.EXPIRED: "重新登录或换一份能用的 refreshToken",
-    cred_alert_center.RENEW_FAILED: "先看网络 / 代理，再手动续期一次",
-    cred_alert_center.EXPIRING_SOON: "到期前续期一次（或打开自动续期）",
+    cred_alert_center.NO_SESSION: "doctor.cred.next.no_session",
+    cred_alert_center.EXPIRED: "doctor.cred.next.expired",
+    cred_alert_center.RENEW_FAILED: "doctor.cred.next.renew_failed",
+    cred_alert_center.EXPIRING_SOON: "doctor.cred.next.expiring_soon",
 }
 
-#: 失败根因 → 下一步（与 checkin_failure_reason.REASONS 对齐；没登记的就给通用一句）
+#: 失败根因 → 下一步（词条码；与 checkin_failure_reason.REASONS 对齐，没登记的就给通用一句）
 _REASON_NEXT = {
-    checkin_failure_reason.REASON_CREDENTIAL_EXPIRED: "打开官方客户端重登该平台账号",
-    checkin_failure_reason.REASON_CAPTCHA_REQUIRED: "由本人到官方客户端完成一次人工验证后再签",
-    checkin_failure_reason.REASON_RATE_LIMITED: "错开时间再跑，别连续触发（等冷却或换时段）",
-    checkin_failure_reason.REASON_TIMEOUT: "稍后重跑；连续超时看网络与代理",
-    checkin_failure_reason.REASON_GATEWAY_5XX: "平台侧故障，等一段时间再重跑",
-    checkin_failure_reason.REASON_UPSTREAM_ERROR: "稍后重跑；持续失败看运行日志里该账号的原文",
-    checkin_failure_reason.REASON_UNSUPPORTED: "该平台没有签到接口，属正常，不用处理",
-    checkin_failure_reason.REASON_UNKNOWN: "看运行日志里该账号的平台原文，再补一条判据",
+    checkin_failure_reason.REASON_CREDENTIAL_EXPIRED: "doctor.reason.next.credential_expired",
+    checkin_failure_reason.REASON_CAPTCHA_REQUIRED: "doctor.reason.next.captcha_required",
+    checkin_failure_reason.REASON_RATE_LIMITED: "doctor.reason.next.rate_limited",
+    checkin_failure_reason.REASON_TIMEOUT: "doctor.reason.next.timeout",
+    checkin_failure_reason.REASON_GATEWAY_5XX: "doctor.reason.next.gateway_5xx",
+    checkin_failure_reason.REASON_UPSTREAM_ERROR: "doctor.reason.next.upstream_error",
+    checkin_failure_reason.REASON_UNSUPPORTED: "doctor.reason.next.unsupported",
+    checkin_failure_reason.REASON_UNKNOWN: "doctor.reason.next.unknown",
 }
 
 
@@ -97,15 +109,39 @@ def _clean(text, limit: int = 160) -> str:
     return plain if len(plain) <= limit else plain[: max(0, limit - 1)].rstrip(" ，,。；;") + "…"
 
 
-def _block(key: str, status: str, summary: str, *, lines=None, next_step: str = "",
-           stats=None, error: str = "") -> dict:
-    """一块结论：三态 + 一句结论 + 若干条明细 + 一句可执行下一步。"""
+def _en_limit(limit: int) -> int:
+    """英文的同一句话更长：截断上限按同一比例放宽，免得英文被截在半句里。"""
+    return max(limit, int(round(limit * 1.8)))
+
+
+def _r(node, lang: str) -> str:
+    """消息节点 → 该语言的一句话（本来就是字符串的原样给）。"""
+    if node is None:
+        return ""
+    if isinstance(node, str):
+        return node
+    return doctor_text.render(node, lang)
+
+
+def _block(key: str, status: str, summary, *, lines=None, next_step="", stats=None, error="") -> dict:
+    """一块结论：三态 + 一句结论 + 若干条明细 + 一句可执行下一步（中文与英文各一份）。
+
+    summary / lines / next_step 既可以是写好的字符串（两种语言相同），也可以是消息节点
+    （code + 参数，按语言渲染两份）。中文那一份逐字等于改动前的原文。
+    """
     if status not in STATUSES:
         raise ValueError(f"未知的三态取值：{status!r}")
-    return {"key": key, "label": LABELS[key], "status": status, "status_text": STATUS_TEXT[status],
-            "summary": _clean(summary, 300), "lines": [str(item) for item in (lines or [])],
-            "next_step": _clean(next_step, 200) if next_step else "", "stats": stats or {},
-            "error": error}
+    claims = [item for item in (lines or []) if item is not None]
+    return {"key": key, "label": LABELS[key], "label_en": doctor_text.block_label(key, "en"),
+            "status": status, "status_text": STATUS_TEXT[status],
+            "status_text_en": doctor_text.status_text(status, "en"),
+            "summary": _clean(_r(summary, "zh"), 300),
+            "summary_en": _clean(_r(summary, "en"), _en_limit(300)),
+            "lines": [_r(item, "zh") for item in claims],
+            "lines_en": [_r(item, "en") for item in claims],
+            "next_step": _clean(_r(next_step, "zh"), 200) if next_step else "",
+            "next_step_en": _clean(_r(next_step, "en"), _en_limit(200)) if next_step else "",
+            "stats": stats or {}, "error": error}
 
 
 def _failed(key: str, exc: BaseException) -> dict:
@@ -113,9 +149,9 @@ def _failed(key: str, exc: BaseException) -> dict:
     runlog.warn("doctor", f"一键诊断：{LABELS[key]}这一类取数出错（{type(exc).__name__}）")
     name = type(exc).__name__
     return _block(key, UNKNOWN,
-                  f"{LABELS[key]}这块没取到：取数时出错（{name}），所以既不能判正常也不能判失败",
-                  next_step=f"先修这块的取数（运行日志里有堆栈），改完再跑一次 doctor",
-                  error=name)
+                  msg("doctor.failed.summary", label=LABELS[key], label_en=doctor_text.block_label(key, "en"),
+                      error=name),
+                  next_step=msg("doctor.failed.next"), error=name)
 
 
 # ------------------------------------------------------------------ ① 凭据
@@ -135,15 +171,19 @@ def _credential_block(span: int, now_dt: datetime) -> dict:
     expired = kinds.get(cred_alert_center.EXPIRED, 0)
     renew = kinds.get(cred_alert_center.RENEW_FAILED, 0)
     expiring = kinds.get(cred_alert_center.EXPIRING_SOON, 0)
+    stats = {"unread": unread, "needs_attention": len(items), "no_session": no_session,
+             "expired": expired, "renew_failed": renew, "expiring_soon": expiring}
 
     if not items:
-        summary = f"未读告警 {unread} 条，当前没有要处理的凭据问题"
-        return _block("credential", OK, summary, next_step="无需处理",
-                      stats={"unread": unread, "needs_attention": 0, "no_session": 0,
-                             "expired": 0, "renew_failed": 0, "expiring_soon": 0})
+        return _block("credential", OK,
+                      msg("doctor.cred.none", unread=unread,
+                          alerts=plural(unread, "alert", "alerts")),
+                      next_step=msg("doctor.nothing"), stats=stats)
 
-    summary = (f"未读告警 {unread} 条；当前需处理 {len(items)} 项"
-               f"（登录失效 {no_session}、凭据已失效 {expired}、续期失败 {renew}、即将到期 {expiring}）")
+    summary = msg("doctor.cred.summary", unread=unread, n=len(items),
+                  alerts=plural(unread, "alert", "alerts"),
+                  items=plural(len(items), "item", "items"),
+                  no_session=no_session, expired=expired, renew=renew, expiring=expiring)
 
     def urgency(item):
         kind = str(item.get("kind") or "")
@@ -155,24 +195,38 @@ def _credential_block(span: int, now_dt: datetime) -> dict:
             left = float("inf")
         return (rank, left, -int(item.get("account_id") or 0))
 
+    def step_node(item) -> dict:
+        """下一步：中文优先用 credential_watch 给的 action_label（逐字不变），英文按 kind 码出英文。"""
+        kind = str(item.get("kind") or "")
+        code = _KIND_NEXT.get(kind)
+        fallback = msg("doctor.cred.next.strip")
+        zh = (_clean(item.get("action_label") or "", 60)
+              or doctor_text.render(msg(code) if code else fallback, "zh"))
+        en = (doctor_text.render(msg(code), "en") if code
+              else doctor_text.render(fallback, "en"))
+        return msg("doctor.cred.step.text", action=zh, action_en=en)
+
     lines = []
     for item in sorted(items, key=urgency)[:TOP_ITEMS]:
         kind = str(item.get("kind") or "")
         who = _clean(item.get("alias") or f"#{item.get('account_id')}", 32)
         platform = _clean(item.get("platform") or "", 24)
-        label = cred_alert_center.KIND_LABELS.get(kind, kind or "未知问题")
+        label = doctor_text.alert_kind(kind)
+        label_en = doctor_text.alert_kind(kind, "en")
+        head = (msg("doctor.cred.head", who=who, platform=platform,
+                    platform_en=report_text.platform_en(platform), kind=label, kind_en=label_en)
+                if platform else
+                msg("doctor.cred.head.noplat", who=who, kind=label, kind_en=label_en))
         reason = _clean(item.get("reason_text") or "", 120)
-        step = _clean(item.get("action_label") or "", 60) or _KIND_NEXT.get(kind, "")
-        head = f"{who}（{platform}）：{label}" if platform else f"{who}：{label}"
-        lines.append(f"{head}" + (f"，{reason}" if reason else "") + (f" → 下一步：{step}" if step else ""))
+        lines.append(msg("doctor.cred.line", head=head,
+                         reason=msg("doctor.cred.reason", reason=reason),
+                         step=msg("doctor.cred.step", step=step_node(item))))
     if len(items) > TOP_ITEMS:
-        lines.append(f"另有 {len(items) - TOP_ITEMS} 项未列出，详见面板首页告警条")
+        extra = len(items) - TOP_ITEMS
+        lines.append(msg("doctor.cred.more", n=extra, items=plural(extra, "item", "items")))
     first = sorted(items, key=urgency)[0]
-    next_step = (_clean(first.get("action_label") or "", 60)
-                 or _KIND_NEXT.get(str(first.get("kind") or ""), "到面板首页告警条逐条处理"))
-    return _block("credential", ATTENTION, summary, lines=lines, next_step=next_step,
-                  stats={"unread": unread, "needs_attention": len(items), "no_session": no_session,
-                         "expired": expired, "renew_failed": renew, "expiring_soon": expiring})
+    return _block("credential", ATTENTION, summary, lines=lines, next_step=step_node(first),
+                  stats=stats)
 
 
 # ------------------------------------------------------------------ ② 签到
@@ -200,34 +254,41 @@ def _checkin_block(span: int, now_dt: datetime) -> dict:
              "top_reasons": [item["reason"] for item in _top_reasons(reasons)]}
 
     if no_data:
+        window = reasons["window"]
         return _block("checkin", UNKNOWN,
-                      f"近 {span} 天没有能判定结论的签到记录（未知：既不是成功也不是失败）",
-                      lines=[f"窗口 {reasons['window']['from']} ~ {reasons['window']['to']} 内没有可判定的记录"],
-                      next_step="先跑一次签到（面板「立即签到」或 python -m app.cli checkin）",
-                      stats=stats)
+                      msg("doctor.checkin.nodata", days=span),
+                      lines=[msg("doctor.checkin.nodata.line", **{"from": window["from"],
+                                                                  "to": window["to"]})],
+                      next_step=msg("doctor.checkin.next.run"), stats=stats)
 
     rate = summary.get("success_rate")
     rate_text = "未知" if rate is None else f"{round(float(rate) * 100, 1)}%"
-    head = (f"近 {span} 天 {int(summary.get('records') or 0)} 条记录：成功 {signed}、失败 {failed}"
-            f"（其中需人工 {manual}、未识别 {unknown}）"
-            + (f"、等补跑 {retrying}" if retrying else "") + f"；成功率 {rate_text}")
+    rate_text_en = "unknown" if rate is None else f"{round(float(rate) * 100, 1)}%"
+    head = msg("doctor.checkin.head",
+               prefix=msg("doctor.checkin.head.prefix", days=span,
+                          records=int(summary.get("records") or 0)),
+               signed=signed, failed=failed, manual=manual, unknown=unknown,
+               retrying=msg("doctor.checkin.head.retrying", n=retrying) if retrying else "",
+               rate=rate_text, rate_en=rate_text_en)
     lines = []
     top = _top_reasons(reasons)
     if top:
-        lines.append("失败根因 Top%d：" % len(top) + "、".join(
-            f"{item['label']} {item['count']} 条（{item['share_pct']}%）" for item in top))
+        lines.append(msg("doctor.checkin.top", n=len(top), items=mlist([
+            msg("doctor.checkin.reason", label=item["label"],
+                label_en=doctor_text.reason_label(item["reason"], "en"),
+                count=item["count"], share=item["share_pct"]) for item in top])))
     else:
-        lines.append("失败根因：窗口内没有失败记录")
+        lines.append(msg("doctor.checkin.noreason"))
     if int(summary.get("no_activity") or 0):
-        lines.append(f"另有 {int(summary['no_activity'])} 条无活动记录（平台本期没有签到活动，不进成功率分母）")
+        lines.append(msg("doctor.checkin.noactivity", n=int(summary["no_activity"])))
 
     if not failed and not retrying:
-        return _block("checkin", OK, head, lines=lines, next_step="无需处理", stats=stats)
-    step = _REASON_NEXT.get(top[0]["reason"], "") if top else ""
-    if manual and not step:
-        step = _REASON_NEXT[checkin_failure_reason.REASON_CAPTCHA_REQUIRED]
+        return _block("checkin", OK, head, lines=lines, next_step=msg("doctor.nothing"), stats=stats)
+    step = msg(_REASON_NEXT[top[0]["reason"]]) if top and top[0]["reason"] in _REASON_NEXT else None
+    if manual and step is None:
+        step = msg(_REASON_NEXT[checkin_failure_reason.REASON_CAPTCHA_REQUIRED])
     return _block("checkin", ATTENTION, head, lines=lines,
-                  next_step=step or "看运行日志里这些账号的平台原文", stats=stats)
+                  next_step=step or msg("doctor.checkin.next.logs"), stats=stats)
 
 
 def _top_reasons(reasons: dict) -> list[dict]:
@@ -240,7 +301,7 @@ def _top_reasons(reasons: dict) -> list[dict]:
 
 # ------------------------------------------------------------------ ③ 备份演练
 
-def _degrade_caveat(reason) -> str:
+def _degrade_caveat(reason) -> dict:
     """降级通过的限定语：「无法校 sha256」必须写出来，后面跟上为什么（台账里的原句，去掉重复的同一句）。
 
     degraded 是「结论通过、但验得浅」——只比了完整性与逐表行数，没比 sha256；不写出这一点，
@@ -250,7 +311,10 @@ def _degrade_caveat(reason) -> str:
     for phrase in ("，无法校验 sha256", "无法校验 sha256", "，无法校 sha256", "无法校 sha256"):
         text = text.replace(phrase, "")
     text = text.strip(" ，,。；;")
-    return "降级通过：无法校 sha256" + (f" —— {text}" if text else "")
+    if not text:
+        return msg("doctor.drill.degraded.short")
+    # 台账里的降级原因只有中文原文：英文侧给缩短的那一句（不把中文抄过去）
+    return msg("doctor.drill.degraded", reason=text, reason_en="")
 
 
 def _drill_block(span: int, now_dt: datetime) -> dict:
@@ -263,13 +327,14 @@ def _drill_block(span: int, now_dt: datetime) -> dict:
                  "started_at, message FROM backup_drill_runs ORDER BY started_at DESC, id DESC LIMIT 1")
     if row is None:
         return _block("drill", UNKNOWN,
-                      "演练状态未知：台账里还没有任何结论（没演练过 ≠ 备份可用）",
-                      lines=["backup_drill_runs 里没有记录：手动演练与每日演练都没跑过"],
-                      next_step="先跑一次演练：python -m app.tools.backup_drill <备份文件>",
+                      msg("doctor.drill.none"),
+                      lines=[msg("doctor.drill.none.line")],
+                      next_step=msg("doctor.drill.none.next"),
                       stats={"runs": 0})
 
     state = str(row["state"] or "")
     label = backup_drill_job.STATE_LABELS.get(state, "")
+    label_en = doctor_text.drill_state(state, "en")
     started = str(row["started_at"] or "")
     days_since = None
     try:
@@ -283,97 +348,133 @@ def _drill_block(span: int, now_dt: datetime) -> dict:
     if not label:
         # 台账里有行但状态码认不出来（老库 / 手工改过）：不能猜成「一致」
         return _block("drill", UNKNOWN,
-                      f"最近一次演练的状态码 {state or '空'} 认不出来，无法判断结论",
-                      lines=[f"文件 {str(row['file_name'] or '')}，开始于 {started}"],
-                      next_step="再跑一次演练刷新台账", stats=stats)
+                      msg("doctor.drill.badstate", state=state or "空", state_en=state or "empty"),
+                      lines=[msg("doctor.drill.badstate.line", file=str(row["file_name"] or ""),
+                                 started=started)],
+                      next_step=msg("doctor.drill.badstate.next"), stats=stats)
 
-    lines = [f"最近一次演练：{started}（{f'距今 {days_since} 天' if days_since is not None else '距今天数未知'}）",
-             f"文件：{str(row['file_name'] or '')}；差异 {int(row['differences'] or 0)} 条"]
+    since = (msg("doctor.drill.since", days=days_since) if days_since is not None
+             else msg("doctor.drill.since.unknown"))
+    lines = [msg("doctor.drill.last", started=started, since=since),
+             msg("doctor.drill.file", file=str(row["file_name"] or ""),
+                 n=int(row["differences"] or 0))]
     degraded = bool(row["degraded"]) or state == "degraded"
     if degraded:
         lines.append(_degrade_caveat(row["degrade_reason"]))
-    head = f"最近一次结论：{label}" + (f"，距今 {days_since} 天" if days_since is not None else "")
+    head = msg("doctor.drill.head", state=label, state_en=label_en,
+               since=msg("doctor.drill.head.since", days=days_since) if days_since is not None else "")
 
     if state == "inconsistent":
         return _block("drill", ATTENTION, head, lines=lines,
-                      next_step="按差异条数核对那份备份，必要时重新导出一份", stats=stats)
+                      next_step=msg("doctor.drill.next.inconsistent"), stats=stats)
     if state == "failed":
         return _block("drill", ATTENTION, head, lines=lines,
-                      next_step="先重跑一次演练；仍失败就看演练报错（文件损坏 / 口令不对）", stats=stats)
+                      next_step=msg("doctor.drill.next.failed"), stats=stats)
     if degraded:
         return _block("drill", ATTENTION, head, lines=lines,
-                      next_step="改用带 manifest 的信封备份，才能校 sha256（这次只验了行数与完整性）",
-                      stats=stats)
+                      next_step=msg("doctor.drill.next.degraded"), stats=stats)
     if days_since is None or days_since > DRILL_STALE_DAYS:
         return _block("drill", ATTENTION, head, lines=lines,
-                      next_step=f"结论超过 {DRILL_STALE_DAYS} 天没更新，先跑一次演练", stats=stats)
-    return _block("drill", OK, head, lines=lines, next_step="无需处理", stats=stats)
+                      next_step=msg("doctor.drill.next.stale", days=DRILL_STALE_DAYS), stats=stats)
+    return _block("drill", OK, head, lines=lines, next_step=msg("doctor.nothing"), stats=stats)
 
 
 # ------------------------------------------------------------------ ④ 作业调度
 
-def _jobs_block(span: int, now_dt: datetime) -> dict:
-    """总数 / 从未运行 / 需关注 + 需关注的作业名。
+def _task_job_rows(threshold: int) -> list[dict]:
+    """库里的任务 → 作业行（task_runs 落库，面板与命令行读到的是同一份）。
 
-    作业清单来自调度器快照（job_overview.overview）。命令行进程没有起调度器时清单是空的：
-    此时不能判「正常」，改从任务执行记录（job_overview._from_task_runs，与总览同一个口径）看
-    有没有**确实**需要关注的：有就报需关注（这是已知的坏），没有就报未知（看得见的不代表全好）。
+    连续失败只数 status='failed'（job_overview._from_task_runs 的口径），没有执行记录就是「从未运行」。
     """
-    snapshot = job_overview.overview(now_dt)
-    summary = snapshot["summary"]
-    total = int(summary.get("total") or 0)
-    stats = {"total": total, "never_run": int(summary.get("never_run") or 0),
-             "needs_attention": int(summary.get("needs_attention") or 0),
-             "scheduler_visible": total > 0}
-    if total:
-        attention_jobs = [job for job in snapshot["jobs"] if job.get("needs_attention")]
-        head = (f"共 {total} 个作业：从未运行 {stats['never_run']} 个、需关注 {stats['needs_attention']} 个")
-        lines = [f"· {job.get('label') or job.get('id')}：{job.get('attention_reason') or '需关注'}"
-                 for job in attention_jobs[:TOP_ITEMS]]
-        never = [job.get("label") or job.get("id") for job in snapshot["jobs"] if job.get("never_run")]
-        if never:
-            lines.append("从未运行：" + "、".join(str(name) for name in never[:TOP_ITEMS])
-                         + (" 等" if len(never) > TOP_ITEMS else ""))
-        if stats["needs_attention"]:
-            return _block("jobs", ATTENTION, head, lines=lines,
-                          next_step="到面板「作业」页看那次失败的原因再重试", stats=stats)
-        return _block("jobs", OK, head, lines=lines or ["全部作业都有运行记录，没有连续失败"],
-                      next_step="无需处理", stats=stats)
-
-    # 调度器快照不可用：退回任务执行记录看有没有确定的问题
-    tasks = db.all("SELECT id, name, enabled FROM tasks ORDER BY id")
-    enabled = [task for task in tasks if task["enabled"]]
-    threshold = job_overview.attention_threshold()
-    stats.update({"tasks": len(tasks), "enabled": len(enabled), "attention_failures": threshold})
-    if not tasks:
-        return _block("jobs", UNKNOWN,
-                      "本进程没有调度器快照，库里也没有任何任务：作业状态未知",
-                      lines=["作业清单来自调度器，命令行进程没有起调度器"],
-                      next_step="在服务进程里看面板「作业」页；或先建一个定时签到任务", stats=stats)
-    problems = []
-    for task in enabled:
+    rows = []
+    for task in db.all("SELECT id, name, enabled FROM tasks ORDER BY id"):
         try:
             record = job_overview._from_task_runs(int(task["id"])) or {}
-        except Exception:            # 单条任务的执行记录读不出来，不影响其余任务
-            continue
+        except Exception:                # 单条任务的执行记录读不出来，不影响其余任务
+            record = {}
         streak = int(record.get("consecutive_failures") or 0)
-        if streak >= threshold:
-            problems.append(f"· {task['name']}：连续失败 {streak} 次（阈值 {threshold}）")
-    if problems:
-        return _block("jobs", ATTENTION,
-                      f"调度器快照不可用；从任务执行记录看有 {len(problems)} 个任务连续失败",
-                      lines=problems[:TOP_ITEMS] + ["作业清单本身要看面板「作业」页（本进程没有调度器）"],
-                      next_step="到面板「任务」页看失败原因，修好后再跑一次", stats=stats)
-    if not enabled:
-        return _block("jobs", ATTENTION,
-                      f"{len(tasks)} 个任务里没有启用的，签到不会被自动调度",
-                      lines=["任务全部处于停用状态"],
-                      next_step="到面板「任务」页启用或新建一个定时签到任务", stats=stats)
-    return _block("jobs", UNKNOWN,
-                  f"本进程没有调度器快照，{len(enabled)} 个启用任务的执行记录里也没看到连续失败"
-                  "（看得见的不代表全好，所以判未知而不是正常）",
-                  lines=["作业清单来自调度器：命令行进程没有起调度器，改用任务执行记录"],
-                  next_step="在服务进程里看面板「作业」页确认排期与下次运行", stats=stats)
+        rows.append({"job": {"id": f"task_{int(task['id'])}", "task_id": int(task["id"]),
+                             "name": str(task["name"] or "")},
+                     "enabled": bool(task["enabled"]), "never_run": not record,
+                     "consecutive_failures": streak, "needs_attention": streak >= threshold})
+    return rows
+
+
+def _system_job_rows(snapshot: dict) -> list[dict]:
+    """本进程调度器快照里的常驻作业（命令行进程没有调度器，这一半天然为空）。"""
+    rows = []
+    for job in snapshot.get("jobs") or []:
+        if job.get("task_id") is not None:           # 任务作业一律按库里的执行记录算，避免两边口径不一
+            continue
+        rows.append({"job": {"id": str(job.get("id") or ""), "task_id": None, "name": ""},
+                     "enabled": True, "never_run": bool(job.get("never_run")),
+                     "consecutive_failures": int(job.get("consecutive_failures") or 0),
+                     "needs_attention": bool(job.get("needs_attention"))})
+    return rows
+
+
+def _jobs_block(span: int, now_dt: datetime) -> dict:
+    """总数 / 从未运行 / 需关注 + 需关注的作业名，并写明数据来源与取数时间。
+
+    为什么这样合并（2026-12-29 真机验收拓出「页面一种说法、CLI 另一种说法」）：作业清单有两半——
+    常驻作业只在**服务进程**的调度器快照里，任务作业在**库里**（task_runs）。以前的实现
+    「有快照就只看快照、没快照就只看任务」，于是面板与命令行对同一时刻给出两套结论，谁也不说自己是哪一半。
+    现在两半都算：任务永远从库里算（两个进程必然相同），常驻作业只在有快照时补进来；
+    lines 的第一行固定是「数据来源 + 取数时间」，两边都写清楚，差异因此是可预期的、不是静默的。
+    """
+    snapshot = job_overview.overview(now_dt)
+    threshold = int(snapshot.get("attention_failures") or job_overview.attention_threshold())
+    tasks = _task_job_rows(threshold)
+    systems = _system_job_rows(snapshot)
+    rows = tasks + systems
+    attention = [row for row in rows if row["needs_attention"]]
+    never = [row for row in rows if row["never_run"]]
+    enabled = [row for row in tasks if row["enabled"]]
+    at = now_dt.isoformat(timespec="seconds")
+    stats = {"total": len(rows), "never_run": len(never), "needs_attention": len(attention),
+             "scheduler_visible": bool(systems), "scheduler_jobs": len(systems),
+             "scheduler_reported_total": int((snapshot.get("summary") or {}).get("total") or 0),
+             "db_tasks": len(tasks), "db_enabled": len(enabled),
+             "db_never_run": len([row for row in tasks if row["never_run"]]),
+             "db_needs_attention": len([row for row in tasks if row["needs_attention"]]),
+             "data_source": "scheduler+db" if systems else "db", "generated_at": at}
+
+    summary = msg("doctor.jobs.summary", total=len(rows), never=len(never), attention=len(attention),
+                  jobs=plural(len(rows), "job", "jobs"),
+                  attention_verb="needs" if len(attention) == 1 else "need")
+    source = (msg("doctor.jobs.source.scheduler", sched=len(systems)) if systems
+              else msg("doctor.jobs.source.db"))
+    lines = [msg("doctor.jobs.source", source=source, at=at)]
+    for row in attention[:TOP_ITEMS]:
+        reason = msg("doctor.jobs.reason.streak", n=row["consecutive_failures"], threshold=threshold)
+        lines.append(msg("doctor.jobs.item", label=doctor_text.job_label(row["job"]),
+                         label_en=doctor_text.job_label(row["job"], "en"), reason=reason,
+                         reason_en=reason))
+    if never:
+        names = [doctor_text.job_label(row["job"]) for row in never[:TOP_ITEMS]]
+        names_en = [doctor_text.job_label(row["job"], "en") for row in never[:TOP_ITEMS]]
+        more = msg("doctor.jobs.never.more") if len(never) > TOP_ITEMS else ""
+        lines.append(msg("doctor.jobs.never", names=mlist(names), names_en=mlist(names_en), more=more,
+                         more_en=more))
+
+    if attention:
+        return _block("jobs", ATTENTION, summary, lines=lines,
+                      next_step=msg("doctor.jobs.next.retry"), stats=stats)
+    if not tasks and not systems:
+        return _block("jobs", UNKNOWN, msg("doctor.jobs.notasks"),
+                      lines=[msg("doctor.jobs.notasks.line")],
+                      next_step=msg("doctor.jobs.notasks.next"), stats=stats)
+    if tasks and not enabled:
+        return _block("jobs", ATTENTION, msg("doctor.jobs.disabled", n=len(tasks)),
+                      lines=[msg("doctor.jobs.disabled.line")],
+                      next_step=msg("doctor.jobs.disabled.next"), stats=stats)
+    if systems:
+        lines.append(msg("doctor.jobs.ok.line"))
+        return _block("jobs", OK, summary, lines=lines, next_step=msg("doctor.nothing"), stats=stats)
+    # 本进程没有调度器：看得见的（任务执行记录）不代表全好，所以判未知而不是正常
+    return _block("jobs", UNKNOWN, msg("doctor.jobs.unseen", n=len(enabled)),
+                  lines=lines + [msg("doctor.jobs.unseen.line")],
+                  next_step=msg("doctor.jobs.unseen.next"), stats=stats)
 
 
 # ------------------------------------------------------------------ ⑤ 性能
@@ -432,25 +533,30 @@ def _perf_block(span: int, now_dt: datetime, sampler=None) -> dict:
                       "samples": int(entry.get("samples") or 0), "error": str(entry.get("error") or "")}
         if median is None or entry.get("error"):
             missing.append(key)
-            lines.append(f"{path}：未取到耗时（{entry.get('error') or '没有样本'}，预算 {budget:.0f} ms）")
+            lines.append(msg("doctor.perf.line.missing", path=path,
+                             error=str(entry.get("error") or "没有样本"),
+                             error_en=str(entry.get("error") or "no sample"),
+                             budget=f"{budget:.0f}"))
             continue
-        verdict = "超出预算" if float(median) > budget else "在预算内"
-        lines.append(f"{path}：中位数 {float(median):.1f} ms（{int(entry.get('samples') or 0)} 次采样，"
-                     f"预算 {budget:.0f} ms，{verdict}）")
-        if float(median) > budget:
+        over = float(median) > budget
+        lines.append(msg("doctor.perf.line.ok", path=path, median=f"{float(median):.1f}",
+                         samples=int(entry.get("samples") or 0), budget=f"{budget:.0f}",
+                         verdict=msg("doctor.perf.verdict.over") if over
+                         else msg("doctor.perf.verdict.within")))
+        if over:
             slow.append(key)
     if missing:
         return _block("perf", UNKNOWN,
-                      f"{len(missing)}/{len(PERF_ENDPOINTS)} 个接口没取到耗时：未知（不是慢，也不是快）",
-                      lines=lines, next_step="确认服务能起来 / 鉴权配置正常，再跑一次 doctor",
-                      stats=stats)
+                      msg("doctor.perf.missing", missing=len(missing), total=len(PERF_ENDPOINTS),
+                          endpoints=plural(len(PERF_ENDPOINTS), "endpoint", "endpoints")),
+                      lines=lines, next_step=msg("doctor.perf.missing.next"), stats=stats)
     if slow:
-        names = "、".join(dict(PERF_ENDPOINTS)[key] for key in slow)
-        return _block("perf", ATTENTION, f"{names} 的中位数超过 150 ms 基线", lines=lines,
-                      next_step="先看账号数与记录数是否过大，再看运行日志里这两次请求的耗时", stats=stats)
+        return _block("perf", ATTENTION,
+                      msg("doctor.perf.slow", names=mlist([dict(PERF_ENDPOINTS)[key] for key in slow])),
+                      lines=lines, next_step=msg("doctor.perf.slow.next"), stats=stats)
     worst = max(float(stats[key]["median_ms"]) for key, _ in PERF_ENDPOINTS)
-    return _block("perf", OK, f"两个关键接口中位数都在 150 ms 基线内（最慢 {worst:.1f} ms）",
-                  lines=lines, next_step="无需处理", stats=stats)
+    return _block("perf", OK, msg("doctor.perf.ok", worst=f"{worst:.1f}"),
+                  lines=lines, next_step=msg("doctor.nothing"), stats=stats)
 
 
 # ------------------------------------------------------------------ 汇总
@@ -468,8 +574,20 @@ def exit_code(report: dict) -> int:
     return 1
 
 
+def _overall(blocks: list[dict], counts: dict, failed: list[str]) -> dict:
+    """总览那一句：块数 + 三态计数 + （有取数出错时）点名哪几块。"""
+    fragment = ""
+    if failed:
+        fragment = msg("doctor.overall.failed", n=len(failed),
+                       blocks=plural(len(failed), "block", "blocks"),
+                       names=mlist([LABELS[key] for key in failed]),
+                       names_en=mlist([doctor_text.block_label(key, "en") for key in failed]))
+    return msg("doctor.overall", n=len(blocks), ok=counts[OK], attention=counts[ATTENTION],
+               unknown=counts[UNKNOWN], failed=fragment)
+
+
 def collect(days=None, now=None, *, sampler=None) -> dict:
-    """跑完五块，给一份结构化结论（Markdown 由 render 出）。"""
+    """跑完五块，给一份结构化结论（Markdown 由 render 出，中文与英文各一份）。"""
     span = _clamp(days)
     now_dt = _now(now)
     blocks, failed = [], []
@@ -484,28 +602,36 @@ def collect(days=None, now=None, *, sampler=None) -> dict:
             failed.append(key)
         blocks.append(block)
     counts = {status: sum(1 for block in blocks if block["status"] == status) for status in STATUSES}
+    overall = _overall(blocks, counts, failed)
     report = {"generated_at": now_dt.isoformat(timespec="seconds"), "days": span,
               "window": {"from": (now_dt.date() - timedelta(days=span - 1)).isoformat(),
                          "to": now_dt.date().isoformat()},
-              "blocks": blocks, "failed_blocks": failed, "counts": counts, "overall": ""}
-    report["overall"] = (f"{len(blocks)} 块里正常 {counts[OK]}、需关注 {counts[ATTENTION]}、未知 {counts[UNKNOWN]}"
-                         + (f"；取数出错 {len(failed)} 块（{'、'.join(LABELS[key] for key in failed)}）"
-                            if failed else ""))
+              "blocks": blocks, "failed_blocks": failed, "counts": counts,
+              "overall": _clean(_r(overall, "zh"), 300),
+              "overall_en": _clean(_r(overall, "en"), _en_limit(300))}
     report["exit_code"] = exit_code(report)
     return report
 
 
-def render(report: dict) -> str:
-    """可以直接粘给人的中文 Markdown。"""
-    counts = report.get("counts") or {}
-    lines = [f"# 一键诊断（近 {report.get('days')} 天｜{report.get('generated_at')}）", "",
-             f"总览：{report.get('overall')}；退出码 {report.get('exit_code')}", ""]
+def render(report: dict, lang: str = "zh") -> str:
+    """可以直接粘给人的 Markdown：lang="zh" 出中文那一份（默认），lang="en" 出英文那一份。"""
+    lang = "en" if str(lang).lower() == "en" else "zh"
+    english = lang == "en"
+    overall = (report.get("overall_en") if english else report.get("overall")) or ""
+    head = msg("doctor.md.title", days=report.get("days"), at=report.get("generated_at"))
+    lines = [_r(head, lang), "",
+             _r(msg("doctor.md.overview", overall=overall, exit=report.get("exit_code")), lang), ""]
     for index, block in enumerate(report.get("blocks") or [], start=1):
-        lines.append(f"## {index}. {block['label']} · {block['status_text']}")
-        lines.append(block["summary"])
-        for item in block.get("lines") or []:
+        label = (block.get("label_en") if english else block.get("label")) or ""
+        status = (block.get("status_text_en") if english else block.get("status_text")) or ""
+        summary = (block.get("summary_en") if english else block.get("summary")) or ""
+        claims = (block.get("lines_en") if english else block.get("lines")) or []
+        next_step = (block.get("next_step_en") if english else block.get("next_step")) or ""
+        lines.append(_r(msg("doctor.md.block", index=index, label=label, status=status), lang))
+        lines.append(summary)
+        for item in claims:
             lines.append(f"- {item}")
-        if block.get("next_step"):
-            lines.append(f"下一步：{block['next_step']}")
+        if next_step:
+            lines.append(_r(msg("doctor.md.next", step=next_step), lang))
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"

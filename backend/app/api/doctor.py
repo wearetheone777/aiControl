@@ -64,6 +64,10 @@ def diagnostics_overview(request, body: dict):
 
     只读：不写库、不发通知、不改任何既有实现；文本已过 runlog.redact，
     结构化块里只有账号别名 / 平台名 / 结论句，没有任何令牌、Cookie 或凭据路径字段。
+
+    语言（2026-12-29 第二批）：每块都带一份英文（label_en / status_text_en / summary_en /
+    lines_en / next_step_en，报告级再加 overall_en），markdown 是中文、markdown_en 是英文；
+    面板按界面语言挑，中文那一份与改动前逐字相同。
     """
     raw = (request.query_params.get("at") or "").strip()
     moment = None
@@ -73,7 +77,9 @@ def diagnostics_overview(request, body: dict):
         except ValueError:
             raise ApiError(422, f"at 应为 ISO 时间（例如 2026-12-29T09:00:00），收到的是 {raw!r}") from None
     report = doctor_report.collect(days=query_int(request, "days", DIAG_DEFAULT_DAYS), now=moment)
-    return {"markdown": doctor_report.render(report), "report": report,
+    return {"markdown": doctor_report.render(report), "markdown_en": doctor_report.render(report, "en"),
+            "report": report,
             "generated_at": report.get("generated_at"), "days": report.get("days"),
             "counts": report.get("counts") or {}, "overall": report.get("overall") or "",
+            "overall_en": report.get("overall_en") or "",
             "exit_code": report.get("exit_code")}

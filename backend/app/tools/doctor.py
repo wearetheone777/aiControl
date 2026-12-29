@@ -4,6 +4,7 @@
   python -m app.tools.doctor               近 7 天窗口，打印能直接粘给人的中文 Markdown
   python -m app.tools.doctor --days 14     窗口 1..30 天
   python -m app.tools.doctor --json        结构化输出（脚本消费；不含任何凭据 / 令牌字段）
+  python -m app.tools.doctor --lang en     英文那一份 Markdown（与面板英文界面同一套词条）
 
 退出码：0 五块全正常 / 1 有需关注项或未知项 / 2 采数本身出错（输出里点名哪块没取到）。
 只读：不写库、不发通知、不改任何既有实现。
@@ -29,6 +30,8 @@ def _parser() -> argparse.ArgumentParser:
         description="一键诊断：凭据 / 签到 / 备份演练 / 作业 / 性能五块合成一条命令的结果。")
     parser.add_argument("--days", type=int, default=None, help="签到窗口天数（1..30，默认 7）")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON（默认是可直接粘贴的中文 Markdown）")
+    parser.add_argument("--lang", choices=("zh", "en"), default="zh",
+                        help="Markdown 用哪种语言（默认 zh；英文界面与面板看的是同一份词条）")
     return parser
 
 
@@ -41,7 +44,7 @@ def main(argv=None) -> int:
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        print(doctor_report.render(report), end="")
+        print(doctor_report.render(report, args.lang), end="")
     return int(report["exit_code"])
 
 

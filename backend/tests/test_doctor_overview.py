@@ -271,14 +271,17 @@ def test_json_shape_is_stable_and_free_of_credentials(clock, monkeypatch, capsys
     code = cli.main(["--json"])
     payload = json.loads(capsys.readouterr().out)
     assert code == payload["exit_code"] == 0
+    # 2026-12-29 第二批（双语）：报告级多一个英文总览 overall_en；每块多五个英文/中文并列字段
     assert set(payload) == {"generated_at", "days", "window", "blocks", "failed_blocks",
-                            "counts", "overall", "exit_code"}
+                            "counts", "overall", "overall_en", "exit_code"}
     assert payload["window"]["to"] == TODAY.isoformat()
     assert set(payload["counts"]) == set(doctor_report.STATUSES)
     assert [block["key"] for block in payload["blocks"]] == list(doctor_report.BLOCKS)
     for block in payload["blocks"]:
-        assert set(block) == {"key", "label", "status", "status_text", "summary", "lines",
-                              "next_step", "stats", "error"}
+        # 中文（改动前的字段名不变）+ 英文并列字段：面板按界面语言挑，CLI --lang 切 Markdown
+        assert set(block) == {"key", "label", "label_en", "status", "status_text", "status_text_en",
+                              "summary", "summary_en", "lines", "lines_en", "next_step",
+                              "next_step_en", "stats", "error"}
         assert all(isinstance(line, str) for line in block["lines"])
     dumped = json.dumps(payload, ensure_ascii=False)
     for secret in SECRETS:

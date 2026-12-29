@@ -66,6 +66,25 @@ function docStatusOf(status) {
   return DOC_STATUSES.indexOf(key) >= 0 ? key : 'unknown';
 }
 
+// 语言与取值（2026-12-29）：正文那句话后端给两份——中文成品与英文成品（summary/summary_en、lines/
+// lines_en、next_step/next_step_en、markdown/markdown_en）。英文界面下优先用英文那一份；后端没给
+// （老接口 / 旧缓存）就退回中文，绝不把空串或 code 摆到界面上。与体检报告页（pages/report.js）同一套口径。
+function docLangIsEn() {
+  return !!(window.I18N && I18N.lang === 'en');
+}
+
+function docText(zh, en) {
+  const english = en === null || en === undefined ? '' : String(en);
+  if (docLangIsEn() && english) return english;
+  return zh === null || zh === undefined ? '' : String(zh);
+}
+
+function docLines(src) {
+  const zh = (src && src.lines) || [];
+  const en = (src && src.lines_en) || [];
+  return (docLangIsEn() && en.length ? en : zh).map(item => String(item === null || item === undefined ? '' : item));
+}
+
 function docIsKnownStatus(status) {
   const key = String(status === null || status === undefined ? '' : status).trim();
   return DOC_STATUSES.indexOf(key) >= 0;
@@ -101,8 +120,9 @@ function docOverallHtml(blocks, data) {
   const counts = docCounts(blocks);
   const chips = DOC_STATUSES.map(key => {
     const label = aicText('doc_status_' + key) || DOC_STATUS_ZH[key];
+    // 标签后面留一个空格：DOM 翻译只替换文字、不动首尾空白，英文界面因此是「Normal 3」而不是「Normal3」
     return '<span class="doc-count" data-role="doc-count" data-status="' + key + '">'
-      + '<span class="doc-count-l">' + esc(label) + '</span><b>' + counts[key] + '</b></span>';
+      + '<span class="doc-count-l">' + esc(label) + ' </span><b>' + counts[key] + '</b></span>';
   }).join('');
   return '<div class="doc-overall" data-role="doc-overall">' + chips + docGeneratedHtml(data) + '</div>';
 }
@@ -125,11 +145,11 @@ function docBlockHtml(block, index) {
   const src = block || {};
   const key = String(src.key || DOC_BLOCK_ORDER[index] || '');
   const status = docStatusOf(src.status);
-  const label = docBlockLabel(key, src.label);
-  const summary = String(src.summary === null || src.summary === undefined ? '' : src.summary).trim()
+  const label = docBlockLabel(key, docText(src.label, src.label_en));
+  const summary = String(docText(src.summary, src.summary_en)).trim()
     || (aicText('doc_block_missing') || '这块没有结论（未知）');
-  const lines = (src.lines || []).map(item => '<li>' + esc(docMask(item)) + '</li>').join('');
-  const next = String(src.next_step === null || src.next_step === undefined ? '' : src.next_step).trim();
+  const lines = docLines(src).map(item => '<li>' + esc(docMask(item)) + '</li>').join('');
+  const next = String(docText(src.next_step, src.next_step_en)).trim();
   const nextHtml = next
     ? '<small class="doc-next" data-role="doc-next">'
       + esc(aicText('doc_next', { step: docMask(next) }) || fillTpl('下一步：{step}', { step: docMask(next) }))
@@ -161,6 +181,7 @@ function docDaysBarHtml() {
 // 原始 Markdown：与命令行输出逐字相同，只读文本框 + 一键复制
 function docMarkdownText() {
   const data = (_docLast || {}).data || {};
+  if (docLangIsEn() && typeof data.markdown_en === 'string' && data.markdown_en) return data.markdown_en;
   return typeof data.markdown === 'string' ? data.markdown : '';
 }
 

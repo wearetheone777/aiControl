@@ -630,6 +630,17 @@
     // 备份演练结论（系统级告警）：与后端 cred_alert_center.KIND_LABELS 同名同义
     cred_alert_kind_backup_drill_inconsistent: { zh: '备份演练不一致', en: 'Backup drill found differences' },
     cred_alert_kind_backup_drill_failed: { zh: '备份演练失败', en: 'Backup drill failed' },
+    // 签到同根因连续失败（2026-12-29 新增的系统级告警）：没登记时英文会退成「Credential alert」，
+    // 对着一条签到告警说「凭据」是错的——它的中英标签与后端 cred_alert_center.KIND_LABELS(_EN) 同源
+    cred_alert_kind_checkin_failure_streak: {
+      zh: '签到同根因连续失败',
+      en: 'Repeated check-in failures (same root cause)',
+    },
+    // 凭据健康周报存档失败（dev 周报批次新增的 kind）：同上，没登记时英文会退成「Credential alert」
+    cred_alert_kind_cred_weekly_failed: {
+      zh: '凭据健康周报生成失败',
+      en: 'Credential health weekly report failed',
+    },
     // 原因：code 与后端 credential_watch.reason_code / cred_alert_center 的结构化原因一一对应。
     // 中文只是「后端没给原文时」的兜底（正常走 reason_text），英文是这一句的唯一来源。
     cred_alert_reason_unknown: { zh: '凭据需要处理', en: 'This credential needs attention' },
@@ -637,6 +648,11 @@
     cred_alert_reason_system_unknown: {
       zh: '结论有异常，到「作业」页看详情',
       en: 'The drill reported a problem — open the Jobs page for details',
+    },
+    // 签到连续失败的原因兜底（同上：台账里只有中文原文，英文按 kind 出这一句）
+    cred_alert_reason_checkin_failure_streak: {
+      zh: '这一账号连续多天同一根因签到失败，到「签到」页看失败明细',
+      en: 'This account has failed check-ins with the same root cause for several days — open the Daily check-in page for the failures',
     },
     no_credential: {
       zh: '账号未设置凭据，需要重新登录或导入凭据',
@@ -727,6 +743,11 @@
     }
     const text = typeof template === 'string' && template ? template : ALERT_FALLBACK[target];
     return text.replace(/\{(\w+)\}/g, (all, name) => (params && params[name] != null ? String(params[name]) : ''));
+  }
+  // 这条 alert code 登记过没有：认不出的 kind 要靠它退回「Credential alert」这句短标签，
+  // 而不是 alertText 的兜底长句（那句话是「原因」用的，拿来当标签读起来不通）
+  function hasAlertText(code) {
+    return Object.prototype.hasOwnProperty.call(ALERT_TEXT, String(code || ''));
   }
   // ---- 签到失败根因（2026-12-29）：八类根因的文案，中英各写一份 ---------------------------
   // 为什么又一张双语表：根因是后端枚举（credential_expired / gateway_5xx / …），面板只拿得到 code。
@@ -858,6 +879,7 @@
     text,
     // 凭据告警条：code + 参数 → 当前语言的整句（英文按 code 出英文，未知 code 走英文兜底）
     alertText,
+    hasAlertText,
     // 签到失败根因：同上，中英各一份整句（根因是后端枚举，靠正则翻译会中英混排）
     failText,
     resolveLang,

@@ -16,6 +16,7 @@ collect() / render()，所以这里锁的第一件事就是**同一份**——
 """
 import json
 import os
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -150,6 +151,13 @@ def test_api_and_cli_return_identical_verdict(clock, monkeypatch, capsys):
     assert payload["generated_at"] == printed["generated_at"] == NOW.isoformat(timespec="seconds")
     # 「同一份」不是靠 recompute：接口返回的 Markdown 就是它自己那份 report 渲染出来的
     assert payload["markdown"] == doctor_report.render(payload["report"])
+    # 双语（2026-12-29 第二批）：英文那一份也一起给，且与 render(report, "en") 逐字相同、不含中文
+    assert payload["markdown_en"] == doctor_report.render(printed, "en")
+    assert payload["markdown_en"].startswith("# One-click diagnosis")
+    assert payload["overall_en"] and not re.search("[\u4e00-\u9fff]", payload["overall_en"])
+    for block in payload["report"]["blocks"]:
+        assert block["summary_en"] and block["status_text_en"] and block["label_en"], block["key"]
+        assert not re.search("[\u4e00-\u9fff]", block["summary_en"]), block["summary_en"]
 
 
 # ---------------------------------------------------------------- ② 未知不当正常

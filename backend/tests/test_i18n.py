@@ -42,6 +42,10 @@ BACKEND_ORIGIN = {
         "没有启用的签到任务": "services/credit_service.py",
     "告警和日报现在只留在面板里，发不出去": "services/credit_service.py",
     "任务正在运行，等上一次跑完再试": "api/tasks.py",
+    # 凭据告警台账的系统级类型标签（2026-12-29 新增「签到同根因连续失败」）：中文标签在 KIND_LABELS 里
+    "签到同根因连续失败": "services/cred_alert_center.py",
+    # 同一张 KIND_LABELS 里的周报失败标签（dev 周报批次加入）：中文只在后端，英文由 i18n-en 提供
+    "凭据健康周报生成失败": "services/cred_alert_center.py",
     # 网关「调度设置」里选号策略 / 合池方式的下拉选项（F79 补：这些是界面上固定出现的选项，不是长句）
     "最早过期优先": "gateway/config.py",
     "余额最多优先": "gateway/config.py",

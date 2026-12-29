@@ -9,6 +9,8 @@
 // 注意：这个字典是 JSON 字面量，大括号里面不能写注释（test_i18n.py 会 json.loads）。
 window.AIC_I18N_EN = {
   "exact": {
+    "签到同根因连续失败": "Repeated check-in failures (same root cause)",
+    "凭据健康周报生成失败": "Credential health weekly report failed",
     "重新跑": "Rerun",
     "不可重跑": "Can't rerun",
     "上次失败原因": "Last failure reason",
@@ -1297,7 +1299,7 @@ window.AIC_I18N_EN = {
     "正在按模板发请求…": "Sending requests with the template…",
     "还原": "Restore",
     "定时自动备份": "Scheduled automatic backup",
-    "每天在这个时间用本机密钥把账号、设置与自定义平台备份到备份目录里，按「份数 / 天数 / 总体积」三条上限先删最旧的（最新一份永远留着）；不填时间就是关闭。删之前会先校验是不是本工具生成的 v2 备份，手工放进目录的文件与历史 .db.bak-* 一律不碰。自动备份只用于本机还原，换机器请用上面的口令备份。": "Every day at this time the accounts, settings and custom platforms are backed up with this machine's key into the backup folder, pruning the oldest first by three caps (copies / days / total size) while always keeping the newest; leave the time empty to turn it off. Before deleting, each file is verified to be a v2 backup written by this tool — files placed here by hand and legacy .db.bak-* files are never touched. Automatic backups are only for restoring on this machine — use the passphrase backup above to move to another machine.",
+    "每天在这个时间用本机密钥把账号、设置与自定义平台备份到备份目录里，按「份数 / 天数 / 总体积」三条上限先删最旧的（最新一份永远留着）；不填时间就是关闭。保留份数可设 3–90（默认 14），改了只影响之后的清理，已经生成的备份不会被当场删。删之前会先校验是不是本工具生成的 v2 备份，手工放进目录的文件、auto-safety-* 安全快照与历史 .db.bak-* 一律不碰，正在被演练 / 还原引用的那份也跳过。自动备份只用于本机还原，换机器请用上面的口令备份。": "Every day at this time the accounts, settings and custom platforms are backed up with this machine's key into the backup folder, pruning the oldest first by three caps (copies / days / total size) while always keeping the newest; leave the time empty to turn it off. The copy cap can be set to 3–90 (default 14); changing it only affects later pruning — backups already taken are not deleted on the spot. Before deleting, each file is verified to be a v2 backup written by this tool — files placed here by hand, auto-safety-* snapshots and legacy .db.bak-* files are never touched, and the one currently referenced by a drill or restore is skipped. Automatic backups are only for restoring on this machine — use the passphrase backup above to move to another machine.",
     "已开启定时自动备份": "Scheduled automatic backup turned on",
     "最多保留份数": "Copies to keep",
     "最多保留天数": "Days to keep",
