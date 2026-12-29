@@ -360,9 +360,15 @@ function livenessCell(cw) {
   const label = aicCodeText(state);
   const tone = cw.terminal ? 'failed'
     : (state === 'stale' || state === 'transient') ? 'orange' : state === 'alive' ? 'ok' : 'gray';
+  // 外部会话：多一行「可迁移」提示。这批账号的来源只是客户端 auth 文件的只读快照，客户端一旦切号就会失效，
+  // 用户从「通道 → 外部会话」筛出来就能看到它们该迁移；详情弹窗里是真正的迁移入口
+  const migrate = cw.migrate_guide
+    ? `<div class="acct-cred-line" data-role="cred-migrate" data-available="${cw.migrate_guide.available ? '1' : '0'}"><span class="chip" title="${esc(aicText('migrate_step_snapshot'))}">${esc(aicText('migrate_chip'))}</span></div>`
+    : '';
   // 四段各自成行：1440 宽下这一列本来就窄，靠换行读全，不靠横滚（配套 CSS 见 .acct-cred-cell）
   return `<div class="acct-cred" data-role="cred-cell">
     <div class="acct-cred-line" data-role="cred-source" data-source="${esc(cw.session_source || '')}"><span class="chip">${esc(source)}</span></div>
+    ${migrate}
     <div class="acct-cred-line" data-role="cred-access" data-read-only="${readOnly ? '1' : '0'}">${access}</div>
     <div class="acct-cred-line" data-role="cred-liveness" data-state="${esc(state)}">${tag(tone, label)}</div>
     <div class="acct-cred-line muted" data-role="cred-last-auth"><span>${esc(aicText('cred_last_auth'))}</span> ${credLastAuthHtml(cw)}</div>
@@ -406,8 +412,13 @@ async function pageAccounts() {
     const meta = (grp || tg) ? `<small class="acct-meta">${grp}${tg}</small>` : '';
     const btn = (act, ico, text) => `<button class="btn sm ghost" data-act="${act}" data-id="${a.id}">${Icon(ico, 13)}${text}</button>`;
     const person = `${a.username ? '<span class="acct-uname">@' + esc(a.username) + '</span> · ' : ''}${esc(a.platform_name || a.platform)}${esc(tier)}`;
-    const actions = `${btn('run-one', 'play', '签到')}${a.real ? btn('probe', 'check', '测试') : ''}${btn('edit-credential', 'file', '凭据')}${btn('detail', 'file', '明细')}`;
     const cw = credMap.get(Number(a.id));
+    // 外部会话账号：多一个「迁移」入口——直接在这个账号上发起一次本项目自己的登录。
+    // 平台没有本项目登录方式时不给按钮（后端 available=false），只留凭据单元格里那行「可迁移」说明
+    const migrateBtn = cw && cw.migrate_guide && cw.migrate_guide.available
+      ? `<button class="btn sm ghost" data-act="migrate-login" data-id="${a.id}" data-platform="${esc(a.platform || '')}">${Icon('refresh', 13)}${aicText('migrate_action')}</button>`
+      : '';
+    const actions = `${btn('run-one', 'play', '签到')}${a.real ? btn('probe', 'check', '测试') : ''}${btn('edit-credential', 'file', '凭据')}${migrateBtn}${btn('detail', 'file', '明细')}`;
     return { status, ok, fail, via, meta, person, actions,
              cred: cw ? livenessCell(cw) : '<span class="muted">—</span>' };
   };
@@ -653,7 +664,44 @@ function reloginGuideHtml(cw) {
     ${reloginCopyHtml(g)}${entry}${deviceEntry}</div>`;
 }
 
-// 导入后的探针结果就地展示（成功 / 失败 + 时间 + 平台原文）。结论来自后端 reimport_verify——
+// 外部会话账号的「迁移到本项目登录」引导（后端 migrate_guide）：external 凭据里只存了本机客户端
+// auth 文件的位置，客户端一切号 / 一重新登录，这份快照就不再代表这个账号（2026-12-27 21:59 #38 事故）。
+// 这里引导在这个账号上做一次本项目自己的登录：拿到 aiControl 自己的会话，由本项目独立续期。
+// 只做引导——不代填凭据、不代输验证码，也不改账号数据；迁移成功与否只由用户本人那次登录的结果决定。
+const MIGRATE_STEP_TEXT = {
+  migrate_step_snapshot: ['migrate_step_title_snapshot', 'migrate_step_snapshot'],
+  migrate_step_login: ['migrate_step_title_login', 'migrate_step_login'],
+  migrate_step_done: ['migrate_step_title_done', 'migrate_step_done'],
+};
+
+function migrateGuideHtml(cw) {
+  const g = cw && cw.migrate_guide;
+  if (!g || cw.account_id == null) return '';
+  // 认不出的步骤码一律走兜底句，不把后端的原始码丢进页面
+  const steps = Array.isArray(g.steps) && g.steps.length ? g.steps : Object.keys(MIGRATE_STEP_TEXT);
+  const items = steps.map((step, idx) => {
+    const pair = MIGRATE_STEP_TEXT[step];
+    const title = pair ? aicText(pair[0]) : aicText('migrate_title');
+    const text = pair ? aicText(pair[1]) : aicText('migrate_step_unknown');
+    return `<li class="relogin-step${idx === 0 ? ' current' : ''}" data-step="${esc(pair ? step : 'unknown')}">
+      <span class="relogin-step-no" title="${esc(aicText('relogin_step_no', { n: idx + 1 }))}">${idx + 1}</span>
+      <div class="relogin-step-body">
+        <b>${esc(title)}${idx === 0 ? `<span class="chip relogin-now">${aicText('relogin_now')}</span>` : ''}</b>
+        <p>${esc(text)}</p>
+      </div>
+    </li>`;
+  }).join('');
+  // 入口只有平台真有本项目自己的登录方式才给按钮；没有就如实说明，不假装能一键迁移
+  const entry = g.available
+    ? `<p class="hint" data-role="migrate-entry"><button class="btn primary" type="button" data-act="migrate-login" data-id="${esc(String(cw.account_id))}" data-platform="${esc(cw.platform || '')}">${Icon('play', 14)}${aicText('migrate_entry')}</button> <span class="muted">${esc(aicText('migrate_hint'))}</span></p>`
+    : `<p class="hint" data-role="migrate-unavailable"><span class="chip">${esc(aicText('migrate_no_login'))}</span></p>`;
+  return `<div class="relogin-guide" data-role="migrate-guide" data-kind="external" data-available="${g.available ? '1' : '0'}" data-auth-file="${g.auth_file ? '1' : '0'}">
+    <div class="section-h"><span>${aicText('migrate_title')}</span><span class="chip">${esc(AIC_LABELS.sessionSourceText('external'))}</span></div>
+    <ol class="relogin-bar" data-role="migrate-bar">${items}</ol>
+    ${entry}</div>`;
+}
+
+// 导入后的探针结果就地展示（成功 / 失败 + 时间 + 平台原文）。结论来自 reimport_verify——
 // 那就是导入后那次只读探针的返回值，这里只画不判，失败绝不画成成功。
 let _reimportResult = null;      // {accountId, verify}
 
@@ -807,6 +855,9 @@ async function openAccountDetail(id) {
   // 诊断到动作：已吊销 / 疑似被吊销时按来源给出具体步骤（哪台客户端重登、回面板点哪个按钮）与重新导入入口；
   // 有引导就不再显示下面那句笼统提示（它让人去点并不存在的「测试连接」）。后端没给引导的老接口照旧显示
   const credGuide = reloginGuideHtml(cw);
+  // 外部会话账号先摆「迁移到本项目登录」：它回答的是「这个账号现在还能用，但随时会被客户端切号带走」，
+  // 与下面「恢复步骤」（已经坏了怎么修）不是一件事，两段可以同时出现
+  const credMigrate = migrateGuideHtml(cw);
   const credAction = credGuide || (cw && cw.manual_action && cw.manual_action.label ? `
     <p class="hint" data-role="cred-manual-action"><span class="chip">${cw.manual_action.action === 'relogin' ? '需要重新登录' : '需要人工确认'}</span> ${esc(cw.manual_action.label)}</p>` : '');
   const credBox = cw ? `
@@ -823,6 +874,7 @@ async function openAccountDetail(id) {
     </div>
     ${credReadOnly}
     ${credAlert}
+    ${credMigrate}
     ${credAction}
     ${reimportResultHtml(cw)}
     ${cw.reason ? `<p class="hint">${esc(cw.reason)}</p>` : ''}` : '';
@@ -1420,6 +1472,38 @@ async function startDeviceAuth(btn) {
   box.insertAdjacentHTML('beforeend', waitingMarkup(session));
   box.dataset.session = session.session_id;
   box.dataset.target = accountId;
+  pollLogin(box, session.session_id);
+}
+
+// 外部会话账号「迁移到本项目登录」：在这个账号上发起一次本项目自己的登录 / 授权
+// （设备码还是浏览器登录由后端按平台决定，与「凭据」里那次登录同一个接口）。
+// 只做引导：授权那一步由用户本人在浏览器里完成，这里不代填凭据、不代输验证码；
+// 也不改账号数据——来源变成 local 是那次登录成功后的自然结果（session_owner=aiControl）。
+async function migrateAccount(btn) {
+  const platform = btn.dataset.platform;
+  const accountId = btn.dataset.id;
+  const p = _platforms.find(x => x.key === platform);
+  if (!p || !p.login) return toast(aicText('migrate_no_login'), 'err');
+  const body = { platform, options: {}, account_id: Number(accountId) };
+  // 与 startDeviceAuth 同一口径：平台没有版本字段时按国内版发起，免得后端挑不到 flow
+  if (!(p.fields || []).some(f => f.key === 'edition')) body.options.edition = 'cn';
+  // 迁移的结论画在弹窗里：设备码 / 登录链接 / 进度都摆在这里，关闭弹窗不会中断后端会话
+  openModal(aicText('migrate_modal_title'), `<div data-role="migrate-run" data-id="${esc(String(accountId))}">
+    <p class="hint" data-role="migrate-why">${esc(aicText('migrate_step_snapshot'))}</p>
+    <p class="hint" data-role="migrate-how">${esc(aicText('migrate_step_login'))}</p>
+    <div class="local-import" data-platform="${esc(platform)}" data-target="${esc(String(accountId))}" data-role="migrate-box">
+      <span class="hint">${esc(aicText('migrate_hint'))}</span><div class="scan-result"></div></div>
+    <p class="hint" data-role="migrate-started">${esc(aicText('migrate_started'))}</p></div>`, true);
+  let session;
+  try { session = await API.startLogin(body); }
+  catch (err) { return toast(err.message, 'err'); }
+  const box = document.querySelector('#modal-root [data-role="migrate-box"]');
+  if (!box) return;                       // 弹窗被关掉：会话还在，账号页的「凭据」里能接着看
+  const slot = box.querySelector('.scan-result');
+  if (slot) slot.innerHTML = waitingMarkup(session);
+  box.dataset.session = session.session_id;
+  box.dataset.target = String(accountId);  // 结果按「改已有账号」报，不报成新增
+  delete box.dataset.done;
   pollLogin(box, session.session_id);
 }
 

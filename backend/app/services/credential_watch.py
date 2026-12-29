@@ -560,6 +560,26 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
                 locations_cache[key] = []
         return locations_cache[key]
 
+    def _migrate(a, source, cred) -> dict | None:
+        """外部会话账号的迁移引导（只读快照 → 本项目登录）；其它来源返回 None。
+
+        只读判断：来源类型 + 平台有没有本项目自己的登录方式 + 凭据里有没有 authFile 指针。
+        不联网、不改库、不代登录——迁移成功与否只由用户本人完成的那次登录决定（拿到 aiControl 自己的
+        会话后来源自然变成 local，这个账号也就自动从「通道 → 外部会话」筛选里消失）。
+        """
+        from . import session_source                 # 延迟导入：session_source 依赖 channel_service 的白名单
+        if str(source.get("kind") or "") != session_source.EXTERNAL:
+            return None
+        platform = str(a["platform"] or "")
+        try:
+            markers = session_owner_markers(cred) if isinstance(cred, dict) else {}
+        except Exception:                            # 凭据形状异常：仍然给引导，但不说它带 auth 文件指针
+            markers = {}
+        return credential_probe.migrate_guide(
+            platform, source["kind"],
+            has_login=bool((registry.get_platform(platform) or {}).get("login")),
+            auth_file=bool(markers.get("authFile")))
+
     def _guide(a, probe, source) -> dict | None:
         """这个账号现在该按哪套步骤恢复；不用人处理（活性正常 / 判不了）时 None。"""
         state_now = probe.get("state") or credential_probe.UNKNOWN
@@ -724,6 +744,9 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             # 诊断到动作：已吊销 / 疑似被吊销时按来源给出重登步骤（码 + 客户端名），面板按码取文案；
             # 不需要人处理时为 None
             "relogin_guide": _guide(a, probe, source),
+            # 迁移引导：external（客户端导入的只读快照）→ 换成本项目自己的登录。local / import 为 None。
+            # 与 relogin_guide 互不替代：坏掉的 external 账号两段都该看到（怎么恢复 + 恢复成什么）
+            "migrate_guide": _migrate(a, source, cred),
             "alert_delivery": _alert_delivery(a),
             "last_no_session_at": _iso_local(ns["started_at"]) if ns else None,
             "last_no_session_code": ns["code"] if ns else "",

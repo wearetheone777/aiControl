@@ -784,6 +784,8 @@ const ACT = {
   'start-login': el => startLogin(el),
   // 凭据台账里的「设备授权」：直接发起一次设备授权（最短的重授权路径）
   'device-auth': el => startDeviceAuth(el),
+  // 外部会话账号的「迁移到本项目登录」：在同一个账号上发起一次本项目自己的登录 / 授权
+  'migrate-login': el => migrateAccount(el),
   'copy-device-code': el => copyDeviceCode(el),
   'cancel-login': el => cancelLogin(el),
   'reopen-login': el => reopenLogin(el),

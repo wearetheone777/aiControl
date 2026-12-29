@@ -6994,6 +6994,19 @@ window.AIC_I18N_EN = {
     ["^点上面的「设备授权」按钮（或这个账号的「凭据」→「设备授权」）：浏览器打开 MiniMax 授权页，确认设备码即完成授权；拿到的是 aiControl 自己的令牌，客户端切号不影响它。$", "Click the “Device authorization” button above (or this account’s “Credentials” → “Device authorization”): the browser opens the MiniMax authorization page and confirming the device code completes it; the result is aiControl’s own token, which a client account switch does not affect."],
     ["^先看根因$", "Root cause first"],
     ["^做一次设备授权$", "Run a device authorization"],
-    ["^授权这一步由你本人在浏览器里完成：aiControl 只给出地址与设备码，不代填密码或验证码。$", "You do this step yourself in the browser: aiControl only shows the address and the device code, and never types passwords or verification codes."]
+    ["^授权这一步由你本人在浏览器里完成：aiControl 只给出地址与设备码，不代填密码或验证码。$", "You do this step yourself in the browser: aiControl only shows the address and the device code, and never types passwords or verification codes."],
+    ["^迁移到本项目登录$", "Move to a sign-in this project owns"],
+    ["^可迁移$", "Can migrate"],
+    ["^迁移$", "Migrate"],
+    ["^这份凭据从哪来$", "Where this credential comes from"],
+    ["^外部会话是从本机客户端导入的只读快照：凭据里只存了客户端登录文件的位置。客户端一切号或重新登录，这份快照就不再代表这个账号，签到与到期同步会失败。$", "An external session is a read-only snapshot imported from the desktop client: the credential only stores where the client keeps its sign-in file. Once the client switches accounts or signs in again, that snapshot no longer represents this account, so check-in and expiry sync fail."],
+    ["^做一次本项目自己的登录$", "Run a sign-in this project owns"],
+    ["^在这个账号上发起一次本项目自己的登录 / 授权：拿到的是 aiControl 自己的会话，由本项目独立续期，之后客户端切号不影响它。$", "Start a sign-in (or authorization) for this account that this project owns: the result is aiControl's own session, renewed here alone, so later account switches in the client do not affect it."],
+    ["^迁移后的变化$", "What changes afterwards"],
+    ["^登录成功后这个账号的来源变为「本项目登录」，可自动续期，并自动从「通道 → 外部会话」筛选里消失。迁移之前不会改动账号的任何数据。$", "After a successful sign-in this account's source becomes a sign-in this project owns, it renews by itself, and it drops out of the Channel - External session filter. Nothing about the account changes before that."],
+    ["^点下面的按钮做一次本项目自己的登录。$", "Press the button below to run a sign-in this project owns."],
+    ["^登录 / 授权那一步由你本人完成：aiControl 只把登录地址（设备码流程则给出设备码）显示出来，不代填凭据、不代输验证码。$", "You complete the sign-in or authorization yourself: aiControl only shows the login address (or the device code for device-code flows) and never types credentials or verification codes for you."],
+    ["^这个平台还没有本项目自己的登录方式，暂时只能继续借用客户端会话。$", "This platform has no sign-in of this project's own yet, so for now it can only keep borrowing the client's session."],
+    ["^已发起本项目登录：按页面提示由你本人完成授权，完成后这个账号的来源会自动变成本项目登录。$", "Sign-in started: complete the authorization yourself as the page says, and this account's source becomes a local sign-in automatically."]
   ]
 };

@@ -134,6 +134,24 @@
     relogin_step_title_minimax_device_auth: '做一次设备授权',
     relogin_entry_device_auth: '设备授权',
     relogin_device_auth_hint: '授权这一步由你本人在浏览器里完成：aiControl 只给出地址与设备码，不代填密码或验证码。',
+    // ---- 外部会话迁移（2026-12-30）：external 凭据只是本机客户端 auth 文件的只读快照，客户端切号 / 重登
+    // 之后就代表不了这个账号（12-27 21:59 #38 事故）。这里引导在这个账号上做一次本项目自己的登录，
+    // 把来源换成 local；只做引导，不代填凭据、不代输验证码，也不改账号数据。
+    migrate_title: '迁移到本项目登录',
+    migrate_chip: '可迁移',
+    migrate_action: '迁移',
+    migrate_entry: '迁移到本项目登录',
+    migrate_modal_title: '迁移到本项目登录',
+    migrate_step_title_snapshot: '这份凭据从哪来',
+    migrate_step_snapshot: '外部会话是从本机客户端导入的只读快照：凭据里只存了客户端登录文件的位置。客户端一切号或重新登录，这份快照就不再代表这个账号，签到与到期同步会失败。',
+    migrate_step_title_login: '做一次本项目自己的登录',
+    migrate_step_login: '在这个账号上发起一次本项目自己的登录 / 授权：拿到的是 aiControl 自己的会话，由本项目独立续期，之后客户端切号不影响它。',
+    migrate_step_title_done: '迁移后的变化',
+    migrate_step_done: '登录成功后这个账号的来源变为「本项目登录」，可自动续期，并自动从「通道 → 外部会话」筛选里消失。迁移之前不会改动账号的任何数据。',
+    migrate_step_unknown: '点下面的按钮做一次本项目自己的登录。',
+    migrate_hint: '登录 / 授权那一步由你本人完成：aiControl 只把登录地址（设备码流程则给出设备码）显示出来，不代填凭据、不代输验证码。',
+    migrate_no_login: '这个平台还没有本项目自己的登录方式，暂时只能继续借用客户端会话。',
+    migrate_started: '已发起本项目登录：按页面提示由你本人完成授权，完成后这个账号的来源会自动变成本项目登录。',
     // ---- 数据导出（2026-12-28）：签到 / 积分 / 到期 / 账号四页共用同一份入口 ----
     // 先摊开「将导出多少行、什么范围、上限多少」，点「导出」才落文件；结果写文件名与行数，行数未知不写 0
     export_preview_loading: '正在统计将导出的行数…',

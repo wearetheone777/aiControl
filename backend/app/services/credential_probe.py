@@ -212,6 +212,44 @@ ENTRY_DEVICE_AUTH = "device_auth"
 COPY_CLIENT = "relogin_copy_client"
 COPY_PATH = "relogin_copy_path"
 
+# ---------------------------------------------------------------- 外部会话迁移（诊断到动作的第二种）
+# external 来源的凭据里带 authFile 指针：只存了「本机客户端 auth 文件在哪」，本身不是 aiControl 的会话。
+# 客户端切号 / 重新登录之后，那份快照就不再代表这个账号（2026-12-27 21:59 MiniMax 客户端切到 157 号，
+# #38 的 150 号快照当场失效，签到与到期同步全挂）。修法不是让人再去客户端重登（照样会失效），
+# 而是让这个账号换成本项目自己的登录：拿到 session_owner=aiControl 的会话，由本项目独立续期。
+#: 面板给的入口：panel_login = 直接在这个账号上发起一次本项目自己的登录（设备码 / 浏览器登录由后端按平台定）
+ENTRY_PANEL_LOGIN = "panel_login"
+#: 迁移步骤码：面板按码取文案（js/i18n.js 的 migrate_* 词条）
+MIGRATE_STEP_SNAPSHOT = "migrate_step_snapshot"      # 这份凭据只是客户端 auth 文件的只读快照
+MIGRATE_STEP_LOGIN = "migrate_step_login"            # 在这个账号上做一次本项目自己的登录 / 授权
+MIGRATE_STEP_DONE = "migrate_step_done"              # 迁移后的变化：来源变 local，可自动续期
+MIGRATE_STEPS = (MIGRATE_STEP_SNAPSHOT, MIGRATE_STEP_LOGIN, MIGRATE_STEP_DONE)
+#: 平台没有本项目自己的登录方式：如实说明，不给按钮（不假装能一键迁移）
+MIGRATE_NO_LOGIN = "migrate_no_login"
+
+
+def migrate_guide(platform: str, kind: str, *, has_login: bool = False, auth_file: bool = False) -> dict | None:
+    """外部会话账号的「迁移到本项目登录」引导：把客户端导入的只读快照换成本项目自己的会话。
+
+    为什么单独一份而不是塞进 relogin_guide：relogin_guide 回答的是「这个账号现在坏了，怎么修」，
+    只在吊销 / 疑似吊销 / 临时失败时才给；迁移回答的是「这个账号现在还能用，但随时会因客户端切号报废」，
+    活性正常时也该给。两者可以同时出现：坏掉的 external 账号既要知道怎么恢复，也要知道恢复成什么。
+
+    参数全是只读判断，不联网、不改库、不代登录：
+    - kind：凭据来源（services/session_source）；只有 external 需要迁移，local / import 返回 None。
+      import 是手动粘贴的快照，本来就不指向客户端 auth 文件，换不了也不该催。
+    - has_login：这个平台有没有本项目自己的登录方式（registry 的 login）。没有就如实说明、不给按钮。
+    - auth_file：凭据里是否真带 authFile 指针（页面据此说清「这条为什么会被客户端切号带走」）。
+    """
+    if str(kind or "").strip().lower() != "external":
+        return None
+    can = bool(has_login)
+    return {"kind": "external", "platform": str(platform or ""),
+            "entry": ENTRY_PANEL_LOGIN if can else "",
+            "available": can, "auth_file": bool(auth_file),
+            "steps": list(MIGRATE_STEPS), "current": 0,
+            "reason_code": "" if can else MIGRATE_NO_LOGIN}
+
 
 def copy_targets(client: str, locations=None) -> list[dict]:
     """「复制」按钮能复制的东西：客户端名 + 本机凭据文件路径。
