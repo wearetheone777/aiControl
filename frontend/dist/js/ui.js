@@ -680,11 +680,40 @@ function checkinBalanceSummary(detail) {
 // 结果（文件名 + 行数）写在弹窗里也弹一条提示，不再叠加第二个 confirm。
 const EXPORT_DATASETS = [
   ['checkins', '签到记录'], ['ledgers', '积分流水'], ['expiries', '到期记录'], ['accounts', '账号清单'],
+  ['cred_alerts', '凭据告警台账'], ['backups', '备份清单'], ['trends', '趋势数据'],
 ];
 const EXPORT_FORMATS = [['csv', 'CSV（Excel 直接打开）'], ['json', 'JSON（接口字段名）']];
 const EXPORT_RANGES = [['all', '全部时间'], ['7', '近 7 天'], ['30', '近 30 天'], ['90', '近 90 天']];
+// 导出中心扩展三类（2026-12-29）：告警台账 / 备份清单 / 趋势数据。
+// 后端对这三类不给范围时按近 30 天算，面板就不摆「全部时间」这个点了也不生效的选项；
+// 默认直接落在近 30 天（趋势另有 90 天上限，由后端在 notes 里说明）。
+const EXPORT_NEW_DATASETS = ['cred_alerts', 'backups', 'trends'];
+const EXPORT_NEW_RANGES = [['7', '近 7 天'], ['30', '近 30 天'], ['90', '近 90 天']];
+const EXPORT_NEW_RANGE_DEFAULT = '30';
+// 三张卡片：导出弹窗顶部把这三种数据摊开，点一下就切过去（复用同一个弹窗与接口，不另起页面）
+const EXPORT_CARDS = [
+  ['cred_alerts', '凭据告警台账', '账号 · 类型 · 事件日期 · 是否已读 · 原因'],
+  ['backups', '备份清单', '文件名 · 大小(KB) · 时间 · 是否有清单 · 最近演练结论'],
+  ['trends', '趋势数据', '按日 × 指标：余额 / 签到成功率 / 到期（未知留空）'],
+];
 const EXPORT_DATASET_NAME = Object.fromEntries(EXPORT_DATASETS);
-const EXPORT_RANGE_NAME = Object.fromEntries(EXPORT_RANGES);
+const EXPORT_RANGE_NAME = Object.fromEntries(EXPORT_RANGES.concat(EXPORT_NEW_RANGES));
+
+// 扩展三类专用：范围选项 / 默认范围 / 卡片高亮（老四类行为不变）
+function exportIsNewDataset(dataset) {
+  return EXPORT_NEW_DATASETS.indexOf(String(dataset || '')) >= 0;
+}
+function exportRangeOptions(dataset) {
+  return exportIsNewDataset(dataset) ? EXPORT_NEW_RANGES : EXPORT_RANGES;
+}
+function exportDefaultRange(dataset) {
+  return exportIsNewDataset(dataset) ? EXPORT_NEW_RANGE_DEFAULT : 'all';
+}
+function exportCardsHtml(dataset) {
+  return '<div class="export-cards">' + EXPORT_CARDS.map(([key, title, desc]) =>
+    '<button type="button" class="export-card' + (key === dataset ? ' on' : '') + '" data-export-pick="' + esc(key) + '">'
+    + '<b>' + esc(title) + '</b><span>' + esc(desc) + '</span></button>').join('') + '</div>';
+}
 const _exportPicks = {};                 // 每个数据集上次选的格式 / 范围（切页面回来还是那一份）
 let _exportAccount = null;               // 账号详情里导出：只导这一个账号
 
@@ -735,6 +764,10 @@ function exportPreviewText(preview, pick) {
   } else if (Number.isFinite(limit)) {
     parts.push(aicText('export_cap', { n: limitText }) || `上限 ${limitText} 行`);
   }
+  // 后端的说明（默认近 30 天 / 趋势 90 天上限 / account_id 对备份清单不生效 …）：导出前先摊给用户看
+  const notes = Array.isArray(preview.notes) ? preview.notes.filter(Boolean).slice(0, 2) : [];
+  notes.forEach(note => parts.push(note));
+  if (preview.generated_at) parts.push(`生成时间 ${String(preview.generated_at).replace('T', ' ')}`);
   return parts.join(' · ');
 }
 // 导出结果的写法：文件名 + 行数，截断时说明只导了最新 N 行
@@ -767,15 +800,18 @@ function exportPickFromDialog() {
 }
 function exportOpen(dataset, accountId) {
   const name = Object.prototype.hasOwnProperty.call(EXPORT_DATASET_NAME, dataset) ? dataset : 'checkins';
-  const pick = _exportPicks[name] || { format: 'csv', range: 'all' };   // 默认 CSV + 全部时间
+  // 老四类默认 CSV + 全部时间；扩展三类默认 CSV + 近 30 天（与后端的默认范围一致）
+  const pick = _exportPicks[name] || { format: 'csv', range: exportDefaultRange(name) };
   _exportAccount = accountId || null;
   const scope = _exportAccount ? ` · #${_exportAccount}` : '';
   openModal(`导出数据 · ${exportDatasetText(name)}${scope}`, `
+    ${exportCardsHtml(name)}
     <div class="export-form">
       <label class="field">数据集${exportSelectHtml('export-dataset', EXPORT_DATASETS, name)}</label>
       <label class="field">格式${exportSelectHtml('export-format', EXPORT_FORMATS, pick.format)}</label>
-      <label class="field">时间范围${exportSelectHtml('export-range', EXPORT_RANGES, pick.range)}</label>
+      <label class="field">时间范围${exportSelectHtml('export-range', exportRangeOptions(name), pick.range)}</label>
     </div>
+    <p class="hint" id="export-new-hint"${exportIsNewDataset(name) ? '' : ' hidden'}>告警台账 / 备份清单 / 趋势数据默认脱敏：账号别名打码（只留首尾各一个字）、原因句里的原名同样打码；不给范围按近 30 天（趋势最多 90 天）。</p>
     <div class="export-preview" id="export-preview" role="status" aria-live="polite">${esc(exportPreviewText(null, pick))}</div>
     <p class="hint">默认脱敏：令牌 / Cookie / 密码 / 密钥与凭据文件路径不会出现在文件里；未知值导出为空，不写 0；超出上限只保留最新的行。</p>
     <div class="export-result" id="export-result" role="status" aria-live="polite"></div>
@@ -822,11 +858,37 @@ async function exportRun(btn) {
     }
   });
 }
+// 换数据集：范围选项 / 默认范围 / 卡片高亮 / 提示语一起换（弹窗不关，行数重新统计）
+function exportSyncDataset(dataset) {
+  const range = document.getElementById('export-range');
+  if (range) {
+    const saved = (_exportPicks[dataset] || {}).range;
+    const options = exportRangeOptions(dataset);
+    const wanted = options.some(([value]) => String(value) === String(saved)) ? String(saved) : exportDefaultRange(dataset);
+    range.innerHTML = options.map(([value, label]) =>
+      `<option value="${esc(value)}"${String(value) === wanted ? ' selected' : ''}>${esc(label)}</option>`).join('');
+  }
+  document.querySelectorAll('[data-export-pick]').forEach(btn => {
+    btn.classList.toggle('on', btn.dataset.exportPick === dataset);
+  });
+  const hint = document.getElementById('export-new-hint');
+  if (hint) hint.hidden = !exportIsNewDataset(dataset);
+}
+// 点卡片 = 切数据集（同一个弹窗、同一个接口，不另起页面）
+function exportPickCard(dataset) {
+  const select = document.getElementById('export-dataset');
+  if (select) select.value = dataset;
+  exportSyncDataset(dataset);
+  exportRefreshPreview();
+}
+
 // 入口：任何页面上写 data-export-open="数据集"（可选 data-export-account）就是一个导出入口
 if (typeof document !== 'undefined') {
   document.addEventListener('click', e => {
     const open = e.target && e.target.closest ? e.target.closest('[data-export-open]') : null;
     if (open) { exportOpen(open.dataset.exportOpen || 'checkins', Number(open.dataset.exportAccount) || null); return; }
+    const card = e.target && e.target.closest ? e.target.closest('[data-export-pick]') : null;
+    if (card) { exportPickCard(card.dataset.exportPick || 'checkins'); return; }
     const act = e.target && e.target.closest ? e.target.closest('[data-export-act]') : null;
     if (!act) return;
     const kind = act.dataset.exportAct;
@@ -836,6 +898,8 @@ if (typeof document !== 'undefined') {
   document.addEventListener('change', e => {
     const el = e.target;
     if (!el || !el.id || !/^export-(dataset|format|range)$/.test(el.id)) return;
+    // 换数据集时范围选项跟着换（扩展三类没有「全部时间」，默认近 30 天）
+    if (el.id === 'export-dataset') exportSyncDataset(el.value);
     exportRefreshPreview();
   });
 }

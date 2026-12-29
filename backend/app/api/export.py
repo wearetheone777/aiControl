@@ -20,7 +20,7 @@ def export_data(request, body: dict):
     params = request.query_params
     dataset = (params.get("dataset") or "").strip().lower()
     if not dataset:
-        raise ApiError(422, f"dataset 必填，可选：{' / '.join(data_export.DATASETS)}")
+        raise ApiError(422, f"dataset 必填，可选：{' / '.join(data_export.ALL_DATASETS)}")
     fmt = (params.get("format") or "csv").strip().lower()
     try:
         out = data_export.build(dataset, fmt, start=params.get("start"), end=params.get("end"),
@@ -41,5 +41,11 @@ def export_data(request, body: dict):
         "X-Export-Rows": str(meta["rows"]),
         "X-Export-Limit": str(meta["limit"]),
         "X-Export-Truncated": _flag(meta["truncated"]),
+        # 范围与生成时间也放响应头（日期 / ISO 时间都是 ASCII）：面板不解析正文就能显示
+        # 「这份文件是几点、哪一段范围」，扩展三类的默认近 30 天也在这里看得出来
+        "X-Export-Range-Start": str(meta.get("start") or ""),
+        "X-Export-Range-End": str(meta.get("end") or ""),
+        "X-Export-Generated-At": str(meta.get("generated_at") or ""),
+        "X-Export-Range-Defaulted": _flag(bool(meta.get("range_defaulted"))),
     }
     return Response(out["text"], media_type=out["media_type"], headers=headers)

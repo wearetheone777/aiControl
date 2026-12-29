@@ -321,6 +321,10 @@ CREATE TABLE IF NOT EXISTS cred_alerts (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_cred_alerts_key ON cred_alerts(owner_id, account_id, kind, event_date);
 CREATE INDEX IF NOT EXISTS ix_cred_alerts_read ON cred_alerts(read_at);
 -- 每日备份还原演练的结论台账（2026-12-29）：结论要落库、要能按「最近 N 次」查、要能看出降级。
+-- （合并说明 2026-12-29）导出批原本另建了一张 drill_runs 记「/api/backup/drill 手动演练」的结论。
+-- 演练只应该有一张台账：两张表各有各的写入方，导出的「备份清单」就只看得见手动演练、看不见每日作业
+-- 那批结论，等于把「最近一次演练结论」导成错的。所以统一到这张表——每日作业与手动演练都写这里，
+-- 导出中心的「备份清单」据 file_name 取最近一次结论。
 -- 为什么不复用 task_runs：那是用户任务的执行记录（有 tasks 外键、按用户的任务清单展示）；
 -- 演练是设备级常驻作业，没有任务行，塞进 task_runs 会凭空造一个假任务。
 -- 为什么不复用进程内的 job_overview 账本：那个不落库，重启就从「从未运行」重来，
@@ -1225,6 +1229,7 @@ OWNED_ACCOUNT_EXCLUDED = {
     "tasks": "任务编排按用户归属，行没有 account_id",
     "task_runs": "任务执行记录随任务，行没有 account_id",
     "proxies": "设备级代理池，行没有 account_id",
+    "backup_drill_runs": "备份演练结论台账（按备份文件名记，行没有 account_id）",
     "gateway_keys": "网关 Key 的 pool_scope 存账号 id 数组，改它等于改别人的可用池（属配置决策）",
     "gateway_model_rules": "模型规则的 accounts 存账号 id 数组，同上属配置决策",
 }

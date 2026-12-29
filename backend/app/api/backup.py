@@ -1,7 +1,7 @@
 """备份 API：导出口令加密的备份文件、导入前先看内容、导入还原。"""
 from __future__ import annotations
 
-from ..services import backup_drill, backup_service
+from ..services import backup_drill, backup_service, drill_ledger
 from ..web import ApiError, endpoint
 
 
@@ -129,6 +129,9 @@ def drill_backup(request, body: dict):
     except backup_service.BackupError as e:      # DrillError 也继承它：文件不对 / 口令不对都是 422
         raise _error(e) from None
     report["markdown"] = backup_drill.render_markdown(report)
+    # 结论记进台账（只记结论 / 差异条数 / 耗时，不记备份内容与口令）：导出中心的「备份清单」
+    # 数据集据此给出「最近一次演练结论」。台账写失败不影响本次演练的返回（record 内部吞异常）。
+    drill_ledger.record(report)
     return {"ok": True, "message": report["message"], "data": report}
 
 

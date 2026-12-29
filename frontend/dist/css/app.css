@@ -1393,6 +1393,13 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 .hint{overflow-wrap:anywhere}
 
 /* 前端接线批（2026-12-28）：导出弹窗 / 账目自检异常清单 / 到期预测 / 签到重试次数 */
+/* 导出中心扩展三类（2026-12-29）：凭据告警台账 / 备份清单 / 趋势数据的三张卡片 */
+.export-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:12px}
+.export-card{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--surface);cursor:pointer;text-align:left;font:inherit;color:inherit}
+.export-card b{font-size:13px}
+.export-card span{font-size:12px;opacity:.72;overflow-wrap:anywhere}
+.export-card:hover{border-color:var(--accent)}
+.export-card.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 .export-form{display:flex;flex-wrap:wrap;gap:10px}
 .export-form .field{flex:1 1 180px;min-width:160px;margin:0}
 .export-form .field select{width:100%}

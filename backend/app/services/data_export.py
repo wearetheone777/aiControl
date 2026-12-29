@@ -2,7 +2,9 @@
 
 口径（与面板、/api 接口一致，不另立一套）：
 
-- 数据集 ``dataset``：checkins / ledgers / expiries / accounts。
+- 数据集 ``dataset``：checkins / ledgers / expiries / accounts（既有四类）+ cred_alerts / backups / trends
+  （导出中心扩展的三类：凭据告警台账 / 备份清单 / 趋势数据）。``build`` 认的是两者之和 ``ALL_DATASETS``，
+  ``DATASETS`` 保持「既有四类」的原口径不变（老入口与老测试按它取数）。
 - CSV 表头用界面上的中文列名（Excel 直接打开不乱码），UTF-8 BOM + CRLF + RFC 4180 引号转义；
   公式前缀（= + - @）按 CWE-1236 前置单引号（复用 export_service._safe_cell）。
 - JSON 用接口字段名（checkin_date / points_after / …），结构稳定：
@@ -23,7 +25,8 @@ import csv
 import io
 import json
 import re
-from datetime import date
+from datetime import date, timedelta
+from pathlib import Path
 
 from .. import db, security
 from . import export_service
@@ -31,6 +34,12 @@ from . import export_service
 DEFAULT_MAX_ROWS = 50000
 MAX_ROWS_CAP = 200000
 DATASETS = ("checkins", "ledgers", "expiries", "accounts")
+#: 导出中心扩展的三类（2026-12-29）：凭据告警台账 / 备份清单 / 趋势数据。
+#: 单独列一份而不是直接塞进 DATASETS：既有四类的口径（老导出入口、老用例按 DATASETS 遍历）保持不变。
+NEW_DATASETS = ("cred_alerts", "backups", "trends")
+ALL_DATASETS = DATASETS + NEW_DATASETS
+#: 扩展三类不给时间范围时的默认窗口：近 30 天（含今天）。给了 start / end 就按给的来。
+DEFAULT_RANGE_DAYS = 30
 FORMATS = ("csv", "json")
 
 
@@ -57,11 +66,30 @@ ACCOUNT_COLUMNS = ("ID", "别名", "平台", "状态", "分组", "标签", "签�
 ACCOUNT_KEYS = ("id", "alias", "platform", "status", "group_name", "tags", "channel", "created_at",
                 "last_checkin_at", "today_result", "today_gained", "today_expiring", "credential_source")
 
+#: 凭据告警台账：账号 / 类型 / 事件日期 / 是否已读 / 原因（导出时账号别名打码）
+CRED_ALERT_COLUMNS = ("事件日期", "账号ID", "账号", "平台", "类型", "是否已读", "原因", "到期时间", "剩余小时",
+                      "建议动作")
+CRED_ALERT_KEYS = ("event_date", "account_id", "alias", "platform", "kind_label", "read", "reason",
+                   "expire_at", "expires_in_hours", "action_label")
+#: 备份清单：文件名 / 大小 / 时间 / 是否有 manifest / 最近一次演练结论（没演练过 = 空，不写「一致」）
+BACKUP_COLUMNS = ("文件名", "大小(KB)", "备份时间", "是否安全快照", "是否有清单", "最近演练结论", "最近演练时间")
+BACKUP_KEYS = ("filename", "size_kb", "created_at", "safety", "manifest", "drill_conclusion", "drill_at")
+#: 趋势数据：按日 × 指标（余额 / 签到成功率 / 到期），未知日 数值为空 + 是否有数据=否
+TREND_COLUMNS = ("日期", "指标", "分组", "数值", "单位", "是否有数据", "采样数")
+TREND_KEYS = ("date", "metric", "group", "value", "unit", "known", "samples")
+#: 指标名 / 单位 / 排序：与面板趋势图同一套说法（趋势模块的 METRICS 三类）
+TREND_METRIC_LABELS = {"balance": "积分余额", "checkin_rate": "签到成功率", "expiry": "到期积分"}
+TREND_UNIT_LABELS = {"balance": "积分", "checkin_rate": "%", "expiry": "积分"}
+TREND_METRIC_ORDER = {"积分余额": 0, "签到成功率": 1, "到期积分": 2}
+
 _SPEC = {
     "checkins": (CHECKIN_COLUMNS, CHECKIN_KEYS),
     "ledgers": (LEDGER_COLUMNS, LEDGER_KEYS),
     "expiries": (EXPIRY_COLUMNS, EXPIRY_KEYS),
     "accounts": (ACCOUNT_COLUMNS, ACCOUNT_KEYS),
+    "cred_alerts": (CRED_ALERT_COLUMNS, CRED_ALERT_KEYS),
+    "backups": (BACKUP_COLUMNS, BACKUP_KEYS),
+    "trends": (TREND_COLUMNS, TREND_KEYS),
 }
 
 
@@ -93,6 +121,24 @@ def _redact_text(value):
         return value
     from . import runlog
     return _mask_credential_paths(runlog.redact(value))
+
+
+def _mask_alias(alias) -> str:
+    """账号别名打码：留首尾各一个字，中间全抹成 *（扩展三项默认脱敏的一部分）。
+
+    为什么不是「原样导出」：告警台账 / 备份清单 / 趋势数据都会被拿去发给别人看（贴到群里、发给客服），
+    账号名一露就是身份信息。首尾留字是为了还能在面板上认出是哪个号，又拼不回全名：
+    「测试号」→「测*号」（4 个字以上首尾之间都抹掉），2 个字 →「甲*」，1 个字 →「*」。
+    空别名原样返回空串（未知就是未知，不编一个）。
+    """
+    text = str(alias or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 1:
+        return "*"
+    if len(text) == 2:
+        return text[0] + "*"
+    return text[0] + "*" * (len(text) - 2) + text[-1]
 
 
 def _all_dicts(value, depth: int = 0) -> list[dict]:
@@ -155,7 +201,7 @@ def _points_after(detail: dict, before, after, result: str, code: str):
     return value
 
 
-def _checkin_rows(start, end, account_id, limit) -> tuple[list[dict], bool]:
+def _checkin_rows(start, end, account_id, limit) -> tuple[list[dict], bool, dict]:
     where = ["(? IS NULL OR c.account_id = ?)"]
     params: list = [account_id, account_id]
     if start:
@@ -192,10 +238,10 @@ def _checkin_rows(start, end, account_id, limit) -> tuple[list[dict], bool]:
             "started_at": db.iso(r["started_at"]),
             "finished_at": db.iso(r["finished_at"]),
         })
-    return out, truncated
+    return out, truncated, {}
 
 
-def _ledger_rows(start, end, account_id, limit) -> tuple[list[dict], bool]:
+def _ledger_rows(start, end, account_id, limit) -> tuple[list[dict], bool, dict]:
     where = ["(? IS NULL OR l.account_id = ?)"]
     params: list = [account_id, account_id]
     if start:
@@ -224,10 +270,10 @@ def _ledger_rows(start, end, account_id, limit) -> tuple[list[dict], bool]:
             "ref_id": r["ref_id"],
             "note": r["note"],
         })
-    return out, truncated
+    return out, truncated, {}
 
 
-def _expiry_rows(start, end, account_id, limit) -> tuple[list[dict], bool]:
+def _expiry_rows(start, end, account_id, limit) -> tuple[list[dict], bool, dict]:
     """到期记录：直接用 /api/credits/expiries 同一个来源（checkin_service.expiry_list），
     再按账号与到期日区间筛、按行数上限截。"""
     from . import checkin_service as cs
@@ -258,10 +304,10 @@ def _expiry_rows(start, end, account_id, limit) -> tuple[list[dict], bool]:
             "status": item.get("status") or "",
             "label": item.get("label") or "",
         })
-    return out, truncated
+    return out, truncated, {}
 
 
-def _account_rows(start, end, account_id, limit) -> tuple[list[dict], bool]:
+def _account_rows(start, end, account_id, limit) -> tuple[list[dict], bool, dict]:
     """账号清单：今日结果沿用面板 / 日报 / 看板的 stale_failure 口径（换过凭据当天的旧失败不算失败）。"""
     from . import checkin_service as cs
     today = _today()
@@ -311,7 +357,199 @@ def _account_rows(start, end, account_id, limit) -> tuple[list[dict], bool]:
             "today_expiring": expiring,
             "credential_source": credential_source(r["credential_ref"] or ""),
         })
-    return out, truncated
+    return out, truncated, {}
+
+
+
+def _cred_alert_rows(start, end, account_id, limit) -> tuple[list[dict], bool, dict]:
+    """凭据告警台账（未读 + 历史已读都在）：账号 / 类型 / 事件日期 / 是否已读 / 原因。
+
+    只读台账表 ``cred_alerts``（``cred_alert_center.refresh`` 写进去的那张），**导出不触发同步**：
+    导一份 CSV 不能顺手把库里的「已读」状态改掉、也不该新记告警。账号别名一律打码（见 _mask_alias）。
+    """
+    from . import cred_alert_center as cac
+    where = ["(? IS NULL OR account_id = ?)"]
+    params: list = [account_id, account_id]
+    if start:
+        where.append("substr(event_date, 1, 10) >= ?")
+        params.append(start)
+    if end:
+        where.append("substr(event_date, 1, 10) <= ?")
+        params.append(end)
+    rows = db.all(
+        "SELECT * FROM cred_alerts WHERE " + " AND ".join(where)
+        + " ORDER BY event_date DESC, id DESC LIMIT ?",
+        tuple(params) + (limit + 1,))
+    truncated = len(rows) > limit
+    out = []
+    for r in rows[:limit][::-1]:        # 取最新 N 行，再翻回事件日期正序
+        kind = str(r["kind"] or "")
+        account_id_value = int(r["account_id"])
+        raw_alias = str(r["alias"] or "").strip()
+        masked_alias = _mask_alias(raw_alias) or f"#{account_id_value}"
+        # 原因句里也常把账号名写进去（「账号 X 的凭据即将到期」）：整句里的原名同样换成打码形式，
+        # 否则打码了「账号」列、又把全名留在「原因」列，等于白打
+        reason = str(r["reason"] or "")
+        if raw_alias:
+            reason = reason.replace(raw_alias, masked_alias)
+        out.append({
+            "event_date": str(r["event_date"] or ""),
+            "account_id": account_id_value,
+            # 别名打码；台账里连别名都没有时退回 #id（只有数字，不泄露名字）
+            "alias": masked_alias,
+            "platform": export_service._platform_name(str(r["platform"] or "")),
+            "kind_label": cac.KIND_LABELS.get(kind, "凭据告警"),
+            "read": r["read_at"] is not None,
+            "reason": reason,
+            "expire_at": r["expire_at"] or None,
+            "expires_in_hours": (float(r["expires_in_hours"])
+                                 if r["expires_in_hours"] is not None else None),
+            "action_label": str(r["action_label"] or ""),
+        })
+    return out, truncated, {}
+
+
+#: 备份文件名里的时间戳：20261229-033000（list_backups 给的就是这个形状）
+_BACKUP_STAMP = re.compile(r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})")
+#: 只看备份文件的最后这么多字节判「有没有 manifest」：信封把 tables / manifest / summary 写在末尾
+_MANIFEST_TAIL_BYTES = 262144
+
+
+def _backup_created_at(raw) -> str:
+    """``20261229-033000`` → ``2026-12-29T03:30:00``；认不出就原样返回（不编时间）。"""
+    text = str(raw or "").strip()
+    match = _BACKUP_STAMP.match(text)
+    if not match:
+        return text
+    year, month, day, hour, minute, second = match.groups()
+    return f"{year}-{month}-{day}T{hour}:{minute}:{second}"
+
+
+def _manifest_present(path: Path):
+    """备份信封里有没有 manifest 清单：只看文件尾部，不整份载入、不解密、不碰 payload。
+
+    读不到（文件被删 / 没权限）返回 None —— 导出里就是空（未知），不写「没有清单」。
+    纯 sqlite 备份的尾部是数据页，判不出 manifest 也算「没有」（它就是没有）。
+    """
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > _MANIFEST_TAIL_BYTES:
+                handle.seek(size - _MANIFEST_TAIL_BYTES)
+            tail = handle.read().decode("utf-8", "ignore")
+    except OSError:
+        return None
+    return '"manifest"' in tail
+
+
+def _backup_rows(start, end, account_id, limit) -> tuple[list[dict], bool, dict]:
+    """备份清单：文件名 / 大小 / 时间 / 是否有 manifest / 最近一次演练结论。
+
+    清单来自 ``backup_service.list_backups()``（面板同一个来源），演练结论来自 ``drill_ledger``
+    （/api/backup/drill 每跑完记一条）。备份是文件系统里的东西，**没有账号维度**：
+    account_id 在这个数据集上不生效，notes 里说明，不装作筛过。
+    """
+    from . import backup_service, drill_ledger
+    drills = drill_ledger.latest_by_file()
+    folder = Path(backup_service.backups_dir())
+    out = []
+    for item in backup_service.list_backups() or []:
+        name = str(item.get("filename") or "")
+        if not name:
+            continue
+        created = _backup_created_at(item.get("created_at"))
+        day = created[:10]
+        if day:                                  # 时间认不出的备份不因为「没日期」被筛掉
+            if start and day < start:
+                continue
+            if end and day > end:
+                continue
+        drill = drills.get(name) or {}
+        out.append({
+            "filename": name,
+            "size_kb": round(int(item.get("size") or 0) / 1024, 1),
+            "created_at": created,
+            "safety": bool(item.get("safety")),
+            "manifest": _manifest_present(folder / name),
+            # 没演练过的备份：结论与时间都为空（未知），绝不写「一致」
+            "drill_conclusion": drill.get("label") or None,
+            "drill_at": drill.get("ran_at") or None,
+        })
+    out.sort(key=lambda row: (row["created_at"], row["filename"]))
+    truncated = len(out) > limit
+    notes = []
+    if account_id is not None:
+        notes.append("备份清单按文件列出，没有账号维度：account_id 在这个数据集上不生效")
+    if not out:
+        notes.append("backups/ 下没有自动备份，或都不在所选时间范围内")
+    return out[-limit:] if truncated else out, truncated, {"notes": notes}
+
+
+def _trend_samples(metric: str, point: dict):
+    """采样数：余额 = 当天有快照的账号数；成功率 = 可判定记录数；到期 = 到期条目数。"""
+    if metric == "checkin_rate":
+        return point.get("samples")
+    if metric == "expiry":
+        return point.get("count")
+    return point.get("accounts_known")
+
+
+def _trend_rows(start, end, account_id, limit) -> tuple[list[dict], bool, dict]:
+    """趋势数据：按日 × 指标（余额 / 签到成功率 / 到期积分），未知日数值为空、是否数据=否。
+
+    取数一律走 ``trends.report``（面板趋势图同一个函数），不另写一套算法：三个指标各取一次，
+    再把每个分组的点摊成「一天一指标一行」。未知（value=null，known=false）原样保留，**不写 0**。
+    时间跨度上限沿用趋势模块（最多 90 天）：请求更大范围时按 90 天算，并把实际窗口写进 meta。
+    """
+    from . import trends as tr
+    end_day = end or _today()
+    start_day = start or (date.fromisoformat(end_day) - timedelta(days=DEFAULT_RANGE_DAYS - 1)).isoformat()
+    span = (date.fromisoformat(end_day) - date.fromisoformat(start_day)).days + 1
+    if span < 1:
+        raise ExportError("start 不能晚于 end")
+    group_by = tr.GROUP_ACCOUNT if account_id is not None else tr.GROUP_TOTAL
+    last_day = date.fromisoformat(end_day)
+    out: list[dict] = []
+    notes: list[str] = []
+    clamped = False
+    window_from, window_to = "", ""
+    for metric in tr.METRICS:
+        report = tr.report(days=span, metric=metric, group_by=group_by, today=last_day)
+        clamped = clamped or bool(report.get("days_clamped"))
+        window = report.get("window") or {}
+        begin, finish = str(window.get("from") or ""), str(window.get("to") or "")
+        window_from = min(window_from, begin) if window_from else begin
+        window_to = max(window_to, finish) if window_to else finish
+        label = TREND_METRIC_LABELS.get(metric, metric)
+        unit = TREND_UNIT_LABELS.get(metric, "")
+        series = report.get("series") or []
+        if account_id is not None:
+            series = [s for s in series if str(s.get("key")) == str(account_id)]
+        for item in series:
+            # 只有「按账号」分组的标签才是账号名，要打码；合计（全部账号）/ 平台名不是人名，别乱抹
+            raw_label = str(item.get("label") or "")
+            group_label = _mask_alias(raw_label) if group_by == tr.GROUP_ACCOUNT else raw_label
+            for point in item.get("points") or []:
+                out.append({
+                    "date": point.get("date"),
+                    "metric": label,
+                    "group": group_label,
+                    "value": point.get("value"),
+                    "unit": unit,
+                    "known": bool(point.get("known")),
+                    "samples": _trend_samples(metric, point),
+                })
+        for note in report.get("notes") or []:
+            if note and note not in notes:
+                notes.append(note)
+    out.sort(key=lambda row: (row["date"] or "", TREND_METRIC_ORDER.get(row["metric"], 9), row["group"] or ""))
+    truncated = len(out) > limit
+    if truncated:
+        out = out[-limit:]           # 与其它数据集同口径：截断保留最新的行（按日期靠后的）
+    if account_id is not None and not out:
+        notes.append(f"账号 #{account_id} 在所选范围内没有趋势数据（已删除 / 演示账号不计）")
+    return out, truncated, {"start": window_from or start_day, "end": window_to or end_day,
+                            "notes": notes[:8], "clamped": clamped}
 
 
 _BUILDERS = {
@@ -319,6 +557,9 @@ _BUILDERS = {
     "ledgers": _ledger_rows,
     "expiries": _expiry_rows,
     "accounts": _account_rows,
+    "cred_alerts": _cred_alert_rows,
+    "backups": _backup_rows,
+    "trends": _trend_rows,
 }
 
 
@@ -386,7 +627,7 @@ def to_json(dataset: str, rows: list[dict], meta: dict) -> str:
     payload = {
         "dataset": dataset,
         "format": "json",
-        "generated_at": db.iso(db.now()),
+        "generated_at": meta.get("generated_at") or db.iso(db.now()),
         "range": {"start": meta.get("start"), "end": meta.get("end")},
         "limit": meta.get("limit"),
         "count": meta.get("rows"),
@@ -409,8 +650,8 @@ def build(dataset: str, fmt: str = "csv", start=None, end=None, account_id=None,
     meta: dataset / format / rows / limit / truncated / start / end。参数不合法抛 ExportError（接口回 422）。
     """
     dataset = str(dataset or "").strip().lower()
-    if dataset not in DATASETS:
-        raise ExportError(f"dataset 只能是 {' / '.join(DATASETS)}")
+    if dataset not in ALL_DATASETS:
+        raise ExportError(f"dataset 只能是 {' / '.join(ALL_DATASETS)}")
     fmt = str(fmt or "csv").strip().lower()
     if fmt not in FORMATS:
         raise ExportError("format 只能是 csv 或 json")
@@ -427,9 +668,22 @@ def build(dataset: str, fmt: str = "csv", start=None, end=None, account_id=None,
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ExportError("limit 必须是正整数")
         rows_limit = min(limit, cap)
-    rows, truncated = _BUILDERS[dataset](start_day, end_day, account_id, rows_limit)
+    # 扩展三类的默认时间窗：不给范围就按近 30 天（含今天），并在 meta.notes 里说清楚是默认来的
+    defaulted = False
+    if dataset in NEW_DATASETS and not start_day and not end_day:
+        end_day = _today()
+        start_day = (date.fromisoformat(end_day) - timedelta(days=DEFAULT_RANGE_DAYS - 1)).isoformat()
+        defaulted = True
+    rows, truncated, extra = _BUILDERS[dataset](start_day, end_day, account_id, rows_limit)
+    notes = list(extra.get("notes") or [])
+    if defaulted:
+        notes.insert(0, f"未指定时间范围：按该数据集的默认近 {DEFAULT_RANGE_DAYS} 天导出"
+                        f"（{start_day} ~ {end_day}）")
     meta = {"dataset": dataset, "format": fmt, "rows": len(rows), "limit": rows_limit,
-            "truncated": truncated, "start": start_day, "end": end_day}
+            "truncated": truncated,
+            # start / end 是**文件里实际包含**的范围（趋势被 90 天上限截过时，这里是截后的窗口）
+            "start": extra.get("start", start_day), "end": extra.get("end", end_day),
+            "generated_at": db.iso(db.now()), "notes": notes, "range_defaulted": defaulted}
     if fmt == "csv":
         return {"text": to_csv(dataset, rows), "media_type": "text/csv; charset=utf-8",
                 "filename": filename(dataset, "csv"), "meta": meta}

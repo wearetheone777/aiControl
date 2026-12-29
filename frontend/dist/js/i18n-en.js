@@ -4755,7 +4755,14 @@ window.AIC_I18N_EN = {
     "演练库": "Drill copy",
     "定时": "Scheduled",
     "表": "Table",
-    "{n} 天趋势": "{n}-day trend"
+    "{n} 天趋势": "{n}-day trend",
+    "凭据告警台账": "Credential alerts",
+    "备份清单": "Backups",
+    "趋势数据": "Trends",
+    "账号 · 类型 · 事件日期 · 是否已读 · 原因": "Account · Type · Event date · Read · Reason",
+    "文件名 · 大小(KB) · 时间 · 是否有清单 · 最近演练结论": "File · Size (KB) · Time · Manifest · Latest drill result",
+    "按日 × 指标：余额 / 签到成功率 / 到期（未知留空）": "By day × metric: balance / check-in success rate / expiry (unknown left blank)",
+    "告警台账 / 备份清单 / 趋势数据默认脱敏：账号别名打码（只留首尾各一个字）、原因句里的原名同样打码；不给范围按近 30 天（趋势最多 90 天）。": "These three datasets are redacted by default: account aliases are masked (first and last character kept) and the same masking applies inside reason text; without a range the last 30 days are exported (trends are capped at 90 days)."
   },
   "pattern": [
     ["^(凭据|签到|账目|到期|作业|通知)：(.+)$", "$1: $2", [1, 2]],
@@ -4877,6 +4884,7 @@ window.AIC_I18N_EN = {
     ["^合计 ([^·]+)$","Total $1",[1]],
     ["^差额 ([^·]+)$","difference $1"],
     ["^导出数据 · (.+)$","Export data · $1",[1]],
+    ["^生成时间 (.+)$","Generated at $1",[1]],
     ["^(.+?) 天后到期$","$1 days to expiry"],
     ["^(.+?) 个未用完，共 (.+?) 个包$","$1 unused of $2 packages"],
     ["^· 显示 (.+?) 个$","· showing $1"],
