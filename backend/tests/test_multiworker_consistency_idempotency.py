@@ -185,3 +185,21 @@ def test_same_request_id_scopes_to_account(client, monkeypatch):
     assert r1.status_code == r2.status_code == 200
     assert len(calls) == 2 and sorted(calls) == sorted([aid1, aid2])
     assert r2.json().get("idempotent") is not True
+
+
+# ── 共享库的跨进程用例：子进程返回后作废全部缓存连接 ────────────────────────────────
+from conftest import drop_all_connections  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _drop_connections_after_child_processes():
+    """本文件每条用例都会起子进程跑**同一份** .testdata（跨进程幂等/选举必须共享）。
+
+    子进程退出时 SQLite 会把 -wal/-shm checkpoint 后删除；父进程里调度器等后台线程各自缓存的
+    连接仍指着已 unlink 的 wal-index，一写就把 WAL 写花，此后任何连接（含新线程新开的）都报
+    database disk image is malformed / disk I/O error（只在 Linux 发生：Windows 上被映射的
+    -shm 删不掉，子进程拿不到那把独占锁）。用例结束立刻作废全部连接，下次访问重开一条干净的。
+    """
+    yield
+    drop_all_connections()
+

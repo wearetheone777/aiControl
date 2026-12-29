@@ -174,6 +174,67 @@ def subprocess_data_dir(tmp_dir) -> Path:
     return target
 
 
+_TRACKED_CONNS: list = []
+_CLOSED_CONNS: dict = {}
+
+
+def _install_conn_tracking() -> None:
+    """把 db.conn 包一层，登记每条连接（按线程各不相同），供 drop_all_connections() 统一作废。"""
+    from app import db as _db
+
+    if getattr(_db.conn, "_aicontrol_tracked", False):
+        return
+    original = _db.conn
+
+    def tracked():
+        cached = getattr(_db._local, "conn", None)
+        if cached is not None and id(cached) in _CLOSED_CONNS:
+            _db._local.conn = None                # 这条已被统一关掉：本线程重新开一条
+            cached = None
+        conn = original()
+        if conn is not cached:
+            _TRACKED_CONNS.append(conn)
+        return conn
+
+    tracked._aicontrol_tracked = True
+    _db.conn = tracked
+
+
+def drop_all_connections() -> None:
+    """作废**所有线程**缓存过的连接（不只是当前线程）。
+
+    为什么必须是"所有线程"：子进程（python -m app.cli / app.tools.doctor 等）和父进程共用
+    tests/.testdata/aicontrol.db，子进程退出时 SQLite 会把 -wal/-shm checkpoint 后删除。父进程里
+    调度器等后台线程各自缓存了一条连接，它们仍指着已经 unlink 的 wal-index，一写就把 WAL 写花；
+    此后**任何**连接（含新线程新开的）重放坏 WAL 都报 database disk image is malformed / disk I/O
+    error。只在 Linux 发生：Windows 上被映射的 -shm 删不掉，子进程拿不到那把独占锁。
+    关掉之后，各线程下次 conn() 会看到缓存的连接已在 _CLOSED_CONNS 里，自动重开一条干净的。
+    """
+    from app import db as _db
+
+    for conn in _TRACKED_CONNS:
+        try:
+            conn.close()
+        except Exception:                 # 连接已坏 / 事务半开：关不掉也照样作废
+            pass
+        _CLOSED_CONNS[id(conn)] = conn     # 强引用，避免 id 复用后误判
+    _TRACKED_CONNS.clear()
+    if getattr(_db._local, "conn", None) is not None:
+        _db._local.conn = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _conn_tracking_installed():
+    """装好连接登记，drop_all_connections() 才能把**别的线程**缓存的连接也一并作废。
+
+    为什么不在全局包 subprocess：test_backup_drill::test_drill_never_writes_to_real_db 断言
+    演练前后库文件 size / mtime_ns / sha256 都不许变，而关闭连接会触发 WAL checkpoint 落盘、
+    改动 mtime，会把它误判成「演练写了真库」。所以只让确实共享库的跨进程用例自己调。
+    """
+    _install_conn_tracking()
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _no_stale_connection_across_tests():
     """每个用例开始前丢掉上一条用例留下的连接。
@@ -184,9 +245,9 @@ def _no_stale_connection_across_tests():
     起子进程的用例自己会在子进程返回后调一次 drop_cached_connection()，这里再兜一层：
     任何一条用例（含以后新加的）带出来的坏连接都不会传染给下一条。
     """
-    drop_cached_connection()
+    drop_all_connections()
     yield
-    drop_cached_connection()
+    drop_all_connections()
 
 
 @pytest.fixture(autouse=True)
