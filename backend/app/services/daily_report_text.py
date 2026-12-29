@@ -275,6 +275,24 @@ MESSAGES: dict[str, dict] = {
 }
 
 
+#: 日报最尾那一行凭据周报摘要（2026-12-29）。与日报其它行同一套 code + 参数 + 双语模板：
+#: 页面 / 渠道只拿成品，不在业务代码里拼中文长句。
+#: 口径：只有「本周与上周都没有新增到期、也没有修复、也没有窗口内到期」时才写「本周无相关事件」，
+#: 不写「新增到期 0」——没数据不是 0；真为 0（例如上周 2 个、本周 0 个）照实写 0。
+MESSAGES.update({
+    "daily.weekly.none": {
+        "zh": "凭据周报：本周无相关事件",
+        "en": "Credential weekly: no credential events this week",
+    },
+    "daily.weekly.line": {"zh": "凭据周报：{body}{top}", "en": "Credential weekly: {body}{top}"},
+    "daily.weekly.line.notop": {"zh": "凭据周报：{body}", "en": "Credential weekly: {body}"},
+    "daily.weekly.body": {
+        "zh": "本周新增到期 {new}、已修复 {fixed}、{days} 天内到期 {upcoming}",
+        "en": "{new} new {expiry_plural}, {fixed} {recovery_plural}, {upcoming} expiring within {days} {day_plural}",
+    },
+    "daily.weekly.top": {"zh": "，最需处理：{who}", "en": "; top item: {who}"},
+})
+
 #: 不规则复数（只在英文模板里用）
 IRREGULAR = {"entry": ("entry", "entries"), "day": ("day", "days"), "table": ("table", "tables")}
 
@@ -290,6 +308,8 @@ def _with_plurals(code: str, params: dict) -> dict:
         "entry": ("count",),
         "table": ("total", "bad"),
         "alert": ("unread", "n", "count"),
+        "expiry": ("new",),
+        "recovery": ("fixed",),
     }
     for noun, keys in sources.items():
         if f"{{{noun}_plural}}" not in template:
@@ -440,6 +460,33 @@ def _checkin_points_block(block: dict) -> dict:
             "unknown": "daily.rollup.checkin_points.unknown",
             "not_run": "daily.rollup.checkin_points.not_run"}.get(status, "daily.rollup.checkin_points.ok")
     return build(code, line=block.get("line") or "", counts=counts, points=points)
+
+
+def weekly_line(report: dict) -> dict:
+    """日报最尾那一行凭据周报摘要（一条消息：code + 参数）。
+
+    report 是 services.credential_weekly.collect() 的结果——同一份取数与判定，这里只挑几个数、
+    再拼一句话，不重新算「谁是新增、谁算修复」。
+
+    没有任何周事件时不写 0（口径：未知 / 无数据不当作 0）：整行退成「凭据周报：本周无相关事件」；
+    有事件就照实写本周新增、已修复、窗口内到期三个数，并把最需处理的那一条带出来。
+    """
+    compare = (report or {}).get("compare") or {}
+    dead = compare.get("dead") or {}
+    fixed = (report or {}).get("fixed") or []
+    upcoming = (report or {}).get("upcoming") or []
+    days = int((report or {}).get("upcoming_days") or 7)
+    new, last = int(dead.get("this") or 0), int(dead.get("last") or 0)
+    if new == 0 and last == 0 and not fixed and not upcoming:
+        return build("daily.weekly.none")
+    body = build("daily.weekly.body", new=new, fixed=len(fixed), upcoming=len(upcoming), days=days)
+    top = (report or {}).get("top") or []
+    if not top:
+        return build("daily.weekly.line.notop", body=body)
+    first = top[0]
+    # 账号别名与平台名是数据：中文侧用平台的显示名，英文侧换 report_text.platform_en 那一份译名
+    who_node = who(str(first.get("alias") or ""), _account_platform(first.get("account_id")))
+    return build("daily.weekly.line", body=body, top=build("daily.weekly.top", who=who_node))
 
 
 _COLLECTORS = {"credential_alerts": _credential_block, "backup_drill": _drill_block,

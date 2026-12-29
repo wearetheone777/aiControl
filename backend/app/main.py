@@ -29,7 +29,8 @@ from .web import routes as api_routes
 
 # 路由在导入各 API 模块时注册，必须先导入再取
 from .api import (accounts, actions, admin, auth as auth_api, backup, browser as browser_api, capture, checkins,
-                  credential_alerts as credential_alerts_api, dashboard, doctor as doctor_api,
+                  credential_alerts as credential_alerts_api, credential_weekly as credential_weekly_api,
+                  dashboard, doctor as doctor_api,
                   export as export_api, gateway, growth as growth_api,
                   health_overview as health_overview_api, health_report as health_report_api,
                   host as host_api,

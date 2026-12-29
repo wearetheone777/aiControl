@@ -219,7 +219,13 @@ def test_existing_sections_and_fields_unchanged(clock, monkeypatch):
     assert full["title"] == legacy["title"]                   # 标题、等级不变
     assert full["level"] == legacy["level"]
     assert {"title", "lines", "level"} <= set(full)          # 老字段一个不少
-    assert full["lines"][:len(legacy["lines"])] == legacy["lines"], "老段落被改动了"
+    # 三块之前的老段落必须一字不变。三块之后（含 2026-12-29 新加的「凭据周报：…」那一行）本批不算老段落，
+    # 所以两边都先切到「昨日结论」小标题之前再比。
+    def _old_prefix(lines):
+        cut = lines.index(daily_rollup.ROLLUP_HEADING) if daily_rollup.ROLLUP_HEADING in lines else len(lines)
+        return [line for line in lines[:cut] if not line.startswith("凭据周报：")]
+
+    assert _old_prefix(full["lines"]) == _old_prefix(legacy["lines"]), "老段落被改动了"
     assert len(full["lines"]) > len(legacy["lines"]), "新块没追加进去"
 
     with TestClient(app) as client:                           # 接口老字段不变、Markdown 可单独取

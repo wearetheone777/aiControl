@@ -1427,6 +1427,9 @@ def report_blocks(now: datetime | None = None) -> dict:
     # 2026-12-29：日报尾部追加三块昨日结论（凭据未读告警 / 备份演练 / 签到与积分）。
     # 只追加：上面这些段落一个字都不改；三块各自的取数与口径在 services/daily_rollup。
     nodes.extend(_rollup_nodes(now))
+    # 2026-12-29：最尾再补一行凭据周报摘要（在三块之后，只一行；无事件写「本周无相关事件」）。
+    # 只追加：上面这些段落一个字都不改；取数与判定在 services/credential_weekly。
+    nodes.extend(_weekly_nodes(now))
     return {"title": dtext.title(now), "level": level, "blocks": nodes}
 
 
@@ -1465,26 +1468,41 @@ def _rollup_nodes(now) -> list[dict]:
                             line=f"昨日结论：检查出错（{type(e).__name__}），这三块今天的结论不可信")]
 
 
+def _weekly_nodes(now) -> list:
+    """日报最尾那一行凭据周报摘要（只读：collect 不写库、不发通知、不联网）。
+
+    取不到就整行不写：宁可少一行附录，也不拿 0 或空串冒充「本周没有凭据事件」。
+    """
+    from . import credential_weekly
+    from . import daily_report_text as dtext
+
+    try:
+        return [dtext.weekly_line(credential_weekly.collect(now=now))]
+    except Exception as e:                          # noqa: BLE001 - 附录坏了不能把整条日报吞掉
+        runlog.warn("notify", f"日报凭据周报摘要：整行跳过（{type(e).__name__}: {e}）")
+        return []
+
+
 def report_markdown(now: datetime | None = None, msg: dict | None = None, lang: str = "zh") -> str:
     """把日报排成一份 Markdown（与面板预览 / 通知同一份内容，可以单独粘给人）。
 
     老段落一行不动，只逐行排成列表（「需要处理：」这种结尾带冒号的行当小标题加粗）；
     追加的三块昨日结论单独成「### 昨日结论」一节。lang="en" 时用同一份内容的英文成品。
     """
+    from . import daily_report_text as dtext
     from . import daily_rollup
 
     english = str(lang).lower() == "en"
     payload = msg or report_message(now, lang=lang)
     lines = [str(line) for line in ((payload.get("lines_en") if english else payload.get("lines_zh"))
                                     or payload.get("lines") or [])]
-    head = daily_rollup.ROLLUP_HEADING if not english else None
-    if head is not None and head in lines:
-        cut = lines.index(head)
+    # 小标题在两种语言里各一个写法：按标记找它，不再数「最后四行」——2026-12-29 尾部又加了一行
+    # 凭据周报摘要，数行数的写法会把它算进正文，于是它不再是附录里的一条。
+    marker = dtext.render(dtext.build("daily.rollup.heading", line=daily_rollup.ROLLUP_HEADING),
+                          "en" if english else "zh")
+    cut = lines.index(marker) if marker in lines else -1
+    if cut >= 0:
         body, rollup = lines[:cut], lines[cut + 1:]
-    elif english:
-        # 英文那一份的小标题是英文的，切点按位置找：抬头之后的最后四行是「小标题 + 三块」
-        cut = len(lines) - 4 if len(lines) >= 4 and "Yesterday" in lines[-4] else len(lines)
-        body, rollup = lines[:cut], (lines[cut + 1:] if cut < len(lines) else [])
     else:
         body, rollup = lines, []
     title = (payload.get("title_en") if english else payload.get("title_zh")) or payload.get("title")
