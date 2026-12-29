@@ -19,6 +19,8 @@ os.environ.setdefault("AICTRL_SEED", "0")
 import pytest
 
 from app import cli, config, db
+
+from conftest import subprocess_data_dir  # noqa: E402
 from app.db import init_db, reset_data
 
 
@@ -187,16 +189,19 @@ def test_exit_code_constants_keep_old_values():
 
 
 # ── 真进程 ───────────────────────────────────────────────────────────────────
-def test_subprocess_non_integer_owner_returns_4():
+def test_subprocess_non_integer_owner_returns_4(tmp_path):
+    """子进程跑在自己那份库副本上（subprocess_data_dir）：共用同一个库时它退出会把
+    -wal/-shm 删掉，父进程里后台线程缓存的连接还指着旧 wal-index，会把 WAL 写花。"""
     aid = _account(0, "甲")
     uid = _user()
-    env = {**os.environ, "AICTRL_SEED": "0", "AICTRL_DATA_DIR": str(_HERE / ".testdata"),
+    env = {**os.environ, "AICTRL_SEED": "0", "AICTRL_DATA_DIR": str(subprocess_data_dir(tmp_path)),
            "PYTHONPATH": str(_HERE.parent)}
     env.pop("AICTRL_ALLOW_DATA_RESET", None)
     proc = subprocess.run([sys.executable, "-m", "app.cli", "assign-owner",
                            "--account", str(aid), "--owner", "abc", "--json"],
                           cwd=str(_HERE.parent), env=env, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=120)
+
     assert proc.returncode == 4, proc.stderr
     payload = json.loads(proc.stdout)
     assert payload["exit_code"] == 4

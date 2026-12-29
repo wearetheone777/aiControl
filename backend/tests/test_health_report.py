@@ -26,6 +26,8 @@ from helpers import jwt
 from starlette.testclient import TestClient
 
 from app import config, db, security
+
+from conftest import subprocess_data_dir  # noqa: E402
 from app.adapters import registry
 from app.db import init_db, reset_data
 from app.main import app
@@ -321,10 +323,14 @@ def test_cli_and_api_return_the_same_markdown(client, capsys):
     assert cli_md.strip() == api_md.strip()
 
 
-def test_cli_runs_as_a_module(client):
-    """真正跑一次 python -m：入口在大盘上能用（子进程没有活的调度器，只核对六节都在）。"""
+def test_cli_runs_as_a_module(client, tmp_path):
+    """真正跑一次 python -m：入口在大盘上能用（子进程没有活的调度器，只核对六节都在）。
+
+    子进程跑在自己那份库副本上（subprocess_data_dir）：共用同一个库时它退出会把 -wal/-shm
+    删掉，父进程里后台线程缓存的连接还指着旧 wal-index，会把 WAL 写花。
+    """
     add("一号")
-    env = {**os.environ, "AICTRL_DATA_DIR": str(config.DATA_DIR), "AICTRL_SEED": "0",
+    env = {**os.environ, "AICTRL_DATA_DIR": str(subprocess_data_dir(tmp_path)), "AICTRL_SEED": "0",
            "PYTHONIOENCODING": "utf-8"}
     done = subprocess.run([sys.executable, "-m", "app.tools.health_report",
                            "--at", NOW.isoformat(timespec="seconds")],

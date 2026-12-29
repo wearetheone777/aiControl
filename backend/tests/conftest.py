@@ -125,6 +125,70 @@ def _forbid_real_db_path():
     yield
 
 
+def drop_cached_connection() -> None:
+    """丢掉当前线程缓存的 SQLite 连接（下一次 db.conn() 重新打开）。
+
+    为什么（2026-12-29 排查 CI 全量变红）：用例里起的子进程（python -m app.cli /
+    app.tools.doctor / app.tools.health_report）和父进程共用 tests/.testdata/aicontrol.db。
+    子进程退出时 SQLite 会把 -wal / -shm checkpoint 并删除；父进程线程本地缓存的那条连接
+    还指着已经 unlink 的 wal-index，接着按旧偏移写就把 WAL 写花，之后**任何**连接重放这个
+    WAL 都报 database disk image is malformed / disk I/O error。Linux 才复现：Windows 上
+    被映射的 -shm 删不掉，子进程拿不到那把独占锁，所以那边一直是绿的。
+    起子进程的用例在子进程返回后调一次，父进程就会拿干净的 wal-index 重连。
+    """
+    from app import db
+
+    cached = getattr(db._local, "conn", None)
+    if cached is None:
+        return
+    try:
+        cached.close()
+    except Exception:               # 连接已坏 / 事务半开：关不掉也照样丢掉缓存
+        pass
+    db._local.conn = None
+
+
+def subprocess_data_dir(tmp_dir) -> Path:
+    """给子进程准备一份**本用例库的快照目录**，让它别碰父进程正在用的库。
+
+    为什么不能共用（2026-12-29 CI 全量变红的根因）：用例里起的子进程（python -m app.cli /
+    app.tools.doctor / app.tools.health_report）退出时，SQLite 会把 -wal / -shm checkpoint
+    并删除。父进程里不止当前线程有连接——调度器等后台线程也各自缓存了一条，它们还指着已经被
+    unlink 的 wal-index，一旦写入就把 WAL 写花，之后**每个**连接（含新开的）都会报
+    database disk image is malformed / disk I/O error。Linux 才发生：Windows 上被映射的
+    -shm 删不掉，子进程拿不到那把独占锁，所以那边一直是绿的。
+    把子进程隔离到自己的副本上，父进程的库就完全不会被它碰到；先 checkpoint 再拷，副本才是完整的。
+    """
+    import shutil
+
+    from app import config as _config
+    from app import db as _db
+
+    try:
+        _db.conn().execute("PRAGMA wal_checkpoint(FULL)")
+    except Exception:               # 连接已坏也别让「准备副本」这一步盖住真正的断言失败
+        pass
+    target = Path(tmp_dir) / "subprocess-data"
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(_config.DB_PATH, target / "aicontrol.db")
+    return target
+
+
+@pytest.fixture(autouse=True)
+def _no_stale_connection_across_tests():
+    """每个用例开始前丢掉上一条用例留下的连接。
+
+    为什么（2026-12-29 CI 排查）：用例里起的子进程和父进程共用 tests/.testdata/aicontrol.db，
+    子进程退出时 SQLite 会 checkpoint 并删掉 -wal/-shm；父进程线程本地缓存的那条连接还指着
+    已经 unlink 的 wal-index，再写就把 WAL 写花（Linux 才复现，Windows 删不掉被映射的 -shm）。
+    起子进程的用例自己会在子进程返回后调一次 drop_cached_connection()，这里再兜一层：
+    任何一条用例（含以后新加的）带出来的坏连接都不会传染给下一条。
+    """
+    drop_cached_connection()
+    yield
+    drop_cached_connection()
+
+
 @pytest.fixture(autouse=True)
 def _reset_adapter_entries():
     """F43 入口熔断状态是进程级的：每个用例前后清空，免得上一例的熔断影响下一例。"""

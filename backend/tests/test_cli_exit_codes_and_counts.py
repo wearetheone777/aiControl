@@ -22,6 +22,8 @@ os.environ.setdefault("AICTRL_SEED", "0")
 import pytest
 
 from app import cli, config, db
+
+from conftest import subprocess_data_dir  # noqa: E402
 from app.db import init_db, reset_data
 from app.services import multi_switch_preflight as preflight
 
@@ -181,12 +183,16 @@ def test_assign_owner_exit_codes_aligned_with_backfill(monkeypatch, capsys):
     assert cli.main(["assign-owner", "--account", str(first), "--owner", str(owner_id), "--apply"]) == cli.EXIT_FAILED
 
 
-def test_process_exit_code_is_visible_to_scripts():
-    """真的起一个进程：sys.exit(main()) 拿到的码就是脚本能判的码。"""
+def test_process_exit_code_is_visible_to_scripts(tmp_path):
+    """真的起一个进程：sys.exit(main()) 拿到的码就是脚本能判的码。
+
+    子进程跑在自己那份库副本上（subprocess_data_dir）：共用同一个库时它退出会把 -wal/-shm
+    删掉，父进程里后台线程缓存的连接还指着旧 wal-index，会把 WAL 写花。
+    """
     account_id = _account(0, "无主账号")
     _ledger(account_id, 0, ref="signin:4:2026-12-20")
     env = {**os.environ, "AICTRL_AUTH": "multi", "AICTRL_SEED": "0",
-           "AICTRL_DATA_DIR": str(_HERE / ".testdata"),
+           "AICTRL_DATA_DIR": str(subprocess_data_dir(tmp_path)),
            "PYTHONPATH": str(_HERE.parent)}
     env.pop("AICTRL_ALLOW_DATA_RESET", None)
 

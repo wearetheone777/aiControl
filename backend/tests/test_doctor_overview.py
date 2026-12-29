@@ -23,6 +23,8 @@ os.environ["AICTRL_SEED"] = "0"
 import pytest
 
 from app import config, db, security
+
+from conftest import subprocess_data_dir  # noqa: E402
 from app.db import init_db, reset_data
 from app.services import cred_alert_center, doctor_report, job_overview
 
@@ -290,10 +292,14 @@ def test_json_shape_is_stable_and_free_of_credentials(clock, monkeypatch, capsys
     assert '"refresh_token"' not in dumped and '"access_token"' not in dumped
 
 
-def test_cli_runs_as_a_module(clock):
-    """真正跑一次 python -m：入口在大盘上能用（子进程没有活的调度器，作业一块因此是未知）。"""
+def test_cli_runs_as_a_module(clock, tmp_path):
+    """真正跑一次 python -m：入口在大盘上能用（子进程没有活的调度器，作业一块因此是未知）。
+
+    子进程跑在自己那份库副本上（subprocess_data_dir）：共用同一个库时它退出会把 -wal/-shm
+    删掉，父进程里后台线程缓存的连接还指着旧 wal-index，会把 WAL 写花。
+    """
     add_account()
-    env = {**os.environ, "AICTRL_DATA_DIR": str(config.DATA_DIR), "AICTRL_SEED": "0",
+    env = {**os.environ, "AICTRL_DATA_DIR": str(subprocess_data_dir(tmp_path)), "AICTRL_SEED": "0",
            "PYTHONIOENCODING": "utf-8"}
     done = subprocess.run([sys.executable, "-m", "app.tools.doctor", "--json"],
                           cwd=str(BACKEND), env=env, capture_output=True, timeout=180)
