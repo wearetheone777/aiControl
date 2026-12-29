@@ -39,7 +39,7 @@ import time
 from datetime import date, datetime, timedelta
 
 from .. import config, db
-from . import (backup_drill_job, checkin_failure_reason, checkin_quality, cred_alert_center,
+from . import (backup_drill_job, checkin_failure_reason, checkin_quality, cred_alert_center, cred_lead_hours,
                doctor_text, job_overview, report_text, runlog)
 from .doctor_text import mlist, msg, plural
 
@@ -156,6 +156,19 @@ def _failed(key: str, exc: BaseException) -> dict:
 
 # ------------------------------------------------------------------ ① 凭据
 
+def _threshold_line() -> dict:
+    """「按 X 小时阈值判定」（含被覆盖的平台）：口径来自 cred_lead_hours，与状态机、告警是同一份。"""
+    lead = cred_lead_hours.describe()
+    hours = lead["default_hours"]
+    hours_text = f"{hours:g}" if isinstance(hours, (int, float)) else str(hours)
+    zh = "、".join(f"{row['platform_name']}（{row['platform']}）{row['hours']:g} 小时"
+                   for row in lead["overrides"])
+    en = ", ".join(f"{row['platform']} {row['hours']:g}h" for row in lead["overrides"])
+    return msg("doctor.cred.threshold", hours=hours_text,
+               overrides=f"；平台覆盖：{zh}" if zh else "",
+               overrides_en=f" (platform overrides: {en})" if en else "")
+
+
 def _credential_block(span: int, now_dt: datetime) -> dict:
     """未读告警 + 当前需处理项，取前 3 条最紧迫的（登录失效 > 凭据已失效 > 续期失败 > 即将到期）。
 
@@ -178,6 +191,7 @@ def _credential_block(span: int, now_dt: datetime) -> dict:
         return _block("credential", OK,
                       msg("doctor.cred.none", unread=unread,
                           alerts=plural(unread, "alert", "alerts")),
+                      lines=[_threshold_line()],
                       next_step=msg("doctor.nothing"), stats=stats)
 
     summary = msg("doctor.cred.summary", unread=unread, n=len(items),
@@ -224,6 +238,8 @@ def _credential_block(span: int, now_dt: datetime) -> dict:
     if len(items) > TOP_ITEMS:
         extra = len(items) - TOP_ITEMS
         lines.append(msg("doctor.cred.more", n=extra, items=plural(extra, "item", "items")))
+    # 结论后面跟一句「按 X 小时判定」（含平台覆盖），免得有人拿 24 小时的默认值去读别的平台的结论
+    lines.append(_threshold_line())
     first = sorted(items, key=urgency)[0]
     return _block("credential", ATTENTION, summary, lines=lines, next_step=step_node(first),
                   stats=stats)

@@ -9,6 +9,7 @@ import json
 import re
 
 from .. import config, db, security
+from . import cred_lead_hours
 
 TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_api_host", "telegram_proxy",
              "daily_report_time", "auto_backup_time",
@@ -79,7 +80,10 @@ GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_pat
                          # F43 补 HTTPDNS：网关线程与后台适配器请求都读这份设备级设置；多用户下只有管理员能改
                          "httpdns_enabled", "httpdns_endpoint", "httpdns_family",
                          # 签到同根因连续失败也是整台设备的常驻作业（后台调度线程按同一份阈值判断）
-                         "checkin_streak_days"})
+                         "checkin_streak_days",
+                         # 凭据到期预警提前量（全局默认 + 按平台覆盖）：后台巡视、告警中心、日报 / 周报 / doctor
+                         # 都按同一份判定，属设备级设置；口径见 services/cred_lead_hours.py
+                         "cred_expiry_lead_hours", "cred_expiry_lead_overrides"})
 
 
 def _device_scope():
@@ -162,10 +166,14 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           "proxy_group_cooldown_minutes": (0, 7 * 1440),
           # 签到同根因连续失败升级告警：同一账号同一根因连续几天就报（0 = 关掉这一步）；
           # 与根因报表同一窗口上限，见 services/checkin_failure_streak.py
-          "checkin_streak_days": (0, 30)}
+          "checkin_streak_days": (0, 30),
+          # 凭据到期预警提前量（小时）：1–720；不配 = 内置 72 小时（改造前的现值，行为不变）。
+          # 平台覆盖走 cred_expiry_lead_overrides（对象键，在 update() 里单独校验）
+          "cred_expiry_lead_hours": (int(cred_lead_hours.MIN_LEAD_HOURS), int(cred_lead_hours.MAX_LEAD_HOURS))}
 
 # 整数键的中文名：校验不通过时提示要说人话（写明是哪个键、合法范围），而不是只回「超出取值范围」
-_RANGE_TIPS = {"backup_keep": "备份保留份数", "auto_backup_keep": "备份保留份数（旧键）"}
+_RANGE_TIPS = {"backup_keep": "备份保留份数", "auto_backup_keep": "备份保留份数（旧键）",
+                "cred_expiry_lead_hours": "凭据到期预警提前量（小时）"}
 
 DEFAULT_REPORT_TIME = "21:30"
 # 每日异常汇总的默认时间：改口径只改这里（调度器与 if_due 都读 settings.daily_digest_time）
@@ -252,6 +260,10 @@ _DEFAULTS = {
     "proxy_group_cooldown_minutes": lambda: 30,
     "checkin_streak_days": lambda: config.CHECKIN_STREAK_DAYS,
     "notify_events": lambda: None,
+    # 提前量没配过时给 None（不是 72）：这样 env AICTRL_CRED_EXPIRY_THRESHOLD_HOURS 还能生效，
+    # 真正的默认值由 cred_lead_hours.global_default() 一处给出
+    "cred_expiry_lead_hours": lambda: None,
+    "cred_expiry_lead_overrides": lambda: {},
     # F43 补 HTTPDNS（DoH）：默认关闭；默认解析服务是阿里 DNS 的 JSON 接口（用 IP 访问，不依赖系统 DNS）
     "httpdns_enabled": lambda: False,
     "httpdns_endpoint": lambda: "https://223.5.5.5/resolve",
@@ -460,8 +472,18 @@ def daily_digest_always() -> bool:
     return get("daily_digest_always") is True
 
 
+def _plain_hours(value):
+    """小时数对外给干净数字：整小时给 int（面板输入框要整数），带小数的照实给。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return value
+    return int(number) if number == int(number) else number
+
+
 def public() -> dict:
     s, (webhook, feishu_secret), (warn, critical) = smtp(), feishu(), expire_days()
+    lead = cred_lead_hours.describe()
     hour, minute = report_time()
     digest_hour, digest_minute = daily_digest_time() or (None, None)
     enabled = enabled_events()
@@ -497,6 +519,10 @@ def public() -> dict:
         "credential_renew_age_days": _safe_int(get("credential_renew_age_days"), "credential_renew_age_days"),
         "credential_refresh_window_days": _safe_int(get("credential_refresh_window_days"), "credential_refresh_window_days"),
         "workbuddy_auth_dirs": str(get("workbuddy_auth_dirs") or ""),
+        # 凭据到期预警提前量：给「当前生效值 + 哪些平台被覆盖」（面板设置页只看这一处）
+        "cred_expiry_lead_hours": _plain_hours(lead["default_hours"]),
+        "cred_expiry_lead_overrides": {row["platform"]: _plain_hours(row["hours"]) for row in lead["overrides"]},
+        "cred_expiry_lead_effective": lead,
         "proxy_group_cooldown_minutes": _safe_int(get("proxy_group_cooldown_minutes"), "proxy_group_cooldown_minutes"),
         "httpdns_enabled": bool(get("httpdns_enabled")),
         "httpdns_endpoint": str(get("httpdns_endpoint") or ""),
@@ -533,7 +559,7 @@ def update(patch: dict, include_sync: bool = False) -> dict:
         # 备份保留份数：拒绝时要说清是哪个键、合法范围是多少（不静默落默认值）
         label = _RANGE_TIPS.get(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
-            raise ValueError((f"{label}（{key}）必须是整数，收到 {value!r}" if label
+            raise ValueError((f"{label}（{key}）必须是 {low}–{high} 之间的整数，收到 {value!r}" if label
                               else f"{key} 必须是整数"))
         value = int(value)
         if not low <= value <= high:
@@ -546,6 +572,10 @@ def update(patch: dict, include_sync: bool = False) -> dict:
         if not isinstance(patch[key], bool):
             raise ValueError(f"{key} 必须是布尔值")
         data[key] = patch[key]
+    if cred_lead_hours.OVERRIDES_KEY in patch and patch[cred_lead_hours.OVERRIDES_KEY] is not None:
+        # 平台覆盖表：坏一个值就整表拒（不写半张表），提示里点名是哪个设置项 / 哪个平台 / 合法范围
+        data[cred_lead_hours.OVERRIDES_KEY] = cred_lead_hours.normalize_overrides(
+            patch[cred_lead_hours.OVERRIDES_KEY])
     if "notify_events" in patch:
         value = patch["notify_events"]
         if not isinstance(value, list) or any(not isinstance(v, str) for v in value):

@@ -16,11 +16,13 @@ from pathlib import Path
 from .. import config, db, security
 from ..adapters import registry
 from ..adapters.credentials import (jwt_exp, session_owner_allows_refresh, session_owner_markers, timestamp)
-from . import credential_probe
+from . import cred_lead_hours, credential_probe
 
-DEFAULT_THRESHOLD_HOURS = 72.0
-MIN_THRESHOLD_HOURS = 1.0
-MAX_THRESHOLD_HOURS = 24.0 * 30
+# 阈值口径的唯一落点是 services/cred_lead_hours.py（全局默认 + 按平台覆盖）；这里只是转出常量给老调用方，
+# 不再各写一份数字——改提前量只改那一处。
+DEFAULT_THRESHOLD_HOURS = cred_lead_hours.DEFAULT_LEAD_HOURS
+MIN_THRESHOLD_HOURS = cred_lead_hours.MIN_LEAD_HOURS
+MAX_THRESHOLD_HOURS = cred_lead_hours.MAX_LEAD_HOURS
 NO_SESSION_LOOKBACK_HOURS = 24
 # 活性：连续 N 天没有一次成功鉴权（签到 / 动作没有一次 ok），令牌本地却还在有效期 → 疑似已被服务端吊销，
 # 提前告警。AICTRL_CRED_LIVENESS_DAYS 可改（0 = 关闭）。2026-12-27 的 07:30 前瞻只看到期时间，
@@ -100,21 +102,21 @@ def _hours_left(ts: float | None, now_ts: float) -> float | None:
     return round((ts - now_ts) / 3600.0, 2)
 
 
-def effective_threshold_hours(threshold_hours=None) -> float:
+def effective_threshold_hours(threshold_hours=None, platform: str | None = None) -> float:
+    """生效阈值（小时）。**口径只有一处**：services/cred_lead_hours.py。
+
+    · threshold_hours 显式给了（API 查询参数 / 调用方指定）→ 就用它，范围仍按老口径校验；
+    · 没给 → 按平台解析（平台覆盖 > 全局默认 > 环境变量 > 内置 72 小时），未配置的平台走全局默认。
+    """
     if threshold_hours is not None:
         try:
             value = float(threshold_hours)
         except (TypeError, ValueError):
             raise ValueError("threshold_hours 必须是数字") from None
-    else:
-        raw = os.environ.get("AICTRL_CRED_EXPIRY_THRESHOLD_HOURS")
-        try:
-            value = float(raw) if raw else DEFAULT_THRESHOLD_HOURS
-        except ValueError:
-            value = DEFAULT_THRESHOLD_HOURS
-    if not (MIN_THRESHOLD_HOURS <= value <= MAX_THRESHOLD_HOURS):
-        raise ValueError(f"threshold_hours 要在 {int(MIN_THRESHOLD_HOURS)} 到 {int(MAX_THRESHOLD_HOURS)} 之间")
-    return value
+        if not (MIN_THRESHOLD_HOURS <= value <= MAX_THRESHOLD_HOURS):
+            raise ValueError(f"threshold_hours 要在 {int(MIN_THRESHOLD_HOURS)} 到 {int(MAX_THRESHOLD_HOURS)} 之间")
+        return value
+    return cred_lead_hours.resolve(platform)[0]
 
 
 def _load_cred(a) -> tuple[dict | None, str]:
@@ -513,7 +515,21 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
 
     不写库、不改状态、不发网络请求、不发通知。
     """
+    # 报告级 threshold_hours 保留旧语义（全局生效值）；每个账号再按平台覆盖取自己的阈值，
+    # 两者都来自 services/cred_lead_hours.py，不在这里另算一份。
     threshold = effective_threshold_hours(threshold_hours)
+    explicit_threshold = float(threshold_hours) if threshold_hours is not None else None
+    lead_cache: dict[str, tuple[float, str]] = {}
+
+    def _lead_hours(platform) -> tuple[float, str]:
+        """这个账号的 (阈值, 来源)：显式指定 > 平台覆盖 > 全局默认。"""
+        if explicit_threshold is not None:
+            return explicit_threshold, "explicit"
+        key = str(platform or "")
+        if key not in lead_cache:
+            lead_cache[key] = cred_lead_hours.resolve(key)
+        return lead_cache[key]
+
     now_dt = _now(now)
     now_ts = now_dt.timestamp()
 
@@ -601,7 +617,9 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
         probe = probes.get(int(a["id"])) or {}
         last_ok_at = probe.get("last_auth_ok_at") or ""
         days_since_auth = probe.get("days_since_auth_ok")
-        state, reason_code, reason_text = _state_for(a, cred, cred_state, info, ns, now_ts, threshold,
+        # 每个账号按自己平台的阈值判（平台覆盖 > 全局默认）；三处消费者都读这一份结论
+        item_threshold, item_threshold_source = _lead_hours(a["platform"])
+        state, reason_code, reason_text = _state_for(a, cred, cred_state, info, ns, now_ts, item_threshold,
                                                      days_since_auth, last_ok_at, liveness_days, probe)
 
         # 最近一次鉴权失败的真实原因（服务端吊销 / 临时失败 / 已过期 + 平台原文）：有原证时不再只说
@@ -622,7 +640,7 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
 
         # 有效凭据过期时间：可续期且 access 已过期/临期（触发本次分类的原因）时看 access exp；
         # 其余可续期场景优先看 refresh exp；不可续期看 access exp
-        access_due = bool(access_exp and (access_exp - now_ts) <= threshold * 3600)
+        access_due = bool(access_exp and (access_exp - now_ts) <= item_threshold * 3600)
         # 这份「剩余时间」到底是哪一份令牌的：界面必须说清，否则会出现「状态 即将到期 + 剩余 已过期 33.6 小时」
         if cap == "auto" and access_due:
             eff_exp, eff_source, eff_token = access_exp, access_src, "access"
@@ -660,6 +678,9 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "state": state,
             "kind": state,
             "category_label": _LABELS[state],
+            # 这个账号实际按多少小时判「即将到期」+ 来源（平台覆盖 / 全局设置 / 环境变量 / 内置默认 / 显式）
+            "lead_hours": item_threshold,
+            "lead_hours_source": item_threshold_source,
             "reason_code": reason_code,
             "reason": reason_text,
             "failure_kind": failure_kind,
@@ -668,7 +689,7 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "expiry_source": eff_source or "unknown",
             "access_expires_at": _iso(access_exp),
             "access_expires_in_hours": _hours_left(access_exp, now_ts),
-            "access_expiring_soon": bool(access_exp and 0 < (access_exp - now_ts) <= threshold * 3600),
+            "access_expiring_soon": bool(access_exp and 0 < (access_exp - now_ts) <= item_threshold * 3600),
             "refresh_expires_at": _iso(refresh_exp),
             "refresh_expires_in_hours": _hours_left(refresh_exp, now_ts),
             "refresh_expiry_known": bool(refresh_exp),
@@ -725,6 +746,12 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
         "liveness_days": liveness_days,
         "generated_at": _iso(now_ts),
         "threshold_hours": threshold,
+        # 可观测：默认值 + 哪些平台被覆盖（doctor 凭据块与面板设置页读同一份 describe()）
+        "lead_hours": (cred_lead_hours.describe() if explicit_threshold is None
+                       else {"default_hours": explicit_threshold, "default_source": "explicit",
+                             "default_source_label": cred_lead_hours.SOURCE_LABELS["explicit"],
+                             "overrides": [],
+                             "text": f"按 {explicit_threshold:g} 小时阈值判定「即将到期」（调用方显式指定）"}),
         "summary": summary,
         "items": items,
         "platform_capability_summary": capability_matrix(),
@@ -807,7 +834,9 @@ def build_alert_message(report: dict) -> dict:
     total_bad = len(expired) + len(soon)
     level = "critical" if expired else "warn"
     title = f"凭据到期前瞻：{len(expired)} 个已失效、{len(soon)} 个即将到期" if total_bad else "凭据到期前瞻：全部正常"
-    lines = [f"检查范围：{report['summary']['total']} 个账号（阈值 {report['threshold_hours']:g} 小时）"]
+    lead_text = str((report.get("lead_hours") or {}).get("text")
+                    or f"按 {report['threshold_hours']:g} 小时阈值判定「即将到期」")
+    lines = [f"检查范围：{report['summary']['total']} 个账号（{lead_text}）"]
     for label, group in (("已失效", expired), ("即将到期", soon)):
         if not group:
             continue
@@ -1046,7 +1075,8 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
         except Exception:
             pass
 
-        report = inspect_credentials(threshold_hours=threshold, now=now, account_id=account_id)
+        # 复核（续期后）沿用调用方原来的口径：显式给了才固定，没给仍按平台覆盖各自判
+        report = inspect_credentials(threshold_hours=threshold_hours, now=now, account_id=account_id)
         for item in report["items"]:
             att = attempts_by_id.get(item["account_id"])
             if att is not None:

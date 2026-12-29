@@ -254,6 +254,8 @@ def collect(now: datetime | None = None) -> list[dict]:
                 "expires_in_hours": item.get("expires_in_hours"),
                 "action": str(item.get("next_action") or ""),
                 "action_label": str(item.get("action_label") or ""),
+                # 这个账号是按多少小时阈值判成临期的（与 credential_watch 同一份口径，只作留痕）
+                "lead_hours": item.get("lead_hours"),
             })
     return out
 

@@ -153,6 +153,11 @@ MESSAGES: dict[str, dict] = {
         "en": "{unread} unread {alerts}; {n} {items} to handle (signed out {no_session}, credential "
               "expired {expired}, renewal failed {renew}, expiring soon {expiring})",
     },
+    # 按多少小时判「即将到期」（含被平台覆盖的那几项）：口径唯一落点是 services/cred_lead_hours.py
+    "doctor.cred.threshold": {
+        "zh": "按 {hours} 小时阈值判定「即将到期」{overrides}",
+        "en": "Expiring-soon is judged at a {hours}-hour lead{overrides_en}",
+    },
     "doctor.cred.head": {"zh": "{who}（{platform}）：{kind}",
                          "en": "{who} ({platform_en}): {kind_en}"},
     "doctor.cred.head.noplat": {"zh": "{who}：{kind}", "en": "{who}: {kind_en}"},
