@@ -91,6 +91,9 @@ a = Analysis(
         "app.services.backup_drill", "app.tools.backup_drill", "app.tools.backup_drill_worker",
         # 凭据告警未读台账（2026-12-29）：首页告警条的唯一数据源，没有通知渠道时的唯一出口
         "app.api.credential_alerts", "app.services.cred_alert_center",
+        # 续期成功率统计（2026-12-29）：按平台与账号统计近 7/30 天续期成败与错误码分布，
+        # 入口是 python -m app.tools.cred_renew_stats（静态分析看不到，显式登记）
+        "app.services.cred_renew_stats", "app.tools.cred_renew_stats",
         "app.channels.cdp", "app.channels.clients", "app.channels.evidence", "app.channels.gui",
         "app.channels.keys", "app.channels.procs", "app.channels.takeover",
         # 网关（P8）：路由、选号、Key、用量与四个上游适配都是按需 import，静态分析看不到

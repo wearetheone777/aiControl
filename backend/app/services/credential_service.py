@@ -19,6 +19,12 @@ RENEW_SKIP_CODES = ("refreshed_elsewhere", "refresh_busy")
 TERMINAL_CODE = "revoked_terminal"
 #: 重新导入登录态后的恢复验证在台账里的 trigger 标记（与巡检续期同一张表，靠 trigger 区分）
 REIMPORT_TRIGGER = "reimport_verify"
+#: 续期行里逐次留痕的条数上限（cred_renew_stats 统计成功率的数据源）。
+#: 为什么要留痕：同一账号同一天原地更新一行，attempts 只是计数、result 只留最后一次，
+#: 靠它们算不出「这天试了 3 次成功 1 次」，也就统计不了续期成功率。
+ATTEMPT_HISTORY_LIMIT = 40
+#: 留痕里平台原文摘要的长度（与台账 message 的 300 分开：留痕要按天乘 40 条，短一些）
+ATTEMPT_MESSAGE_LIMIT = 160
 
 
 def _adapter(a):
@@ -236,12 +242,27 @@ def classify_failure(out: dict | None, account_id: int | None = None, *,
     return authfail.classify_failure(out, access_expired=bool(access_expired))
 
 
+def _attempt_history(detail_json, entry: dict) -> list:
+    """把这次尝试追加到续期行的逐次留痕里（老行没有 history 键就从空表开始），只留最近 ATTEMPT_HISTORY_LIMIT 条。
+
+    留痕只放脱敏后的结论字段（时刻 / 成败 / 结论码 / 触发者 / 平台原文摘要），不放任何令牌：
+    写库前还会整体过一遍 runlog.redact_deep。
+    """
+    previous = db.loads(detail_json, {}) if detail_json else {}
+    history = previous.get("history") if isinstance(previous, dict) else None
+    items = [item for item in (history or []) if isinstance(item, dict)]
+    items.append(entry)
+    return items[-ATTEMPT_HISTORY_LIMIT:]
+
+
 def record_renew_attempt(account_id: int, ok: bool, result: str, code: str, message: str, *,
                          detail: dict | None = None, trigger: str = "credential_patrol",
                          now_dt: datetime | None = None) -> None:
     """把一次续期 / 鉴权失败的原证写进 action_records（同日同账号原地更新 attempts，遵守表的唯一约束）。
 
     只带分类、平台原文（已脱敏、截断）和一句说明，不带令牌。
+    另在 detail_json.history 里追加这次的逐次留痕（at / ok / result / code / trigger / message），
+    续期成功率统计（services/cred_renew_stats）只认这份留痕：attempts 列只是计数、result 只留最后一次。
     """
     from . import runlog
 
@@ -251,10 +272,14 @@ def record_renew_attempt(account_id: int, ok: bool, result: str, code: str, mess
     info = {k: v for k, v in (detail or {}).items() if k != "credential_update"}
     account = db.one("SELECT owner_id FROM accounts WHERE id = ?", (int(account_id),))
     payload = {**info, "message": runlog.redact(str(message or ""))[:300], "ok": bool(ok), "trigger": trigger}
-    detail_json = json.dumps(runlog.redact_deep(payload), ensure_ascii=False)
     existing = db.one(
-        "SELECT id, attempts FROM action_records WHERE account_id = ? AND checkin_date = ? AND action = ? AND target = ''",
+        "SELECT id, attempts, detail_json FROM action_records WHERE account_id = ? AND checkin_date = ? "
+        "AND action = ? AND target = ''",
         (int(account_id), todays, RENEW_ACTION))
+    entry = {"at": stamp, "ok": bool(ok), "result": str(result or ""), "code": str(code or "")[:40],
+             "trigger": trigger, "message": runlog.redact(str(message or ""))[:ATTEMPT_MESSAGE_LIMIT]}
+    payload["history"] = _attempt_history(existing["detail_json"] if existing else "", entry)
+    detail_json = json.dumps(runlog.redact_deep(payload), ensure_ascii=False)
     owner = int((account["owner_id"] if account and "owner_id" in account.keys() else 0) or 0)
     with db.owner_scope(owner):                  # 记录归属跟随账号属主，多用户下不产生孤儿行
         if existing:
