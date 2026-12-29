@@ -5477,14 +5477,6 @@ window.AIC_I18N_EN = {
       "Points validity: $1. When the platform reports no expiry date, expiry alerts are estimated from this rule."
     ],
     [
-      "^这段时间多了 (.+) 分。$",
-      "Up $1 points over this period."
-    ],
-    [
-      "^这段时间少了 (.+) 分。$",
-      "Down $1 points over this period."
-    ],
-    [
       "^每个账号每天最多 (.+?) 个写请求 · 开关在「通知与平台」里改$",
       "At most $1 write requests per account per day · the switches are under “Notifications & platforms”"
     ],
@@ -5498,10 +5490,6 @@ window.AIC_I18N_EN = {
     [
       "^更新凭据 · (.+)$",
       "Update credentials · $1"
-    ],
-    [
-      "^登录态正常，余额 (.+)$",
-      "Session OK, balance $1"
     ],
     [
       "^这台电脑上没有找到 (.+?) 的登录态。请先安装客户端并登录一次，再点一遍。$",
@@ -5736,10 +5724,6 @@ window.AIC_I18N_EN = {
       "$1 succeeded"
     ],
     [
-      "^失败 (\\d+)$",
-      "$1 failed"
-    ],
-    [
       "^待补跑 (\\d+)$",
       "$1 to retry"
     ],
@@ -5932,10 +5916,6 @@ window.AIC_I18N_EN = {
     [
       "^Key 只在生成那一次显示，库里存的是哈希。主 Key 不限账号；子 Key 可以设每日请求数与账号白名单。(\\s+)监听地址改成非环回后必须至少有一个启用的 Key。$",
       "A key is shown only once, when generated; the database stores its hash. A master key isn't limited to accounts; a sub key can have a daily request limit and an account allowlist.$1Once the listening address is non-loopback there must be at least one enabled key."
-    ],
-    [
-      "^(\\d+) 次$",
-      "$1 calls"
     ],
     [
       "^出词 ([\\d,]+) tokens$",
@@ -6350,14 +6330,6 @@ window.AIC_I18N_EN = {
       "related cooldown: $1"
     ],
     [
-      "^(\\d+) 个忙碌$",
-      "$1 busy"
-    ],
-    [
-      "^(\\d+) 个余额不足$",
-      "$1 low on balance"
-    ],
-    [
       "^上次同步：(.+?) · (.*)$",
       "Last sync: $1 · $2"
     ],
@@ -6757,7 +6729,6 @@ window.AIC_I18N_EN = {
     ["^· 今日已签到(.*)$","· checked in today$1",[1]],
     ["^· 今日未签到(.*)$","· not checked in today$1",[1]],
     ["^，连签 (\\d+) 天(.*)$",", $1-day streak$2",[2]],
-    ["^，加油站积分 (.+)$",", charging-station points $1"],
     ["^Buddy 旅行：(.+) ·\\s+([\\s\\S]*)$","Buddy travel: $1 · $2",[1,2]],
     ["^——这里只把已完成待领的奖励领掉、把待接的任务接下；[\\s\\S]+$","aiControl only claims rewards that are already completed and accepts tasks that are waiting; the rest still has to be done for real in the client or on the web (each row says what is needed). Travel checks stop at collecting arrivals and dispatching an idle Buddy, and adopting a Buddy follows the “Adopt Buddy” item of the Growth Center (check only by default)."],
     ["^· (.+)$","· $1",[1]],
