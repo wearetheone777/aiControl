@@ -903,6 +903,7 @@ class Scheduler:
         device.reschedule()
         self._restore_report()
         self._restore_auto_backup()
+        self._restore_backup_drill()
         self._restore_daily_digest()
         self._restore_gateway_probe()
         self._restore_notify_retry()
@@ -1200,6 +1201,51 @@ class Scheduler:
             runlog.info("scheduler", f"自动备份补跑完成：{out.get('filename')}（{out.get('reason') or ''}）")
         else:
             runlog.warn("scheduler", f"自动备份补跑失败：{out.get('error') or ''}")
+
+    def _restore_backup_drill(self) -> str | None:
+        """每日备份还原演练：按设置里的 backup_drill_time 挂一个每日作业（默认 03:45）。
+
+        为什么晚于自动备份：自动备份默认 03:30，演练必须吃**当天刚生成**的那份，比它早就白练。
+        启用条件只有一条、只看配置（backup_drill_job.enabled）：时间留空 = 用户单独关掉了这个作业，
+        自动备份照旧排期，两者互不影响。与账号角色无关。
+        """
+        from . import backup_drill_job
+        ok, reason = backup_drill_job.enabled()
+        if not ok:
+            if reason and "留空" not in reason:      # 留空是用户主动关的，不当告警
+                runlog.warn("scheduler", f"每日备份演练没有排期：{reason}")
+            return None
+        when = settings.backup_drill_time()      # enabled() 刚看过，这里再取一次防止读取间隙被改掉
+        if when is None:
+            return None
+        hour, minute = when
+        try:
+            job = self.sched.add_job(self._backup_drill_job,
+                                     CronTrigger(hour=hour, minute=minute, timezone=config.TIMEZONE),
+                                     id="backup_drill", replace_existing=True, misfire_grace_time=MISFIRE_GRACE,
+                                     coalesce=True)
+        except ValueError:
+            return None
+        return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
+
+    @staticmethod
+    @job_overview.track("backup_drill")
+    def _backup_drill_job():
+        """每日备份还原演练：挑最新一份自动备份 → 只读演练 → 结论落库 → 不一致 / 失败进未读告警。
+
+        「演练不一致」不是调度失败（作业本身跑了，还给了结论），所以不抛异常、也不拖垮其它作业；
+        真正跑不起来（备份目录读不出、子进程起不来）同样兜住：结论记 failed + 一条未读告警。
+        """
+        from . import backup_drill_job
+        try:
+            with db.owner_scope(None):
+                out = backup_drill_job.scheduled_run()
+        except Exception:
+            runlog.exception("scheduler", "定时备份演练出错；不打断调度线程，下次 / 手动演练仍可用")
+            return {"ok": False, "state": "failed", "error": "演练线程异常"}
+        if out.get("state") in ("inconsistent", "failed"):
+            runlog.warn("scheduler", f"备份演练结论：{out.get('message') or out.get('error') or ''}")
+        return out
 
     def next_run(self) -> datetime | None:
         """常驻作业里最早的一个运行时间（安卓壳据此排后台唤醒）；没有作业返回 None。

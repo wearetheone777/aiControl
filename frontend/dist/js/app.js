@@ -604,13 +604,17 @@ const ACT = {
     const maxMbRaw = (document.getElementById('auto-backup-max-mb')?.value || '').trim();
     const maxMb = maxMbRaw === '' ? 2048 : parseInt(maxMbRaw, 10);
     const dir = (document.getElementById('auto-backup-dir')?.value || '').trim();
+    // 演练时间：留空 = 单独关掉这个作业（自动备份照旧）
+    const drillTime = (document.getElementById('backup-drill-time')?.value || '').trim();
     if (!Number.isInteger(keep) || keep < 1 || keep > 60) return toast('保留份数要在 1–60 之间', 'err');
     if (!Number.isInteger(days) || days < 1 || days > 3650) return toast('保留天数要在 1–3650 之间', 'err');
     if (!Number.isInteger(maxMb) || maxMb < 0 || maxMb > 102400) return toast('体积上限填 0–102400 之间的整数（0 = 不限）', 'err');
     try {
       await API.saveNotifyConfig({ auto_backup_time: time, auto_backup_keep: keep,
-                                   auto_backup_days: days, auto_backup_max_mb: maxMb, auto_backup_dir: dir });
-      toast(time ? '已开启定时自动备份' : '已关闭定时自动备份');
+                                   auto_backup_days: days, auto_backup_max_mb: maxMb, auto_backup_dir: dir,
+                                   backup_drill_time: drillTime });
+      toast((time ? '已开启定时自动备份' : '已关闭定时自动备份')
+        + '；' + (drillTime ? '每天 ' + drillTime + ' 演练最新一份备份' : '已关闭每日备份演练'));
       await render(current);
     } catch (err) { toast(err.message, 'err'); }
   }),
@@ -665,6 +669,8 @@ const ACT = {
   'nb-refresh': el => withLoading(el, () => nbRefreshList()),
   // 定时作业区：重新取一次总览（汇总与表格一起更新）
   'jobs-refresh': el => withLoading(el, () => render('jobs')),
+  // 作业区「备份还原演练」那一行的「详情」：逐表对账 + 最近几次结论
+  'jobs-drill-detail': () => showJobsDrillDetail(),
   // 页面内跳转（设置页的通知记录 → 通知历史）
   'go-page': el => render(el.dataset.arg),
   // 备份

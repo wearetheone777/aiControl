@@ -27,11 +27,16 @@ EXPIRED = "expired"
 EXPIRING_SOON = "expiring_soon"
 RENEW_FAILED = "renew_failed"
 KINDS = (NO_SESSION, EXPIRED, EXPIRING_SOON, RENEW_FAILED)
+#: 非凭据类的系统告警（备份演练等）：同一个未读台账、同一套去重口径（键含日期），但**存活**
+#: 由写入方自己维护——refresh() 的归档只归档凭据类 KINDS，不会把它们顺手标成已读。
+SYSTEM_KINDS = ("backup_drill_inconsistent", "backup_drill_failed")
 KIND_LABELS = {
     NO_SESSION: "登录失效",
     EXPIRED: "凭据已失效",
     EXPIRING_SOON: "凭据即将到期",
     RENEW_FAILED: "续期失败",
+    "backup_drill_inconsistent": "备份演练不一致",
+    "backup_drill_failed": "备份演练失败",
 }
 
 #: 去重键的列（顺序即 SQL 条件顺序）。**日期必须在里面**：缺日期 = 第二天起的新告警永远进不来。
@@ -165,8 +170,11 @@ def refresh(now: datetime | None = None) -> dict:
             updated += 1
     # 当天已不需要处理的未读 → 归档（read_at 写上），第二天若再出问题会记新的未读
     day = now_dt.date().isoformat()
+    # 只归档凭据类：系统告警（SYSTEM_KINDS）由写入方自己归档，不能被这一轮同步顺手标成已读
+    kind_slots = ",".join("?" for _ in KINDS)
     for row in db.all("SELECT id, account_id, kind, event_date FROM cred_alerts "
-                      "WHERE read_at IS NULL AND event_date = ?", (day,)):
+                      f"WHERE read_at IS NULL AND event_date = ? AND kind IN ({kind_slots})",
+                      (day, *KINDS)):
         if _key(row) not in alive:
             db.update("cred_alerts", int(row["id"]), {"read_at": stamp})
             archived += 1
@@ -205,7 +213,7 @@ def summary(now: datetime | None = None, sync: bool = True) -> dict:
     rows = db.all("SELECT * FROM cred_alerts WHERE read_at IS NULL "
                   "ORDER BY event_date DESC, id DESC")
     items = [_entry(row) for row in rows]
-    kinds = {kind: 0 for kind in KINDS}
+    kinds = {kind: 0 for kind in (*KINDS, *SYSTEM_KINDS)}
     for item in items:
         kinds[item["kind"]] = kinds.get(item["kind"], 0) + 1
     accounts = {item["account_id"] for item in items}
@@ -218,6 +226,50 @@ def summary(now: datetime | None = None, sync: bool = True) -> dict:
         "generated_at": _stamp(now),
         "marker": "见 panel 首页告警条：没有通知渠道时这里是唯一出口",
     }
+
+
+def record(kind: str, *, reason: str, alias: str = "", platform: str = "", action: str = "",
+           action_label: str = "", account_id: int = 0, event_date: str | None = None,
+           now: datetime | None = None) -> dict:
+    """写一条**系统告警**（备份演练结论等）到同一个未读台账，去重键仍是 KEY_COLUMNS（含日期）。
+
+    与 refresh() 的分工：系统告警不参与「当前状态同步」——它没有「自己会恢复」这回事，
+    所以由写入方在结论转好时调 archive() 显式归档；refresh() 的归档只碰凭据类 KINDS。
+    同一天同一条（同 key）重复写入只刷新原因，不新增未读；用户点掉之后当天再次出问题会重新变未读
+    （点掉不等于永久静音）。
+    """
+    now_dt = _now(now)
+    day = str(event_date or now_dt.date().isoformat())
+    stamp = _stamp(now_dt)
+    key = {"account_id": int(account_id), "kind": str(kind), "event_date": day}
+    payload = {"alias": str(alias or ""), "platform": str(platform or ""),
+               "reason": runlog.redact(str(reason or ""))[:500],
+               "action": str(action or ""), "action_label": str(action_label or ""),
+               "updated_at": stamp}
+    row = _find(key)
+    if row is None:
+        row_id = db.insert("cred_alerts", {**payload, **key, "expire_at": None, "expires_in_hours": None,
+                                           "seen_at": stamp, "read_at": None})
+        return {"created": True, "id": int(row_id), "reopened": False}
+    changes = {name: value for name, value in payload.items() if row[name] != value}
+    reopened = row["read_at"] is not None
+    if reopened:
+        changes["read_at"] = None
+    if changes:
+        db.update("cred_alerts", int(row["id"]), changes)
+    return {"created": False, "id": int(row["id"]), "reopened": reopened}
+
+
+def archive(kind: str, *, account_id: int = 0, event_date: str | None = None,
+            now: datetime | None = None) -> int:
+    """把某类系统告警当天的未读行标为已读（结论转好时由写入方调用）。返回归档条数。"""
+    stamp = _stamp(now)
+    day = str(event_date or _now(now).date().isoformat())
+    rows = db.all("SELECT id FROM cred_alerts WHERE read_at IS NULL AND account_id = ? "
+                  "AND kind = ? AND event_date = ?", (int(account_id), str(kind), day))
+    for row in rows:
+        db.update("cred_alerts", int(row["id"]), {"read_at": stamp})
+    return len(rows)
 
 
 def mark_read(ids=None, all_rows: bool = False, now: datetime | None = None) -> dict:

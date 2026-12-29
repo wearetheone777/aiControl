@@ -182,21 +182,30 @@ function dashHealthCardHtml(model) {
 // 数据源是后端未读台账（/api/credential-alerts，按 账号+事件类型+日期 去重、落库、重启不丢），
 // 这里只做展示与「点掉」：跳转复用账号详情（里面就是续期 / 重新导入登录态的入口）。
 // 口径：没有未读就整块不渲染（不占空间）；接口读不到也不渲染，绝不让首页开天窗或报错。
-const CRED_ALERT_KIND_TAG = { no_session: 'failed', expired: 'failed', renew_failed: 'orange', expiring_soon: 'warn' };
+const CRED_ALERT_KIND_TAG = { no_session: 'failed', expired: 'failed', renew_failed: 'orange', expiring_soon: 'warn',
+  // 备份演练的结论也进这个台账（同一个去重口径、同一个未读出口），但它不是账号问题
+  backup_drill_inconsistent: 'failed', backup_drill_failed: 'failed' };
+// 系统级告警（没有对应账号）：不显示「还剩多久」（没有到期时间），也不给「去处理」（没有账号详情可跳）
+const CRED_ALERT_SYSTEM_KINDS = { backup_drill_inconsistent: 1, backup_drill_failed: 1 };
 
 function credAlertRowHtml(item) {
   const id = esc(String(item.id || ''));
   const accountId = esc(String(item.account_id || ''));
   const cls = CRED_ALERT_KIND_TAG[item.kind] || 'warn';
-  const rel = esc(item.relative || '');
+  const system = !!CRED_ALERT_SYSTEM_KINDS[item.kind];
+  const rel = system ? '' : esc(item.relative || '');
+  const tail = rel ? ' · ' + rel : '';
+  const action = system
+    ? ''
+    : `<button class="btn sm" type="button" data-act="detail" data-id="${accountId}">去处理</button>`;
   return `<div class="row cred-alert-row" data-role="cred-alert-row" data-id="${id}">
       ${avatar(item.alias, String(item.account_id))}
       <div class="row-main">
         <b title="${esc(item.alias)}">${esc(item.alias)}</b>
         <small><span class="tag ${esc(cls)}">${esc(item.kind_label || '凭据告警')}</span>
-          ${esc(item.reason || '')} · ${rel}</small>
+          ${esc(item.reason || '')}${tail}</small>
       </div>
-      <button class="btn sm" type="button" data-act="detail" data-id="${accountId}">去处理</button>
+      ${action}
       <button class="btn sm ghost" type="button" data-act="cred-alert-read" data-id="${id}">已读</button>
     </div>`;
 }

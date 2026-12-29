@@ -553,6 +553,7 @@ function autoBackupBox() {
     <p class="hint">每天在这个时间用本机密钥把账号、设置与自定义平台备份到备份目录里，按「份数 / 天数 / 总体积」三条上限先删最旧的（最新一份永远留着）；不填时间就是关闭。删之前会先校验是不是本工具生成的 v2 备份，手工放进目录的文件与历史 .db.bak-* 一律不碰。自动备份只用于本机还原，换机器请用上面的口令备份。</p>
     <div class="form-grid">
       <label class="field">每天备份时间<input id="auto-backup-time" type="time" value="${esc(info.time || '')}"></label>
+      <label class="field">每天演练时间<input id="backup-drill-time" type="time" value="${esc(info.drill_time || '')}"></label>
       <label class="field">最多保留份数<input id="auto-backup-keep" type="number" min="1" max="60" step="1" value="${info.keep || 14}"></label>
       <label class="field">最多保留天数<input id="auto-backup-days" type="number" min="1" max="3650" step="1" value="${info.days || 14}"></label>
       <label class="field">总体积上限（MB）<input id="auto-backup-max-mb" type="number" min="0" max="102400" step="64" value="${info.max_mb == null ? 2048 : info.max_mb}"></label>

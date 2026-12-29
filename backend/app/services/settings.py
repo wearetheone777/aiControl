@@ -14,6 +14,8 @@ TEXT_KEYS = ("smtp_host", "smtp_user", "mail_to", "telegram_chat_id", "telegram_
              "daily_report_time", "auto_backup_time",
              # 每日异常汇总的时间点（默认 21:00）；留空 = 关闭这个作业
              "daily_digest_time",
+             # 每日备份演练的时间点（默认 03:45，晚于自动备份）；留空 = 单独关闭这个作业
+             "backup_drill_time",
              # P15 自动备份：目录（留空 = 数据目录/backups）；天数与体积上限是 RANGES 里的整数键
              "auto_backup_dir",
              # F21：企业微信应用、QQ 官方机器人、Bark 分组
@@ -59,6 +61,8 @@ SYNC_KEYS = frozenset({"sync_backend", "sync_url", "sync_username", "sync_last_a
 GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_patrol_hours", "credential_renew_age_days",
                          # 每日异常汇总也是整台设备的常驻作业（后台调度线程读同一份）：时间与「一切正常也发」
                          "daily_digest_time", "daily_digest_always",
+                         # 每日备份演练也是整台设备的常驻作业（后台调度线程读同一份时间）
+                         "backup_drill_time",
                          # P15：保留天数 / 总体积上限 / 备份目录也是整台设备的设置（后台调度线程要按同一份口径清理）
                          "auto_backup_days", "auto_backup_max_mb", "auto_backup_dir",
                          # F125：续期令牌剩多少天就提前续（wb2api 的 keepalive_refresh_window，默认 7 天）
@@ -108,6 +112,9 @@ AUTO_BACKUP_TIME_DEFAULT = "03:30"     # 每天一次；留空 = 关闭
 AUTO_BACKUP_KEEP_DEFAULT = 14          # 最多留几份
 AUTO_BACKUP_DAYS_DEFAULT = 14          # 最多留几天
 AUTO_BACKUP_MAX_MB_DEFAULT = 2048      # 总大小上限 2 GiB；0 = 不限
+# 每日备份还原演练的默认时间：必须晚于 AUTO_BACKUP_TIME_DEFAULT（03:30），演练的才是当天的备份；
+# 留空 = 单独关掉这个作业（自动备份不受影响）。见 services/backup_drill_job.py
+BACKUP_DRILL_TIME_DEFAULT = "03:45"
 # 告警开关。一组可以管几个事件：积分过期分紧急、预警两级，但只关一起关
 EVENT_GROUPS = (
     {"key": "expire", "name": "积分将过期", "hint": "剩余天数到了紧急 / 预警阈值时提醒，同一笔只提醒一次"},
@@ -144,6 +151,8 @@ _DEFAULTS = {
     # P15：默认每天备份一次（03:30），留空 = 关闭
     "auto_backup_time": lambda: AUTO_BACKUP_TIME_DEFAULT,
     "daily_digest_time": lambda: DAILY_DIGEST_TIME_DEFAULT,
+    # 每日备份演练：默认开着（03:45）；留空 = 关闭
+    "backup_drill_time": lambda: BACKUP_DRILL_TIME_DEFAULT,
     "daily_digest_always": lambda: False,
     "auto_backup_keep": lambda: AUTO_BACKUP_KEEP_DEFAULT,
     "auto_backup_days": lambda: AUTO_BACKUP_DAYS_DEFAULT,
@@ -191,6 +200,7 @@ _PATTERNS = {
     "checkin_retry_delays": (r"^[0-9]+(,[0-9]+)*$", "重试间隔要写成「60,300」这样的秒数，逗号分隔"),
     "auto_backup_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "自动备份时间要是「HH:MM」形式（留空关闭）"),
     "daily_digest_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "每日汇总时间要是「HH:MM」形式（留空关闭）"),
+    "backup_drill_time": (r"^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$", "备份演练时间要是「HH:MM」形式（留空关闭）"),
     "auto_backup_dir": (r"^[^\x00-\x1f]+$", "备份目录不能包含换行等控制字符"),
     # F21 更多渠道
     "discord_webhook": (r"^https://[0-9A-Za-z.-]+(:[0-9]{1,5})?/api/webhooks/\S+$",
@@ -331,6 +341,24 @@ def daily_digest_time() -> tuple[int, int] | None:
     return hour, minute
 
 
+def backup_drill_time() -> tuple[int, int] | None:
+    """每日备份演练的时间（时, 分）；留空返回 None 表示单独关掉这个作业（自动备份不受影响）。
+
+    写坏了也按关闭处理，原因由 backup_drill_job.enabled() 说明——不静默、也不假装排上了。
+    """
+    raw = str(get("backup_drill_time") or "").strip()
+    if not raw:
+        return None
+    try:
+        hour, _, minute = raw.partition(":")
+        hour, minute = int(hour), int(minute)
+        if not (0 <= hour < 24 and 0 <= minute < 60):
+            return None
+    except ValueError:
+        return None
+    return hour, minute
+
+
 def daily_digest_always() -> bool:
     """五类异常都是 0 时要不要仍发一条「一切正常」（默认 False = 不打扰）。只认真正的布尔值。"""
     return get("daily_digest_always") is True
@@ -355,6 +383,8 @@ def public() -> dict:
         "daily_digest_time": (f"{digest_hour:02d}:{digest_minute:02d}"
                               if digest_hour is not None else str(get("daily_digest_time") or "")),
         "daily_digest_always": daily_digest_always(),
+        # 每日备份演练：时间留空 = 单独关闭（与自动备份互不影响）
+        "backup_drill_time": str(get("backup_drill_time") or ""),
         "auto_backup_time": str(get("auto_backup_time") or ""),
         "auto_backup_keep": _safe_int(get("auto_backup_keep"), "auto_backup_keep"),
         "auto_backup_days": _safe_int(get("auto_backup_days"), "auto_backup_days"),

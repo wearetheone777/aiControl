@@ -10,6 +10,7 @@ const JOB_LABELS = {
   cred_patrol: ['jobs_label_cred_patrol', '凭据巡视'],
   credential_watch: ['jobs_label_credential_watch', '凭据到期前瞻'],
   auto_backup: ['jobs_label_auto_backup', '定时自动备份'],
+  backup_drill: ['jobs_label_backup_drill', '备份还原演练'],
   daily_digest: ['jobs_label_daily_digest', '每日异常汇总'],
   gw_probe: ['jobs_label_gw_probe', '网关冷却测活'],
   notify_retry: ['jobs_label_notify_retry', '通知失败重发'],
@@ -23,6 +24,78 @@ const JOB_STATUS = {
 };
 
 let _jobsData = null;
+// 每日备份演练的最近几次结论（/api/backup/drill/history）。取不到就是 null：宁可不显示，也不编一个「一致」
+let _jobsDrill = null;
+// 演练状态 → 色调：一致=ok；降级通过=warn（不是失败，别标红）；不一致 / 演练失败=failed
+const DRILL_STATE_TONE = { ok: 'ok', degraded: 'warn', inconsistent: 'failed', failed: 'failed' };
+const DRILL_STATE_TEXT = { ok: '一致', degraded: '降级通过', inconsistent: '不一致', failed: '演练失败' };
+
+function drillStateInfo(item) {
+  const state = String((item || {}).state || '');
+  return {
+    state,
+    tone: DRILL_STATE_TONE[state] || 'gray',
+    text: String((item || {}).state_label || DRILL_STATE_TEXT[state] || '未知'),
+  };
+}
+
+// 作业名下面那一行：上次演练结论 + 「详情」。不把整份对账塞进表格行（1440 宽也放不下）
+function jobsDrillLineHtml() {
+  const latest = _jobsDrill && _jobsDrill.latest;
+  if (!latest) {
+    return '<div class="jobs-why"><span class="hint">还没有演练结论：作业区跑过一次后这里是「一致 / 降级通过 / 不一致」</span></div>';
+  }
+  const info = drillStateInfo(latest);
+  const tables = Number(latest.tables_total || 0);
+  const okTables = Number(latest.tables_ok || 0);
+  const when = parseDateMs(latest.started_at);
+  const tail = (when === null ? '' : ' · ' + fmtRel(when))
+    + (tables ? ' · 逐表对账 ' + okTables + '/' + tables + ' 张相符' : '')
+    + (latest.degraded ? ' · 没有 manifest，只能比行数（无法校 sha256）' : '')
+    + (Number(latest.elapsed_ms) >= 0 ? ' · ' + jobsDurationText(latest.elapsed_ms) : '');
+  return '<div class="jobs-why">' + tag(info.tone, info.text)
+    + ' <span class="hint">' + esc(String(latest.file_name || '') + tail) + '</span> '
+    + '<button class="btn sm ghost" type="button" data-act="jobs-drill-detail">详情</button></div>';
+}
+
+// 详情：最近几次结论 + 这一次的逐表对账（备份侧 / 演练库侧 / 结果）
+function jobsDrillDetailHtml() {
+  const data = _jobsDrill || {};
+  const items = data.items || [];
+  if (!items.length) return '<p class="hint">还没有演练结论。到「设置 → 自动备份」里点「立即备份」，下一次定时作业会演练最新一份。</p>';
+  const latest = items[0];
+  const info = drillStateInfo(latest);
+  const head = '<div class="row" style="gap:8px;flex-wrap:wrap">' + tag(info.tone, info.text)
+    + ' <b>' + esc(latest.file_name || '') + '</b>'
+    + (latest.degraded ? tag('warn', '降级：无 manifest') : '')
+    + '<span class="hint">' + esc(String(latest.run_date || '') + ' · 触发 ' + (latest.trigger === 'scheduled' ? '定时' : '手动')
+      + ' · 耗时 ' + jobsDurationText(latest.elapsed_ms)) + '</span></div>'
+    + '<p>' + esc(latest.message || '') + '</p>'
+    + (latest.degraded ? '<p class="hint">' + esc(latest.degrade_reason || '') + '</p>' : '');
+  const tables = (latest.detail || {}).tables || [];
+  const rows = tables.map(t => '<tr><td class="mono">' + esc(t.table) + '</td><td class="num">'
+    + esc(t.expected === null || t.expected === undefined ? '—' : String(t.expected)) + '</td><td class="num">'
+    + esc(t.actual === null || t.actual === undefined ? '—' : String(t.actual)) + '</td><td>'
+    + (t.ok ? tag('ok', '一致') : '<span class="danger-text">' + esc(t.note || '不一致') + '</span>') + '</td></tr>').join('');
+  const table = tables.length
+    ? '<div class="table-wrap"><table class="jobs-table"><thead><tr><th>表</th><th>备份侧</th><th>演练库</th><th>结果</th></tr></thead><tbody>'
+      + rows + '</tbody></table></div>'
+    : '<p class="hint">这次没有逐表对账数据（演练没跑到对账那一步）。</p>';
+  const diffs = ((latest.detail || {}).differences || []).slice(0, 10)
+    .map(x => '<li>' + esc(String(x.detail || '')) + '</li>').join('');
+  const hist = items.slice(1, 6).map(x => {
+    const i = drillStateInfo(x);
+    return '<li>' + esc(String(x.run_date || '') + ' ' + (x.file_name || '')) + ' · ' + tag(i.tone, i.text) + '</li>';
+  }).join('');
+  return head + '<h4>逐表对账</h4>' + table
+    + (diffs ? '<h4>差异清单</h4><ul>' + diffs + '</ul>' : '')
+    + (hist ? '<h4>最近几次</h4><ul>' + hist + '</ul>' : '')
+    + '<p class="hint">演练只读：不写生产库、不改备份文件，还原在一次性临时目录里做完即删；「降级通过」不算失败。</p>';
+}
+
+function showJobsDrillDetail() {
+  openModal('备份还原演练结论', jobsDrillDetailHtml(), true);
+}
 
 // 状态码 → { tone, text }：text 已经是给界面的文案（认得就翻译，认不得就「未知状态」）
 function jobsStatusInfo(status) {
@@ -145,6 +218,7 @@ function jobsRowHtml(job, threshold, nowMs) {
     ? ' <span class="chip mono">#' + esc(j.task_id) + '</span>' : '';
   return '<tr class="jobs-row' + (alert ? ' jobs-alert' : '') + '" data-id="' + esc(j.id) + '" data-kind="' + esc(j.kind) + '">'
     + '<td><div class="cell-inline"><b>' + esc(jobsLabel(j)) + '</b>' + taskChip + '</div>'
+      + (j.id === 'backup_drill' ? jobsDrillLineHtml() : '')
       + (alert ? '<div class="jobs-why">' + tag('failed', aicText('jobs_attention_tag') || '需要关注')
         + ' <span class="danger-text">' + esc(reason) + '</span></div>' : '') + '</td>'
     + '<td>' + esc(jobsScheduleText(j.schedule)) + '</td>'
@@ -164,8 +238,13 @@ function jobsTableHtml(overview, nowMs) {
 }
 
 async function pageJobs() {
-  const r = await API.jobsOverview();
+  // 两个请求一起发：演练结论只是作业表里多一行说明，取不到也不能让整页开天窗
+  const [r, drill] = await Promise.all([
+    API.jobsOverview(),
+    API.backupDrillHistory(5).catch(() => null),
+  ]);
   _jobsData = r || {};
+  _jobsDrill = (drill && drill.data) || null;
   const s = _jobsData.summary || {};
   const chip = (label, code, value) => '<span class="chip">' + esc(aicText(code) || label) + ' <b>'
     + esc(fmtInt(value, unknownText())) + '</b></span>';

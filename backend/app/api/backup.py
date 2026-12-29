@@ -102,7 +102,9 @@ def auto_backups(request, body: dict):
                                  "keep": current["keep"], "days": current["days"],
                                  "max_mb": current["max_mb"],
                                  "dir": str(current["folder"]),
-                                 "time": st.get("auto_backup_time") or ""}}
+                                 "time": st.get("auto_backup_time") or "",
+                                 # 每天演练时间（留空 = 单独关掉演练作业，自动备份不受影响）
+                                 "drill_time": st.get("backup_drill_time") or ""}}
 
 
 @endpoint("/api/backup/drill", methods=("GET", "POST"), admin=True)
@@ -128,6 +130,25 @@ def drill_backup(request, body: dict):
         raise _error(e) from None
     report["markdown"] = backup_drill.render_markdown(report)
     return {"ok": True, "message": report["message"], "data": report}
+
+
+@endpoint("/api/backup/drill/history", methods=("GET",), admin=True)
+def drill_history(request, body: dict):
+    """每日自动演练的最近几次结论（作业区「上次结论 + 逐表对账」的数据源）。
+
+    GET /api/backup/drill/history?limit=10
+
+    只读台账：结论 / 状态（ok 一致、degraded 降级通过、inconsistent 不一致、failed 演练失败）、
+    耗时、逐表对账摘要。与 /api/backup/drill 的分工：那个是「现在就跑一次」，这个是「定时跑过的结论」。
+    降级通过（没有 manifest 只能比行数）在 state 里体现，不冒充失败。
+    """
+    from ..services import backup_drill_job
+    raw = (request.query_params.get("limit") or "10").strip()
+    try:
+        limit = int(raw)
+    except ValueError:
+        raise ApiError(422, "limit 要是数字") from None
+    return {"ok": True, "data": backup_drill_job.history(limit)}
 
 
 @endpoint("/api/backup/auto/restore", methods=("POST",), admin=True)

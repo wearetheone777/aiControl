@@ -29,7 +29,7 @@ OWNED_TABLES = frozenset((
     "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples", "action_records",
     "tasks", "task_runs", "lottery_records", "notifications", "settings", "custom_platforms",
     "gateway_keys", "gateway_usage", "account_profiles", "proxies", "qwen_task_records", "gateway_model_rules",
-    "xhx_task_records", "qoder_rotations", "cred_alerts",
+    "xhx_task_records", "qoder_rotations", "cred_alerts", "backup_drill_runs",
 ))
 
 
@@ -75,7 +75,7 @@ def _scope_active() -> bool:
 # 业务表，清空顺序为子表在前（settings 是面板保存的配置，测试间同样要清）
 # P11：认证三张表放在最前（无外键依赖），其余业务表都带 owner_id（默认 0 = single 模式的唯一归属）
 TABLES = ("audit_logs", "sessions", "users",
-          "account_profiles", "gateway_model_rules", "gateway_usage", "gateway_keys", "cred_alerts", "notifications", "lottery_records", "lotteries",
+          "account_profiles", "gateway_model_rules", "gateway_usage", "gateway_keys", "cred_alerts", "backup_drill_runs", "notifications", "lottery_records", "lotteries",
           "xhx_task_records", "qwen_task_records", "qoder_rotations", "action_records", "point_expiries", "balance_samples", "balance_snapshots", "point_ledgers", "task_runs",
           "checkin_records", "tasks", "accounts", "proxies", "custom_platforms", "settings")
 
@@ -315,6 +315,37 @@ CREATE TABLE IF NOT EXISTS cred_alerts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_cred_alerts_key ON cred_alerts(owner_id, account_id, kind, event_date);
 CREATE INDEX IF NOT EXISTS ix_cred_alerts_read ON cred_alerts(read_at);
+-- 每日备份还原演练的结论台账（2026-12-29）：结论要落库、要能按「最近 N 次」查、要能看出降级。
+-- 为什么不复用 task_runs：那是用户任务的执行记录（有 tasks 外键、按用户的任务清单展示）；
+-- 演练是设备级常驻作业，没有任务行，塞进 task_runs 会凭空造一个假任务。
+-- 为什么不复用进程内的 job_overview 账本：那个不落库，重启就从「从未运行」重来，
+-- 而「上次演练是不是一致」恰恰是重启后最需要看的东西。
+-- state 与 conclusion 分开：conclusion 是演练本身的结论（ok / inconsistent / error），
+-- state 是给界面看的四态口径（ok / degraded / inconsistent / failed）——degraded 是「降级但通过」，
+-- 没有 manifest 只能比行数时就是这个状态，它不是失败。
+CREATE TABLE IF NOT EXISTS backup_drill_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    trigger TEXT NOT NULL DEFAULT 'scheduled',
+    run_date TEXT NOT NULL,
+    started_at DATETIME,
+    finished_at DATETIME,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    file_name TEXT NOT NULL DEFAULT '',
+    file_size INTEGER NOT NULL DEFAULT 0,
+    file_kind TEXT NOT NULL DEFAULT '',
+    encryption TEXT NOT NULL DEFAULT '',
+    conclusion TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT '',
+    degraded INTEGER NOT NULL DEFAULT 0,
+    degrade_reason TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    tables_total INTEGER NOT NULL DEFAULT 0,
+    tables_ok INTEGER NOT NULL DEFAULT 0,
+    differences INTEGER NOT NULL DEFAULT 0,
+    detail_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS ix_backup_drill_runs_at ON backup_drill_runs(started_at);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT NOT NULL,
     value TEXT NOT NULL,
