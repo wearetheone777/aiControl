@@ -379,6 +379,12 @@ const ACT = {
   'health-sort': el => { healthSetSort(el.dataset.arg); return render('health'); },
   'health-refresh': () => { hlthRefresh(); return render('health'); },
   'health-open': el => healthOpen(el.dataset.id),
+  // 账号健康页的凭据健康周报：点开才取数（折起来不白打一次）/ 切本周与上周 / 刷新 / 复制 Markdown / 收起
+  'weekly-open': () => { weeklyOpen(true); return render('health'); },
+  'weekly-close': () => { weeklyOpen(false); return render('health'); },
+  'weekly-week': el => { weeklySetWeek(el.dataset.arg); return render('health'); },
+  'weekly-refresh': el => withLoading(el, async () => { weeklyRefresh(); await render('health'); }),
+  'weekly-copy': el => withLoading(el, () => weeklyCopyMarkdown()),
   // 体检报告：切窗口（窗口变了就重新聚合）/ 切视图（用同一份结果，不重取）/ 重新体检 / 复制 Markdown
   'rpt-days': el => { rptSetDays(el.dataset.arg); return render(current); },
   'rpt-view': el => { rptSetView(el.dataset.arg); return render(current); },

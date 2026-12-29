@@ -203,6 +203,320 @@ function hlthChipsHtml(data) {
     + chip('hlth_balance_unknown', '余额未知', s.unknown_balance);
 }
 
+// ---------------------------------------------------------------- 凭据健康周报（2026-12-29）
+// GET /api/credentials/weekly?week=this|last —— 与 python -m app.tools.weekly_credential 同一份结论：
+// 四块（本周 vs 上周 / 已修复 / 仍在使用中的即将到期 / 最需处理前 3 条）+ 未知单列 + Markdown（中英各一份）。
+// 口径：
+//   · 折起来不取数（不给服务白打一次），点开「查看周报」才取；切本周 / 上周带参数重新取，不在本地重算；
+//   · 无事件写「本周无相关事件」，不印 0（后端 blocks.compare.<项>.known=false 就是这个意思）；
+//     真为 0（上周 2 个、本周 0 个）照实写 0；
+//   · 未知 / 判不了单列，既不并入失效也不算修复；
+//   · 英文界面用后端那一份英文 Markdown 与英文标签（账号别名 / 平台名是数据，走 platform_name_en）。
+const WK_WEEKS = ['this', 'last'];
+const WK_CACHE_MS = 60000;
+let _wkWeek = 'this';
+let _wkOpen = false;
+let _wkCache = { at: 0, key: '', data: null };
+
+// 周报这一块的文案：中文在 i18n.js 的 TEXT 表里，英文由 I18N.t 的字典在**拼 HTML 时**就翻好
+// （不靠 DOM observer 事后翻：英文界面下这一块的第一帧就不该出现中文）
+function weeklyLang() {
+  return (typeof window !== 'undefined' && window.I18N && I18N.lang === 'en') ? 'en' : 'zh';
+}
+
+function wkText(code, fallback) {
+  const zh = aicText(code) || fallback;
+  if (weeklyLang() !== 'en') return zh;
+  const t = window.I18N && I18N.t;
+  return t ? t(zh) : zh;
+}
+
+function weeklyWeekKey(week) {
+  const key = String(week || '').trim().toLowerCase();
+  return WK_WEEKS.indexOf(key) >= 0 ? key : 'this';
+}
+
+// app.js 的动作表用这几个入口（不放中文、不做判断）
+function weeklyOpen(open) { _wkOpen = !!open; return _wkOpen; }
+function weeklyRefresh() { _wkCache = { at: 0, key: '', data: null }; }
+function weeklySetWeek(week) {
+  _wkWeek = weeklyWeekKey(week);
+  weeklyRefresh();
+  _wkOpen = true;
+  return _wkWeek;
+}
+
+async function weeklyLoad(force) {
+  if (!force && _wkCache.data && _wkCache.key === _wkWeek && Date.now() - _wkCache.at < WK_CACHE_MS) {
+    return _wkCache.data;
+  }
+  const data = await API.credentialWeekly({ week: _wkWeek });
+  _wkCache = { at: Date.now(), key: _wkWeek, data };
+  return data;
+}
+
+function weeklyCurrentMarkdown() {
+  const data = _wkCache.data;
+  if (!data) return '';
+  return weeklyLang() === 'en' ? (data.markdown_en || data.markdown || '') : (data.markdown || '');
+}
+
+async function weeklyCopyMarkdown() {
+  const box = typeof document !== 'undefined' ? document.querySelector('[data-role="weekly-markdown"]') : null;
+  const text = (box && typeof box.value === 'string' && box.value) || weeklyCurrentMarkdown();
+  if (!text) return false;
+  if (box && typeof box.focus === 'function') box.focus();
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch (err) {
+    ok = false;
+  }
+  toast(ok ? (aicText('rpt_copy_ok') || '已复制 Markdown，可以直接粘贴')
+    : (aicText('rpt_copy_failed') || '浏览器不允许复制，请在文本框里手动全选复制'), ok ? 'ok' : 'err');
+  return ok;
+}
+
+function weeklyStamp(value) {
+  const raw = String(value || '');
+  return raw ? raw.slice(0, 16).replace('T', ' ') : '';
+}
+
+function weeklyDay(value) {
+  const raw = String(value || '');
+  return raw.length >= 10 ? raw.slice(5, 10) : raw;
+}
+
+function weeklyDelta(value) {
+  const n = Number(value) || 0;
+  return n > 0 ? '+' + n : String(n);
+}
+
+function weeklyHours(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? String(Math.round(n * 10) / 10) : unknownText();
+}
+
+// 「别名（平台）」：括号两种语言不同；账号别名与平台名是数据，原样显示（不翻译）
+function weeklyWho(item) {
+  const alias = esc(String((item && item.alias) || ''));
+  const name = esc(String((item && (weeklyLang() === 'en' ? item.platform_name_en : item.platform_name)) || ''));
+  if (!name) return alias;
+  return weeklyLang() === 'en' ? alias + ' (' + name + ')' : alias + '\uff08' + name + '\uff09';
+}
+
+function weeklyCell(list, en) {
+  const picked = (en ? list.v : list.e) || [];
+  return esc(picked.join(weeklyLang() === 'en' ? ', ' : '、'));
+}
+
+function weeklyFoldedHtml() {
+  return '<div class="card wk-card" data-role="weekly-card">'
+    + '<div class="card-h"><span class="card-title">' + Icon('alert', 15)
+    + esc(wkText('wk_title', '凭据健康周报')) + '</span>'
+    + '<span class="card-hint">' + esc(wkText('wk_sub',
+      '这一周凭据在变好还是变差：本周与上周对比、已修复、仍在使用中的即将到期、最需处理前 3 条')) + '</span>'
+    + '<span class="card-h-actions"><button class="btn sm" type="button" data-act="weekly-open">'
+    + Icon('file', 13) + esc(wkText('wk_open', '查看周报')) + '</button></span></div></div>';
+}
+
+function weeklyFailedHtml(err) {
+  const reason = String((err && err.message) || err || '');
+  return '<div class="card wk-card" data-role="weekly-card"><div class="card-h"><span class="card-title">'
+    + Icon('alert', 15) + esc(wkText('wk_title', '凭据健康周报')) + '</span></div><div class="card-b">'
+    + emptyBlock((aicText('wk_load_failed') || '周报生成失败') + '：' + reason, 'alert')
+    + retryBlock('weekly-refresh') + '</div></div>';
+}
+
+function weeklyWeeksHtml() {
+  return '<span class="wk-weeks">' + WK_WEEKS.map(function (week) {
+    const on = week === _wkWeek;
+    const label = week === 'this' ? wkText('wk_this', '本周') : wkText('wk_last', '上周');
+    return '<button class="btn sm' + (on ? ' active' : '') + '" type="button" data-act="weekly-week" data-arg="'
+      + week + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
+  }).join('') + '</span>';
+}
+
+//: 三项对比：[后端 key, 词条 code, 中文兜底]
+const WK_METRICS = [
+  ['dead', 'wk_metric_dead', '新增到期 / 失效'],
+  ['expiring', 'wk_metric_expiring', '新增即将到期'],
+  ['renew_failed', 'wk_metric_renew', '新增续期失败'],
+];
+
+function weeklyCompareHtml(blocks) {
+  const compare = (blocks && blocks.compare) || {};
+  const rows = WK_METRICS.map(function (pair) {
+    const item = compare[pair[0]] || {};
+    // known=false = 本周和上周都没有数据：写「本周无相关事件」，不写 0
+    const cells = item.known
+      ? '<td class="num">' + esc(String(Number(item.this) || 0)) + '</td>'
+        + '<td class="num">' + esc(String(Number(item.last) || 0)) + '</td>'
+        + '<td class="num">' + esc(weeklyDelta(item.delta)) + '</td>'
+      : '<td class="hint" colspan="3">' + esc(wkText('wk_no_events', '本周无相关事件')) + '</td>';
+    return '<tr data-role="weekly-compare-row" data-key="' + pair[0] + '"><th>'
+      + esc(wkText(pair[1], pair[2])) + '</th>' + cells + '</tr>';
+  }).join('');
+  return '<div class="table-wrap"><table class="wk-table"><thead><tr><th>'
+    + esc(wkText('wk_col_metric', '指标')) + '</th><th>' + esc(wkText('wk_this', '本周')) + '</th><th>'
+    + esc(wkText('wk_last', '上周')) + '</th><th>' + esc(wkText('wk_col_delta', '变化')) + '</th>'
+    + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+
+function weeklyEmptyHtml(code, fallback) {
+  return '<p class="hint">' + esc(wkText(code, fallback)) + '</p>';
+}
+
+function weeklyFixedHtml(blocks) {
+  const rows = (blocks && blocks.fixed) || [];
+  if (!rows.length) return weeklyEmptyHtml('wk_empty_fixed', '本周没有从告警状态恢复的账号');
+  const body = rows.map(function (item) {
+    return '<tr data-role="weekly-fixed-item" data-id="' + esc(String(item.account_id)) + '">'
+      + '<td>' + weeklyWho(item) + '</td>'
+      + '<td>' + esc(weeklyDay(item.last_alert_date)) + '</td>'
+      + '<td>' + esc(weeklyDay(item.recovered_from)) + ' ~ ' + esc(weeklyDay(item.recovered_to)) + '</td>'
+      + '<td>' + weeklyCell({ v: item.kind_labels, e: item.kind_labels_en }) + '</td></tr>';
+  }).join('');
+  return '<div class="table-wrap"><table class="wk-table"><thead><tr><th>'
+    + esc(wkText('wk_col_account', '账号 / 平台')) + '</th><th>' + esc(wkText('wk_col_last_alert', '上次异常'))
+    + '</th><th>' + esc(wkText('wk_col_recovered', '恢复于')) + '</th><th>'
+    + esc(wkText('wk_col_kind', '类型')) + '</th></tr></thead><tbody>' + body + '</tbody></table></div>';
+}
+
+function weeklyUpcomingHtml(blocks) {
+  const rows = (blocks && blocks.upcoming) || [];
+  if (!rows.length) return weeklyEmptyHtml('wk_empty_upcoming', '这个窗口内没有即将到期的凭据');
+  const en = weeklyLang() === 'en';
+  const body = rows.map(function (item) {
+    return '<tr data-role="weekly-upcoming-item" data-id="' + esc(String(item.account_id)) + '">'
+      + '<td>' + weeklyWho(item) + '</td>'
+      + '<td>' + esc(weeklyStamp(item.expire_at)) + '</td>'
+      + '<td class="num">' + esc(weeklyHours(item.expires_in_hours)) + '</td>'
+      + '<td>' + esc(String((en ? item.action_label_en : item.action_label) || '')) + '</td></tr>';
+  }).join('');
+  return '<div class="table-wrap"><table class="wk-table"><thead><tr><th>'
+    + esc(wkText('wk_col_account', '账号 / 平台')) + '</th><th>' + esc(wkText('wk_col_expire', '到期'))
+    + '</th><th>' + esc(wkText('wk_col_hours', '剩余小时')) + '</th><th>'
+    + esc(wkText('wk_col_action', '建议')) + '</th></tr></thead><tbody>' + body + '</tbody></table></div>';
+}
+
+function weeklyTopHtml(blocks) {
+  const rows = (blocks && blocks.top) || [];
+  if (!rows.length) return weeklyEmptyHtml('wk_empty_top', '现在没有需要人工处理的凭据事件');
+  const en = weeklyLang() === 'en';
+  const body = rows.map(function (item) {
+    return '<tr data-role="weekly-top-item" data-id="' + esc(String(item.account_id)) + '">'
+      + '<td>' + weeklyWho(item) + '</td>'
+      + '<td>' + esc(String((en ? item.kind_label_en : item.kind_label) || item.kind || '')) + '</td>'
+      + '<td>' + esc(String((en ? item.reason_en : item.reason) || '')) + '</td>'
+      + '<td>' + esc(String((en ? item.action_label_en : item.action_label) || '')) + '</td></tr>';
+  }).join('');
+  return '<div class="table-wrap"><table class="wk-table"><thead><tr><th>'
+    + esc(wkText('wk_col_account', '账号 / 平台')) + '</th><th>' + esc(wkText('wk_col_state', '状态'))
+    + '</th><th>' + esc(wkText('wk_col_reason', '原因')) + '</th><th>'
+    + esc(wkText('wk_col_action', '建议')) + '</th></tr></thead><tbody>' + body + '</tbody></table></div>';
+}
+
+function weeklyUnknownHtml(blocks) {
+  const unknown = (blocks && blocks.unknown) || {};
+  const groups = [
+    ['expiry_unknown', 'wk_unknown_expiry', '到期时间判不出来（仍在使用中）'],
+    ['expired_unknown', 'wk_unknown_expired', '已失效但到期时刻也不知道'],
+    ['liveness_unknown', 'wk_unknown_liveness', '活性判不了'],
+  ].filter(function (group) { return (unknown[group[0]] || []).length; });
+  if (!groups.length) return weeklyEmptyHtml('wk_empty_unknown', '没有未知项');
+  const en = weeklyLang() === 'en';
+  const colon = en ? ': ' : '\uff1a';
+  const sep = en ? ', ' : '\u3001';
+  const items = groups.map(function (group) {
+    const names = (unknown[group[0]] || []).map(function (item) {
+      const alias = esc(String(item.alias || ''));
+      const platform = esc(String((en ? item.platform_name_en : item.platform_name) || ''));
+      return platform ? (en ? alias + ' (' + platform + ')' : alias + '\uff08' + platform + '\uff09') : alias;
+    }).join(sep);
+    return '<li>' + esc(wkText(group[1], group[2])) + colon + names + '</li>';
+  }).join('');
+  return '<ul class="wk-unknown">' + items + '</ul>';
+}
+
+function weeklyStatsHtml(snapshot) {
+  const snap = snapshot || {};
+  if (!Number(snap.total)) return weeklyEmptyHtml('wk_empty_snapshot', '库里还没有账号：先添加账号，周报才有可比的数');
+  const items = [
+    ['wk_stat_total', '在册账号', snap.total],
+    ['wk_stat_ok', '正常', snap.ok],
+    ['wk_stat_expiring', '即将到期', snap.expiring_soon],
+    ['wk_stat_expired', '已失效', snap.expired],
+    ['wk_stat_unread', '未读告警', snap.unread_alerts],
+  ];
+  return '<div class="wk-stats">' + items.map(function (item) {
+    return '<span class="wk-stat"><b>' + esc(String(Number(item[2]) || 0)) + '</b><small>'
+      + esc(wkText(item[0], item[1])) + '</small></span>';
+  }).join('') + '</div>';
+}
+
+function weeklyCardHtml(data) {
+  const blocks = (data && data.blocks) || {};
+  const en = weeklyLang() === 'en';
+  const headline = String((en ? data.headline_en : data.headline) || data.headline || '');
+  const markdown = en ? (data.markdown_en || data.markdown || '') : (data.markdown || '');
+  const win = (data && data.window) || {};
+  const windowText = [weeklyDay(win.start), weeklyDay(win.end)].filter(Boolean).join(' ~ ');
+  const note = _wkWeek === 'last'
+    ? '<span class="hint" data-role="weekly-last-note">'
+      + esc(wkText('wk_note_last', '上周视图：以上周日为「现在」重算，与命令行 --at 同一口径；标题里的「今天」就是上周日'))
+      + '</span>'
+    : '';
+  return '<div class="card wk-card" data-role="weekly-card" data-week="' + esc(String((data && data.week) || _wkWeek)) + '">'
+    + '<div class="card-h"><span class="card-title">' + Icon('alert', 15)
+    + esc(wkText('wk_title', '凭据健康周报')) + '</span>'
+    + '<span class="card-hint">' + esc(wkText('wk_sub',
+      '这一周凭据在变好还是变差：本周与上周对比、已修复、仍在使用中的即将到期、最需处理前 3 条')) + '</span>'
+    + '<span class="card-h-actions">' + weeklyWeeksHtml()
+    + '<button class="btn sm" type="button" data-act="weekly-refresh">' + Icon('refresh', 13)
+    + esc(wkText('wk_refresh', '刷新')) + '</button>'
+    + '<button class="btn sm" type="button" data-act="weekly-copy">' + Icon('copy', 13)
+    + esc(wkText('wk_copy', '复制 Markdown')) + '</button>'
+    + '<button class="btn sm" type="button" data-act="weekly-close">' + esc(wkText('wk_close', '收起'))
+    + '</button></span></div>'
+    + '<div class="card-b">'
+    + '<div class="wk-head"><b class="wk-headline" data-role="weekly-headline">' + esc(headline) + '</b>'
+    + (windowText ? '<span class="hint" data-role="weekly-window">' + esc(windowText) + '</span>' : '')
+    + note + '</div>'
+    + weeklyStatsHtml(blocks.snapshot)
+    + '<div class="wk-block" data-role="weekly-block" data-key="compare"><h4>'
+    + esc(wkText('wk_sec_compare', '本周 vs 上周')) + '</h4>' + weeklyCompareHtml(blocks) + '</div>'
+    + '<div class="wk-block" data-role="weekly-block" data-key="fixed"><h4>'
+    + esc(wkText('wk_sec_fixed', '已修复（本周内从告警恢复、此刻正常）')) + '</h4>' + weeklyFixedHtml(blocks) + '</div>'
+    + '<div class="wk-block" data-role="weekly-block" data-key="upcoming"><h4>'
+    + esc(wkText('wk_sec_upcoming', '仍在使用中的即将到期')) + '</h4>' + weeklyUpcomingHtml(blocks) + '</div>'
+    + '<div class="wk-block" data-role="weekly-block" data-key="top"><h4>'
+    + esc(wkText('wk_sec_top', '最需处理前 3 条')) + '</h4>' + weeklyTopHtml(blocks) + '</div>'
+    + '<div class="wk-block" data-role="weekly-unknown"><h4>'
+    + esc(wkText('wk_sec_unknown', '未知 / 判不了（不并入失效与修复）')) + '</h4>' + weeklyUnknownHtml(blocks) + '</div>'
+    + '<details class="wk-raw"><summary>' + esc(wkText('wk_raw', '原始 Markdown')) + '</summary>'
+    + '<textarea class="wk-md" data-role="weekly-markdown" readonly spellcheck="false" aria-label="'
+    + esc(wkText('wk_raw', '原始 Markdown')) + '">' + esc(markdown) + '</textarea>'
+    + '<div class="wk-raw-foot"><span class="hint">'
+    + esc(wkText('wk_markdown_hint', '与命令行 python -m app.tools.weekly_credential 同一份文本，原样可粘贴'))
+    + '</span><button class="btn sm" type="button" data-act="weekly-copy">' + Icon('copy', 13)
+    + esc(wkText('wk_copy', '复制 Markdown')) + '</button></div></details>'
+    + '</div></div>';
+}
+
+// 折叠时不取数；点开「查看周报」之后才取（失败给原因 + 重试，不把 500 甩给用户）
+async function weeklySectionHtml() {
+  if (!_wkOpen) return weeklyFoldedHtml();
+  try {
+    return weeklyCardHtml(await weeklyLoad());
+  } catch (err) {
+    return weeklyFailedHtml(err);
+  }
+}
+
 // 数据加载：10 秒缓存（切排序 / 刷新才会重取），缓存按 sort 分键，切回原排序不会拿错数据
 async function hlthLoad(force) {
   const sort = hlthSortKey(_hlthSort);
@@ -265,7 +579,8 @@ async function pageHealth() {
       + '<tbody>' + hlthTableHtml(data, now) + '</tbody></table></div>'
       + '<p class="hint">' + esc(aicText('hlth_hint')
         || '凭据状态与账号详情页同一套词；成功率按签到记录算，没有记录就是未知，不按 0% 计；点一行去账号详情。') + '</p>'
-      + '</div></div>',
+      + '</div></div>'
+      + await weeklySectionHtml(),
     after() {},
   };
 }

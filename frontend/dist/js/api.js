@@ -210,6 +210,9 @@ const API = {
   // 一键诊断（只读）：与 python -m app.tools.doctor 同一份结论——markdown 是 CLI 打印的那份文本，
   // report 是 CLI --json 打印的那个结构；页面不算任何一项数字
   diagnosticsOverview: (params = {}) => API.get('/api/diagnostics/overview' + csvQuery(params)),
+  // 凭据健康周报（只读聚合，2026-12-29）：与 python -m app.tools.weekly_credential 同一份 Markdown，
+  // week=this|last；返回 Markdown（中英各一份）+ 四块结构化数据（本周 vs 上周 / 已修复 / 即将到期 / Top3）
+  credentialWeekly: (params = {}) => API.get('/api/credentials/weekly' + csvQuery(params)),
   // 把 WorkBuddy 逐包「平台奖励积分」的精确到期时刻 + 来源标签同步进 point_expiries
   expirySync: accountId => API.post('/api/credits/expiry-sync' + csvQuery({ account_id: accountId })),
   // 余额趋势：accountId 传空是全部账号合计，days 是 7 / 14 / 30
