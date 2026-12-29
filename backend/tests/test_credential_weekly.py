@@ -224,7 +224,8 @@ def test_weekly_external_sessions_line_and_english_has_no_cjk():
     """外部会话账号在周报里占一句：数量 + 名单 + 迁移入口；英文零 CJK；没有时不占位。"""
     from app.services import report_text
 
-    add("WorkBuddy-32", platform="workbuddy", cred={"accessToken": "t", "authFile": "C:/client/auth.json"})
+    # 平台用「显示名带中文」的那个（办公小浣熊）：英文侧要换成 Office Raccoon，不能露中文
+    add("Raccoon-41", platform="xiaohuanxiong", cred={"accessToken": "t", "authFile": "C:/client/auth.json"})
     add("Local-1", platform="loomy", cred=cred_expiring(200))
     report = credential_weekly.collect(now=NOW)
     assert report["external"]["count"] == 1
@@ -232,11 +233,13 @@ def test_weekly_external_sessions_line_and_english_has_no_cjk():
 
     zh = credential_weekly.render(report, "zh")
     assert "外部会话 1 个" in zh
-    assert "WorkBuddy-32" in zh                     # 名单：能一眼看出该迁移哪个
+    assert "Raccoon-41" in zh                        # 名单：能一眼看出该迁移哪个
+    assert "办公小浣熊" in zh                        # 平台写显示名，不写 key
     assert "迁移到本项目登录" in zh
 
     en = credential_weekly.render(report, "en")
     assert "read-only sessions imported from a client" in en
+    assert "Office Raccoon" in en                    # 平台名换成英文译名
     assert "Migrate to a sign-in of this project" in en
     assert not report_text.has_cjk(en), en
 

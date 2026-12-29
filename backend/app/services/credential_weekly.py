@@ -640,9 +640,13 @@ def render(report: dict | None = None, lang: str = "zh") -> str:
     external = report.get("external") or {}
     ext_count = int(external.get("count") or 0)
     if ext_count:                                   # 没有 external 账号时整行不出现，不写「0 个」
+        # 名单里给平台**显示名**（不是平台 key）：英文侧才能按 report_text.platform_en 换成译名
+        briefs = [{"alias": str(a.get("alias") or ""),
+                   "platform": str(a.get("platform_name") or a.get("platform") or "")}
+                  for a in (external.get("accounts") or [])]
         add("weekly.external", n=ext_count,
             account_plural=report_text.plural(ext_count, "account", "accounts"),
-            names=_names(external.get("accounts") or [], english=lang == "en"))
+            names=_names(briefs, english=lang == "en"))
 
     lines.append("")
     add("weekly.footnote", grace=GRACE_DAYS)
