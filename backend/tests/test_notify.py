@@ -682,14 +682,16 @@ def test_report_job_follows_settings(client):
     def jobs():
         return {j["id"]: j["next_run"] for j in client.get("/api/tasks/jobs/now").json()["jobs"]}
     # F16 起还有常驻的凭据巡视作业，另有每日凭据到期前瞻作业；P15 起默认还有每日自动备份作业；
-    # 后来还有每日异常汇总作业（它只受 daily_digest_time 管，见 test_daily_digest）。这里只关心日报作业跟着设置走
-    assert list(jobs()) == ["auto_backup", "cred_patrol", "credential_watch", "daily_digest", "report"] \
+    # 后来还有每日异常汇总作业（它只受 daily_digest_time 管，见 test_daily_digest），
+    # 以及每日备份还原演练作业（03:45，紧随自动备份；由 backup_drill_time 单独开关，见 test_backup_drill_daily）。
+    # 这里只关心日报作业跟着设置走
+    assert list(jobs()) == ["auto_backup", "backup_drill", "cred_patrol", "credential_watch", "daily_digest", "report"] \
         and "T21:30:00" in jobs()["report"]
     assert client.put("/api/notify/config", json={"daily_report_time": "9:5"}).json()["daily_report_time"] == "09:05"
     assert "T09:05:00" in jobs()["report"]
     client.put("/api/notify/config", json={"notify_events": ["expire"]})
-    # 日报作业撤了；巡视、到期前瞻、自动备份与每日异常汇总都还在（汇总不受 notify_events 管）
-    assert list(jobs()) == ["auto_backup", "cred_patrol", "credential_watch", "daily_digest"]
+    # 日报作业撤了；巡视、到期前瞻、自动备份、每日异常汇总与备份演练都还在（后两者不受 notify_events 管）
+    assert list(jobs()) == ["auto_backup", "backup_drill", "cred_patrol", "credential_watch", "daily_digest"]
 
 
 def test_old_expire_fields_are_kept_in_expire_check_response(client, hook):
