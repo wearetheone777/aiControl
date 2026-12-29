@@ -818,6 +818,8 @@ window.AIC_I18N_EN = {
     "按分组筛选": "Filter by group",
     "按标签筛选": "Filter by tag",
     "按版本筛选": "Filter by edition",
+    "按通道筛选": "Filter by channel",
+    "自动签到": "Auto check-in",
     "账号列表视图": "Account list view",
     "点击后的窗口截图": "Screenshot of the window after clicking",
     "签到时的界面截图": "Screenshot of the UI at check-in time",

@@ -188,12 +188,15 @@ let _acctFilter = 'all';
 let _acctGroup = '';          // 按分组筛选：'' 全部；'__none__' 未分组；其余是分组名
 let _acctTag = '';            // 按标签筛选：'' 全部；其余是标签名
 let _acctEdition = '';        // F05 补：按版本（国内 / 国际）筛选：'' 全部；'cn' / 'intl'
+// 通道筛选：'' 全部；'src:local' / 'src:external' 按 /api/accounts/credential-expiry 的 session_source，
+// 'auto' 与其余签到通道 key 按 accounts.channel（后端 channel_service 的白名单）。两类维度分开前缀，一眼分清。
+let _acctChannelFilter = '';
 let _acctSel = new Set();     // 多选：当前勾选的账号 id
 // F67 账号列表视图：table 表格 / cards 卡片；偏好记在 localStorage
 let _acctView = 'table';
 try { _acctView = localStorage.getItem('aic_acct_view') === 'cards' ? 'cards' : 'table'; } catch (e) {}
 
-function accountMatches(a, q, filter, group, tag, edition) {
+function accountMatches(a, q, filter, group, tag, edition, channelFilter, credMap) {
   if (filter && filter !== 'all') {
     if (filter === 'expired' || filter === 'restricted') { if (a.status !== filter) return false; }
     else if (filter === 'disabled') { if (a.status === 'active' || a.status === 'expired' || a.status === 'restricted') return false; }
@@ -207,6 +210,15 @@ function accountMatches(a, q, filter, group, tag, edition) {
   }
   if (tag && !((a.tags || []).includes(tag))) return false;
   if (edition && (a.edition || 'cn') !== edition) return false;
+  // 通道下拉与搜索 / 标签 / 版本 / 状态 chip 同时生效（AND）。'src:' 走凭据来源，其余走账号签到通道（'' = 自动）
+  if (channelFilter) {
+    if (channelFilter.startsWith('src:')) {
+      const cw = credMap && credMap.get(Number(a.id));
+      if (!cw || (cw.session_source || '') !== channelFilter.slice(4)) return false;
+    } else if (channelFilter === 'auto') {
+      if (a.channel || '') return false;
+    } else if ((a.channel || '') !== channelFilter) return false;
+  }
   const text = (q || '').trim().toLowerCase();
   if (!text) return true;
   return [a.alias, a.platform, a.platform_name, a.status, a.group_name, ...(a.tags || [])]
@@ -371,7 +383,7 @@ async function pageAccounts() {
   // 清理已经不存在的勾选（账号被删 / 换页后）
   const alive = new Set(accts.map(a => a.id));
   [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
-  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter, _acctGroup, _acctTag, _acctEdition));
+  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter, _acctGroup, _acctTag, _acctEdition, _acctChannelFilter, credMap));
   // 表格行与卡片视图共用同一份「账号显示要素」，免得两处口径不一致
   const acctBits = a => {
     let status;
@@ -448,11 +460,22 @@ async function pageAccounts() {
   // F05 补：按版本筛选（账号的版本从凭据里的 edition / 国际站域名读出来）
   const editionSel = `<select id="acct-edition-filter" data-change="acct-edition" aria-label="按版本筛选"><option value="">全部版本</option>
     <option value="cn"${_acctEdition === 'cn' ? ' selected' : ''}>国内版</option><option value="intl"${_acctEdition === 'intl' ? ' selected' : ''}>国际版</option></select>`;
-  const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag || _acctEdition;
+  // 通道下拉：分组列出「凭据来源」（与凭据列同一口径，来自 /api/accounts/credential-expiry）与
+  // 「签到通道」（accounts.channel 的实际取值 + 后端白名单；空串 = 自动签到）。
+  // 选项标签一律走 i18n-en.js，英文界面不出现 CJK。
+  const channelLabels = [['src:local', '本项目登录'], ['src:external', '外部会话（只读）'],
+    ['auto', '自动签到'], ['http', 'HTTP'], ['rpc', 'RPC'], ['cdp', 'CDP'], ['gui', 'GUI']];
+  const channelOpt = ([key, label]) => `<option value="${esc(key)}"${_acctChannelFilter === key ? ' selected' : ''}>${esc(aicText(label) || label)}</option>`;
+  const channelSel = `<select id="acct-channel-filter" data-change="acct-channel" aria-label="按通道筛选">
+    <option value=""${_acctChannelFilter === '' ? ' selected' : ''}>${esc(aicText('全部通道') || '全部通道')}</option>
+    <optgroup label="${esc(aicText('凭据来源') || '凭据来源')}">${channelLabels.slice(0, 2).map(channelOpt).join('')}</optgroup>
+    <optgroup label="${esc(aicText('签到通道') || '签到通道')}">${channelLabels.slice(2).map(channelOpt).join('')}</optgroup>
+  </select>`;
+  const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag || _acctEdition || _acctChannelFilter;
   const filterBar = `<div class="account-filter">
       <input id="acct-search" type="search" placeholder="搜索账号 / 平台 / 标签…" value="${esc(_acctQuery)}" data-change="acct-search" aria-label="搜索账号">
       ${groupsErr ? `<span class="hint">${Icon('alert', 13)} 分组 / 标签读取失败：${esc(groupsErr)} <button class="chip chip-btn" type="button" data-act="retry-page">重试</button></span>` : ''}
-      ${groupsList.length ? groupSel : ''}${tagSel}${editionSel}
+      ${groupsList.length ? groupSel : ''}${tagSel}${editionSel}${channelSel}
       ${filters.map(([k, label]) => `<button class="chip chip-btn${_acctFilter === k ? ' active' : ''}" type="button" data-act="filter-accounts" data-arg="${k}">${label}</button>`).join('')}
       ${filtering ? `<button class="btn sm ghost" data-act="clear-account-filter">清除</button>` : ''}
     </div>`;
