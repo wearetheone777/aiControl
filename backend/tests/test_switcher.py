@@ -934,6 +934,7 @@ def test_auto_ensure_slot_synthesizes_trae_snapshot_from_credential(env):
     assert identity.probe(spec).uid == "3675042082466132"                 # 客户端现场没被动过
 
 
+@pytest.mark.skipif(os.name != "nt", reason="需 Windows 环境：Trae 的快照目录树按 Windows 客户端的 User\\globalStorage\\storage.json 反斜杠布局存放，POSIX 上没有对应实现，CI ubuntu 未安装 Trae 客户端")
 def test_switch_auto_builds_both_trae_snapshots_without_manual_step(env):
     """零建档起手：切到没登录过的账号 → 预检自动合成；当前登录账号在关闭后自动存快照；再切回来。"""
     _trae_live(env, "3675042082466132", device_id="1111111111111111")
