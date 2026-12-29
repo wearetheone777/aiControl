@@ -36,6 +36,7 @@ DEFAULT_DEADLINE = "22:00"          # 当天过了这个时刻不再补跑
 MAX_STAGGER_STEPS = 12
 REPORT_CHECK_DELAY = 20   # 启动 / 改设置后隔多少秒检查一次"日报时间已过但今天还没发"
 BACKUP_CHECK_DELAY = 60   # 启动 / 改设置后隔多少秒检查"今天的自动备份是不是错过了"（错过就补一份）
+DRILL_CHECK_DELAY = 90   # 启动 / 改设置后隔多少秒检查"今天 03:45 的演练是不是错过了"（错过就补一次）
 DIGEST_CHECK_DELAY = 90   # 启动 / 改设置后隔多少秒检查"今天这份异常汇总是不是还没发"（没发就补一条）
 SWITCH_RESUME_DELAY = 10     # 切号期间被跳过的那一轮：隔多少秒再看一次（切号通常几秒到一两分钟）
 MAX_SWITCH_DEFERRALS = 60    # 最多顺延这么多次（约 10 分钟）；再久就不再自动补跑，等下次定时触发 / 补跑
@@ -45,7 +46,7 @@ _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 # 内部一次性触发不算「作业」：开机补发的日报检查、自动备份补跑、错过任务的补跑、切号顺延后的重跑。
 # 它们要么是同一个作业的另一条排期，要么带着任务 id（catchup_<id> / retry_<id> / task_resume_<id>）——
 # 带上任务 id 的那些一旦混进作业清单，普通用户就能从作业编号猜到别人有第几号任务。
-INTERNAL_JOB_IDS = frozenset({"report_check", "backup_check", "digest_check", "credential_watch_resume"})
+INTERNAL_JOB_IDS = frozenset({"report_check", "backup_check", "drill_check", "digest_check", "credential_watch_resume"})
 INTERNAL_JOB_PREFIXES = ("catchup_", "retry_", "task_resume_", "task_retry_resume_")
 
 
@@ -1209,6 +1210,8 @@ class Scheduler:
         为什么晚于自动备份：自动备份默认 03:30，演练必须吃**当天刚生成**的那份，比它早就白练。
         启用条件只有一条、只看配置（backup_drill_job.enabled）：时间留空 = 用户单独关掉了这个作业，
         自动备份照旧排期，两者互不影响。与账号角色无关。
+        再排一个启动后的一次性检查（drill_check）：桌面端 03:45 常常没在跑，CronTrigger 不补跑，
+        开机后由它判断「今天那次是不是错过了」，错过就补一次（backup_drill_job.catch_up）。
         """
         from . import backup_drill_job
         ok, reason = backup_drill_job.enabled()
@@ -1227,7 +1230,32 @@ class Scheduler:
                                      coalesce=True)
         except ValueError:
             return None
+        self.sched.add_job(self._drill_check_job, "date",
+                           run_date=config.now() + timedelta(seconds=DRILL_CHECK_DELAY),
+                           id="drill_check", replace_existing=True)
         return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
+
+    def _drill_check_job(self):
+        """启动补跑：今天 03:45 的备份演练错过了就补一次（一天最多一条 catch_up 结论）。
+
+        与任务补跑 catch_up 同口径：只有主实例执行，非主实例不重复补。
+        """
+        from . import backup_drill_job
+        if not self._try_become_leader():
+            runlog.info("scheduler", "本进程不是调度主实例，跳过备份演练补跑")
+            return
+        try:
+            with db.owner_scope(None):
+                out = backup_drill_job.catch_up()
+        except Exception:
+            runlog.exception("scheduler", "备份演练补跑出错；不打断调度线程，下一次启动 / 手动演练仍可用")
+            return
+        if not out.get("ran"):
+            return
+        if out.get("ok"):
+            runlog.info("scheduler", f"备份演练补跑完成：{out.get('file') or ''}（{out.get('reason') or ''}）")
+        else:
+            runlog.warn("scheduler", f"备份演练补跑失败：{out.get('error') or out.get('message') or ''}")
 
     @staticmethod
     @job_overview.track("backup_drill")

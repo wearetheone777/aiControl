@@ -63,6 +63,8 @@ def _no_background_report_check(monkeypatch):
     # 自动备份的启动补跑同理（生产 60 秒后检查一次「今天那份是不是错过了」），测试里推到一小时后，
     # 需要验证补跑的用例自己直接调 backup_policy.catch_up / Scheduler._backup_check_job。
     monkeypatch.setattr(ts, "BACKUP_CHECK_DELAY", 3600)
+    # 备份演练的启动补跑同理（生产 90 秒后检查一次「今天 03:45 是不是漏跑」），测试推到一小时后
+    monkeypatch.setattr(ts, "DRILL_CHECK_DELAY", 3600)
     # 每日异常汇总的启动补发同理（生产 90 秒后检查"今天这份汇总是不是还没发"），测试里推到一小时后，
     # 需要验证补发的用例自己直接调 daily_digest.if_due / Scheduler._daily_digest_job。
     monkeypatch.setattr(ts, "DIGEST_CHECK_DELAY", 3600)

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .. import config, db
@@ -288,6 +289,72 @@ def run(trigger: str = "scheduled", now=None, path=None, keep: int | None = None
             "tables_total": row["tables_total"], "tables_ok": row["tables_ok"],
             "differences": row["differences"], "elapsed_ms": elapsed,
             "trigger": str(trigger), "alert": alert}
+
+
+def _due_at(now_dt: datetime | None = None) -> tuple[bool, str]:
+    """启动补跑判定：今天 03:45 已过、且今天/昨天没有定时或补跑结论时才补。
+
+    为什么只看今天这一轮：桌面端连着两天没开机时，昨天的备份已被保留策略清掉，
+    补昨天没有意义；而手动演练（trigger='manual'）不算定时作业跑过——2026-12-29
+    台账里的三条 manual 不能掩盖 03:45 的漏跑。显式时间可注入。
+    """
+    ok, reason = enabled()
+    if not ok:
+        return False, reason
+    when = st.backup_drill_time()
+    if when is None:
+        return False, reason
+    now_dt = now_dt or config.now()
+    if isinstance(now_dt, datetime):
+        now_dt = now_dt.replace(tzinfo=None)
+    else:
+        try:
+            now_dt = datetime.fromisoformat(str(now_dt).strip().replace("T", " "))
+        except ValueError:
+            return False, "当前时间解析不出来，不做演练补跑"
+    scheduled = datetime(now_dt.year, now_dt.month, now_dt.day, when[0], when[1])
+    if now_dt < scheduled:
+        return False, f"还没到今天的演练时间 {when[0]:02d}:{when[1]:02d}"
+    day = now_dt.date().isoformat()
+    yesterday = (now_dt.date() - timedelta(days=1)).isoformat()
+    try:
+        rows = db.all("SELECT run_date FROM backup_drill_runs "
+                      "WHERE trigger IN ('scheduled', 'catch_up') AND run_date IN (?, ?)",
+                      (day, yesterday))
+    except Exception as e:                       # 台账读不出来不静默漏跑，宁可补一次
+        runlog.warn("backup", f"读演练台账失败，按未演练处理：{type(e).__name__}: {e}")
+        return True, "演练台账读不出来，按今天漏跑补一次"
+    if any(str(row["run_date"] or "") == day for row in rows):
+        return False, "今天已经有过定时/补跑演练结论，不重复补"
+    if any(str(row["run_date"] or "") == yesterday for row in rows):
+        return False, "昨天刚跑过定时/补跑演练，不补昨天那一轮"
+    return True, f"今天 {when[0]:02d}:{when[1]:02d} 的演练没有执行痕迹（定时作业错过），启动补跑"
+
+
+def due(now=None) -> tuple[bool, str]:
+    """可注入时间的启动补跑判定（与 backup_policy.due 同签名口径）。"""
+    if now is None:
+        return _due_at()
+    if isinstance(now, datetime):
+        return _due_at(now)
+    try:
+        return _due_at(datetime.fromisoformat(str(now).strip().replace("T", " ")))
+    except ValueError:
+        return False, "补跑时间解析不出来"
+
+
+def catch_up(now=None) -> dict:
+    """启动补跑：今天 03:45 的演练错过就补一次，一天最多一条 catch_up 结论。
+
+    返回 {ran, reason, ...run() 的结果}；ran=False 时 reason 说明为什么没补。
+    演练本身失败照样落 failed 台账 + 未读告警（run 的口径不变）。
+    """
+    should, reason = due(now)
+    if not should:
+        return {"ran": False, "reason": reason}
+    out = run("catch_up")
+    out.update(ran=True, reason=reason)
+    return out
 
 
 def scheduled_run() -> dict:
