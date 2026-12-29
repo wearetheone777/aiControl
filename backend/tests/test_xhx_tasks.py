@@ -5,7 +5,7 @@
 import json
 import os
 import sqlite3
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 # 独立临时库：本文件不依赖别的测试文件的数据，也避免和其他并行跑的 pytest 共用 .testdata 时互相清库
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata-xhx")
@@ -1213,6 +1213,34 @@ def test_xhx_tasks_transient_desktop_failure_is_retryable(monkeypatch):
     assert row["status"] == "failed"
 
 
+def test_failed_item_after_retry_deadline_has_no_retry_at(monkeypatch):
+    """过了当天补跑截止（默认 22:00）：可补跑的失败也不再排补跑，整轮如实落 failed。
+
+    和上一条用例是一对：那条锁「截止前还有补跑机会」，这条锁「截止后没有」。
+    两处都固定时钟，免得断言随跑测试的时刻漂移。
+    """
+    from app import seed
+    from app.services import task_service
+    add(alias="截止后号")
+    task_id = seed.ensure_xhx_daily_task()[0]
+
+    def fake_run(account_id, opts=None, *, force=False):
+        return [xhx_tasks._item("community_daily", "failed", "自动经桌面客户端打卡失败：没找到商汤小浣熊桌面客户端",
+                                code="desktop_required")]
+
+    monkeypatch.setattr(xhx_tasks, "run_account", fake_run)
+    monkeypatch.setattr(task_service.notifier, "failed_event", lambda *a, **kw: {})
+    real_today = config.today()
+    monkeypatch.setattr(config, "now", lambda: datetime.combine(real_today, time(22, 30)))
+    out = task_service.run_task(task_id, kind="schedule")
+    assert out["retry_at"] is None, out
+    assert out["status"] == "failed" and out["failed"] == 1
+    assert "已过补跑截止时间 22:00" in out["log"], out["log"]
+    # 层级与结果码照旧：失败原因不因为「今天不补跑了」而丢
+    unit = out["results"][0]
+    assert unit["failure"]["kind"] == "temporary" and unit["failure"]["code"] == "desktop_required"
+
+
 # ------------------------------------------------------------------ 失败分层：需平台业务条件 vs 真失败
 def test_newcomer_partial_stays_manual_not_failed(monkeypatch):
     """新人任务 4/5（未完成：30 日内首次付费）→ manual：不算失败、不重试，平台原文照带。"""
@@ -1281,6 +1309,12 @@ def test_failed_item_logs_layer_code_and_duration(monkeypatch):
 
     monkeypatch.setattr(xhx_tasks, "run_account", fake_run)
     monkeypatch.setattr(task_service.notifier, "failed_event", lambda *a, **kw: {})
+    # 补跑阶梯判的是「今天还有没有机会」：过了 22:00 截止 plan_retry 必然返回 None，
+    # 于是 retry_at 为空、整轮直接落 failed（日志原文「已过补跑截止时间 22:00，今天不再补跑」）。
+    # 这条用例要锁的是「失败项的层级 / 结果码 / 耗时」，与几点跑无关，所以把时刻固定在当天 09:00
+    # （截止之前）；否则每天 22:00 之后跑必红（2026-12-29 22:27 实测）。
+    real_today = config.today()
+    monkeypatch.setattr(config, "now", lambda: datetime.combine(real_today, time(9, 0)))
     out = task_service.run_task(task_id, kind="schedule")
     assert out["status"] == "failed" and out["failed"] == 1
     assert out["retry_at"], out

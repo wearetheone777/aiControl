@@ -209,6 +209,12 @@ def test_task_treats_no_activity_as_done_and_cooldown_as_pending(monkeypatch):
     task_id = db.insert("tasks", {
         "name": "每日签到", "cron": "0 8 * * *", "enabled": 1,
         "adapter_actions": json.dumps([{"platform": "all", "action": "checkin"}]), "created_at": db.now()})
+    # cooldown 只有在「今天还能再跑一轮」时才算 pending（整轮 partial）：过了 22:00 补跑截止，
+    # plan_retry 返回 None，整轮就如实落 failed。断言的是「冷却=还有机会」这条口径，与几点跑无关，
+    # 所以把时刻固定在当天 09:00（截止之前），否则每天 22:00 之后跑必红（2026-12-29 22:27 实测）。
+    real_today = config.today()
+    monkeypatch.setattr(config, "now",
+                        lambda: datetime(real_today.year, real_today.month, real_today.day, 9, 0))
     r = ts.run_task(task_id)
     assert (r["ok"], r["failed"], r["status"]) == (1, 1, "partial")
     assert "到点再领" in r["log"] and "签到活动未开启" in r["log"]
