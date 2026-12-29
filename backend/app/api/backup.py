@@ -101,10 +101,26 @@ def auto_backups(request, body: dict):
     return {"ok": True, "data": {"files": backup_service.list_backups(),
                                  "keep": current["keep"], "days": current["days"],
                                  "max_mb": current["max_mb"],
+                                 # 保留份数的可配范围（面板据此渲染输入框与提示：默认 14，3–90）
+                                 "keep_min": st.BACKUP_KEEP_LOW, "keep_max": st.BACKUP_KEEP_HIGH,
+                                 "keep_default": st.BACKUP_KEEP_DEFAULT,
                                  "dir": str(current["folder"]),
                                  "time": st.get("auto_backup_time") or "",
                                  # 每天演练时间（留空 = 单独关掉演练作业，自动备份不受影响）
-                                 "drill_time": st.get("backup_drill_time") or ""}}
+                                 "drill_time": st.get("backup_drill_time") or "",
+                                 # 占用可见：总数 / 总占用 / 最老最新 + 按类型分组（与备份列表同一个来源，不另取一次）
+                                 "occupancy": backup_service.occupancy()}}
+
+
+@endpoint("/api/backup/occupancy", methods=("GET",), admin=True)
+def backup_occupancy(request, body: dict):
+    """备份占用（只读）：备份总数、总占用（MB）、最老 / 最新时间，以及按类型分组的数量与体积。
+
+    groups 三组：auto（本工具自动备份，保留策略唯一会删的那类）、safety（还原前的 auto-safety-* 安全快照，
+    按 20 份单独轮转）、manual（手工放进目录的文件与历史 .db.bak-*，永远不删）。legacy 单独列出数据目录下
+    的 *.bak-* 历史备份，不并进总数——它们不在备份目录里，保留策略也不动它们。
+    """
+    return {"ok": True, "data": backup_service.occupancy()}
 
 
 @endpoint("/api/backup/drill", methods=("GET", "POST"), admin=True)

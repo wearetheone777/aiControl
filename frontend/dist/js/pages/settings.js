@@ -571,11 +571,11 @@ function autoBackupBox() {
       <td style="text-align:right"><button class="btn sm ghost" data-act="restore-auto-backup" data-arg="${esc(f.filename)}">${Icon('refresh', 12)}还原</button></td>
     </tr>`).join('');
   return `<div class="section-h"><span>定时自动备份</span></div>
-    <p class="hint">每天在这个时间用本机密钥把账号、设置与自定义平台备份到备份目录里，按「份数 / 天数 / 总体积」三条上限先删最旧的（最新一份永远留着）；不填时间就是关闭。删之前会先校验是不是本工具生成的 v2 备份，手工放进目录的文件与历史 .db.bak-* 一律不碰。自动备份只用于本机还原，换机器请用上面的口令备份。</p>
+    <p class="hint">每天在这个时间用本机密钥把账号、设置与自定义平台备份到备份目录里，按「份数 / 天数 / 总体积」三条上限先删最旧的（最新一份永远留着）；不填时间就是关闭。保留份数可设 3–90（默认 14），改了只影响之后的清理，已经生成的备份不会被当场删。删之前会先校验是不是本工具生成的 v2 备份，手工放进目录的文件、auto-safety-* 安全快照与历史 .db.bak-* 一律不碰，正在被演练 / 还原引用的那份也跳过。自动备份只用于本机还原，换机器请用上面的口令备份。</p>
     <div class="form-grid">
       <label class="field">每天备份时间<input id="auto-backup-time" type="time" value="${esc(info.time || '')}"></label>
       <label class="field">每天演练时间<input id="backup-drill-time" type="time" value="${esc(info.drill_time || '')}"></label>
-      <label class="field">最多保留份数<input id="auto-backup-keep" type="number" min="1" max="60" step="1" value="${info.keep || 14}"></label>
+      <label class="field">最多保留份数（3–90，默认 14）<input id="auto-backup-keep" type="number" min="3" max="90" step="1" value="${info.keep || 14}"></label>
       <label class="field">最多保留天数<input id="auto-backup-days" type="number" min="1" max="3650" step="1" value="${info.days || 14}"></label>
       <label class="field">总体积上限（MB）<input id="auto-backup-max-mb" type="number" min="0" max="102400" step="64" value="${info.max_mb == null ? 2048 : info.max_mb}"></label>
       <label class="field">备份目录（留空 = 数据目录/backups）<input id="auto-backup-dir" type="text" value="${esc(info.dir || '')}" placeholder="留空用默认目录"></label>
@@ -586,8 +586,40 @@ function autoBackupBox() {
       <span style="display:flex;gap:8px">${_settingsErrs.autoBackup
         ? `<button class="btn sm" type="button" data-act="go" data-arg="settings">${Icon('refresh', 13)}重试</button>` : ''}<button class="btn sm" data-act="save-auto-backup">${Icon('check', 13)}保存设置</button>
         <button class="btn sm" data-act="run-auto-backup">${Icon('send', 13)}立即备份</button></span></div>
+    ${occupancyBox(info)}
     ${rows ? `<div class="table-wrap" style="margin-top:10px"><table>
       <thead><tr><th>自动备份文件</th><th>大小</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}`;
+}
+
+// 备份占用卡片（2026-12-29）：总数 / 总占用 / 最老最新 + 按「自动备份 / 手工文件 / 安全快照」分组的数量与体积。
+// 数据来自 /api/backup/auto 的 data.occupancy（与备份列表同一个响应，不另发一次请求）；
+// 分组口径由后端给出（deletable 标记哪一类会被清理），前端不自己判断文件名。
+function occupancyBox(info) {
+  const occ = info && info.occupancy;
+  if (!occ) return '';
+  const g = occ.groups || {};
+  const groups = ['auto', 'manual', 'safety'].map(k => g[k]).filter(Boolean);
+  const cell = item => `<tr>
+      <td><b>${esc(item.name || item.key)}</b> ${item.deletable ? tag('ok', '按份数清理') : tag('gray', '不清理')}</td>
+      <td class="num">${fmtInt(item.count)} 份</td>
+      <td class="num muted">${fmtBytes(item.bytes)}</td>
+      <td class="muted">${item.oldest_at ? esc(fmtDT(item.oldest_at)) : '—'}</td>
+      <td class="muted">${item.newest_at ? esc(fmtDT(item.newest_at)) : '—'}</td>
+    </tr>`;
+  const est = occ.keep_estimate || {};
+  const legacy = occ.legacy || {};
+  return `<div class="section-h" style="margin-top:14px"><span>备份占用</span></div>
+    <div class="form-grid">
+      <label class="field">备份总数<div class="mono">${fmtInt(occ.count)} 个文件</div></label>
+      <label class="field">备份总占用<div class="mono">${fmtBytes(occ.bytes)}（${fmtNum(occ.mb)} MB）</div></label>
+      <label class="field">最老一份<div class="mono">${occ.oldest_at ? esc(fmtDT(occ.oldest_at)) : '—'}</div></label>
+      <label class="field">最新一份<div class="mono">${occ.newest_at ? esc(fmtDT(occ.newest_at)) : '—'}</div></label>
+    </div>
+    <p class="hint">保留 ${fmtInt(est.keep)} 份 ≈ ${fmtBytes(est.bytes)}${est.count ? `（按现在 ${fmtInt(est.count)} 份自动备份平均 ${fmtNum(est.avg_mb)} MB/份 估）` : '（还没有自动备份，暂时估不出体积）'}；目录 <span class="mono">${esc(occ.dir || '')}</span></p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>类型</th><th>份数</th><th>体积</th><th>最老</th><th>最新</th></tr></thead>
+      <tbody>${groups.map(cell).join('')}</tbody></table></div>
+    ${legacy.count ? `<p class="hint">数据目录下另有 ${fmtInt(legacy.count)} 份 *.bak-* 历史备份，占 ${fmtBytes(legacy.bytes)}：不在备份目录里，保留策略不会动它们（只在这里让人看见还占多少盘）。</p>` : ''}`;
 }
 
 // F104 云端同步：把口令加密的备份传到自己的 WebDAV / S3 兼容对象存储，另一台设备填同样的地址和同步口令就能列出并还原。

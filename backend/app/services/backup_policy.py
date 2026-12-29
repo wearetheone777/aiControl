@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .. import db
@@ -47,7 +47,9 @@ def policy() -> dict:
     也就是说实际保留的是「三者里最严的那个」——天数是 14、份数调到 30 时只能留 14 份左右，
     要让份数单独说了算就把天数设成 0（= 不限天数，设置项允许 0）。
     """
-    keep = _int(st.get("auto_backup_keep"), st.AUTO_BACKUP_KEEP_DEFAULT, 1, 3650)
+    # 份数统一走 settings.backup_keep()（默认 14、面板设 3–90；旧键 auto_backup_keep 仍认），
+    # 这里不再自己 int() 一把：保留份数只有一个口径。
+    keep = st.backup_keep()
     days = _int(st.get("auto_backup_days"), st.AUTO_BACKUP_DAYS_DEFAULT, 0, 3650)
     max_mb = _int(st.get("auto_backup_max_mb"), st.AUTO_BACKUP_MAX_MB_DEFAULT, 0, 102400)
     return {"keep": keep, "days": days, "max_mb": max_mb, "max_bytes": max_mb * 1024 * 1024,
@@ -88,15 +90,20 @@ def _own_files(folder: Path) -> list[dict]:
                 continue
         except OSError:
             continue
-        if backup_service.is_safety_name(path.name) or not backup_service.is_own_backup_name(path.name):
-            continue
-        at = _stamp_of(path.name)
-        if at is None:
+        # 进不进候选只看这一条**显式白名单**：本工具生成的普通自动备份（auto-YYYYMMDD-HHMMSS.json）。
+        # 手工放进目录的文件、auto-safety-* 安全快照、历史 .db.bak-* 在这里就被挡掉，后面几步没有
+        # 「换个名字就能混进来」的路径——这是清理安全的第一道（也是唯一的）门。
+        if not backup_service.is_deletable_by_keep(path.name):
             continue
         try:
-            size = path.stat().st_size
+            stat = path.stat()
+            size = stat.st_size
         except OSError:
             size = 0
+            stat = None
+        # 时间优先取文件名里的时间戳（自动备份自己写的，与内容一致）；名字认不出就退回 mtime，
+        # 不因为「名字不规整」把一份已经过了白名单的文件当不存在（它会照样被算进份数里）。
+        at = _stamp_of(path.name) or datetime.fromtimestamp(stat.st_mtime if stat else 0)
         out.append({"name": path.name, "size": size, "at": at})
     out.sort(key=lambda item: item["name"])
     return out
@@ -115,6 +122,35 @@ def _limits(limits: dict | None = None) -> tuple[int, int | None, int]:
     return keep, days, max_bytes
 
 
+# 演练 / 恢复引用的保护窗口（小时）：台账里最近 N 小时内点过名的备份，本轮不删。
+# 为什么是台账而不是内存标记：演练是只读的一次性动作（跑完就结束），进程里没有「正在跑」的句柄；
+# 而台账（backup_drill_runs）每次都落库，重启后也读得到，正好当「最近引用」的凭据。
+DRILL_REFERENCE_HOURS = 24
+
+
+def protected_references(now=None) -> dict[str, str]:
+    """本轮清理要绕开的备份：{文件名: 理由}。来源只有一个——演练台账最近 DRILL_REFERENCE_HOURS 小时的引用。
+
+    为什么不读「有没有进程正拿着它」：演练 / 恢复都是秒级动作，进程内没有可查的句柄；台账是唯一落库、
+    重启后也能读到的引用记录。只读，不改台账，也不因为台账读失败就阻断清理（读不到 = 没有保护名单，
+    但下面每一份删前仍然要过 verify_auto_backup）。
+    """
+    try:
+        since = (_parse_now(now) - timedelta(hours=DRILL_REFERENCE_HOURS)).strftime("%Y-%m-%dT%H:%M:%S")
+        rows = db.all("SELECT file_name, started_at, trigger FROM backup_drill_runs "
+                      "WHERE started_at >= ? ORDER BY started_at DESC, id DESC", (since,))
+    except Exception as e:                        # noqa: BLE001 - 保护名单读不到不能连累备份与清理
+        runlog.warn("backup", f"读演练台账失败，本次没有引用保护：{type(e).__name__}: {e}")
+        return {}
+    out: dict[str, str] = {}
+    for row in rows:
+        name = str(row["file_name"] or "").strip()
+        if not name or name in out:
+            continue
+        out[name] = f"最近被演练引用（{db.iso(row['started_at'])}，{row['trigger'] or 'unknown'}）"
+    return out
+
+
 def prune(now=None, limits: dict | None = None) -> dict:
     """按份数 / 天数 / 总体积清理本工具的自动备份：从最旧开始，删前逐个校验，最新一份永远留着。
 
@@ -128,26 +164,35 @@ def prune(now=None, limits: dict | None = None) -> dict:
     entries = _own_files(folder)
     total = sum(item["size"] for item in entries)
     result = {"folder": str(folder), "keep": keep, "days": days, "max_bytes": max_bytes,
-              "removed": [], "skipped": [], "alerts": [],
+              "removed": [], "skipped": [], "alerts": [], "protected": [],
               "bytes_before": total, "bytes_after": total,
               "count_before": len(entries), "count_after": len(entries)}
     if not entries:
         return result
     now_dt = _parse_now(now)
-    remaining = list(entries)                     # 最旧 → 最新
+    # 正在被演练 / 恢复引用的那份不删：从演练台账（backup_drill_runs）读最近引用，命中的整份绕过。
+    # 它仍然算在「目录里还有几份」里，所以份数上限照旧收到位（删的是次旧的那份），不是直接放弃清理。
+    protected = protected_references(now_dt)
+    spared = [{"filename": item["name"], "reason": protected[item["name"]]}
+              for item in entries if item["name"] in protected]
+    newest = entries[-1]["name"]
+    remaining = [item for item in entries if item["name"] not in protected]   # 最旧 → 最新
+    live = len(entries)                           # 目录里本工具自动备份的实际份数（含被保护的）
     doomed = []
     while remaining:
         oldest = remaining[0]
-        over_count = len(remaining) > keep
+        if oldest["name"] == newest:              # 最新一份永远留着，超体积的情况在下面报出来
+            break
+        over_count = live > keep
         over_age = days_cap is not None and (now_dt - oldest["at"]).days > days_cap
         over_size = max_bytes > 0 and total > max_bytes
         if not (over_count or over_age or over_size):
             break
-        if len(remaining) <= 1:                   # 只剩最新一份：不再删，超体积的情况在下面报出来
-            break
         doomed.append(oldest)
         remaining.pop(0)
+        live -= 1
         total -= oldest["size"]
+    result["protected"] = spared
     for item in doomed:
         ok, why = backup_service.verify_auto_backup(item["name"])
         if not ok:
@@ -195,6 +240,7 @@ def _audit(action: str, result: dict) -> bool:
     detail = {"trigger": result.get("trigger"), "ok": bool(result.get("ok")),
               "filename": result.get("filename") or "", "size": int(result.get("size") or 0),
               "removed": len(result.get("removed") or []), "skipped": len(result.get("skipped") or []),
+              "protected": len(result.get("protected") or []),
               "delivered": bool(result.get("delivered")),
               "problem": str(result.get("problem") or "")[:60],
               "error": str(result.get("error") or "")[:60],
@@ -212,7 +258,7 @@ def run(trigger: str = "scheduled", now=None) -> dict:
     current = policy()
     folder = Path(current["folder"])
     result = {"trigger": trigger, "ok": False, "filename": "", "path": "", "size": 0, "accounts": 0,
-              "history_total": 0, "removed": [], "skipped": [], "alerts": [], "error": "",
+              "history_total": 0, "removed": [], "skipped": [], "alerts": [], "protected": [], "error": "",
               "delivered": False, "problem": "", "notify": "unknown", "audit": False,
               "folder": str(folder), "keep": current["keep"], "days": current["days"],
               "max_mb": current["max_mb"], "bytes_after": 0, "count_after": 0}
@@ -236,6 +282,7 @@ def run(trigger: str = "scheduled", now=None) -> dict:
                   history_total=int(summary.get("history_total") or 0))
     pruned = prune(now)
     result.update(removed=pruned["removed"], skipped=pruned["skipped"],
+                  protected=pruned.get("protected") or [],
                   bytes_after=pruned["bytes_after"], count_after=pruned["count_after"])
     result["alerts"].extend(pruned["alerts"])
     day = _parse_now(now).strftime("%Y%m%d")

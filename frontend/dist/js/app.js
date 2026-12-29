@@ -622,11 +622,12 @@ const ACT = {
     const dir = (document.getElementById('auto-backup-dir')?.value || '').trim();
     // 演练时间：留空 = 单独关掉这个作业（自动备份照旧）
     const drillTime = (document.getElementById('backup-drill-time')?.value || '').trim();
-    if (!Number.isInteger(keep) || keep < 1 || keep > 60) return toast('保留份数要在 1–60 之间', 'err');
+    if (!Number.isInteger(keep) || keep < 3 || keep > 90) return toast('保留份数要在 3–90 之间（默认 14）', 'err');
     if (!Number.isInteger(days) || days < 1 || days > 3650) return toast('保留天数要在 1–3650 之间', 'err');
     if (!Number.isInteger(maxMb) || maxMb < 0 || maxMb > 102400) return toast('体积上限填 0–102400 之间的整数（0 = 不限）', 'err');
     try {
-      await API.saveNotifyConfig({ auto_backup_time: time, auto_backup_keep: keep,
+      // 备份保留份数走新键 backup_keep（默认 14、范围 3–90）；后端仍认旧键 auto_backup_keep（老页面写下的值照样生效）
+      await API.saveNotifyConfig({ auto_backup_time: time, backup_keep: keep,
                                    auto_backup_days: days, auto_backup_max_mb: maxMb, auto_backup_dir: dir,
                                    backup_drill_time: drillTime });
       toast((time ? '已开启定时自动备份' : '已关闭定时自动备份')

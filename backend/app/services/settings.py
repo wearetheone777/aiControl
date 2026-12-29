@@ -61,6 +61,8 @@ SYNC_KEYS = frozenset({"sync_backend", "sync_url", "sync_username", "sync_last_a
 # 所以固定读写全局那一份（owner 0），不跟着当前请求的用户走。以前管理员在面板保存时写在自己名下，
 # 调度器重启后按全局读不到——多用户模式下定时自动备份重启一次就不再排期。多用户下只有管理员能改。
 GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_patrol_hours", "credential_renew_age_days",
+                         # 备份保留份数（面板唯一入口，3–90）：后台调度线程按同一份口径清理，属设备级设置
+                         "backup_keep",
                          # 每日异常汇总也是整台设备的常驻作业（后台调度线程读同一份）：时间与「一切正常也发」
                          "daily_digest_time", "daily_digest_always",
                          # 每日备份演练也是整台设备的常驻作业（后台调度线程读同一份时间）
@@ -84,11 +86,60 @@ def _device_scope():
     """整台设备的设置固定在全局作用域读写：settings 表受 owner 作用域管辖，作用域激活时 INSERT 的
     owner_id 会被改写成当前写入者，所以要显式绑到 owner 0。"""
     return db.owner_scope(None, write_owner=0)
+
+
+def _device_row(key: str):
+    """读整台设备那一行设置（含 updated_at），与 get() 同一套回落：全局那份没有时沿用最近改过的那条。"""
+    with _device_scope():
+        row = db.one("SELECT value, updated_at FROM settings WHERE key = ? AND owner_id = 0", (key,))
+        if row is None:
+            row = db.one("SELECT value, updated_at FROM settings WHERE key = ? AND owner_id != 0 "
+                         "ORDER BY updated_at DESC, owner_id LIMIT 1", (key,))
+    return row
+
+
+def _row_int(row) -> int | None:
+    """那一行是不是一个干净的整数：脏值（布尔 / 非数字 / 小数 / 空）返回 None，**不拿默认值顶替**——
+    否则一条写坏的旧行会因为「回落到 14」而被当成用户的新选择，把正确的值盖掉。"""
+    if row is None:
+        return None
+    try:
+        value = json.loads(row["value"])
+    except (ValueError, TypeError):
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def backup_keep() -> int:
+    """生效的备份保留份数（自动备份清理时按它留几份）。
+
+    两个键都认：新键 ``backup_keep``（3–90，面板写这个）与旧键 ``auto_backup_keep``（1–60，老面板 / 老脚本还在写）；
+    取**最近写入**的那份——同一个语义不该有两份互相打架的配置，也不该让旧页面的写入被静默忽略。
+    两个键都没写过（或都写坏了）→ 默认 14，与改造前一致。
+    """
+    found = []
+    for key in (BACKUP_KEEP_KEY, BACKUP_KEEP_LEGACY):
+        row = _device_row(key)
+        value = _row_int(row)
+        if value is None:
+            continue
+        found.append((str(row["updated_at"] or ""), key == BACKUP_KEEP_KEY, value))
+    if not found:
+        return BACKUP_KEEP_DEFAULT
+    found.sort()                       # updated_at 递增；同一时刻新键排后面（同刻写入以新键为准）
+    return found[-1][2]
+
+
 # 整数键 → 允许的取值范围
 RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critical_days": (0, 3650),
           # 积分到期预测：看未来几天（1–90）、提前几天提醒（0 = 只在到期当天提醒）
           "expiry_forecast_days": (1, 90), "expiry_lead_days": (0, 30),
-          "cred_warn_days": (1, 90), "auto_backup_keep": (1, 60),
+          "cred_warn_days": (1, 90),
+          # 备份保留份数：新键 backup_keep 是面板唯一入口（3–90，默认 14）；
+          # 旧键 auto_backup_keep 留着（老面板 / 老脚本在写，1–60），两者取最近写入者生效，见 backup_keep()
+          "backup_keep": (3, 90), "auto_backup_keep": (1, 60),
           # P15：保留天数（按备份文件名里的时间戳算）与自动备份总大小上限（MB，0 = 不限）
           # 「份数」与「天数」是两条独立上限、同时生效（先到者删）；天数 0 = 不限，
           # 这样「最多保留份数」才能单独说了算（此前最小是 1，份数调大也被默认 14 天卡住）
@@ -113,12 +164,21 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           # 与根因报表同一窗口上限，见 services/checkin_failure_streak.py
           "checkin_streak_days": (0, 30)}
 
+# 整数键的中文名：校验不通过时提示要说人话（写明是哪个键、合法范围），而不是只回「超出取值范围」
+_RANGE_TIPS = {"backup_keep": "备份保留份数", "auto_backup_keep": "备份保留份数（旧键）"}
+
 DEFAULT_REPORT_TIME = "21:30"
 # 每日异常汇总的默认时间：改口径只改这里（调度器与 if_due 都读 settings.daily_digest_time）
 DAILY_DIGEST_TIME_DEFAULT = "21:00"
 # P15 自动备份的默认值：改口径只改这里（备份作业与保留策略都读这几个常量）
 AUTO_BACKUP_TIME_DEFAULT = "03:30"     # 每天一次；留空 = 关闭
-AUTO_BACKUP_KEEP_DEFAULT = 14          # 最多留几份
+# 备份保留份数的口径（2026-12-29）：面板写 backup_keep（3–90，默认 14）；旧键 auto_backup_keep 仍然认，
+# 两个键取「最近写入」的那份生效——换名字而不是另立一套，老面板写下的值不会被静默忽略。
+BACKUP_KEEP_KEY = "backup_keep"
+BACKUP_KEEP_LEGACY = "auto_backup_keep"
+BACKUP_KEEP_LOW, BACKUP_KEEP_HIGH = 3, 90
+BACKUP_KEEP_DEFAULT = 14                        # 默认保留几份（与改造前一致）
+AUTO_BACKUP_KEEP_DEFAULT = BACKUP_KEEP_DEFAULT  # 旧名，指向同一口径：别让两处 14 各写一遍再走岔
 AUTO_BACKUP_DAYS_DEFAULT = 14          # 最多留几天
 AUTO_BACKUP_MAX_MB_DEFAULT = 2048      # 总大小上限 2 GiB；0 = 不限
 # 每日备份还原演练的默认时间：必须晚于 AUTO_BACKUP_TIME_DEFAULT（03:30），演练的才是当天的备份；
@@ -169,6 +229,7 @@ _DEFAULTS = {
     # 凭据健康周报存档：默认开着（每周一 09:00）；留空 = 关闭
     "cred_weekly_time": lambda: CRED_WEEKLY_TIME_DEFAULT,
     "daily_digest_always": lambda: False,
+    "backup_keep": lambda: BACKUP_KEEP_DEFAULT,
     "auto_backup_keep": lambda: AUTO_BACKUP_KEEP_DEFAULT,
     "auto_backup_days": lambda: AUTO_BACKUP_DAYS_DEFAULT,
     "auto_backup_max_mb": lambda: AUTO_BACKUP_MAX_MB_DEFAULT,
@@ -423,7 +484,9 @@ def public() -> dict:
         # 凭据健康周报存档：时间留空 = 单独关闭（星期固定周一）
         "cred_weekly_time": str(get("cred_weekly_time") or ""),
         "auto_backup_time": str(get("auto_backup_time") or ""),
-        "auto_backup_keep": _safe_int(get("auto_backup_keep"), "auto_backup_keep"),
+        # 备份保留份数：两个键都给生效值（旧键还在被老面板 / 老脚本读，值必须与生效的一致）
+        "backup_keep": backup_keep(),
+        "auto_backup_keep": backup_keep(),
         "auto_backup_days": _safe_int(get("auto_backup_days"), "auto_backup_days"),
         "auto_backup_max_mb": _safe_int(get("auto_backup_max_mb"), "auto_backup_max_mb"),
         "auto_backup_dir": str(get("auto_backup_dir") or ""),
@@ -467,11 +530,15 @@ def update(patch: dict, include_sync: bool = False) -> dict:
         if key not in patch or (key in SYNC_KEYS and not include_sync):
             continue
         value = patch[key]
+        # 备份保留份数：拒绝时要说清是哪个键、合法范围是多少（不静默落默认值）
+        label = _RANGE_TIPS.get(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
-            raise ValueError(f"{key} 必须是整数")
+            raise ValueError((f"{label}（{key}）必须是整数，收到 {value!r}" if label
+                              else f"{key} 必须是整数"))
         value = int(value)
         if not low <= value <= high:
-            raise ValueError(f"{key} 超出取值范围")
+            raise ValueError((f"{label}（{key}）要在 {low}–{high} 之间，收到 {value}" if label
+                              else f"{key} 超出取值范围"))
         data[key] = value
     for key in BOOL_KEYS:
         if key not in patch or (key in SYNC_KEYS and not include_sync):

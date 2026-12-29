@@ -28,7 +28,7 @@ import logging
 import os
 import re
 import zlib
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -1430,6 +1430,35 @@ def is_own_backup_name(name: str) -> bool:
     return bool(_OWN_BACKUP_NAME.match(name)) and not _is_safety_name(name)
 
 
+# 备份目录里只有三类东西，判定的唯一出处（占用统计与清理白名单共用，不各写一套）：
+GROUP_AUTO, GROUP_MANUAL, GROUP_SAFETY = "auto", "manual", "safety"
+GROUP_LABELS = {GROUP_AUTO: "自动备份", GROUP_MANUAL: "手工文件", GROUP_SAFETY: "安全快照"}
+# 清理时允许删的只有第一类；后两类（手工放进目录的文件、还原前的 auto-safety-* 快照）永远不删。
+GROUP_DELETABLE = {GROUP_AUTO: True, GROUP_MANUAL: False, GROUP_SAFETY: False}
+
+
+def classify_backup_name(name: str) -> str:
+    """备份目录里的文件名归到哪一类：auto（本工具普通自动备份）/ safety（还原前安全快照）/ manual（其余）。
+
+    manual 就是「不是本工具写的」：用户自己拷进来的备份、历史 aicontrol.db.bak-*、别的工具的同名文件。
+    """
+    base = os.path.basename(str(name or ""))
+    if is_safety_name(base):
+        return GROUP_SAFETY
+    if is_own_backup_name(base):
+        return GROUP_AUTO
+    return GROUP_MANUAL
+
+
+def is_deletable_by_keep(name: str) -> bool:
+    """保留份数策略允许删的文件名白名单：只有本工具生成的普通自动备份（auto-YYYYMMDD-HHMMSS.json）。
+
+    显式白名单而不是黑名单：手工放进目录的文件、auto-safety-* 安全快照、历史 .db.bak-* 全部返回 False，
+    不存在「名字没命中某个排除规则就被删」的路径。删除前还要再过 verify_auto_backup（信封 / 版本 / manifest）。
+    """
+    return bool(GROUP_DELETABLE[classify_backup_name(name)])
+
+
 def verify_auto_backup(name: str) -> tuple[bool, str]:
     """清理前确认这份文件确实是本工具写的 v2 自动备份：名字 + 信封格式 + 版本 + manifest 全段 sha256。
 
@@ -1545,12 +1574,12 @@ def prune_safety_snapshots(keep: int = SAFETY_KEEP_MAX) -> list[str]:
 
 
 def auto_keep() -> int:
-    from . import settings as st
-    try:
-        value = int(st.get("auto_backup_keep"))
-    except (TypeError, ValueError):
-        value = AUTO_KEEP_DEFAULT
-    return max(1, min(value, AUTO_KEEP_MAX))
+    """生效的保留份数（设置项 backup_keep，默认 14；旧键 auto_backup_keep 仍认）。
+
+    读取与校验统一走 settings.backup_keep()，这里不再自己 int() 一把——以前两处各读一次，
+    写坏的旧值在两边会落到不同的数。
+    """
+    return st.backup_keep()
 
 
 def prune_backups(keep: int, max_bytes: int | None = None) -> list[str]:
@@ -1583,6 +1612,106 @@ def list_backups() -> list[dict]:
 
 
 _AUTO_NAME_RE = re.compile(r"^auto-(?:safety-)?(\d{8})-(\d{6})")
+
+
+# ====================================================================== 占用可见
+def _iso_local(ts: float) -> str:
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _group_skeleton(key: str) -> dict:
+    return {"key": key, "name": GROUP_LABELS[key], "count": 0, "bytes": 0, "mb": 0.0,
+            "oldest_at": None, "newest_at": None, "deletable": GROUP_DELETABLE[key],
+            "_oldest": None, "_newest": None}
+
+
+def _note_time(group: dict, ts: float) -> None:
+    if group["_oldest"] is None or ts < group["_oldest"]:
+        group["_oldest"] = ts
+    if group["_newest"] is None or ts > group["_newest"]:
+        group["_newest"] = ts
+
+
+def legacy_history_files() -> list[Path]:
+    """数据目录下的数据库历史备份（aicontrol.db.bak-*、*.bak 这类）：不在备份目录里，不归保留策略管。
+
+    只读统计用：面板要让人看见「备份目录之外还占了多少」，但它们**从不**参与清理（红线：不动 .db.bak-*）。
+    """
+    data_dir = Path(config.DATA_DIR)
+    out = []
+    if not data_dir.is_dir():
+        return out
+    for path in data_dir.iterdir():
+        try:
+            if path.is_file() and ".bak" in path.name:
+                out.append(path)
+        except OSError:
+            continue
+    return sorted(out, key=lambda p: p.name)
+
+
+def occupancy() -> dict:
+    """备份占用：总数 / 总占用（MB）/ 最老最新时间，并按「自动备份 / 手工文件 / 安全快照」分组给数量与体积。
+
+    统计口径（与清理白名单同一套判定，见 classify_backup_name）：
+      · 总计 = 备份目录里的全部普通文件（三类之和）；
+      · 时间一律按文件 mtime 算——手工文件没有文件名时间戳，只有 mtime 能一起比；
+      · keep_estimate = 「按现在自动备份的平均大小 × 保留份数」，给面板显示「保留 N 份 ≈ X MB」；
+      · legacy = 数据目录下的 *.bak-* 历史备份，**单独列**、不并进总计，避免让人以为它们会被清理。
+    全部只读：不建目录、不改文件。
+    """
+    folder = Path(backups_dir())
+    groups = {key: _group_skeleton(key) for key in (GROUP_AUTO, GROUP_MANUAL, GROUP_SAFETY)}
+    oldest = newest = None
+    if folder.is_dir():
+        for path in folder.iterdir():
+            try:
+                if not path.is_file():
+                    continue
+                stat = path.stat()
+            except OSError:
+                continue
+            group = groups[classify_backup_name(path.name)]
+            group["count"] += 1
+            group["bytes"] += stat.st_size
+            _note_time(group, stat.st_mtime)
+            if oldest is None or stat.st_mtime < oldest:
+                oldest = stat.st_mtime
+            if newest is None or stat.st_mtime > newest:
+                newest = stat.st_mtime
+    for group in groups.values():
+        group["mb"] = round(group["bytes"] / 1024 / 1024, 2)
+        # 内部暂存的时间戳一律弹掉：接口返回里不该出现以下划线开头的键
+        oldest_ts, newest_ts = group.pop("_oldest"), group.pop("_newest")
+        group["oldest_at"] = _iso_local(oldest_ts) if oldest_ts is not None else None
+        group["newest_at"] = _iso_local(newest_ts) if newest_ts is not None else None
+    total_bytes = sum(group["bytes"] for group in groups.values())
+    keep = st.backup_keep()
+    auto = groups[GROUP_AUTO]
+    avg = (auto["bytes"] / auto["count"]) if auto["count"] else 0.0
+    estimate = int(avg * keep)
+    legacy = legacy_history_files()
+    legacy_bytes = 0
+    for path in legacy:
+        try:
+            legacy_bytes += path.stat().st_size
+        except OSError:
+            continue
+    return {"dir": str(folder), "count": sum(group["count"] for group in groups.values()),
+            "bytes": total_bytes, "mb": round(total_bytes / 1024 / 1024, 2),
+            "oldest_at": _iso_local(oldest) if oldest is not None else None,
+            "newest_at": _iso_local(newest) if newest is not None else None,
+            "groups": groups,
+            "keep": keep, "keep_min": st.BACKUP_KEEP_LOW, "keep_max": st.BACKUP_KEEP_HIGH,
+            "keep_default": st.BACKUP_KEEP_DEFAULT,
+            "keep_estimate": {"keep": keep, "count": auto["count"],
+                              "avg_mb": round(avg / 1024 / 1024, 2),
+                              "bytes": estimate, "mb": round(estimate / 1024 / 1024, 2)},
+            "legacy": {"dir": str(config.DATA_DIR), "count": len(legacy), "bytes": legacy_bytes,
+                       "mb": round(legacy_bytes / 1024 / 1024, 2),
+                       "note": "数据目录下的数据库历史备份（*.bak-*），不在备份目录里，保留策略不动它们"},
+            "combined_bytes": total_bytes + legacy_bytes,
+            "combined_mb": round((total_bytes + legacy_bytes) / 1024 / 1024, 2)}
 
 
 def _auto_payload(envelope: dict) -> dict:
