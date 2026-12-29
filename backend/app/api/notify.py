@@ -99,7 +99,10 @@ def test_feishu(request, body: dict):
 def report(request, body: dict):
     """GET 只看今天的日报内容；POST 立即发一份（不等日报时间，也不管今天发没发过）。"""
     msg = notifier.report_message()
-    data = {"title": msg["title"], "lines": msg["lines"], "text": notifier.plain(msg), "level": msg["level"]}
+    # markdown 是同一份内容的 Markdown 版（2026-12-29 追加）：老字段 title / lines / text / level 口径不变，
+    # 只是多了这一份「能直接粘给人」的成品；追加的三块昨日结论也在里面。
+    data = {"title": msg["title"], "lines": msg["lines"], "text": notifier.plain(msg), "level": msg["level"],
+            "markdown": notifier.report_markdown(msg=msg)}
     if request.method == "GET":
         return {"ok": True, "message": "日报预览", "data": data}
     r = notifier.daily_report(force=True)

@@ -80,6 +80,9 @@ a = Analysis(
         # 一键体检：六类现状聚合成一份可粘贴的 Markdown（api 由 main 导入，cli 是 python -m app.tools.health_report）
         "app.api.health_report", "app.services.health_report", "app.services.report_text",
         "app.tools.health_report",
+        # 日报（2026-12-29）：services.daily_rollup 是日报尾部三块昨日结论的取数实现（由 services.notifier
+        # 按需 import，静态分析看不到），app.tools.daily_report 是 python -m 的 Markdown 命令行入口
+        "app.services.daily_rollup", "app.tools.daily_report",
         # 备份还原演练（2026-12-29）：只读核对 manifest + 临时库里还原对账；worker 是被 services.backup_drill
         # 以 python -m app.tools.backup_drill_worker 起的子进程，静态分析看不到，必须显式登记
         "app.services.backup_drill", "app.tools.backup_drill", "app.tools.backup_drill_worker",

@@ -1366,7 +1366,47 @@ def report_message(now: datetime | None = None) -> dict:
     got = [f"{db.loads(r['detail_json'], {}).get('name') or r['target']} +{int(r['n'])}" for r in growth if r["n"]]
     if got:
         lines.append("成长中心：" + "、".join(got))
+    # 2026-12-29：日报尾部追加三块昨日结论（凭据未读告警 / 备份演练 / 签到与积分）。
+    # 只追加：上面这些段落一个字都不改；三块各自的取数与口径在 services/daily_rollup。
+    lines.extend(_rollup_lines(now))
     return message(f"aiControl 日报 · {now:%m-%d} 周{_WEEKDAYS[now.weekday()]}", lines, level)
+
+
+def _rollup_lines(now) -> list[str]:
+    """三块昨日结论（只读）。这一块自己出错也不拖垮整份日报，只写一句「检查出错」。"""
+    from . import daily_rollup
+
+    try:
+        return daily_rollup.lines(now=now)
+    except Exception as e:                          # noqa: BLE001 - 附录坏了不能把整条日报吞掉
+        runlog.warn("notify", f"日报昨日结论：整块检查出错（{type(e).__name__}: {e}）")
+        return [daily_rollup.ROLLUP_HEADING,
+                f"昨日结论：检查出错（{type(e).__name__}），这三块今天的结论不可信"]
+
+
+def report_markdown(now: datetime | None = None, msg: dict | None = None) -> str:
+    """把日报排成一份 Markdown（与面板预览 / 通知同一份内容，可以单独粘给人）。
+
+    老段落一行不动，只逐行排成列表（「需要处理：」这种结尾带冒号的行当小标题加粗）；
+    追加的三块昨日结论单独成「### 昨日结论」一节。
+    """
+    from . import daily_rollup
+
+    payload = msg or report_message(now)
+    lines = [str(line) for line in (payload.get("lines") or [])]
+    head = daily_rollup.ROLLUP_HEADING
+    if head in lines:
+        cut = lines.index(head)
+        body, rollup = lines[:cut], lines[cut + 1:]
+    else:
+        body, rollup = lines, []
+    out = [f"## {payload.get('title') or 'aiControl 日报'}", ""]
+    for line in body:
+        out.append(f"**{_escape_md(line)}**" if line.endswith("：") else f"- {_escape_md(line)}")
+    if rollup:
+        out.extend(["", "### 昨日结论", ""])
+        out.extend(f"- {_escape_md(line)}" for line in rollup)
+    return "\n".join(out)
 
 
 def daily_report(now: datetime | None = None, force: bool = False) -> dict:
