@@ -218,3 +218,33 @@ def test_cli_prints_markdown_and_json(capsys):
 
     assert cli.main(["--lang", "en"]) == 0
     assert "# Credential health weekly" in capsys.readouterr().out
+
+# ---------------------------------------------------------------- ⑧ 外部会话账号：周报一行（Bunny 任务）
+def test_weekly_external_sessions_line_and_english_has_no_cjk():
+    """外部会话账号在周报里占一句：数量 + 名单 + 迁移入口；英文零 CJK；没有时不占位。"""
+    from app.services import report_text
+
+    add("WorkBuddy-32", platform="workbuddy", cred={"accessToken": "t", "authFile": "C:/client/auth.json"})
+    add("Local-1", platform="loomy", cred=cred_expiring(200))
+    report = credential_weekly.collect(now=NOW)
+    assert report["external"]["count"] == 1
+    assert report["snapshot"]["total"] == 2          # 外部会话账号仍计在册（它不是失效）
+
+    zh = credential_weekly.render(report, "zh")
+    assert "外部会话 1 个" in zh
+    assert "WorkBuddy-32" in zh                     # 名单：能一眼看出该迁移哪个
+    assert "迁移到本项目登录" in zh
+
+    en = credential_weekly.render(report, "en")
+    assert "read-only sessions imported from a client" in en
+    assert "Migrate to a sign-in of this project" in en
+    assert not report_text.has_cjk(en), en
+
+    # 没有 external 账号：整行不出现（不写「外部会话 0 个」）
+    reset_data()
+    add("Local-1", platform="loomy", cred=cred_expiring(200))
+    report2 = credential_weekly.collect(now=NOW)
+    assert report2["external"]["count"] == 0
+    assert "外部会话" not in credential_weekly.render(report2, "zh")
+    assert "read-only sessions" not in credential_weekly.render(report2, "en")
+

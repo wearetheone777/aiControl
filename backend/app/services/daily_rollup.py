@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 
 from .. import config, db
 from ..adapters import registry
-from . import runlog
+from . import report_text, runlog
 
 #: 三块的固定顺序（日报尾部按这个顺序追加）
 BLOCK_ORDER = ("credential_alerts", "backup_drill", "checkin_points")
@@ -108,9 +108,45 @@ def _urgency(item: dict) -> tuple:
     return (0, hours) if hours <= 0 else (1, hours)
 
 
+def _external_sessions() -> dict:
+    """外部会话（客户端导入的只读快照）账号数：日报凭据块那一行建议用。
+
+    取数与判定复用 ``credential_watch.external_sessions``（同一个 session_source 口径），不另算一套。
+    读不出来时按 0 处理并在运行日志留痕：这一行是建议级附加信息，不能因为取数失败把整块凭据结论拖下水，
+    真正该报的失效 / 临期仍由下面的未读台账负责。
+    """
+    try:
+        from . import credential_watch
+        return credential_watch.external_sessions()
+    except Exception as exc:                        # noqa: BLE001
+        runlog.warn("notify", f"日报昨日结论：外部会话账号数取不出来（{type(exc).__name__}）")
+        return {"count": 0, "accounts": [], "error": type(exc).__name__}
+
+
+def _external_sentence(external: dict) -> str:
+    """外部会话那一句（中文）；没有 external 账号时返回空串 = 不占位、不写「0 个」。
+
+    句子与英文那一句是同一张词条表里的两条模板（daily_report_text 的
+    ``daily.rollup.credential_alerts.external``），不在这里手写第二份中文。
+    """
+    count = int((external or {}).get("count") or 0)
+    if count <= 0:
+        return ""
+    from . import daily_report_text
+    return report_text.render(daily_report_text.build("daily.rollup.credential_alerts.external", n=count), "zh")
+
+
 def credential_alerts(now_dt: datetime) -> dict:
-    """凭据：未读告警几条、按四类分组、最紧迫的一条给账号与到期时间。全部来自未读台账（只读）。"""
+    """凭据：未读告警几条、按四类分组、最紧迫的一条给账号与到期时间。全部来自未读台账（只读）。
+
+    另加一句「外部会话 N 个，建议迁移」（独立原因，不属于临期 / 失效 / 续期失败四类）：
+    这批账号是客户端 auth.json 的只读快照，客户端切号就失效；没有 external 账号时这句不出现。
+    """
     from . import cred_alert_center
+
+    external = _external_sessions()
+    ext_sentence = _external_sentence(external)
+    ext_tail = f"；{ext_sentence}" if ext_sentence else ""
 
     try:
         total_rows = int(db.one("SELECT COUNT(*) AS n FROM cred_alerts")["n"] or 0)
@@ -119,8 +155,8 @@ def credential_alerts(now_dt: datetime) -> dict:
     if total_rows == 0:
         # 一行记录都没有 = 台账还没开始收集（凭据巡视没跑过 / 数据刚被重置），这与「看过、现在是 0」不同
         return _block("credential_alerts", "not_run",
-                      f"{NOT_RUN}（未读台账里还没有任何记录：凭据巡视没跑过，或数据刚被重置）",
-                      unread=0, kinds={})
+                      f"{NOT_RUN}（未读台账里还没有任何记录：凭据巡视没跑过，或数据刚被重置）{ext_tail}",
+                      unread=0, kinds={}, external=external)
     try:
         summary = cred_alert_center.summary(sync=False)          # sync=False：只读，不改台账
     except Exception as exc:                        # noqa: BLE001
@@ -132,8 +168,8 @@ def credential_alerts(now_dt: datetime) -> dict:
     head = f"未读告警 {unread} 条（{groups}" + (f" · 备份演练告警 {system}" if system else "") + "）"
     items = list(summary.get("items") or [])
     if not unread or not items:
-        return _block("credential_alerts", "ok", head + "——四类都没有要人处理的项",
-                      unread=0, kinds=kinds)
+        return _block("credential_alerts", "ok", head + "——四类都没有要人处理的项" + ext_tail,
+                      unread=0, kinds=kinds, external=external)
     urgent = sorted(items, key=_urgency)[0]
     who = str(urgent.get("alias") or "凭据").strip()
     platform = str(urgent.get("platform") or "")
@@ -142,10 +178,10 @@ def credential_alerts(now_dt: datetime) -> dict:
     kind_label = str(urgent.get("kind_label") or "凭据告警")
     relative = _relative_sentence(urgent)
     when = _stamp(urgent.get("expire_at"))
-    tail = f"（到期 {when}）" if when else "（到期时间未知）"
+    when_tail = f"（到期 {when}）" if when else "（到期时间未知）"
     return _block("credential_alerts", "attention",
-                  f"{head}；最紧迫：{who} · {kind_label} · {relative}{tail}",
-                  unread=unread, kinds=kinds, most_urgent={
+                  f"{head}；最紧迫：{who} · {kind_label} · {relative}{when_tail}{ext_tail}",
+                  unread=unread, kinds=kinds, external=external, most_urgent={
                       "account_id": int(urgent.get("account_id") or 0), "alias": str(urgent.get("alias") or ""),
                       "kind": str(urgent.get("kind") or ""), "expire_at": urgent.get("expire_at")})
 

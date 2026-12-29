@@ -456,3 +456,105 @@ def test_renewable_access_trigger_sets_effective_expires_at_to_access_even_when_
     assert item["refresh_expiry_known"] is True
     assert item["effective_expires_at"] == item["access_expires_at"]
     assert item["expires_in_hours"] == pytest.approx(10.0, abs=0.05)
+
+# ---------------------------------------------------------------- 外部会话账号的迁移建议（Bunny 任务）
+# 背景：session_source=external 的凭据是客户端 auth.json 的只读快照，客户端一切号就作废（2026-12-27 21:59 #38
+# 真实事故：客户端切到 157 号后，150 号的签到与到期同步全挂）。所以巡检不能只报「临期 / 失效 / 续期失败」——
+# 那三类是「已经坏了」，这批账号是「随时会坏、且只能靠迁移根治」。
+#
+# 验收口径（本批）：① external 产出一条**独立**原因（code 不与临期 / 失效 / 续期失败混用），local 一条都不产；
+# ② 同账号同 code 当日只一条（第二次巡检被去重，第二天才再发）；③ 迁移成 local 后这条原因自动消失；
+# ④ 日报 / 周报的凭据块各写出「数量 + 迁移入口」，英文侧零 CJK（见 test_daily_rollup / test_credential_weekly）；
+# ⑤ 反向验证：把 code 混回「临期」（EXTERNAL_REASON_CODE = "expiring_soon"）→ ① 必红。
+#: 外部会话凭据的形状：带客户端 auth 文件指针（session_source 推断为 external，只读）
+EXTERNAL_CRED = {"accessToken": "t-ext", "authFile": "C:/client/auth.json"}
+#: 本项目自己的会话（迁移成功后账号里存的就是这个形状）
+LOCAL_CRED = {"accessToken": "t-loc", "session_owner": "aiControl", "session_source": "local",
+              "expiresAt": int((NOW + timedelta(hours=200)).timestamp())}
+
+
+def test_external_session_gets_its_own_reason_and_local_gets_none():
+    """① external 账号产出一条独立、可解释的原因 + 下一步；local 账号一条都不产。"""
+    from app.services import credential_watch as cw
+
+    ext = add("外部会话", platform="workbuddy", cred=EXTERNAL_CRED)
+    loc = add("本项目", platform="workbuddy", cred=LOCAL_CRED)
+    report = cw.inspect_credentials(now=NOW)
+    items = by_id(report)
+
+    adv = items[ext]["external_advisory"]
+    assert adv is not None, items[ext]
+    assert adv["code"] == cw.EXTERNAL_REASON_CODE == "external_session_expiring"
+    # 与现有原因分得开：不是临期 / 失效 / 续期失败 / 无会话里的任何一类，也不是这个账号自己的状态码
+    assert adv["code"] not in ("expiring_soon", "expired", "renew_failed", "no_session")
+    assert adv["code"] != items[ext]["reason_code"]
+    # 可解释：说清「客户端只读快照、切号即失效」；下一步指向面板的迁移入口
+    assert "只读" in adv["reason_text"] and "客户端" in adv["reason_text"]
+    assert "迁移到本项目登录" in adv["next_step_text"]
+    assert adv["migrate_available"] is True
+    assert adv["params"]["alias"] == "外部会话"
+    assert adv["dedup_key"] == f"cred_external_session|{ext}|2026-12-26"
+
+    assert items[loc]["external_advisory"] is None
+    assert report["summary"]["external_session"] == 1
+    # 日报 / 周报取的是同一份清单，不另算一套
+    listed = cw.external_sessions(report=report)
+    assert listed["count"] == 1 and listed["accounts"][0]["account_id"] == ext
+    assert listed["code"] == cw.EXTERNAL_REASON_CODE
+
+
+def test_external_session_advice_is_one_per_account_per_day(monkeypatch):
+    """② 当日重复巡检只一条：同账号同 code 当日一条，第二天才会再发。"""
+    from app.services import credential_watch as cw
+
+    monkeypatch.setattr(channel_service, "refresh_allowed_for", lambda a: True)
+    aid = add("外部会话", platform="workbuddy", cred=EXTERNAL_CRED)
+
+    first = cw.run(notify=True, now=NOW)
+    second = cw.run(notify=True, now=NOW + timedelta(hours=3))          # 同一天再巡检一轮
+    assert first["notify_result"]["external_session"]["attempted"] == 1
+    assert second["notify_result"]["external_session"]["attempted"] == 1
+    assert second["notify_result"]["external_session"]["deduped"] == 1  # 第二次被认领，不再发
+
+    rows = db.all("SELECT dedup_key FROM notifications WHERE event = ?", (cw.EXTERNAL_ALERT_EVENT,))
+    assert len(rows) == 1, rows
+    assert rows[0]["dedup_key"] == f"cred_external_session|{aid}|2026-12-26"
+
+    # 第二天：同账号同 code 才会再发一条（按日去重，不是永久静默）
+    cw.run(notify=True, now=NOW + timedelta(days=1))
+    rows = db.all("SELECT dedup_key FROM notifications WHERE event = ?", (cw.EXTERNAL_ALERT_EVENT,))
+    assert len(rows) == 2, rows
+    assert {row["dedup_key"] for row in rows} == {f"cred_external_session|{aid}|2026-12-26",
+                                                  f"cred_external_session|{aid}|2026-12-27"}
+
+
+def test_external_reason_disappears_after_migration_to_local(monkeypatch):
+    """③ 迁移成功（session_source 变 local）后这条原因自动消失，也不再发迁移建议。"""
+    from app.services import credential_watch as cw
+
+    monkeypatch.setattr(channel_service, "refresh_allowed_for", lambda a: True)
+    aid = add("外部会话", platform="workbuddy", cred=EXTERNAL_CRED)
+    assert by_id(cw.inspect_credentials(now=NOW))[aid]["external_advisory"]["code"] == cw.EXTERNAL_REASON_CODE
+
+    # 迁移成功：库里换成「本项目自己的会话」（去掉客户端 authFile 指针、标明 session_owner=aiControl）
+    db.update("accounts", aid,
+              {"credential_ref": security.encrypt(json.dumps(LOCAL_CRED, ensure_ascii=False))})
+    report = cw.inspect_credentials(now=NOW)
+    assert by_id(report)[aid]["external_advisory"] is None
+    assert report["summary"]["external_session"] == 0
+    assert cw.external_sessions(report=report)["count"] == 0
+
+    out = cw.run(notify=True, now=NOW)
+    assert out["notify_result"]["external_session"]["attempted"] == 0
+
+
+def test_external_session_advice_exists_even_when_account_is_healthy():
+    """这不是「坏了才报」：账号此刻状态正常（state=ok 且能正常签到）也照样给迁移建议。"""
+    from app.services import credential_watch as cw
+
+    monkeypatch_aid = add("休眠外部号", platform="workbuddy",
+                          cred={**EXTERNAL_CRED, "expiresAtMs": int((NOW + timedelta(days=30)).timestamp() * 1000)})
+    item = by_id(cw.inspect_credentials(now=NOW))[monkeypatch_aid]
+    assert item["external_advisory"] is not None
+    assert item["external_advisory"]["code"] == cw.EXTERNAL_REASON_CODE
+

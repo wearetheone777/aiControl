@@ -397,6 +397,33 @@ MESSAGES: dict[str, dict] = {
 }
 
 
+#: 外部会话（客户端 auth.json 的只读快照）的迁移建议（2026-12-30）。
+#: 与临期 / 失效 / 续期失败是两件事：那三类说「已经坏了或快坏了」，这一类说「随时会被客户端切号带走」——
+#: 所以 code 单列（credential_watch.EXTERNAL_REASON_CODE），文案只在这里写一份（中英各一条）。
+MESSAGES.update({
+    "cred.external.reason": {
+        "zh": "这是从客户端 auth.json 导入的只读会话（{platform}）：客户端一切号这份快照就作废，aiControl 不能替它续期",
+        "en": "read-only session imported from the {platform_en} client auth.json: it stops working as soon as "
+              "that client switches accounts, and aiControl cannot renew it",
+    },
+    "cred.external.next": {
+        "zh": "下一步：到「账号」里打开这个账号的详情，点「迁移到本项目登录」；迁移成功后它就不再依赖客户端切号",
+        "en": "next: open this account's details under Accounts and click \"Migrate to a sign-in of this project\"; "
+              "after that it no longer depends on the client switching accounts",
+    },
+    "cred.external.next.no_login": {
+        "zh": "下一步：这个平台还没有本项目自己的登录方式，只能继续保留这份只读快照——客户端切号后需要重新导入",
+        "en": "next: this platform has no sign-in of its own in this project yet, so it stays a read-only "
+              "snapshot; re-import it after the client switches accounts",
+    },
+    "cred.external.title": {
+        "zh": "外部会话凭据：{alias} 会被客户端切号带走，建议迁移到本项目登录",
+        "en": "External session credential: {alias} breaks when the client switches accounts - migrate it to "
+              "a sign-in of this project",
+    },
+})
+
+
 def _fill_codes() -> None:
     """把节名、签到分项、账目问题分类这些「口径在别处」的文案挂进来，避免同一个词两处各写一份。
 

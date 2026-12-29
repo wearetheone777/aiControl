@@ -393,6 +393,9 @@ def collect(now=None) -> dict:
         "upcoming_days": UPCOMING_DAYS,
         "top": _top(items),
         "unknown": _unknown(items),
+        # 外部会话（客户端只读快照）：客户端切号即失效，建议迁移到本项目登录。
+        # 与「新增到期 / 失效」分开：这批账号此刻可能完全正常，只是随时会被带走。
+        "external": credential_watch.external_sessions(report=current),
         "snapshot": {
             "total": int(summary_now.get("total") or 0),
             "ok": int(summary_now.get("ok") or 0),
@@ -465,6 +468,14 @@ WEEKLY: dict[str, dict] = {
     "weekly.section.snapshot": {"zh": "## 本周概况（截至 {today}）", "en": "## Snapshot (as of {today})"},
     "weekly.snapshot": {"zh": "- 在册 {total} 个：正常 {ok} · 即将到期 {expiring} · 已失效 {expired}；未读告警 {unread} 条",
                         "en": "- {total} accounts: {ok} ok · {expiring} expiring · {expired} expired; {unread} unread alerts"},
+    # 外部会话账号：独立一句（有才写，没有不占位）。它不是「已经坏了」，是「客户端一切号就失效」，
+    # 所以给的是迁移建议（入口：账号详情 →「迁移到本项目登录」），不是重登建议。
+    "weekly.external": {
+        "zh": "- 外部会话 {n} 个（{names}；客户端导入的只读会话，客户端切号即失效）：建议到账号详情点「迁移到本项目登录」",
+        "en": "- {n} {account_plural} ({names}) are read-only sessions imported from a client and break once that "
+              "client switches accounts; next: open the account details and click "
+              "\"Migrate to a sign-in of this project\"",
+    },
     "weekly.snapshot.empty": {"zh": "- 库里还没有账号：先添加账号，周报才有可比的数。",
                               "en": "- No accounts yet: add one first, then the weekly report has something to compare."},
     "weekly.footnote": {
@@ -626,6 +637,12 @@ def render(report: dict | None = None, lang: str = "zh") -> str:
         add("weekly.snapshot", total=int(snapshot.get("total") or 0), ok=int(snapshot.get("ok") or 0),
             expiring=int(snapshot.get("expiring_soon") or 0), expired=int(snapshot.get("expired") or 0),
             unread=int(snapshot.get("unread_alerts") or 0))
+    external = report.get("external") or {}
+    ext_count = int(external.get("count") or 0)
+    if ext_count:                                   # 没有 external 账号时整行不出现，不写「0 个」
+        add("weekly.external", n=ext_count,
+            account_plural=report_text.plural(ext_count, "account", "accounts"),
+            names=_names(external.get("accounts") or [], english=lang == "en"))
 
     lines.append("")
     add("weekly.footnote", grace=GRACE_DAYS)

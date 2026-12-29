@@ -967,9 +967,15 @@ def send_feishu(card: dict) -> dict:
 
 
 # ------------------------------------------------------------------ 事件
+#: 与既有告警组共用开关的事件：新事件不新开设置组（设置页与备份校验的白名单都按 EVENT_GROUPS 走），
+#: 「外部会话快失效了，建议迁移」本来就是「登录凭证将过期」的另一面，跟着同一个开关走。
+EVENT_GROUP_ALIASES = {"cred_external_session": "cred_expiring"}
+
+
 def event_enabled(event: str) -> bool:
-    """积分过期的两个事件归「积分将过期」一个开关管。"""
-    group = "expire" if event.startswith("expire_") else ("gateway" if event.startswith("gateway_") else event)
+    """积分过期的两个事件归「积分将过期」一个开关管；外部会话迁移建议归「登录凭证将过期」。"""
+    group = (EVENT_GROUP_ALIASES.get(event)
+             or ("expire" if event.startswith("expire_") else ("gateway" if event.startswith("gateway_") else event)))
     return group in settings.enabled_events()
 
 

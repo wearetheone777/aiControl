@@ -253,3 +253,57 @@ def test_reverse_degraded_rendered_as_failure_turns_case2_red(clock, monkeypatch
     broken = block("backup_drill")
     with pytest.raises(AssertionError):
         assert_degraded_block(broken["line"], broken)
+
+# ---------------------------------------------------------------- ⑦ 外部会话账号：一行迁移建议（Bunny 任务）
+
+def add_external_account(alias="WorkBuddy-32", platform="workbuddy"):
+    """一个外部会话账号：凭据带客户端 auth 文件指针（session_source 推断为 external，只读）。"""
+    return db.insert("accounts", {
+        "platform": platform, "alias": alias, "status": "active",
+        "credential_ref": security.encrypt(json.dumps({"accessToken": "t", "authFile": "C:/client/auth.json"})),
+        "created_at": db.now(), "credential_issued_at": db.now()})
+
+
+def test_credential_block_carries_external_session_advice(clock):
+    """外部会话账号在日报凭据块里占一句：数量 + 迁移入口；英文侧同一句且零 CJK。
+
+    这句是**独立**于四类未读告警的另一件事：账号可能一切正常，只是客户端切号就会失效。
+    """
+    from app.services import daily_report_text, report_text
+
+    add_external_account()
+    add_account("本地号")                       # 台账还没有任何记录：走「未运行」那一支也要带上这句
+    report = daily_rollup.collect(now=NOW)
+    line = report["blocks"]["credential_alerts"]["line"]
+    assert "外部会话 1 个" in line
+    assert "迁移到本项目登录" in line
+    assert "\n" not in line                    # 一行
+    assert report["blocks"]["credential_alerts"]["external"]["count"] == 1
+
+    en = "\n".join(report_text.render(node, "en") for node in daily_report_text.rollup_nodes(report))
+    assert "read-only sessions imported from a client" in en
+    assert "Migrate to a sign-in of this project" in en
+    assert not report_text.has_cjk(en), en
+
+
+def test_no_external_accounts_leaves_no_placeholder(clock):
+    """没有 external 账号时这句不占位：不写「外部会话 0 个」，英文侧也不留半句。"""
+    from app.services import daily_report_text, report_text
+
+    add_account("本地号")
+    report = daily_rollup.collect(now=NOW)
+    blk = report["blocks"]["credential_alerts"]
+    assert "外部会话" not in blk["line"]
+    assert blk["external"]["count"] == 0
+    en = "\n".join(report_text.render(node, "en") for node in daily_report_text.rollup_nodes(report))
+    assert "read-only sessions" not in en
+
+
+def test_reverse_external_line_always_on_turns_placeholder_case_red(clock, monkeypatch):
+    """反向验证：把这句改成「不管有没有都写」（count 恒为 1）→ 不占位那条必须变红。"""
+    add_account("本地号")
+    monkeypatch.setattr(daily_rollup, "_external_sessions", lambda: {"count": 1, "accounts": []})
+    broken = block("credential_alerts")
+    with pytest.raises(AssertionError):
+        assert "外部会话" not in broken["line"]
+

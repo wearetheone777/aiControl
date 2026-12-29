@@ -378,7 +378,78 @@ def _liveness_reason(days, last_ok_at: str, liveness_days: float) -> str:
     return credential_probe.liveness_reason(days, last_ok_at, liveness_days)
 
 
-ALERT_EVENTS = ("no_session", "cred_expiring", "cred_expiry_watch")
+#: 外部会话（客户端导入的只读快照）的**独立**原因码与告警事件（2026-12-30）。
+#: 与临期 / 失效 / 续期失败分开：那三类说「已经坏了 / 快坏了」，这个说「随时会被客户端切号带走」——
+#: 混进同一个 code，用户就分不清「为什么报」和「该做什么」（该做的是迁移，不是重登）。
+EXTERNAL_REASON_CODE = "external_session_expiring"
+EXTERNAL_ALERT_EVENT = "cred_external_session"
+
+ALERT_EVENTS = ("no_session", "cred_expiring", "cred_expiry_watch", EXTERNAL_ALERT_EVENT)
+
+
+def external_advisory(a, source: dict, migrate: dict | None, now_dt: datetime) -> dict | None:
+    """外部会话账号的迁移建议（`{code, params, reason, next_step, ...}`）；其它来源返回 None。
+
+    为什么单开一条原因：这份凭据是客户端 auth.json 的只读快照，账号此刻可能完全正常，但客户端一旦切号
+    快照就作废，签到与到期同步会当场全挂（2026-12-27 21:59 #38 就是这样）。所以它不是「临期」也不是
+    「失效」，而是「随时会失效、且只能靠迁移根治」——发一条独立原因，带下一步（去账号详情点「迁移」）。
+
+    只读：不联网、不改库、不代登录；账号迁移成功（变 local）后这里自动返回 None。
+    """
+    from . import report_text, session_source
+
+    if str(source.get("kind") or "") != session_source.EXTERNAL:
+        return None
+    platform = str(a["platform"] or "")
+    platform_name = registry.platform_name(platform)
+    params = {"alias": str(a["alias"] or ""), "platform": platform_name,
+              "platform_en": report_text.platform_en(platform_name)}
+    available = bool((migrate or {}).get("available"))
+    reason_node = report_text.msg("cred.external.reason", **params)
+    next_node = report_text.msg("cred.external.next" if available else "cred.external.next.no_login", **params)
+    return {
+        "code": EXTERNAL_REASON_CODE,
+        "alert_event": EXTERNAL_ALERT_EVENT,
+        "params": params,
+        "reason": reason_node,
+        "next_step": next_node,
+        "reason_text": report_text.render(reason_node, "zh"),
+        "next_step_text": report_text.render(next_node, "zh"),
+        "migrate_available": available,
+        "migrate_reason_code": str((migrate or {}).get("reason_code") or ""),
+        # 同账号同 code 当日一条：与既有告警同一套去重（notifier 按 dedup_key 认领，日期变了才会再发）
+        "dedup_key": f"{EXTERNAL_ALERT_EVENT}|{int(a['id'])}|{now_dt.date().isoformat()}",
+    }
+
+
+def external_alert_message(item: dict) -> dict:
+    """一条外部会话迁移建议的通知内容（纯函数构造；发送仍走 notifier.emit_verified，不在这里发）。"""
+    from . import notifier, report_text, runlog
+
+    params = dict((item.get("external_advisory") or {}).get("params") or {})
+    title = report_text.render(report_text.msg("cred.external.title", **params), "zh")
+    adv = item.get("external_advisory") or {}
+    lines = [runlog.redact(str(adv.get("reason_text") or ""))[:300],
+             runlog.redact(str(adv.get("next_step_text") or ""))[:300]]
+    lines = [line for line in lines if line]
+    return {"title": title, "lines": lines, "text": notifier.plain(notifier.message(title, lines, "warn")),
+            "level": "warn"}
+
+
+def external_sessions(report: dict | None = None, now=None) -> dict:
+    """活跃外部会话账号的清单（日报 / 周报那一行建议用）。
+
+    取数与判定复用 `inspect_credentials`（同一个 session_source 口径），不另算一套。
+    没有 external 账号时 count=0，调用方据此**不占位**（不写「外部会话 0 个」）。
+    """
+    current = report if isinstance(report, dict) else inspect_credentials(now=now)
+    rows = [i for i in (current.get("items") or []) if i.get("external_advisory")]
+    accounts = [{"account_id": i["account_id"], "alias": i["alias"], "platform": i["platform"],
+                 "platform_name": i["platform_name"], "state": i["state"]} for i in rows]
+    advs = [i.get("external_advisory") or {} for i in rows]
+    return {"count": len(accounts), "accounts": accounts, "code": EXTERNAL_REASON_CODE,
+            "alert_event": EXTERNAL_ALERT_EVENT,
+            "migrate_available": any(bool(adv.get("migrate_available")) for adv in advs)}
 
 
 def _alert_delivery(a) -> dict | None:
@@ -681,6 +752,10 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
         contested = (session_writers.summary(a) if cred is not None
                      else {"read_only": False, "consumer_count": 1, "holders": [], "read_only_reason": ""})
 
+        migrate_guide = _migrate(a, source, cred)
+        # 外部会话的独立原因：只对 external 生效（local / import 为 None），迁移成功后自动消失
+        advisory = external_advisory(a, source, migrate_guide, now_dt)
+
         items.append({
             "account_id": account_id_val,
             "alias": a["alias"],
@@ -746,7 +821,10 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
             "relogin_guide": _guide(a, probe, source),
             # 迁移引导：external（客户端导入的只读快照）→ 换成本项目自己的登录。local / import 为 None。
             # 与 relogin_guide 互不替代：坏掉的 external 账号两段都该看到（怎么恢复 + 恢复成什么）
-            "migrate_guide": _migrate(a, source, cred),
+            "migrate_guide": migrate_guide,
+            # 巡检侧独立原因（code + params + 下一步）：external 账号「随时会被客户端切号带走」，
+            # 与临期 / 失效 / 续期失败分开，面板与日报 / 周报都读这一份
+            "external_advisory": advisory,
             "alert_delivery": _alert_delivery(a),
             "last_no_session_at": _iso_local(ns["started_at"]) if ns else None,
             "last_no_session_code": ns["code"] if ns else "",
@@ -763,6 +841,8 @@ def inspect_credentials(threshold_hours=None, now=None, account_id: int | None =
     summary["liveness_stale"] = sum(1 for i in items if i["reason_code"] == "liveness_stale")
     summary["revoked_terminal"] = sum(1 for i in items if i["reason_code"] == "revoked_terminal")
     summary["alerts_undelivered"] = sum(1 for i in items if (i["alert_delivery"] or {}).get("status") in ("skipped", "failed"))
+    # 外部会话（只读快照）账号数：日报 / 周报那一行建议与面板都用这个数，0 时各处都不占位
+    summary["external_session"] = sum(1 for i in items if i.get("external_advisory"))
     return {
         "ok": True,
         "mode": "readonly",
@@ -1171,6 +1251,40 @@ def run(threshold_hours=None, auto_renew: bool = False, notify: bool = False,
         report["notify_result"] = {"attempted": len(targets), "sent": sent_ok, "deduped": deduped,
                                    "failed": notify_failed, "delivered": delivered, "channel_ready": bool(channels),
                                    "problem": problem, "undelivered": undelivered}
+        # 外部会话（客户端只读快照）：**不等它下次切号失效才发现**——按账号每天一条迁移建议。
+        # 独立事件 + 独立 code，不并进上面那笔「本轮告警有没有送到」的账（那是「已经坏了」的账），
+        # 去重与既有告警同一套：dedup_key 带日期，同一账号同一天最多一条。
+        external_items = [i for i in report["items"] if i.get("external_advisory")]
+        ext = {"attempted": 0, "sent": 0, "deduped": 0, "failed": 0, "delivered": True,
+               "channel_ready": bool(channels), "code": EXTERNAL_REASON_CODE, "undelivered": []}
+        for item in external_items:
+            aid = item["account_id"]
+            ext["attempted"] += 1
+            try:
+                built = external_alert_message(item)
+                r = notifier.emit_verified(EXTERNAL_ALERT_EVENT,
+                                          notifier.message(built["title"], built["lines"], built["level"]),
+                                          account_id=aid, dedup_key=item["external_advisory"]["dedup_key"])
+            except Exception as exc:                              # noqa: BLE001 - 一条发不出去不能拖垮整轮巡检
+                ext["failed"] += 1
+                ext["undelivered"].append({"account_id": aid, "alias": item["alias"], "status": "failed",
+                                           "error": type(exc).__name__})
+                runlog.warn("credential", f"外部会话迁移建议没有发出去（异常）：账号 #{aid}（{item['alias']}）")
+                continue
+            # 去重与送达是两件事：被认领（deduped）也算「今天这条已经处理过」，但没真送到仍要进未送达账
+            status = str(r.get("status") or "")
+            if status == "deduped":
+                ext["deduped"] += 1
+            elif r.get("delivered"):
+                ext["sent"] += 1
+            else:
+                ext["failed"] += 1
+            if not r.get("delivered"):
+                ext["undelivered"].append({"account_id": aid, "alias": item["alias"],
+                                           "status": status or "failed",
+                                           "error": runlog.redact(str(r.get("problem") or ""))[:120]})
+        ext["delivered"] = not ext["undelivered"]
+        report["notify_result"]["external_session"] = ext
 
     # 顺带跑一次 ZCode provider 对齐检查：只读本机日志与配置，不联网、不改文件
     report["provider_alignment"] = _provider_alignment(

@@ -203,20 +203,20 @@ MESSAGES: dict[str, dict] = {
     # 凭据：未读告警
     "daily.rollup.credential_alerts.attention": {
         "zh": "{line}",
-        "en": "{unread} unread {alert_plural} ({groups}{system}); most urgent: {urgent}",
+        "en": "{unread} unread {alert_plural} ({groups}{system}); most urgent: {urgent}{external}",
     },
     "daily.rollup.credential_alerts.ok": {
         "zh": "{line}",
-        "en": "{unread} unread {alert_plural} ({groups}{system}) — nothing in the four kinds needs a human",
+        "en": "{unread} unread {alert_plural} ({groups}{system}) — nothing in the four kinds needs a human{external}",
     },
     "daily.rollup.credential_alerts.not_run": {
         "zh": "{line}",
         "en": "not run (the unread ledger has no record at all: the credential patrol never ran, or the data was "
-              "just reset)",
+              "just reset){external}",
     },
     "daily.rollup.credential_alerts.unknown": {
         "zh": "{line}",
-        "en": "unknown (this check itself failed: {error})",
+        "en": "unknown (this check itself failed: {error}){external}",
     },
     "daily.rollup.credential_alerts.groups": {
         "zh": "{expired} · {expiring} · {renew} · {nosession}",
@@ -230,6 +230,14 @@ MESSAGES: dict[str, dict] = {
     "daily.rollup.credential_alerts.urgent": {"zh": "{who} · {kind} · {when}", "en": "{who} — {kind}; {when}"},
     "daily.rollup.credential_alerts.when": {"zh": "到期 {when}", "en": "expires {when}"},
     "daily.rollup.credential_alerts.when_unknown": {"zh": "到期时间未知", "en": "expiry time unknown"},
+    # 外部会话（客户端只读快照）单独一句：不是临期 / 失效 / 续期失败里的任何一类，而是「随时会被客户端切号带走，
+    # 建议迁移」。中文由 daily_rollup 用同一条模板渲染成句子；英文由 _credential_block 作为后缀接上去。
+    "daily.rollup.credential_alerts.external": {
+        "zh": "外部会话 {n} 个（客户端导入的只读会话，客户端切号即失效）：建议到账号详情点「迁移到本项目登录」",
+        "en": "; {n} {account_plural} are read-only sessions imported from a client and break as soon as that "
+              "client switches accounts — open the account details and click "
+              "\"Migrate to a sign-in of this project\"",
+    },
     # 认不出的告警类型：英文给通用说法，绝不抄中文标签
     "daily.alert_kind.credential": {"zh": "凭据告警", "en": "credential alert"},
     # 「最紧迫的一条」是什么事（不带计数）：中文这一侧与 cred_alert_center 的标签同口径
@@ -407,10 +415,13 @@ def _credential_block(block: dict) -> dict:
             "not_run": "daily.rollup.credential_alerts.not_run",
             "unknown": "daily.rollup.credential_alerts.unknown"}.get(
         status, "daily.rollup.credential_alerts.ok")
+    # 外部会话（只读快照）：有账号才接这一句，没有就一个字都不加（不占位、不写「0 个」）
+    ext_count = int((block.get("external") or {}).get("count") or 0)
     return build(code, line=block.get("line") or "", unread=unread, groups=groups,
                  system=build("daily.rollup.credential_alerts.system", n=system) if system else "",
                  urgent=(build("daily.rollup.credential_alerts.urgent", who=who_node, kind=kind_node,
                                when=when_node) if urgent else ""),
+                 external=(build("daily.rollup.credential_alerts.external", n=ext_count) if ext_count else ""),
                  error=str(block.get("error") or ""))
 
 
