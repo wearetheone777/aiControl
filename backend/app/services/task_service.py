@@ -904,6 +904,7 @@ class Scheduler:
         self._restore_report()
         self._restore_auto_backup()
         self._restore_backup_drill()
+        self._restore_cred_weekly()
         self._restore_daily_digest()
         self._restore_gateway_probe()
         self._restore_notify_retry()
@@ -1248,6 +1249,51 @@ class Scheduler:
         # 每日巡检的最后一步也挂在这里：某个作业被关掉（汇总时间留空 / 演练时间留空）时，
         # 还有另一个在跑，这一步照样每天跑到；它自己是幂等的，同一天跑两次也只写一条。
         Scheduler._checkin_streak_step("backup_drill")
+        return out
+
+    def _restore_cred_weekly(self) -> str | None:
+        """凭据健康周报存档：按设置里的 cred_weekly_time 挂一个**每周一**的作业（默认 09:00）。
+
+        为什么是周一：周报的口径是自然周（周一到周日），周一 09:00 生成的就是**上一个完整自然周**；
+        周五跑只能存一个残缺的周。启用条件只有一条、只看配置（credential_weekly_job.enabled）：
+        时间留空 = 用户单独关掉了这个作业，其它作业照旧。与账号角色无关。
+        """
+        from . import credential_weekly_job
+        ok, reason = credential_weekly_job.enabled()
+        if not ok:
+            if reason and "留空" not in reason:      # 留空是用户主动关的，不当告警
+                runlog.warn("scheduler", f"凭据健康周报存档没有排期：{reason}")
+            return None
+        when = settings.cred_weekly_time()       # enabled() 刚看过，这里再取一次防止读取间隙被改掉
+        if when is None:
+            return None
+        hour, minute = when
+        try:
+            job = self.sched.add_job(self._cred_weekly_job,
+                                     CronTrigger(day_of_week="mon", hour=hour, minute=minute,
+                                                 timezone=config.TIMEZONE),
+                                     id="cred_weekly", replace_existing=True,
+                                     misfire_grace_time=MISFIRE_GRACE, coalesce=True)
+        except ValueError:
+            return None
+        return job_next_run(job).replace(tzinfo=None).isoformat() if job_next_run(job) else None
+
+    @staticmethod
+    @job_overview.track("cred_weekly")
+    def _cred_weekly_job():
+        """每周一存档上一个完整自然周的凭据健康周报（无事件的周也存一条，失败写失败态 + 未读告警）。
+
+        生成失败是业务结论（已经落库 + 告警），不是调度失败：不抛异常、也不拖垮其它作业。
+        """
+        from . import credential_weekly_job
+        try:
+            with db.owner_scope(None):
+                out = credential_weekly_job.scheduled_run()
+        except Exception:
+            runlog.exception("scheduler", "定时周报存档出错；不打断调度线程，下次 / 手动重跑仍可用")
+            return {"ok": False, "state": "failed", "error": "周报存档线程异常"}
+        if out.get("state") == "failed":
+            runlog.warn("scheduler", f"周报存档结论：{out.get('message') or out.get('error') or ''}")
         return out
 
     @staticmethod

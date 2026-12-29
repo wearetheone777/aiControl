@@ -51,6 +51,7 @@ SYSTEM_LABELS = {
     "auto_backup": "定时自动备份",
     "backup_drill": "备份还原演练",
     "daily_digest": "每日异常汇总",
+    "cred_weekly": "凭据健康周报存档",
     "gw_probe": "网关冷却测活",
     "notify_retry": "通知失败重发",
 }

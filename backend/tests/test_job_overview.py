@@ -64,10 +64,11 @@ def test_every_job_has_name_schedule_and_next_run(client):
     task = make_task(client)
     out = overview(client)
     jobs = {job["id"]: job for job in out["jobs"]}
-    # backup_drill（每日备份还原演练，03:45）是 196ef79 新增的常驻作业：它也是系统作业，计入 system
-    assert set(jobs) == {"auto_backup", "backup_drill", "cred_patrol", "credential_watch", "daily_digest", "report",
-                         f"task_{task['id']}"}
-    assert out["summary"]["total"] == 7 and out["summary"]["task"] == 1 and out["summary"]["system"] == 6
+    # backup_drill（每日备份还原演练，03:45）与 cred_weekly（周报存档，每周一 09:00）也是常驻系统作业，计入 system
+    assert set(jobs) == {"auto_backup", "backup_drill", "cred_patrol", "cred_weekly", "credential_watch",
+                         "daily_digest", "report", f"task_{task['id']}"}
+    # 系统作业 7 个（原 6 个 + 周报存档）、任务 1 个
+    assert out["summary"]["total"] == 8 and out["summary"]["task"] == 1 and out["summary"]["system"] == 7
     for job_id, job in jobs.items():
         assert job["next_run"], f"{job_id} 没有下次运行时间：{job}"
         assert job["label"], job_id

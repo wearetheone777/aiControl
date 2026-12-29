@@ -24,6 +24,14 @@ from .. import config
 from ..adapters import registry
 from . import credential_weekly, report_text
 
+
+def db_iso(value) -> str:
+    """库里 / 条目里的时间 → ISO 串（空值给空串，别把 None 漏到面板上）。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return text.replace(" ", "T")[:19]
+
 #: 面板 / 接口认的两个周：本周（周一到今天）、上周（完整周一到周日）
 WEEKS = ("this", "last")
 
@@ -199,6 +207,8 @@ def view(week: str = "this", at: datetime | None = None) -> dict:
     window = dict(report.get("week") or {})
     return {
         "ok": True,
+        # 来源：live = 现算的实时预览（本周 / 上周）；archive = 定时作业存档的历史周（见 archived_view）
+        "source": "live",
         "week": week,
         "as_of": now.isoformat(timespec="seconds"),
         "window": window,
@@ -213,4 +223,42 @@ def view(week: str = "this", at: datetime | None = None) -> dict:
         # 面板 / 日报引用本模块的方式（同一份取数与判定，不另起一套）
         "entry": {"service": "app.services.credential_weekly.collect/render/headline",
                   "cli": "python -m app.tools.weekly_credential"},
+    }
+
+
+def archived_view(entry: dict) -> dict:
+    """一份**已存档**的历史周报：内容全部来自存档行，**不按当前库重算**（历史周读的是存档）。
+
+    ``entry`` 是 credential_weekly_job.archived() 读出来的行（含 markdown / headline / report）。
+    这里只做摆形状：blocks() 是纯函数（不读库、不联网），所以历史周展示的仍是存档当时的结论——
+    今天库里又坏了几张凭据，也不会把上周的周报改写成今天的样子。
+    """
+    report = entry.get("report") or {}
+    state = str(entry.get("state") or "")
+    zh = str(entry.get("markdown") or "")
+    en = str(entry.get("markdown_en") or "")
+    return {
+        "ok": True,
+        "source": "archive",
+        "week": "archive",
+        "state": state,
+        # 存档状态人话：ok = 已存档、empty = 本周无相关事件（正常态）、failed = 生成失败
+        "state_label": str(entry.get("state_label") or ""),
+        "no_events": bool(entry.get("no_events")),
+        "week_start": str(entry.get("week_start") or ""),
+        "week_end": str(entry.get("week_end") or ""),
+        "as_of": db_iso(entry.get("generated_at")),
+        "window": {"start": str(entry.get("week_start") or ""), "end": str(entry.get("week_end") or ""),
+                   "open": False},
+        "generated_at": db_iso(entry.get("generated_at")),
+        "upcoming_days": int(report.get("upcoming_days") or credential_weekly.UPCOMING_DAYS),
+        "markdown": zh,
+        "markdown_en": en,
+        "chars": {"zh": len(zh), "en": len(en)},
+        "headline": str(entry.get("headline") or ""),
+        "headline_en": str(entry.get("headline_en") or ""),
+        "message": str(entry.get("message") or ""),
+        "blocks": blocks(report),
+        "entry": {"service": "app.services.credential_weekly_job.archived",
+                  "cli": "python -m app.tools.weekly_credential --at <该周周日>23:59:59"},
     }

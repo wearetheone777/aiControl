@@ -35,7 +35,8 @@ RENEW_FAILED = "renew_failed"
 KINDS = (NO_SESSION, EXPIRED, EXPIRING_SOON, RENEW_FAILED)
 #: 非凭据类的系统告警（备份演练等）：同一个未读台账、同一套去重口径（键含日期），但**存活**
 #: 由写入方自己维护——refresh() 的归档只归档凭据类 KINDS，不会把它们顺手标成已读。
-SYSTEM_KINDS = ("backup_drill_inconsistent", "backup_drill_failed", "checkin_failure_streak")
+SYSTEM_KINDS = ("backup_drill_inconsistent", "backup_drill_failed", "checkin_failure_streak",
+                "cred_weekly_failed")
 KIND_LABELS = {
     NO_SESSION: "登录失效",
     EXPIRED: "凭据已失效",
@@ -44,6 +45,7 @@ KIND_LABELS = {
     "backup_drill_inconsistent": "备份演练不一致",
     "backup_drill_failed": "备份演练失败",
     "checkin_failure_streak": "签到同根因连续失败",
+    "cred_weekly_failed": "凭据健康周报生成失败",
 }
 
 #: 去重键的列（顺序即 SQL 条件顺序）。**日期必须在里面**：缺日期 = 第二天起的新告警永远进不来。

@@ -320,3 +320,76 @@ def test_english_panel_has_no_chinese(tmp_path):
     assert out["raw"] == MARKDOWN_EN, "英文界面要拿英文那一份 Markdown（不是中文原文）"
     for word in ("Credential health weekly", "This week vs last week", "Copy Markdown"):
         assert word in out["text"], (word, out["text"][:400])
+
+# ================================================================ ⑥ 历史周下拉：读存档，不是重算
+#: 一份「已存档」的响应（GET /api/credentials/weekly?archived=2026-12-21）：
+#: 形状与实时预览相同，靠 source=archive + state 区分；empty 是**正常态**（本周无相关事件）。
+ARCHIVED = json.loads(json.dumps(WEEKLY, ensure_ascii=False))
+ARCHIVED.update({"source": "archive", "state": "empty", "state_label": "本周无相关事件",
+                 "week": "archive", "week_start": "2026-12-21", "week_end": "2026-12-27", "no_events": True,
+                 "window": {"start": "2026-12-21", "end": "2026-12-27", "open": False},
+                 "generated_at": "2026-12-28T09:00:00",
+                 "headline": "本周无相关事件：没有新增到期/失效（上周也没有），没有修复，未来 7 天内也没有即将到期的凭据。"})
+ARCHIVED["blocks"]["no_events"] = True
+
+#: 存档清单（GET /api/credentials/weekly/history）
+HISTORY = {"ok": True, "keep": 12, "total": 2, "weekday": "周一", "time": "09:00", "enabled": True,
+           "items": [{"week_start": "2026-12-21", "week_end": "2026-12-27", "state": "empty",
+                      "state_label": "本周无相关事件", "no_events": True,
+                      "headline": "本周无相关事件", "generated_at": "2026-12-28T09:00:00"},
+                     {"week_start": "2026-12-14", "week_end": "2026-12-20", "state": "ok",
+                      "state_label": "已存档", "no_events": False,
+                      "headline": "本周新增到期/失效 1 个", "generated_at": "2026-12-21T09:00:00"}]}
+
+HISTORY_STUB = """
+  globalThis.__calls = [];
+  globalThis.toast = () => {};
+  globalThis.render = async () => null;
+  globalThis.API = {
+    healthAccounts: async () => fixture.health,
+    credentialWeekly: async (params) => {
+      __calls.push(params);
+      return (params && params.archived) ? fixture.archived : fixture.weekly;    // 存档 / 实时预览两条路
+    },
+    credentialWeeklyHistory: async () => fixture.history,
+  };
+"""
+
+
+def test_history_dropdown_reads_archive_and_back_to_live(tmp_path):
+    """历史周下拉：选中就读那一周的存档（带 archived 参数），空值 / 切本周回到实时预览。
+
+    存档态必须看得出来是「存档」而不是「现算」，而且 empty 要显示成「本周无相关事件」的正常态。
+    """
+    out = run_node(tmp_path, HISTORY_STUB + r"""
+      weeklyOpen(true);
+      const live = await pageHealth();
+      const picked = weeklySetArchive('2026-12-21');
+      const archived = await pageHealth();
+      const bogus = weeklySetArchive('next-week');
+      const back = weeklySetWeek('this');
+      const liveAgain = await pageHealth();
+      const grab = html => ({
+        source: (/data-role="weekly-card" data-source="([a-z]+)"/.exec(html) || [null, ''])[1],
+        chip: (/data-role="weekly-state" data-state="([a-z]+)"/.exec(html) || [null, ''])[1],
+        options: [...html.matchAll(/<option value="([0-9]{4}-[0-9]{2}-[0-9]{2})"/g)].map(m => m[1]),
+        selected: (/<option value="([0-9]{4}-[0-9]{2}-[0-9]{2})" selected/.exec(html) || [null, ''])[1],
+        note: /data-role="weekly-archive-note"/.test(html),
+        text: html.replace(/<[^>]+>/g, ' '),
+      });
+      return { picked, bogus, back, calls: __calls.slice(),
+               live: grab(live.html), archived: grab(archived.html), liveAgain: grab(liveAgain.html),
+               hasSelect: /data-role="weekly-archive-select"/.test(archived.html) };
+    """, {**FIXTURE, "archived": ARCHIVED, "history": HISTORY})
+
+    assert out["picked"] == "2026-12-21"
+    assert out["bogus"] == "", "非法值回到实时预览，不给后端 404"
+    assert out["back"] == "this"
+    assert out["calls"] == [{"week": "this"}, {"archived": "2026-12-21"}, {"week": "this"}], out["calls"]
+    assert out["hasSelect"] is True and out["archived"]["options"] == ["2026-12-21", "2026-12-14"]
+    assert out["archived"]["selected"] == "2026-12-21"
+    assert out["archived"]["source"] == "archive" and out["archived"]["note"] is True
+    assert out["archived"]["chip"] == "empty", "无事件周显示为正常态「本周无相关事件」，不是空白"
+    assert "本周无相关事件" in out["archived"]["text"]
+    assert out["live"]["source"] == "live" and out["live"]["note"] is False
+    assert out["liveAgain"]["source"] == "live", "切回本周就是实时预览"

@@ -559,6 +559,13 @@
     wk_raw: '原始 Markdown',
     wk_markdown_hint: '与命令行 python -m app.tools.weekly_credential 同一份文本，原样可粘贴',
     wk_load_failed: '周报生成失败',
+    // 历史周存档（定时作业每周一生成上一个完整自然周）：下拉 + 来源标记 + 三态
+    wk_archive_pick: '历史周存档',
+    wk_archive_placeholder: '历史周…',
+    wk_from_archive: '存档',
+    wk_live: '实时预览',
+    wk_archive_note: '历史周：读的是每周一生成的存档，不按当前库重算',
+    wk_state_failed: '生成失败',
   };
   function text(code, params) {
     if (!Object.prototype.hasOwnProperty.call(TEXT, code)) return '';

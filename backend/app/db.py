@@ -29,7 +29,7 @@ OWNED_TABLES = frozenset((
     "accounts", "checkin_records", "point_ledgers", "point_expiries", "balance_snapshots", "balance_samples", "action_records",
     "tasks", "task_runs", "lottery_records", "notifications", "settings", "custom_platforms",
     "gateway_keys", "gateway_usage", "account_profiles", "proxies", "qwen_task_records", "gateway_model_rules",
-    "xhx_task_records", "qoder_rotations", "cred_alerts", "backup_drill_runs",
+    "xhx_task_records", "qoder_rotations", "cred_alerts", "backup_drill_runs", "cred_weekly_runs",
 ))
 
 
@@ -75,7 +75,7 @@ def _scope_active() -> bool:
 # 业务表，清空顺序为子表在前（settings 是面板保存的配置，测试间同样要清）
 # P11：认证三张表放在最前（无外键依赖），其余业务表都带 owner_id（默认 0 = single 模式的唯一归属）
 TABLES = ("audit_logs", "sessions", "users",
-          "account_profiles", "gateway_model_rules", "gateway_usage", "gateway_keys", "cred_alerts", "backup_drill_runs", "notifications", "lottery_records", "lotteries",
+          "account_profiles", "gateway_model_rules", "gateway_usage", "gateway_keys", "cred_alerts", "backup_drill_runs", "cred_weekly_runs", "notifications", "lottery_records", "lotteries",
           "xhx_task_records", "qwen_task_records", "qoder_rotations", "action_records", "point_expiries", "balance_samples", "balance_snapshots", "point_ledgers", "task_runs",
           "checkin_records", "tasks", "accounts", "proxies", "custom_platforms", "settings")
 
@@ -363,6 +363,38 @@ CREATE TABLE IF NOT EXISTS backup_drill_runs (
     detail_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS ix_backup_drill_runs_at ON backup_drill_runs(started_at);
+-- 凭据健康周报的存档台账（2026-12-29）：定时作业每周一生成**上一个完整自然周**的周报并存档，
+-- 面板健康页据此翻历史周。为什么不复用既有台账：
+--   · backup_drill_runs 是备份还原演练的结论（按备份文件名记），语义不同；塞进同一张表会让
+--     「最近一次演练结论」与导出的「备份清单」读到周报行，等于把演练结论导成错的；
+--   · task_runs 是用户任务的执行记录（有 tasks 外键、按任务清单展示），周报是设备级常驻作业，
+--     没有任务行，塞进去等于凭空造一个假任务；
+--   · 进程内 job_overview 账本不落库，重启就丢——而「上周到底什么结论」正是重启后要翻的东西。
+-- 唯一键 (owner_id, week_start)：一个自然周只存一条；同一周重跑是覆盖（upsert），不会堆好几条。
+-- state 三态：ok（有事件）/ empty（无相关事件，属**正常态**，不是空白）/ failed（取数失败，另发未读告警）。
+-- markdown / headline 存生成当时的两份文本（中英各一份）：历史周读的是存档，不按当前库重算。
+CREATE TABLE IF NOT EXISTS cred_weekly_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL DEFAULT 0,
+    trigger TEXT NOT NULL DEFAULT 'scheduled',
+    week_start TEXT NOT NULL,
+    week_end TEXT NOT NULL,
+    generated_at DATETIME,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT '',
+    conclusion TEXT NOT NULL DEFAULT '',
+    no_events INTEGER NOT NULL DEFAULT 0,
+    headline TEXT NOT NULL DEFAULT '',
+    headline_en TEXT NOT NULL DEFAULT '',
+    markdown TEXT NOT NULL DEFAULT '',
+    markdown_en TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    report_json TEXT NOT NULL DEFAULT '{}',
+    created_at DATETIME,
+    updated_at DATETIME
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_cred_weekly_runs_week ON cred_weekly_runs(owner_id, week_start);
+CREATE INDEX IF NOT EXISTS ix_cred_weekly_runs_week ON cred_weekly_runs(week_start);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT NOT NULL,
     value TEXT NOT NULL,
@@ -1245,6 +1277,7 @@ OWNED_ACCOUNT_EXCLUDED = {
     "task_runs": "任务执行记录随任务，行没有 account_id",
     "proxies": "设备级代理池，行没有 account_id",
     "backup_drill_runs": "备份演练结论台账（按备份文件名记，行没有 account_id）",
+    "cred_weekly_runs": "凭据健康周报存档（按自然周记，行没有 account_id）",
     "gateway_keys": "网关 Key 的 pool_scope 存账号 id 数组，改它等于改别人的可用池（属配置决策）",
     "gateway_model_rules": "模型规则的 accounts 存账号 id 数组，同上属配置决策",
 }

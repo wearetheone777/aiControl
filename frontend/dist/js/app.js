@@ -386,6 +386,7 @@ const ACT = {
   'weekly-open': () => { weeklyOpen(true); return render('health'); },
   'weekly-close': () => { weeklyOpen(false); return render('health'); },
   'weekly-week': el => { weeklySetWeek(el.dataset.arg); return render('health'); },
+  'weekly-archive': el => { weeklySetArchive(el.dataset.arg); return render('health'); },
   'weekly-refresh': el => withLoading(el, async () => { weeklyRefresh(); await render('health'); }),
   'weekly-copy': el => withLoading(el, () => weeklyCopyMarkdown()),
   // 体检报告：切窗口（窗口变了就重新聚合）/ 切视图（用同一份结果，不重取）/ 重新体检 / 复制 Markdown
@@ -1314,6 +1315,8 @@ modalRoot.addEventListener('change', e => {
 content.addEventListener('change', async e => {
   const ch = e.target.dataset.change;
   if (ch === 'real-lottery-acct') { loadRealLottery(+e.target.dataset.id, e.target.value); return; }
+  // 账号健康页 · 周报的「历史周」下拉：选中就读那一周的存档（空值 = 回到本周 / 上周实时预览）
+  if (ch === 'weekly-archive') { weeklySetArchive(e.target.value || ''); await render('health'); return; }
   if (ch === 'acct-group') { _acctGroup = e.target.value || ''; await render(current); return; }
   if (ch === 'acct-tag') { _acctTag = e.target.value || ''; await render(current); return; }
   if (ch === 'acct-edition') { _acctEdition = e.target.value || ''; await render(current); return; }

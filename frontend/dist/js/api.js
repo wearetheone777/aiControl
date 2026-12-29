@@ -216,6 +216,9 @@ const API = {
   // 凭据健康周报（只读聚合，2026-12-29）：与 python -m app.tools.weekly_credential 同一份 Markdown，
   // week=this|last；返回 Markdown（中英各一份）+ 四块结构化数据（本周 vs 上周 / 已修复 / 即将到期 / Top3）
   credentialWeekly: (params = {}) => API.get('/api/credentials/weekly' + csvQuery(params)),
+  // 周报存档清单（只读，2026-12-29）：最近 N 周（默认 12）的已存档周报摘要，健康页「历史周」下拉用；
+  // 传 archived=<该周任意一天> 给上面的 credentialWeekly 就是读那一周的存档（不重算）
+  credentialWeeklyHistory: (params = {}) => API.get('/api/credentials/weekly/history' + csvQuery(params)),
   // 把 WorkBuddy 逐包「平台奖励积分」的精确到期时刻 + 来源标签同步进 point_expiries
   expirySync: accountId => API.post('/api/credits/expiry-sync' + csvQuery({ account_id: accountId })),
   // 余额趋势：accountId 传空是全部账号合计，days 是 7 / 14 / 30

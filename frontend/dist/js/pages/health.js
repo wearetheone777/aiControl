@@ -216,7 +216,11 @@ const WK_WEEKS = ['this', 'last'];
 const WK_CACHE_MS = 60000;
 let _wkWeek = 'this';
 let _wkOpen = false;
+// 选中的历史周（该周周一的 ISO 日期，空串 = 实时预览）。历史周**读存档**，不按当前库重算：
+// 今天库里又坏了两张凭据，不该把上周的周报改写成今天的样子。
+let _wkArchive = '';
 let _wkCache = { at: 0, key: '', data: null };
+let _wkHistory = { at: 0, items: null };
 
 // 周报这一块的文案：中文在 i18n.js 的 TEXT 表里，英文由 I18N.t 的字典在**拼 HTML 时**就翻好
 // （不靠 DOM observer 事后翻：英文界面下这一块的第一帧就不该出现中文）
@@ -238,21 +242,51 @@ function weeklyWeekKey(week) {
 
 // app.js 的动作表用这几个入口（不放中文、不做判断）
 function weeklyOpen(open) { _wkOpen = !!open; return _wkOpen; }
-function weeklyRefresh() { _wkCache = { at: 0, key: '', data: null }; }
+function weeklyRefresh() {
+  _wkCache = { at: 0, key: '', data: null };
+  _wkHistory = { at: 0, items: null };
+}
 function weeklySetWeek(week) {
   _wkWeek = weeklyWeekKey(week);
+  _wkArchive = '';                       // 切回本周 / 上周 = 实时预览
   weeklyRefresh();
   _wkOpen = true;
   return _wkWeek;
 }
 
+// 历史周（下拉）：值是该周周一；空串 = 回到实时预览
+function weeklySetArchive(start) {
+  const key = String(start || '').trim();
+  _wkArchive = /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : '';
+  weeklyRefresh();
+  _wkOpen = true;
+  return _wkArchive;
+}
+
 async function weeklyLoad(force) {
-  if (!force && _wkCache.data && _wkCache.key === _wkWeek && Date.now() - _wkCache.at < WK_CACHE_MS) {
+  const cacheKey = _wkArchive ? 'archive:' + _wkArchive : _wkWeek;
+  if (!force && _wkCache.data && _wkCache.key === cacheKey && Date.now() - _wkCache.at < WK_CACHE_MS) {
     return _wkCache.data;
   }
-  const data = await API.credentialWeekly({ week: _wkWeek });
-  _wkCache = { at: Date.now(), key: _wkWeek, data };
+  // 已存档走 archived 参数（读存档），本周 / 上周走 week（现算）——同一个接口，source 字段区分
+  const data = await API.credentialWeekly(_wkArchive ? { archived: _wkArchive } : { week: _wkWeek });
+  _wkCache = { at: Date.now(), key: cacheKey, data };
   return data;
+}
+
+// 存档清单（历史周下拉的选项）：取不到就当没有历史周，不让整张卡片跟着失败
+async function weeklyHistoryLoad() {
+  if (typeof API.credentialWeeklyHistory !== 'function') return [];
+  if (_wkHistory.items && Date.now() - _wkHistory.at < WK_CACHE_MS * 5) return _wkHistory.items;
+  try {
+    const data = await API.credentialWeeklyHistory();
+    const items = (data && data.items) || [];
+    _wkHistory = { at: Date.now(), items };
+    return items;
+  } catch (err) {
+    _wkHistory = { at: Date.now(), items: [] };
+    return [];
+  }
 }
 
 function weeklyCurrentMarkdown() {
@@ -331,13 +365,28 @@ function weeklyFailedHtml(err) {
     + retryBlock('weekly-refresh') + '</div></div>';
 }
 
-function weeklyWeeksHtml() {
-  return '<span class="wk-weeks">' + WK_WEEKS.map(function (week) {
-    const on = week === _wkWeek;
+function weeklyWeeksHtml(history) {
+  const chips = WK_WEEKS.map(function (week) {
+    const on = week === _wkWeek && !_wkArchive;
     const label = week === 'this' ? wkText('wk_this', '本周') : wkText('wk_last', '上周');
     return '<button class="btn sm' + (on ? ' active' : '') + '" type="button" data-act="weekly-week" data-arg="'
       + week + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
-  }).join('') + '</span>';
+  }).join('');
+  const items = history || [];
+  if (!items.length) return '<span class="wk-weeks">' + chips + '</span>';
+  // 历史周只列**已存档**的那些（每周一生成一条）；选中的那一周用 selected 标住
+  const options = items.map(function (item) {
+    const start = String((item && item.week_start) || '');
+    const label = weeklyDay(start) + ' ~ ' + weeklyDay((item && item.week_end) || '')
+      + (String((item && item.state) || '') === 'failed' ? '（' + wkText('wk_state_failed', '生成失败') + '）' : '');
+    return '<option value="' + esc(start) + '"' + (start === _wkArchive ? ' selected' : '') + '>'
+      + esc(label) + '</option>';
+  }).join('');
+  return '<span class="wk-weeks">' + chips
+    + '<select class="wk-archive" data-change="weekly-archive" data-role="weekly-archive-select" aria-label="'
+    + esc(wkText('wk_archive_pick', '历史周存档')) + '">'
+    + '<option value=""' + (_wkArchive ? '' : ' selected') + '>' + esc(wkText('wk_archive_placeholder', '历史周…')) + '</option>'
+    + options + '</select></span>';
 }
 
 //: 三项对比：[后端 key, 词条 code, 中文兜底]
@@ -458,24 +507,46 @@ function weeklyStatsHtml(snapshot) {
   }).join('') + '</div>';
 }
 
-function weeklyCardHtml(data) {
+function weeklyCardHtml(data, history) {
   const blocks = (data && data.blocks) || {};
   const en = weeklyLang() === 'en';
   const headline = String((en ? data.headline_en : data.headline) || data.headline || '');
   const markdown = en ? (data.markdown_en || data.markdown || '') : (data.markdown || '');
   const win = (data && data.window) || {};
   const windowText = [weeklyDay(win.start), weeklyDay(win.end)].filter(Boolean).join(' ~ ');
-  const note = _wkWeek === 'last'
-    ? '<span class="hint" data-role="weekly-last-note">'
-      + esc(wkText('wk_note_last', '上周视图：以上周日为「现在」重算，与命令行 --at 同一口径；标题里的「今天」就是上周日'))
+  // 这一份是现算的还是存档的：source 由后端给（live / archive），老响应用 _wkArchive 兜底
+  const source = String((data && data.source) || (_wkArchive ? 'archive' : 'live'));
+  const state = String((data && data.state) || '');
+  const note = source === 'archive'
+    ? '<span class="hint" data-role="weekly-archive-note">'
+      + esc(wkText('wk_archive_note', '历史周：读的是每周一生成的存档，不按当前库重算'))
       + '</span>'
-    : '';
-  return '<div class="card wk-card" data-role="weekly-card" data-week="' + esc(String((data && data.week) || _wkWeek)) + '">'
+    : (_wkWeek === 'last'
+      ? '<span class="hint" data-role="weekly-last-note">'
+        + esc(wkText('wk_note_last', '上周视图：以上周日为「现在」重算，与命令行 --at 同一口径；标题里的「今天」就是上周日'))
+        + '</span>'
+      : '');
+  // 存档态标记：empty = 「本周无相关事件」，是**正常态**（不是空白、也不是失败）
+  const stateChip = source === 'archive'
+    ? '<span class="chip" data-role="weekly-source" data-source="archive">'
+      + esc(wkText('wk_from_archive', '存档')) + '</span>'
+      + (state === 'empty'
+        ? '<span class="chip ok" data-role="weekly-state" data-state="empty">'
+          + esc(wkText('wk_no_events', '本周无相关事件')) + '</span>'
+        : '')
+      + (state === 'failed'
+        ? '<span class="chip warn" data-role="weekly-state" data-state="failed">'
+          + esc(wkText('wk_state_failed', '生成失败')) + '</span>'
+        : '')
+    : '<span class="chip" data-role="weekly-source" data-source="live">'
+      + esc(wkText('wk_live', '实时预览')) + '</span>';
+  return '<div class="card wk-card" data-role="weekly-card" data-source="' + esc(source)
+    + '" data-week="' + esc(String((data && data.week) || _wkWeek)) + '">'
     + '<div class="card-h"><span class="card-title">' + Icon('alert', 15)
     + esc(wkText('wk_title', '凭据健康周报')) + '</span>'
     + '<span class="card-hint">' + esc(wkText('wk_sub',
       '这一周凭据在变好还是变差：本周与上周对比、已修复、仍在使用中的即将到期、最需处理前 3 条')) + '</span>'
-    + '<span class="card-h-actions">' + weeklyWeeksHtml()
+    + '<span class="card-h-actions">' + stateChip + weeklyWeeksHtml(history)
     + '<button class="btn sm" type="button" data-act="weekly-refresh">' + Icon('refresh', 13)
     + esc(wkText('wk_refresh', '刷新')) + '</button>'
     + '<button class="btn sm" type="button" data-act="weekly-copy">' + Icon('copy', 13)
@@ -511,7 +582,10 @@ function weeklyCardHtml(data) {
 async function weeklySectionHtml() {
   if (!_wkOpen) return weeklyFoldedHtml();
   try {
-    return weeklyCardHtml(await weeklyLoad());
+    const data = await weeklyLoad();
+    // 存档清单只用来填下拉；取不到也不影响这一份周报本身
+    const history = await weeklyHistoryLoad();
+    return weeklyCardHtml(data, history);
   } catch (err) {
     return weeklyFailedHtml(err);
   }
