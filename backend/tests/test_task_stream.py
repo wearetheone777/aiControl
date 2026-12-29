@@ -150,8 +150,12 @@ def test_stream_reports_each_account_as_it_finishes(client, clock, no_real_retry
         "完成: 成功1 失败2 共3，需你处理 1 项（不补跑）", "待补跑 1 项：08:05 做第 1/4 次补跑"]
 
 
-def test_stream_follows_the_actions_and_skips_accounts_that_dropped_out(client):
+def test_stream_follows_the_actions_and_skips_accounts_that_dropped_out(client, clock_before_deadline):
     """多个动作按顺序各推各的；签到时登录失效的账号，后面的动作不再轮到它（和同步执行一致）。"""
+    # 整轮结论按三态口径落：有失败项、但今天还有补跑机会 → partial。过了 22:00 补跑截止
+    # plan_retry 必然返回 None、retry_at 为空，整轮就如实落 failed。这条用例锁的是
+    # 「动作顺序 / 掉线账号不再轮到」与汇总口径，与几点跑无关，所以把时刻固定在当天 09:00
+    # （截止之前）；否则每天 22:00 之后跑必红（2026-12-29 23:5x 实测）。
     a, b, c = add("小A"), add("失败号", {"fail": True}), add("失效号", {"no_session": True})
     task = make_task([checkin_all(), {"platform": "all", "action": "balance_sync"}], client=client)
     _, events = stream(client, task["id"])

@@ -33,6 +33,26 @@ def pytest_configure(config):
                                         "tools/verify_multiuser_isolation.py，约 10–20 秒；环境不支持时 skip）")
 
 
+@pytest.fixture()
+def clock_before_deadline(monkeypatch):
+    """固定「现在」到当天 09:00（补跑截止 22:00 之前）：让与补跑截止有关的用例不再依赖跑测试的时刻。
+
+    为什么（2026-12-29 23:5x 实测）：task_service.plan_retry 在「下一轮补跑时刻 >= 当天 deadline
+    （默认 22:00）」时返回 None → retry_at 为空 → 整轮由 partial 落成 failed。同一批用例 15:33 跑绿、
+    23:31 跑红，与被测口径无关 → 属于用例自身的时钟依赖（latent flake）。
+    修法与 test_xhx_tasks.py 的兄弟用例一致：把 config.now 钉在截止之前，断言一字不改。
+    三条用例共用这一个 fixture（不按用例各造一份），需要「过截止」那条行为时用返回的 state 往前拨。
+    """
+    from datetime import datetime, time
+
+    from app import config
+
+    real_today = config.today()          # 取真实当天（钉时间前取，钉完之后 config.today 仍跟着走）
+    state = {"t": datetime.combine(real_today, time(9, 0))}
+    monkeypatch.setattr(config, "now", lambda: state["t"])
+    return state
+
+
 @pytest.fixture(autouse=True)
 def _no_background_report_check(monkeypatch):
     """服务启动 20 秒后有一次"日报时间过了没发就补发"的检查。测试里推到一小时后，

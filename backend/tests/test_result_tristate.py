@@ -15,6 +15,7 @@ app/services/result_state.py 的「三态口径」注释块里，这里逐条钉
 """
 import json
 import os
+from datetime import datetime, time
 
 os.environ.setdefault("AICTRL_DATA_DIR", os.path.join(os.path.dirname(__file__), ".testdata-tristate"))
 os.environ["AICTRL_SEED"] = "0"
@@ -118,7 +119,10 @@ def test_partial_does_not_schedule_retry_ladder(monkeypatch, retries, alerts):
 
 
 # ---------------------------------------------------------------- ③ failed 照旧计数与补跑
-def test_failed_runs_still_count_and_retry(monkeypatch, retries, alerts):
+def test_failed_runs_still_count_and_retry(monkeypatch, retries, alerts, clock_before_deadline):
+    # 补跑阶梯判的是「今天还有没有机会」：过了 22:00 截止 plan_retry 必然返回 None，
+    # retry_at 为空、整轮直接落 failed。这条用例锁的是「失败照旧计数与补跑」，与几点跑无关，
+    # 所以把时刻固定在当天 09:00（截止之前）；否则每天 22:00 之后跑必红（2026-12-29 23:5x 实测）。
     add_account("混合号")
     # 有成功项、也有一个终态失败：这一轮就是失败——以前 ok>0 一律记「部分成功」，和「连续失败 0 次」并排
     script(monkeypatch, unit("ok", alias="混合号"),
@@ -207,7 +211,10 @@ def test_job_overview_reports_partial_count_separately(monkeypatch, alerts):
 
 
 # ---------------------------------------------------------------- ⑥ 既有「部分成功」不被一刀切
-def test_existing_partial_jobs_stay_partial_not_failed(monkeypatch, retries):
+def test_existing_partial_jobs_stay_partial_not_failed(monkeypatch, retries, clock_before_deadline):
+    # 这条锁的是「有成功项 + 还有补跑机会 → 仍是 partial」，与几点跑无关；
+    # 过了 22:00 补跑截止 plan_retry 必然返回 None，整轮会如实落 failed（那条语义由下面的护栏用例锁住）。
+    # 所以把时刻固定在当天 09:00（截止之前），否则每天 22:00 之后跑必红（2026-12-29 23:5x 实测）。
     add_account("限流号")
     script(monkeypatch, unit("ok", alias="成功号"), unit("cooldown", message="平台限流：503", alias="限流号"))
     task_id = task_row()
@@ -222,3 +229,26 @@ def test_existing_partial_jobs_stay_partial_not_failed(monkeypatch, retries):
     assert result_state.outcome_of("manual") == result_state.OUTCOME_PARTIAL
     assert result_state.outcome_of("no_session") == result_state.OUTCOME_PARTIAL
     assert result_state.outcome_of("device_rejected") == result_state.OUTCOME_FAILED
+
+
+# ---------------------------------------------------------------- 护栏：过了补跑截止，整轮落 failed
+def test_round_after_retry_deadline_falls_to_failed_not_partial(monkeypatch, retries, clock_before_deadline):
+    """过了当天补跑截止（默认 22:00）：可补跑的失败不再排补跑，整轮如实落 failed（不是 partial）。
+
+    和上面那条「有成功项 + 还有补跑机会 → partial」是一对：那条锁「截止前还有机会 → partial」，
+    这条锁「截止后没有机会 → failed」。这是既有语义，别为了把用例跑绿把它改掉——
+    用例的时刻问题用固定时钟解决，不改这条行为。
+    """
+    add_account("限流号")
+    script(monkeypatch, unit("ok", alias="成功号"), unit("cooldown", message="平台限流：503", alias="限流号"))
+    task_id = task_row()
+
+    # 同一个时钟 fixture 往前拨到 22:30（过了当天补跑截止）
+    clock_before_deadline["t"] = datetime.combine(clock_before_deadline["t"].date(), time(22, 30))
+    out = ts.run_task(task_id)
+
+    assert (out["ok"], out["failed"], out["status"]) == (1, 1, "failed"), out
+    assert out["retry_at"] is None                       # 今天不再补跑 → 没有下一轮
+    assert "已过补跑截止时间 22:00" in out["log"], out["log"]
+    assert all(when is None for _tid, when in retries), retries   # 只撤作业，不排时间
+    assert db.one("SELECT retry_at FROM tasks WHERE id = ?", (task_id,))["retry_at"] is None
