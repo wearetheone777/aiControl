@@ -22,6 +22,8 @@ import os
 import re
 import shutil
 import subprocess
+import time
+import types
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -32,6 +34,7 @@ from helpers import jwt
 from starlette.testclient import TestClient
 
 from app import config, db, security
+from app.adapters import credentials
 from app.db import init_db, reset_data
 from app.main import app
 from app.services import daily_report_text, job_overview, notifier, report_text
@@ -126,6 +129,25 @@ def _drill(state="degraded", *, day=YDAY, elapsed_ms=417, tables_total=3, tables
         "differences": int(differences), "detail_json": "{}"})
 
 
+def _seed_tasks():
+    """两条任务：一条只有下次运行，一条带「等待补跑」（日报「等待补跑」那一行靠它）。
+
+    单独拎出来是因为 app 启动时调度器会 reload：按真实 cron 重算 next_run、清掉已经过点的
+    retry_at——那是生产上必须的行为，改不得。所以凡是起 TestClient 的用例（见
+    test_existing_callers_unchanged）必须在启动之后再落一次，否则断言会随真实钟点漂移。
+    """
+    wanted = ({"name": "daily-checkin", "enabled": 1, "next_run": "2026-12-29T23:00:00", "retry_at": None},
+              {"name": "balance-sweep", "enabled": 1, "next_run": "2026-12-30T03:00:00",
+               "retry_at": "2026-12-29T22:10:00"})
+    have = {row["name"]: row["id"] for row in db.all("SELECT id, name FROM tasks")}
+    for row in wanted:                      # 有则改写（task_runs 有外键，不能删了重建）、无则新建
+        values = {k: v for k, v in row.items() if k != "name"}
+        if row["name"] in have:
+            db.update("tasks", have[row["name"]], values)
+        else:
+            db.insert("tasks", row)
+
+
 def seed_busy(*, action_name="盲盒", growth_name="每日成长"):
     """六类都非空：签到三态 + 积分三类 + 连登 + 下次任务 + 待办 6 条 + 即将过期 2 笔 + 昨日结论三块。
 
@@ -159,9 +181,7 @@ def seed_busy(*, action_name="盲盒", growth_name="每日成长"):
     _expiry(one, 300, "2026-12-31")
     _expiry(three, 50, "2026-12-30", source="rule")            # 按平台规则估算的那一笔
 
-    db.insert("tasks", {"name": "daily-checkin", "enabled": 1, "next_run": "2026-12-29T23:00:00"})
-    db.insert("tasks", {"name": "balance-sweep", "enabled": 1, "next_run": "2026-12-30T03:00:00",
-                        "retry_at": "2026-12-29T22:10:00"})
+    _seed_tasks()
 
     _alert(one, "expired", alias="qwen-main", platform="qwenwork", hours=-2.5,
            expire_at="2026-12-28T19:00:00")
@@ -190,7 +210,7 @@ def test_english_lines_have_no_chinese(clock):
     assert "Waiting to retry: balance-sweep · 12-29 22:10" in text
     assert "Needs attention:" in text and "Signed out: old-5" in text
     assert "Not signed in: qwen-main (QwenWork) — no English detail from the platform" in text
-    assert "Login credential expires in 3 days: wb-3 (WorkBuddy) (it will not renew automatically)" in text
+    assert "Login credential expires in 2 days: wb-3 (WorkBuddy) (it will not renew automatically)" in text
     assert "Expiring points: 2 entries, 350 points in total" in text
     assert "Growth center: Daily growth +120" in text
     assert "── Yesterday's results ──" in text
@@ -228,7 +248,7 @@ BASELINE = [
     "没签成：qwen-main（千问办公 QwenWork）——平台 503：服务暂时不可用",
     "等自动补跑：loomy-2（讯飞 Loomy）——请求过于频繁",
     "盲盒 没做成：loomy-2（讯飞 Loomy）——库存不足",
-    "登录凭证还有 3 天过期：wb-3（WorkBuddy）（不会自动续期）",
+    "登录凭证还有 2 天过期：wb-3（WorkBuddy）（不会自动续期）",
     "即将过期的积分：2 项共 350 分（7 天内，其中 1 项按平台积分时效规则估算）——"
     "wb-3 50 分 1 天后；qwen-main 300 分 2 天后",
     "成长中心：每日成长 +120",
@@ -307,6 +327,7 @@ def test_existing_callers_unchanged(clock):
     assert "### Yesterday's results" in md_en and not CJK.search(md_en)
 
     with TestClient(app) as client:                          # 接口老字段不变、英文成品可取
+        _seed_tasks()              # 启动时调度器按真实 cron 重排了 next_run：这里重落一次，断言才稳定
         resp = client.get("/api/notify/report")
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
@@ -339,7 +360,7 @@ def test_sent_report_stays_chinese(clock, monkeypatch):
 _SINGLE = [
     "Check in: 1 succeeded (1 account enabled)",
     "Points today: +10 (Check-in +10) · total balance 100",
-    "Login credential expires in 2 days: solo (WorkBuddy) (it will not renew automatically)",
+    "Login credential expires in 1 day: solo (WorkBuddy) (it will not renew automatically)",
 ]
 
 
@@ -361,6 +382,57 @@ def test_numbers_and_plurals_in_english(clock):
     lines = notifier.report_message(NOW, "en")["lines"]
     assert "Check in: 1 succeeded · 1 failed (2 accounts enabled)" in lines
     assert any("2 entries" in line and "in 2 days" in line for line in lines), lines
+
+
+# ================================================================ ⑤ 护栏：天数只认传进来的 now
+#: 起因（2026-12-29）：日报测试曾把「现在」冻结在 2026-12-29 21:30，但 days_left 内部读
+#: time.time()，真实钟点一过那天晚上，「登录凭证还有 N 天过期」就整体少一天 → 5 项必红，
+#: 而且不只当天红、此后的每天都红（定时炸弹）。下面两条把「时间只能从参数进来」钉住。
+
+
+def test_days_left_rounds_up_against_the_given_now():
+    """向上取整的每个边界都按传进来的 now 算（与墙钟无关）。"""
+    base = NOW.timestamp()
+    assert credentials.days_left(base + 3600, base) == 1                 # 还剩 1 小时也算 1 天
+    assert credentials.days_left(base + 86400, base) == 1                # 正好 24 小时 → 1 天
+    assert credentials.days_left(base + 86400 + 1, base) == 2            # 多 1 秒 → 2 天
+    assert credentials.days_left(base + 2 * 86400, base) == 2            # 正好 48 小时 → 2 天
+    assert credentials.days_left(base + 2 * 86400 + 1, base) == 3        # 多 1 秒 → 3 天
+    assert credentials.days_left(base - 1, base) == 0                    # 已经过期 → 0
+    assert credentials.days_left(0, base) is None                        # 不知道到期时间 → None
+
+
+def test_days_left_still_reads_the_wall_clock_by_default(monkeypatch):
+    """不传 now 时行为不变（还是墙钟）：老调用方一个都不用改。"""
+    frozen = 1_700_000_000.0
+    monkeypatch.setattr(credentials, "time", types.SimpleNamespace(time=lambda: frozen))
+    assert credentials.days_left(frozen + 86400) == 1
+    assert credentials.days_left(frozen + 86400 + 1) == 2
+    assert credentials.days_left(frozen + 2 * 86400 + 1) == 3
+
+
+def test_report_days_follow_the_passed_now_instead_of_the_wall_clock(clock):
+    """同一个账号（48 小时后到期），日报换一个 now，天数就跟着变。
+
+    这是防复活护栏：谁要是把 now 注入去掉、让 days_left 又退回 time.time()，两次渲染会拿到
+    同一个值（都按真实钟点），下面的断言立刻红。
+    """
+    wb = _account("wb-3", "workbuddy", access_hours=48)
+    _checkin(wb, "ok")
+    _expiry(wb, 50, "2026-12-31")
+
+    def picked(now, prefix):
+        return [line for line in notifier.report_message(now, "en")["lines"] if line.startswith(prefix)]
+
+    assert picked(NOW, "Login credential expires") == [
+        "Login credential expires in 2 days: wb-3 (WorkBuddy) (it will not renew automatically)"]
+    assert picked(NOW + timedelta(hours=24), "Login credential expires") == [
+        "Login credential expires in 1 day: wb-3 (WorkBuddy) (it will not renew automatically)"]
+
+    # 中文文案跟着同一份 now 走（天数与「还有 N 天过期」这句话必须同源）
+    assert "登录凭证还有 2 天过期：wb-3（WorkBuddy）（不会自动续期）" in notifier.report_message(NOW)["lines"]
+    assert "登录凭证还有 1 天过期：wb-3（WorkBuddy）（不会自动续期）" in \
+        notifier.report_message(NOW + timedelta(hours=24))["lines"]
 
 
 # ================================================================ 前端：预览按语言取正文

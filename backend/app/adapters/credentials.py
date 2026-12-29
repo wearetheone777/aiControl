@@ -116,16 +116,23 @@ def jwt_claim(token: str, name: str) -> str:
     return str(value).strip() if value is not None and str(value).strip() else ""
 
 
-def days_left(expires_at: float) -> int | None:
-    """距过期还有多少天（向上取整）；未知过期时间返回 None。"""
+def days_left(expires_at: float, now: float | None = None) -> int | None:
+    """距过期还有多少天（向上取整）；未知过期时间返回 None。
+
+    now 只是「以哪一刻为基准」：不传就是当前墙钟（behavior 与改动前完全一致）。
+    为什么要这个参数（2026-12-29）：日报把「现在」冻结成某个时刻渲染，但这里偷偷读
+    time.time()，测试基线一过那个时刻就整体少一天——日报测试变成定时炸弹。凡是有明确
+    「现在」的调用方（日报 / 周报 / 巡检传进来的 now）都应把 now 透传进来，别各自读墙钟。
+    """
     if not expires_at:
         return None
-    seconds = expires_at - time.time()
+    base = time.time() if now is None else float(now)
+    seconds = expires_at - base
     return -(-int(seconds) // 86400) if seconds >= 0 else 0
 
 
-def expiry_detail(expires_at: float) -> dict:
-    left = days_left(expires_at)
+def expiry_detail(expires_at: float, now: float | None = None) -> dict:
+    left = days_left(expires_at, now)
     return {"expires_at": expires_at or None, "expires_in_days": left}
 
 # ---------------------------------------------------------------- 会话所有权（白名单）

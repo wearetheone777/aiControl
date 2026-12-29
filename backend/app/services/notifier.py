@@ -1233,6 +1233,8 @@ def report_blocks(now: datetime | None = None) -> dict:
 
     now = now or config.now()
     today = now.date().isoformat()
+    # 「还有几天过期」一律按这一份 now 算，不读墙钟：日报的「现在」是参数，不是这台机器的钟
+    now_ts = now.timestamp()
     accounts = db.all("SELECT * FROM accounts ORDER BY id")
     active = [a for a in accounts if a["status"] == "active"]
     by_id = {a["id"]: a for a in accounts}
@@ -1293,7 +1295,7 @@ def report_blocks(now: datetime | None = None) -> dict:
                                 reason=reason, reason_en=dtext.data_en(reason)))
 
     for a in active:
-        risk = creds.expiry_risk_detail(a)
+        risk = creds.expiry_risk_detail(a, now=now_ts)
         days = risk["days_left"] if risk else None
         if days is not None and days <= settings.cred_warn_days():
             refresh = risk["kind"] == "refresh"

@@ -460,8 +460,12 @@ def _refresh_expiry(cred: dict) -> int:
     return 0
 
 
-def credential_status(a) -> dict:
-    """凭据是否已设置、哪个版本、距过期多少天。不返回凭据本身。"""
+def credential_status(a, now: float | None = None) -> dict:
+    """凭据是否已设置、哪个版本、距过期多少天。不返回凭据本身。
+
+    now：计算「还有几天」的基准时刻（Unix 秒）。不传就读墙钟；日报这类已经把「现在」
+    冻结的调用方必须传，否则渲染结果会随真实日期漂移。
+    """
     out = {"has_credential": bool(a["credential_ref"]), "edition": None, "expires_in_days": None,
            "renewable": False, "refresh_expires_in_days": None}
     cred = _load(a)
@@ -476,13 +480,13 @@ def credential_status(a) -> dict:
     if not expires_at:
         token = auth.get("accessToken") or auth.get("token") or ""
         expires_at = jwt_exp(token) if isinstance(token, str) else 0
-    out["expires_in_days"] = days_left(float(expires_at))
+    out["expires_in_days"] = days_left(float(expires_at), now)
     refresh_at = _refresh_expiry(cred)
-    out["refresh_expires_in_days"] = days_left(float(refresh_at)) if refresh_at else None
+    out["refresh_expires_in_days"] = days_left(float(refresh_at), now) if refresh_at else None
     return out
 
 
-def expiry_risk_detail(a) -> dict | None:
+def expiry_risk_detail(a, now: float | None = None) -> dict | None:
     """要提醒的凭证风险：{"days_left", "kind"}；不需要提醒返回 None。
 
     kind=access 是没有续期令牌、accessToken 到期就彻底失效；
@@ -494,15 +498,15 @@ def expiry_risk_detail(a) -> dict | None:
     if _client_managed_cred(cred):
         return None          # 客户端自己轮换令牌：库内快照的到期时间不能拿来报警
     if _can_refresh(cred):
-        refresh_days = credential_status(a)["refresh_expires_in_days"]
+        refresh_days = credential_status(a, now)["refresh_expires_in_days"]
         return {"days_left": refresh_days, "kind": "refresh"} if refresh_days is not None else None
-    days = credential_status(a)["expires_in_days"]
+    days = credential_status(a, now)["expires_in_days"]
     return {"days_left": days, "kind": "access"} if days is not None else None
 
 
-def expiry_risk(a) -> int | None:
+def expiry_risk(a, now: float | None = None) -> int | None:
     """快过期、过期后签到会失败的凭证，距过期还有多少天（accessToken 或续期令牌，取实际会失效的那个）。"""
-    risk = expiry_risk_detail(a)
+    risk = expiry_risk_detail(a, now)
     return risk["days_left"] if risk else None
 
 
