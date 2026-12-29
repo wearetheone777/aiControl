@@ -85,7 +85,7 @@ def exe_path(spec: dict) -> str | None:
     """这台机器上客户端的可执行文件；没装返回 None。配置里先写的优先。"""
     candidates = ((spec.get("exe") or {}).get(os_key() or "") or [])
     for candidate in candidates:
-        path = procs.expand(str(candidate))
+        path = procs.expand_path_template(str(candidate))
         if os.path.isfile(path):
             return path
     return None

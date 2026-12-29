@@ -573,7 +573,7 @@ def _stop_own_process(proc, names) -> None:
 def endpoint_file() -> Path:
     """通道描述文件：<配置目录>/wbipc/endpoint.json，配置目录默认 ~/.workbuddy。客户端运行时才有。"""
     base = os.environ.get("WORKBUDDY_CONFIG_DIR") or str(Path.home() / WBIPC_DIR)
-    return Path(procs.expand(base)) / "wbipc" / "endpoint.json"
+    return Path(procs.expand_path_template(base)) / "wbipc" / "endpoint.json"
 
 
 def load_endpoint(path: Path | None = None) -> tuple[str, str]:

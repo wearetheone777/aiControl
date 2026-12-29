@@ -197,7 +197,6 @@ def test_fixture_keeps_zcode_data_in_its_own_dir(home):
 
 # ================================================================ 1 接口真正消费 spec
 
-@pytest.mark.skipif(os.name != "nt", reason="需 Windows 环境：ZCode 的 locator 默认路径是 Windows 模板 %USERPROFILE%\\.zcode\\v2，POSIX 上 os.path.expandvars 不展开 %VAR%，CI ubuntu 未安装 ZCode 客户端，该路径在 Linux 未实现也未验证")
 def test_clients_endpoint_lists_zcode_with_cold_switch_fields(home, api, monkeypatch):
     """/api/switcher/clients 里的 ZCode：冷切换的约束和文件清单都要给面板，账号字段照常渲染。"""
     v2 = home / ".zcode" / "v2"
@@ -238,7 +237,6 @@ def _ready(home, monkeypatch):
     return v2, _spec(v2)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="需 Windows 环境：ZCode 的 locator 默认路径是 Windows 模板 %USERPROFILE%\\.zcode\\v2，POSIX 上 os.path.expandvars 不展开 %VAR%，CI ubuntu 未安装 ZCode 客户端，该路径在 Linux 未实现也未验证")
 def test_preflight_reports_the_plan_and_writes_nothing(home, monkeypatch):
     v2, spec = _ready(home, monkeypatch)
     before = _tree(home, profiles.root_for(KEY))

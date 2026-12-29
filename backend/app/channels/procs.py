@@ -8,6 +8,7 @@ Windows 走 Toolhelp32 快照（ctypes），一次调用拿到全部进程名；
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 
@@ -290,9 +291,67 @@ def hidden_options() -> dict:
     return {"creationflags": 0x08000000} if sys.platform == "win32" else {}
 
 
+# 非 Windows 上没配 %USERPROFILE% 时的退路：客户端模板沿用了 Windows 写法，Linux 上只有 HOME
+_WIN_VAR_FALLBACK = {"USERPROFILE": "HOME"}
+# 三种写法一趟扫完：%NAME%、${NAME}、$NAME（先 % 后花括号，再裸 $）
+_VAR_ANY = re.compile(r"%([^%]+)%|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _env_value(name: str) -> str | None:
+    """环境变量取值；非 Windows 上 %USERPROFILE% 没配就退回 HOME。
+
+    客户端路径模板是从 Windows 客户端现场抄下来的，Linux 上通常只有 HOME——退回 HOME 才能定位到
+    ~/.zcode 这类目录。Windows 上不兜底：没配就是没配，模板原样留着（不猜一个路径出来）。
+    """
+    value = os.environ.get(name)
+    if value is not None:
+        return value
+    if not _is_windows():
+        fallback = _WIN_VAR_FALLBACK.get(name.upper())
+        if fallback:
+            return os.environ.get(fallback)
+    return None
+
+
+def _substitute(match: "re.Match[str]") -> str:
+    """%NAME% / ${NAME} / $NAME 三选一（单趟替换，不回头再展开变量值里的字符）。"""
+    name = match.group(1) or match.group(2) or match.group(3) or ""
+    value = _env_value(name)
+    return match.group(0) if value is None else value
+
+
+def expand_path_template(template: str) -> str:
+    """路径模板 → 本机路径：%VAR% / $VAR / ${VAR} / ~ 统一在这里展开（全项目唯一入口）。
+
+    配置里的客户端路径（switcher/clients/*.json 等）是从桌面客户端现场抄下来的，既有
+    %USERPROFILE%\\ 这种 Windows 写法，也有 ~/.zcode 这种 POSIX 写法。规则：
+
+    - %NAME%、$NAME、${NAME} 在**任何平台**上按环境变量展开（deb / AppImage 也要能定位客户端目录）；
+    - 未知变量原样保留：展开成空串会静默得到一个错路径，宁可让它显眼地留着；
+    - 非 Windows 上 %USERPROFILE% 缺环境变量时退回 HOME；
+    - 开头的 ~ 展开成当前用户家目录；
+    - 非 Windows 上把反斜杠分隔符换成正斜杠（模板抄自 Windows 客户端，反斜杠在 POSIX 上只是
+      普通字符，不换就永远定位不到客户端目录）。Windows 上一切照旧，与改前的
+      os.path.expandvars(os.path.expanduser(path)) 逐字节一致。
+    """
+    text = str(template or "")
+    if not text:
+        return ""
+    text = _VAR_ANY.sub(_substitute, text)
+    if text.startswith("~"):
+        text = os.path.expanduser(text)
+    if not _is_windows():
+        text = text.replace("\\", "/")
+    return text
+
+
 def expand(path: str) -> str:
-    """配置里的路径可以带 %LOCALAPPDATA% 这类环境变量（也认 ~/.…）。"""
-    return os.path.expandvars(os.path.expanduser(path))
+    """旧名保留：内部统一走 expand_path_template，不要再各处各展 expandvars / expanduser。"""
+    return expand_path_template(path)
 
 
 def file_version(path: str) -> str:

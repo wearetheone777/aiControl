@@ -9,8 +9,6 @@ import shutil
 import urllib.parse
 from pathlib import Path
 
-import os
-
 import pytest
 from starlette.testclient import TestClient
 
@@ -146,13 +144,11 @@ def test_zcode_spec_loads_without_session_db(home):
     assert spec["merge_files"] == ["setting.json"] and "setting.json" not in spec["snapshot_files"]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="需 Windows 环境：ZCode 的 locator 默认路径是 Windows 模板 %USERPROFILE%\\.zcode\\v2，POSIX 上 os.path.expandvars 不展开 %VAR%，CI ubuntu 未安装 ZCode 客户端，该路径在 Linux 未实现也未验证")
 def test_live_dir_follows_datadir_setting(home):
     """客户端把数据目录挪到别的盘时，credential 在挪过去的目录里；只看默认路径会读到陈旧副本。
 
-    未定项（不是设计结论）：locator 的默认路径是 %USERPROFILE% 模板，POSIX 上 os.path.expandvars
-    不展开 %VAR%，所以本用例当前只在 Windows 跑。若以后要让 Linux 侧也能定位客户端数据目录，
-    需要先把 %USERPROFILE% / $HOME 做成跨平台展开，再放开这里的平台门。
+    路径模板（%USERPROFILE%\\.zcode\\v2）的跨平台展开由 procs.expand_path_template 负责（见
+    test_path_expand.py），所以这条纯逻辑用例在任何平台都跑。
     """
     moved = home / "moved" / ".zcode" / "v2"
     moved.mkdir(parents=True)

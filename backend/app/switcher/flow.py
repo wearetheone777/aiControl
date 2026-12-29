@@ -249,7 +249,7 @@ def preflight(key: str, uid: str, spec: dict, *, probe_fn=identity.probe) -> dic
                               "in_live": _under(live_dir, path).is_file(), "keys": merge_keys})
 
     # 绝不动的文件（会话库 / 任务索引）：原样列出来，带上大小和 mtime，切完可以对照
-    home = Path(procs.expand(str(spec["data_home"]))) if spec.get("data_home") else None
+    home = Path(procs.expand_path_template(str(spec["data_home"]))) if spec.get("data_home") else None
     for rel in spec.get("never_touch") or []:
         target = _under(home, rel) if home else _under(live_dir, rel)
         stat = target.stat() if target.is_file() else None

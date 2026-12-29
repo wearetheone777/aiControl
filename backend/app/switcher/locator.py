@@ -57,22 +57,22 @@ def live_dir(spec: dict) -> Path:
     setting = spec.get("data_dir_setting")
     if isinstance(setting, dict) and setting.get("file") and setting.get("key"):
         try:
-            data = json.loads(Path(procs.expand(str(setting["file"]))).read_text(encoding="utf-8"))
+            data = json.loads(Path(procs.expand_path_template(str(setting["file"]))).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = None
         value = data.get(setting["key"]) if isinstance(data, dict) else None
         if isinstance(value, str) and value.strip():
-            base = str(Path(procs.expand(value.strip())))
-            suffix = str(setting.get("suffix") or "")
+            base = procs.expand_path_template(value.strip())
+            suffix = procs.expand_path_template(str(setting.get("suffix") or ""))
             if suffix and not base.lower().endswith(suffix.lower()):
                 base += suffix
             return Path(base)
-    return Path(procs.expand(str(spec.get("data_dir") or "")))
+    return Path(procs.expand_path_template(str(spec.get("data_dir") or "")))
 
 
 def exe_path(spec: dict) -> str | None:
     for candidate in (spec.get("exe") or {}).get("win", []):
-        path = procs.expand(str(candidate))
+        path = procs.expand_path_template(str(candidate))
         if Path(path).is_file():
             return path
     return None
