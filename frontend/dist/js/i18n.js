@@ -12,7 +12,7 @@
   const DICT = (typeof window !== 'undefined' && window.AIC_I18N_EN) || { exact: {}, pattern: [] };
   const HAS_CJK = /[\u4e00-\u9fff]/;
   const MAX = 300;                       // 更长的多半是日志或后端的长句，不在字典里，不用白查
-  const ATTRS = ['title', 'placeholder', 'aria-label', 'alt'];
+  const ATTRS = ['title', 'placeholder', 'aria-label', 'alt', 'label'];
   const SKIP = 'script, style, noscript, textarea, [data-i18n-skip], [translate="no"]';
 
   // 后端状态码 → 界面文案（凭据活性）。写法与 labels.js 的 pick 同一套：没登记的 code 一律走统一兜底
