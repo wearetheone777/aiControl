@@ -322,6 +322,78 @@ MESSAGES: dict[str, dict] = {
                   "en": "Make sure the service is running and the jobs are scheduled to get last-run results"},
     "hint.notify": {"zh": "到「通知」页配置一个渠道并发一条测试，送达情况才有样本",
                     "en": "Configure a channel on the Notifications page and send one test to get delivery data"},
+    # ---- 首页待办（总览页「待办」卡，口径来自 services/credit_service.todos）------------------
+    # 为什么也放进这张表（2026-12-29 en-residue-2）：待办是后端拼的中文整句，英文界面靠 js/i18n-en.js
+    # 的正则二次加工，结果出现「Total 14264 分，最早 …」「未成功 5（等补跑 1…）；已停自动补跑的会另外告警」
+    # 「next 2026-…; 午间补跑 + expires检查」三种半翻。这里按同一套 code + 参数给中英各一份整句，
+    # 后端同时下发 title / title_en 与 detail / detail_en，页面只挑语言、不再让正则改成品正文。
+    # 中文模板逐字等于改动前的 f-string（tests/test_en_residue_two.py 有基线守卫）。
+    "todo.no_session.title": {"zh": "{n} 个账号登录失效",
+                              "en": "{n} {account_plural} can no longer sign in"},
+    "todo.no_session.detail": {"zh": "{names}：重新登录后才会继续签到",
+                               "en": "{names}: check-ins resume after signing in again"},
+    "todo.restricted.title": {"zh": "{n} 个账号被平台限制",
+                              "en": "{n} {account_plural} restricted by the platform"},
+    "todo.restricted.detail": {"zh": "{names}：任务已跳过它们，请先到平台上确认",
+                               "en": "{names}: tasks skip them — confirm on the platform first"},
+    "todo.no_checkin_task.title": {"zh": "没有启用的签到任务", "en": "No check-in task is enabled"},
+    "todo.no_checkin_task.detail": {
+        "zh": "{n} 个启用账号不会被自动签到；到「任务」页新建或启用一个签到任务",
+        "en": "{n} enabled {account_plural} will not be checked in automatically; create or enable a "
+              "check-in task on the Tasks page",
+    },
+    "todo.not_run.title": {"zh": "{n} 个账号今天还没有签到结论",
+                           "en": "{n} {account_plural} without a check-in result today"},
+    "todo.not_run.detail": {"zh": "{names}：可以手动跑一次签到",
+                            "en": "{names}: you can run a check-in manually"},
+    "todo.checkin_failed.title": {"zh": "{n} 个账号今天没签成",
+                                  "en": "{n} {account_plural} did not check in today"},
+    "todo.checkin_failed.detail": {"zh": "未成功 {n}（{parts}）", "en": "{n} not successful ({parts})"},
+    "todo.checkin_failed.detail_plain": {"zh": "未成功 {n}", "en": "{n} not successful"},
+    "todo.checkin_failed.deleted": {
+        "zh": "；另有回收站 {n} 个账号今天有记录，单独计数、不计入",
+        "en": "; plus {n} {account_plural} in the recycle bin with records today, counted separately "
+              "and not included",
+    },
+    "todo.checkin_failed.tail": {"zh": "；已停自动补跑的会另外告警",
+                                 "en": "; ones that have stopped auto catch-up get a separate alert"},
+    "todo.retry_pending.title": {"zh": "{n} 个任务在等补跑",
+                                 "en": "{n} {task_plural} waiting to retry"},
+    "todo.retry_pending.detail": {"zh": "最近一次 {at}；{name}",
+                                  "en": "Most recent {at}; {name}"},
+    "todo.expire.title": {"zh": "{n} 笔积分 {days} 天内过期",
+                          "en": "{n} {entry_plural} expiring within {days} days"},
+    "todo.expire.detail": {"zh": "合计 {points} 分，最早 {date}",
+                           "en": "{points} points in total, earliest {date}"},
+    "todo.cred_expiring.title": {"zh": "{n} 个账号的登录凭证快过期",
+                                 "en": "{n} {account_plural} with a credential expiring soon"},
+    "todo.cred_expiring.item": {"zh": "{alias}（{days} 天）", "en": "{alias} ({days} d)"},
+    "todo.cred_expiring.why.all_refresh": {
+        "zh": "续期令牌也要到期，之后自动续期会失败",
+        "en": "the renewal token expires too, so automatic renewal will fail afterwards",
+    },
+    "todo.cred_expiring.why.no_refresh": {
+        "zh": "这类凭据不能自动续期，过期后要重新登录",
+        "en": "this kind of credential cannot be renewed automatically; sign in again once it expires",
+    },
+    "todo.cred_expiring.why.mixed": {
+        "zh": "有的不能自动续期，有的续期令牌也要到期",
+        "en": "some cannot be renewed automatically and some renewal tokens expire too",
+    },
+    "todo.cred_expiring.detail": {"zh": "{names}：{why}", "en": "{names}: {why}"},
+    "todo.proxy_expiring.title": {"zh": "{n} 个出站代理 7 天内到期或已过期",
+                                  "en": "{n} outbound {proxy_plural} expire within 7 days or are already expired"},
+    "todo.proxy_expiring.item": {"zh": "{label}（{days} 天）", "en": "{label} ({days} d)"},
+    "todo.proxy_expiring.item_expired": {"zh": "{label}（已过期）", "en": "{label} (expired)"},
+    "todo.proxy_expiring.detail": {
+        "zh": "{names}：到期后绑定账号会自动回退直连",
+        "en": "{names}: the accounts bound to them fall back to direct connections on expiry",
+    },
+    "todo.no_channel.title": {"zh": "还没配置通知渠道", "en": "No notification channel configured yet"},
+    "todo.no_channel.detail": {"zh": "告警和日报现在只留在面板里，发不出去",
+                               "en": "Alerts and the daily report stay in the panel for now and cannot be sent"},
+    #: 名单尾巴：超过 3 个时中文写「等」、英文写 " and more"（拼在名字串后面，不是另一句）
+    "todo.names.more": {"zh": "等", "en": " and more"},
 }
 
 

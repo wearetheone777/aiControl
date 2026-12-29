@@ -38,9 +38,9 @@ BACKEND_ORIGIN = {
     "服务停止": "main.py",
     # F19：Loomy 邀请码接口返回的只读说明（adapters/loomy.py 的 invites() note）
     "邀请码只读展示；邀请与绑定请到 Loomy 客户端里自己操作": "adapters/loomy.py",
-        "还没配置通知渠道": "services/credit_service.py",
-        "没有启用的签到任务": "services/credit_service.py",
-    "告警和日报现在只留在面板里，发不出去": "services/credit_service.py",
+        "还没配置通知渠道": "services/report_text.py",
+        "没有启用的签到任务": "services/report_text.py",
+    "告警和日报现在只留在面板里，发不出去": "services/report_text.py",
     "任务正在运行，等上一次跑完再试": "api/tasks.py",
     # 凭据告警台账的系统级类型标签（2026-12-29 新增「签到同根因连续失败」）：中文标签在 KIND_LABELS 里
     "签到同根因连续失败": "services/cred_alert_center.py",
@@ -725,7 +725,9 @@ BACKEND_ORIGIN = {
     "没能把窗口置到前台：系统或安全软件拦住了，或者桌面被锁": "services/channel_service.py",
     "没有可复用的请求模板，浏览器通道暂不可用": "services/channel_service.py",
     "客户端用它自己的登录态发请求；用的是客户端里当前登录的账号": "services/channel_service.py",
-    "；已停自动补跑的会另外告警": "services/credit_service.py",
+    # 待办的那几个分句 2026-12-29 从 credit_service 的 f-string 搬进了 report_text 的 todo.* 词条
+    "；已停自动补跑的会另外告警": "services/report_text.py",
+    "备份成功 / 失败、备份校验不通过、清理失败或达到体积上限都会通知；没发出去会明说未送达": "services/settings.py",
     "至少要有一个凭据字段（比如 token 或 cookie）": "services/custom_service.py",
     "平台标识只能用字母开头的小写字母、数字、下划线或短横线（2–24 位）": "services/custom_service.py",
     "磁盘剩余不足 200 MB，数据库和截图写入可能失败": "services/doctor.py",
@@ -1364,7 +1366,7 @@ BACKEND_ORIGIN = {
     "豆包-演示": "seed.py",
     "智谱清言-演示": "seed.py",
     "用户注册": "services/auth.py",
-    "最近一次": "services/credit_service.py",
+    "最近一次": "services/report_text.py",
     "目前还没有账号": "services/doctor.py",
     "签到失败、登录失效和日报都不会推送到手机/邮箱；在「通知与平台」里至少配一个": "services/doctor.py",
     "KB（目录": "services/doctor.py",

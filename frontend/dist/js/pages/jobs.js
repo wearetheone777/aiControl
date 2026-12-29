@@ -39,6 +39,13 @@ function drillStateInfo(item) {
   };
 }
 
+// 逐表对账那一句整句走词条（code + 参数）：别在这里拼「逐表对账 + n/m + 张相符」三截——
+// 三截拼出来的中文整句，英文界面只能靠正则猜，2026-12-29 就是这么漏出「逐表对账 15/15 张相符」的。
+function jobsDrillTablesText(okTables, total) {
+  const params = { ok: okTables, total: total };
+  return aicText('jobs_drill_tables', params) || fillTpl('逐表对账 {ok}/{total} 张相符', params);
+}
+
 // 作业名下面那一行：上次演练结论 + 「详情」。不把整份对账塞进表格行（1440 宽也放不下）
 function jobsDrillLineHtml() {
   const latest = _jobsDrill && _jobsDrill.latest;
@@ -50,7 +57,7 @@ function jobsDrillLineHtml() {
   const okTables = Number(latest.tables_ok || 0);
   const when = parseDateMs(latest.started_at);
   const tail = (when === null ? '' : ' · ' + fmtRel(when))
-    + (tables ? ' · 逐表对账 ' + okTables + '/' + tables + ' 张相符' : '')
+    + (tables ? ' · ' + jobsDrillTablesText(okTables, tables) : '')
     + (latest.degraded ? ' · 没有 manifest，只能比行数（无法校 sha256）' : '')
     + (Number(latest.elapsed_ms) >= 0 ? ' · ' + jobsDurationText(latest.elapsed_ms) : '');
   return '<div class="jobs-why">' + tag(info.tone, info.text)

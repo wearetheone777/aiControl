@@ -18,6 +18,16 @@ function dhText(code, tpl, params) {
   return aicText(code, params) || fillTpl(tpl, params);
 }
 const dhUnknown = () => dhText('value_unknown', '未知');
+// 待办行的文案：后端已经给成品（title / detail 中文，title_en / detail_en 英文，口径见
+// services/report_text.MESSAGES 的 todo.*），这里只挑语言、不再让 DOM 层正则二次加工——
+// 2026-12-29 英文界面就是在这里半翻的（「Total 14264 分，最早 …」「next …; 午间补跑 + expires检查」）。
+const dashTodoEn = () => !!(window.I18N && window.I18N.lang === 'en');
+function dashTodoText(item, key) {
+  const row = item || {};
+  const zh = String(row[key] || '');
+  const en = row[key + '_en'];
+  return dashTodoEn() && en ? String(en) : zh;
+}
 // 数字或 null：0 是有效值（真的没有），只有缺字段 / 空串 / 非数字才算未知
 function dhNum(value) {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
@@ -470,6 +480,22 @@ async function credAlertAct(el) {
   return out;
 }
 
+// 待办行整块抽出来：英文界面要在真页面渲染里断言这几条不再半翻（tests/test_en_residue_two.py）。
+// 文案只按语言挑成品（dashTodoText），子件（图标 / 计数 / 按钮）照旧。
+function dashTodoRowsHtml(todos, todosErr) {
+  if (todosErr) return emptyBlock('待办加载失败：' + todosErr, 'alert') + retryBlock();
+  const items = (todos && todos.items) || [];
+  if (!items.length) return `<div class="all-clear">${Icon('check', 16)}一切正常，没有要处理的事</div>`;
+  return items.map(x => `
+    <div class="row todo ${x.level}">
+      ${Icon(TODO_ICON[x.key] || 'bell', 15)}
+      <div class="row-main"><b>${esc(dashTodoText(x, 'title'))}</b><small>${esc(dashTodoText(x, 'detail'))}</small></div>
+      ${x.count ? `<span class="pts">${x.count}<small>项</small></span>` : ''}
+      <button class="btn sm ghost" data-act="${x.action === 'checkin' ? 'checkin-now' : 'go'}"
+        ${x.action === 'checkin' ? '' : `data-arg="${x.page}"`}>${x.action === 'checkin' ? '去签到' : '查看'}</button>
+    </div>`).join('');
+}
+
 async function pageDashboard() {
   // 待办 / 余额趋势 / 健康摘要四路失败要单独记下来：失败不能被当成「一切正常」或「还没有快照」的空态
   let todosErr = '', trendErr = '', healthErr = '', qualityErr = '', expiryErr = '', jobsErr = '';
@@ -500,14 +526,7 @@ async function pageDashboard() {
   const more = e.count > items.length
     ? `<div class="hint" style="text-align:center;padding-top:10px">还有 ${e.count - items.length} 项，见积分中心</div>` : '';
 
-  const todoRows = todosErr ? emptyBlock('待办加载失败：' + todosErr, 'alert') + retryBlock() : (todos.items || []).length ? todos.items.map(x => `
-    <div class="row todo ${x.level}">
-      ${Icon(TODO_ICON[x.key] || 'bell', 15)}
-      <div class="row-main"><b>${esc(x.title)}</b><small>${esc(x.detail)}</small></div>
-      ${x.count ? `<span class="pts">${x.count}<small>项</small></span>` : ''}
-      <button class="btn sm ghost" data-act="${x.action === 'checkin' ? 'checkin-now' : 'go'}"
-        ${x.action === 'checkin' ? '' : `data-arg="${x.page}"`}>${x.action === 'checkin' ? '去签到' : '查看'}</button>
-    </div>`).join('') : `<div class="all-clear">${Icon('check', 16)}一切正常，没有要处理的事</div>`;
+  const todoRows = dashTodoRowsHtml(todos, todosErr);
 
   // 未知日（known=false，一个快照都没有）给 null：renderChart 会断开，不再把「没快照」画成余额 0
   const balancePoints = (trend?.points || []).map(p => ({

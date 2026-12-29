@@ -56,7 +56,7 @@ CODE_EN = {
 #: 表里没有的名字按数据照原文（task_en 的口径）。
 TASK_EN = {
     "每日全平台签到": "Daily check-in on every platform",
-    "午间补跑 + 过期检查": "Midday makeup run + expiry check",
+    "午间补跑 + 过期检查": "Midday catch-up run + expiry check",
 }
 
 

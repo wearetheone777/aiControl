@@ -568,6 +568,8 @@
     wk_live: '实时预览',
     wk_archive_note: '历史周：读的是每周一生成的存档，不按当前库重算',
     wk_state_failed: '生成失败',
+    // 作业页「上次演练结论」里的逐表对账（整句，英文由 i18n-en.js 的正则词条整段翻）
+    jobs_drill_tables: '逐表对账 {ok}/{total} 张相符',
   };
   function text(code, params) {
     if (!Object.prototype.hasOwnProperty.call(TEXT, code)) return '';

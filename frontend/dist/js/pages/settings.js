@@ -45,7 +45,8 @@ function inboundCard(cfg) {
 
 // 凭据到期预警提前量（2026-12-29）：只展示后端算好的生效值，前端不重算——
 // 口径唯一落点是 services/cred_lead_hours.describe()（平台覆盖 > 全局设置 > 环境变量 > 内置 72 小时）。
-// 每一段都是独立文本节点（英文界面按节点翻译，不靠整句正则猜）。
+// 每一段都是独立文本节点（英文界面按节点翻译，不靠整句正则猜）；冒号并进标签那一段——
+// 单独一个「：」文本节点里没有汉字，翻译器会直接跳过，英文界面就留着全角冒号（2026-12-29 修）。
 function credLeadLine(cfg) {
   const eff = (cfg && cfg.cred_expiry_lead_effective) || {};
   const hours = eff.default_hours != null ? eff.default_hours : (cfg && cfg.cred_expiry_lead_hours);
@@ -55,8 +56,8 @@ function credLeadLine(cfg) {
   const list = rows.length
     ? `<span>${rows.map(row => esc(row.platform_name || row.platform) + ' ' + fmtInt(row.hours) + ' 小时').join('、')}</span>`
     : '<span>未单独设置</span>';
-  return `<p class="hint" data-role="cred-lead-hours"><span>凭据到期预警提前量</span><span>：</span>`
-    + `<span>全局 ${fmtInt(hours)} 小时</span>${source}<span> · </span><span>平台覆盖</span><span>：</span>${list}</p>`;
+  return `<p class="hint" data-role="cred-lead-hours"><span>凭据到期预警提前量：</span>`
+    + `<span>全局 ${fmtInt(hours)} 小时</span>${source}<span> · </span><span>平台覆盖：</span>${list}</p>`;
 }
 
 function eventsCard(cfg) {

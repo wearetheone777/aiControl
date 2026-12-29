@@ -2445,6 +2445,8 @@ window.AIC_I18N_EN = {
     "MiniMax-演示": "MiniMax-Demo",
     "百度搭子积分抽奖": "Baidu Buddy Points Lucky Draw",
     "午间补跑 + 过期检查": "Midday catch-up run + expiry check",
+    "备份成功 / 失败、备份校验不通过、清理失败或达到体积上限都会通知；没发出去会明说未送达":
+      "Backup completed / failed, a verification that did not pass, a cleanup that failed or hitting the size cap are all reported; when one cannot be sent it says so explicitly",
     "ima 每日抽奖": "ima daily lucky draw",
     "不能把 owner_id=0 的全局数据当成孤儿数据": "Global data with owner_id=0 must not be treated as orphan data",
     "mode 只能是 keep / transfer / purge": "mode must be keep / transfer / purge",
@@ -4818,7 +4820,6 @@ window.AIC_I18N_EN = {
     "不一致": "Inconsistent",
     "演练失败": "Drill failed",
     "还没有演练结论：作业区跑过一次后这里是「一致 / 降级通过 / 不一致」": "No drill result yet: once the drill has run, the Jobs page shows “consistent / passed (degraded) / inconsistent” here",
-    "· 逐表对账": " · Table-by-table reconciliation",
     "张相符": "tables match",
     "· 没有 manifest，只能比行数（无法校 sha256）": " · No manifest, so only row counts can be compared (sha256 cannot be verified)",
     "还没有演练结论。到「设置 → 自动备份」里点「立即备份」，下一次定时作业会演练最新一份。": "No drill result yet. Click “Back up now” under Settings → Automatic backup; the next scheduled job will drill the newest backup.",
@@ -5020,6 +5021,7 @@ window.AIC_I18N_EN = {
     ["^到期预测读取失败：(.+)$","Failed to load the expiry forecast: $1"],
     ["^账目自检读取失败：(.+)$","Failed to load the ledger audit: $1"],
     ["^数据生成于 (.+)$","Generated $1",[1]],
+    ["^合计 (.+) 分，最早 (.+)$","$1 points in total, earliest $2",[2]],
     ["^合计 ([^·]+?) 积分 · (.+)$","Total $1 points · $2",[2]],
     ["^合计 ([^·]+?) · (.+)$","Total $1 · $2",[1,2]],
     ["^合计 ([^·]+?) 积分$","Total $1 points"],
@@ -5651,14 +5653,11 @@ window.AIC_I18N_EN = {
       "^(\\d+) 个启用账号不会被自动签到；到「任务」页新建或启用一个签到任务$",
       "$1 active account(s) will not be checked in automatically; create or enable a check-in task on the Tasks page"
     ],
-    [
-      "^最近一次 (.+?)；(.+)$",
-      "next $1; $2"
-    ],
-    [
-      "^合计 (.+) 分，最早 (.+)$",
-      "$1 points in total, earliest $2"
-    ],
+    ["^最近一次 (.+?)；(.+)$","Most recent $1; $2",[2]],
+    ["^凭据到期预警提前量：$","Credential expiry alert lead time: "],
+    ["^平台覆盖：$","Platform overrides: "],
+    ["^（(内置默认|全局设置|环境变量|平台覆盖|调用方显式指定)）$"," ($1)",[1]],
+    ["^逐表对账 (.+?)/(.+?) 张相符$","$1/$2 tables match"],
     [
       "^每天 (\\d\\d:\\d\\d)$",
       "Daily at $1"

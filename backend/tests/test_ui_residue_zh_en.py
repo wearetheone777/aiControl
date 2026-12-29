@@ -342,7 +342,7 @@ def test_daily_upcoming_uses_english_name_for_seeded_task():
     zh = render(node, "zh")
     en = render(node, "en")
     assert zh == "等待补跑：午间补跑 + 过期检查 · 12-29 22:10", zh          # 中文一个字都不变
-    assert en == "Waiting to retry: Midday makeup run + expiry check · 12-29 22:10", en
+    assert en == "Waiting to retry: Midday catch-up run + expiry check · 12-29 22:10", en
     assert not CJK.search(en), en
     # 用户自己起的名字是数据：照原文，不机翻
     assert dtext.task_en("我的自定义任务") == "我的自定义任务"

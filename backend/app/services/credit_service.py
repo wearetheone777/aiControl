@@ -1260,6 +1260,42 @@ def _task_actions(task) -> set:
     return out
 
 
+def _todo_text(code: str, *, zh: dict | None = None, en: dict | None = None, **params) -> tuple[str, str]:
+    """一条待办文案的 (中文, 英文) 两份成品。
+
+    · 句子只写在 services/report_text.MESSAGES 的 todo.* 词条里，这里只说 code 与参数
+      （2026-12-29 en-residue-2：之前是前端拿中文整句去套正则，出现「Total 14264 分，最早 …」
+      这类半翻；成品正文不该再被正则二次加工）；
+    · zh / en 可以各给一份参数覆盖：名单这类两种语言写法不同的参数（顿号 / 逗号、末尾「等」）；
+    · 中文渲染逐字等于改动前的 f-string（tests/test_en_residue_two.py 有基线守卫）。
+
+    report_text 延迟导入：它导入时会拉 checkin_tally，模块级导入会和 checkin_service 绕成环。
+    """
+    from . import report_text as rt
+
+    def one(lang: str) -> str:
+        merged = dict(params)
+        merged.update((zh if lang == "zh" else en) or {})
+        return rt.render(rt.msg(code, **merged), lang)
+
+    return one("zh"), one("en")
+
+
+def _todo_names(parts: list[tuple[str, str]], more: bool) -> tuple[str, str]:
+    """「甲、乙、丙」+ 可选尾巴（中文「等」/ 英文 " and more"）：名字本身是数据，只换连接符与尾巴。"""
+    from . import report_text as rt
+
+    tail = rt.render(rt.msg("todo.names.more"), "zh") if more else ""
+    tail_en = rt.render(rt.msg("todo.names.more"), "en") if more else ""
+    return "、".join(item[0] for item in parts) + tail, ", ".join(item[1] for item in parts) + tail_en
+
+
+def _todo_plural(n: int, one: str, other: str) -> str:
+    """英文名词单复数（中文模板不引用这个参数）。"""
+    from . import report_text as rt
+    return rt.plural(n, one, other)
+
+
 def todos() -> dict:
     """需要人看一眼的事，按严重程度排。count 只数要处理的（critical / warn），提示类不计。"""
     from . import credential_service as creds
@@ -1269,18 +1305,27 @@ def todos() -> dict:
     items = []
 
     def add(key, level, title, detail, count, page="dashboard", action=""):
-        items.append({"key": key, "level": level, "title": title, "detail": detail, "count": count,
+        # title / detail 传 (中文, 英文) 两份：页面按界面语言挑一份，别的语言不会漏出中文
+        items.append({"key": key, "level": level,
+                      "title": title[0], "title_en": title[1],
+                      "detail": detail[0], "detail_en": detail[1], "count": count,
                       "page": page, "action": action})
 
     dead = db.all("SELECT id, alias, platform, status FROM accounts WHERE status = 'expired' ORDER BY id")
     if dead:
-        add("no_session", "critical", f"{len(dead)} 个账号登录失效",
-            "、".join(a["alias"] for a in dead[:3]) + ("等" if len(dead) > 3 else "") + "：重新登录后才会继续签到",
+        names = _todo_names([(a["alias"], a["alias"]) for a in dead[:3]], len(dead) > 3)
+        add("no_session", "critical",
+            _todo_text("todo.no_session.title", n=len(dead),
+                       account_plural=_todo_plural(len(dead), "account", "accounts")),
+            _todo_text("todo.no_session.detail", zh={"names": names[0]}, en={"names": names[1]}),
             len(dead), "accounts")
     limited = db.all("SELECT id, alias, platform FROM accounts WHERE status = 'restricted' ORDER BY id")
     if limited:
-        add("restricted", "critical", f"{len(limited)} 个账号被平台限制",
-            "、".join(a["alias"] for a in limited[:3]) + ("等" if len(limited) > 3 else "") + "：任务已跳过它们，请先到平台上确认",
+        names = _todo_names([(a["alias"], a["alias"]) for a in limited[:3]], len(limited) > 3)
+        add("restricted", "critical",
+            _todo_text("todo.restricted.title", n=len(limited),
+                       account_plural=_todo_plural(len(limited), "account", "accounts")),
+            _todo_text("todo.restricted.detail", zh={"names": names[0]}, en={"names": names[1]}),
             len(limited), "accounts")
 
     # 今天已经跑过（或到点该跑）的签到任务里，没有结论的账号
@@ -1288,8 +1333,9 @@ def todos() -> dict:
                      if {"checkin", "reconcile"} & _task_actions(t)]
     active_accounts = db.scalar("SELECT COUNT(*) FROM accounts WHERE status = 'active'") or 0
     if active_accounts and not checkin_tasks:
-        add("no_checkin_task", "warn", "没有启用的签到任务",
-            f"{active_accounts} 个启用账号不会被自动签到；到「任务」页新建或启用一个签到任务",
+        add("no_checkin_task", "warn", _todo_text("todo.no_checkin_task.title"),
+            _todo_text("todo.no_checkin_task.detail", n=active_accounts,
+                       account_plural=_todo_plural(active_accounts, "account", "accounts")),
             active_accounts, "tasks")
     ran = any((t["last_run"] or "")[:10] == today for t in checkin_tasks)
     due = any((t["next_run"] or "") <= now for t in checkin_tasks if t["next_run"])
@@ -1303,29 +1349,53 @@ def todos() -> dict:
     if checkin_tasks and (ran or due):
         rows = active["not_run_accounts"]
         if rows:
-            aliases = "、".join(r["alias"] for r in rows[:3]) + ("等" if len(rows) > 3 else "")
-            add("not_run", "warn", f"{len(rows)} 个账号今天还没有签到结论",
-                f"{aliases}：可以手动跑一次签到", len(rows), "dashboard", "checkin")
+            names = _todo_names([(r["alias"], r["alias"]) for r in rows[:3]], len(rows) > 3)
+            add("not_run", "warn",
+                _todo_text("todo.not_run.title", n=len(rows),
+                           account_plural=_todo_plural(len(rows), "account", "accounts")),
+                _todo_text("todo.not_run.detail", zh={"names": names[0]}, en={"names": names[1]}),
+                len(rows), "dashboard", "checkin")
 
     failed = int(active["concluded_not_signed"])
     if failed:
-        parts = checkin_tally.breakdown(active, ("failed", "retrying", "no_activity"))
-        detail = f"未成功 {failed}（{parts}）" if parts else f"未成功 {failed}"
-        if int(deleted["records"]):
-            detail += (f"；另有回收站 {int(deleted['records'])} 个账号今天有记录，单独计数、不计入")
-        add("checkin_failed", "warn", f"{failed} 个账号今天没签成",
-            detail + "；已停自动补跑的会另外告警", failed, "dashboard", "checkin")
+        states = ("failed", "retrying", "no_activity")
+        parts = checkin_tally.breakdown(active, states)
+        # 英文分项走同一份 checkin.part.* 词条（中文那一侧仍由 breakdown 给，逐字不变）
+        from . import report_text as rt
+        parts_en = rt.render(rt.mlist([rt.msg(f"checkin.part.{state}", n=int(active.get(state) or 0))
+                                       for state in states if int(active.get(state) or 0)]), "en")
+        head = (_todo_text("todo.checkin_failed.detail", n=failed, zh={"parts": parts}, en={"parts": parts_en})
+                if parts else _todo_text("todo.checkin_failed.detail_plain", n=failed))
+        detail = [head[0], head[1]]
+        records = int(deleted["records"])
+        if records:
+            extra = _todo_text("todo.checkin_failed.deleted", n=records,
+                               account_plural=_todo_plural(records, "account", "accounts"))
+            detail = [detail[0] + extra[0], detail[1] + extra[1]]
+        tail = _todo_text("todo.checkin_failed.tail")
+        add("checkin_failed", "warn",
+            _todo_text("todo.checkin_failed.title", n=failed,
+                       account_plural=_todo_plural(failed, "account", "accounts")),
+            (detail[0] + tail[0], detail[1] + tail[1]), failed, "dashboard", "checkin")
 
     waiting = db.all("SELECT id, name, retry_at FROM tasks WHERE enabled = 1 AND retry_at IS NOT NULL ORDER BY retry_at")
     if waiting:
-        add("retry_pending", "info", f"{len(waiting)} 个任务在等补跑",
-            f"最近一次 {db.iso(waiting[0]['retry_at'])}；{waiting[0]['name']}", len(waiting), "tasks")
+        from . import daily_report_text as dtext          # 任务名进英文正文的口径与日报同一份
+        add("retry_pending", "info",
+            _todo_text("todo.retry_pending.title", n=len(waiting),
+                       task_plural=_todo_plural(len(waiting), "task", "tasks")),
+            _todo_text("todo.retry_pending.detail", at=db.iso(waiting[0]["retry_at"]),
+                       zh={"name": waiting[0]["name"]}, en={"name": dtext.task_en(waiting[0]["name"])}),
+            len(waiting), "tasks")
 
     warn_days, _ = st.expire_days()
     expiring = [e for e in _expiry_items() if e["days_left"] <= warn_days and e["points"] > 0]
     if expiring:
-        add("expire", "warn", f"{len(expiring)} 笔积分 {warn_days} 天内过期",
-            f"合计 {sum(e['points'] for e in expiring)} 分，最早 {expiring[0]['expire_at']}",
+        add("expire", "warn",
+            _todo_text("todo.expire.title", n=len(expiring), days=warn_days,
+                       entry_plural=_todo_plural(len(expiring), "entry", "entries")),
+            _todo_text("todo.expire.detail", points=sum(e["points"] for e in expiring),
+                       date=expiring[0]["expire_at"]),
             len(expiring), "credits")
 
     limit = st.cred_warn_days()
@@ -1338,12 +1408,16 @@ def todos() -> dict:
         risky.append({"account_id": a["id"], "alias": a["alias"], "days_left": days, "kind": risk["kind"]})
     if risky:
         refresh = sum(1 for r in risky if r["kind"] == "refresh")
-        add("cred_expiring", "warn", f"{len(risky)} 个账号的登录凭证快过期",
-            "、".join(f"{r['alias']}（{r['days_left']} 天）" for r in risky[:3])
-            + ("等" if len(risky) > 3 else "")
-            + ("：续期令牌也要到期，之后自动续期会失败" if refresh == len(risky)
-               else "：这类凭据不能自动续期，过期后要重新登录" if not refresh
-               else "：有的不能自动续期，有的续期令牌也要到期"),
+        names = _todo_names([_todo_text("todo.cred_expiring.item", alias=r["alias"], days=r["days_left"])
+                             for r in risky[:3]], len(risky) > 3)
+        why_code = ("todo.cred_expiring.why.all_refresh" if refresh == len(risky)
+                    else "todo.cred_expiring.why.no_refresh" if not refresh
+                    else "todo.cred_expiring.why.mixed")
+        add("cred_expiring", "warn",
+            _todo_text("todo.cred_expiring.title", n=len(risky),
+                       account_plural=_todo_plural(len(risky), "account", "accounts")),
+            _todo_text("todo.cred_expiring.detail", zh={"names": names[0], "why": _todo_text(why_code)[0]},
+                       en={"names": names[1], "why": _todo_text(why_code)[1]}),
             len(risky), "accounts")
 
     proxy_risky = []
@@ -1355,13 +1429,19 @@ def todos() -> dict:
         if left <= 7:
             proxy_risky.append({"label": row["label"], "days_left": left})
     if proxy_risky:
-        add("proxy_expiring", "warn", f"{len(proxy_risky)} 个出站代理 7 天内到期或已过期",
-            "、".join(f"{p['label']}（{'已过期' if p['days_left'] < 0 else str(p['days_left']) + ' 天'}）"
-                     for p in proxy_risky[:3]) + ("等" if len(proxy_risky) > 3 else "")
-            + "：到期后绑定账号会自动回退直连", len(proxy_risky), "settings")
+        names = _todo_names([
+            _todo_text("todo.proxy_expiring.item_expired", label=p["label"]) if p["days_left"] < 0
+            else _todo_text("todo.proxy_expiring.item", label=p["label"], days=p["days_left"])
+            for p in proxy_risky[:3]], len(proxy_risky) > 3)
+        add("proxy_expiring", "warn",
+            _todo_text("todo.proxy_expiring.title", n=len(proxy_risky),
+                       proxy_plural=_todo_plural(len(proxy_risky), "proxy", "proxies")),
+            _todo_text("todo.proxy_expiring.detail", zh={"names": names[0]}, en={"names": names[1]}),
+            len(proxy_risky), "settings")
 
     if not any(channel.configured() for channel in notifier.CHANNELS):
-        add("no_channel", "info", "还没配置通知渠道", "告警和日报现在只留在面板里，发不出去", 0, "settings")
+        add("no_channel", "info", _todo_text("todo.no_channel.title"),
+            _todo_text("todo.no_channel.detail"), 0, "settings")
 
     order = {"critical": 0, "warn": 1, "info": 2}
     items.sort(key=lambda x: (order.get(x["level"], 3), -x["count"]))
