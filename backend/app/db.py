@@ -305,6 +305,11 @@ CREATE TABLE IF NOT EXISTS cred_alerts (
     alias TEXT NOT NULL DEFAULT '',
     platform TEXT NOT NULL DEFAULT '',
     reason TEXT NOT NULL DEFAULT '',
+    -- 原因的结构化口径（2026-12-29）：reason 存中文原文，reason_code + reason_params 给英文侧按 code 渲染，
+    -- reason_detail 是补充说明（如「续期已连续失败 N 次」）。老库由 migrate() 自动补列，历史行为空串。
+    reason_code TEXT NOT NULL DEFAULT '',
+    reason_params TEXT NOT NULL DEFAULT '',
+    reason_detail TEXT NOT NULL DEFAULT '',
     expire_at TEXT,
     expires_in_hours REAL,
     action TEXT NOT NULL DEFAULT '',
@@ -699,6 +704,11 @@ _MIGRATIONS = (
     # F24 通知异步重试：瞬时失败的记录排下一次自动重发的时间（NULL = 不再自动重试）与已重试次数
     ("notifications", "retry_at", "DATETIME"),
     ("notifications", "retry_count", "INTEGER NOT NULL DEFAULT 0"),
+    # 凭据告警条的原因改走 code + 参数（2026-12-29 英文界面修复）：老库自动补列，历史行按空串（
+    # 空 code 时前端走英文兜底、中文用 reason 原文，表现与改动前一致）
+    ("cred_alerts", "reason_code", "TEXT NOT NULL DEFAULT ''"),
+    ("cred_alerts", "reason_params", "TEXT NOT NULL DEFAULT ''"),
+    ("cred_alerts", "reason_detail", "TEXT NOT NULL DEFAULT ''"),
     ("gateway_keys", "models", "TEXT NOT NULL DEFAULT '[]'"),
     ("gateway_keys", "pool_scope", "TEXT NOT NULL DEFAULT '[]'"),
     ("gateway_keys", "expires_at", "TEXT"),

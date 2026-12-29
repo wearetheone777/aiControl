@@ -94,8 +94,11 @@ def test_summary_contains_expiring_and_expired_with_reason(client, case):
     assert item["account_id"] == aid and item["kind"] == want_kind
     assert any(word in item["kind_label"] for word in want_words)
     # 原因不能是空话；相对与绝对到期时间都要给（只有「还剩 N 小时」用户没法安排）
-    assert item["reason"].strip()
-    assert item["relative"].strip()
+    # 2026-12-29：原因 / 剩余时间改成 {code, params} 结构化（英文侧按 code 渲染），中文原文另给一份
+    assert item["reason_text"].strip()
+    assert item["reason"]["code"] and isinstance(item["reason"]["params"], dict)
+    assert item["relative_text"].strip()
+    assert item["relative"]["code"].startswith("relative.")
     assert item["expire_at"]
     assert item["alias"] and item["platform"] == "loomy"
     assert out["accounts"] == 1
@@ -183,8 +186,11 @@ def test_response_carries_no_credentials(client):
                    "secret", "authorization", "credential_ref", "credentialref", "authfile", "path"):
         assert banned not in keys, f"响应里出现了凭据字段：{banned}"
     # 展示字段该有的一个不少
+    # 2026-12-29 起原因与剩余时间是多带两份字段：结构化 {code, params} 给英文侧渲染，
+    # 中文原文（reason_text / relative_text）与补充说明（reason_detail）各一份
     assert set(body["items"][0]) == {"id", "account_id", "alias", "platform", "kind", "kind_label",
-                                     "reason", "expire_at", "expires_in_hours", "relative", "event_date",
+                                     "reason", "reason_text", "reason_detail", "expire_at", "expires_in_hours",
+                                     "relative", "relative_text", "event_date",
                                      "action", "action_label", "seen_at", "read_at"}
 
 
@@ -242,7 +248,11 @@ DASH = {
 ALERT_ITEM = {
     "id": 11, "account_id": 39, "alias": "千问办公 39", "platform": "qwenwork",
     "kind": "expiring_soon", "kind_label": "凭据即将到期",
-    "reason": "访问令牌 42.6 小时后过期", "relative": "还剩 42.6 小时",
+    # 接口的真实形状（2026-12-29）：原因 / 剩余时间给 {code, params}，中文原文另给一份
+    "reason": {"code": "access_expiring_soon_renewable", "params": {"hours": "42.6"}},
+    "reason_text": "访问令牌 42.6 小时后过期", "reason_detail": None,
+    "relative": {"code": "relative.hours_left", "params": {"hours": "42.6"}},
+    "relative_text": "还剩 42.6 小时",
     "expire_at": "2026-12-31T07:36:00+08:00", "expires_in_hours": 42.6, "event_date": "2026-12-29",
     "action": "sync_client", "action_label": "打开官方客户端续期后回面板同步", "seen_at": "2026-12-29T08:00:00",
     "read_at": None,

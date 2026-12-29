@@ -3,6 +3,10 @@
 // 按顺序取第一个匹配上的，$1… 是捕获组。新增界面文字后在这里补一行即可，
 // backend/tests/test_i18n.py 会检查字典里的中文确实还出现在前端源码里。
 // 目前覆盖：登录、导航与顶栏、总览、账号、任务、运行日志；其余页面还是中文，逐步补。
+// 例外（2026-12-29）：凭据告警条的标题带数量、原因又是后端给的 code，整句翻译只翻得掉半句
+// （线上出现过「13 items凭据告警未读」）。这些文案改由 js/i18n.js 的 ALERT_TEXT 按语言整句给，
+// 本字典不再收它们的折中条目——这里只留与 ALERT_TEXT 中文原文重合的短标签。
+// 注意：这个字典是 JSON 字面量，大括号里面不能写注释（test_i18n.py 会 json.loads）。
 window.AIC_I18N_EN = {
   "exact": {
     "重新跑": "Rerun",
@@ -4724,16 +4728,9 @@ window.AIC_I18N_EN = {
     "点重算用签到记录里的已知余额补一天快照；仍取不到就保持「未知」，不要当 0": "Click recalculate to fill one day’s snapshot from the balance already known in the check-in record; if it still cannot be read, keep it unknown — never 0",
     "点重算按当天余额采样回扫补记（幂等）；证据不足会 refuse 并说明缺哪条": "Click recalculate to backfill from that day’s balance samples (idempotent); with too little evidence it refuses and says which piece is missing",
     "凭据告警": "Credential alerts",
-    "条凭据告警未读": "unread credential alerts",
-    "点开查看 · 打开即标为已读": "Click to expand · opening marks all as read",
     "去处理": "Resolve",
     "已读": "Read",
-    "全部标为已读": "Mark all as read",
-    "点条目仍可去处理": "Rows still open the account page",
-    "凭据告警已全部标为已读": "All credential alerts marked as read",
-    "标记已读失败：": "Failed to mark alerts as read: ",
-    "已标为已读": "Marked as read",
-    "未读太多，先列出最近的，其余到「账号健康」页看": "Too many unread alerts: the most recent ones are listed here, see the Account health page for the rest"
+    "全部标为已读": "Mark all as read"
   },
   "pattern": [
     ["^(凭据|签到|账目|到期|作业|通知)：(.+)$", "$1: $2", [1, 2]],

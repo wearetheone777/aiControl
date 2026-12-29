@@ -1046,10 +1046,23 @@ button.cr-mix-leg:hover{border-color:var(--line-2);background:var(--surface-2)}
   overflow:hidden;text-overflow:ellipsis}
 .cred-alerts-sum .hint{flex:none;white-space:nowrap}
 .cred-alerts-list{padding:0 18px 12px;border-top:1px solid var(--line)}
-.cred-alert-row{padding:9px 0}
+/* 展开列表：三列（账号 / 类型与原因 / 操作），列头与行共用同一套网格，窄屏把账号换到整行 */
+.cred-alerts-head,.cred-alerts-list .row.cred-alert-row{display:grid;
+  grid-template-columns:minmax(120px,180px) minmax(0,1fr) auto;gap:12px;align-items:center}
+.cred-alerts-head{padding:8px 0 6px;border-bottom:1px solid var(--line);
+  font-size:11.5px;color:var(--text-3)}
+.cred-alerts-head span:last-child{text-align:right}
+.cred-alerts-list .row.cred-alert-row{padding:9px 0;border-bottom:1px solid var(--line)}
+.cred-alerts-list .row.cred-alert-row:last-of-type{border-bottom:0}
+.cred-alert-acct{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.cred-alert-acct b{font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cred-alert-acts{display:inline-flex;gap:6px;justify-content:flex-end}
 .cred-alert-row .row-main small .tag{margin-right:6px}
 .cred-alert-row .tag{margin-right:6px}
 .cred-alerts-foot{display:flex;justify-content:flex-end;padding-top:10px}
+@media (max-width:700px){.cred-alerts-head,.cred-alerts-list .row.cred-alert-row{grid-template-columns:minmax(0,1fr) auto}
+  .cred-alerts-head span:nth-child(2){display:none}
+  .cred-alert-acct{grid-column:1/-1}}
 @media (max-width:600px){.cred-alerts-sum .hint{display:none}}
 /* 千问办公任务中心页面 */
 .qt-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}

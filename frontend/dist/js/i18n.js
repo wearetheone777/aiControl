@@ -492,6 +492,144 @@
     if (!Object.prototype.hasOwnProperty.call(TEXT, code)) return '';
     return TEXT[code].replace(/\{(\w+)\}/g, (all, name) => (params && params[name] != null ? String(params[name]) : ''));
   }
+
+  // ---- 凭据告警条（2026-12-29 英文界面修复）---------------------------------------------
+  // 为什么单独一张双语表：这张条的标题带数量（「13 条凭据告警未读」）、原因又是后端给的 code，
+  // 靠「中文整句 + DOM 层正则翻译」翻不干净——线上真的出现过「13 items凭据告警未读」：
+  // 通用规则 ^(\\d+) 条(.*)$ 只翻掉数字那半句，剩下的标签与原因仍是中文。
+  // 这里的口径：整句按语言各写一份（中文逐字等于改动前的原文），页面只传 code 与参数；
+  // 未知 code 一律走 ALERT_FALLBACK：英文界面拿到的仍是英文，绝不把中文丢过去。
+  // 数量词的单复数：英文可以写成 { one, other }，按参数 n 选（1 alert / 13 alerts）。
+  const ALERT_TEXT = {
+    // 标题与数量单位：数字与文字之间留空格，中英各按自己的量词
+    cred_alerts_title: {
+      zh: '{n} 条凭据告警未读',
+      en: { one: '{n} unread credential alert', other: '{n} unread credential alerts' },
+    },
+    cred_alerts_sub: { zh: '{alias} · {kind}：{reason}', en: '{alias} · {kind}: {reason}' },
+    cred_alerts_hint: { zh: '点开查看 · 打开即标为已读', en: 'Click to expand · opening marks all as read' },
+    cred_alerts_more: {
+      zh: '未读太多，先列出最近的，其余到「账号健康」页看',
+      en: 'Too many unread alerts: the most recent ones are listed here; see the Account health page for the rest',
+    },
+    cred_alerts_read_hint: { zh: '点条目仍可去处理', en: 'Rows still open the account page' },
+    cred_alerts_all_read: { zh: '凭据告警已全部标为已读', en: 'All credential alerts marked as read' },
+    cred_alerts_read_all: { zh: '全部标为已读', en: 'Mark all as read' },
+    cred_alert_btn_detail: { zh: '去处理', en: 'Resolve' },
+    cred_alert_btn_read: { zh: '已读', en: 'Read' },
+    cred_alert_marked_read: { zh: '已标为已读', en: 'Marked as read' },
+    cred_alert_read_failed: { zh: '标记已读失败：{reason}', en: 'Failed to mark alerts as read: {reason}' },
+    // 展开列表的列名
+    cred_alerts_head_account: { zh: '账号', en: 'Account' },
+    cred_alerts_head_reason: { zh: '类型与原因', en: 'Type and reason' },
+    cred_alerts_head_actions: { zh: '操作', en: 'Actions' },
+    // 事件类型的标签（后端 kind_label 是中文，英文按 kind 码出）
+    cred_alert_kind_no_session: { zh: '登录失效', en: 'Signed out' },
+    cred_alert_kind_expired: { zh: '凭据已失效', en: 'Credential expired' },
+    cred_alert_kind_expiring_soon: { zh: '凭据即将到期', en: 'Credential expiring soon' },
+    cred_alert_kind_renew_failed: { zh: '续期失败', en: 'Renewal failed' },
+    cred_alert_kind_unknown: { zh: '凭据告警', en: 'Credential alert' },
+    // 备份演练结论（系统级告警）：与后端 cred_alert_center.KIND_LABELS 同名同义
+    cred_alert_kind_backup_drill_inconsistent: { zh: '备份演练不一致', en: 'Backup drill found differences' },
+    cred_alert_kind_backup_drill_failed: { zh: '备份演练失败', en: 'Backup drill failed' },
+    // 原因：code 与后端 credential_watch.reason_code / cred_alert_center 的结构化原因一一对应。
+    // 中文只是「后端没给原文时」的兜底（正常走 reason_text），英文是这一句的唯一来源。
+    cred_alert_reason_unknown: { zh: '凭据需要处理', en: 'This credential needs attention' },
+    // 系统级告警没有结构化原因码（写台账时只给中文原文）：英文兜底不能说「凭据」
+    cred_alert_reason_system_unknown: {
+      zh: '结论有异常，到「作业」页看详情',
+      en: 'The drill reported a problem — open the Jobs page for details',
+    },
+    no_credential: {
+      zh: '账号未设置凭据，需要重新登录或导入凭据',
+      en: 'No credential is set for this account — sign in again or import one',
+    },
+    invalid_credential: {
+      zh: '凭据无法解析（格式损坏），需要重新登录或更新凭据',
+      en: 'The credential cannot be parsed (damaged format) — sign in again or update it',
+    },
+    revoked_terminal: {
+      zh: '登录态已被服务端吊销（终态，不会自动重试）',
+      en: 'The platform revoked this session (terminal; it will not retry automatically)',
+    },
+    account_status_expired: {
+      zh: '账号当前已被标记为登录失效（expired）',
+      en: 'This account is marked as signed out (expired)',
+    },
+    refresh_expired: {
+      zh: '续期令牌本身已过期，无法自动换新，必须人工重新登录',
+      en: 'The refresh token itself has expired, so it cannot be renewed automatically — you must sign in again',
+    },
+    recent_no_session: {
+      zh: '最近 {hours} 小时内签到返回登录失效（HTTP {http}），之后未更新凭据',
+      en: 'A check-in within the last {hours} h returned signed-out (HTTP {http}) and the credential has not been updated since',
+    },
+    access_expired_renewable: {
+      zh: 'accessToken 已过期，但 refreshToken 仍在有效期内，自动续期即可恢复',
+      en: 'The access token has expired but the refresh token is still valid — automatic renewal restores it',
+    },
+    access_expiring_soon_renewable: {
+      zh: 'accessToken 将在阈值内到期（剩约 {hours} 小时），可自动续期换新',
+      en: 'The access token expires soon (about {hours} h left) and can be renewed automatically',
+    },
+    refresh_expiring_soon: {
+      zh: '续期令牌将在阈值内到期，建议提前续期',
+      en: 'The refresh token expires soon (about {hours} h left) — renew it in advance',
+    },
+    age_due_renewable: {
+      zh: '凭据已满 15 天（{days} 天）未换，建议提前续期保持 refreshToken 新鲜',
+      en: 'The credential has not been rotated for {days} days — renew it in advance to keep the refresh token fresh',
+    },
+    liveness_stale: {
+      zh: '连续 {days} 天没有一次成功鉴权，令牌本地仍在有效期，疑似已被服务端吊销；请点「测试连接」确认',
+      en: 'No successful authentication for {days} days (the last success was {last}); the token still looks valid locally, so the platform may have revoked it — click “Test connection” to confirm',
+    },
+    liveness_stale_never: {
+      zh: '连续 {days} 天没有一次成功鉴权（从来没有成功过），令牌本地仍在有效期，疑似已被服务端吊销；请点「测试连接」确认',
+      en: 'No successful authentication for {days} days and never any on record; the token still looks valid locally, so the platform may have revoked it — click “Test connection” to confirm',
+    },
+    access_expired: {
+      zh: '登录凭据已过期（该类型不支持 aiControl 自动续期），需要重新登录或更新凭据',
+      en: 'This credential has expired and its type cannot be renewed automatically — sign in again or update it',
+    },
+    access_expiring_soon: {
+      zh: '登录凭据将在 {hours} 小时后过期（不支持自动续期），请提前处理',
+      en: 'This credential expires in about {hours} h and cannot be renewed automatically — handle it in advance',
+    },
+    client_token_expired: {
+      zh: '客户端 auth 文件里的令牌已过期 {hours} 小时：客户端下次启动会自动续期；若客户端已退出登录，需本人重登',
+      en: 'The token in the client auth file expired {hours} h ago; the client renews it on next start, and if the client is signed out you must sign in again yourself',
+    },
+    client_snapshot_stale: {
+      zh: '库内上次同步值显示令牌已过期 {hours} 小时（读不到客户端 auth 文件，可能只是陈年快照）',
+      en: 'The last synced value shows the token expired {hours} h ago (the client auth file is unreadable, so this may be an old snapshot); confirm the client is signed in, then click “Test connection” to sync',
+    },
+    renew_failed: { zh: '续期已连续失败 {fails} 次', en: 'Renewal has failed {fails} times in a row' },
+    renew_failed_retry: {
+      zh: '续期已连续失败 {fails} 次，下次自动重试 {retry_at}',
+      en: 'Renewal has failed {fails} times in a row; next automatic retry {retry_at}',
+    },
+    // 剩余时间：与后端的 relative.unknown / expired / hours_left 三个 code 对应
+    'relative.unknown': { zh: '到期时间未知', en: 'Expiry time unknown' },
+    'relative.expired': { zh: '已过期 {hours} 小时', en: 'expired {hours} h ago' },
+    'relative.hours_left': { zh: '还剩 {hours} 小时', en: '{hours} h left' },
+  };
+  //: 未知 code 的兜底：两种语言各一句，英文侧绝不会因为「没登记」就漏出中文
+  const ALERT_FALLBACK = { zh: '凭据需要处理', en: 'This credential needs attention' };
+
+  // 一条告警文案：code + 参数 → 当前语言（或显式给的语言）的整句。
+  // language 省略时跟随界面语言；测试在没有 DOM 的环境里也能显式指定 'en' / 'zh'。
+  function alertText(code, params, language) {
+    const target = language === 'en' || language === 'zh' ? language : lang;
+    const entry = Object.prototype.hasOwnProperty.call(ALERT_TEXT, code) ? ALERT_TEXT[code] : null;
+    let template = entry ? entry[target] : null;
+    if (template && typeof template === 'object') {
+      const n = Number(params && params.n);
+      template = Number.isFinite(n) && n === 1 ? template.one : template.other;
+    }
+    const text = typeof template === 'string' && template ? template : ALERT_FALLBACK[target];
+    return text.replace(/\{(\w+)\}/g, (all, name) => (params && params[name] != null ? String(params[name]) : ''));
+  }
   const compiled = new Map();
   // 英文复数（2026-12-29）：字典是 JSON 字面量（test_i18n.py 用 json.loads 读它），写不了函数，
   // 所以用 {{p3:day|days}} 这种占位——「取第 3 个捕获组当数量：等于 1 用单数，其余用复数」。
@@ -565,6 +703,8 @@
     t,
     codeText,
     text,
+    // 凭据告警条：code + 参数 → 当前语言的整句（英文按 code 出英文，未知 code 走英文兜底）
+    alertText,
     resolveLang,
     stored,
     get lang() { return lang; },
@@ -577,7 +717,7 @@
     },
   };
   // 纯函数部分单独挂出来，测试在没有 DOM 的环境里也能跑
-  window.AIC_I18N_CORE = { t, translate, resolveLang, codeText, text };
+  window.AIC_I18N_CORE = { t, translate, resolveLang, codeText, text, alertText };
 
   if (typeof document === 'undefined') return;
 

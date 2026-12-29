@@ -188,25 +188,79 @@ const CRED_ALERT_KIND_TAG = { no_session: 'failed', expired: 'failed', renew_fai
 // 系统级告警（没有对应账号）：不显示「还剩多久」（没有到期时间），也不给「去处理」（没有账号详情可跳）
 const CRED_ALERT_SYSTEM_KINDS = { backup_drill_inconsistent: 1, backup_drill_failed: 1 };
 
+// 告警条的全部文案走 code（js/i18n.js 的 ALERT_TEXT 中英各一份）：标题、数量单位、列名、
+// 类型标签、原因与剩余时间都不在这里拼中文——英文界面曾出现「13 items凭据告警未读」，
+// 根因就是「中文整句 + DOM 层正则翻译」只翻掉了数字那半句。
+function credAlertText(code, params) {
+  return (window.I18N && I18N.alertText) ? I18N.alertText(code, params) : '';
+}
+const credAlertEn = () => !!(window.I18N && I18N.lang === 'en');
+
+// 类型标签：中文沿用后端 kind_label（与改动前一致），英文按 kind 码出英文；未知 kind 走兜底
+function credAlertKindText(item) {
+  const kind = String((item && item.kind) || '');
+  const label = credAlertText('cred_alert_kind_' + kind);
+  if (credAlertEn()) return label || credAlertText('cred_alert_kind_unknown');
+  return String((item && item.kind_label) || '') || label || '凭据告警';
+}
+
+// 原因：后端给的是 {code, params} 结构化消息 + 中文原文。
+// 中文界面用后端原文（逐字与改动前一致）；英文界面按 code 渲染英文，
+// 认不出的 code 走英文兜底——绝不把后端的中文长句丢给英文界面。
+function credAlertReasonText(item) {
+  const row = item || {};
+  const msg = row.reason;
+  const detail = row.reason_detail;
+  const codeOf = node => (node && typeof node === 'object' && node.code) ? node.code : '';
+  if (!credAlertEn()) {
+    if (row.reason_text) return String(row.reason_text);
+    if (typeof msg === 'string') return msg;
+    const text = codeOf(msg) ? credAlertText(codeOf(msg), msg.params) : '';
+    return text;
+  }
+  // 老接口 / 老库只有字符串原因时没有 code 可用：给英文兜底句，不回落到中文
+  // 系统级告警（备份演练）写台账时只给中文原文，没有结构化码：兜底句不能说「凭据」
+  const unknownCode = CRED_ALERT_SYSTEM_KINDS[row.kind]
+    ? 'cred_alert_reason_system_unknown' : 'cred_alert_reason_unknown';
+  const code = codeOf(msg);
+  const main = code && code !== 'unknown' ? credAlertText(code, msg.params) : credAlertText(unknownCode);
+  return codeOf(detail) ? main + '; ' + credAlertText(codeOf(detail), detail.params) : main;
+}
+
+function credAlertRelativeText(item) {
+  const row = item || {};
+  const rel = row.relative;
+  const codeOf = node => (node && typeof node === 'object' && node.code) ? node.code : '';
+  if (!credAlertEn()) {
+    if (row.relative_text) return String(row.relative_text);
+    if (typeof rel === 'string') return rel;
+    return codeOf(rel) ? credAlertText(codeOf(rel), rel.params) : '';
+  }
+  return codeOf(rel) ? credAlertText(codeOf(rel), rel.params) : credAlertText('relative.unknown');
+}
+
 function credAlertRowHtml(item) {
   const id = esc(String(item.id || ''));
   const accountId = esc(String(item.account_id || ''));
   const cls = CRED_ALERT_KIND_TAG[item.kind] || 'warn';
+  // 系统级告警（备份演练结论）：没有到期时间，也不给「去处理」（没有账号详情可跳）
   const system = !!CRED_ALERT_SYSTEM_KINDS[item.kind];
-  const rel = system ? '' : esc(item.relative || '');
-  const tail = rel ? ' · ' + rel : '';
+  const rel = system ? '' : credAlertRelativeText(item);
+  const tail = rel ? ` · <span data-role="cred-alert-relative">${esc(rel)}</span>` : '';
   const action = system
     ? ''
-    : `<button class="btn sm" type="button" data-act="detail" data-id="${accountId}">去处理</button>`;
+    : `<button class="btn sm" type="button" data-act="detail" data-id="${accountId}">${esc(credAlertText('cred_alert_btn_detail'))}</button>`;
   return `<div class="row cred-alert-row" data-role="cred-alert-row" data-id="${id}">
-      ${avatar(item.alias, String(item.account_id))}
+      <span class="cred-alert-acct">${avatar(item.alias, String(item.account_id))}
+        <b data-i18n-skip title="${esc(item.alias)}">${esc(item.alias)}</b></span>
       <div class="row-main">
-        <b title="${esc(item.alias)}">${esc(item.alias)}</b>
-        <small><span class="tag ${esc(cls)}">${esc(item.kind_label || '凭据告警')}</span>
-          ${esc(item.reason || '')}${tail}</small>
+        <small><span class="tag ${esc(cls)}">${esc(credAlertKindText(item))}</span>
+          <span data-role="cred-alert-reason">${esc(credAlertReasonText(item))}</span>${tail}</small>
       </div>
-      ${action}
-      <button class="btn sm ghost" type="button" data-act="cred-alert-read" data-id="${id}">已读</button>
+      <span class="cred-alert-acts">
+        ${action}
+        <button class="btn sm ghost" type="button" data-act="cred-alert-read" data-id="${id}">${esc(credAlertText('cred_alert_btn_read'))}</button>
+      </span>
     </div>`;
 }
 
@@ -215,27 +269,34 @@ function credAlertBarHtml(alerts) {
   if (!count) return '';
   const items = (alerts.items || []).slice(0, 20);
   const first = items[0] || {};
+  // 副标题同样走整句模板：中文用「：」、英文用「: 」，不在页面里拼半句
   const sub = first.alias
-    ? `${esc(first.alias)} · ${esc(first.kind_label || '')}：${esc(first.reason || '')}`
+    ? credAlertText('cred_alerts_sub', { alias: first.alias, kind: credAlertKindText(first), reason: credAlertReasonText(first) })
     : '';
-  // 标题单独拼一个字符串：数字和中文不要挤在同一个文本节点里，英文界面才翻得干净
-  const title = count + ' 条凭据告警未读';
+  // 数量与单位一起走词条：英文按 1 alert / 13 alerts 选单复数，数字与文字之间有空格
+  const title = credAlertText('cred_alerts_title', { n: count });
+  // 展开列表的列名（三层：账号 / 类型与原因 / 操作），与行内的三列对齐
+  const head = `<div class="cred-alerts-head" data-role="cred-alerts-head">
+        <span>${esc(credAlertText('cred_alerts_head_account'))}</span>
+        <span>${esc(credAlertText('cred_alerts_head_reason'))}</span>
+        <span>${esc(credAlertText('cred_alerts_head_actions'))}</span>
+      </div>`;
   // 超过上限时不再堆长句，给一句固定文案指路（未读总量由角标给）
   const more = count > items.length
-    ? '<div class="hint" data-role="cred-alerts-more">未读太多，先列出最近的，其余到「账号健康」页看</div>'
+    ? `<div class="hint" data-role="cred-alerts-more">${esc(credAlertText('cred_alerts_more'))}</div>`
     : '';
   return `<details class="card wide cred-alerts" data-role="dash-cred-alerts" data-unread="${count}">
       <summary class="cred-alerts-sum" data-act="cred-alert-open">
         <span class="cred-alerts-badge" data-role="cred-alerts-badge">${count}</span>
         <span class="row-main">
-          <b data-role="cred-alerts-title">${title}</b>
-          <small data-role="cred-alerts-sub">${sub}</small>
+          <b data-role="cred-alerts-title">${esc(title)}</b>
+          <small data-role="cred-alerts-sub" data-i18n-skip>${esc(sub)}</small>
         </span>
-        <span class="hint">点开查看 · 打开即标为已读</span>
+        <span class="hint">${esc(credAlertText('cred_alerts_hint'))}</span>
       </summary>
-      <div class="cred-alerts-list" data-role="cred-alerts-list">${items.map(credAlertRowHtml).join('')}${more}
+      <div class="cred-alerts-list" data-role="cred-alerts-list">${head}${items.map(credAlertRowHtml).join('')}${more}
         <div class="cred-alerts-foot">
-          <button class="btn sm ghost" type="button" data-act="cred-alerts-read-all">全部标为已读</button>
+          <button class="btn sm ghost" type="button" data-act="cred-alerts-read-all">${esc(credAlertText('cred_alerts_read_all'))}</button>
         </div>
       </div>
     </details>`;
@@ -249,9 +310,9 @@ function credAlertSyncBadge(root) {
   const badge = root.querySelector('[data-role="cred-alerts-badge"]');
   if (badge) badge.textContent = String(left);
   const title = root.querySelector('[data-role="cred-alerts-title"]');
-  if (title) title.textContent = left ? left + ' 条凭据告警未读' : '凭据告警已全部标为已读';
+  if (title) title.textContent = left ? credAlertText('cred_alerts_title', { n: left }) : credAlertText('cred_alerts_all_read');
   const hint = root.querySelector('.cred-alerts-sum .hint');
-  if (hint && !left) hint.textContent = '点条目仍可去处理';
+  if (hint && !left) hint.textContent = credAlertText('cred_alerts_read_hint');
   return left;
 }
 
@@ -267,16 +328,16 @@ async function credAlertMarkAllRead(el, drop) {
         const badge = root.querySelector('[data-role="cred-alerts-badge"]');
         if (badge) badge.textContent = '0';
         const title = root.querySelector('[data-role="cred-alerts-title"]');
-        if (title) title.textContent = '凭据告警已全部标为已读';
+        if (title) title.textContent = credAlertText('cred_alerts_all_read');
         const hint = root.querySelector('.cred-alerts-sum .hint');
-        if (hint) hint.textContent = '点条目仍可去处理';
+        if (hint) hint.textContent = credAlertText('cred_alerts_read_hint');
       }
     }
     const left = dhNum(out && out.unread);
-    toast(left ? left + ' 条凭据告警未读' : '凭据告警已全部标为已读', 'ok');
+    toast(left ? credAlertText('cred_alerts_title', { n: left }) : credAlertText('cred_alerts_all_read'), 'ok');
     return out;
   } catch (err) {
-    toast('标记已读失败：' + ((err && err.message) || '请求失败'), 'err');
+    toast(credAlertText('cred_alert_read_failed', { reason: (err && err.message) || '' }), 'err');
     throw err;
   }
 }
@@ -288,9 +349,9 @@ async function credAlertReadOne(el) {
     await API.credAlertsRead({ ids: [Number(el.dataset.id)] });
     if (row) row.remove();
     credAlertSyncBadge(root);
-    toast('已标为已读', 'ok');
+    toast(credAlertText('cred_alert_marked_read'), 'ok');
   } catch (err) {
-    toast('标记已读失败：' + ((err && err.message) || '请求失败'), 'err');
+    toast(credAlertText('cred_alert_read_failed', { reason: (err && err.message) || '' }), 'err');
     throw err;
   }
 }

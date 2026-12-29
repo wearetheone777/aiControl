@@ -13,9 +13,15 @@
   日期必须进键，历史上「去重键缺日期导致告警永不发」就是这么出的（见 test_cred_alert_badge 反向验证）。
 - 已读由用户在面板上点开 / 点「标记已读」写入 ``read_at``；重启不丢（读的是库里的值，不用浏览器 localStorage）。
 - 不存也不回传令牌、Cookie、密钥：只留别名 / 平台 / 结论句（经 ``runlog.redact`` 脱敏）。
+- **原因给结构化 {code, params}**（2026-12-29 英文界面修复）：条目里的原因 / 剩余时间不再只是后端拼好的中文长句，
+  而是 ``{"code": …, "params": {"hours": "42.6"}}``，与报告页 ``report_text.py`` 同一套口径——
+  业务代码只说「哪一条、带什么参数」，整句由词条层按语言渲染。中文原文仍随条目返回（``reason_text`` /
+  ``relative_text``），老前端与老库读回都能照旧显示；英文由前端按 code 渲染，未知 code 走英文兜底，
+  绝不把中文丢给英文界面（英文界面曾出现「13 items凭据告警未读」这种中英混排）。
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from .. import config, db
@@ -42,6 +48,41 @@ KIND_LABELS = {
 #: 去重键的列（顺序即 SQL 条件顺序）。**日期必须在里面**：缺日期 = 第二天起的新告警永远进不来。
 KEY_COLUMNS = ("account_id", "kind", "event_date")
 
+# ---- 结构化消息（code + 参数）：英文侧按 code 渲染，后端不拼英文句子 ------------------------
+#: 相对时间三种结论的 code；params 只有 hours（保留一位小数，字符串）
+RELATIVE_UNKNOWN = "relative.unknown"
+RELATIVE_EXPIRED = "relative.expired"
+RELATIVE_HOURS_LEFT = "relative.hours_left"
+#: 原因认不出来时的 code（老库补列之前写下的行、或 credential_watch 新增了没登记的码）
+REASON_UNKNOWN = "unknown"
+
+#: 中文整句模板：**逐字等于改动前的原文**（相对时间、续期失败补充这两处是 cred_alert_center 自己拼的）。
+#: 英文不在这里拼——英文由前端按 code 渲染（frontend/dist/js/i18n.js 的 ALERT_TEXT），
+#: 这样后端只出口径、文案各语言各写一份，不会出现「半句中文 + 半句英文」。
+TEXT_ZH = {
+    RELATIVE_UNKNOWN: "到期时间未知",
+    RELATIVE_EXPIRED: "已过期 {hours} 小时",
+    RELATIVE_HOURS_LEFT: "还剩 {hours} 小时",
+    "renew_failed": "续期已连续失败 {fails} 次",
+    "renew_failed_retry": "续期已连续失败 {fails} 次，下次自动重试 {retry_at}",
+}
+
+
+def _msg(code: str, **params) -> dict:
+    """一条结构化消息：``{code, params}``。params 只放数字 / 时间串 / 枚举码，绝不放拼好的句子。"""
+    return {"code": str(code), "params": {key: value for key, value in params.items() if value is not None}}
+
+
+def _render_zh(node: dict) -> str:
+    """按中文模板渲染一条消息；没登记的 code 返回空串（调用方用后端给的原文兜底）。"""
+    template = TEXT_ZH.get(str((node or {}).get("code") or ""))
+    if template is None:
+        return ""
+    params = (node or {}).get("params") or {}
+    return template.replace("{fails}", str(params.get("fails", "")))\
+        .replace("{retry_at}", str(params.get("retry_at", "")))\
+        .replace("{hours}", str(params.get("hours", "")))
+
 
 def _now(now: datetime | None = None) -> datetime:
     current = now or config.now()
@@ -52,17 +93,87 @@ def _stamp(now: datetime | None = None) -> str:
     return _now(now).isoformat(timespec="seconds")
 
 
-def _relative(hours) -> str:
-    """相对时间（绝对时间另给 expire_at）：说清是「还剩」还是「已过期」，未知就写未知。"""
+def _relative_parts(hours) -> tuple[dict, str]:
+    """相对时间 → (结构化消息, 中文原文)。绝对时间另给 expire_at。
+
+    说清是「还剩」还是「已过期」，未知就写未知：两半都从同一个判断出来，英文与中文不可能各说各的。
+    """
     if hours is None:
-        return "到期时间未知"
+        return _msg(RELATIVE_UNKNOWN), _render_zh(_msg(RELATIVE_UNKNOWN))
     try:
         value = float(hours)
     except (TypeError, ValueError):
-        return "到期时间未知"
+        return _msg(RELATIVE_UNKNOWN), _render_zh(_msg(RELATIVE_UNKNOWN))
     if value <= 0:
-        return f"已过期 {abs(value):.1f} 小时"
-    return f"还剩 {value:.1f} 小时"
+        node = _msg(RELATIVE_EXPIRED, hours=f"{abs(value):.1f}")
+        return node, _render_zh(node)
+    node = _msg(RELATIVE_HOURS_LEFT, hours=f"{value:.1f}")
+    return node, _render_zh(node)
+
+
+def _hours_param(value):
+    """小时数参数：统一一位小数（英文模板里只会嵌这个字符串，不做二次格式化）。"""
+    try:
+        return f"{float(value):.1f}"
+    except (TypeError, ValueError):
+        return None
+
+
+def _days_since(issued_at, now_dt: datetime):
+    """凭据写入到现在过了几天（age_due_renewable 的参数）。解析不了就给 None，不猜。"""
+    raw = str(issued_at or "").strip()
+    if not raw:
+        return None
+    try:
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if stamp.tzinfo is not None:
+        stamp = stamp.replace(tzinfo=None)
+    return f"{round((now_dt - stamp).total_seconds() / 86400.0, 1)}"
+
+
+def _reason_message(item: dict, now_dt: datetime) -> dict:
+    """原因 → ``{code, params}``：code 沿用 credential_watch 的 ``reason_code``（可追溯），
+    params 只从条目里取纯数据。整句由前端词条层按语言渲染（英文按 code，未知 code 走英文兜底）。"""
+    code = str(item.get("reason_code") or "") or REASON_UNKNOWN
+    if code == "recent_no_session":
+        return _msg(code, hours=credential_watch.NO_SESSION_LOOKBACK_HOURS,
+                    http=str(item.get("last_no_session_code") or "401"))
+    if code in ("client_token_expired", "client_snapshot_stale"):
+        hours = _hours_param(item.get("access_expires_in_hours"))
+        if hours is None:
+            hours = _hours_param(item.get("expires_in_hours"))
+        return _msg(code, hours=None if hours is None else f"{abs(float(hours)):.1f}")
+    if code in ("access_expiring_soon_renewable", "access_expiring_soon"):
+        hours = _hours_param(item.get("access_expires_in_hours"))
+        return _msg(code, hours=hours if hours is not None else _hours_param(item.get("expires_in_hours")))
+    if code == "refresh_expiring_soon":
+        return _msg(code, hours=_hours_param(item.get("refresh_expires_in_hours")))
+    if code == "age_due_renewable":
+        return _msg(code, days=_days_since(item.get("credential_issued_at"), now_dt))
+    if code == "liveness_stale":
+        days = item.get("days_since_auth_ok")
+        last = str(item.get("last_auth_ok_at") or "")[:16].replace("T", " ")
+        # 「从来没有成功过」与「最后一次成功在 X」是两种句子，给两个 code，英文不用拼接
+        return _msg("liveness_stale_never" if not last else code,
+                    days=str(int(days)) if isinstance(days, (int, float)) else None,
+                    last=last or None)
+    return _msg(code)
+
+
+def _renew_failed_message(item: dict) -> dict | None:
+    """续期失败的补充说明（没失败过就没有）：只在 params 里给次数与重试时刻，句子由词条层出。"""
+    try:
+        fails = int(item.get("renew_fail_count") or 0)
+    except (TypeError, ValueError):
+        fails = 0
+    if fails <= 0:
+        return None
+    # 中文原文里带的是库里的原样时刻（曾是「，下次自动重试 2026-12-29T10:00:00」），这里不截断不换分隔符，
+    # 免得中文表现跟着变；英文模板直接嵌这个 ISO 时刻，两边都读得懂
+    retry_at = str(item.get("renew_retry_at") or "")
+    return _msg("renew_failed_retry" if retry_at else "renew_failed", fails=fails, retry_at=retry_at or None)
 
 
 def _kinds_for(item: dict) -> list:
@@ -104,12 +215,11 @@ def collect(now: datetime | None = None) -> list[dict]:
         if not kinds:
             continue
         reason = str(item.get("reason") or "")
-        if RENEW_FAILED in kinds:
-            fails = int(item.get("renew_fail_count") or 0)
-            extra = f"续期已连续失败 {fails} 次"
-            if item.get("renew_retry_at"):
-                extra += f"，下次自动重试 {item['renew_retry_at']}"
+        detail = _renew_failed_message(item) if RENEW_FAILED in kinds else None
+        if detail is not None:
+            extra = _render_zh(detail)
             reason = f"{reason}；{extra}" if reason else extra
+        reason_msg = _reason_message(item, now_dt)
         for kind in kinds:
             out.append({
                 "account_id": int(item["account_id"]),
@@ -117,7 +227,10 @@ def collect(now: datetime | None = None) -> list[dict]:
                 "event_date": day,
                 "alias": str(item.get("alias") or ""),
                 "platform": str(item.get("platform") or ""),
-                "reason": runlog.redact(reason)[:500],
+                # 原因是结构化消息（英文侧按 code 渲染）；中文原文另给一份，老前端 / 老库读回照旧
+                "reason": reason_msg,
+                "reason_detail": detail,
+                "reason_text": runlog.redact(reason)[:500],
                 "expire_at": item.get("effective_expires_at"),
                 "expires_in_hours": item.get("expires_in_hours"),
                 "action": str(item.get("next_action") or ""),
@@ -156,7 +269,10 @@ def refresh(now: datetime | None = None) -> dict:
             continue
         alive.add(key)
         row = _find(item)
-        payload = {"alias": item["alias"], "platform": item["platform"], "reason": item["reason"],
+        payload = {"alias": item["alias"], "platform": item["platform"], "reason": item["reason_text"],
+                   "reason_code": item["reason"]["code"],
+                   "reason_params": json.dumps(item["reason"].get("params") or {}, ensure_ascii=False),
+                   "reason_detail": json.dumps(item["reason_detail"], ensure_ascii=False) if item["reason_detail"] else "",
                    "expire_at": item["expire_at"], "expires_in_hours": item["expires_in_hours"],
                    "action": item["action"], "action_label": item["action_label"], "updated_at": stamp}
         if row is None:
@@ -181,8 +297,33 @@ def refresh(now: datetime | None = None) -> dict:
     return {"created": created, "updated": updated, "archived": archived, "candidates": len(items)}
 
 
+def _field(row, name: str, default=""):
+    """读一列：老库补列之前写下的行可能没有这一列，按默认值给（不抛 KeyError）。"""
+    try:
+        keys = row.keys()
+    except AttributeError:
+        keys = row if isinstance(row, dict) else ()
+    return row[name] if name in keys else default
+
+
+def _json_object(text) -> dict | None:
+    """库里的 JSON 列 → dict；空串 / 坏数据一律 None（不因为一条老行把整页告警条弄挂）。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def _entry(row) -> dict:
     kind = str(row["kind"] or "")
+    code = str(_field(row, "reason_code") or "") or REASON_UNKNOWN
+    params = _json_object(_field(row, "reason_params")) or {}
+    detail = _json_object(_field(row, "reason_detail"))
+    relative, relative_text = _relative_parts(_field(row, "expires_in_hours", None))
     return {
         "id": int(row["id"]),
         "account_id": int(row["account_id"]),
@@ -190,10 +331,14 @@ def _entry(row) -> dict:
         "platform": str(row["platform"] or ""),
         "kind": kind,
         "kind_label": KIND_LABELS.get(kind, "凭据告警"),
-        "reason": str(row["reason"] or ""),
+        # 原因给结构化 {code, params}；reason_text 是中文原文（老前端、老库读回照旧显示）
+        "reason": {"code": code, "params": params},
+        "reason_text": str(row["reason"] or ""),
+        "reason_detail": detail,
         "expire_at": row["expire_at"],
         "expires_in_hours": row["expires_in_hours"],
-        "relative": _relative(row["expires_in_hours"]),
+        "relative": relative,
+        "relative_text": relative_text,
         "event_date": str(row["event_date"] or ""),
         "action": str(row["action"] or ""),
         "action_label": str(row["action_label"] or ""),
