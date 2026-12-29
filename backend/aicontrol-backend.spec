@@ -80,6 +80,9 @@ a = Analysis(
         # 一键体检：六类现状聚合成一份可粘贴的 Markdown（api 由 main 导入，cli 是 python -m app.tools.health_report）
         "app.api.health_report", "app.services.health_report", "app.services.report_text",
         "app.tools.health_report",
+        # 一键诊断（2026-12-29）：凭据 / 签到 / 演练 / 作业 / 性能五块合成一条命令的结果，
+        # services 由 CLI 与以后的接口调用，入口是 python -m app.tools.doctor
+        "app.services.doctor_report", "app.tools.doctor",
         # 日报（2026-12-29）：services.daily_rollup 是日报尾部三块昨日结论的取数实现（由 services.notifier
         # 按需 import，静态分析看不到），app.tools.daily_report 是 python -m 的 Markdown 命令行入口
         "app.services.daily_rollup", "app.tools.daily_report",
