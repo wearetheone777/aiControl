@@ -1523,6 +1523,28 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 .ckq-seg-terminal{background:var(--danger)}
 .ckq-seg-relogin{background:var(--accent)}
 .ckq-seg-unknown{background:var(--text-3)}
+/* 失败根因（2026-12-29）：八类根因的条数 / 占比 / 账号数 / 代表样本。段色与质量区的失败条同一套变量 */
+.cfr-card .cfr-body{display:flex;flex-direction:column;gap:10px}
+.cfr-sum{margin:0;font-size:13px}
+.cfr-list{display:flex;flex-direction:column;gap:8px}
+.cfr-item{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
+.cfr-item-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
+.cfr-name{font-weight:600}
+.cfr-count{font-variant-numeric:tabular-nums}
+.cfr-share,.cfr-accts,.cfr-last{color:var(--text-3);font-variant-numeric:tabular-nums}
+.cfr-accts,.cfr-last{font-size:12px}
+.cfr-samples{display:flex;flex-direction:column;gap:2px}
+.cfr-sample{font-size:12px;color:var(--text-3);word-break:break-word}
+.cfr-seg{display:block;height:100%}
+.cfr-seg-credential_expired{background:var(--danger)}
+.cfr-seg-captcha_required{background:var(--warn)}
+.cfr-seg-rate_limited{background:var(--warn)}
+.cfr-seg-timeout{background:var(--accent)}
+.cfr-seg-gateway_5xx{background:var(--text-3)}
+.cfr-seg-upstream_error{background:var(--text-3)}
+.cfr-seg-unsupported{background:var(--text-3)}
+.cfr-seg-unknown{background:var(--text-3)}
+
 .ckq-fail-text{font-size:12px;color:var(--text-2);font-variant-numeric:tabular-nums}
 .ckq-toggle{height:22px;padding:0 7px;font-size:11.5px}
 .ckq-detail-row>td{background:var(--surface-2);white-space:normal}

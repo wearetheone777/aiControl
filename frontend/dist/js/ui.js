@@ -681,13 +681,14 @@ function checkinBalanceSummary(detail) {
 const EXPORT_DATASETS = [
   ['checkins', '签到记录'], ['ledgers', '积分流水'], ['expiries', '到期记录'], ['accounts', '账号清单'],
   ['cred_alerts', '凭据告警台账'], ['backups', '备份清单'], ['trends', '趋势数据'],
+  ['failures', '失败根因'],
 ];
 const EXPORT_FORMATS = [['csv', 'CSV（Excel 直接打开）'], ['json', 'JSON（接口字段名）']];
 const EXPORT_RANGES = [['all', '全部时间'], ['7', '近 7 天'], ['30', '近 30 天'], ['90', '近 90 天']];
 // 导出中心扩展三类（2026-12-29）：告警台账 / 备份清单 / 趋势数据。
 // 后端对这三类不给范围时按近 30 天算，面板就不摆「全部时间」这个点了也不生效的选项；
 // 默认直接落在近 30 天（趋势另有 90 天上限，由后端在 notes 里说明）。
-const EXPORT_NEW_DATASETS = ['cred_alerts', 'backups', 'trends'];
+const EXPORT_NEW_DATASETS = ['cred_alerts', 'backups', 'trends', 'failures'];
 const EXPORT_NEW_RANGES = [['7', '近 7 天'], ['30', '近 30 天'], ['90', '近 90 天']];
 const EXPORT_NEW_RANGE_DEFAULT = '30';
 // 三张卡片：导出弹窗顶部把这三种数据摊开，点一下就切过去（复用同一个弹窗与接口，不另起页面）
@@ -695,6 +696,7 @@ const EXPORT_CARDS = [
   ['cred_alerts', '凭据告警台账', '账号 · 类型 · 事件日期 · 是否已读 · 原因'],
   ['backups', '备份清单', '文件名 · 大小(KB) · 时间 · 是否有清单 · 最近演练结论'],
   ['trends', '趋势数据', '按日 × 指标：余额 / 签到成功率 / 到期（未知留空）'],
+  ['failures', '失败根因', '近 N 天没签成的记录按八类根因：条数 · 占比 · 账号数 · 代表样本'],
 ];
 const EXPORT_DATASET_NAME = Object.fromEntries(EXPORT_DATASETS);
 const EXPORT_RANGE_NAME = Object.fromEntries(EXPORT_RANGES.concat(EXPORT_NEW_RANGES));

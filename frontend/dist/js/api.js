@@ -126,6 +126,8 @@ const API = {
   checkinsDaily: date => API.get('/api/checkins/daily' + csvQuery({ date })),
   // 签到质量报表：近 N 天（7 / 14 / 30）按平台聚合的成功率 / 失败分类 / 耗时 / 重试 / 与上期对比
   checkinsQuality: (params = {}) => API.get('/api/checkins/quality' + csvQuery(params)),
+  // 签到失败根因（2026-12-29）：八类根因的条数 / 占比 / 账号数 / 代表样本，窗口 7 / 14 / 30 天
+  checkinsFailures: (params = {}) => API.get('/api/checkins/failures' + csvQuery(params)),
   checkinHistory: (id, days) => API.get('/api/checkins/history' + csvQuery({ account_id: id, days })),
   runCheckin: id => API.post('/api/checkins/run' + (id ? '?account_id=' + id : '')),
   // 面板一键补跑（2026-12-28）：单条签到记录 / 单个任务 / 显式批量 / 某一天所有可重跑失败。

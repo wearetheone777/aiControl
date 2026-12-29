@@ -630,6 +630,60 @@
     const text = typeof template === 'string' && template ? template : ALERT_FALLBACK[target];
     return text.replace(/\{(\w+)\}/g, (all, name) => (params && params[name] != null ? String(params[name]) : ''));
   }
+  // ---- 签到失败根因（2026-12-29）：八类根因的文案，中英各写一份 ---------------------------
+  // 为什么又一张双语表：根因是后端枚举（credential_expired / gateway_5xx / …），面板只拿得到 code。
+  // 靠「中文整句 + DOM 层正则翻译」在英文界面会中英混排（凭据告警条踩过：'13 items凭据告警未读'），
+  // 所以这里按 code 直接给两种语言的整句；未知 code 走 FAIL_FALLBACK，英文侧不会漏出中文。
+  // 中文逐字就是面板上显示的原文；数量词的英文复数用 { one, other } 按参数 n 选。
+  const FAIL_TEXT = {
+    cfr_title: { zh: '失败根因', en: 'Failure root causes' },
+    cfr_sub: {
+      zh: '近 N 天没签成的记录按根因归类：先看哪一类最多，再点账号去处理',
+      en: 'Failed check-ins over the last N days grouped by root cause: see which one dominates, then open the account',
+    },
+    cfr_window: { zh: '统计窗口', en: 'Window' },
+    cfr_days: { zh: '{n} 天', en: '{n} days' },
+    cfr_refresh: { zh: '刷新', en: 'Refresh' },
+    cfr_loading: { zh: '正在读取失败根因…', en: 'Loading failure root causes…' },
+    cfr_load_failed: { zh: '失败根因读取失败：{reason}', en: 'Failed to load failure root causes: {reason}' },
+    cfr_empty: { zh: '这段时间没有失败的签到记录', en: 'No failed check-ins in this period' },
+    cfr_total: {
+      zh: '{n} 条失败 · 涉及 {m} 个账号',
+      en: { one: '{n} failure · {m} account', other: '{n} failures · {m} accounts' },
+    },
+    cfr_unknown_note: { zh: '其中未识别 {n} 条，不并入任何已知类', en: '{n} unrecognised, never merged into a known cause' },
+    cfr_accts: { zh: '{n} 个账号', en: '{n} accounts' },
+    cfr_last: { zh: '最近 {at}', en: 'last {at}' },
+    cfr_samples: { zh: '代表样本', en: 'Sample' },
+    cfr_no_sample: { zh: '没有代表样本', en: 'No sample available' },
+    cfr_hint: {
+      zh: '口径：只数没签成的记录（不含已签 / 等补跑 / 部分完成 / 平台本期无活动）；占比合计 100%，未识别的单独一列、不并进任何已知类；样本里的账号名已打码。',
+      en: 'Scope: only failed check-ins (signed, waiting to retry, partial and no-activity records are excluded). Shares add up to 100%; unrecognised records get their own bucket and are never merged; account names in samples are masked.',
+    },
+    cfr_reason_credential_expired: { zh: '凭据失效', en: 'Credential expired' },
+    cfr_reason_gateway_5xx: { zh: '网关 5xx', en: 'Gateway 5xx' },
+    cfr_reason_rate_limited: { zh: '限流 / 风控', en: 'Rate limited / risk control' },
+    cfr_reason_captcha_required: { zh: '需人工验证', en: 'Human verification needed' },
+    cfr_reason_unsupported: { zh: '平台无接口', en: 'No check-in API' },
+    cfr_reason_timeout: { zh: '超时', en: 'Timeout' },
+    cfr_reason_upstream_error: { zh: '上游异常', en: 'Upstream error' },
+    cfr_reason_unknown: { zh: '未识别', en: 'Unrecognised' },
+  };
+  //: 未知根因码的兜底：两种语言各一句，别把裸 code 丢给用户
+  const FAIL_FALLBACK = { zh: '其它失败', en: 'Other failure' };
+
+  // 一条失败根因文案：code + 参数 → 当前语言（或显式给的语言）的整句
+  function failText(code, params, language) {
+    const target = language === 'en' || language === 'zh' ? language : lang;
+    const entry = Object.prototype.hasOwnProperty.call(FAIL_TEXT, code) ? FAIL_TEXT[code] : null;
+    let template = entry ? entry[target] : null;
+    if (template && typeof template === 'object') {
+      const n = Number(params && params.n);
+      template = Number.isFinite(n) && n === 1 ? template.one : template.other;
+    }
+    const text = typeof template === 'string' && template ? template : FAIL_FALLBACK[target];
+    return text.replace(/\{(\w+)\}/g, (all, name) => (params && params[name] != null ? String(params[name]) : ''));
+  }
   const compiled = new Map();
   // 英文复数（2026-12-29）：字典是 JSON 字面量（test_i18n.py 用 json.loads 读它），写不了函数，
   // 所以用 {{p3:day|days}} 这种占位——「取第 3 个捕获组当数量：等于 1 用单数，其余用复数」。
@@ -705,6 +759,8 @@
     text,
     // 凭据告警条：code + 参数 → 当前语言的整句（英文按 code 出英文，未知 code 走英文兜底）
     alertText,
+    // 签到失败根因：同上，中英各一份整句（根因是后端枚举，靠正则翻译会中英混排）
+    failText,
     resolveLang,
     stored,
     get lang() { return lang; },
@@ -717,7 +773,7 @@
     },
   };
   // 纯函数部分单独挂出来，测试在没有 DOM 的环境里也能跑
-  window.AIC_I18N_CORE = { t, translate, resolveLang, codeText, text, alertText };
+  window.AIC_I18N_CORE = { t, translate, resolveLang, codeText, text, alertText, failText };
 
   if (typeof document === 'undefined') return;
 

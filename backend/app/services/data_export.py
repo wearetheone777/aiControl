@@ -3,8 +3,10 @@
 口径（与面板、/api 接口一致，不另立一套）：
 
 - 数据集 ``dataset``：checkins / ledgers / expiries / accounts（既有四类）+ cred_alerts / backups / trends
-  （导出中心扩展的三类：凭据告警台账 / 备份清单 / 趋势数据）。``build`` 认的是两者之和 ``ALL_DATASETS``，
-  ``DATASETS`` 保持「既有四类」的原口径不变（老入口与老测试按它取数）。
+  （导出中心扩展的三类：凭据告警台账 / 备份清单 / 趋势数据）+ failures（签到失败根因汇总）。
+  ``build`` 认的是三者之和 ``ALL_DATASETS``，``DATASETS`` 保持「既有四类」的原口径、
+  ``NEW_DATASETS`` 保持「扩展三类」的原口径不变（老入口与老测试按它们取数）；失败根因单独一个
+  ``REASON_DATASETS``。
 - CSV 表头用界面上的中文列名（Excel 直接打开不乱码），UTF-8 BOM + CRLF + RFC 4180 引号转义；
   公式前缀（= + - @）按 CWE-1236 前置单引号（复用 export_service._safe_cell）。
 - JSON 用接口字段名（checkin_date / points_after / …），结构稳定：
@@ -37,7 +39,10 @@ DATASETS = ("checkins", "ledgers", "expiries", "accounts")
 #: 导出中心扩展的三类（2026-12-29）：凭据告警台账 / 备份清单 / 趋势数据。
 #: 单独列一份而不是直接塞进 DATASETS：既有四类的口径（老导出入口、老用例按 DATASETS 遍历）保持不变。
 NEW_DATASETS = ("cred_alerts", "backups", "trends")
-ALL_DATASETS = DATASETS + NEW_DATASETS
+#: 失败根因汇总（2026-12-29）：把近 N 天没签成的记录按八类根因摊成每类一行。
+#: 同样单独列一份，不让上面两份既有口径的元组跟着变（老测试按 NEW_DATASETS 逐项校验）。
+REASON_DATASETS = ("failures",)
+ALL_DATASETS = DATASETS + NEW_DATASETS + REASON_DATASETS
 #: 扩展三类不给时间范围时的默认窗口：近 30 天（含今天）。给了 start / end 就按给的来。
 DEFAULT_RANGE_DAYS = 30
 FORMATS = ("csv", "json")
@@ -77,6 +82,10 @@ BACKUP_KEYS = ("filename", "size_kb", "created_at", "safety", "manifest", "drill
 #: 趋势数据：按日 × 指标（余额 / 签到成功率 / 到期），未知日 数值为空 + 是否有数据=否
 TREND_COLUMNS = ("日期", "指标", "分组", "数值", "单位", "是否有数据", "采样数")
 TREND_KEYS = ("date", "metric", "group", "value", "unit", "known", "samples")
+#: 失败根因汇总：根因 / 条数 / 占比 / 账号数 / 时间跨度 / 代表样本（样本里的账号已打码、原文已脱敏）
+FAILURE_COLUMNS = ("根因", "根因码", "条数", "占比(%)", "涉及账号数", "最早时间", "最近时间", "代表样本")
+FAILURE_KEYS = ("label", "reason", "count", "share_pct", "accounts", "first_at", "last_at", "samples")
+
 #: 指标名 / 单位 / 排序：与面板趋势图同一套说法（趋势模块的 METRICS 三类）
 TREND_METRIC_LABELS = {"balance": "积分余额", "checkin_rate": "签到成功率", "expiry": "到期积分"}
 TREND_UNIT_LABELS = {"balance": "积分", "checkin_rate": "%", "expiry": "积分"}
@@ -90,6 +99,7 @@ _SPEC = {
     "cred_alerts": (CRED_ALERT_COLUMNS, CRED_ALERT_KEYS),
     "backups": (BACKUP_COLUMNS, BACKUP_KEYS),
     "trends": (TREND_COLUMNS, TREND_KEYS),
+    "failures": (FAILURE_COLUMNS, FAILURE_KEYS),
 }
 
 
@@ -552,6 +562,48 @@ def _trend_rows(start, end, account_id, limit) -> tuple[list[dict], bool, dict]:
                             "notes": notes[:8], "clamped": clamped}
 
 
+def _failure_rows(start, end, account_id, limit) -> tuple[list[dict], bool, dict]:
+    """签到失败根因汇总：每类根因一行（根因 / 条数 / 占比 / 账号数 / 时间跨度 / 代表样本）。
+
+    取数一律走 ``checkin_failure_reason.report_range``（面板 / 接口同一个函数），不在这里再判一次根因：
+    导出与面板结论必须同源，否则同一批记录会出现两种归类。
+    不给时间范围时按近 30 天（该模块的 MAX_DAYS 上限），区间过长会截到 30 天并把实际窗口写进 meta。
+    样本里的账号别名已在那边打码、平台原文已过 runlog.redact，这里不再二次加工（二次打码会把 * 越抹越多）。
+    """
+    from . import checkin_failure_reason as cfr
+    try:
+        data = cfr.report_range(start, end, account_id)
+    except ValueError as exc:              # 区间不合法 → 422（接口只认 ExportError）
+        raise ExportError(str(exc)) from None
+    out = []
+    for item in data.get("reasons") or []:
+        samples = " · ".join(
+            " ".join(piece for piece in (
+                str(sample.get("alias") or f"#{sample.get('account_id')}"),
+                str(sample.get("checkin_date") or ""),
+                str(sample.get("code") or ""),
+                str(sample.get("message") or ""),
+            ) if piece)
+            for sample in (item.get("samples") or []))
+        out.append({
+            "label": item.get("label"),
+            "reason": item.get("reason"),
+            "count": item.get("count"),
+            "share_pct": item.get("share_pct"),
+            "accounts": item.get("accounts"),
+            "first_at": item.get("first_at") or None,
+            "last_at": item.get("last_at") or None,
+            "samples": " ".join(samples.split())[:240] if samples else None,
+        })
+    truncated = len(out) > limit
+    notes = list(data.get("notes") or [])
+    notes.insert(0, "只导出根因汇总（每类一行）；要逐条失败记录请用 checkins 数据集")
+    if account_id is not None:
+        notes.append(f"已按账号 #{account_id} 过滤")
+    window = data.get("window") or {}
+    return out[:limit], truncated, {"start": window.get("from"), "end": window.get("to"), "notes": notes[:8]}
+
+
 _BUILDERS = {
     "checkins": _checkin_rows,
     "ledgers": _ledger_rows,
@@ -560,6 +612,7 @@ _BUILDERS = {
     "cred_alerts": _cred_alert_rows,
     "backups": _backup_rows,
     "trends": _trend_rows,
+    "failures": _failure_rows,
 }
 
 

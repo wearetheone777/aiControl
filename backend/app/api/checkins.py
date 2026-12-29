@@ -16,6 +16,7 @@ from starlette.responses import Response, StreamingResponse
 from ..services import auth
 from ..services import audit_items
 from ..services import checkin_board
+from ..services import checkin_failure_reason
 from ..services import checkin_history as checkin_history_service
 from ..services import checkin_quality
 from ..services import export_service
@@ -140,6 +141,21 @@ def checkins_quality(request, body: dict):
     except ValueError as e:
         raise ApiError(422, str(e)) from None
 
+
+@endpoint("/api/checkins/failures")
+def checkins_failures(request, body: dict):
+    """签到失败根因：?days=7（1–30，超过 30 截断并在 notes 里说明）。
+
+    把近 N 天「没签成」的记录归到八类根因之一（凭据失效 / 需人工验证 / 限流风控 / 超时 / 网关 5xx /
+    上游异常 / 平台无接口 / 未识别），每类给条数、占比、涉及账号数、最早 / 最近时间与 1–2 条代表样本。
+    归因规则只有一处实现：services/checkin_failure_reason.py 的 RULES；认不出的记录一律进 unknown，
+    不并入任何已知类。占比合计 100%（含 unknown）。样本里的账号别名已打码、平台原文已脱敏。
+    """
+    days = query_int(request, "days")
+    try:
+        return checkin_failure_reason.report(days=days)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
 
 @endpoint("/api/checkins/run", methods=("POST",))
 def run_checkins(request, body: dict):

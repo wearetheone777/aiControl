@@ -859,6 +859,126 @@ function ckRerunAllFailed() {
     }));
 }
 
+// ---- 失败根因（2026-12-29）：GET /api/checkins/failures —— 近 7 / 14 / 30 天按根因归类
+//
+// 质量区回答「这个平台稳不稳」，这一块回答「为什么没签成」：八类根因各多少条、各占多少、波及几个账号、
+// 最近一次是什么时候，并给 1–2 条打码后的代表样本。口径与后端 services/checkin_failure_reason.py 同源，
+// 前端不另算一套（不重算占比、不自己判根因）：share_pct 直接用后端给的（合计恒为 100.0）。
+// 文案全部走 code（js/i18n.js 的 FAIL_TEXT 中英各一份），页面里不写中文字面量——英文界面才翻得干净。
+const CFR_DAYS = [7, 14, 30];
+const CFR_DEFAULT_DAYS = 7;
+const CFR_CACHE_MS = 10000;
+let _cfrDays = CFR_DEFAULT_DAYS;
+let _cfrCache = new Map();     // days -> { at, data }
+let _cfrData = null;
+let _cfrError = '';
+let _cfrSeq = 0;               // 连点窗口按钮时只认最后一次请求
+
+function cfrDayKey(days) {
+  const n = Number(days);
+  return CFR_DAYS.indexOf(n) >= 0 ? n : CFR_DEFAULT_DAYS;
+}
+function cfrText(code, params) {
+  const core = (typeof window !== 'undefined' && window.AIC_I18N_CORE) ? window.AIC_I18N_CORE : null;
+  return core && typeof core.failText === 'function' ? core.failText(code, params) : '';
+}
+function cfrReasonText(reason) {
+  // 没登记的根因码原样显示（好让人去补判据），已登记的八类一律出界面语言
+  return cfrText('cfr_reason_' + String(reason || '')) || String(reason || '');
+}
+function cfrBar(items, total) {
+  if (!items.length) return '';
+  const all = total > 0 ? total : 1;
+  return '<span class="ckq-bar" aria-hidden="true">' + items.map(item =>
+    `<i class="cfr-seg cfr-seg-${esc(item.reason)}" style="width:${Math.round(Number(item.count) / all * 1000) / 10}%"></i>`).join('') + '</span>';
+}
+function cfrSampleHtml(sample) {
+  const parts = [sample.alias || ('#' + sample.account_id), sample.checkin_date || '',
+    sample.code || '', sample.message || ''].filter(piece => String(piece || '').trim());
+  return `<div class="cfr-sample">${parts.map(piece => esc(String(piece))).join(' · ')}</div>`;
+}
+function cfrItemHtml(item, nowMs) {
+  const share = Number(item.share_pct) || 0;
+  const at = item.last_at ? parseDateMs(item.last_at) : null;
+  const last = at === null ? '' : cfrText('cfr_last', { at: fmtRel(at, { now: nowMs, placeholder: unknownText() }) });
+  const samples = (item.samples || []).map(cfrSampleHtml).join('');
+  return `<div class="cfr-item" data-role="cfr-item" data-reason="${esc(item.reason)}">`
+    + `<div class="cfr-item-h"><span class="cfr-name">${esc(cfrReasonText(item.reason))}</span>`
+    + `<b class="cfr-count">${ckN(item.count)}</b>`
+    + `<span class="cfr-share">${esc(fmtPct(share, 1, unknownText()))}</span>`
+    + `<span class="cfr-accts">${esc(cfrText('cfr_accts', { n: ckN(item.accounts) }))}</span>`
+    + (last ? `<span class="cfr-last"${fmtRelTitle(item.last_at)}>${esc(last)}</span>` : '')
+    + `</div><div class="cfr-samples">${samples || `<span class="cfr-sample">${esc(cfrText('cfr_no_sample'))}</span>`}</div></div>`;
+}
+function cfrBodyHtml(nowMs) {
+  const days = _cfrDays;
+  const chips = CFR_DAYS.map(n => `<button type="button" class="chip chip-btn ckq-day${n === days ? ' active' : ''}"`
+    + ` data-cfr-act="days" data-arg="${n}" aria-pressed="${n === days}">${esc(cfrText('cfr_days', { n }))}</button>`).join('');
+  const head = `<div class="ckq-bar-row"><span class="ckq-window">${esc(cfrText('cfr_window'))}</span>`
+    + `<span class="ckq-days">${chips}</span></div>`;
+  if (_cfrError) {
+    return head + `<p class="ckq-error">${esc(cfrText('cfr_load_failed', { reason: _cfrError }))}</p>`;
+  }
+  const data = _cfrData;
+  if (!data) return head + `<p class="hint">${esc(cfrText('cfr_loading'))}</p>`;
+  const items = (Array.isArray(data.reasons) ? data.reasons : []).filter(item => Number(item.count) > 0);
+  const total = Number(data.total) || 0;
+  const summary = `<p class="cfr-sum">${esc(cfrText('cfr_total', { n: ckN(total), m: ckN(data.accounts) }))}`
+    + (Number(data.unknown_count) ? ` <span class="muted">${esc(cfrText('cfr_unknown_note', { n: ckN(data.unknown_count) }))}</span>` : '')
+    + `</p>`;
+  if (!items.length) return head + summary + `<p class="hint">${esc(cfrText('cfr_empty'))}</p>`;
+  return head + summary + cfrBar(items, total)
+    + `<div class="cfr-list">${items.map(item => cfrItemHtml(item, nowMs)).join('')}</div>`
+    + `<p class="hint">${esc(cfrText('cfr_hint'))}</p>`;
+}
+function cfrSectionHtml() {
+  return `<div class="card cfr-card">`
+    + `<div class="card-h"><span class="card-title">${Icon('alert', 15)}${esc(cfrText('cfr_title'))}</span>`
+    + `<span class="card-hint">${esc(cfrText('cfr_sub'))}</span>`
+    + `<span class="card-h-actions"><button type="button" class="btn sm" data-cfr-act="refresh">`
+    + `${Icon('refresh', 13)}${esc(cfrText('cfr_refresh'))}</button></span></div>`
+    + `<div class="card-b cfr-body" id="cfr-body">${cfrBodyHtml()}</div></div>`;
+}
+function cfrRender(nowMs) {
+  const html = cfrBodyHtml(nowMs);
+  const host = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('cfr-body') : null;
+  if (host) host.innerHTML = html;
+  return html;
+}
+async function cfrLoad(force) {
+  const days = cfrDayKey(_cfrDays);
+  const hit = _cfrCache.get(days);
+  if (!force && hit && Date.now() - hit.at < CFR_CACHE_MS) return hit.data;
+  const data = await API.checkinsFailures({ days });
+  _cfrCache.set(days, { at: Date.now(), data });
+  return data;
+}
+async function cfrMount(force) {
+  const seq = ++_cfrSeq;
+  let data = null, err = '';
+  try {
+    data = await cfrLoad(force);
+  } catch (e) {
+    err = (e && e.message) || unknownText();
+  }
+  if (seq !== _cfrSeq) return null;
+  _cfrData = data;
+  _cfrError = err;
+  return cfrRender();
+}
+function cfrSetDays(days) {
+  const next = cfrDayKey(days);
+  if (next === _cfrDays) return Promise.resolve(cfrRender());
+  _cfrDays = next;
+  const hit = _cfrCache.get(next);
+  if (hit && Date.now() - hit.at < CFR_CACHE_MS) {
+    _cfrData = hit.data;
+    _cfrError = '';
+    return Promise.resolve(cfrRender());
+  }
+  return cfrMount(false);
+}
+
 // ---- 页面
 async function pageCheckins() {
   const board = await ckLoad(false);
@@ -897,18 +1017,27 @@ async function pageCheckins() {
     ${ckDateBar(board)}
     ${ckStats(s)}
     ${hasAccounts ? ckqSectionHtml() : ''}
+    ${hasAccounts ? cfrSectionHtml() : ''}
     ${hasRecords ? ckFailedBlock(board) : ''}
     ${hasAccounts && hasRecords ? ckToolbar(board, filtered) : ''}
     ${main}
     <p class="hint ck-foot-hint"><span>口径：未成功 = 失败 / 限流 / 登录失效 / 渠道拦截等；无活动 = 平台本期没有签到活动或未实装签到；未参与 = 当天没有签到记录。通道为空的老记录显示「未记录」，不按账号当前设置倒推。</span></p>`;
   // 质量区自己异步取数：区块先出骨架，数据到了只替换 #ckq-body，不重新 render 整页
-  return { html, after: () => { if (hasAccounts) ckqMount(); } };
+  return { html, after: () => { if (hasAccounts) { ckqMount(); cfrMount(); } } };
 }
 
 // ---- 页面自己的事件委托（只认 data-ck-*，不影响别的页面）
 document.addEventListener('click', e => {
   // 签到质量区的按钮走 data-ckq-*：切换窗口 / 展开失败明细 / 刷新都只重画 #ckq-body，
   // 不整页 render（日期、筛选、展开状态都不丢）。仍然是模块顶层的一次性委托。
+  // 失败根因区（data-cfr-*）：切换窗口 / 刷新只重画 #cfr-body，同样不整页 render
+  const f = e.target.closest ? e.target.closest('[data-cfr-act]') : null;
+  if (f && f.closest('#content')) {
+    const fAct = f.dataset.cfrAct, fArg = f.dataset.arg || '';
+    if (fAct === 'days') { cfrSetDays(Number(fArg)); return; }
+    if (fAct === 'refresh') { cfrMount(true); return; }
+    return;
+  }
   const q = e.target.closest ? e.target.closest('[data-ckq-act]') : null;
   if (q && q.closest('#content')) {
     const qAct = q.dataset.ckqAct, qArg = q.dataset.arg || '';

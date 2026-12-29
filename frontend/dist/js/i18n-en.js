@@ -4762,6 +4762,7 @@ window.AIC_I18N_EN = {
     "账号 · 类型 · 事件日期 · 是否已读 · 原因": "Account · Type · Event date · Read · Reason",
     "文件名 · 大小(KB) · 时间 · 是否有清单 · 最近演练结论": "File · Size (KB) · Time · Manifest · Latest drill result",
     "按日 × 指标：余额 / 签到成功率 / 到期（未知留空）": "By day × metric: balance / check-in success rate / expiry (unknown left blank)",
+    "近 N 天没签成的记录按八类根因：条数 · 占比 · 账号数 · 代表样本": "Failed check-ins over the last N days grouped into eight root causes: count · share · accounts · sample",
     "告警台账 / 备份清单 / 趋势数据默认脱敏：账号别名打码（只留首尾各一个字）、原因句里的原名同样打码；不给范围按近 30 天（趋势最多 90 天）。": "These three datasets are redacted by default: account aliases are masked (first and last character kept) and the same masking applies inside reason text; without a range the last 30 days are exported (trends are capped at 90 days)."
   },
   "pattern": [
