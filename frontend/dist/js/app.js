@@ -2,6 +2,7 @@
 const PAGES = {
   dashboard: ['总览', '今日签到与积分全景', pageDashboard, true],
   report: ['体检报告', '一键体检：凭据 / 签到 / 账目 / 到期 / 作业 / 通知六类现状，可复制成 Markdown', pageHealthReport],
+  diagnostics: ['一键诊断', '凭据 / 签到 / 备份演练 / 作业 / 性能五块合成一条结论，可复制成 Markdown', pageDiagnostics],
   checkins: ['每日签到', '每天每个账号的签到状态、积分、通道与失败原因', pageCheckins, true],
   accounts: ['账号详情', '每个 AI 账号的签到与积分情况', pageAccounts],
   health: ['账号健康', '每个账号一行：凭据状态、最后成功鉴权、近 7 天签到成功率与最近余额', pageHealth],
@@ -383,6 +384,11 @@ const ACT = {
   'rpt-view': el => { rptSetView(el.dataset.arg); return render(current); },
   'rpt-refresh': el => withLoading(el, async () => { rptRefresh(); await render(current); }),
   'rpt-copy': el => withLoading(el, () => rptCopyReport()),
+  // 一键诊断（2026-12-29）：切窗口 / 重新诊断（丢掉缓存重跑五块）/ 复制 Markdown（与 CLI 同一份文本）
+  'doc-open': () => render('diagnostics'),          // 总览「今日健康摘要」卡头的快捷入口
+  'doc-days': el => { docSetDays(el.dataset.arg); return render(current); },
+  'doc-refresh': el => withLoading(el, async () => { docRefresh(); await render(current); }),
+  'doc-copy': el => withLoading(el, () => docCopyMarkdown()),
   logs: el => openTaskLogs(+el.dataset.id),
   // 账号详情里的余额趋势切换 7 / 14 / 30 天
   'trend-days': el => {

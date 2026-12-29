@@ -171,7 +171,9 @@ function dashHealthCardHtml(model) {
       </button>`).join('');
   return `<div class="card dh wide${m.alerts ? ' dh-alert' : ''}" data-role="dash-health" data-alerts="${m.alerts || 0}">
         <div class="card-h"><span class="card-title">${esc(dhText('dh_title', '今日健康摘要'))}</span>
-          <span class="card-hint" data-role="dh-hint">${esc(m.hint || '')}</span></div>
+          <span class="card-hint" data-role="dh-hint">${esc(m.hint || '')}</span>
+          <button class="btn sm ghost" type="button" data-act="doc-open"
+            title="${esc(aicText('doc_sub') || '凭据 / 签到 / 备份演练 / 作业 / 性能五块合成一条结论，可复制成 Markdown')}">${esc(aicText('doc_title') || '一键诊断')}</button></div>
         <div class="card-b" style="padding-top:4px"><div class="dh-grid">${cells}</div></div>
       </div>`;
 }

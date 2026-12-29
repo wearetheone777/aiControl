@@ -1,14 +1,22 @@
-"""运行环境自检接口：GET /api/doctor 与 F88 诊断包导出 GET /api/diagnostics/export。
+"""运行环境自检接口：GET /api/doctor、F88 诊断包导出 GET /api/diagnostics/export，
+以及一键诊断 GET /api/diagnostics/overview（2026-12-29）。
 
 multi 模式下只允许管理员，因为检查会读出本机客户端、数据目录和密钥状态。
 single 模式与 CLI 共用 services/doctor.py，返回结构完全一致。
+
+/api/diagnostics/overview 反过来**不做任何取数**：它只调 services/doctor_report 的
+collect() + render()，与 `python -m app.tools.doctor` 走同一条路（同输入 → 同输出，
+连 Markdown 都逐字相同）。这里只做参数校验与打包，五块怎么算、三态怎么判全在那个模块里——
+面板与命令行因此不可能说出两套结论。
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from starlette.responses import Response
 
-from ..services import diagnostics, doctor, maintenance
-from ..web import endpoint
+from ..services import diagnostics, doctor, doctor_report, maintenance
+from ..web import ApiError, endpoint, query_int
 
 
 @endpoint("/api/doctor", admin=True)
@@ -34,3 +42,38 @@ def export_diagnostics(request, body: dict):
     data, filename = diagnostics.build_bundle()
     return Response(data, media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+# ---------------------------------------------------------------- 一键诊断（2026-12-29）
+
+#: 允许的窗口与 services/doctor_report 的口径一致：1..30 天，缺省 7 天
+#（真正的钳制在 doctor_report._clamp，这里不重复实现一套）
+DIAG_DEFAULT_DAYS = doctor_report.DEFAULT_DAYS
+
+
+@endpoint("/api/diagnostics/overview")
+def diagnostics_overview(request, body: dict):
+    """一键诊断（只读）：{markdown, report, generated_at, days, counts, overall, exit_code}。
+
+    ?days=1..30（默认 7，超出范围由 doctor_report 钳制）
+    ?at=ISO 时刻（复盘 / 对数用；留空 = 现在）
+
+    report 就是 CLI `--json` 打印的那个字典，markdown 就是 CLI 默认打印的那份文本：
+    两个都出自 doctor_report，这里只把它们一起返回，面板因此能同时拿到「卡片要的结构化块」
+    与「要复制走的 Markdown」，两者不可能不一致。
+
+    只读：不写库、不发通知、不改任何既有实现；文本已过 runlog.redact，
+    结构化块里只有账号别名 / 平台名 / 结论句，没有任何令牌、Cookie 或凭据路径字段。
+    """
+    raw = (request.query_params.get("at") or "").strip()
+    moment = None
+    if raw:
+        try:
+            moment = datetime.fromisoformat(raw)
+        except ValueError:
+            raise ApiError(422, f"at 应为 ISO 时间（例如 2026-12-29T09:00:00），收到的是 {raw!r}") from None
+    report = doctor_report.collect(days=query_int(request, "days", DIAG_DEFAULT_DAYS), now=moment)
+    return {"markdown": doctor_report.render(report), "report": report,
+            "generated_at": report.get("generated_at"), "days": report.get("days"),
+            "counts": report.get("counts") or {}, "overall": report.get("overall") or "",
+            "exit_code": report.get("exit_code")}

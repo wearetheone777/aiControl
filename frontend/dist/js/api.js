@@ -207,6 +207,9 @@ const API = {
   credAlertsRead: body => API.post('/api/credential-alerts/read', body),
   // 一键体检报告（只读聚合）：六类现状 + 与命令行同一份 Markdown，days=1..30（面板给 7 / 14 / 30）
   healthReport: (params = {}) => API.get('/api/health/report' + csvQuery(params)),
+  // 一键诊断（只读）：与 python -m app.tools.doctor 同一份结论——markdown 是 CLI 打印的那份文本，
+  // report 是 CLI --json 打印的那个结构；页面不算任何一项数字
+  diagnosticsOverview: (params = {}) => API.get('/api/diagnostics/overview' + csvQuery(params)),
   // 把 WorkBuddy 逐包「平台奖励积分」的精确到期时刻 + 来源标签同步进 point_expiries
   expirySync: accountId => API.post('/api/credits/expiry-sync' + csvQuery({ account_id: accountId })),
   // 余额趋势：accountId 传空是全部账号合计，days 是 7 / 14 / 30

@@ -487,6 +487,30 @@
     rpt_stat_notify_total: '通知条数',
     rpt_stat_channels: '通知渠道',
     rpt_stat_undelivered: '未送达',
+    // ---- 一键诊断（js/pages/diagnostics.js，GET /api/diagnostics/overview，2026-12-29）----
+    // 五块（凭据 / 签到 / 备份演练 / 作业 / 性能）各一句话 + 一句下一步；三态文案只有三个词，
+    // 认不出来的状态码走 doc_status_unrecognized，绝不冒充「正常」。复制相关的三句与体检报告同一套
+    // （rpt_copy / rpt_copy_ok / rpt_copy_failed），不另存一份，两页的提示语因此不会各说各的。
+    doc_title: '一键诊断',
+    doc_sub: '凭据 / 签到 / 备份演练 / 作业 / 性能五块合成一条结论，可复制成 Markdown',
+    doc_refresh: '重新诊断',
+    doc_next: '下一步：{step}',
+    doc_markdown_hint: '与命令行 python -m app.tools.doctor 同一份文本，原样可粘贴',
+    doc_status_ok: '正常',
+    doc_status_attention: '需关注',
+    doc_status_unknown: '未知',
+    doc_status_unrecognized: '未知状态',
+    doc_block_credential: '凭据',
+    doc_block_checkin: '签到',
+    doc_block_drill: '备份演练',
+    doc_block_jobs: '作业',
+    doc_block_perf: '性能',
+    doc_block_unrecognized: '未知块',
+    doc_block_missing: '这块没有结论（未知）',
+    doc_empty: '未运行：还没有生成过诊断',
+    doc_empty_hint: '点「重新诊断」跑一次凭据 / 签到 / 备份演练 / 作业 / 性能五块检查。',
+    doc_copy_empty: '还没有诊断结果：先点「重新诊断」跑一次',
+    doc_load_failed: '诊断生成失败：{reason}',
   };
   function text(code, params) {
     if (!Object.prototype.hasOwnProperty.call(TEXT, code)) return '';

@@ -1598,3 +1598,26 @@ html[data-theme="dark"] .exp-tone-d7{--exp-c:#e8c14a;--exp-bg:rgba(232,193,74,.1
 .rpt-md{width:100%;min-height:340px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.65;resize:vertical}
 .rpt-raw-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:8px}
 @media (max-width:720px){.rpt-sec-conclusion{flex-basis:100%}}
+
+/* ---- 一键诊断（2026-12-29）：五块三态卡 ---- */
+.doc-card .card-b{display:flex;flex-direction:column;gap:12px}
+.doc-card .card-h{flex-wrap:wrap}
+.doc-card .card-h-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.doc-overall{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.doc-count{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:8px;background:var(--surface-2)}
+.doc-count-l{font-size:12.5px;color:var(--text-2)}
+.doc-count b{font-size:14px;font-variant-numeric:tabular-nums}
+.doc-count[data-status="ok"] b{color:var(--ok)}
+.doc-count[data-status="attention"] b{color:var(--warn)}
+.doc-count[data-status="unknown"] b{color:var(--text-3)}
+.doc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
+.doc-block{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.doc-block[data-status="attention"]{border-color:var(--warn)}
+.doc-block[data-status="unknown"]{border-style:dashed}
+.doc-block-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.doc-block-label{font-weight:600}
+.doc-block-s{margin:0;font-size:12.5px;line-height:1.6;color:var(--text-2)}
+.doc-lines{margin:0;padding-left:18px;font-size:12.5px;line-height:1.7;color:var(--text-2)}
+.doc-next{color:var(--text-3)}
+.doc-raw>summary{cursor:pointer;font-size:12.5px;color:var(--text-2)}
+.doc-empty{padding:4px 0}
