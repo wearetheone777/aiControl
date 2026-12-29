@@ -578,6 +578,11 @@
     wk_state_failed: '生成失败',
     // 作业页「上次演练结论」里的逐表对账（整句，英文由 i18n-en.js 的正则词条整段翻）
     jobs_drill_tables: '逐表对账 {ok}/{total} 张相符',
+    // 更新凭据弹窗第一段：宿主能力与本机导入能力决定「或者用…覆盖」这一段，
+    // 按参数选完整整句（中文原文逐字保留，英文在 i18n-en.js 给整套译文，不拼半句）
+    cred_editor_hint_host: '已保存的凭据不会回显：在下面重新填写，或者用浏览器登录 / 本机客户端导入覆盖。保存会覆盖该账号已保存的凭据。',
+    cred_editor_hint_browser: '已保存的凭据不会回显：在下面重新填写，或者用浏览器登录覆盖。保存会覆盖该账号已保存的凭据。',
+    cred_editor_hint_plain: '已保存的凭据不会回显：在下面重新填写。保存会覆盖该账号已保存的凭据。',
   };
   function text(code, params) {
     if (!Object.prototype.hasOwnProperty.call(TEXT, code)) return '';

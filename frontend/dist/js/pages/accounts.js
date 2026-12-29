@@ -1126,9 +1126,10 @@ async function openCredentialEditor(id) {
   const a = accts.find(x => x.id === id);
   if (!a) return toast('账号不存在', 'err');
   const p = _platforms.find(x => x.key === a.platform);
-  const other = canUseHost() ? `，或者用浏览器登录${capOK('local_import') ? ' / 本机客户端导入' : ''}覆盖` : '';
+  const hintCode = !canUseHost() ? 'cred_editor_hint_plain'
+    : capOK('local_import') ? 'cred_editor_hint_host' : 'cred_editor_hint_browser';
   openModal(`更新凭据 · ${a.alias}`, `
-    <p class="hint">已保存的凭据不会回显：在下面重新填写${other}。保存会覆盖该账号已保存的凭据。</p>
+    <p class="hint">${esc(aicText(hintCode))}</p>
     ${loginOptionsBox(p, a.id)}
     <div class="form-grid" id="add-cred">${credentialFields(p)}</div>
     <div class="form-foot stick"><button class="btn" data-act="close-modal">取消</button>

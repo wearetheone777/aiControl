@@ -415,3 +415,71 @@ def test_weekly_history_empty_has_explanation(tmp_path):
     assert "还没有存档，周一 09:00 自动生成" in out["zh"], out["zh"]
     assert "No archive yet" in out["en"], out["en"]
     assert "还没有存档" not in out["en"], f"英文界面仍是中文：{out['en']}"
+
+
+# ==================================================================== ⑥ 更新凭据弹窗第一段
+ACCOUNTS_LOAD = "i18n-en.js,i18n.js,icons.js,ui.js,pages/accounts.js"
+
+#: 中文原文逐字等于改动前 accounts.js 拼出来的三种整句（按 canUseHost / capOK('local_import') 组合）。
+CRED_EDITOR_HINT = {
+    "host": "已保存的凭据不会回显：在下面重新填写，或者用浏览器登录 / 本机客户端导入覆盖。保存会覆盖该账号已保存的凭据。",
+    "browser": "已保存的凭据不会回显：在下面重新填写，或者用浏览器登录覆盖。保存会覆盖该账号已保存的凭据。",
+    "plain": "已保存的凭据不会回显：在下面重新填写。保存会覆盖该账号已保存的凭据。",
+}
+CRED_EDITOR_EN = {
+    "host": "Saved credentials are never shown: fill them in below, or overwrite them via browser login / import from the local client. Saving overwrites the credentials stored for this account.",
+    "browser": "Saved credentials are never shown: fill them in below, or overwrite them via browser login. Saving overwrites the credentials stored for this account.",
+    "plain": "Saved credentials are never shown: fill them in below. Saving overwrites the credentials stored for this account.",
+}
+
+
+def _credential_editor(tmp_path, *, host, local_import, lang):
+    body = r'''
+      globalThis.AUTH = { mode: fixture.host ? 'single' : 'multi' };
+      globalThis.isAdmin = () => true;
+      globalThis.canUseHost = () => Boolean(fixture.host);
+      globalThis.capOK = () => Boolean(fixture.local_import);
+      globalThis.API = { accounts: async () => [{ id: 38, alias: 'main', platform: 'minimax' }] };
+      let captured = null;
+      globalThis.openModal = (title, html) => { captured = { title, html }; };
+      globalThis.loginOptionsBox = () => '';
+      globalThis.credentialFields = () => '';
+      globalThis.renderAddPlatform = () => {};
+      globalThis.platformSummary = () => '';
+      globalThis.proxySelect = () => '';
+      globalThis.getPlatforms = async () => [];
+      globalThis.getCapabilities = async () => null;
+      const realT = I18N.t;
+      await openCredentialEditor(38);
+      const text = captured.html.replace(/<[^>]+>/g, '\u0000').split('\u0000')
+        .map(s => s.trim()).filter(Boolean);
+      // 按 DOM 翻译真实口径：en 下每个文字节点过一次 t()；zh 下保持原样
+      const en = fixture.lang === 'en' ? text.map(s => realT(s)) : text;
+      // 英文界面是 DOM 翻译后的 HTML（文字节点逐个替换），不是刚拼好的中文模板
+      const node = { nodeValue: captured.html };
+      const rendered = fixture.lang === 'en'
+        ? captured.html.replace(/>[^<]+</g, m => '>' + realT(m.slice(1, -1)) + '<')
+        : captured.html;
+      return { html: rendered, text, en, first: en[0] };
+    '''
+    return run_node(tmp_path, ACCOUNTS_LOAD, body,
+                    {"host": host, "local_import": local_import, "lang": lang})
+
+
+@needs_node
+@pytest.mark.parametrize("host,local_import,key", [
+    (True, True, "host"),
+    (True, False, "browser"),
+    (False, True, "plain"),
+])
+def test_credential_editor_first_paragraph_bilingual(tmp_path, host, local_import, key):
+    """⑥ 真跑 openCredentialEditor：中文逐字不变；英文整段无 CJK，且是完整英文而非半句拼接。"""
+    zh = _credential_editor(tmp_path, host=host, local_import=local_import, lang="zh")
+    en = _credential_editor(tmp_path, host=host, local_import=local_import, lang="en")
+    assert zh["first"] == CRED_EDITOR_HINT[key], zh
+    assert en["first"] == CRED_EDITOR_EN[key], en
+    assert not CJK.search(en["first"]), f"英文凭据弹窗第一段还有中文：{en['first']}"
+    assert "，或者用浏览器登录" not in en["html"], f"旧拼接片段漏进英文 HTML：{en['html']}"
+    # 字典整句词条存在，且与页面实际渲染的中文原文一致
+    src = (JS / "pages" / "accounts.js").read_text(encoding="utf-8")
+    assert "aicText(hintCode)" in src, "页面仍在手工拼接中文半句"
