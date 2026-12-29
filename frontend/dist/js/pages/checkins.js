@@ -900,14 +900,14 @@ function cfrSampleHtml(sample) {
 function cfrItemHtml(item, nowMs) {
   const share = Number(item.share_pct) || 0;
   const at = item.last_at ? parseDateMs(item.last_at) : null;
-  const last = at === null ? '' : cfrText('cfr_last', { at: fmtRel(at, { now: nowMs, placeholder: unknownText() }) });
+  const last = at === null ? '' : { label: cfrText('cfr_last'), at: fmtRel(at, { now: nowMs, placeholder: unknownText() }) };
   const samples = (item.samples || []).map(cfrSampleHtml).join('');
   return `<div class="cfr-item" data-role="cfr-item" data-reason="${esc(item.reason)}">`
     + `<div class="cfr-item-h"><span class="cfr-name">${esc(cfrReasonText(item.reason))}</span>`
     + `<b class="cfr-count">${ckN(item.count)}</b>`
     + `<span class="cfr-share">${esc(fmtPct(share, 1, unknownText()))}</span>`
     + `<span class="cfr-accts">${esc(cfrText('cfr_accts', { n: ckN(item.accounts) }))}</span>`
-    + (last ? `<span class="cfr-last"${fmtRelTitle(item.last_at)}>${esc(last)}</span>` : '')
+    + (last ? `<span class="cfr-last"${fmtRelTitle(item.last_at)}>${esc(last.label)} <span>${esc(last.at)}</span></span>` : '')
     + `</div><div class="cfr-samples">${samples || `<span class="cfr-sample">${esc(cfrText('cfr_no_sample'))}</span>`}</div></div>`;
 }
 function cfrBodyHtml(nowMs) {

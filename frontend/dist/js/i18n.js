@@ -652,8 +652,9 @@
       en: { one: '{n} failure · {m} account', other: '{n} failures · {m} accounts' },
     },
     cfr_unknown_note: { zh: '其中未识别 {n} 条，不并入任何已知类', en: '{n} unrecognised, never merged into a known cause' },
-    cfr_accts: { zh: '{n} 个账号', en: '{n} accounts' },
-    cfr_last: { zh: '最近 {at}', en: 'last {at}' },
+    cfr_accts: { zh: '{n} 个账号', en: { one: '{n} account', other: '{n} accounts' } },
+    // 「最近」与相对时间分两个文本节点：拼成一个节点时 t() 的「昨天 08:01」规则匹配不上，英文界面会漏中文
+    cfr_last: { zh: '最近', en: 'last' },
     cfr_samples: { zh: '代表样本', en: 'Sample' },
     cfr_no_sample: { zh: '没有代表样本', en: 'No sample available' },
     cfr_hint: {
