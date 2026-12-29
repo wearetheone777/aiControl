@@ -48,10 +48,13 @@ const ctx = {
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   navigator: { language: 'zh-CN' },
+  MutationObserver: function () { this.observe = function () {}; this.disconnect = function () {}; },
+  requestAnimationFrame: () => 0,
   location: { reload() {}, href: 'http://127.0.0.1/', search: '', hash: '' },
   history: { replaceState() {} },
   Icon: () => '',
   document: {
+    documentElement: { lang: '', dataset: {} }, readyState: 'complete',
     activeElement: null,
     querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
     getElementById: id => nodeFor(id), createElement: () => makeNode('el'), body: { appendChild() {} },
@@ -181,7 +184,7 @@ _CARD = r"""
 
 
 def _card(tmp_path, client):
-    return run_node(tmp_path, "ui.js,pages/switcher.js", _CARD, client)["html"]
+    return run_node(tmp_path, "i18n-en.js,i18n.js,ui.js,pages/switcher.js", _CARD, client)["html"]
 
 
 def test_zcode_card_explains_cold_switch_and_offers_precheck(tmp_path):
@@ -222,9 +225,9 @@ def test_page_shows_cold_switch_howto_only_when_such_client_is_installed(tmp_pat
   return { html: await pageSwitcher() };
 })()
 """
-    cold = run_node(tmp_path, "ui.js,pages/switcher.js", body, {"clients": [ZCODE]})["html"]
+    cold = run_node(tmp_path, "i18n-en.js,i18n.js,ui.js,pages/switcher.js", body, {"clients": [ZCODE]})["html"]
     assert "冷切换客户端怎么用" in cold and "必须先完全退出" in cold and NAME in cold
-    warm = run_node(tmp_path, "ui.js,pages/switcher.js", body, {"clients": [WARM]})["html"]
+    warm = run_node(tmp_path, "i18n-en.js,i18n.js,ui.js,pages/switcher.js", body, {"clients": [WARM]})["html"]
     assert "冷切换客户端怎么用" not in warm and "必须先完全退出" not in warm
 
 
@@ -235,7 +238,7 @@ def test_page_lists_zcode_among_known_clients_when_none_installed(tmp_path):
   return { html: await pageSwitcher() };
 })()
 """
-    html = run_node(tmp_path, "ui.js,pages/switcher.js", body, None)["html"]
+    html = run_node(tmp_path, "i18n-en.js,i18n.js,ui.js,pages/switcher.js", body, None)["html"]
     assert "没有检出可切换的客户端" in html and "ZCode" in html
 
 
@@ -259,7 +262,7 @@ async (fixture) => {
 
 
 def _precheck(tmp_path, plan, uid=UID_B):
-    return run_node(tmp_path, "ui.js,pages/switcher.js", f"(async () => await ({_PRECHECK})(fixture))()",
+    return run_node(tmp_path, "i18n-en.js,i18n.js,ui.js,pages/switcher.js", f"(async () => await ({_PRECHECK})(fixture))()",
                     {"plan": plan, "uid": uid, "name": NAME})
 
 
@@ -325,7 +328,7 @@ async (fixture) => {
 """
     result = {"ok": True, "steps": [{"stage": "verify", "status": "ok", "message": "校验通过"}], "uid": UID_B,
               "rolled_back": False, "message": f"已切换至账号 {UID_B}"}
-    calls = run_node(tmp_path, "ui.js,pages/switcher.js", f"(async () => await ({body})(fixture))()",
+    calls = run_node(tmp_path, "i18n-en.js,i18n.js,ui.js,pages/switcher.js", f"(async () => await ({body})(fixture))()",
                      {"uid": UID_B, "name": NAME, "result": result})
     assert calls["switch"] == [{"client": "zcode", "uid": UID_B, "confirm": True}]
     assert [m["title"] for m in calls["modals"]] == ["正在切换…", "切换完成"]

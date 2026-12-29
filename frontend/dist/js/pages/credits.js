@@ -1257,7 +1257,7 @@ function compositionBody(data) {
   }).join('');
   return `<div class="table-wrap"><table><thead><tr><th>账号</th><th>套餐类型</th><th>剩余 / 总额</th><th>构成摘要（按包名）</th>
       <th class="num">7 天 / 30 天内到期</th><th></th></tr></thead><tbody>${body}</tbody></table></div>
-    <p class="hint">逐包查询（只读）：套餐类型按包名关键词判定（判不出来显示「未识别」，不猜）。${data.note ? esc(data.note) : ''}</p>`;
+    <p class="hint"><span>逐包查询（只读）：套餐类型按包名关键词判定（判不出来显示「未识别」，不猜）。</span>${data.note ? `<span>${esc(data.note)}</span>` : ''}</p>`;
 }
 
 async function loadComposition(force) {
