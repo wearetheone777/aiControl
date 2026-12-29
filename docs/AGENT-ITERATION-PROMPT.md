@@ -15,7 +15,7 @@
 ## 开工前必读
 1. 读 AGENTS.md（硬约束、开发命令、代码与文档约定、红线）、docs/ITERATION.md（目标、当前基线、候选队列、决策记录、已知坑）。
 2. 看 git status 与 git log -8：工作区应干净；有未提交改动先弄清来历，不要覆盖或顺手提交别人的改动。
-3. 跑基线：cd backend; python -m pytest tests -q（基线 974 项，见 docs/ITERATION.md 第 3 节；本机若只有 test_deploy_template 因 WSL bash 失败，那是已知环境问题，不算基线不绿）。基线真不绿就先查因修基线，不叠加新功能。看 pytest 自己的汇总行与退出码，不要用管道截断（| tail 曾把失败吞成 0）。
+3. 跑基线：cd backend; python -m pytest tests -q（2026-12-29 在 dev `dbf8bfd` 上全量实测 **3683 项**：3679 passed / 3 failed / 1 skipped，615 秒；口径=本机 Windows 全量 pytest，1 skipped 是 `test_deploy_template` 的 WSL bash 环境项（不算基线不绿），另有 3 条代码级红见 README「当前已知红」——那种要修或先确认，不能当基线不绿糊过去；逐轮数字见 docs/ITERATION.md 第 3 节，可能滞后于本行）。基线真不绿就先查因修基线，不叠加新功能。看 pytest 自己的汇总行与退出码，不要用管道截断（| tail 曾把失败吞成 0）。
 
 ## 迭代循环（一直循环到候选队列清空或撞到「必须先问」）
 1. 从 docs/ITERATION.md 第 4.1 节候选队列取最上面一项；队列空了就从 docs/FEATURE-BACKLOG.md 里挑无需真实凭据、无需真机的 ❌/🟡 项，先登记进 ITERATION.md 再开工。

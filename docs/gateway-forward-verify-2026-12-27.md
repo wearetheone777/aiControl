@@ -115,7 +115,7 @@ http.client / 裸 socket 打到同一个服务       0.00s
    （单独跑两个文件：3 项；我的模块排在前：2 项且换了成员；之前一次全量：4 项）。本轮改动只碰 `make_client`
    （构造 httpx 客户端时复用 CA 上下文），不涉及任务锁 / TaskBusy，所以不认为是本改动引起，但**未在干净基线上逐一对照复现**。
    另外 1 项是已知环境性失败：`test_deploy_template::test_install_script_syntax_and_wiring`（WSL bash 不认 `C:\` 路径）。
-   已做过的对照：`python -m pytest tests -q -k "gateway"` → **471 passed**；端到端文件 → **13 passed**。
+   已做过的对照：`python -m pytest tests -q -k "gateway"` → **471 passed**；端到端文件 → **13 passed**。（2026-12-29 在 dev `dbf8bfd` 上复测：`-k "gateway"` → **473 passed / 3210 deselected**、端到端文件仍 **13 passed**；+2 是此后新增的网关用例。）
 5. 并发/长流场景未压测（单账号并发默认 1，本轮都是串行请求）。
 
 ## 六、复跑
@@ -125,4 +125,4 @@ cd C:\code\zcode\aiControl\.worktrees\gateway-forward-verify\backend
 python -m pytest tests/test_gateway_forward_e2e.py -q
 ```
 
-只看网关相关：`python -m pytest tests -q -k "gateway"`（471 passed）。
+只看网关相关：`python -m pytest tests -q -k "gateway"`（2026-12-27 471 passed；2026-12-29 在 dev `dbf8bfd` 复测 473 passed）。

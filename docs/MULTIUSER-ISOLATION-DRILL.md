@@ -191,6 +191,8 @@
 | 全量 | `cd backend && python -m pytest tests -q` → **3025 passed / 5 xfailed / 0 failed**（退出码 0，共 3030 项；修复那轮 +9，接进 pytest 这轮 +2） |
 | 端到端演练 | 修复前 `c55eb2a`：434 通过 / 12 失败；修复后 `8d783b3`：446 通过 / 0 失败（本机与 Docker 各一遍，见 §1） |
 
+> **2026-12-29 复测**（dev `dbf8bfd`）：全量 `cd backend && python -m pytest tests -q` → **3 failed / 3679 passed / 1 skipped**（共 3683 项，615 秒）。表里的 3025 / 5 xfailed 是当轮快照：此后新增了用例，且 2026-12-28 把 `test_e2e_contracts.py` 里 5 条 strict xfail（四条口径差）修成普通回归，所以今天看到的是 0 xfailed——都不是隔离回归。那 3 条红与本主题无关，见 README「当前已知红」。
+
 ### 4.4 永久回归 + pytest 里的自检
 
 把 owner 注入改坏的后果现在有两道永久的闸，都用「换回修复前的 `db_scope.py`」验证过会红（验完从 git 还原，`git diff` 为空）：
@@ -202,7 +204,7 @@
 
 纯函数层的 7 条（`test_db_scope.py`）和接口层的搜索用例是 `8d783b3` 里一起加的，见 §4.3。
 
-单独入口：`cd backend && python -m pytest tests -m isolation -q` → `1 passed, 3029 deselected`，约 13 秒。环境不支持的路径也验过：
+单独入口：`cd backend && python -m pytest tests -m isolation -q` → `1 passed, 3682 deselected`（2026-12-29 在 dev `dbf8bfd` 上复测，约 18 秒；此前的 3029 是当轮快照）。环境不支持的路径也验过：
 用一个导入即报错的假 `uvicorn` 模块模拟 → `1 skipped in 4.24s`，skip 的原因里带实例日志的最后几行。
 
 ## 5. 数据库归属普查

@@ -281,7 +281,7 @@ aiControl/
 │   │   ├── services/         #   check-in / points / expiry / notifications / scheduling / settings / custom platforms / backup / channel selection
 │   │   └── api/              #   REST routes
 │   ├── desktop_main.py       #   desktop entry point (Tauri shell subprocess, AIC_READY protocol)
-│   └── tests/                #   1604 tests
+│   └── tests/                #   3683 tests (measured 2026-12-29)
 ├── frontend/dist/            # zero-build vanilla JS panel (desktop/mobile adaptive)
 ├── desktop-tauri/src-tauri/  # Tauri 2 shell: Rust manages the backend process + windows + NSIS
 ├── android/                  # Gradle + Chaquopy shell: foreground service + WebView + WorkManager
@@ -301,7 +301,11 @@ Pushing a `v*` tag (or a manual Dispatch) triggers [`.github/workflows/build.yml
 ```bash
 cd backend && python -m pip install -r requirements.txt
 python -m app.cli doctor      # runtime environment self-check: data directory / secrets / database / credentials / host / notifications / jobs / gateway; on macOS also checks Keychain configuration and read access to protected directories
-python -m pytest tests -q     # 1604 tests: browser extension (MV3 session import core / manifest) / Baidu Dazi QR-code login (Passport QR flow, no browser opened) / Qoder PAT exchange for job token/ Doubao / AS Studio / AutoClaw client locator config (live runs against simulated pages) / HTTPDNS (DoH) resolution switching (direct upstream connections established from resolved IPs, SNI / Host preserved; off by default) / Loomy invitation-code read-only API (backend) / ModelScope read-only quota (balance / grant & consumption ledger / no check-in API) / Miaoshou Cat
+python -m app.tools.health_report --days 7        # one-shot health report as Markdown: credentials / check-ins / ledger / expiry / jobs / notifications (--json adds the structure, --lang en prints English)
+python -m app.tools.daily_report --at 2026-12-29T21:30   # daily report as Markdown: check-ins / points / todos + yesterday's three conclusion blocks
+python -m app.tools.backup_drill <backup-file>    # backup restore drill: verify the manifest and reconcile inside a temp database (--manifest-only checks structure only)
+curl -s http://127.0.0.1:8123/api/health          # liveness probe -> {"ok":true,"service":"aiControl"}; the aggregate health snapshot is at /healthz
+python -m pytest tests -q     # 3683 tests (full pytest on dev dbf8bfd, measured 2026-12-29: 3679 passed / 3 failed / 1 skipped in 615s; the 1 skip is the local WSL-bash environment case in test_deploy_template.py:58, the 3 failures are known reds — two hardcoded built-in job-list assertions that do not know `backup_drill`, plus the daily-rollup conclusion test leaking a raw dict; see "Current known reds" in the Chinese README): browser extension (MV3 session import core / manifest) / Baidu Dazi QR-code login (Passport QR flow, no browser opened) / Qoder PAT exchange for job token/ Doubao / AS Studio / AutoClaw client locator config (live runs against simulated pages) / HTTPDNS (DoH) resolution switching (direct upstream connections established from resolved IPs, SNI / Host preserved; off by default) / Loomy invitation-code read-only API (backend) / ModelScope read-only quota (balance / grant & consumption ledger / no check-in API) / Miaoshou Cat
                               # Custom platform templates and address restrictions / Backup export preview and import / Doubao·LobsterAI·Zhipu Qingyan replay /
                               # Account recycle bin (soft delete / restore / expiry cleanup) / Gateway cooldown auto liveness check / 5-minute async notification retry / Gateway request logs and account pool health / Global search / Diagnostic bundle / Backup export preview and credential-free backup / Daily report enhancements / Gateway account liveness check and cooldown release / systemd deployment template / Host detection / File permission diagnostics / Storage usage and cleanup /
                               # CDP page clients and takeover flow / WorkBuddy envelope and wbipc / Channel selection and fallback / Desktop capability interface /
