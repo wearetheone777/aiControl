@@ -48,6 +48,14 @@ _WARN_RATIO = 0.5                  # 预计消耗 >= 奖励 × 0.5 → 预览里
 PROMPT_SUFFIX = "\n\n请直接完成任务并给出精简结果（300 字以内），不要向我提问、不要等待确认。"
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
+# 幂等写入 action_records：同一天同一 (账号, 动作, 目标) 只留一行，重复写更新结果 / 耗时 / 时间戳。
+# 冲突目标与 SET 里不能用占位符：db 层的 owner 重写会拒绝「VALUES 之后还有占位符的 INSERT」。
+_ACTION_RECORD_UPSERT_SQL = (
+    "INSERT INTO action_records (account_id, checkin_date, action, target, result, gained_points, writes, "
+    "attempts, code, detail_json, started_at, finished_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+    "ON CONFLICT(account_id, checkin_date, action, target) DO UPDATE SET "
+    "result = excluded.result, gained_points = excluded.gained_points, code = excluded.code, "
+    "detail_json = excluded.detail_json, finished_at = excluded.finished_at")
 # 归属：本常量只在 _write_ledger 里使用，那里已用 cs.account_write_scope 逐账号绑定作用域，
 # 所以千问任务的流水不会落 owner_id=0（探针实测：调度线程调用同样归账号属主）。
 
@@ -251,18 +259,12 @@ def _sync_action_record(account_id: int, run_date: str, task_id: str, *, status:
         detail["reconciled"] = True
     clean = json.dumps(runlog.redact_deep(detail), ensure_ascii=False)
     with cs.account_write_scope(account_id):
-        row = db.one("SELECT * FROM action_records WHERE account_id = ? AND checkin_date = ? "
-                     "AND action = 'qwen_tasks' AND target = ?", (account_id, run_date, task_id))
-        if row:
-            db.execute("UPDATE action_records SET result = ?, gained_points = ?, code = ?, detail_json = ?, "
-                       "finished_at = ? WHERE id = ?",
-                       (result, reward if status == "done" else 0, code, clean, db.now(), row["id"]))
-        else:
-            db.insert("action_records", {"account_id": account_id, "checkin_date": run_date,
-                                         "action": "qwen_tasks", "target": task_id, "result": result,
-                                         "gained_points": reward if status == "done" else 0, "writes": 0,
-                                         "attempts": 1, "code": code, "detail_json": clean,
-                                         "started_at": db.now(), "finished_at": db.now()})
+        # 幂等 upsert：同一天同一 (账号, 动作, 目标) 只留一行，重复同步只更新结果 / 耗时 / 时间戳。
+        # runner 收尾也会写这一行（services/runner.py::_save），两边撞唯一键是 2026-12-29 那次
+        # run-all 500 的根因，这里用 ON CONFLICT 收口。
+        db.execute(_ACTION_RECORD_UPSERT_SQL,
+                   (account_id, run_date, "qwen_tasks", task_id, result, reward if status == "done" else 0,
+                    0, 1, code, clean, db.now(), db.now()))
 
 
 def _consume_cap(opts: dict | None = None) -> float:

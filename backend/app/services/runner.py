@@ -62,6 +62,19 @@ _DETAIL_KEYS = ("points", "actionable", "notes", "failures", "earlier", "prize",
                 "daily_points", "today_checked_in")
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
+# 幂等写入 action_records：同一天同一 (账号, 动作, 目标) 只留一行。
+# ON CONFLICT 命中时更新结果 / 耗时 / 时间戳，积分与写入次数取大值——同一次奖励不记两遍，
+# 别的路径先写下的收益也不被抹掉。冲突目标里不能出现占位符：db 层的 owner 重写
+# （db._write_owner_insert / db_scope._rewrite_insert）会拒绝「VALUES 之后还有占位符的 INSERT」。
+_ACTION_RECORD_UPSERT_SQL = (
+    "INSERT INTO action_records (account_id, checkin_date, action, target, result, gained_points, writes, "
+    "attempts, code, detail_json, started_at, finished_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+    "ON CONFLICT(account_id, checkin_date, action, target) DO UPDATE SET "
+    "result = excluded.result, code = excluded.code, detail_json = excluded.detail_json, "
+    "finished_at = excluded.finished_at, "
+    "gained_points = MAX(action_records.gained_points, excluded.gained_points), "
+    "writes = MAX(action_records.writes, excluded.writes), "
+    "attempts = MAX(action_records.attempts, excluded.attempts)")
 _CAPABILITY = {"balance_sync": "balance", "reconcile": "checkin"}   # 动作名和适配器能力名不一致的在这里对应
 
 
@@ -156,12 +169,37 @@ def _save(a, existing, todays: str, action: str, target: str, name: str, res, at
                   # F95 补：notes / failures 这些明细也来自平台返回，整包脱敏后再落库
                   "detail_json": json.dumps(runlog.redact_deep(detail), ensure_ascii=False),
                   "finished_at": db.now()}
-        if existing:
+        # 幂等落库：同一天同一 (账号, 动作, 目标) 只留一行。
+        # existing 是「本次运行开始前」的快照，可能已经过时——运行期间别的写入路径
+        # （千问任务中心自己同步 action_records、迟到对账、凭据巡视）可能已经写过同一行。
+        # 老缺陷就是这里无条件 INSERT，撞 UNIQUE(account_id, checkin_date, action, target)
+        # → run-all 在账号收尾处 500，后面的账号一个都没轮到跑（2026-12-29 现场：#39 炸掉，#46 没跑）。
+        # 现在先在事务里按唯一键查一次（事务持写锁，看到的就是最新状态）：
+        #   查到 → 原地更新（结果 / 耗时 / 时间戳按本次，积分与写入次数取大值）；
+        #   查不到 → 插入（带 ON CONFLICT 兜底，并发写入同样不会炸）。
+        # 只处理同一行的重复写：其它异常照抛，不静默吞真实错误。
+        row = c.execute("SELECT id, gained_points, writes, attempts, detail_json FROM action_records "
+                        "WHERE account_id = ? AND checkin_date = ? AND action = ? AND target = ?",
+                        (a["id"], todays, action, target)).fetchone()
+        if row is not None:
+            values["gained_points"] = max(int(values["gained_points"] or 0), int(row["gained_points"] or 0))
+            values["writes"] = max(int(values["writes"] or 0), int(row["writes"] or 0))
+            values["attempts"] = max(int(values["attempts"] or 0), int(row["attempts"] or 0))
+            if existing is None:
+                # 这一行是本次运行期间别处写的：把它的明细并进来（本次没有的键别丢）
+                old = db.loads(row["detail_json"], {})
+                merged = {**old, **detail}
+                earlier = [*(old.get("earlier") or []), *(old.get("notes") or [])]
+                if earlier:
+                    merged["earlier"] = earlier[-12:]
+                values["detail_json"] = json.dumps(runlog.redact_deep(merged), ensure_ascii=False)
             sets = ", ".join(f"{key} = ?" for key in values)
-            c.execute(f"UPDATE action_records SET {sets} WHERE id = ?", (*values.values(), existing["id"]))
+            c.execute(f"UPDATE action_records SET {sets} WHERE id = ?", (*values.values(), row["id"]))
         else:
-            db.insert("action_records", {"account_id": a["id"], "checkin_date": todays, "action": action,
-                                         "target": target, "started_at": db.now(), **values})
+            c.execute(_ACTION_RECORD_UPSERT_SQL,
+                      (a["id"], todays, action, target, values["result"], values["gained_points"],
+                       values["writes"], values["attempts"], values["code"], values["detail_json"],
+                       db.now(), values["finished_at"]))
     if ledger and not config.DRY_RUN:
         # 有进账就多出一批会过期的积分：按平台规则补估算条目（只算这一个账号）
         from . import credit_service as credits

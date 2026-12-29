@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .. import db
 from ..web import ApiError, endpoint, query_int
-from ..services import action_preview, qwen_tasks
+from ..services import action_preview, qwen_tasks, runlog
 
 
 @endpoint("/api/qwenwork/task-center")
@@ -77,12 +77,27 @@ def run_qwen_task_center_all(request, body: dict):
     if dry_run:
         return action_preview.preview_qwen(opts, targets)
     units: list[dict] = []
+    errors: list[dict] = []
     for aid in targets:
-        units.extend(runner.run_action(aid, "qwen_tasks", opts, force=True))
+        try:
+            units.extend(runner.run_action(aid, "qwen_tasks", opts, force=True))
+        except Exception as e:                      # noqa: BLE001 - 单账号失败不打断整批
+            # 一个账号收尾写库炸了（老缺陷就是撞 action_records 唯一键），后面的账号还得跑：
+            # 逐账号记下错误并继续，失败可观测，整批不中断。
+            detail = f"{type(e).__name__}: {e}"
+            errors.append({"account_id": aid, "error": detail})
+            runlog.warn("qwen", f"千问任务中心账号 #{aid} 执行失败，跳过该账号继续下一个：{detail}")
+            units.append({"account_id": aid, "alias": "", "platform": "qwenwork", "action": "qwen_tasks",
+                          "target": "", "target_name": "千问任务中心", "result": "failed", "gained_points": 0,
+                          "writes": 0, "attempts": 1, "code": "exception", "retry_after": 0,
+                          "checkin_after": "", "message": detail, "skipped": False, "detail": {}})
     ok = sum(1 for unit in units if unit.get("result") in ("ok", "already"))
     failed = len(units) - ok
     message = f"千问任务中心：{len(targets)} 个账号、{len(units)} 项，完成 {ok}、失败或跳过 {failed}"
+    if errors:
+        message += f"；{len(errors)} 个账号执行异常（{errors[0]['error']}）"
     session_lost = any(unit.get("result") == "no_session" for unit in units)
     action_preview.audit_run(request, f"确认执行千问办公任务中心（全部）：{len(targets)} 个账号，"
                                       f"完成 {ok}/{len(units)} 项")
-    return {"ok": bool(units) and not session_lost, "message": message, "data": units}
+    return {"ok": bool(units) and not session_lost and not errors, "message": message,
+            "data": units, "errors": errors}
