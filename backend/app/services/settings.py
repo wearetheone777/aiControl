@@ -71,7 +71,9 @@ GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_pat
                          # F98：入站回调没有会话（外部系统用签名），密钥只能是一份设备级的；多用户下只有管理员能设
                          "inbound_secret",
                          # F43 补 HTTPDNS：网关线程与后台适配器请求都读这份设备级设置；多用户下只有管理员能改
-                         "httpdns_enabled", "httpdns_endpoint", "httpdns_family"})
+                         "httpdns_enabled", "httpdns_endpoint", "httpdns_family",
+                         # 签到同根因连续失败也是整台设备的常驻作业（后台调度线程按同一份阈值判断）
+                         "checkin_streak_days"})
 
 
 def _device_scope():
@@ -102,7 +104,10 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           # F104：云端保留最近几份同步备份
           "sync_keep": (1, 60),
           # F42 补：账号被平台判为受限时，同平台、同出口（同一代理）的其它账号在网关选号里避让多久；0 = 关闭
-          "proxy_group_cooldown_minutes": (0, 7 * 1440)}
+          "proxy_group_cooldown_minutes": (0, 7 * 1440),
+          # 签到同根因连续失败升级告警：同一账号同一根因连续几天就报（0 = 关掉这一步）；
+          # 与根因报表同一窗口上限，见 services/checkin_failure_streak.py
+          "checkin_streak_days": (0, 30)}
 
 DEFAULT_REPORT_TIME = "21:30"
 # 每日异常汇总的默认时间：改口径只改这里（调度器与 if_due 都读 settings.daily_digest_time）
@@ -174,6 +179,7 @@ _DEFAULTS = {
     "s3_endpoint": lambda: "", "s3_bucket": lambda: "", "s3_region": lambda: "us-east-1", "s3_prefix": lambda: "",
     "s3_access_key": lambda: "", "s3_secret_key": lambda: "", "s3_path_style": lambda: True,
     "proxy_group_cooldown_minutes": lambda: 30,
+    "checkin_streak_days": lambda: config.CHECKIN_STREAK_DAYS,
     "notify_events": lambda: None,
     # F43 补 HTTPDNS（DoH）：默认关闭；默认解析服务是阿里 DNS 的 JSON 接口（用 IP 访问，不依赖系统 DNS）
     "httpdns_enabled": lambda: False,

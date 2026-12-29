@@ -54,6 +54,9 @@ EXPIRE_ORANGE_DAYS = int(os.getenv("AICTRL_EXPIRE_ORANGE_DAYS", "30"))
 EXPIRY_FORECAST_DAYS = int(os.getenv("AICTRL_EXPIRY_FORECAST_DAYS", "7"))
 EXPIRY_LEAD_DAYS = int(os.getenv("AICTRL_EXPIRY_LEAD_DAYS", "2"))
 
+# 签到同根因连续失败升级告警：同一账号同一根因连续几天就写一条未读告警（面板可在设置里改，0 = 关闭）
+CHECKIN_STREAK_DAYS = int(os.getenv("AICTRL_CHECKIN_STREAK_DAYS", "3"))
+
 # QQ 邮箱 SMTP
 SMTP_HOST = os.getenv("AICTRL_SMTP_HOST", "smtp.qq.com")
 SMTP_PORT = int(os.getenv("AICTRL_SMTP_PORT", "465"))

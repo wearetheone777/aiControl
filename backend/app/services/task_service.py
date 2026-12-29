@@ -1245,6 +1245,29 @@ class Scheduler:
             return {"ok": False, "state": "failed", "error": "演练线程异常"}
         if out.get("state") in ("inconsistent", "failed"):
             runlog.warn("scheduler", f"备份演练结论：{out.get('message') or out.get('error') or ''}")
+        # 每日巡检的最后一步也挂在这里：某个作业被关掉（汇总时间留空 / 演练时间留空）时，
+        # 还有另一个在跑，这一步照样每天跑到；它自己是幂等的，同一天跑两次也只写一条。
+        Scheduler._checkin_streak_step("backup_drill")
+        return out
+
+    @staticmethod
+    def _checkin_streak_step(trigger: str = "scheduled"):
+        """每日巡检的最后一步：签到同根因连续失败 → 未读告警（services/checkin_failure_streak）。
+
+        挂在每日异常汇总与备份演练之后各调一次：两侧都幂等（同一段 streak 只有一个去重键），
+        任意一个作业被用户关掉，另一个还在的时候这一步照样每天跑到。
+        异常只记日志不外抛——它是巡检的附带一步，不能拖垮汇总 / 演练本身。
+        """
+        from . import checkin_failure_streak
+        try:
+            with db.owner_scope(None):
+                out = checkin_failure_streak.run(trigger=str(trigger))
+        except Exception:
+            runlog.exception("scheduler", "签到同根因连续失败巡检出错；不影响本轮汇总 / 演练")
+            return None
+        if out.get("enabled") and out.get("alerted"):
+            runlog.warn("scheduler", f"签到同根因连续失败升级：新增 {out['alerted']} 条未读告警"
+                                     f"（阈值 {out.get('threshold')} 天）")
         return out
 
     def next_run(self) -> datetime | None:
@@ -1302,6 +1325,11 @@ class Scheduler:
                 out = daily_digest.if_due()
         except Exception:
             runlog.exception("scheduler", "每日异常汇总出错；不打断调度线程，明天 / 手动重跑仍可用")
+            out = None
+        # 每日巡检的最后一步：签到同根因连续失败 → 未读告警（默认开，阈值 0 = 关）。
+        # 汇总自己出错也照跑：这两件事互不依赖，一步错不该把另一步也拖掉。
+        Scheduler._checkin_streak_step("daily_digest")
+        if out is None:
             return None
         status = str(out.get("status") or "")
         if status == "all_clear":
