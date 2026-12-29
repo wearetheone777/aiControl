@@ -191,12 +191,13 @@ let _acctEdition = '';        // F05 补：按版本（国内 / 国际）筛选�
 // 通道筛选：'' 全部；'src:local' / 'src:external' 按 /api/accounts/credential-expiry 的 session_source，
 // 'auto' 与其余签到通道 key 按 accounts.channel（后端 channel_service 的白名单）。两类维度分开前缀，一眼分清。
 let _acctChannelFilter = '';
+let _acctPlatform = '';       // 按 accounts.platform 分类筛选（与通道筛选同时生效）
 let _acctSel = new Set();     // 多选：当前勾选的账号 id
 // F67 账号列表视图：table 表格 / cards 卡片；偏好记在 localStorage
 let _acctView = 'table';
 try { _acctView = localStorage.getItem('aic_acct_view') === 'cards' ? 'cards' : 'table'; } catch (e) {}
 
-function accountMatches(a, q, filter, group, tag, edition, channelFilter, credMap) {
+function accountMatches(a, q, filter, group, tag, edition, channelFilter, credMap, platform) {
   if (filter && filter !== 'all') {
     if (filter === 'expired' || filter === 'restricted') { if (a.status !== filter) return false; }
     else if (filter === 'disabled') { if (a.status === 'active' || a.status === 'expired' || a.status === 'restricted') return false; }
@@ -210,6 +211,7 @@ function accountMatches(a, q, filter, group, tag, edition, channelFilter, credMa
   }
   if (tag && !((a.tags || []).includes(tag))) return false;
   if (edition && (a.edition || 'cn') !== edition) return false;
+  if (platform && (a.platform || '') !== platform) return false;
   // 通道下拉与搜索 / 标签 / 版本 / 状态 chip 同时生效（AND）。'src:' 走凭据来源，其余走账号签到通道（'' = 自动）
   if (channelFilter) {
     if (channelFilter.startsWith('src:')) {
@@ -383,7 +385,7 @@ async function pageAccounts() {
   // 清理已经不存在的勾选（账号被删 / 换页后）
   const alive = new Set(accts.map(a => a.id));
   [..._acctSel].forEach(id => { if (!alive.has(id)) _acctSel.delete(id); });
-  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter, _acctGroup, _acctTag, _acctEdition, _acctChannelFilter, credMap));
+  const shown = accts.filter(a => accountMatches(a, _acctQuery, _acctFilter, _acctGroup, _acctTag, _acctEdition, _acctChannelFilter, credMap, _acctPlatform));
   // 表格行与卡片视图共用同一份「账号显示要素」，免得两处口径不一致
   const acctBits = a => {
     let status;
@@ -471,11 +473,32 @@ async function pageAccounts() {
     <optgroup label="${esc(aicText('凭据来源') || '凭据来源')}">${channelLabels.slice(0, 2).map(channelOpt).join('')}</optgroup>
     <optgroup label="${esc(aicText('签到通道') || '签到通道')}">${channelLabels.slice(2).map(channelOpt).join('')}</optgroup>
   </select>`;
-  const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag || _acctEdition || _acctChannelFilter;
+  // 平台下拉：按 accounts.platform 分组、按账号数降序，选项显示中文/英文平台名与数量。
+  // 中文名取 PLATFORM_NAME（与后端 registry.platform_name 一致），英文走 aicText 字典；未登记的平台用 key。
+  const PLATFORM_NAME = {
+    badazi: '百度搭子 DuMate', codearts: 'CodeArts', doubao: '豆包', loomy: '讯飞 Loomy',
+    minimax: 'MiniMax', officeace: 'OfficeAce', qoder: 'Qoder', qwenwork: '千问办公 QwenWork',
+    trae: 'Trae CN', workbuddy: 'WorkBuddy', xiaohuanxiong: '办公小浣熊',
+  };
+  const platformCounts = new Map();
+  accts.forEach(a => {
+    const key = a.platform || '';
+    if (!key) return;
+    // 默认用平台目录中文名（registry.platform_name 的口径），不拿带账号后缀的 platform_name
+    const cur = platformCounts.get(key) || { count: 0, name: PLATFORM_NAME[key] || key };
+    cur.count += 1;
+    platformCounts.set(key, cur);
+  });
+  const platformOptions = [...platformCounts.entries()]
+    .sort((x, y) => y[1].count - x[1].count || String(aicText(x[1].name) || x[1].name).localeCompare(String(aicText(y[1].name) || y[1].name), 'zh-CN'))
+    .map(([key, info]) => `<option value="${esc(key)}"${_acctPlatform === key ? ' selected' : ''}>${esc(aicText(info.name + ' (' + info.count + ')') || (aicText(info.name) || info.name) + ' (' + info.count + ')')}</option>`).join('');
+  if (_acctPlatform && !platformCounts.has(_acctPlatform)) _acctPlatform = '';
+  const platformSel = `<select id="acct-platform-filter" data-change="acct-platform" aria-label="按平台筛选"><option value=""${_acctPlatform === '' ? ' selected' : ''}>全部平台</option>${platformOptions}</select>`;
+  const filtering = _acctQuery || _acctFilter !== 'all' || _acctGroup || _acctTag || _acctEdition || _acctChannelFilter || _acctPlatform;
   const filterBar = `<div class="account-filter">
       <input id="acct-search" type="search" placeholder="搜索账号 / 平台 / 标签…" value="${esc(_acctQuery)}" data-change="acct-search" aria-label="搜索账号">
       ${groupsErr ? `<span class="hint">${Icon('alert', 13)} 分组 / 标签读取失败：${esc(groupsErr)} <button class="chip chip-btn" type="button" data-act="retry-page">重试</button></span>` : ''}
-      ${groupsList.length ? groupSel : ''}${tagSel}${editionSel}${channelSel}
+      ${groupsList.length ? groupSel : ''}${tagSel}${editionSel}${platformSel}${channelSel}
       ${filters.map(([k, label]) => `<button class="chip chip-btn${_acctFilter === k ? ' active' : ''}" type="button" data-act="filter-accounts" data-arg="${k}">${label}</button>`).join('')}
       ${filtering ? `<button class="btn sm ghost" data-act="clear-account-filter">清除</button>` : ''}
     </div>`;

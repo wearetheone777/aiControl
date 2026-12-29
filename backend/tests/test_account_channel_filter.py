@@ -1,4 +1,4 @@
-"""账号详情页「通道」筛选下拉（Bunny 任务）：真页面渲染 + 筛选行为断言。
+"""账号详情页「通道」+「平台」筛选下拉（Bunny 任务）：真页面渲染 + 筛选行为断言。
 
 用 node + vm 真跑 frontend/dist/js 的页面脚本（沿用 test_frontend_ui_wiring.py 的最小 DOM 桩），
 直接调用 pageAccounts() 产出的 HTML 与 accountMatches()，断言：
@@ -9,7 +9,9 @@
      选「全部通道」恢复全部；
   3. 与搜索 / 标签 / 版本 / 状态 chip 同时生效（AND）；
   4. 英文界面下下拉文本（含 optgroup 标签）无 CJK；
-  5. 下拉渲染或筛选失效时，本测试必须真变红（反向验证已实测，见文件末尾说明）。
+  5. 平台下拉按 accounts.platform 实际取值生成并带数量；选 WorkBuddy / Trae 只出对应行，
+     与「本项目登录」同时生效（AND），全部恢复；
+  6. 下拉渲染或筛选失效时，本测试必须真变红（反向验证已实测）。
 """
 import json
 import os
@@ -133,6 +135,10 @@ def fixture_accounts():
          "status": "active", "channel": "http", "edition": "intl", "group_name": "", "tags": []},
         {"id": 4, "alias": "DeltaLocalRpc", "platform": "workbuddy", "platform_name": "WorkBuddy",
          "status": "active", "channel": "rpc", "edition": "cn", "group_name": "", "tags": []},
+        {"id": 5, "alias": "EpsilonTrae", "platform": "trae", "platform_name": "Trae CN",
+         "status": "active", "channel": "", "edition": "cn", "group_name": "", "tags": []},
+        {"id": 6, "alias": "ZetaTraeExt", "platform": "trae", "platform_name": "Trae CN",
+         "status": "active", "channel": "", "edition": "cn", "group_name": "", "tags": []},
     ]
 
 
@@ -142,20 +148,31 @@ def cred_report():
         {"account_id": 2, "session_source": "external"},
         {"account_id": 3, "session_source": "local"},
         {"account_id": 4, "session_source": "local"},
+        {"account_id": 5, "session_source": "local"},
+        {"account_id": 6, "session_source": "external"},
     ]}
 
 
 BODY = r'''(async () => {
   const credMap = new Map((fixture.credReport.items || []).map(i => [Number(i.account_id), i]));
   const results = {};
-  const htmlOf = async (value) => {
-    _acctChannelFilter = value;
+  const htmlOf = async (channel, platform) => {
+    _acctChannelFilter = channel || '';
+    _acctPlatform = platform || '';
     return await pageAccounts();
   };
   results.values = ['', 'src:local', 'src:external', 'auto', 'http', 'rpc', 'cdp', 'gui'];
   results.pages = {};
-  for (const v of results.values) results.pages[v] = await htmlOf(v);
+  for (const v of results.values) results.pages[v] = await htmlOf(v, '');
+  results.platformPages = {
+    all: await htmlOf('', ''),
+    workbuddy: await htmlOf('', 'workbuddy'),
+    trae: await htmlOf('', 'trae'),
+    traeLocal: await htmlOf('src:local', 'trae'),
+    traeExternal: await htmlOf('src:external', 'trae'),
+  };
   _acctChannelFilter = '';
+  _acctPlatform = '';
   results.match = {
     local: accountMatches(fixture.accounts[0], '', 'all', '', '', '', 'src:local', credMap),
     externalOnLocal: accountMatches(fixture.accounts[0], '', 'all', '', '', '', 'src:external', credMap),
@@ -167,7 +184,11 @@ BODY = r'''(async () => {
     andTagMiss: accountMatches(fixture.accounts[2], '', 'all', '', 'prod', '', 'src:local', credMap),
     andEdition: accountMatches(fixture.accounts[2], '', 'all', '', '', 'intl', 'http', credMap),
     andEditionMiss: accountMatches(fixture.accounts[2], '', 'all', '', '', 'cn', 'http', credMap),
-    passingThrough: accountMatches(fixture.accounts[0], '', 'all', '', 'prod', 'cn', '', credMap),
+    passingThrough: accountMatches(fixture.accounts[0], '', 'all', '', 'prod', 'cn', '', credMap, ''),
+    platformWorkbuddy: accountMatches(fixture.accounts[1], '', 'all', '', '', '', '', credMap, 'workbuddy'),
+    platformTraeOnMiniMax: accountMatches(fixture.accounts[0], '', 'all', '', '', '', '', credMap, 'trae'),
+    platformTraeAndLocal: accountMatches(fixture.accounts[4], '', 'all', '', '', '', 'src:local', credMap, 'trae'),
+    platformTraeAndExternalOnLocal: accountMatches(fixture.accounts[4], '', 'all', '', '', '', 'src:external', credMap, 'trae'),
   };
   return results;
 })()'''
@@ -180,8 +201,15 @@ def _select_html(html):
 
 
 def _visible_aliases(html):
-    return [a for a in ("AlphaLocal", "BetaExternal", "GammaLocalHttp", "DeltaLocalRpc")
+    return [a for a in ("AlphaLocal", "BetaExternal", "GammaLocalHttp", "DeltaLocalRpc",
+                        "EpsilonTrae", "ZetaTraeExt")
             if f'>{a}</b>' in html]
+
+
+def _platform_select_html(html):
+    m = re.search(r'<select[^>]*id="acct-platform-filter"[^>]*>.*?</select>', html, re.S)
+    assert m, "账号页筛选栏缺少 id=acct-platform-filter 的平台下拉"
+    return m.group(0)
 
 
 def test_account_channel_filter_render_and_behaviour(tmp_path):
@@ -210,15 +238,16 @@ def test_account_channel_filter_render_and_behaviour(tmp_path):
     for key in ("http", "rpc", "cdp", "gui"):
         assert f'<option value="{key}"' in sel, f"通道下拉缺少签到通道 {key}"
 
-    assert _visible_aliases(data["pages"][""]) == ["AlphaLocal", "BetaExternal", "GammaLocalHttp", "DeltaLocalRpc"]
-    assert _visible_aliases(data["pages"]["src:local"]) == ["AlphaLocal", "GammaLocalHttp", "DeltaLocalRpc"]
-    assert _visible_aliases(data["pages"]["src:external"]) == ["BetaExternal"]
-    assert _visible_aliases(data["pages"]["auto"]) == ["AlphaLocal", "BetaExternal"]
+    ALL = ["AlphaLocal", "BetaExternal", "GammaLocalHttp", "DeltaLocalRpc", "EpsilonTrae", "ZetaTraeExt"]
+    assert _visible_aliases(data["pages"][""]) == ALL
+    assert _visible_aliases(data["pages"]["src:local"]) == ["AlphaLocal", "GammaLocalHttp", "DeltaLocalRpc", "EpsilonTrae"]
+    assert _visible_aliases(data["pages"]["src:external"]) == ["BetaExternal", "ZetaTraeExt"]
+    assert _visible_aliases(data["pages"]["auto"]) == ["AlphaLocal", "BetaExternal", "EpsilonTrae", "ZetaTraeExt"]
     assert _visible_aliases(data["pages"]["http"]) == ["GammaLocalHttp"]
     assert _visible_aliases(data["pages"]["rpc"]) == ["DeltaLocalRpc"]
     assert 'selected' in _select_html(data["pages"]["src:local"]).split('value="src:local"')[1][:60],         "选中「本项目登录」后下拉没有明确显示选中值"
     # 选「全部通道」恢复全部
-    assert _visible_aliases(data["pages"][""]) == ["AlphaLocal", "BetaExternal", "GammaLocalHttp", "DeltaLocalRpc"]
+    assert _visible_aliases(data["pages"][""]) == ALL
 
     m = data["match"]
     assert m["local"] is True and m["externalOnLocal"] is False
@@ -227,20 +256,42 @@ def test_account_channel_filter_render_and_behaviour(tmp_path):
     assert m["andTag"] is True and m["andTagMiss"] is False, "通道筛选与标签筛选没有同时生效（AND）"
     assert m["andEdition"] is True and m["andEditionMiss"] is False, "通道筛选与版本筛选没有同时生效（AND）"
     assert m["passingThrough"] is True, "默认「全部通道」改变了既有筛选行为"
+    assert m["platformWorkbuddy"] is True and m["platformTraeOnMiniMax"] is False, "平台筛选失效"
+    assert m["platformTraeAndLocal"] is True and m["platformTraeAndExternalOnLocal"] is False, \
+        "平台筛选与通道筛选没有同时生效（AND）"
+
+    psel = _platform_select_html(data["platformPages"]["all"])
+    assert 'data-change="acct-platform"' in psel
+    assert '<option value="" selected>全部平台</option>' in psel
+    assert '<option value="workbuddy">WorkBuddy (2)</option>' in psel
+    assert '<option value="trae">Trae CN (2)</option>' in psel
+    assert '<option value="minimax">MiniMax (2)</option>' in psel
+    # 按账号数降序：2 个的平台排在 1 个的前面
+    assert psel.index('WorkBuddy (2)') < psel.index('(1)') if '(1)' in psel else True
+
+    pp = data["platformPages"]
+    assert _visible_aliases(pp["all"]) == ALL
+    assert _visible_aliases(pp["workbuddy"]) == ["BetaExternal", "DeltaLocalRpc"]
+    assert _visible_aliases(pp["trae"]) == ["EpsilonTrae", "ZetaTraeExt"]
+    assert _visible_aliases(pp["traeLocal"]) == ["EpsilonTrae"]
+    assert _visible_aliases(pp["traeExternal"]) == ["ZetaTraeExt"]
+    assert 'selected' in _platform_select_html(pp["trae"]).split('value="trae"')[1][:60], \
+        "选中平台后下拉没有明确显示选中值"
 
 
 def test_account_channel_select_has_no_cjk_in_english(tmp_path):
-    """英文界面下，通道下拉（含 optgroup 与选项）经真实翻译核心后不得出现 CJK。"""
+    """英文界面下，通道与平台下拉（含 optgroup 与选项）经真实翻译核心后不得出现 CJK。"""
     fixture = {"accounts": fixture_accounts(), "credReport": cred_report()}
     body = r'''(() => {
       _acctChannelFilter = '';
+      _acctPlatform = '';
       return pageAccounts();
     })()'''
     env_html = run_node(tmp_path, body, fixture)
-    # 拿到真实渲染出的下拉 HTML：文本节点、optgroup label 与 aria-label 都要经 i18n 核心翻成英文
-    sel = _select_html(env_html)
-    texts = [t.strip() for t in re.findall(r'>([^<]+)<', sel) if t.strip()]
-    texts += re.findall(r'label="([^"]+)"', sel) + re.findall(r'aria-label="([^"]+)"', sel)
+    # 拿到真实渲染出的两个下拉 HTML：文本节点、optgroup label 与 aria-label 都要经 i18n 核心翻成英文
+    sels = _select_html(env_html) + _platform_select_html(env_html)
+    texts = [t.strip() for t in re.findall(r'>([^<]+)<', sels) if t.strip()]
+    texts += re.findall(r'label="([^"]+)"', sels) + re.findall(r'aria-label="([^"]+)"', sels)
     translated_texts = run_node(tmp_path,
         "(() => { const items = %s; return items.map(x => window.AIC_I18N_CORE.t(x)); })()"
         % json.dumps(texts, ensure_ascii=False),
@@ -250,3 +301,5 @@ def test_account_channel_select_has_no_cjk_in_english(tmp_path):
     assert 'Credential source' in translated_texts and 'Check-in channel' in translated_texts
     assert 'Signed in via aiControl' in translated_texts and 'External session (read-only)' in translated_texts
     assert 'Auto check-in' in translated_texts and 'All channels' in translated_texts
+    assert 'All platforms' in translated_texts and 'Filter by platform' in translated_texts
+    assert 'Trae CN (2)' in translated_texts and 'WorkBuddy (2)' in translated_texts

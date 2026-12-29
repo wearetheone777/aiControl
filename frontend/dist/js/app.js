@@ -550,7 +550,7 @@ const ACT = {
     try { localStorage.setItem('aic_acct_view', _acctView); } catch (e) {}
     render(current);
   },
-  'clear-account-filter': () => { _acctQuery = ''; _acctFilter = 'all'; _acctGroup = ''; _acctTag = ''; _acctEdition = ''; _acctChannelFilter = ''; render(current); },
+  'clear-account-filter': () => { _acctQuery = ''; _acctFilter = 'all'; _acctGroup = ''; _acctTag = ''; _acctEdition = ''; _acctChannelFilter = ''; _acctPlatform = ''; render(current); },
   // P0 批量操作：对勾选的账号执行 checkin / probe / enable / disable / delete / group / tags
   'batch-clear': () => { _acctSel.clear(); render(current); },
   // F12：批量签到走实时进度弹窗（逐个账号出结果），其余批量操作仍是一次请求
@@ -1325,6 +1325,7 @@ content.addEventListener('change', async e => {
   if (ch === 'acct-tag') { _acctTag = e.target.value || ''; await render(current); return; }
   if (ch === 'acct-edition') { _acctEdition = e.target.value || ''; await render(current); return; }
   if (ch === 'acct-channel') { _acctChannelFilter = e.target.value || ''; await render(current); return; }
+  if (ch === 'acct-platform') { _acctPlatform = e.target.value || ''; await render(current); return; }
   if (e.target.id === 'gw-req-pool') { _reqFilter = { ..._reqFilter, pool: e.target.value || '' }; _reqOffset = 0; await render(current); return; }
   if (e.target.id === 'gw-fail-key') { _failFilter = { ..._failFilter, key_id: e.target.value || '' }; await render(current); return; }
   if (e.target.id === 'gw-fail-account') { _failFilter = { ..._failFilter, account_id: e.target.value || '' }; await render(current); return; }
