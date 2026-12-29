@@ -34,6 +34,15 @@ HISTORY_LIMIT = 50
 
 STATUS_TEXT = {"success": "成功", "partial": "部分成功", "failed": "失败", "skipped": "跳过"}
 
+# 备份还原演练作业：它的结论落在 backup_drill_runs（手动 POST /api/backup/drill 与每日作业都写同一张表），
+# 所以作业区的「上一次」直接读那里——进程内账本重启就丢，而「上次演练一不一致」正是重启后最想看的；
+# 台账一行都没有（新装 / 还没演练过）才回落到账本（本轮跳过、演练线程异常这类没落结论的轮也在那）。
+DRILL_JOB = "backup_drill"
+#: 演练四态 → 作业状态。degraded 是「降级但通过」（没有 manifest 只能比行数），算成功；
+#: inconsistent / failed 都算这一轮没成，进连续失败。与 backup_drill_job._classify 同一口径。
+DRILL_STATE_STATUS = {"ok": "success", "degraded": "success", "inconsistent": "failed", "failed": "failed"}
+DRILL_FAILED_STATES = ("inconsistent", "failed")
+
 # 常驻作业的中文标签。没登记的系统作业直接显示 id（宁可显示 id，也不猜一个中文名）
 SYSTEM_LABELS = {
     "report": "日报",
@@ -316,21 +325,82 @@ def _from_task_runs(task_id: int) -> dict:
 
 
 def _last_run(record: dict) -> dict | None:
-    """最近一次运行；没有记录就是 None（「从未运行」，不是 1970 也不是 0）。"""
+    """最近一次运行；没有记录就是 None（「从未运行」，不是 1970 也不是 0）。
+
+    status_text 认记录自带的那句（演练用「一致 / 降级通过 / 不一致 / 演练失败」，与详情页同一份字典），
+    其余作业仍用通用词（成功 / 部分成功 / 失败 / 跳过）。
+    """
     if not record or record.get("status") is None:
         return None
+    status = record.get("status")
     return {"started_at": iso(record.get("started_at")),
             "finished_at": iso(record.get("finished_at")),
             "duration_ms": record.get("duration_ms"),
-            "status": record.get("status"),
-            "status_text": STATUS_TEXT.get(record.get("status"), str(record.get("status") or ""))}
+            "status": status,
+            "status_text": record.get("status_text") or STATUS_TEXT.get(status, str(status or ""))}
+
+
+def _drill_labels() -> dict:
+    """演练四态的人话（一致 / 降级通过 / 不一致 / 演练失败）——直接借详情页那份字典，不另造一套说法。"""
+    from . import backup_drill_job
+
+    return backup_drill_job.STATE_LABELS
+
+
+def _from_drill_runs() -> dict:
+    """最近一次演练 → 账本同形状的记录（手动 + 定时都认，同一个出口）。
+
+    为什么读库：手动演练（POST /api/backup/drill）走的是 drill_ledger.record，不经过 @track，进程内账本
+    压根不知道它跑过，于是「作业区从未运行」与「详情页上次一致」两处打架（2026-12-29 真机验收拓出）。
+    台账一行才是「真跑过并落了结论」的唯一事实来源，重启也还在。
+    """
+    try:
+        rows = db.all("SELECT state, conclusion, message, started_at, finished_at, elapsed_ms "
+                      "FROM backup_drill_runs ORDER BY id DESC LIMIT ?", (HISTORY_LIMIT,))
+    except Exception:                    # 老库里还没有这张表：退回进程内账本，不让作业区开天窗
+        return {}
+    if not rows:
+        return {}
+    streak = 0
+    for row in rows:
+        if str(row["state"] or "") in DRILL_FAILED_STATES:
+            streak += 1
+        else:
+            break
+    last = rows[0]
+    state = str(last["state"] or "")
+    failed = next((row for row in rows if str(row["state"] or "") in DRILL_FAILED_STATES), None)
+    return {
+        "started_at": last["started_at"],
+        "finished_at": last["finished_at"],
+        "duration_ms": int(last["elapsed_ms"] or 0),
+        "status": DRILL_STATE_STATUS.get(state, "failed"),
+        "status_text": _drill_labels().get(state, ""),
+        "error": _clip(runlog.redact(failed["message"])) if failed else None,
+        "error_at": (failed["finished_at"] or failed["started_at"]) if failed else None,
+        "consecutive_failures": streak,
+    }
+
+
+def _drill_record() -> dict:
+    """演练作业的「上一次」：库里最近一次演练优先；只有本轮没落结论（跳过 / 演练线程异常）且比库里更新时，
+    才用进程内账本那条盖过去——否则作业区会一直显示几天前那次「一致」。"""
+    from_runs = _from_drill_runs()
+    memory = ledger.get(DRILL_JOB) or {}
+    if not from_runs:
+        return memory
+    if memory and memory.get("status") in ("failed", "skipped"):
+        memory_at, runs_at = _parse(memory.get("finished_at")), _parse(from_runs.get("finished_at"))
+        if memory_at is not None and (runs_at is None or memory_at > runs_at):
+            return memory
+    return from_runs
 
 
 def _describe(snapshot: dict, names: dict, crons: dict, threshold: int) -> dict:
     job_id = str(snapshot.get("id") or "")
     task_id = snapshot.get("task_id")
     if task_id is None:
-        record = ledger.get(job_id) or {}
+        record = _drill_record() if job_id == DRILL_JOB else (ledger.get(job_id) or {})
         kind, label = "system", SYSTEM_LABELS.get(job_id, job_id)
     else:
         record = _from_task_runs(int(task_id))
@@ -363,7 +433,8 @@ def overview(now: datetime | None = None) -> dict:
     """定时作业总览：全部可见作业一条一行。
 
     作业集合与下次运行时间取调度器（Scheduler.job_snapshots，已排除内部一次性触发、已按当前用户过滤），
-    上一次结果：常驻作业读本模块的账本，用户任务作业读 task_runs。
+    上一次结果：常驻作业读本模块的账本，备份演练作业读 backup_drill_runs（手动 / 定时都写，重启不丢），
+    用户任务作业读 task_runs。
     作业内部自己 try/except 兜底并记日志的情况不算失败（要更细就得改那些作业的内部返回，属下一批）。
     """
     from .task_service import scheduler

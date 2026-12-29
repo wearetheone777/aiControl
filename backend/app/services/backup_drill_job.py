@@ -154,6 +154,20 @@ def _detail(report: dict, classified: dict) -> dict:
     }
 
 
+def _restore_name(message: str, file_name: str) -> str:
+    """老台账正文里的文件名补回来（2026-12-29 之前落的行，正文被旧脱敏规则抹成了 ***.json）。
+
+    只在**读出来给界面看**的这一份上补：名字取同一行的 file_name（那一列从来没脱敏过），库里的原始
+    文本一个字都不改；扩展名对不上就原样返回，绝不拿别的串往上顶。
+    """
+    text = str(message or "")
+    name = str(file_name or "").strip()
+    if not text or not name or "***" not in text or name in text:
+        return text
+    suffix = "." + name.rsplit(".", 1)[1] if "." in name else ""
+    return text.replace("***" + suffix, name, 1) if suffix else text
+
+
 def _entry(row) -> dict:
     """库里的一行 → 接口 / 面板用的形状（detail_json 解析不出来就当空详情，不抛）。"""
     try:
@@ -174,7 +188,7 @@ def _entry(row) -> dict:
         "ok": state in ("ok", "degraded"),
         "degraded": bool(int(row["degraded"] or 0)),
         "degrade_reason": str(row["degrade_reason"] or ""),
-        "message": str(row["message"] or ""),
+        "message": _restore_name(str(row["message"] or ""), str(row["file_name"] or "")),
         "tables_total": int(row["tables_total"] or 0), "tables_ok": int(row["tables_ok"] or 0),
         "differences": int(row["differences"] or 0),
         "detail": detail,

@@ -69,6 +69,16 @@ _HEX = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])")
 _OPAQUE = re.compile(r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-]))(?=[A-Za-z0-9_-]*[0-9])"
                      r"[A-Za-z0-9_-]+={0,2}")
 
+# 备份文件名放行（2026-12-29）：演练结论与台账正文里必带备份文件名（auto-20261229-033000.json、
+# aicontrol-online-20261228-041516.json），而它常常长到 32 位以上又带数字，会被下面的 _OPAQUE 整段抹成
+# ***.json —— 人就看不出刚才演练的是哪一份备份了（真机验收拓出）。文件名不是凭据，所以先摘出来占位、
+# 脱敏完再放回。放行范围刻意很窄：只认「本工具备份名」——auto/manual/aicontrol 前缀 + YYYYMMDD-HHMMSS
+# 时间戳 + 备份类扩展名；像令牌的文件名（40 位十六进制 + .json）照旧整段抹掉，换后缀混不过去
+# （见 tests/test_drill_status.py::test_long_filename_is_not_a_loophole）。
+_BACKUP_FILE = re.compile(
+    r"(?<![A-Za-z0-9._-])(?:auto|manual|aicontrol)[A-Za-z0-9_.-]*"
+    r"-\d{8}-\d{6}[A-Za-z0-9_.-]*\.(?:json|sqlite3?|db|bak|zip)(?![A-Za-z0-9_-])", _FLAGS)
+
 _LINE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) ([A-Z]+) \[([^\]\n]*)\] (.*)$", re.S)
 
 _RING: deque[dict] = deque(maxlen=RING_SIZE)
@@ -77,11 +87,29 @@ _HANDLER = None        # install() 后是 _Handler；类型写在注释里是因
 _BRIDGE = None         # 挂在根记录器上的 _RootBridge
 
 
+def _stash_files(text: str) -> tuple[str, list[str]]:
+    """把备份文件名换成占位符：占位符里只有 \\x00 包着的序号，任何一条脱敏规则都不认它。"""
+    kept: list[str] = []
+
+    def take(match) -> str:
+        kept.append(match.group(0))
+        return "\x00" + str(len(kept) - 1) + "\x00"
+
+    return _BACKUP_FILE.sub(take, text), kept
+
+
+def _unstash_files(text: str, kept: list[str]) -> str:
+    for index, name in enumerate(kept):
+        text = text.replace("\x00" + str(index) + "\x00", name)
+    return text
+
+
 def redact(text) -> str:
     """F95 脱敏：JWT、Bearer / Basic 令牌、敏感字段的值（查询串 / JSON / k=v）、32 位以上的十六进制或 base64 长串 → ***。
-    普通文本（中文、cron、URL 路径、短 ID）不动。"""
+    普通文本（中文、cron、URL 路径、短 ID）不动；**备份文件名放行**（见 _BACKUP_FILE，演练结论里要认出是哪份备份）。"""
     if not text:
         return ""
+    text, kept = _stash_files(str(text))      # 备份文件名先摘出去，脱敏完原样放回
     text = _PEM.sub("***", text)
     text = _AUTH_SCHEME.sub(r"\1 ***", text)
     text = _JWT.sub("***", text)
@@ -90,7 +118,8 @@ def redact(text) -> str:
     text = _HEADER.sub(lambda m: m.group("pre") + "***", text)
     text = _KV_PLAIN.sub(lambda m: m.group("pre") + "***", text)
     text = _HEX.sub("***", text)
-    return _OPAQUE.sub("***", text)
+    text = _OPAQUE.sub("***", text)
+    return _unstash_files(text, kept)
 
 
 def redact_deep(value):
