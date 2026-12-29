@@ -828,8 +828,10 @@
 
   // 一段文字（已 trim）→ 英文；字典里没有就原样返回。depth 防止字典里的样式互相套着匹配时停不下来
   function translate(core, depth) {
-    if (!core || core.length > MAX || !HAS_CJK.test(core)) return core;
+    if (!core || !HAS_CJK.test(core)) return core;
+    // 精确条目是哈希查表，长句也照查（后端给的长提示常超过 MAX）；MAX 只用来挡住长句上的正则扫描
     if (Object.prototype.hasOwnProperty.call(DICT.exact, core)) return DICT.exact[core];
+    if (core.length > MAX) return core;
     for (const [source, replacement, groups] of DICT.pattern) {
       let re = compiled.get(source);
       if (!re) {

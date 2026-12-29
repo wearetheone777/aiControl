@@ -30,6 +30,8 @@ RUNTIME_JOINED = {
     "接管要求客户端带着调试端口启动；它已经在运行时默认只提示、不动它。打开后 aiControl 会先退出它再重新启动，签完保持运行 —— 会打断正在进行的对话。": "services/host.py CAPABILITIES / FLAGS，跨行拼接",
     # 源码里写的是 HTML 实体（&lt;Key&gt;），渲染后的文字才是这个样子
     "与面板令牌分开；调用方带 Authorization: Bearer <Key>": "pages/gateway.js 网关 Key 卡片提示，&lt;Key&gt; 渲染后",
+    "有 HTTP 适配器的平台先走 HTTP；只有客户端通道的平台直接用客户端。账号没填凭据时自动改走本机客户端，其余情况在「桌面能力」里打开回退开关才回退。": "services/channel_service.py 的 AUTO_HINT，两段字符串字面量拼起来的",
+    "Codex 只认环境变量名（env_key = AICONTROL_API_KEY），不会把密钥明文写进 config.toml；需要 Key 时请设置环境变量 AICONTROL_API_KEY，仅环回监听可以不设": "services/client_config.py 的 _codex_plan notes，f-string 跨行拼接",
 }
 
 # 后端生成、直接显示在核心页面上的文字（待办标题、服务启动 / 停止、任务正在运行的 409）：按后端源码检查
@@ -201,6 +203,12 @@ BACKEND_ORIGIN = {
     "tags 必须是字符串数组": "api/accounts.py",
     "channel 必须是字符串": "api/accounts.py",
     "账号平台与要导入的平台不一致": "api/accounts.py",
+    # 英文侧文案收口批（en-copy-zero）：下列中文都只在后端拼，前端源码里没有原样，英文由 i18n-en 提供
+    "（保持不变）": "services/client_config.py",
+    "没填 API Key：只改 Base URL / 模型；仅监听 127.0.0.1 时可以不设 Key": "services/client_config.py",
+    "config.toml 里已有其它自定义服务商：只新增 / 更新 aicontrol 这一段，其余不动": "services/client_config.py",
+    "内置参考价：USD / 每百万 tokens，离线静态文件，未联网核对；本地覆盖写在数据目录 gateway_pricing.json（面板『用量』页保存），覆盖项优先于这里。": "gateway/pricing.json",
+    "今天已经抽过，跳过": "services/checkin_service.py",
     "account_id 必须是整数": "api/accounts.py",
     "items 必须是 1–50 项的数组": "api/accounts.py",
     "条目格式不正确": "api/accounts.py",

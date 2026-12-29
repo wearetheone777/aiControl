@@ -4849,6 +4849,13 @@ window.AIC_I18N_EN = {
     "按渠道 / 状态 / 时间筛，未送达可重投": "Filter by channel / status / time; undelivered ones can be resent",
     "trace（8 位十六进制，响应头 X-AIC-Trace）": "trace (8 hex digits, response header X-AIC-Trace)",
     "只算不切：先看清会改写哪些文件": "Dry run: see exactly which files a switch would rewrite",
+    "有 HTTP 适配器的平台先走 HTTP；只有客户端通道的平台直接用客户端。账号没填凭据时自动改走本机客户端，其余情况在「桌面能力」里打开回退开关才回退。": "Platforms with an HTTP adapter try HTTP first; platforms that only have a client channel go straight to the client. When an account has no credential, aiControl uses the local client instead; otherwise turn on the fallback switch in 「Desktop capabilities」.",
+    "（保持不变）": "(unchanged)",
+    "没填 API Key：只改 Base URL / 模型；仅监听 127.0.0.1 时可以不设 Key": "No API key filled in: only the base URL and model change; you can leave the key empty when listening on 127.0.0.1 only",
+    "Codex 只认环境变量名（env_key = AICONTROL_API_KEY），不会把密钥明文写进 config.toml；需要 Key 时请设置环境变量 AICONTROL_API_KEY，仅环回监听可以不设": "Codex only accepts an environment variable name (env_key = AICONTROL_API_KEY); the key is never written into config.toml in plain text. Set the AICONTROL_API_KEY environment variable when a key is needed; loopback-only listening can skip it",
+    "config.toml 里已有其它自定义服务商：只新增 / 更新 aicontrol 这一段，其余不动": "config.toml already has other custom providers: only the aicontrol section is added or updated, everything else is left alone",
+    "内置参考价：USD / 每百万 tokens，离线静态文件，未联网核对；本地覆盖写在数据目录 gateway_pricing.json（面板『用量』页保存），覆盖项优先于这里。": "Built-in reference prices: USD per million tokens, an offline static file, not verified online; local overrides live in gateway_pricing.json in the data folder (saved from the panel's Usage page) and take priority over these.",
+    "今天已经抽过，跳过": "already drew today, skipped",
     "失败根因": "Failure root causes"
   },
   "pattern": [
@@ -6922,9 +6929,20 @@ window.AIC_I18N_EN = {
     ["^读取失败：(.+)$","Failed to read: $1"],
     ["^共 (.+?) 个账号需处理$","$1 account(s) need attention"],
     ["^(\\d+) 份$", "$1 {{p1:copy|copies}}"],
-    ["^保留 (\\d+) 份 ≈ (.+?)；目录$", "Keeping $1 {{p1:copy|copies}} ≈ $2; folder"],
+    ["^保留 (\\d+) 份 ≈ (.+?)；目录$", "Keeping $1 {{p1:copy|copies}} ≈ $2; folder", [2]],
     ["^（按现在 (\\d+) 份自动备份平均 ([\\d.]+) MB/份 估）$", "(estimated from the $1 automatic {{p1:backup|backups}} on hand, averaging $2 MB each)"],
     ["^数据目录下另有 (\\d+) 份 \\*\\.bak-\\* 历史备份，占 (.+?)：不在备份目录里，保留策略不会动它们（只在这里让人看见还占多少盘）。$", "The data folder also holds $1 legacy *.bak-* backups taking $2: they live outside the backup folder, so the retention policy never touches them (listed here only so you can see the disk they occupy)."],
-    ["^数据目录 (.+?) · 合计 (.+)$", "Data folder $1 · total $2"]
+    ["^数据目录 (.+?) · 合计 (.+)$", "Data folder $1 · total $2"],
+    ["^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}) 精确$", "$1 exact"],
+    ["^Never authenticated \\(credential stored (.+?), ([0-9]+) 天前\\)$", "Never authenticated (credential stored $1, $2 days ago)"],
+    ["^skipped \\+([0-9]+)：今天已经抽过，跳过$", "skipped +$1: already drew today, skipped"],
+    ["^(.+?)\\(客户端\\)$", "$1(Client)"],
+    ["^Check: 已读取登录态（(.+)）$", "Check: read sign-in session ($1)"],
+    ["^Check: 已读取 (.+)$", "Check: read $1"],
+    ["^面板标记 (.+)$", "Panel marker $1"],
+    ["^Snapshot exists \\(([0-9]+) 个文件，保存于 (.+)\\)$", "Snapshot exists ($1 file(s), saved $2)"],
+    ["^客户端登录记录$", "Client sign-in record"],
+    ["^已读取 auth\\.json（office_identity=(.+?)）$", "read auth.json (office_identity=$1)"],
+    ["^；(.+)$", "; $1", [1]]
   ]
 };
