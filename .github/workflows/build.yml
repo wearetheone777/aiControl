@@ -21,6 +21,9 @@ jobs:
   test:
     name: 后端测试
     runs-on: ubuntu-latest
+    env:
+      # 与 tests.yml 同口径：时间类断言按 +08:00 渲染，runner 默认 UTC 会让它们翻红
+      TZ: Asia/Shanghai
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

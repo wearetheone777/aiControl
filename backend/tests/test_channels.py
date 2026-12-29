@@ -1573,6 +1573,10 @@ def test_gui_endpoints_validate_input(client, desktop, monkeypatch):
 
 def test_gui_test_rejects_foreign_window_and_requires_stepup(client, desktop, monkeypatch):
     """U5：hwnd 必须属于已登记客户端进程自己的窗口；且要带一次性票据。"""
+    # 界面点击只在 Windows 桌面宿主上可用。这条验的是「窗口归属 + 一次性票据」两层校验，
+    # 执行层本来就是桩，把能力位固定成可用，Linux CI 上才测得到同一套逻辑
+    # （否则端点先被 host.capable("gui") 挡掉，报「这台设备不支持界面点击」）。
+    monkeypatch.setattr(host, "capable", lambda name: True)
     monkeypatch.setattr(gui_channel, "process_id", lambda hwnd: 4242)
     body = {"hwnd": 77, "x": 0.5, "y": 0.5}
     # 不属于已登记客户端：422（先校验归属，票据不被消耗）

@@ -18,8 +18,17 @@ jobs:
       matrix:
         # Windows 多跑一遍：从本机客户端导入登录态里的 DPAPI 解密只在 Windows 上有
         os: [ubuntu-latest, windows-latest]
+    env:
+      # 时间类断言（面板「今天 10:05」、通知相对时间、作业下次运行）按 +08:00 渲染；
+      # runner 默认是 UTC，会把 10:05 算成 02:05。Linux 靠 TZ 生效，
+      # Windows 不认 TZ 环境变量，下面另有 Set-TimeZone 步骤。
+      TZ: Asia/Shanghai
     steps:
       - uses: actions/checkout@v4
+      - name: 统一时区（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-TimeZone -Id "China Standard Time"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
