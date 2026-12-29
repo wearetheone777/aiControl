@@ -61,8 +61,54 @@ BACKUP_SUFFIX = ".aicontrol-backup"
 # 这些不是配置问题，等到点补跑就行，不要判成当天的「需人工」（2026-12-26 #41 取证：00:35 点击超时，
 # 同一段代码 00:58 再点 5 秒内到账）。
 TRANSIENT_CODES = ("claim_timeout", "claim_button_missing", "claim_button_not_clickable",
-                   "desktop_error", "identity_unverified")
+                   "desktop_error", "identity_unverified",
+                   # 客户端起不来 / 页面没就绪 / 通道临时不可用：都是「等会儿再点一次」能好的，
+                   # 以前它们不在这个名单里，于是被当成「需人工」终态，当天的领取直接交回给人
+                   # （2026-12-29 收口：为什么自动化有时没走客户端，答案之一就是客户端一抖就落人工）。
+                   "running_no_port", "launch_failed", "port_timeout", "no_page", "not_ready",
+                   "desktop_unavailable")
 RETRY_SECONDS = 900
+# 平台风控 200109 的原话是「账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复」：
+# 退避 2 小时再试，既不硬撞平台，也不把当天剩下的机会一次打光（2026-12-29）。
+RISK_BACKOFF_SECONDS = 2 * 3600
+
+# 客户端失败的「下一步」：不是「需人工」三个字，而是具体到装什么、点哪里、等多久。
+# key 是失败码（和 xhx_desktop 返回值 / 通道层 ChannelError.code 同一套），值是 (动作 key, 中文提示)。
+NEXT_ACTIONS = {
+    "desktop_missing": (
+        "install_client",
+        r"装官方「商汤小浣熊」桌面客户端（默认路径 C:\Program Files\@raccoonoffice-desktop\商汤小浣熊.exe，"
+        "不在默认位置时用环境变量 AICTRL_XHX_DESKTOP_EXE 指向 exe），装好并登录该账号后重跑这一步"),
+    "client_account_missing": ("login_client", "在官方客户端里登录这个账号（客户端是单账号登录），登录后重跑"),
+    "no_token": ("login_client", "账号缺登录令牌：在客户端登录该账号，或重新导入它落盘的 auth.json"),
+    "identity_mismatch": (
+        "check_client_login",
+        "客户端当前登录的不是这个账号：退出客户端后在本账号的登录态下重跑，或在客户端里登录该账号"),
+    "identity_unverified": ("login_client", "读不到客户端登录身份：先把客户端打开并登录，再重跑"),
+    "claim_button_missing": ("update_client", "客户端首页没有「领取积分」按钮（界面改版）：升级到最新版客户端后重跑"),
+    "claim_button_not_clickable": ("update_client", "「领取积分」按钮点不到（页面还在加载或改版）：升级客户端后重跑"),
+    "case_button_missing": ("update_client", "客户端首页没有「去打卡」：升级到最新版客户端后重跑"),
+    "case_button_not_clickable": ("restart_client", "「去打卡」点不到：重启客户端后重跑"),
+    "case_not_filled": ("update_client", "客户端没把今日案例填进输入框：升级客户端后重跑"),
+    "send_button_missing": ("update_client", "客户端里没有发送按钮：升级客户端后重跑"),
+    "claim_timeout": ("retry_later", "客户端点了「领取积分」但没回读到账：已排补跑，到点会再点一次"),
+    "checkin_timeout": ("retry_later", "已发首轮生成但平台日历还没记打卡：稍后补跑会复核"),
+    "desktop_error": ("retry_later", "客户端页面没有回应：已排补跑，到点重试"),
+    "desktop_unavailable": ("restart_client", "客户端接管失败：先完全退出客户端（单实例锁）再重跑"),
+    "running_no_port": ("restart_client", "客户端已在运行但没有可接管的调试端口：先完全退出客户端再重跑"),
+    "launch_failed": ("restart_client", "客户端拉不起来：手动打开一次确认能正常启动，再重跑"),
+    "port_timeout": ("restart_client", "等不到客户端的调试端口：完全退出客户端后重跑"),
+    "no_page": ("restart_client", "客户端起来了但没有页面：完全退出客户端后重跑"),
+    "not_ready": ("retry_later", "客户端界面还没就绪：已排补跑"),
+    "client_switch_failed": ("check_client_login", "客户端登录态切换失败：退出客户端后重跑，或手动在客户端登录该账号"),
+    "200109": (
+        "retry_after_unblock",
+        "平台判定非官方客户端访问、临时限制了账号（几小时后自动解除）：已退避重试，期间别再手动反复点"),
+    "200114": (
+        "platform_unblock",
+        "平台直接拒绝为该账号提供服务：平台侧解除前重试也不会变，需要到平台侧确认账号状态"),
+}
+DEFAULT_NEXT_ACTION = ("retry_later", "重跑这一步；仍失败请把运行日志里的 code 一起反馈")
 
 # 客户端身份接口（preload 暴露的 window.desktopClient）：getWebAuth 返回 accessToken/accountId，
 # 只把身份摘要回传 Python，令牌不落日志。
@@ -418,6 +464,48 @@ def community_daily_checkin_on(page, adapter, case: dict | None = None, *, timeo
         return {"ok": False, "code": "desktop_error", "message": f"客户端页面没有回应（{e}）"}
 
 
+def explain(code: str) -> dict:
+    """失败码 → {next_action, next_action_hint}：给面板和记录用的「下一步具体做什么」。"""
+    action, hint = NEXT_ACTIONS.get(str(code or ""), DEFAULT_NEXT_ACTION)
+    return {"next_action": action, "next_action_hint": hint}
+
+
+def _with_next_action(outcome: dict) -> dict:
+    """失败结果补上 next_action（成功结果原样返回）。"""
+    if not isinstance(outcome, dict) or outcome.get("ok"):
+        return outcome
+    merged = dict(outcome)
+    extra = explain(str(merged.get("code") or ""))
+    merged.setdefault("next_action", extra["next_action"])
+    merged.setdefault("next_action_hint", extra["next_action_hint"])
+    return merged
+
+
+def precheck() -> dict:
+    """客户端前置条件只读检查（不发任何网络请求）：装没装、装在哪、是否在跑、auth.json 在不在。
+
+    给「为什么这次没走客户端」一个可核对的事实清单；只有 installed=True 且 auth_file_exists=True
+    才可能用客户端真实点击完成领取。
+    """
+    info = {"installed": False, "exe": "", "running": False, "auth_file": "", "auth_file_exists": False}
+    try:
+        info["exe"] = str(exe_path() or "")
+        info["installed"] = bool(info["exe"])
+    except Exception:                        # noqa: BLE001 - 前置检查不该打断签到流程
+        pass
+    try:
+        info["running"] = bool(procs.running(list(SPEC.get("process") or [])))
+    except Exception:                        # noqa: BLE001
+        pass
+    try:
+        path = _auth_path()
+        info["auth_file"] = str(path)
+        info["auth_file_exists"] = bool(path.is_file())
+    except Exception:                        # noqa: BLE001
+        pass
+    return info
+
+
 def _desktop_missing(action: str) -> dict:
     if action == "claim":
         return {"ok": False, "code": "desktop_missing", "points": 0,
@@ -430,14 +518,16 @@ def claim_daily_points(adapter, *, timeout: float = CLAIM_TIMEOUT, info: dict | 
     """在官方客户端首页点「领取积分」，回读 API 确认到账。返回 {ok, code, points, message}。"""
     info = info if info is not None else {}
     if not available():
-        return _desktop_missing("claim")
+        return _with_next_action(_desktop_missing("claim"))
     try:
         with _client_session(adapter, info) as page:
-            return claim_daily_points_on(page, adapter, timeout=timeout)
+            return _with_next_action(claim_daily_points_on(page, adapter, timeout=timeout))
     except ChannelError as e:
-        return {"ok": False, "code": e.code or "desktop_unavailable", "points": 0, "message": e.message}
+        return _with_next_action({"ok": False, "code": e.code or "desktop_unavailable", "points": 0,
+                                  "message": e.message})
     except cdp.CdpError as e:
-        return {"ok": False, "code": "desktop_error", "points": 0, "message": f"客户端页面没有回应（{e}）"}
+        return _with_next_action({"ok": False, "code": "desktop_error", "points": 0,
+                                  "message": f"客户端页面没有回应（{e}）"})
 
 
 def community_daily_checkin(adapter, case: dict | None = None, *, timeout: float = CHECKIN_TIMEOUT,
@@ -448,14 +538,14 @@ def community_daily_checkin(adapter, case: dict | None = None, *, timeout: float
     """
     info = info if info is not None else {}
     if not available():
-        return _desktop_missing("checkin")
+        return _with_next_action(_desktop_missing("checkin"))
     try:
         with _client_session(adapter, info) as page:
-            return community_daily_checkin_on(page, adapter, case, timeout=timeout, poll=poll)
+            return _with_next_action(community_daily_checkin_on(page, adapter, case, timeout=timeout, poll=poll))
     except ChannelError as e:
-        return {"ok": False, "code": e.code or "desktop_unavailable", "message": e.message}
+        return _with_next_action({"ok": False, "code": e.code or "desktop_unavailable", "message": e.message})
     except cdp.CdpError as e:
-        return {"ok": False, "code": "desktop_error", "message": f"客户端页面没有回应（{e}）"}
+        return _with_next_action({"ok": False, "code": "desktop_error", "message": f"客户端页面没有回应（{e}）"})
 
 
 def claim_and_checkin_in_one_session(adapter, case: dict | None = None, *, info: dict | None = None,
@@ -468,16 +558,17 @@ def claim_and_checkin_in_one_session(adapter, case: dict | None = None, *, info:
     """
     info = info if info is not None else {}
     if not available():
-        return _desktop_missing("claim"), _desktop_missing("checkin")
+        return (_with_next_action(_desktop_missing("claim")),
+                _with_next_action(_desktop_missing("checkin")))
     try:
         with _client_session(adapter, info) as page:
             claim = claim_daily_points_on(page, adapter, timeout=claim_timeout)
             checkin = community_daily_checkin_on(page, adapter, case, timeout=checkin_timeout, poll=poll)
-        return claim, checkin
+        return _with_next_action(claim), _with_next_action(checkin)
     except ChannelError as e:
         err = {"ok": False, "code": e.code or "desktop_unavailable", "message": e.message}
-        return ({**err, "points": 0}, dict(err))
+        return (_with_next_action({**err, "points": 0}), _with_next_action(dict(err)))
     except cdp.CdpError as e:
         message = f"客户端页面没有回应（{e}）"
-        return ({"ok": False, "code": "desktop_error", "points": 0, "message": message},
-                {"ok": False, "code": "desktop_error", "message": message})
+        return (_with_next_action({"ok": False, "code": "desktop_error", "points": 0, "message": message}),
+                _with_next_action({"ok": False, "code": "desktop_error", "message": message}))

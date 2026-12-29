@@ -1293,3 +1293,171 @@ def test_failed_item_logs_layer_code_and_duration(monkeypatch):
                                "code": "desktop_required", "retryable": True}
     assert unit["elapsed_ms"] >= 0
 
+
+# ------------------------------------------------------------------ 风控 / 滑块：根因收口（2026-12-29）
+# 背景（证据：backend/data 库内记录 + REAL-WORLD-VERIFICATION）：
+#   小浣熊每日积分的 HTTP 发放 POST desktop/v1/login/points/grant 带着 X-Client-Platform: desktop-windows
+#   这类「官方客户端」头，但请求本身不是官方客户端发的——平台风控码 200109 的原文就是
+#   「检测到异常调用或非官方客户端访问」。合规路径只有一条：让官方客户端自己点「领取积分」
+#   （滑块由客户端内部完成，aiControl 不识别、不伪造、不代答）。因此必须做到三件事：
+#     1) 客户端可用时先走客户端，不再先发那条裸 HTTP 发放；
+#     2) 平台已经回 200109 时，仍然先试客户端（唯一合规通道），而不是直接判死；
+#     3) 200109 是「几小时后自动解除」的临时限制 → 退避重试，不能当成当天终态一次打光。
+
+
+def test_daily_points_client_first_skips_http_grant(monkeypatch):
+    """装了官方客户端且今日未到账：先点客户端「领取积分」，不再先发裸 HTTP 发放（风控诱因）。"""
+    today = freeze_today(monkeypatch)
+    fake = Fake({XHX_SET: [_setting("claimable")], XHX_GRANT: [_grant_false()], XHX_BAL: [_balance(1300)]})
+    route_all(monkeypatch, fake)
+    monkeypatch.setattr(session_quota.XiaoHuanXiongAdapter, "_winter_today", staticmethod(lambda: today))
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    calls = []
+
+    def desktop_claim(adapter, info=None, **kw):
+        calls.append(1)
+        return {"ok": True, "code": "desktop_claimed", "points": 300,
+                "message": "经官方桌面客户端领取每日积分 +300"}
+
+    monkeypatch.setattr(xhx_desktop, "claim_daily_points", desktop_claim)
+    aid = add()
+    items = {i["target"]: i for i in xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)}
+    item = items["daily_points"]
+    assert item["result"] == "ok" and item["gained_points"] == 300, item
+    assert len(calls) == 1
+    # 关键断言：那条带着「官方客户端」头的裸发放没有发出去
+    posted = [(m, p) for (m, _host, p, *_rest) in fake.requests]
+    assert ("POST", "/api/web/desktop/v1/login/points/grant") not in posted, posted
+    row = db.one("SELECT * FROM xhx_task_records WHERE account_id = ? AND task_key = 'daily_points'", (aid,))
+    assert row["status"] == "done" and "官方桌面客户端" in row["message"]
+
+
+def test_risk_code_200109_asks_for_client_but_200114_does_not():
+    """200109 是「非官方客户端访问」的临时限制：必须再走一次官方客户端；200114 平台已拒绝，试了也一样。"""
+    from app.adapters.base import AdapterResult
+    from app.services import checkin_service as cs
+    assert cs._xhx_try_client(AdapterResult(result="restricted", code="200109")) is True
+    assert cs._xhx_try_client(AdapterResult(result="restricted", code="200114")) is False
+    assert cs._xhx_try_client(AdapterResult(result="manual", code="captcha_required")) is True
+    assert cs._xhx_try_client(AdapterResult(result="failed", code="desktop_required")) is False
+
+
+def test_daily_points_200109_still_tries_desktop_client(monkeypatch):
+    """平台已在风控（读接口也回 200109）时，客户端真实点击仍能签上：不判死、不交回人工。"""
+    freeze_today(monkeypatch)
+    fake = Fake({XHX_SET: [(429, {"code": 200109, "message": "检测到异常调用或非官方客户端访问"})],
+                 XHX_BAL: [_balance(1300), _balance(1600)]})
+    route_all(monkeypatch, fake)
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "claim_daily_points", lambda adapter, **kw: {
+        "ok": True, "code": "desktop_claimed", "points": 300,
+        "message": "经官方桌面客户端领取每日积分 +300"})
+    aid = add()
+    item = {i["target"]: i for i in xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)}["daily_points"]
+    assert item["result"] == "ok" and item["gained_points"] == 300, item
+    row = db.one("SELECT * FROM xhx_task_records WHERE account_id = ? AND task_key = 'daily_points'", (aid,))
+    assert row["status"] == "done" and "官方桌面客户端" in row["message"]
+
+
+def test_daily_points_200109_desktop_failure_backs_off_not_terminal(monkeypatch):
+    """200109 且客户端也没成：记可补跑的失败 + 按平台说的「几小时后」退避，不当当天终态。"""
+    freeze_today(monkeypatch)
+    fake = Fake({XHX_SET: [_setting("claimable")],
+                 XHX_GRANT: [(429, {"code": 200109, "message": "检测到异常调用或非官方客户端访问"})],
+                 XHX_BAL: [_balance(1300)]})
+    route_all(monkeypatch, fake)
+    # 客户端这条试过但没成（这台机器没装），平台的风控码不能因此丢掉
+    monkeypatch.setattr(xhx_desktop, "available", lambda: False)
+    aid = add()
+    item = {i["target"]: i for i in xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)}["daily_points"]
+    from app.adapters import base
+    assert item["result"] == "failed", item                      # 不是终态
+    assert base.retryable(item["result"], item["code"]) is True
+    assert item["retry_after"] == xhx_desktop.RISK_BACKOFF_SECONDS
+    assert "200109" in item["message"] and "自动解除" in item["message"]
+    assert "经桌面客户端领取也没成功" in item["message"]          # 说清试过哪条合规通道
+    row = db.one("SELECT * FROM xhx_task_records WHERE account_id = ? AND task_key = 'daily_points'", (aid,))
+    assert row["status"] == "failed"
+
+
+def test_daily_points_200114_stays_terminal_and_says_platform_must_clear(monkeypatch):
+    """200114 是平台拒绝为该账号服务：不再试客户端、不再退避重试，文案要说清「平台侧解除前无效」。"""
+    freeze_today(monkeypatch)
+    fake = Fake({XHX_SET: [_setting("claimable")],
+                 XHX_GRANT: [(403, {"code": 200114, "message": "非官方客户端访问被拒绝"})],
+                 XHX_BAL: [_balance(1300)]})
+    route_all(monkeypatch, fake)
+    # 客户端这条路不走（装没装都一样）：200114 是平台拒绝服务，点了也不会变
+    monkeypatch.setattr(xhx_desktop, "available", lambda: False)
+    called = []
+    monkeypatch.setattr(xhx_desktop, "claim_daily_points",
+                        lambda adapter, **kw: called.append(1) or {"ok": True, "code": "desktop_claimed",
+                                                                   "points": 300, "message": "不该走到这里"})
+    aid = add()
+    item = {i["target"]: i for i in xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)}["daily_points"]
+    from app.adapters import base
+    assert called == []
+    assert item["result"] == "restricted" and item["code"] == "200114", item
+    assert base.retryable(item["result"], item["code"]) is False
+    assert "200114" in item["message"] and "平台侧" in item["message"]
+    assert item["retry_after"] == 0
+
+
+def test_client_channel_transient_codes_are_retryable(monkeypatch):
+    """客户端起不来 / 页面没就绪属于可修复的瞬时问题：要能补跑，不能停在「需人工」。"""
+    for code in ("running_no_port", "launch_failed", "port_timeout", "no_page", "not_ready",
+                 "desktop_unavailable", "identity_unverified"):
+        assert code in xhx_desktop.TRANSIENT_CODES, code
+    freeze_today(monkeypatch)
+    fake = Fake({XHX_SET: [_setting("claimable")], XHX_GRANT: [_grant_false()], XHX_BAL: [_balance(1300)]})
+    route_all(monkeypatch, fake)
+    monkeypatch.setattr(xhx_desktop, "available", lambda: True)
+    monkeypatch.setattr(xhx_desktop, "claim_daily_points", lambda adapter, **kw: {
+        "ok": False, "code": "running_no_port", "points": 0,
+        "message": "客户端已在运行但没有可接管的调试端口"})
+    aid = add()
+    item = {i["target"]: i for i in xhx_tasks.run_account(aid, {"tasks": ["daily_points"]}, force=True)}["daily_points"]
+    assert item["result"] == "failed" and item["code"] == "running_no_port", item
+    assert item["retry_after"] == xhx_desktop.RETRY_SECONDS
+
+
+def test_desktop_explain_names_the_next_action():
+    """每种客户端失败都要给出可执行的下一步，而不是「需人工」三个字。"""
+    missing = xhx_desktop.explain("desktop_missing")
+    assert missing["next_action"] == "install_client" and "客户端" in missing["next_action_hint"]
+    mismatch = xhx_desktop.explain("identity_mismatch")
+    assert mismatch["next_action"] == "check_client_login" and "登录" in mismatch["next_action_hint"]
+    timeout = xhx_desktop.explain("claim_timeout")
+    assert timeout["next_action"] == "retry_later" and "补跑" in timeout["next_action_hint"]
+    launch = xhx_desktop.explain("launch_failed")
+    assert launch["next_action"] == "restart_client" and launch["next_action_hint"]
+
+
+def test_checkin_service_200109_becomes_cooldown_with_backoff(monkeypatch):
+    """全平台签到路径同样：200109 → cooldown + 退避（不落 restricted 终态）。"""
+    from app.services import checkin_service as cs
+    aid = add()
+    fake = Fake({XHX_SET: [_setting("available")],
+                 XHX_GRANT: [(429, {"code": 200109, "message": "检测到异常调用或非官方客户端访问"})],
+                 XHX_BAL: [_balance(1300)]})
+    _route_plain(monkeypatch, fake)
+    out = cs.run_checkin(aid)
+    assert out["result"] == "cooldown", out
+    assert out["retry_after"] == xhx_desktop.RISK_BACKOFF_SECONDS
+    assert "200109" in out["message"] and "自动解除" in out["message"]
+    row = db.one("SELECT * FROM checkin_records WHERE account_id = ?", (aid,))
+    assert row["result"] == "cooldown"
+    assert db.loads(row["detail_json"], {})["risk_code"] == "200109"
+
+
+def test_checkin_service_200114_keeps_restricted_terminal(monkeypatch):
+    """200114 仍然按终态处理：平台侧不解除，重试不会变——但要说清这一条。"""
+    from app.services import checkin_service as cs
+    aid = add()
+    fake = Fake({XHX_SET: [_setting("available")],
+                 XHX_GRANT: [(403, {"code": 200114, "message": "非官方客户端访问被拒绝"})],
+                 XHX_BAL: [_balance(1300)]})
+    _route_plain(monkeypatch, fake)
+    out = cs.run_checkin(aid)
+    assert out["result"] == "restricted" and out["code"] == "200114", out
+    assert "平台侧" in out["message"]

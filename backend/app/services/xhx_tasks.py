@@ -196,19 +196,30 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
         need_desktop_checkin = False
         daily_sync: dict | None = None
 
-        # 1) 每日积分（真实领取接口；先查后领由适配器保证）——客户端动作推迟到和今日打卡合并成一次会话
+        # 1) 每日积分：先只读判今日状态，再把「要不要点客户端」推迟到和今日打卡合并成一次会话
+        daily_ctx: dict | None = None
         if "daily_points" in wanted:
             started = db.now()
             before_bal = adapter.balance() if not config.DRY_RUN else None
             points_before = _balance_points(before_bal)
             before_detail = (dict(before_bal.detail or {})
                              if before_bal is not None and before_bal.result == "ok" else {})
-            res = adapter.checkin()
-            _after(a, res)
-            status, points, message, code = _daily_points_view(res)
-            need_desktop_claim = status == "manual" and str(code or "") in ("manual_claim", "captcha_required")
-            daily_pending = {"res": res, "status": status, "points": points, "message": message, "code": code,
-                             "started": started, "points_before": points_before, "before_detail": before_detail}
+            daily_ctx = {"started": started, "points_before": points_before, "before_detail": before_detail}
+            state = {} if config.DRY_RUN else (adapter.daily_state() or {})
+            daily_res = None
+            if config.DRY_RUN or state.get("claimed") or not xhx_desktop.available():
+                # 已到账 / 演练 / 没装客户端：交给统一入口（内部仍会按需请客户端、并收口风控码）
+                daily_res = cs.xhx_daily_points_checkin(adapter, points_before, state=state)
+            else:
+                # 装了官方客户端且今日未到账：直接真点「领取积分」（滑块由客户端自己完成），
+                # 不再先发那条带着「官方客户端」头、却不是客户端发的 HTTP 发放——它不发积分，
+                # 只会让平台按「非官方客户端访问」把账号标记出来（200109 原文）。
+                need_desktop_claim = True
+            if daily_res is not None:
+                _after(a, daily_res)
+                status, points, message, code = _daily_points_view(daily_res)
+                daily_pending = {"res": daily_res, "status": status, "points": points, "message": message,
+                                 "code": code, **daily_ctx}
 
         # 2a) 社区今日打卡预检查（只读）：今日未打卡且活动进行中 → 需要客户端点「去打卡」
         if "community_daily" in wanted:
@@ -233,6 +244,14 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
                 daily_attempt = xhx_desktop.community_daily_checkin(adapter, daily_case, info=info)
                 _save_desktop_credential(a, info)
 
+        # 2c) 客户端领取的结论并回签到判定（与今日打卡共用同一次会话时也走这里）
+        if need_desktop_claim and daily_ctx is not None:
+            daily_res = cs.xhx_claim_outcome(adapter, desktop or {}, daily_ctx["points_before"])
+            _after(a, daily_res)
+            status, points, message, code = _daily_points_view(daily_res)
+            daily_pending = {"res": daily_res, "status": status, "points": points, "message": message,
+                             "code": code, **daily_ctx}
+
         if daily_pending is not None:
             res = daily_pending["res"]
             status = daily_pending["status"]
@@ -242,37 +261,45 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             points_before = daily_pending.get("points_before")
             before_detail = daily_pending.get("before_detail") or {}
             claimed_by = ""
-            retry_after = 0
+            retry_after = int(res.retry_after or 0)
             channel = "http"
             source = source_label = ""
-            if res.result == "ok":
-                claimed_by, channel, source, source_label = "http", "http", "http_grant", "HTTP 每日积分发放"
-            elif res.result == "already":
-                claimed_by, channel, source, source_label = "already", "http", "platform_already", "平台已到账"
-            if need_desktop_claim:
-                desktop = desktop or {}
+            desk_detail = (res.detail or {}).get("desktop")
+            desktop = desk_detail if isinstance(desk_detail, dict) else None
+            risk_code = str((res.detail or {}).get("risk_code") or "")
+            if desktop is not None:
+                channel = "cdp"                     # 这次结论来自官方客户端，通道照实写
                 if desktop.get("ok"):
                     status = "done"
                     points = int(desktop.get("points") or points or DEFAULT_DAILY_POINTS)
-                    message = str(desktop.get("message") or message)
+                    message = str(res.message or desktop.get("message") or message)
                     code = ""
-                    channel = "cdp"
                     if desktop.get("code") == "desktop_claimed":
                         claimed_by, source, source_label = "client", "platform_client", "平台客户端领取"
                     else:
                         claimed_by, source, source_label = "already", "platform_client", "平台客户端回读已到账"
                 else:
-                    message = (f"{message}；自动经桌面客户端领取也没成功："
-                               f"{desktop.get('message') or desktop.get('code')}")
-                    source, source_label = "http_failed", "HTTP 领取失败"
+                    source, source_label = "client_failed", "客户端领取失败"
                     desk_code = str(desktop.get("code") or "")
-                    if desk_code in xhx_desktop.TRANSIENT_CODES:
-                        # 客户端瞬时失败（点击超时 / 页面还在加载）：记 failed 才会被补跑阶梯重试，
+                    if risk_code:
+                        # 风控码已由 checkin_service 收口：200109 记可补跑的失败 + 按平台说的退避，
+                        # 200114 记终态。这里只把 code 换成平台那个码（别显示成客户端自己的错误码）。
+                        code = risk_code
+                    elif desk_code in xhx_desktop.TRANSIENT_CODES:
+                        # 客户端瞬时失败（点击超时 / 起不来 / 页面没就绪）：记 failed 才会被补跑阶梯重试，
                         # manual 在补跑阶梯里是不重试的终态，等于把活丢回给人。
-                        # 没装客户端（desktop_missing）是配置问题，保持 manual_claim 与原文案。
                         status = "failed"
                         code = desk_code
-                        retry_after = xhx_desktop.RETRY_SECONDS
+                        retry_after = retry_after or xhx_desktop.RETRY_SECONDS
+                    else:
+                        # 不是瞬时问题（没装客户端这类配置问题）：仍是 manual + 原码（滑块待领取），
+                        # 但下一步写进 detail.next_action —— 别让人只看到「需人工」三个字
+                        # （2026-12-29：detail.next_action=install_client + 具体路径 / update_client 等）
+                        status = "manual"
+            elif res.result == "ok":
+                claimed_by, channel, source, source_label = "http", "http", "http_grant", "HTTP 每日积分发放"
+            elif res.result == "already":
+                claimed_by, channel, source, source_label = "already", "http", "platform_already", "平台已到账"
             elif not claimed_by and status != "skipped":
                 source, source_label = "http_failed", "HTTP 领取失败"
             # points 是面板显示的「今日每日积分额度」（已到账即 300）；真正本次新到账的积分只算 ok 那一次，
@@ -289,6 +316,14 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
                 detail["desktop"] = {"ok": bool(desktop.get("ok")), "code": desktop.get("code"),
                                      "points": int(desktop.get("points") or 0),
                                      "message": desktop.get("message") or ""}
+            if risk_code:
+                # 平台风控码 + 下一步动作结构化落库：面板 / 日报按 code 取词，不靠中文硬编码
+                detail["risk_code"] = risk_code
+            if (res.detail or {}).get("next_action"):
+                detail["next_action"] = str((res.detail or {}).get("next_action") or "")
+                detail["next_action_hint"] = str((res.detail or {}).get("next_action_hint") or "")
+            if retry_after:
+                detail["retry_after"] = retry_after
             after_detail = before_detail
             points_after = None
             if status == "done" and not config.DRY_RUN:
@@ -315,10 +350,17 @@ def run_account(account_id: int, opts: dict | None = None, *, force: bool = Fals
             # 「只剩人去过滑块」就被算进连续失败与失败告警（2026-12-29 口径）。
             result = ("ok" if status == "done" else
                       ("inactive" if status == "skipped" else (MANUAL if status == "manual" else "failed")))
+            if res.result == "restricted":
+                # 200114 这类平台明确拒绝：必须是终态，别让补跑阶梯当成瞬时失败反复空打
+                result = "restricted"
             items.append(_item("daily_points", result, message, points=gained, code=code,
                                retry_after=retry_after,
                                detail={"status": status, "daily_points": points,
-                                       **({"retry_after": retry_after} if retry_after else {})}))
+                                       **({"retry_after": retry_after} if retry_after else {}),
+                                       **({"risk_code": risk_code,
+                                           "next_action": detail.get("next_action") or "",
+                                           "next_action_hint": detail.get("next_action_hint") or ""}
+                                          if risk_code else {})}))
             if status != "skipped":
                 if status == "done" and claimed_by in ("http", "client") and gained > 0:
                     record_result = "ok"

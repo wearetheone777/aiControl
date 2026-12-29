@@ -44,6 +44,12 @@ PROBLEM_RESULTS = ("failed", "no_session", "no_entry", "device_rejected", "restr
 # 小浣熊网页端领每日积分要过阿里云滑块：适配器把这个场景标成 manual + 这个码（需人工，不是失败也不进失败清单）
 XHX_CAPTCHA_CODE = "captcha_required"
 XHX_CLAIM_URL = "https://www.xiaohuanxiong.com/work"
+# 小浣熊风控码（与 adapters/session_quota.py 的 RISK_CODES 同一口径）：
+#   200109 = HTTP 429「检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除」
+#            → 临时限制：退避后可再试；而且这时更该走官方客户端（裸 HTTP 发放正是被标记的原因）
+#   200114 = HTTP 403 平台拒绝为该账号提供服务 → 平台侧不解除，重试不会变（保持终态）
+XHX_RISK_CODES = ("200109", "200114")
+XHX_RISK_TEMPORARY = "200109"
 
 
 def get_account(account_id: int, include_trashed: bool = False):
@@ -622,14 +628,13 @@ def _run_checkin(account_id: int) -> dict:
     points_before_known = isinstance(reported, (int, float)) and not isinstance(reported, bool)
     points_before = int(reported) if points_before_known else local_before
 
-    res = adapter.checkin()
-    # 商汤小浣熊：HTTP 发放没到账（granted=false 且今日仍可领取 / 网页端要阿里云滑块）时，先经官方桌面客户端
-    # 点「领取积分」真实发放（客户端自己完成验证；跨账号由 _client_session 备份 / 切号 / 校验 / 还原），到账才算签到成功。
-    # 滑块那个码从 manual_claim 细分成了 captcha_required，这里两种都要认——不能因为把滑块标成「需人工」
-    # 就退化成只提示不代领。
-    if (a["platform"] == "xiaohuanxiong" and res.result in ("failed", "manual")
-            and str(res.code or "") in ("manual_claim", XHX_CAPTCHA_CODE)):
-        res = _xhx_desktop_claim(adapter, res, points_before)
+    if a["platform"] == "xiaohuanxiong":
+        # 小浣熊每日积分：客户端真实点击优先、客户端不可用才发 HTTP 发放、风控码退避 / 终态，
+        # 全部在 xhx_daily_points_checkin 里收口（和「小浣熊每日任务」共用同一条路径，
+        # 免得两处各判断一次「要不要走客户端」）。
+        res = xhx_daily_points_checkin(adapter, points_before)
+    else:
+        res = adapter.checkin()
     # 商汤豌豆荚：当天点过客户端领取、平台稍后才记账 —— 平台这次回 already 时把这笔到账补进记录，
     # 不能只写「已签 +0」而把余额实际涨的 300 丢掉（2026-12-26 #41）。
     if a["platform"] == "xiaohuanxiong" and res.result == "already":
@@ -813,27 +818,143 @@ def _settle_late_credit(res, existing, reported, points_before: int):
                           message=message, detail=detail), int(baseline))
 
 
-def _xhx_desktop_claim(adapter, res, points_before=None):
-    """HTTP 发放返回 granted=false 且今日仍 claimable 时，改经官方桌面客户端点「领取积分」。
+def _xhx_try_client(res) -> bool:
+    """这次 HTTP 结论要不要再经官方桌面客户端点一次（唯一合规通道）。
 
-    以前这条兜底只写在「小浣熊每日任务」动作（services/xhx_tasks.py）里，
-    「全平台签到」走的是 adapter.checkin()，对 xiaohuanxiong 没有客户端兜底 —— 2026-12-26
-    真实失败取证：#43 的记录里根本没有 desktop 字段，直接从 HTTP 的 granted=false 判成需人工。
+    认三种：
+      · manual_claim / captcha_required —— 发放没到账、网页端要过阿里云滑块；
+      · 200109 —— 平台按「非官方客户端访问」临时限制，裸 HTTP 再发只会加深标记，
+        而客户端真实点击才是官方通道，必须先试；
+    200114 不在这里：平台已经拒绝为该账号服务，客户端点了也一样，试了只是白冷启动一次
+    （文案里会写清「平台侧解除前重试也不会变」）。
+    """
+    code = str(res.code or "")
+    if res.result in ("failed", "manual") and code in ("manual_claim", XHX_CAPTCHA_CODE):
+        return True
+    return res.result == "restricted" and code == XHX_RISK_TEMPORARY
 
-    客户端只认 auth.json 里一个账号，跨账号时由 xhx_desktop._client_session 备份 → 切号 →
-    校验身份 → 用完还原；这里只负责「点按钮 + 回读确认」，到账才算成功。
+
+def _xhx_risk_outcome(res):
+    """小浣熊风控码收口：200109 退避重试（不是当天终态），200114 保持终态但说清原因。"""
+    from ..adapters.base import AdapterResult
+    from . import xhx_desktop
+
+    detail = dict(res.detail or {})
+    code = str(res.code or "")
+    risk = code if code in XHX_RISK_CODES else str(detail.get("risk_code") or "")
+    if risk not in XHX_RISK_CODES:
+        return res
+    detail["risk_code"] = risk
+    # 下一步做成结构化字段（面板 / 日报按 code 取词），同时把中文提示写进 message，日志里可读
+    extra = xhx_desktop.explain(risk)
+    detail["next_action"] = extra["next_action"]
+    detail["next_action_hint"] = extra["next_action_hint"]
+    if risk == XHX_RISK_TEMPORARY:
+        backoff = int(xhx_desktop.RISK_BACKOFF_SECONDS)
+        detail["backoff_seconds"] = backoff
+        return AdapterResult(result="cooldown", code=risk, retry_after=backoff, writes=res.writes,
+                             message=(f"{res.message}；平台说明几小时后自动解除，已按 {backoff // 3600} 小时退避"
+                                      "再试（不当成当天终态）"),
+                             detail=detail, points_after=res.points_after,
+                             session_valid=res.session_valid, streak_days=res.streak_days)
+    return AdapterResult(result="restricted", code=risk, writes=res.writes,
+                         message=f"{res.message}；平台侧解除前重试也不会变，已停止自动重试",
+                         detail=detail, points_after=res.points_after,
+                         session_valid=res.session_valid, streak_days=res.streak_days)
+
+
+def xhx_daily_points_checkin(adapter, points_before=None, *, state=None):
+    """小浣熊每日积分：客户端真实点击优先，客户端不可用/失败才发 HTTP 发放，风控码统一收口。
+
+    为什么改这个顺序（证据）：库内 2026-12-25 起的每一次到账，detail 里都是 granted=false 之后
+    由客户端「领取积分」补上的——那条 POST desktop/v1/login/points/grant 带着 X-Client-Platform:
+    desktop-windows 却并不是官方客户端发的，平台风控码 200109 的原话就是「非官方客户端访问」。
+    也就是说：它从来不发积分，只负责把账号标记出来。装了客户端就先点客户端，这条裸请求只在
+    客户端没成时兜底（不多发、也不丢当天）。
     """
     from ..adapters.base import AdapterResult
+    from . import xhx_desktop
+
+    if config.DRY_RUN or not xhx_desktop.available():
+        res = adapter.checkin()
+        if _xhx_try_client(res):
+            res = _xhx_desktop_claim(adapter, res, points_before)
+        return _xhx_risk_outcome(res)
+    # 装了客户端：先只读看今日是否已到账（GET setting_info，不发写请求）
+    state = state if isinstance(state, dict) and state else (adapter.daily_state() or {})
+    if state.get("claimed"):
+        res = adapter.checkin()                            # 已到账：只读判定拿 already 与余额
+        if _xhx_try_client(res):
+            # 状态说已领、实际仍待领取（滑块 / 待确认）：照样走客户端，别因一次只读结论就放弃
+            res = _xhx_desktop_claim(adapter, res, points_before)
+        return _xhx_risk_outcome(res)
+    outcome, info = _claim_now(adapter)
+    return xhx_claim_outcome(adapter, outcome, points_before, info=info)
+
+
+def _claim_now(adapter):
+    """在官方客户端点一次「领取积分」→ (outcome, info)。异常也收成失败结论，不打断签到主流程。"""
     from . import xhx_desktop
 
     info: dict = {}
     try:
         outcome = xhx_desktop.claim_daily_points(adapter, info=info) or {}
-    except Exception as e:                        # noqa: BLE001 - 客户端异常按失败上报，不打断签到主流程
+    except Exception as e:                        # noqa: BLE001
         outcome = {"ok": False, "code": "desktop_error", "points": 0,
                    "message": f"接管客户端出错：{type(e).__name__}: {e}"}
+    return outcome, info
+
+
+def _xhx_desktop_claim(adapter, res, points_before=None):
+    """改经官方桌面客户端点「领取积分」，并把结果并进已有结论（不补发 HTTP，调用方自己决定）。"""
+    outcome, info = _claim_now(adapter)
+    return _xhx_claim_result(adapter, res, outcome, points_before, info)
+
+
+def xhx_claim_outcome(adapter, outcome, points_before=None, *, info=None, allow_http=True):
+    """客户端领取结果 → 签到结论；客户端没成且 allow_http 时补发一次 HTTP 发放（不丢当天）。
+
+    单独抽出来是为了「小浣熊每日任务」能在同一次客户端会话里先领积分再打卡
+    （claim_and_checkin_in_one_session）：结论仍从这里出，免得一处在会话里点、另一处又冷启动一次。
+    """
+    from ..adapters.base import AdapterResult
+
+    pending = AdapterResult(result="manual", code=XHX_CAPTCHA_CODE,
+                            message="今日每日积分未到账：先经官方桌面客户端点「领取积分」")
+    first = _xhx_claim_result(adapter, pending, outcome, points_before, info or {})
+    if first.result in ("ok", "already") or not allow_http:
+        return _xhx_risk_outcome(first)
+    http = adapter.checkin()                              # 客户端没成：仍按原路补发一次
+    if http.result in ("ok", "already"):
+        return _xhx_risk_outcome(http)
+    if first.result == "failed" and str(first.code or "") not in ("manual_claim", XHX_CAPTCHA_CODE):
+        # 保留客户端那条更具体的原因（已带上 HTTP 原文），并把平台这次的风控码留住
+        detail = {**dict(first.detail or {}), "http_code": str(http.code or ""),
+                  "http_message": runlog.redact(http.message)}
+        if str(http.code or "") in XHX_RISK_CODES:
+            detail["risk_code"] = str(http.code)
+        merged = AdapterResult(result=first.result, code=first.code, message=first.message,
+                               retry_after=first.retry_after, writes=first.writes, detail=detail,
+                               points_after=http.points_after, session_valid=http.session_valid)
+        return _xhx_risk_outcome(merged)
+    return _xhx_risk_outcome(first)
+
+
+def _xhx_claim_result(adapter, res, outcome, points_before=None, info=None):
+    """把客户端「领取积分」的结果并进签到结论（HTTP 原文 + 客户端失败原因 + 到账回读）。"""
+    from ..adapters.base import AdapterResult
+    from . import xhx_desktop
+
+    info = info if info is not None else {}
+    outcome = outcome if isinstance(outcome, dict) else {}
     detail = dict(res.detail or {})
+    if str(res.code or "") in XHX_RISK_CODES:
+        # 平台那条结论是风控码：换成客户端结论后仍然要留着，后面据它决定「退避」还是「终态」
+        detail["risk_code"] = str(res.code)
     detail["desktop"] = {key: outcome.get(key) for key in ("ok", "code", "points", "message")}
+    if outcome.get("next_action"):
+        detail["next_action"] = outcome["next_action"]
+        detail["next_action_hint"] = outcome.get("next_action_hint") or ""
     # 点领取之前那次的余额基线：随当天记录落库，下一次重跑撞到 already 时靠它把到账算回来
     detail[DESKTOP_CLAIM_KEY] = {
         "at": db.now(),
