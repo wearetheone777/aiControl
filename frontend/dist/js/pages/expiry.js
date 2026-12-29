@@ -343,7 +343,8 @@ function expQuotaCards(rows) {
     const labels = r.labels.slice(0, 2).map(l => `<span class="chip" data-i18n-skip>${esc(l)}</span>`).join('');
     const more = r.labels.length > 2 ? `<span class="chip">+${r.labels.length - 2}</span>` : '';
     const src = [r.reported ? tag('accent', '平台上报') : '', r.estimated ? tag('orange', '规则估算') : ''].join('');
-    const soonLabel = r.soonestLabel ? `「${esc(r.soonestLabel)}」` : '';
+    // 积分包名是平台给的数据（不翻译，单独跳过）；外面只留界面文字，英文侧由字典换掉标签
+    const soonLabel = r.soonestLabel ? ` <span data-i18n-skip>${esc(r.soonestLabel)}</span>` : '';
     return `<div class="expq-card">
       <div class="expq-head">${avatar(r.alias, r.platform_key)}
         <div class="expq-who"><b data-i18n-skip>${esc(r.alias)}</b>

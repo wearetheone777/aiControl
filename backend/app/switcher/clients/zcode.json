@@ -30,5 +30,6 @@
   "probe": {"method": "zcode_credentials", "timeout": 10},
   "verify": {"method": "zcode_credentials", "timeout": 45},
   "verify_note": "客户端启动会重写 credentials.json（本机实测切号后 7 秒就被回写），所以校验要等客户端起来后重读；三态：verified=解出 uid 且与目标一致，file_only=只证文件是我写的且未被覆盖（解不出身份），unverified=超时或文件被改写。切号只碰 credentials/config/provider_config/telemetry-state 四个文件 + setting.json 的家族键，会话库 cli/db/db.sqlite 与 v2/tasks-index.sqlite 一律不碰",
+  "verify_note_en": "Starting the client rewrites credentials.json (measured on this machine: written back 7 seconds after a switch), so verification has to wait for the client to start and then re-read; three states: verified = uid resolved and matching the target, file_only = only proves the file is ours and was not overwritten (identity unresolved), unverified = timed out or the file was rewritten. A switch only touches the four files credentials / config / provider_config / telemetry-state plus the family keys in setting.json; the session stores cli/db/db.sqlite and v2/tasks-index.sqlite are never touched",
   "reference": "techysy/CreditDaddy src/zcodeLocal.js + zcrypto.js（AGPL-3.0，只借鉴文件清单/键名/写入顺序/409 语义这类事实，代码独立实现）"
 }

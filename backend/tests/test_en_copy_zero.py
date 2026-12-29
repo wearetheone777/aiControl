@@ -66,6 +66,17 @@ COPY_SAMPLES = {
         "；不会碰的文件：",
         "Check: 已读取登录态（usecanwe777） · 面板标记 f6e70d01f65e4efb934cc1e4d3388a85",
         "· session saved · Snapshot exists (2 个文件，保存于 2026-12-23 23:03)",
+        "Check: 已读取 credentials.json：从 project-key-location 键名读出身份（未解密）",
+        "从 project-key-location 键名读出身份（未解密）",
+        "客户端账号数据目录",
+    ],
+    # 定时作业：间隔单位「每 6 h」的「每」
+    "jobs": [
+        "每 6 h",
+    ],
+    # 积分到期卡：积分包名是数据，界面上只剩标签与日期
+    "expiry-card": [
+        "最快到期",
     ],
 }
 
@@ -86,7 +97,10 @@ DATA_PATTERNS = [
      "存库的历史通知标题：发送时的原文，属数据"),
     # 存库的运行日志行 / 作业名
     (r"^(任务|登录态体检|迁移完成|客户端账号切换)", "存库的历史运行日志正文，属数据"),
-    (r"^(每日全平台签到|午间补跑|小浣熊每日任务)", "用户自己起的历史任务名，属数据"),
+    # 用户自己起的历史任务名属数据；但**内置**的三条作业名已改成走字典英文，所以这里用负向前瞻
+    # 把它们排掉——哪天有人把内置作业名的英文删了，它们不会被这条白名单兜住，扫描会直接变红。
+    (r"^(?!(每日全平台签到|午间补跑|小浣熊每日任务)).*(任务|补跑|签到)$",
+     "用户自己起的历史任务名（内置三条走字典，不由这里兜底）"),
 ]
 
 
@@ -166,13 +180,44 @@ def test_data_whitelist_entries_are_real_and_documented():
         "每日赠送积分",
         "签到没成功：Qoder 国内版 com.qodercn.app.stable",
         "任务「每日全平台签到」定时 / 手动运行：成功7 失败3 共10",
-        "每日全平台签到",
+        "我的自定义签到",
     ]
     for pattern, reason in DATA_PATTERNS:
         assert reason and len(reason) >= 6, f"白名单 {pattern!r} 没写清理由"
     for sample in samples:
         assert any(re.search(p, sample) for p, _ in DATA_PATTERNS), (
             f"数据类样例 {sample!r} 没被任何白名单覆盖，白名单漏了（或者该改成文案）")
+
+
+SPEC_DIRS = [
+    ("backend/app/channels/specs", "note"),
+    ("backend/app/switcher/clients", "verify_note"),
+]
+
+
+def test_spec_notes_carry_an_english_pair():
+    """channels/specs 与 switcher/clients 是数据文件，中文原文留给中文界面；英文放在同名的 *_en 字段里。
+
+    口径：**不改原中文**（中文界面还在用，而且是校对过的原文），只要求「有中文就必须有英文对」，
+    且英文对里不许再出现中文，避免英文界面拿到一条没翻的说明。
+    """
+    root = Path(__file__).resolve().parents[2]
+    missing, dirty = [], []
+    for rel, field in SPEC_DIRS:
+        for path in sorted((root / rel).glob("*.json")):
+            data = json.loads(path.read_text("utf-8"))
+            zh = str(data.get(field) or "")
+            if not CJK.search(zh):
+                continue
+            en_field = field + "_en"
+            en = str(data.get(en_field) or "")
+            where = f"{rel}/{path.name}"
+            if not en:
+                missing.append(where)
+            elif CJK.search(en):
+                dirty.append(f"{where}: {en[:80]}")
+    assert not missing, f"这些说明只有中文、没有对应的英文对（note_en / verify_note_en）：{missing}"
+    assert not dirty, "这些英文说明里还有中文：\n" + "\n".join(dirty)
 
 
 def test_scanner_itself_can_go_red():

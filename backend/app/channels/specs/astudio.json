@@ -9,6 +9,7 @@
   "verified": false,
   "reference": "l-da-da/credit-board 的 auto-checkin/checkin.mjs doAStudio / collect.mjs collectAStudio / run-checkin.ps1（MIT）",
   "note": "讯飞 AS Studio（AStudio）：每日登录积分随登录发放，界面上没有签到按钮——checkin 只打开客户端并确认已登录（本次拉起记 ok，本来就在运行记 already）；余额从侧边栏底部账号菜单的「积分余额」读。2026-12-21 依据公开实现整理，未对着真实客户端核对。",
+  "note_en": "iFlytek AS Studio (AStudio): daily sign-in points are granted when you sign in and the UI has no check-in button — checkin only opens the client and confirms it is signed in (records ok when it had to launch it, already when it was already running); the balance is read from the account menu at the bottom of the sidebar. Compiled from public implementations on 2026-12-21; not checked against the real client.",
   "exe": {
     "win": [
       "%LOCALAPPDATA%\\Programs\\AStudio\\AStudio.exe"

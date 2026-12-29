@@ -21,5 +21,6 @@
   "probe": {"method": "dumate_auth", "timeout": 10},
   "verify": {"method": "dumate_auth", "timeout": 20},
   "verify_note": "只快照 auth.json 与 .cookie-key（客户端目录还含数 GB 缓存和按账号分开的 qianfan_desk_xdg 数据，不随快照复制）；切换会还原当前账号档案与 Cookie 后重启客户端",
+  "verify_note_en": "Only auth.json and .cookie-key are snapshotted (the client folder also holds gigabytes of cache and per-account qianfan_desk_xdg data, which the snapshot never copies); switching restores the current account profile and cookies, then restarts the client",
   "reference": "本机 DuMate 1.0.101 实际目录核对（2026-12-17）；Cookie 罐格式见 adapters/local.py read_dumate_auth"
 }

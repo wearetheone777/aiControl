@@ -9,6 +9,7 @@
   "verified": false,
   "reference": "l-da-da/credit-board 的 auto-checkin/checkin.mjs（doDoubao / signByPopup，MIT）；客户端安装路径参照 techysy/CreditDaddy 的 src/doubaoLocal.js（只取路径事实）与 run-checkin.ps1",
   "note": "豆包工作桌面端（Chromium 壳）：在聊天页检测「今日签到」弹窗并点「立即签到」，2.5 秒后按页面文案回读；弹窗找不到 / 回读不到时走「免费用豆包工作」任务面板的「每日签到」卡片兜底；配了 accounts 时按账号名先在左下角账号菜单切到目标账号，用完切回原账号。2026-12-21 依据公开实现整理，2026-12-24 补多账号切号与任务面板兜底；未对着真实客户端核对。",
+  "note_en": "Doubao Work desktop (Chromium shell): detects the daily check-in popup on the chat page and clicks sign in now, then reads the page text back after 2.5 seconds; when the popup or the read-back is unavailable it falls back to the daily check-in card in the free-tier task panel; when accounts are configured it first switches to the target account in the bottom-left account menu and switches back afterwards. Compiled from public implementations on 2026-12-21; multi-account switching and the task-panel fallback added on 2026-12-24; not checked against the real client.",
   "exe": {
     "win": [
       "%LOCALAPPDATA%\\Programs\\Doubao\\Doubao.exe",

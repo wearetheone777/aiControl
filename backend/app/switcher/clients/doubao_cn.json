@@ -24,5 +24,6 @@
   "probe": {"method": "doubao_cookies", "timeout": 10},
   "verify": {"method": "doubao_process", "timeout": 20},
   "verify_note": "没有切换后校验，只确认进程存活并提示用户核对；首次切换前要先向服务端确认快照的会话仍有效",
+  "verify_note_en": "No post-switch verification: only the process is confirmed alive and the user is asked to check; before the first switch the server has to confirm the snapshot's session is still valid",
   "reference": "smart-open/TraeWorkAssistant switcher/chromium.rs（MIT，2026-12 读取）"
 }

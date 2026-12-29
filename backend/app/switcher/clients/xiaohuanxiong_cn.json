@@ -31,5 +31,6 @@
     "timeout": 20
   },
   "verify_note": "登录态文件是 ~/.office-raccoon/agent/config/auth.json（access_token + office_identity）；已支持 raccoon_auth 探测：读 access_token（JWT）的 sub 作为 uid，切换后重读 auth.json 比对目标 uid",
+  "verify_note_en": "The session file is ~/.office-raccoon/agent/config/auth.json (access_token + office_identity); raccoon_auth probing is supported: it reads the sub claim of the access_token (JWT) as the uid and re-reads auth.json after switching to compare the target uid",
   "reference": "本机 商汤小浣熊 1.3.6（C:\\Program Files\\@raccoonoffice-desktop）；auth.json 格式见 adapters/local.py read_raccoon_desktop（2026-12-23）；raccoon_auth 探测见 switcher/identity.py _raccoon"
 }

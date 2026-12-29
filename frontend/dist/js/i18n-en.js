@@ -4856,6 +4856,10 @@ window.AIC_I18N_EN = {
     "config.toml 里已有其它自定义服务商：只新增 / 更新 aicontrol 这一段，其余不动": "config.toml already has other custom providers: only the aicontrol section is added or updated, everything else is left alone",
     "内置参考价：USD / 每百万 tokens，离线静态文件，未联网核对；本地覆盖写在数据目录 gateway_pricing.json（面板『用量』页保存），覆盖项优先于这里。": "Built-in reference prices: USD per million tokens, an offline static file, not verified online; local overrides live in gateway_pricing.json in the data folder (saved from the panel's Usage page) and take priority over these.",
     "今天已经抽过，跳过": "already drew today, skipped",
+    "客户端账号数据目录": "Client account data folder",
+    "每日全平台签到": "Daily all-platform check-in",
+    "午间补跑 + expires检查": "Midday catch-up + expiry check",
+    "从 project-key-location 键名读出身份（未解密）": "identity read from the project-key-location key name (not decrypted)",
     "失败根因": "Failure root causes"
   },
   "pattern": [
@@ -6938,7 +6942,9 @@ window.AIC_I18N_EN = {
     ["^skipped \\+([0-9]+)：今天已经抽过，跳过$", "skipped +$1: already drew today, skipped"],
     ["^(.+?)\\(客户端\\)$", "$1(Client)"],
     ["^Check: 已读取登录态（(.+)）$", "Check: read sign-in session ($1)"],
-    ["^Check: 已读取 (.+)$", "Check: read $1"],
+    ["^Check: 已读取 (.+)$", "Check: read $1", [1]],
+    ["^credentials\\.json：(.+)$", "credentials.json: $1", [1]],
+    ["^每 (.+)$", "Every $1", [1]],
     ["^面板标记 (.+)$", "Panel marker $1"],
     ["^Snapshot exists \\(([0-9]+) 个文件，保存于 (.+)\\)$", "Snapshot exists ($1 file(s), saved $2)"],
     ["^客户端登录记录$", "Client sign-in record"],

@@ -19,5 +19,6 @@
   "probe": {"method": "qoder_auth", "timeout": 10},
   "verify": {"method": "qoder_auth", "timeout": 20},
   "verify_note": "国际版目录名 com.qoder.app.stable（前缀 com.qoder.app*），与国内版 com.qodercn.app* 互不通用",
+  "verify_note_en": "The international folder is com.qoder.app.stable (prefix com.qoder.app*) and is not interchangeable with the domestic com.qodercn.app*",
   "reference": "smart-open/TraeWorkAssistant switcher/icube.rs（MIT，2026-12 读取）"
 }

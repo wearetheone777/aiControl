@@ -33,7 +33,7 @@ function swClientCard(c) {
       ${cold ? `<p class="hint" style="margin:10px 0 0">${swColdHint(c)}</p>` : ''}
       ${swAlignBlock(c)}
       ${swAccountRows(c, accounts)}
-      <div class="form-foot"><span class="hint">${esc(c.note || '')}</span>
+      <div class="form-foot"><span class="hint">${esc(I18N.lang === 'en' ? (c.note_en || c.note || '') : (c.note || ''))}</span>
         ${c.marker ? `<button class="btn ghost" data-act="sw-rollback" data-key="${esc(c.key)}">${Icon('refresh', 14)}回滚到上一个账号</button>` : ''}
         <button class="btn primary" data-act="sw-snapshot" data-key="${esc(c.key)}">${Icon('user', 14)}为当前账号建档</button></div>
     </div>

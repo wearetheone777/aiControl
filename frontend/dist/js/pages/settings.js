@@ -891,7 +891,7 @@ function desktopCard(caps) {
   const clients = caps.clients.length ? caps.clients.map(c => `<div class="channel">
       <div class="row-main"><b>${esc(c.name)}${c.version ? `<span class="chip mono" style="margin-left:6px">${esc(c.version)}</span>` : ''}
         ${clientState(c)}${c.verified ? '' : tag('orange', '未用真实客户端核对')}</b>
-      <small>${esc(c.note || '')}${c.exe ? ` · ${esc(c.exe)}` : ''}</small></div></div>`).join('')
+      <small>${esc(I18N.lang === 'en' ? (c.note_en || c.note || '') : (c.note || ''))}${c.exe ? ` · ${esc(c.exe)}` : ''}</small></div></div>`).join('')
     : emptyBlock('还没有可接管的客户端配置', 'link');
   const keyBox = !caps.capabilities.process_keys ? '' : `
     <div class="section-h"><span>WorkBuddy 密钥</span><span class="card-hint">客户端 5.6.2 起登录态是加密信封，导入前要先取得客户端内嵌的密钥</span></div>

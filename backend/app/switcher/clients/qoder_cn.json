@@ -19,5 +19,6 @@
   "probe": {"method": "qoder_auth", "timeout": 10},
   "verify": {"method": "qoder_auth", "timeout": 20},
   "verify_note": "解出当前登录 id 比对；每账号一个 device_profile.machine_id，随快照还原",
+  "verify_note_en": "Resolves the current sign-in id and compares it; each account has its own device_profile.machine_id, restored together with the snapshot",
   "reference": "smart-open/TraeWorkAssistant switcher/icube.rs（MIT，2026-12 读取）"
 }

@@ -120,7 +120,8 @@ def public(spec: dict) -> dict:
     exe = exe_path(spec)
     return {"key": spec["key"], "name": spec["name"], "platforms": spec.get("platforms") or [],
             "channel": spec.get("channel"), "verified": bool(spec.get("verified")),
-            "note": spec.get("note") or "", "flow": spec.get("flow") or "",
+            "note": spec.get("note") or "", "note_en": spec.get("note_en") or "",
+            "flow": spec.get("flow") or "",
             "installed": exe is not None, "exe": exe or "", "version": procs.file_version(exe) if exe else "",
             "running": running(spec), "listening": listening(spec), "port": spec.get("port")}
 

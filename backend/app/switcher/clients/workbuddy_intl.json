@@ -17,5 +17,6 @@
   "verify": {"method": "workbuddy_snapshot", "timeout": 30},
   "refresh": "workbuddy_refresh",
   "verify_note": "国际版客户端的 auth 文件布局是另一种变体，本机未实测；路径以覆盖配置校准",
+  "verify_note_en": "The international client uses a different auth file layout; unverified on this machine, calibrate the paths with an override config",
   "reference": "smart-open/TraeWorkAssistant switcher/authfile.rs（MIT，2026-12 读取）"
 }

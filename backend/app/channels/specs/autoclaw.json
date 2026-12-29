@@ -10,6 +10,7 @@
   "read_only": true,
   "reference": "l-da-da/credit-board 的 auto-checkin/collect.mjs collectAutoClaw（MIT）；客户端安装路径参照 techysy/CreditDaddy 的 src/autoclawLocal.js（只取路径事实）",
   "note": "智谱 AutoClaw 桌面端（Electron 壳）：只读余额、不参与签到——点右上角积分数字，弹层里读「总积分」（带「万」的按 10000 换算）。checkin 如实回 unsupported。2026-12-21 依据公开实现整理，未对着真实客户端核对。",
+  "note_en": "Zhipu AutoClaw desktop (Electron shell): read-only balance, no check-in — click the points number in the top-right corner and read the total points in the popup (values that carry a ten-thousand unit are multiplied by 10000). checkin reports unsupported as-is. Compiled from public implementations on 2026-12-21; not checked against the real client.",
   "exe": {
     "win": [
       "%LOCALAPPDATA%\\Programs\\AutoClaw2\\AutoClaw2.exe",

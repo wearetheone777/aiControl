@@ -8,6 +8,7 @@
   "verified": false,
   "reference": "l-da-da/credit-board 的 auto-checkin/checkin.mjs（2026-11-15 读取，MIT）；接管流程参照 BorisSun0424-boop/zaoba 的 clientApp.js",
   "note": "调客户端自己的签到接口 window.wb.account.checkinStatus() / checkin()（侧边栏「立即领取」背后是同一个调用）。签到卡片只是底部活动轮播里的一张，靠点界面很不稳，所以不走点击。2026-12-13 在本机 WorkBuddy 5.12.3 上只读实测过：接管后 checkinStatus() 可用，读到今日已签、连签天数与积分；checkin() 当天已签、没有发过写请求，仍未实测",
+  "note_en": "Calls the client's own check-in interface window.wb.account.checkinStatus() / checkin() (the same call behind the claim button in the sidebar). The check-in card is just one slide of the activity carousel at the bottom, so clicking the UI is unreliable and is not used. Verified read-only on 2026-12-13 against the local WorkBuddy 5.12.3: after takeover checkinStatus() works and returns today's check-in state, the streak length and the points; checkin() on a day already checked in sent no write request and is still unverified.",
   "exe": {
     "win": ["%LOCALAPPDATA%\\Programs\\WorkBuddy\\WorkBuddy.exe", "%LOCALAPPDATA%\\Programs\\WorkBuddyAI\\WorkBuddyAI.exe"],
     "mac": ["/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"],

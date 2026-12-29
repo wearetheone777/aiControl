@@ -209,6 +209,8 @@ BACKEND_ORIGIN = {
     "config.toml 里已有其它自定义服务商：只新增 / 更新 aicontrol 这一段，其余不动": "services/client_config.py",
     "内置参考价：USD / 每百万 tokens，离线静态文件，未联网核对；本地覆盖写在数据目录 gateway_pricing.json（面板『用量』页保存），覆盖项优先于这里。": "gateway/pricing.json",
     "今天已经抽过，跳过": "services/checkin_service.py",
+    "客户端账号数据目录": "switcher/auto.py",
+    "从 project-key-location 键名读出身份（未解密）": "switcher/identity.py",
     "account_id 必须是整数": "api/accounts.py",
     "items 必须是 1–50 项的数组": "api/accounts.py",
     "条目格式不正确": "api/accounts.py",

@@ -21,5 +21,6 @@
   "probe": {"method": "trae_storage", "timeout": 10},
   "verify": {"method": "trae_uid_log", "timeout": 20},
   "verify_note": "20 秒内读 dynamicConfig.log 里的 uid 比对；国际版路径未在本机实测，装到机器后以覆盖配置校准",
+  "verify_note_en": "Reads the uid from dynamicConfig.log within 20 seconds and compares it; the international paths are unverified on this machine, calibrate them with an override config after installing",
   "reference": "smart-open/TraeWorkAssistant switcher/icube.rs（MIT，2026-12 读取）"
 }

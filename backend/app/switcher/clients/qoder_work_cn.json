@@ -19,5 +19,6 @@
   "probe": {"method": "qoder_work_cookies", "timeout": 10},
   "verify": {"method": "qoder_work_cookies", "timeout": 20},
   "verify_note": "根级 Chromium 会话，与 IDE 两套独立登录态；Cookies 缺失仅告警",
+  "verify_note_en": "Root-level Chromium session, a separate sign-in from the IDE; missing cookies only raise a warning",
   "reference": "smart-open/TraeWorkAssistant switcher/electron_root.rs（MIT，2026-12 读取）"
 }

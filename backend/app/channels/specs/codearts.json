@@ -7,6 +7,7 @@
   "verified": false,
   "reference": "l-da-da/credit-board 的 auto-checkin/checkin.mjs 的 doCodeArts（2026-11-15 读取，MIT）",
   "note": "点界面：左下角头像 →「活动福利」→ 第一项「每日签到领100积分」的「每日领取」；签过的条目会移进「已完成与已隐藏的活动」并显示「今日已领」。选择器和文案取自公开实现，没有对着真实客户端核对过。",
+  "note_en": "Click path: avatar in the bottom-left → the benefits entries → the daily claim button on the first \"100 points daily check-in\" item; claimed items move into the finished and hidden list and show as already claimed today. Selectors and wording come from public implementations and have not been checked against the real client.",
   "exe": {
     "win": ["%LOCALAPPDATA%\\Programs\\CodeArts\\CodeArts.exe", "%ProgramFiles%\\CodeArts\\CodeArts.exe"],
     "mac": ["/Applications/CodeArts.app/Contents/MacOS/CodeArts"],

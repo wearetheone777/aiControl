@@ -16,5 +16,6 @@
   "probe": {"method": "codebuddy_vscdb", "timeout": 10},
   "verify": {"method": "codebuddy_vscdb", "timeout": 20},
   "verify_note": "登录真源在客户端加密 vscdb，与国内版是两套独立安装、登录态互不通用",
+  "verify_note_en": "The sign-in source of truth is the client's encrypted vscdb; the international edition is a separate install and its session is not shared with the domestic one",
   "reference": "smart-open/TraeWorkAssistant switcher/icube.rs（MIT，2026-12 读取）"
 }
