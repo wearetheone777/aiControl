@@ -241,26 +241,56 @@ function credAlertRelativeText(item) {
   return codeOf(rel) ? credAlertText(codeOf(rel), rel.params) : credAlertText('relative.unknown');
 }
 
+// 一键处理（2026-12-29）：每一行给「主按钮 + 次按钮」，动作与落点都由后端按 kind 给
+// （映射只在 services/alert_actions.ACTION_PLANS 一处，面板不自己猜该做什么）。
+// 按钮点下去只做两件事：把这次动作登记到后端（并只读重查），然后把用户送到对应入口——
+// 不重登、不改凭据、不签到、不跑演练；那些写操作仍由用户本人或页内的显式按钮完成。
+function credAlertActionBtn(item, node, ghost) {
+  if (!node || !node.action) return '';
+  const route = node.route || {};
+  const text = credAlertText(node.label || ('cred_alert_act_' + node.action));
+  return `<button class="btn sm${ghost ? ' ghost' : ''}" type="button" data-act="cred-alert-act"
+        data-id="${esc(String(item.id || ''))}" data-action="${esc(node.action)}"
+        data-page="${esc(route.page || '')}" data-go="${esc(route.act || '')}"
+        data-account-id="${esc(String(route.account_id || ''))}">${esc(text)}</button>`;
+}
+
+// 「上次尝试」：解决了的那条已经归档，所以这里只会出现「还没解决」的尝试记录；
+// 让下一次点开的人看见「试过什么、什么时候、结果如何」，不用从头猜。
+function credAlertAttemptText(item) {
+  const attempt = (item || {}).attempt;
+  if (!attempt || !attempt.at) return '';
+  return credAlertText('cred_alert_attempt_line', {
+    at: String(attempt.at).replace('T', ' ').slice(0, 16),
+    action: attempt.label ? credAlertText(attempt.label) : '',
+    result: credAlertText('cred_alert_attempt_' + (attempt.result || 'unknown')),
+  });
+}
+
 function credAlertRowHtml(item) {
   const id = esc(String(item.id || ''));
   const accountId = esc(String(item.account_id || ''));
   const cls = CRED_ALERT_KIND_TAG[item.kind] || 'warn';
-  // 系统级告警（备份演练结论）：没有到期时间，也不给「去处理」（没有账号详情可跳）
+  // 系统级告警（备份演练结论）：没有到期时间，也不显示「还剩多久」
   const system = !!CRED_ALERT_SYSTEM_KINDS[item.kind];
   const rel = system ? '' : credAlertRelativeText(item);
   const tail = rel ? ` · <span data-role="cred-alert-relative">${esc(rel)}</span>` : '';
-  const action = system
-    ? ''
-    : `<button class="btn sm" type="button" data-act="detail" data-id="${accountId}">${esc(credAlertText('cred_alert_btn_detail'))}</button>`;
-  return `<div class="row cred-alert-row" data-role="cred-alert-row" data-id="${id}">
+  const attempt = credAlertAttemptText(item);
+  // 老接口（没有 actions）时退回改动前的单个「去处理」：面板升级不该让行变成没有出口
+  const plan = item.actions || null;
+  const actions = plan
+    ? credAlertActionBtn(item, plan.primary, false) + credAlertActionBtn(item, plan.secondary, true)
+    : (system ? '' : `<button class="btn sm" type="button" data-act="detail" data-id="${accountId}">${esc(credAlertText('cred_alert_btn_detail'))}</button>`);
+  return `<div class="row cred-alert-row" data-role="cred-alert-row" data-id="${id}" data-kind="${esc(item.kind || '')}">
       <span class="cred-alert-acct">${avatar(item.alias, String(item.account_id))}
         <b data-i18n-skip title="${esc(item.alias)}">${esc(item.alias)}</b></span>
       <div class="row-main">
         <small><span class="tag ${esc(cls)}">${esc(credAlertKindText(item))}</span>
           <span data-role="cred-alert-reason">${esc(credAlertReasonText(item))}</span>${tail}</small>
+        ${attempt ? `<small class="cred-alert-attempt" data-role="cred-alert-attempt">${esc(attempt)}</small>` : ''}
       </div>
       <span class="cred-alert-acts">
-        ${action}
+        ${actions}
         <button class="btn sm ghost" type="button" data-act="cred-alert-read" data-id="${id}">${esc(credAlertText('cred_alert_btn_read'))}</button>
       </span>
     </div>`;
@@ -356,6 +386,73 @@ async function credAlertReadOne(el) {
     toast(credAlertText('cred_alert_read_failed', { reason: (err && err.message) || '' }), 'err');
     throw err;
   }
+}
+
+// ---------------------------------------------------------------- 一键处理（2026-12-29）
+// 一条告警点下去的顺序：① 登记这次动作（后端只读重查，解决就归档）② 把人送到该类型的入口。
+// 落点（页面 / 页内动作 / 账号）全部由后端给，面板只解释，不自己判断「该做什么」——
+// 映射只写一处，英文界面与中文界面走的也是同一份。
+function credAlertRoute(el) {
+  const d = (el && el.dataset) || {};
+  const route = { page: String(d.page || '') };
+  if (d.go) route.act = String(d.go);
+  if (d.accountId) route.account_id = Number(d.accountId);
+  return route;
+}
+
+// 送到入口：账号类落点直接开详情 / 凭据编辑器，演练详情直接开弹窗；其余就是切到那个页面，
+// 页内的按钮才是真正的写入口（重跑演练、重跑签到都由用户点）。
+async function credAlertGo(route) {
+  const r = route || {};
+  const page = String(r.page || '');
+  const here = (typeof current === 'string') ? current : '';
+  if (page && page !== here && typeof render === 'function') await render(page);
+  const id = Number(r.account_id || 0);
+  if (r.act === 'detail' && id && typeof openAccountDetail === 'function') return openAccountDetail(id);
+  if (r.act === 'credential' && id && typeof openCredentialEditor === 'function') return openCredentialEditor(id);
+  if (r.act === 'drill_detail' && typeof showJobsDrillDetail === 'function') return showJobsDrillDetail();
+  return page;
+}
+
+// 行内就地改写「上次尝试」：已解决的那条整行收掉，没解决的把本次结果写上去（不整页重绘）
+function credAlertAttemptInto(row, attempt) {
+  if (!row || !attempt || !attempt.at) return;
+  let line = row.querySelector('[data-role="cred-alert-attempt"]');
+  if (!line) {
+    const main = row.querySelector('.row-main');
+    if (!main) return;
+    line = document.createElement('small');
+    line.className = 'cred-alert-attempt';
+    line.setAttribute('data-role', 'cred-alert-attempt');
+    main.appendChild(line);
+  }
+  line.textContent = credAlertAttemptText({ attempt });
+}
+
+async function credAlertAct(el) {
+  const row = (el && el.closest) ? el.closest('[data-role="cred-alert-row"]') : null;
+  const id = Number((el && el.dataset && el.dataset.id) || (row && row.dataset.id) || 0);
+  const action = String((el && el.dataset && el.dataset.action) || '');
+  const route = credAlertRoute(el);
+  let out = null;
+  try {
+    out = await API.credAlertAct({ id, action });
+  } catch (err) {
+    toast(credAlertText('cred_alert_act_failed', { reason: (err && err.message) || '' }), 'err');
+    return null;
+  }
+  const at = String((out && out.attempt && out.attempt.at) || '').replace('T', ' ').slice(0, 16);
+  if (out && out.resolved) {
+    const root = (row && row.closest) ? row.closest('[data-role="dash-cred-alerts"]') : null;
+    if (row && typeof row.remove === 'function') row.remove();
+    credAlertSyncBadge(root || document.querySelector('[data-role="dash-cred-alerts"]'));
+    toast(credAlertText('cred_alert_act_resolved', { at }), 'ok');
+  } else {
+    credAlertAttemptInto(row, out && out.attempt);
+    toast(credAlertText('cred_alert_act_unresolved', { at }), 'ok');
+  }
+  await credAlertGo(route);
+  return out;
 }
 
 async function pageDashboard() {

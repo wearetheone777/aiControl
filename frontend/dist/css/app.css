@@ -1059,6 +1059,8 @@ button.cr-mix-leg:hover{border-color:var(--line-2);background:var(--surface-2)}
 .cred-alert-acts{display:inline-flex;gap:6px;justify-content:flex-end}
 .cred-alert-row .row-main small .tag{margin-right:6px}
 .cred-alert-row .tag{margin-right:6px}
+/* 一键处理（2026-12-29）：「上次尝试」单独一行小字，压不住上面那条可能很长的原因 */
+.cred-alert-attempt{display:block;margin-top:3px;font-size:11.5px;color:var(--text-3)}
 .cred-alerts-foot{display:flex;justify-content:flex-end;padding-top:10px}
 @media (max-width:700px){.cred-alerts-head,.cred-alerts-list .row.cred-alert-row{grid-template-columns:minmax(0,1fr) auto}
   .cred-alerts-head span:nth-child(2){display:none}

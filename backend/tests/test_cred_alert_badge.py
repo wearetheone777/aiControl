@@ -188,10 +188,14 @@ def test_response_carries_no_credentials(client):
     # 展示字段该有的一个不少
     # 2026-12-29 起原因与剩余时间是多带两份字段：结构化 {code, params} 给英文侧渲染，
     # 中文原文（reason_text / relative_text）与补充说明（reason_detail）各一份
+    # 2026-12-29 起又多了两份（告警条目一键处理）：actions（这个类型该给的主 / 次动作与落点，映射在
+    # services/alert_actions.ACTION_PLANS）与 attempt（上次尝试的动作 / 时间 / 结论 / 原因）。
+    # 两者都只放动作码与结论句，不含任何凭据；上面的禁用字段清单与下面的「字段一个不少」口径不变。
     assert set(body["items"][0]) == {"id", "account_id", "alias", "platform", "kind", "kind_label",
                                      "reason", "reason_text", "reason_detail", "expire_at", "expires_in_hours",
                                      "relative", "relative_text", "event_date",
-                                     "action", "action_label", "seen_at", "read_at"}
+                                     "action", "action_label", "seen_at", "read_at", "actions", "attempt"}
+    assert set(body["items"][0]["actions"]) == {"primary", "secondary"}
 
 
 # ====================================================== ④ 无未读时首页不出告警条（node 跑真页面）

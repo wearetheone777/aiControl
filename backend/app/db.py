@@ -316,7 +316,15 @@ CREATE TABLE IF NOT EXISTS cred_alerts (
     action_label TEXT NOT NULL DEFAULT '',
     seen_at DATETIME,
     read_at DATETIME,
-    updated_at DATETIME
+    updated_at DATETIME,
+    -- 告警条目一键处理（2026-12-29）：上次尝试的动作 / 时间 / 结论 / 没解决时的原因，以及累计尝试次数。
+    -- 与 reason* 分开：那几列说「这条告警是什么」，这五列说「人试过什么、结果如何」。
+    -- 老库由 migrate() 自动补列，历史行为空串 / 0（等价于「还没试过」）。
+    last_attempt_at DATETIME,
+    last_attempt_action TEXT NOT NULL DEFAULT '',
+    last_attempt_result TEXT NOT NULL DEFAULT '',
+    last_attempt_note TEXT NOT NULL DEFAULT '',
+    attempt_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_cred_alerts_key ON cred_alerts(owner_id, account_id, kind, event_date);
 CREATE INDEX IF NOT EXISTS ix_cred_alerts_read ON cred_alerts(read_at);
@@ -713,6 +721,13 @@ _MIGRATIONS = (
     ("cred_alerts", "reason_code", "TEXT NOT NULL DEFAULT ''"),
     ("cred_alerts", "reason_params", "TEXT NOT NULL DEFAULT ''"),
     ("cred_alerts", "reason_detail", "TEXT NOT NULL DEFAULT ''"),
+    # 告警条目一键处理（2026-12-29）：上次尝试的动作 / 时间 / 结论 / 原因与次数。老库自动补列，
+    # 历史行按空串 / 0（面板显示「还没试过」，行为与改动前一致）。
+    ("cred_alerts", "last_attempt_at", "DATETIME"),
+    ("cred_alerts", "last_attempt_action", "TEXT NOT NULL DEFAULT ''"),
+    ("cred_alerts", "last_attempt_result", "TEXT NOT NULL DEFAULT ''"),
+    ("cred_alerts", "last_attempt_note", "TEXT NOT NULL DEFAULT ''"),
+    ("cred_alerts", "attempt_count", "INTEGER NOT NULL DEFAULT 0"),
     ("gateway_keys", "models", "TEXT NOT NULL DEFAULT '[]'"),
     ("gateway_keys", "pool_scope", "TEXT NOT NULL DEFAULT '[]'"),
     ("gateway_keys", "expires_at", "TEXT"),

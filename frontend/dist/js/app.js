@@ -373,6 +373,9 @@ const ACT = {
   // 首页凭据告警条（2026-12-29）：点开即把这批未读标成已读；单行「已读」只点掉那一条；
   // 「全部标为已读」清完就把整块收掉。角标就地更新，不整页重绘（展开的清单不该自己跳没了）。
   'cred-alert-open': el => credAlertMarkAllRead(el, false),
+  // 告警一键处理（2026-12-29）：主 / 次按钮把人送到该类型的入口（重登向导 / 凭据编辑器 / 签到页 / 作业页），
+  // 同时把「试过什么」记到后端并只读重查；已解决的那条当场收掉。写操作仍由用户或页内显式按钮完成。
+  'cred-alert-act': el => withLoading(el, () => credAlertAct(el)),
   'cred-alert-read': el => withLoading(el, () => credAlertReadOne(el)),
   'cred-alerts-read-all': el => withLoading(el, () => credAlertMarkAllRead(el, true)),
   // 账号健康：切排序（带 sort 重新取，排序只由后端算一份）/ 刷新 / 点行去账号详情

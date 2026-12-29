@@ -591,6 +591,25 @@
     cred_alert_btn_read: { zh: '已读', en: 'Read' },
     cred_alert_marked_read: { zh: '已标为已读', en: 'Marked as read' },
     cred_alert_read_failed: { zh: '标记已读失败：{reason}', en: 'Failed to mark alerts as read: {reason}' },
+    // 一键处理（2026-12-29）：每条告警的「主按钮 + 次按钮」。动作码由后端给（services/alert_actions），
+    // 这里只管文案——中文是面板上的原文，英文与之同义，未知动作码走 ALERT_FALLBACK 不漏中文。
+    cred_alert_act_relogin: { zh: '重新登录', en: 'Sign in again' },
+    cred_alert_act_browser_reimport: { zh: '从浏览器重导', en: 'Import from browser' },
+    cred_alert_act_renew_now: { zh: '立即续期尝试', en: 'Try renewing now' },
+    cred_alert_act_renew_log: { zh: '查看续期记录', en: 'See renewal history' },
+    cred_alert_act_drill_rerun: { zh: '重跑演练', en: 'Run the drill again' },
+    cred_alert_act_drill_detail: { zh: '查看演练详情', en: 'See drill details' },
+    cred_alert_act_fail_samples: { zh: '看失败样本', en: 'See failure samples' },
+    cred_alert_act_rerun_checkin: { zh: '重跑该账号签到', en: "Re-run this account's check-in" },
+    cred_alert_act_detail: { zh: '查看详情', en: 'See details' },
+    // 动作之后的结果：已解决的那条当场归档；没解决的把这次尝试写在行里（谁、什么时候、结果）
+    cred_alert_attempt_line: { zh: '上次尝试 {at} · {action} · {result}', en: 'Last attempt {at} · {action} · {result}' },
+    cred_alert_attempt_resolved: { zh: '已解决', en: 'resolved' },
+    cred_alert_attempt_unresolved: { zh: '仍未解决', en: 'still unresolved' },
+    cred_alert_attempt_unknown: { zh: '结果未知', en: 'result unknown' },
+    cred_alert_act_resolved: { zh: '已解决，这条告警已归档（{at}）', en: 'Resolved — this alert has been archived ({at})' },
+    cred_alert_act_unresolved: { zh: '仍未解决，已记下这次尝试（{at}）', en: 'Still unresolved — this attempt was recorded ({at})' },
+    cred_alert_act_failed: { zh: '处理动作失败：{reason}', en: 'Failed to record the action: {reason}' },
     // 展开列表的列名
     cred_alerts_head_account: { zh: '账号', en: 'Account' },
     cred_alerts_head_reason: { zh: '类型与原因', en: 'Type and reason' },

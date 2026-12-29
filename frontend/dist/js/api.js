@@ -205,6 +205,9 @@ const API = {
   // 后端按 (账号, 事件类型, 日期) 去重落库，点掉才清；read 传 {all:true} 或 {ids:[..]}
   credAlerts: () => API.get('/api/credential-alerts'),
   credAlertsRead: body => API.post('/api/credential-alerts/read', body),
+  // 告警一键处理（2026-12-29）：登记本次动作 + 后端只读重查。已解决 → 该条归档；没解决 → 保留并写回结果。
+  // 只做这两件事：不重登、不改凭据、不签到、不跑演练——落点由后端给的 route 交给面板导航。
+  credAlertAct: body => API.post('/api/credential-alerts/act', body),
   // 一键体检报告（只读聚合）：六类现状 + 与命令行同一份 Markdown，days=1..30（面板给 7 / 14 / 30）
   healthReport: (params = {}) => API.get('/api/health/report' + csvQuery(params)),
   // 一键诊断（只读）：与 python -m app.tools.doctor 同一份结论——markdown 是 CLI 打印的那份文本，
