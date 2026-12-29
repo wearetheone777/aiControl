@@ -326,9 +326,29 @@ def test_preview_and_patrol_agree_on_the_advice_text(tmp_path):
 
 
 # ---------------------------------------------------------------- 接口
+class _FrozenNow(datetime):
+    """只把 provider_dryrun 里的 datetime.now() 钉在 NOW 上（子类保留 strptime 等类方法）。"""
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW if tz is None else NOW.replace(tzinfo=tz)
+
+
 @pytest.fixture()
-def live(tmp_path):
+def live(tmp_path, monkeypatch):
+    """接口用例的现场：合成目录 + **钉住时钟**。
+
+    为什么必须钉：接口 GET /api/switcher/zcode/provider-dryrun 不传 now，preview() 就取
+    datetime.now() 去量「这条 billing/balance 日志还在不在 48 小时采信窗口内」
+    （zcode_provider_check.DEFAULT_MAX_AGE_HOURS = 48）。而本文件的现场是按固定的 NOW
+    （2026-12-28 04:30，日志行在 03:30）合成的。两者一混，用例就带上了保质期：不钉时钟时，
+    真实时间一过「日志行时间 + 48h」它就从 misaligned 掉成 billing_log_stale，
+    在没有任何代码改动的情况下自己变红（0b1c6f9 当天是绿的，两天后就红了）。
+    这里只替换 provider_dryrun 模块名字空间里的 datetime，不碰系统时间、不联网、
+    不影响其余用 now=NOW 显式传参的纯函数用例。
+    """
     DATA.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(provider_dryrun, "datetime", _FrozenNow)
     return _live(tmp_path)
 
 

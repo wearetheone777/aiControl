@@ -11,6 +11,7 @@ import struct
 import sys
 import threading
 import time
+from pathlib import Path
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
@@ -770,6 +771,12 @@ def auth_dir(tmp_path, token_field):
 
 def use_tmp_local_dirs(monkeypatch, tmp_path):
     monkeypatch.setattr(local, "_env_dir", lambda name, *tail: tmp_path)
+    # 5.13 起 WorkBuddy 的登录态还会放在 ~/.workbuddy/auth（国内版）与 ~/.workbuddy-ai/auth（国际版），
+    # 这两处走 Path.home() 而不是 _env_dir（见 local._WB_HOME_AUTH_DIRS）。只把 _env_dir 指到 tmp_path
+    # 是不够的：用例会顺手扫到**本机真实客户端**的登录态，条数就随这台机器装没装客户端而变——
+    # 2026-12-30 05:35 本机 WorkBuddy 国际版刚刷新 ~/.workbuddy-ai/auth/workbuddy-desktop-ai.info，
+    # 这条就凭空多出 1 项变成假红（同一份代码几小时前还是绿的）。家目录一起指到 tmp_path 才是真隔离。
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
 
 def no_key(monkeypatch, tmp_path):

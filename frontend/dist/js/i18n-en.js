@@ -9,6 +9,16 @@
 // 注意：这个字典是 JSON 字面量，大括号里面不能写注释（test_i18n.py 会 json.loads）。
 window.AIC_I18N_EN = {
   "exact": {
+    "凭据未到期": "The credential has not expired",
+    "凭据有效期未标明（无法推断到期时刻），当前无失效记录": "The expiry is not stated (no expiry time can be inferred) and there are no failure records",
+    "凭据在有效期内（可自动续期；access 到期可自动换新）": "The credential is valid (it renews automatically: the access token is rotated when it expires)",
+    "账号未设置凭据，需要重新登录或导入凭据": "No credential is set for this account — sign in again or import one",
+    "凭据无法解析（格式损坏），需要重新登录或更新凭据": "The credential cannot be parsed (damaged format) — sign in again or update it",
+    "登录态已被服务端吊销（终态，不会自动重试）": "The platform revoked this session (terminal; it will not retry automatically)",
+    "账号当前已被标记为登录失效（expired）": "This account is marked as signed out (expired)",
+    "续期令牌本身已过期，无法自动换新，必须人工重新登录": "The refresh token itself has expired, so it cannot be renewed automatically — you must sign in again",
+    "accessToken 已过期，但 refreshToken 仍在有效期内，自动续期即可恢复": "The access token has expired but the refresh token is still valid — automatic renewal restores it",
+    "登录凭据已过期（该类型不支持 aiControl 自动续期），需要重新登录或更新凭据": "This credential has expired and its type cannot be renewed automatically by aiControl — sign in again or update it",
     "签到同根因连续失败": "Repeated check-in failures (same root cause)",
     "凭据健康周报生成失败": "Credential health weekly report failed",
     "重新跑": "Rerun",
@@ -4888,6 +4898,46 @@ window.AIC_I18N_EN = {
     "「设备授权」：浏览器打开 MiniMax 授权页，确认面板给出的设备码即完成授权；拿到的是 aiControl 自己的令牌，之后由本程序单飞续期，不碰客户端登录态。根因（2026-12-27 21:59）：MiniMax 客户端切到了 157 号，从客户端导入的凭据不再代表 150 号——去客户端重新登录修不好这个账号，要在这里重做一次设备授权。": "“Device authorization”: the browser opens the MiniMax authorization page and confirming the device code completes it; the result is aiControl’s own token, renewed by this program alone, never touching the client’s session. Root cause (2026-12-27 21:59): the MiniMax client switched to account 157, so the credential imported from the client no longer represents account 150 — signing in again in the client does not fix this account; run the device authorization here instead."
   },
   "pattern": [
+    [
+      "^客户端 auth 文件里的令牌已过期 ([\\d.]+) 小时：客户端下次启动会自动续期；若客户端已退出登录，需本人重登$",
+      "The token in the client auth file expired $1 h ago; the client renews it on next start, and if the client is signed out you must sign in again yourself"
+    ],
+    [
+      "^库内上次同步值显示令牌已过期 ([\\d.]+) 小时（读不到客户端 auth 文件，可能只是陈年快照；先确认客户端已登录，再点「测试连接」同步）$",
+      "The last synced value shows the token expired $1 h ago (the client auth file can't be read, so this may be an old snapshot; confirm the client is signed in, then click Test connection to sync)"
+    ],
+    [
+      "^库内上次同步值显示令牌已过期 ([\\d.]+) 小时（客户端文件里没有可读的到期时间；先确认客户端已登录，再点「测试连接」同步）$",
+      "The last synced value shows the token expired $1 h ago (the client file has no readable expiry; confirm the client is signed in, then click Test connection to sync)"
+    ],
+    [
+      "^最近 ([\\d.]+) 小时内签到返回登录失效（HTTP (\\d+)），之后未更新凭据$",
+      "A check-in within the last $1 h returned signed-out (HTTP $2) and the credential has not been updated since"
+    ],
+    [
+      "^accessToken 将在 ([\\d.]+) 小时阈值内到期（剩约 ([\\d.]+) 小时），可自动续期换新$",
+      "The access token expires within the $1 h threshold (about $2 h left) and can be renewed automatically"
+    ],
+    [
+      "^续期令牌将在 ([\\d.]+) 小时阈值内到期，建议提前续期$",
+      "The refresh token expires within the $1 h threshold — renew it in advance"
+    ],
+    [
+      "^凭据已满 15 天（([\\d.]+) 天）未换，建议提前续期保持 refreshToken 新鲜$",
+      "The credential has been in place for 15 days ($1 days) without rotation — renew it in advance to keep the refresh token fresh"
+    ],
+    [
+      "^登录凭据将在 ([\\d.]+) 小时后过期（不支持自动续期），请提前处理$",
+      "This credential expires in about $1 h and cannot be renewed automatically — handle it in advance"
+    ],
+    [
+      "^连续 (\\d+) 天没有一次成功鉴权（从来没有成功过），令牌本地仍在有效期，疑似已被服务端吊销；请点「测试连接」确认$",
+      "No successful authentication for $1 days and never any on record; the token still looks valid locally, so the platform may have revoked it — click “Test connection” to confirm"
+    ],
+    [
+      "^连续 (\\d+) 天没有一次成功鉴权（最后一次成功 (.+)），令牌本地仍在有效期，疑似已被服务端吊销；请点「测试连接」确认$",
+      "No successful authentication for $1 days (the last success was $2); the token still looks valid locally, so the platform may have revoked it — click “Test connection” to confirm"
+    ],
     ["^千问办公 QwenWork \\(1\\)$", "QwenWork (1)"],
     ["^千问办公 QwenWork \\(2\\)$", "QwenWork (2)"],
     ["^千问办公 QwenWork \\(3\\)$", "QwenWork (3)"],

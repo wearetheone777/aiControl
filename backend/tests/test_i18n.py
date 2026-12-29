@@ -56,6 +56,18 @@ BACKEND_ORIGIN = {
         "没有启用的签到任务": "services/report_text.py",
     "告警和日报现在只留在面板里，发不出去": "services/report_text.py",
     "任务正在运行，等上一次跑完再试": "api/tasks.py",
+    # 账号详情「凭据续期」卡片的原因整句（2026-12-30）：中文只在 services/credential_watch.py 里拼，
+    # 英文由 i18n-en.js 的 exact 词条给；卡片那行 `<p class="hint">{reason}</p>` 走 DOM 层 t() 翻译
+    "凭据未到期": "services/credential_watch.py",
+    "凭据有效期未标明（无法推断到期时刻），当前无失效记录": "services/credential_watch.py",
+    "凭据在有效期内（可自动续期；access 到期可自动换新）": "services/credential_watch.py",
+    "账号未设置凭据，需要重新登录或导入凭据": "services/credential_watch.py",
+    "凭据无法解析（格式损坏），需要重新登录或更新凭据": "services/credential_watch.py",
+    "登录态已被服务端吊销（终态，不会自动重试）": "services/credential_watch.py",
+    "账号当前已被标记为登录失效（expired）": "services/credential_watch.py",
+    "续期令牌本身已过期，无法自动换新，必须人工重新登录": "services/credential_watch.py",
+    "accessToken 已过期，但 refreshToken 仍在有效期内，自动续期即可恢复": "services/credential_watch.py",
+    "登录凭据已过期（该类型不支持 aiControl 自动续期），需要重新登录或更新凭据": "services/credential_watch.py",
     # 凭据告警台账的系统级类型标签（2026-12-29 新增「签到同根因连续失败」）：中文标签在 KIND_LABELS 里
     "签到同根因连续失败": "services/cred_alert_center.py",
     # 同一张 KIND_LABELS 里的周报失败标签（dev 周报批次加入）：中文只在后端，英文由 i18n-en 提供
