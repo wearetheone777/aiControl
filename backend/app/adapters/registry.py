@@ -9,6 +9,9 @@
   editions  客户端 × 版本：各版本是否有每日活动（国内版 / 国际版的接口和令牌互不通用）
   fields    添加账号时要填的凭据字段，前端据此渲染表单
   local_import  能否从本机已登录的客户端直接导入登录态
+  alias_identity  授权成功后要不要把平台给的账号标识挂到别名后面（<别名> · <标识>）。
+                  默认不开：别名是用户自己起的，别人的平台不擅自改；MiniMax 开是因为同一台机器
+                  上常驻多个号（150 / 157），别名不带标识就分不清谁是谁
   validity  该平台积分的时效规则（平台不报过期日时用来估算）：
               daily 当日窗口 / rolling 每笔 N 天 / month_end 月底清零
 
@@ -285,6 +288,9 @@ PLATFORMS: dict[str, dict] = {
         "name": "MiniMax", "verified": True, "tier": "A", "channel": "http", "editions": _BOTH,
         "note": "MiniMax Code 每日签到 + 积分余额（会员摘要给总额 / 购买与签到赠送拆分，credit/details 给逐包剩余与到期日）；"
                 "登录态走 aiControl 自己的设备授权（client mcode-public + PKCE），不读也不改 MiniMax Code 客户端的登录态",
+        # 别名挂上平台给的账号标识（150minimax / 157minimaxcode…）：同一个平台常有多个号在库里，
+        # 别名不带标识就分不清谁是谁。标识只来自平台返回，取不到就不挂（不编造）。
+        "alias_identity": True,
         # 旧「从本机客户端导入」通道保留为兜底，默认关：它和客户端共用同一枚一次性 refreshToken
         "local_import": False,
         "local_import_opt_in": True,
@@ -292,8 +298,7 @@ PLATFORMS: dict[str, dict] = {
                                 "把对方踢下线（2026-12-22 已真实发生）",
         "validity": {"kind": "rolling", "days": 30, "note": "每笔积分 30 天内有效"},
         "login": {"kind": "device", "editions": True,
-                  "hint": "打开 MiniMax 授权页，确认面板给出的设备码即完成授权；拿到的是 aiControl 自己的令牌，"
-                          "之后由本程序单飞续期，不碰客户端登录态。"},
+                  "hint": "「设备授权」：浏览器打开 MiniMax 授权页，确认面板给出的设备码即完成授权；拿到的是 aiControl 自己的令牌，之后由本程序单飞续期，不碰客户端登录态。根因（2026-12-27 21:59）：MiniMax 客户端切到了 157 号，从客户端导入的凭据不再代表 150 号——去客户端重新登录修不好这个账号，要在这里重做一次设备授权。"},
         "fields": [
             {"key": "accessToken", "label": "accessToken", "secret": True, "required": True},
             {"key": "refreshToken", "label": "refreshToken（可选，用于自动续期）", "secret": True},

@@ -398,6 +398,36 @@ def test_reimport_with_a_still_revoked_session_keeps_terminal_state_and_platform
     assert seen["refresh"] == 0
 
 
+# ------------------------------------------ MiniMax 专属：根因 + 设备授权（不是「去客户端重登」）
+def _minimax_account(alias="MiniMax Code（国内版）", status="expired"):
+    """一个从客户端导入过登录态的 MiniMax 账号（authFile 在库里 → 外部来源）。"""
+    return db.insert("accounts", {
+        "platform": "minimax", "alias": alias, "status": status,
+        "credential_ref": security.encrypt(json.dumps({
+            "accessToken": "mm-access", "refreshToken": "mm-refresh", "edition": "cn",
+            "authFile": "C:/Users/someone/.minimax/auth/prod/cn/mcode-public/auth.json"})),
+        "credential_issued_at": (NOW - 5 * DAY).isoformat(timespec="seconds"),
+        "created_at": (NOW - 5 * DAY).isoformat(timespec="seconds")})
+
+
+def test_minimax_account_gets_device_authorization_steps_not_client_relogin(client, tmp_path):
+    aid = _minimax_account()
+    _revoke(aid)
+    item = _item(aid)
+    guide = item["relogin_guide"]
+    # 去客户端重新登录修不好（根因是客户端切了号）：只给根因 + 设备授权 + 自动验证
+    assert guide["steps"] == ["minimax_root_cause", "minimax_device_auth", "verify_after_import"]
+    assert guide["entry"] == "device_auth"
+    assert guide["client"] == ""            # 不再把用户往客户端引
+    assert guide["copy"] == []              # 也不给客户端名 / 凭据文件路径
+    # 面板：画成「设备授权」按钮，一键发起本程序自己的设备授权
+    out = run_node(tmp_path, "ui.js,labels.js,i18n.js,pages/accounts.js", _DETAIL_BODY,
+                   {"item": dict(item, account_id=1)})
+    html = out["html"]
+    assert 'data-act="device-auth"' in html and 'data-platform="minimax"' in html
+    assert "2026-12-27" in html and "157" in html and "150" in html
+
+
 # ------------------------------------------------------------------ ⑥ i18n：未知 code 走兜底
 
 _NEW_TEXT_CODES = {
@@ -416,6 +446,12 @@ _NEW_TEXT_CODES = {
     "relogin_identity_hint": {},
     "relogin_imported_verified": {},
     "relogin_import_unverified": {"reason": "Session has been revoked"},
+    "relogin_minimax_root_cause": {},
+    "relogin_minimax_device_auth": {},
+    "relogin_step_title_minimax_root_cause": {},
+    "relogin_step_title_minimax_device_auth": {},
+    "relogin_entry_device_auth": {},
+    "relogin_device_auth_hint": {},
 }
 
 

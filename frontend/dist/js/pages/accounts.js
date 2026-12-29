@@ -501,6 +501,9 @@ const RELOGIN_STEPS = {
   reexport: () => ['relogin_reexport', {}],
   verify_after_import: () => ['relogin_verify', {}],
   auto_retry: () => ['relogin_auto_retry', {}],
+  // MiniMax 专属：客户端切号 → 从客户端导入的凭据不再代表原账号；改走本程序自己的设备授权
+  minimax_root_cause: () => ['relogin_minimax_root_cause', {}],
+  minimax_device_auth: () => ['relogin_minimax_device_auth', {}],
 };
 // 步骤条上每一步的短标签（“现在你要做什么”的标题）；没登记的步骤码用兜底标题
 const RELOGIN_STEP_TITLES = {
@@ -514,6 +517,8 @@ const RELOGIN_STEP_TITLES = {
   reexport: 'relogin_step_title_reexport',
   verify_after_import: 'relogin_step_title_verify_after_import',
   auto_retry: 'relogin_step_title_auto_retry',
+  minimax_root_cause: 'relogin_step_title_minimax_root_cause',
+  minimax_device_auth: 'relogin_step_title_minimax_device_auth',
 };
 const RELOGIN_KINDS = ['local', 'external', 'import'];
 const RELOGIN_GENERIC_STEPS = ['client_relogin', 'panel_paste', 'verify_after_import'];
@@ -589,12 +594,17 @@ function reloginGuideHtml(cw) {
   const entry = g.entry === 'reimport' && cw.account_id != null
     ? `<p class="hint" data-role="relogin-entry"><button class="btn primary" data-act="reimport-credential" data-id="${cw.account_id}">${Icon('refresh', 14)}${aicText('relogin_entry')}</button> <span class="muted">${aicText('relogin_identity_hint')}</span></p>`
     : '';
+  // 设备授权入口：直接发起一次设备授权（最短的重授权路径）。授权那一步由用户本人在浏览器里完成，
+  // 这里只把地址与设备码显示出来，不代填任何凭据
+  const deviceEntry = g.entry === 'device_auth' && cw.account_id != null && cw.platform
+    ? `<p class="hint" data-role="relogin-entry"><button class="btn primary" data-act="device-auth" data-id="${cw.account_id}" data-platform="${esc(cw.platform)}">${Icon('play', 14)}${aicText('relogin_entry_device_auth')}</button> <span class="muted">${aicText('relogin_device_auth_hint')}</span></p>`
+    : '';
   const kindLabel = typeof AIC_LABELS !== 'undefined' && AIC_LABELS.sessionSourceText ? AIC_LABELS.sessionSourceText(g.kind) : '';
   return `<div class="relogin-guide" data-role="relogin-guide" data-kind="${esc(knownKind ? g.kind : 'unknown')}" data-state="${esc(g.state || '')}">
     <div class="section-h"><span>${aicText('relogin_title')}</span>${kindLabel ? `<span class="chip">${esc(kindLabel)}</span>` : ''}</div>
     ${retryHint}
     <ol class="relogin-bar" data-role="relogin-bar">${items}</ol>
-    ${reloginCopyHtml(g)}${entry}</div>`;
+    ${reloginCopyHtml(g)}${entry}${deviceEntry}</div>`;
 }
 
 // 导入后的探针结果就地展示（成功 / 失败 + 时间 + 平台原文）。结论来自后端 reimport_verify——
@@ -1050,8 +1060,9 @@ function loginEditionField(p) {
 
 // 两种免手填的方式放在同一个区块里：读本机客户端的登录态、在浏览器里登录后自动写入。
 // target 有值时写入已有账号（覆盖凭据），否则属于"添加账号"流程。
-// 按宿主能力摆入口：没有本机客户端的宿主（安卓）不显示导入；「浏览器登录」在哪儿打开由后端决定
-// （安卓壳是应用内登录页，见 waitingMarkup），按钮名不变
+// 按宿主能力摆入口：没有本机客户端的宿主（安卓）不显示导入；登录在哪儿打开由后端决定
+// （安卓壳是应用内登录页，见 waitingMarkup）。设备码流程（device）按「设备授权」叫：
+// 授权页上要确认的是设备码，不是网页登录——名字要说清这一步到底要做什么
 function loginOptionsBox(p, target) {
   if (!p) return '';
   const canImport = !!p.local_import && capOK('local_import');
@@ -1059,22 +1070,26 @@ function loginOptionsBox(p, target) {
   if (!canUseHost() || (!canImport && !canBrowser && !p.login)) return '';
   const t = target ? ` data-target="${target}"` : '';
   const newAttr = target ? '' : ' data-create-new="1"';    // 显式新建账号入口：同 uid 允许并存
+  // 设备码流程按「设备授权」叫：授权页上要确认的是设备码，不是网页登录
+  const isDevice = !!(p.login && p.login.kind === 'device');
   const buttons = [
     canBrowser ? `<button class="btn sm" data-act="scan-browser"${t}>${Icon('search', 13)}从浏览器登录态导入</button>` : '',
     canImport ? `<button class="btn sm" data-act="scan-local"${t}>${Icon('sparkles', 13)}从本机客户端导入</button>` : '',
     p.login && p.login.qr ? `<button class="btn sm" data-act="start-login" data-method="qr"${t}>扫码登录</button>` : '',
-    p.login ? `<button class="btn sm primary" data-act="start-login"${t}>${Icon('play', 13)}浏览器登录</button>` : '',
+    p.login ? `<button class="btn sm primary" data-act="start-login"${t}>${Icon('play', 13)}${isDevice ? '设备授权' : '浏览器登录'}</button>` : '',
     p.login && !target ? `<button class="btn sm" data-act="start-login"${newAttr}>新建独立账号登录</button>` : '',
   ].filter(Boolean).join('');
   const hints = [
     canBrowser && '直接读取本机 Chrome / Edge 里已登录的网页登录态（只读，不需要装扩展；浏览器运行时要先关掉）',
     canImport && '读取这台电脑上已登录客户端的登录态（只读，不改客户端文件）',
     p.login && p.login.qr && p.login.qr_hint,
-    p.login && p.login.hint,
     p.login && '登录识别到已存在的同一账号时会替换该账号凭据；要刻意并存独立会话请用「新建独立账号登录」'
   ].filter(Boolean).join('；');
+  // 平台自己的登录说明单独成段（MiniMax 的根因就写在这一段里）：单独成段才能整句翻译
+  const loginHint = p.login && p.login.hint
+    ? `<span class="hint" data-role="login-hint">${esc(p.login.hint)}</span>` : '';
   return `<div class="local-import" data-platform="${esc(p.key)}">${loginEditionField(p)}${buttons}
-    <span class="hint">${esc(hints)}</span><div class="scan-result"></div></div>`;
+    <span class="hint">${esc(hints)}</span>${loginHint}<div class="scan-result"></div></div>`;
 }
 
 function renderAddPlatform() {
@@ -1302,6 +1317,9 @@ function waitingMarkup(s) {
   }
   return `<div class="login-wait">
     <p class="hint" data-role="status">${esc(s.message)}</p>
+    ${s.kind === 'device' && s.device_code ? `<div class="field">设备码（授权页上要确认的就是这一串）
+      <span class="login-url"><input readonly value="${esc(s.device_code)}" data-role="device-code" aria-label="设备码">
+        <button class="btn sm" data-act="copy-device-code">复制</button></span></div>` : ''}
     <div class="field">登录链接（浏览器没有自动打开时，复制到浏览器里打开）
       <span class="login-url"><input readonly value="${esc(s.url)}" data-role="url" aria-label="登录链接">
         <button class="btn sm" data-act="copy-login-url">复制</button><button class="btn sm" data-act="open-login-url">打开</button></span></div>
@@ -1335,6 +1353,26 @@ async function startLogin(btn) {
   delete box.dataset.done;
   // 应用内登录页（安卓壳）：登录在另一个页面上进行，面板这边只剩轮询进度；提示一声登录页已经打开了
   if (session.host === 'webview') toast('登录页已打开');
+  pollLogin(box, session.session_id);
+}
+
+// 从凭据台账直接发起一次设备授权：这是最短的重授权路径。
+// 只做引导——地址与设备码显示出来，授权那一步由用户本人在浏览器里完成（不代填密码 / 验证码）
+async function startDeviceAuth(btn) {
+  const guide = btn.closest('[data-role="relogin-guide"]');
+  const platform = btn.dataset.platform;
+  const accountId = btn.dataset.id;
+  const p = _platforms.find(x => x.key === platform);
+  if (!p || !p.login) return toast('这个平台的登录入口不在了', 'err');
+  const body = { platform, options: {}, account_id: Number(accountId) };
+  if (!(p.fields || []).some(f => f.key === 'edition')) body.options.edition = 'cn';
+  let session;
+  try { session = await withLoading(btn, () => API.startLogin(body)); }
+  catch (err) { return toast(err.message, 'err'); }
+  const box = guide || btn.parentElement;
+  box.insertAdjacentHTML('beforeend', waitingMarkup(session));
+  box.dataset.session = session.session_id;
+  box.dataset.target = accountId;
   pollLogin(box, session.session_id);
 }
 
@@ -1372,7 +1410,8 @@ async function handleLoginResult(box, r) {
     return;
   }
   const loginBtn = box.querySelector('[data-act="start-login"]');
-  const updating = !!loginBtn?.dataset.target;
+  // 从凭据台账发起的设备授权也算「改已有账号」（那里没有 start-login 按钮）
+  const updating = !!loginBtn?.dataset.target || !!box.dataset.target;
   const replaced = !updating && !loginBtn?.dataset.createNew && r.replaced;
   closeModal();
   const probe = r.probe || {};
@@ -1400,6 +1439,13 @@ async function cancelLogin(btn) {
     box.querySelector('.login-wait')?.remove();
     toast('已取消登录');
   } catch (err) { toast(err.message, 'err'); }
+}
+
+// 设备码复制：授权页上要确认的就是这一串，能复制最省事（手打容易错）
+async function copyDeviceCode(btn) {
+  const input = btn.parentElement.querySelector('input');
+  try { await navigator.clipboard.writeText(input.value); toast('设备码已复制'); }
+  catch { input.select(); toast('请按 Ctrl+C 复制选中的设备码'); }
 }
 
 async function copyLoginUrl(btn) {

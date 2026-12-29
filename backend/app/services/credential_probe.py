@@ -46,6 +46,10 @@ _CLIENT_HINT = {
     "officeace": ("OfficeAce 客户端", "请在 OfficeAce 客户端里退出登录后重新登录一次"),
 }
 _DEFAULT_HINT = ("该平台的官方客户端或官网", "请到该平台的官方客户端或官网重新登录一次")
+#: 有些平台的人工动作不是「去客户端重新登录」：MiniMax 的根因是客户端切了号，去客户端重新登录修不好
+_ACTION_TEXT = {
+    "minimax": "请在面板里重做一次 MiniMax 设备授权（aiControl 自己发令牌，客户端切号不影响它）",
+}
 
 
 def effective_liveness_days(raw=None) -> float:
@@ -167,7 +171,9 @@ def manual_action(platform: str, state: str, *, days=None, last_at: str = "") ->
 
     终态（被吊销）与疑似被吊销都要人处理，区别是终态必须重登（重试只会更糟）；临时失败不用人管。
     """
-    client, act = _CLIENT_HINT.get(str(platform or "").strip().lower(), _DEFAULT_HINT)
+    key = str(platform or "").strip().lower()
+    client, act = _CLIENT_HINT.get(key, _DEFAULT_HINT)
+    act = _ACTION_TEXT.get(key, act)
     if state == REVOKED:
         label = (f"该账号已被服务端吊销（终态，不会自动重试）：{act}；"
                  "登录后回到本面板点「测试连接」，把新的登录态同步回来。")
@@ -195,8 +201,13 @@ STEP_PANEL_SYNC = "panel_sync"                       # 回面板点「测试」�
 STEP_REEXPORT = "reexport"                           # 回原来的导出工具 / 备份重新导出
 STEP_VERIFY = "verify_after_import"                  # 导入后 aiControl 自动做一次只读验证
 STEP_AUTO_RETRY = "auto_retry"                        # 临时失败：不用人工，等退避后的自动重试
+#: MiniMax 专属：先去客户端重新登录修不好（根因见第一步），改走本程序自己的设备授权
+STEP_MINIMAX_ROOT_CAUSE = "minimax_root_cause"       # 根因：客户端切了号 → 导入的凭据不再代表原账号
+STEP_MINIMAX_DEVICE_AUTH = "minimax_device_auth"     # 回面板：重做一次 MiniMax 设备授权（令牌与客户端无关）
 #: 面板给的入口：reimport = 「重新导入登录态」（打开已有的凭据编辑器）；空串 = 不给（external 只读）
 ENTRY_REIMPORT = "reimport"
+#: 面板给的入口：device_auth = 直接发起一次设备授权（不经过「重新导入登录态」那一圈）
+ENTRY_DEVICE_AUTH = "device_auth"
 #: 「复制」按钮的标签码：客户端名 / 本机凭据文件路径（都只放能直接粘的文本，不放令牌）
 COPY_CLIENT = "relogin_copy_client"
 COPY_PATH = "relogin_copy_path"
@@ -246,6 +257,16 @@ def relogin_guide(platform: str, state: str, kind: str, *, local_import: bool = 
                 "steps": [STEP_AUTO_RETRY], "current": 0, "entry": "", "copy": [],
                 "failed_import_at": "",
                 "local_import": False, "browser_import": False, "login": False}
+    if str(platform or "").strip().lower() == "minimax":
+        # MiniMax 专属引导：去客户端重新登录修不好这个账号——根因是客户端切了号，从客户端导入的
+        # 凭据代表的是另一个账号（2026-12-27 21:59 客户端切到 157 号，导入的凭据仍是 150 号）。
+        # 唯一有效的路是本程序自己的设备授权：令牌与客户端无关，客户端再切号也不影响它。
+        return {"kind": kind, "state": state, "client": "", "client_action": "",
+                "steps": [STEP_MINIMAX_ROOT_CAUSE, STEP_MINIMAX_DEVICE_AUTH, STEP_VERIFY],
+                "current": 0, "entry": ENTRY_DEVICE_AUTH, "copy": [],
+                "failed_import_at": str(failed_import_at or ""),
+                "local_import": bool(local_import), "browser_import": bool(browser_import),
+                "login": bool(login)}
     client, act = _CLIENT_HINT.get(str(platform or "").strip().lower(), _DEFAULT_HINT)
     first = STEP_CLIENT_RELOGIN if state == REVOKED else STEP_CLIENT_CHECK
     if kind == "external":

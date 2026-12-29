@@ -782,6 +782,9 @@ const ACT = {
   'scan-all': el => openDiscover(el),
   'discover-import': el => discoverImport(el),
   'start-login': el => startLogin(el),
+  // 凭据台账里的「设备授权」：直接发起一次设备授权（最短的重授权路径）
+  'device-auth': el => startDeviceAuth(el),
+  'copy-device-code': el => copyDeviceCode(el),
   'cancel-login': el => cancelLogin(el),
   'reopen-login': el => reopenLogin(el),
   'copy-login-url': el => copyLoginUrl(el),

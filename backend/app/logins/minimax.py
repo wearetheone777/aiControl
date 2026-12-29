@@ -32,6 +32,7 @@ import threading
 import time
 from ..adapters.credentials import jwt_uid, pick
 from ..adapters.http import JsonClient, NetworkError
+from ..adapters.minimax import fetch_identity
 from .base import FAILED, OK, PENDING, LoginError, LoginFlow
 
 ACCOUNT_BASE = {"cn": "https://account.minimax.cn", "intl": "https://account.minimax.io"}
@@ -86,6 +87,7 @@ class MiniMaxDeviceFlow(LoginFlow):
             raise LoginError("MiniMax 版本只能是 cn（国内版）或 intl（国际版）")
         self.edition = edition
         self.base = ACCOUNT_BASE[edition]
+        self.transport = transport              # 授权后问身份时用同一个传输层（测试里是回放器）
         self.http = JsonClient(transport, timeout=20)
         self.verifier, self.challenge = make_pair()
         self.user_code = ""
@@ -209,5 +211,22 @@ class MiniMaxDeviceFlow(LoginFlow):
         uid = jwt_uid(access) if access else ""
         if uid:
             credential["uid"] = str(uid)
+        # 授权成功后把「这个账号是哪一个」也落进凭据：uid（realUserID）与 username（登录名）
+        # 都是既有字段，落进去以后判重认得出账号、别名也能挂上可辨识后缀。
+        # 平台没给身份就什么都不落——不编造标识（没有标识时面板改用别的可靠特征区分账号）。
+        identity = self._identity(access)
+        if identity.get("uid"):
+            credential["uid"] = identity["uid"]
+        if identity.get("label"):
+            credential["username"] = identity["label"]
         return {"status": OK, "message": "登录成功（aiControl 自己的设备授权令牌）",
                 "label": None, "credential": credential}
+
+    def _identity(self, access: str) -> dict:
+        """问平台账号接口要身份（realUserID / 登录名）。取不到就空 dict，不影响登录本身。"""
+        if not access:
+            return {}
+        try:
+            return fetch_identity(access, self.edition, transport=self.transport)
+        except Exception:
+            return {}

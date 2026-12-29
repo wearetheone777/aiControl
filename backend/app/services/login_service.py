@@ -21,7 +21,7 @@ from ..adapters.doubao import COOKIE_HOST as DOUBAO_COOKIE_HOST
 from ..adapters.doubao import SESSION_COOKIES as DOUBAO_SESSION_COOKIES
 from ..adapters.local import cookie_header
 from ..logins import manager
-from ..logins.base import OK, PENDING, LoginError
+from ..logins.base import FAILED, OK, PENDING, LoginError
 from ..logins.browser import BrowserCookieFlow
 from ..logins.dumate_qr import DumateQrFlow
 from ..logins.huawei import HuaweiCloudLoginFlow
@@ -64,6 +64,35 @@ def _doubao_credential(cookies: list) -> dict:
     """只留会话类 Cookie：签到接口要的就是这几条，不把整罐 Cookie 都存进账号库。"""
     cookie, _ = cookie_header([c for c in cookies if c.get("name") in DOUBAO_SESSION_COOKIES], DOUBAO_COOKIE_HOST, "")
     return {"cookie": cookie}
+
+
+#: 别名里的身份后缀分隔符：<基础别名> · <平台给的标识>
+IDENTITY_SEP = " · "
+
+
+def _identity_label(credential: dict) -> str:
+    """凭据里平台给的账号标识（登录名 / realUserID）——都是平台返回的，取不到就空串。
+
+    只认「平台明确给的账号标识」这两个既有字段：username（登录名）与 uid（realUserID）。
+    """
+    for key in ("username", "uid"):
+        value = str((credential or {}).get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _alias_with_identity(alias: str, identity: str) -> str:
+    """别名带可辨识后缀：<基础别名> · <平台给的标识>。
+
+    没有标识就原样返回（不编造）；已经有后缀就换掉后缀那一段——换号后不会叠成两层后缀。
+    """
+    base = str(alias or "").strip()
+    ident = str(identity or "").strip()
+    if not base or not ident:
+        return base
+    head, sep, _tail = base.rpartition(IDENTITY_SEP)
+    return f"{head if sep else base}{IDENTITY_SEP}{ident}"
 
 
 def _profile_dir(platform: str, alias: str, account_id: int | None):
@@ -249,6 +278,10 @@ def start(platform: str, options: dict | None = None, account_id: int | None = N
             "url": flow.url, "message": flow.hint, "expires_in": max(int(flow.deadline - time.time()), 0),
             # 应用内登录页（F100）用到的三项；后端自己开浏览器时为空，面板照旧
             "host": "", "callback": "", "cookie_urls": []}
+    if flow.kind == "device":
+        # 设备码：面板要把它单独显示出来让人照着确认，不能只塞在提示句里。
+        # 只给设备码这一类流程加这个键——别的流程的响应形状一个字都不动。
+        info["device_code"] = str(getattr(flow, "user_code", "") or "")
     if not in_app:
         info["session_id"] = manager.register(flow)
         return info
@@ -297,11 +330,27 @@ def _write_account(flow, result: dict) -> dict:
     cred_json = json.dumps(result.pop("credential"), ensure_ascii=False)
     credential = creds.credential_fields(cred_json, default_owner=creds.OWNER_AICONTROL)
     name = flow.alias or result.get("label") or registry.platform_name(flow.platform)
+    # 平台给的账号标识（登录名 / realUserID）：有就挂到别名后面，没有就不挂——不编造标识。
+    # 只给显式开了 alias_identity 的平台改别名（注册表里登记）：别名是用户自己起的，
+    # 别的平台不擅自改；MiniMax 开是因为同一台机器上常驻多个号，不带标识分不清谁是谁。
+    identity = ""
+    if (registry.get_platform(flow.platform) or {}).get("alias_identity"):
+        identity = _identity_label(json.loads(cred_json) if cred_json else {})
     replacing = False
     if flow.account_id:
         replacing = True
+        row = db.one("SELECT alias, status FROM accounts WHERE id = ?", (flow.account_id,))
+        if row is not None and str(row["status"] or "") == "deleted":
+            # 回收站里的账号一个字节都不改：凭据、别名、状态全部保持原样
+            # （免得一次重授权把删掉的账号悄悄复活，或者给它挂上新别名）
+            return {"status": FAILED,
+                    "message": "这个账号在回收站里，没有改动它：要重新授权请先把它恢复出来"}
+        fields = {**credential, "status": "active"}
         # 换过凭据要刷新 credential_issued_at：当天旧终态（inactive / failed 等）靠它判断可重跑
-        db.update("accounts", flow.account_id, {**credential, "status": "active"})
+        alias = _alias_with_identity(str(row["alias"] or name) if row is not None else name, identity)
+        if alias and alias != (str(row["alias"]) if row is not None else ""):
+            fields["alias"] = alias
+        db.update("accounts", flow.account_id, fields)
     else:
         # 与 api/accounts.py 手动添加 / 批量导入同口径：同平台身份字段（uid 等）相同即同一个账号。
         # 重登拿到的是一条全新会话，不能静默新建第二个账号，否则新旧凭据并存、旧的 external 只读号会碍事。
@@ -312,10 +361,15 @@ def _write_account(flow, result: dict) -> dict:
             replacing = True
             result["replaced"] = True
             flow.account_id = existing
-            db.update("accounts", existing, {**credential, "status": "active"})
+            row = db.one("SELECT alias, status FROM accounts WHERE id = ?", (existing,))
+            fields = {**credential, "status": "active"}
+            alias = _alias_with_identity(str(row["alias"] or name) if row is not None else name, identity)
+            if alias and alias != (str(row["alias"]) if row is not None else ""):
+                fields["alias"] = alias
+            db.update("accounts", existing, fields)
         else:
             flow.account_id = db.insert("accounts", {
-                "platform": flow.platform, "alias": name, "status": "active",
+                "platform": flow.platform, "alias": _alias_with_identity(name, identity), "status": "active",
                 **credential, "created_at": db.now()})
     if replacing:
         # 换凭据后原来的客户端快照绑定很可能已是旧会话：清掉绑定，避免误判新会话与快照共享 /

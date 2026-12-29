@@ -3,6 +3,9 @@
 在 backend/ 目录下运行：
   python -m app.cli scan <platform>                                  列出本机可导入的登录态（不显示密钥）
   python -m app.cli import <platform> --source <来源> [--alias 名字]   导入成一个账号
+  python -m app.cli login <平台> [--account <账号ID>] [--edition cn|intl] [--dry-run]
+                                                                     设备授权重登：打印授权地址与设备码，
+                                                                     你本人在浏览器里确认后写回账号（不代填凭据）
   python -m app.cli accounts                                         列出账号
   python -m app.cli probe <账号ID>                                   测试连接（只读，不签到）
   python -m app.cli probe --all [--json]                             全部启用中的账号只读探测 + 余额
@@ -26,6 +29,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -95,6 +99,107 @@ def cmd_import(args) -> int:
     print(f"已导入账号 #{new_id}：{overview['alias']}（{overview['platform_name']}）")
     print(f"下一步：python -m app.cli probe {new_id}")
     return 0
+
+
+#: MiniMax 重授权的根因（写进 CLI 引导文案）：客户端切了号，从客户端导入的凭据不再代表原账号
+MINIMAX_ROOT_CAUSE = ("2026-12-27 21:59 MiniMax 客户端切到了 157 号，从客户端导入的凭据不再代表 150 号；"
+                      "去客户端重新登录修不好这个账号，要用 aiControl 自己的设备授权（令牌与客户端无关，客户端再切号也不影响）。")
+
+
+def _print_login_guide(platform: str, account_id=None, as_json: bool = False) -> None:
+    """只读的引导：这一步要做什么、为什么、做完会发生什么。不发请求、不写库。"""
+    meta = (registry.get_platform(platform) or {}).get("login") or {}
+    row = db.one("SELECT id, alias, status FROM accounts WHERE id = ?", (account_id,)) if account_id else None
+    guide = {"platform": platform, "platform_name": registry.platform_name(platform),
+             "hint": str(meta.get("hint") or "浏览器登录"),
+             "root_cause": MINIMAX_ROOT_CAUSE if platform == "minimax" else "",
+             "account": ({"id": int(row["id"]), "alias": str(row["alias"] or ""), "status": str(row["status"] or "")}
+                        if row is not None else None)}
+    if as_json:
+        emit(guide)
+        return
+    print(f"平台：{guide['platform_name']}")
+    # 平台说明里已经带了根因（MiniMax 那段），根因单独一行说清，不整段重复
+    print(f"入口：{guide['hint'].split('根因（')[0].strip()}")
+    if guide["root_cause"]:
+        print(f"根因：{guide['root_cause']}")
+    if guide["account"]:
+        print(f"目标账号：#{guide['account']['id']} {guide['account']['alias']}"
+              f"（{guide['account']['status']}）")
+    print("下一步：去掉 --dry-run 再跑一次；浏览器会打开授权页，设备码由你本人确认。")
+
+
+def cmd_login(args) -> int:
+    """设备授权重登：打印授权地址与设备码，等你本人在浏览器里确认，拿到凭据后写回账号。
+
+    只做引导与状态展示：不代填密码 / 验证码，授权那一步由你本人在浏览器里完成。
+    """
+    from .logins import manager
+    from .logins.base import LoginError, PENDING
+    from .services import login_service
+
+    meta = (registry.get_platform(args.platform) or {}).get("login") or {}
+    if not meta:
+        print(f"{registry.platform_name(args.platform)} 没有可用的登录入口")
+        return 1
+    account_id = args.account
+    if account_id is not None:
+        row = db.one("SELECT id, alias, status FROM accounts WHERE id = ?", (account_id,))
+        if row is None:
+            print(f"账号 #{account_id} 不存在")
+            return 1
+        if str(row["status"] or "") == "deleted":
+            print(f"账号 #{account_id}（{row['alias']}）在回收站里，没有改动它：先恢复出来再重新授权")
+            return 1
+    if args.dry_run:
+        _print_login_guide(args.platform, account_id, as_json=args.json)
+        return 0
+    options = {"edition": args.edition} if args.edition else {}
+    try:
+        flow = login_service.build_flow(args.platform, options, account_id, args.alias or "")
+    except LoginError as e:
+        print(f"起不来这个登录流程：{e}")
+        return 1
+    try:
+        flow.start()
+    except Exception as e:
+        print(f"登录流程启动失败：{type(e).__name__}: {e}")
+        return 1
+    session_id = manager.register(flow)
+    if not args.json:
+        print(f"授权地址：{flow.url}")
+        code = str(getattr(flow, "user_code", "") or "")
+        if code:
+            print(f"设备码：{code}")
+        print("请在浏览器里打开上面的地址、确认这个设备码（这一步由你本人完成；"
+              "aiControl 不代输密码或验证码）")
+    deadline = time.time() + 900
+    result: dict = {}
+    while True:
+        try:
+            result = login_service.status(session_id)
+        except Exception as e:
+            print(f"写回账号失败：{type(e).__name__}: {e}")
+            return 1
+        if result.get("status") != PENDING:
+            break
+        if time.time() > deadline:
+            manager.drop(session_id)
+            print("等太久了，放弃这次登录（没有改动任何账号）：重新跑一次就行")
+            return 1
+        time.sleep(max(1.0, min(float(getattr(flow, "wait", 2) or 2), 5.0)))
+    if result.get("status") != "ok":
+        print(f"没拿到新凭据：{result.get('message') or '未知原因'}")
+        return 1
+    account = result.get("account") or {}
+    probe = result.get("probe") or {}
+    if args.json:
+        emit({"ok": True, "account": account, "probe": probe})
+    else:
+        print(f"已写入账号 #{account.get('id')}：{account.get('alias')}")
+        print("测试连接通过，登录态正常" if probe.get("ok")
+              else f"测试连接没通过：{probe.get('message') or '未知原因'}")
+    return 0 if probe.get("ok") else 1
 
 
 def cmd_accounts(_args) -> int:
@@ -539,6 +644,14 @@ def main(argv=None) -> int:
     p.add_argument("--source", required=True, help="scan 输出里的“来源”路径")
     p.add_argument("--alias", help="账号显示名")
     p.set_defaults(fn=cmd_import)
+    p = sub.add_parser("login", help="设备授权重登：打印授权地址与设备码，你本人在浏览器里确认后写回账号")
+    p.add_argument("platform", choices=sorted(k for k, m in registry.all_platforms().items() if (m or {}).get("login")))
+    p.add_argument("--account", type=int, default=None, help="重授权这个账号（不给就新建一个账号）")
+    p.add_argument("--edition", default="", help="版本（cn 国内版 / intl 国际版，默认 cn）")
+    p.add_argument("--alias", default="", help="新账号的显示名")
+    p.add_argument("--dry-run", action="store_true", help="只打印引导，不发请求、不写库")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.set_defaults(fn=cmd_login)
     sub.add_parser("accounts", help="列出账号").set_defaults(fn=cmd_accounts)
     p = sub.add_parser("probe", help="测试连接（只读）")
     p.add_argument("account_id", type=int, nargs="?")

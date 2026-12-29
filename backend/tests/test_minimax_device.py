@@ -8,8 +8,10 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 
-os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
+# 绝对路径：测试数据目录不能跟着当前工作目录跑
+os.environ["AICTRL_DATA_DIR"] = str(Path(__file__).resolve().parent / ".testdata")
 os.environ["AICTRL_SEED"] = "0"
 
 import httpx
@@ -32,6 +34,8 @@ STATUS_PATH = "/minimax-cloud/api/v1/signin/status"
 DEVICE_CODE = ("POST", DEVICE_CODE_PATH)
 TOKEN = ("POST", TOKEN_PATH)
 STATUS = ("GET", STATUS_PATH)
+#: 平台账号身份接口：授权后问「这个账号是哪一个」
+IDENTITY = ("GET", "/v1/api/user/info")
 
 UNCLAIMED = [
     {"day_no": 1, "points": 20, "bonus_points": 0, "status": 3, "is_today": False},
@@ -47,6 +51,10 @@ TOKEN_ANSWER = {"access_token": "mm-access-dev", "refresh_token": "mm-refresh-de
 # 新通道的凭据：自己的令牌，没有任何客户端文件指针
 DEVICE_CRED = {"accessToken": "mm-access-1", "refreshToken": "mm-refresh-1",
                "expiresAtMs": int((time.time() + 10 * 3600) * 1000), "edition": "cn"}
+#: 平台回的账号身份：realUserID 是账号 id，subUserName 是登录名（#38 = 150 号）
+IDENTITY_ANSWER = {"data": {"userInfo": {"realUserID": "582338686046400520",
+                                          "subUserName": "150minimax",
+                                          "userEmail": "150minimax@example.com"}}}
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +75,151 @@ def mm(fake, **cred):
 
 def boom(*_args, **_kwargs):
     raise AssertionError("设备授权通道不应读写客户端的 auth 目录")
+
+
+# ---------------------------------------------------- ⑥ 授权后身份落进凭据
+def _authorized(fake, alias=""):
+    """跑完一次设备授权：返回 (flow, 结果)。alias 是新建账号时给的名字。"""
+    flow = MiniMaxDeviceFlow("cn", transport=fake, open_browser=lambda url: None)
+    flow.start()
+    flow.min_interval = flow.wait = 0.0
+    flow.alias = alias
+    out = flow.poll()
+    assert out["status"] == OK, out
+    return flow, out
+
+
+def test_device_flow_lands_the_platform_identity(monkeypatch):
+    monkeypatch.setattr(login_service.creds, "probe_account",
+                        lambda account_id: {"ok": True, "result": "ok", "message": "", "data": {}})
+    fake = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, TOKEN_ANSWER)],
+                 IDENTITY: [(200, IDENTITY_ANSWER)]})
+    _flow, out = _authorized(fake)
+    cred = out["credential"]
+    # 平台给的标识落进既有字段：uid 是账号 id，username 是登录名
+    assert cred["uid"] == "582338686046400520"
+    assert cred["username"] == "150minimax"
+    assert cred["accessToken"] == "mm-access-dev"
+    # 身份接口在 agent 域上，签名与签到接口同一套
+    assert IDENTITY[1] in fake.paths()
+    assert [r[1] for r in fake.requests if r[2] == IDENTITY[1]] == ["agent.minimax.cn"]
+
+
+def test_device_flow_without_platform_identity_lands_no_fake_identifier():
+    """平台没给身份就什么都不落：不编造标识（别名也不该挂上假的后缀）。"""
+    fake = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, TOKEN_ANSWER)],
+                 IDENTITY: [(200, {"data": {}})]})
+    _flow, out = _authorized(fake)
+    cred = out["credential"]
+    assert "uid" not in cred and "username" not in cred
+
+
+def test_device_flow_identity_failure_does_not_break_the_login():
+    """身份接口取不到（404 / 结构变了）也不能把登录搞失败：令牌已经拿到了。"""
+    fake = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, TOKEN_ANSWER)],
+                 IDENTITY: [(404, {"error": "not found"})]})
+    _flow, out = _authorized(fake)
+    assert out["status"] == OK
+    assert out["credential"]["accessToken"] == "mm-access-dev"
+    assert "uid" not in out["credential"]
+
+
+# ------------------------------------------------------------- ⑦ 别名带可辨识后缀
+def _saved_account(flow, out, monkeypatch):
+    """把授权结果按面板同一条路径落库，返回账号 id。"""
+    monkeypatch.setattr(login_service.creds, "probe_account",
+                        lambda account_id: {"ok": True, "result": "ok", "message": "", "data": {}})
+    session_id = manager.register(flow)
+    saved = login_service.status(session_id)
+    return saved["account"]["id"]
+
+
+def test_new_account_alias_carries_the_platform_identity(monkeypatch):
+    fake = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, TOKEN_ANSWER)],
+                 IDENTITY: [(200, IDENTITY_ANSWER)]})
+    flow, out = _authorized(fake, alias="MiniMax Code（国内版）")
+    aid = _saved_account(flow, out, monkeypatch)
+    row = db.one("SELECT alias FROM accounts WHERE id = ?", (aid,))
+    # 分隔符用仓库既有的 ' · '（与「从浏览器登录态导入 · 千问办公」一致，翻译也按它切段）
+    assert row["alias"] == "MiniMax Code（国内版） · 150minimax"
+
+
+def test_existing_account_alias_gets_the_identity_suffix_and_replaces_the_old_one(monkeypatch):
+    """已有账号重授权：别名挂上标识；换号后后缀是替换，不是叠成两层。"""
+    aid = db.insert("accounts", {"platform": "minimax", "alias": "主号", "status": "active",
+                                 "credential_ref": security.encrypt(json.dumps(DEVICE_CRED)),
+                                 "created_at": db.now()})
+    fake = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, TOKEN_ANSWER)],
+                 IDENTITY: [(200, IDENTITY_ANSWER)]})
+    flow, out = _authorized(fake)
+    flow.account_id = aid
+    _saved_account(flow, out, monkeypatch)
+    assert db.one("SELECT alias FROM accounts WHERE id = ?", (aid,))["alias"] == "主号 · 150minimax"
+    # 换到另一个号（157 号）：后缀换掉，不叠成「主号 · 150minimax · 157minimaxcode」
+    db.update("accounts", aid, {"alias": "主号 · 150minimax"})
+    other = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, TOKEN_ANSWER)],
+                  IDENTITY: [(200, {"data": {"userInfo": {"realUserID": "582342570890473481",
+                                                          "subUserName": "157minimaxcode"}}})]})
+    flow2, out2 = _authorized(other)
+    flow2.account_id = aid
+    _saved_account(flow2, out2, monkeypatch)
+    assert db.one("SELECT alias FROM accounts WHERE id = ?", (aid,))["alias"] == "主号 · 157minimaxcode"
+
+
+def test_deleted_account_is_left_alone(monkeypatch):
+    """回收站里的账号一个字节都不改：凭据、别名、状态全部保持原样。"""
+    aid = db.insert("accounts", {"platform": "minimax", "alias": "回收站里的号", "status": "deleted",
+                                 "credential_ref": security.encrypt(json.dumps(DEVICE_CRED)),
+                                 "created_at": db.now()})
+    before = dict(db.one("SELECT alias, status, credential_ref FROM accounts WHERE id = ?", (aid,)))
+    fake = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, TOKEN_ANSWER)],
+                 IDENTITY: [(200, IDENTITY_ANSWER)]})
+    flow, out = _authorized(fake)
+    flow.account_id = aid
+    monkeypatch.setattr(login_service.creds, "probe_account",
+                        lambda account_id: {"ok": True, "result": "ok", "message": "", "data": {}})
+    session_id = manager.register(flow)
+    saved = login_service.status(session_id)
+    assert saved["status"] == "failed" and "回收站" in saved["message"]
+    after = dict(db.one("SELECT alias, status, credential_ref FROM accounts WHERE id = ?", (aid,)))
+    assert after == before
+
+
+def test_alias_suffix_is_opt_in_per_platform(monkeypatch):
+    """没开 alias_identity 的平台：别名是用户自己起的，不擅自改（标识照样落进凭据）。"""
+    aid = db.insert("accounts", {"platform": "trae", "alias": "我的 Trae 号", "status": "active",
+                                 "credential_ref": security.encrypt(json.dumps(
+                                     {"accessToken": "trae-access", "username": "somebody"})),
+                                 "created_at": db.now()})
+    fake = Fake({DEVICE_CODE: [(200, DEVICE_ANSWER)], TOKEN: [(200, TOKEN_ANSWER)],
+                 IDENTITY: [(200, IDENTITY_ANSWER)]})
+    flow, out = _authorized(fake)
+    flow.platform = "trae"
+    flow.account_id = aid
+    _saved_account(flow, out, monkeypatch)
+    assert db.one("SELECT alias FROM accounts WHERE id = ?", (aid,))["alias"] == "我的 Trae 号"
+
+
+# ------------------------------------------------------------- ⑧ CLI：只读的引导
+def test_cli_login_dry_run_prints_the_root_cause_and_writes_nothing(capsys):
+    from app import cli
+    before = [dict(r) for r in db.all("SELECT id, alias, status FROM accounts ORDER BY id")]
+    assert cli.main(["login", "minimax", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "根因" in out and "157" in out and "150" in out
+    assert "设备授权" in out
+    assert [dict(r) for r in db.all("SELECT id, alias, status FROM accounts ORDER BY id")] == before
+
+
+def test_cli_login_refuses_to_touch_a_deleted_account(capsys):
+    from app import cli
+    aid = db.insert("accounts", {"platform": "minimax", "alias": "回收站里的号", "status": "deleted",
+                                 "credential_ref": security.encrypt(json.dumps(DEVICE_CRED)),
+                                 "created_at": db.now()})
+    before = dict(db.one("SELECT alias, status, credential_ref FROM accounts WHERE id = ?", (aid,)))
+    assert cli.main(["login", "minimax", "--account", str(aid), "--dry-run"]) == 1
+    assert "回收站" in capsys.readouterr().out
+    assert dict(db.one("SELECT alias, status, credential_ref FROM accounts WHERE id = ?", (aid,))) == before
 
 
 # ---------------------------------------------------------------- ① 全流程

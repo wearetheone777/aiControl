@@ -3584,7 +3584,7 @@ window.AIC_I18N_EN = {
     "主题色 / 界面密度 / 字体大小": "Theme color / UI density / font size",
     "顶部按钮与 Ctrl+K / ⌘K": "Top buttons and Ctrl+K / ⌘K",
     "ticks = X 轴标签数量上限": "ticks = max X-axis label count",
-    "「浏览器登录」在哪儿打开由后端决定": "Where 'Browser login' opens is up to the backend",
+    "登录在哪儿打开由后端决定": "Where the login opens is up to the backend",
     "代理在「设置 → 出站代理池」管理": "Proxies are managed in Settings → Outbound proxy pool",
     "已经导入过的会按账号认出并更新凭据": "Re-imports are matched by account; credentials updated",
     "点开下方明细可看失败原因与诊断细节": "Expand details below for failure causes and diagnostics",
@@ -4217,7 +4217,7 @@ window.AIC_I18N_EN = {
     "国际版轮换": "International version rotation",
     "别重复一遍": "Don't repeat it",
     "不显示导入": "Import not shown",
-    "按钮名不变": "Button name stays the same",
+    "名字要说清这一步到底要做什么": "the name should say what this step actually does",
     "可留空直连": "Leave blank for direct connection",
     "以成功为准": "Success is what counts",
     "就以它为准": "Just go by that",
@@ -4871,7 +4871,14 @@ window.AIC_I18N_EN = {
     "每日全平台签到": "Daily all-platform check-in",
     "午间补跑 + expires检查": "Midday catch-up + expiry check",
     "从 project-key-location 键名读出身份（未解密）": "identity read from the project-key-location key name (not decrypted)",
-    "失败根因": "Failure root causes"
+    "失败根因": "Failure root causes",
+    "设备授权": "Device authorization",
+    "设备码": "Device code",
+    "设备码（授权页上要确认的就是这一串）": "Device code (this is the code to confirm on the authorization page)",
+    "设备码已复制": "Device code copied",
+    "这个平台的登录入口不在了": "This platform has no login entry anymore",
+    "请按 Ctrl+C 复制选中的设备码": "Press Ctrl+C to copy the selected device code",
+    "「设备授权」：浏览器打开 MiniMax 授权页，确认面板给出的设备码即完成授权；拿到的是 aiControl 自己的令牌，之后由本程序单飞续期，不碰客户端登录态。根因（2026-12-27 21:59）：MiniMax 客户端切到了 157 号，从客户端导入的凭据不再代表 150 号——去客户端重新登录修不好这个账号，要在这里重做一次设备授权。": "“Device authorization”: the browser opens the MiniMax authorization page and confirming the device code completes it; the result is aiControl’s own token, renewed by this program alone, never touching the client’s session. Root cause (2026-12-27 21:59): the MiniMax client switched to account 157, so the credential imported from the client no longer represents account 150 — signing in again in the client does not fix this account; run the device authorization here instead."
   },
   "pattern": [
     ["^获取 WorkBuddy 密钥（(.+)）：会读取 WorkBuddy 客户端进程的内存，或临时把客户端带调试口启动一次。\n只读，不改客户端的任何文件；杀毒软件可能对此提示。继续？$", "Get the WorkBuddy key ($1): this reads the client process memory, or briefly starts the client with a debug port.\nRead-only — no client file is changed; antivirus software may warn about this. Continue?", [1]],
@@ -6960,6 +6967,11 @@ window.AIC_I18N_EN = {
     ["^Snapshot exists \\(([0-9]+) 个文件，保存于 (.+)\\)$", "Snapshot exists ($1 file(s), saved $2)"],
     ["^客户端登录记录$", "Client sign-in record"],
     ["^已读取 auth\\.json（office_identity=(.+?)）$", "read auth.json (office_identity=$1)"],
-    ["^；(.+)$", "; $1", [1]]
+    ["^；(.+)$", "; $1", [1]],
+    ["^根因：2026-12-27 21:59 MiniMax 客户端切到了 157 号，从客户端导入的凭据不再代表 150 号——去客户端重新登录修不好这个账号。$", "Root cause: at 21:59 on 2026-12-27 the MiniMax client switched to account 157, so the credential imported from the client no longer represents account 150 — signing in again in the client does not fix this account."],
+    ["^点上面的「设备授权」按钮（或这个账号的「凭据」→「设备授权」）：浏览器打开 MiniMax 授权页，确认设备码即完成授权；拿到的是 aiControl 自己的令牌，客户端切号不影响它。$", "Click the “Device authorization” button above (or this account’s “Credentials” → “Device authorization”): the browser opens the MiniMax authorization page and confirming the device code completes it; the result is aiControl’s own token, which a client account switch does not affect."],
+    ["^先看根因$", "Root cause first"],
+    ["^做一次设备授权$", "Run a device authorization"],
+    ["^授权这一步由你本人在浏览器里完成：aiControl 只给出地址与设备码，不代填密码或验证码。$", "You do this step yourself in the browser: aiControl only shows the address and the device code, and never types passwords or verification codes."]
   ]
 };

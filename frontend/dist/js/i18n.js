@@ -126,6 +126,14 @@
     relogin_verify_http: 'HTTP 状态',
     // 上一次重新导入也没过：明说「你已经试过了」，别让人以为还没动手
     relogin_retry_hint: '上次重新导入（{at}）的登录态也没通过验证：先回第 1 步，确认客户端里已经切到这个账号并重新登录。',
+    // MiniMax 专属的恢复步骤（2026-12-29）：根因是客户端切了号，从客户端导入的凭据不再代表原账号；
+    // 去客户端重新登录修不好，得用本程序自己的设备授权（令牌与客户端无关）
+    relogin_minimax_root_cause: '根因：2026-12-27 21:59 MiniMax 客户端切到了 157 号，从客户端导入的凭据不再代表 150 号——去客户端重新登录修不好这个账号。',
+    relogin_minimax_device_auth: '点上面的「设备授权」按钮（或这个账号的「凭据」→「设备授权」）：浏览器打开 MiniMax 授权页，确认设备码即完成授权；拿到的是 aiControl 自己的令牌，客户端切号不影响它。',
+    relogin_step_title_minimax_root_cause: '先看根因',
+    relogin_step_title_minimax_device_auth: '做一次设备授权',
+    relogin_entry_device_auth: '设备授权',
+    relogin_device_auth_hint: '授权这一步由你本人在浏览器里完成：aiControl 只给出地址与设备码，不代填密码或验证码。',
     // ---- 数据导出（2026-12-28）：签到 / 积分 / 到期 / 账号四页共用同一份入口 ----
     // 先摊开「将导出多少行、什么范围、上限多少」，点「导出」才落文件；结果写文件名与行数，行数未知不写 0
     export_preview_loading: '正在统计将导出的行数…',

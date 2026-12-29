@@ -24,7 +24,7 @@ import urllib.parse
 from . import refresh_guard
 from .base import AdapterResult, write_result_unknown
 from .credentials import CredentialError, pick, timestamp
-from .http import HttpAdapter, NetworkError, Reply
+from .http import HttpAdapter, JsonClient, NetworkError, Reply
 
 SIGNIN_PATH = "/minimax-cloud/api/v1/signin"
 # 积分余额相关（2026-12-22 本机真实登录态实测）：会员摘要给总余额，明细接口给逐笔积分包（含到期时间）
@@ -45,6 +45,14 @@ TOKEN_CLIENT_ID = "mcode-public"
 TOKEN_SCOPE = "agent.default"
 TOKEN_AUDIENCE = "agent-backend"
 USER_AGENT = "MiniMaxCode"
+#: 平台账号身份接口：授权之后问一句「这个账号到底是哪一个」（realUserID / 登录名 / 邮箱）。
+#: GET，签名与签到接口同一套（yy / x-signature），origin 也相同。
+#: 协议只与公开实现 @magpie-community/opencode-minimax-auth 的 identity() 核对过，不复制代码。
+IDENTITY_PATH = "/v1/api/user/info"
+#: 身份字段的候选名：上游换过写法，逐个试；都取不到就当没有身份（不编造）
+IDENTITY_ID_KEYS = ("realUserID", "real_user_id")
+IDENTITY_NAME_KEYS = ("subUserName", "sub_user_name", "userName", "user_name", "name")
+IDENTITY_MAIL_KEYS = ("userEmail", "user_email", "email", "userMail", "user_mail")
 
 
 def local_import_enabled() -> bool:
@@ -116,6 +124,47 @@ def signed_request(path: str, method: str, body_text: str, token: str,
         "user-agent": USER_AGENT,
     }
     return signed, headers
+
+
+def _identity_holder(body: dict) -> dict:
+    """账号身份在响应里的位置：data.userInfo / data.user_info / userInfo / user_info / data。"""
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+    for holder in (data.get("userInfo"), data.get("user_info"), body.get("userInfo"),
+                   body.get("user_info"), data, body):
+        if isinstance(holder, dict) and holder:
+            return holder
+    return {}
+
+
+def parse_identity(body) -> dict:
+    """从账号接口的响应里取出身份：{"uid", "label", "email"}。
+
+    取不到就返回空 dict：宁可不落标识，也不编一个（平台没给的标识不能靠猜补齐）。
+    """
+    holder = _identity_holder(body if isinstance(body, dict) else {})
+    ident = {"uid": pick(holder, *IDENTITY_ID_KEYS),
+             "label": pick(holder, *IDENTITY_NAME_KEYS),
+             "email": pick(holder, *IDENTITY_MAIL_KEYS)}
+    return ident if any(ident.values()) else {}
+
+
+def fetch_identity(access: str, edition: str = "cn", transport=None) -> dict:
+    """问平台「这个账号是哪一个」：realUserID（uid）/ 登录名 / 邮箱。
+
+    设备授权成功后用它把身份写进凭据（uid / username 都是既有字段），别名后面也靠它挂可辨识后缀。
+    网络不通、接口结构变了、上游没给：都按「没有身份」处理（返回空 dict），绝不编造标识。
+    """
+    if not access:
+        return {}
+    base = API_BASE.get(edition if edition in API_BASE else "cn")
+    signed, headers = signed_request(IDENTITY_PATH, "GET", "", access)
+    try:
+        reply = JsonClient(transport, timeout=20).request("GET", base + signed, headers)
+    except NetworkError:
+        return {}
+    if not reply.ok or not isinstance(reply.dict, dict):
+        return {}
+    return parse_identity(reply.dict)
 
 
 def _int(value) -> int:
