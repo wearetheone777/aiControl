@@ -20,8 +20,9 @@
   · 只改适配器 JsonClient（签到 / 余额 / 探测等）与网关上游 `_attempt` / 模型配额探测，通知、WebDAV
     同步、代理出口检测、官方抽奖这些通用服务不改；
   · 多 DoH 端点：httpdns_endpoint 可以用英文逗号分隔填多个地址，解析时并发向所有端点问同一个问题，
-    最先返回有效响应（连上了且是 200 JSON）的生效，其余线程不再等；全部失败才当 DoH 不可用。
-    只填一个地址时行为与以前完全一样；
+    最先返回有效记录（连上了、200 JSON、Status 0 且有对应记录）的生效，其余线程不再等；
+    空答案 / Status 非 0 / 网络错误的端点不会抢先生效，也不会挡住还在问的健康端点；
+    全部失败才当 DoH 不可用。只填一个地址时行为与以前完全一样；
   · 多 IP 轮询：同一域名解析出多个 A / AAAA 记录时，按请求在列表里轮流选（第一个请求仍是第一个 IP）；
     列表变了就从新列表的第一个重新开始。轮询状态只在进程内，clear_cache() 一并清掉。
 
@@ -139,7 +140,7 @@ def parse_answer(payload, rtype: str) -> tuple[list[str], float]:
 
 
 def ask(endpoint: str, host: str, rtype: str, *, transport=None, timeout: float = QUERY_TIMEOUT):
-    """发一次 DoH 查询。返回 ([ip, ...], TTL)；连不上 / 非 200 / 不是 JSON 返回 None（和「查到了但没记录」分开）。"""
+    """发一次 DoH 查询。返回 ([ip, ...], TTL)；连不上 / 非 200 / 不是 JSON / Status 非 0 / 响应形状不对返回 None（和「查到了但没记录」分开）。"""
     sep = "&" if "?" in endpoint else "?"
     url = f"{endpoint}{sep}" + urllib.parse.urlencode({"name": host, "type": rtype})
     try:
@@ -153,11 +154,19 @@ def ask(endpoint: str, host: str, rtype: str, *, transport=None, timeout: float 
         payload = resp.json()
     except ValueError:
         return None
+    if not isinstance(payload, dict) or payload.get("Status", 0) not in (0, "0"):
+        return None        # DNS 本身没答对（SERVFAIL / NXDOMAIN 等）：当这个端点失败，不让空结果胜出
+    if payload.get("Answer") is not None and not isinstance(payload.get("Answer"), list):
+        return None
     return parse_answer(payload, rtype)
 
 
 def _ask_race(ask_fn, endpoints: list[str], host: str, rtype: str):
-    """向所有 DoH 端点并发问同一个问题：最先返回非 None 的生效；全部失败返回 None。"""
+    """向所有 DoH 端点并发问同一个问题：最先返回带有效记录的端点生效。
+
+    空答案（([], 0.0)）或错误（None）都不能抢先生效，也不会把还在问的健康端点挡掉：先记下第一个
+    有效的空答案，继续等其它端点；有端点给出记录就立刻用它，全部都没记录时返回空答案，全部失败返回 None。
+    """
     if len(endpoints) == 1:
         return ask_fn(endpoints[0], host, rtype)
     results: queue.Queue = queue.Queue()
@@ -171,11 +180,20 @@ def _ask_race(ask_fn, endpoints: list[str], host: str, rtype: str):
 
     for one in endpoints:
         threading.Thread(target=run, args=(one,), daemon=True).start()
+    empty = None
     for _ in endpoints:
         got = results.get()
-        if got is not None:
+        if got is None:
+            continue
+        try:
+            found = got[0]
+        except (TypeError, IndexError, KeyError):
+            continue
+        if found:
             return got
-    return None
+        if empty is None:
+            empty = got
+    return empty
 
 
 def resolve(host: str, *, fam: str | None = None, ep: str | None = None, now: float | None = None,

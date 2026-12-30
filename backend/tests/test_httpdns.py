@@ -185,6 +185,49 @@ def test_multiple_doh_endpoints_fall_back_when_one_is_down_and_cache_all_fail():
     assert len(calls) == 2
 
 
+def test_race_ignores_fast_empty_or_error_endpoint_and_takes_slow_healthy_answer(monkeypatch):
+    empty_ep, error_ep, slow_ep = ("https://empty.example/resolve", "https://bad.example/resolve",
+                                   "https://slow.example/resolve")
+    hit = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        hit.append(host)
+        if host == "empty.example":
+            return httpx.Response(200, json={"Status": 0, "Answer": []})          # 200 + Status 0 但没记录
+        if host == "bad.example":
+            return httpx.Response(200, json={"Status": 2, "Answer": []})          # Status 非 0
+        time.sleep(0.3)
+        return httpx.Response(200, json={"Status": 0, "Answer": [
+            {"type": 1, "TTL": 600, "data": "203.0.113.5"}]})
+
+    monkeypatch.setattr(httpdns, "TRANSPORT", httpx.MockTransport(handler))
+    # 快速空端点 / 快速错误端点都不能抢先胜出，也不能把慢一点但健康的端点挡掉
+    assert httpdns.resolve("good.example", fam="v4", ep=f"{empty_ep},{error_ep},{slow_ep}", now=0) \
+        == ["203.0.113.5"]
+    assert set(hit) == {"empty.example", "bad.example", "slow.example"}
+    # 单端点：Status 非 0 按失败（ask 返回 None）；空答案是「查到了但没记录」，两者分开
+    assert httpdns.ask(error_ep, "good.example", "A") is None
+    assert httpdns.ask(empty_ep, "good.example", "A") == ([], 0.0)
+
+
+def test_race_all_empty_answers_cache_failure_briefly():
+    calls = []
+
+    def q(one, host, rtype):
+        calls.append((one, rtype))
+        return ([], 0.0)
+
+    ep = "https://a.example/resolve,https://b.example/resolve"
+    assert httpdns.resolve("no-rec.example", fam="auto", ep=ep, now=100, query_fn=q) == []
+    assert sorted(r for _, r in calls) == ["A", "A", "AAAA", "AAAA"]   # 没 A 记录：auto 继续问 AAAA
+    assert len(calls) == 4
+    assert httpdns.resolve("no-rec.example", fam="auto", ep=ep, now=120, query_fn=q) == []
+    assert len(calls) == 4                               # 空结果照旧按失败缓存 30 秒
+    assert httpdns.resolve("no-rec.example", fam="auto", ep=ep, now=131, query_fn=q) == []
+    assert len(calls) == 8
+
+
 def test_ask_reads_the_json_api_and_maps_failures_to_none(monkeypatch):
     seen = []
 
