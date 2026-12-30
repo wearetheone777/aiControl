@@ -285,9 +285,9 @@ MESSAGES: dict[str, dict] = {
         "en": "yesterday's results could not be checked ({error}); the three blocks are not trustworthy today",
     },
     # ---- 签到与积分
-    "daily.rollup.checkin_points.ok": {"zh": "{line}", "en": "{counts}{points}"},
-    "daily.rollup.checkin_points.attention": {"zh": "{line}", "en": "{counts}{points}"},
-    "daily.rollup.checkin_points.unknown": {"zh": "{line}", "en": "{counts}{points}"},
+    "daily.rollup.checkin_points.ok": {"zh": "{line}", "en": "{counts}{points}{recon}"},
+    "daily.rollup.checkin_points.attention": {"zh": "{line}", "en": "{counts}{points}{recon}"},
+    "daily.rollup.checkin_points.unknown": {"zh": "{line}", "en": "{counts}{points}{recon}"},
     "daily.rollup.checkin_points.not_run": {
         "zh": "{line}",
         "en": "not run (no check-in record for yesterday: the check-in job is disabled or no account is enabled)",
@@ -307,6 +307,16 @@ MESSAGES: dict[str, dict] = {
     "daily.rollup.checkin_points.unreadable": {
         "zh": "；积分入账 未知（当日流水读不出来：{error}）",
         "en": "; points credited: unknown (that day's ledger could not be read: {error})",
+    },
+    # 对账（2026-12-30）：签到得分与当日 signin 流水是否对得上。一致且没有延迟时整句不出现（不占位），
+    # 所以这里只有「有差异」与「一致但有延迟」两种说法。
+    "daily.rollup.checkin_points.recon": {
+        "zh": "对账：{n} 个账号有差异",
+        "en": "; reconciliation: {n} {account_plural} with differences",
+    },
+    "daily.rollup.checkin_points.recon_late": {
+        "zh": "对账：一致（另 {n} 个账号到账延迟，已降级为提示）",
+        "en": "; reconciliation: consistent ({n} {account_plural} were credited late and shown as a hint)",
     },
 }
 
@@ -498,7 +508,15 @@ def _checkin_points_block(block: dict) -> dict:
     code = {"attention": "daily.rollup.checkin_points.attention",
             "unknown": "daily.rollup.checkin_points.unknown",
             "not_run": "daily.rollup.checkin_points.not_run"}.get(status, "daily.rollup.checkin_points.ok")
-    return build(code, line=block.get("line") or "", counts=counts, points=points)
+    # 对账那一句：有差异 / 有延迟才出（中文那一侧由 daily_rollup 拼进 line，这里只补英文那一侧）
+    recon_stats = block.get("recon") or {}
+    recon = ""
+    if status != "not_run":
+        if int(recon_stats.get("diff") or 0):
+            recon = build("daily.rollup.checkin_points.recon", n=int(recon_stats["diff"]))
+        elif int(recon_stats.get("late") or 0):
+            recon = build("daily.rollup.checkin_points.recon_late", n=int(recon_stats["late"]))
+    return build(code, line=block.get("line") or "", counts=counts, points=points, recon=recon)
 
 
 def weekly_line(report: dict) -> dict:

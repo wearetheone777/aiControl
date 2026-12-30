@@ -81,6 +81,8 @@ GLOBAL_KEYS = frozenset({"auto_backup_time", "auto_backup_keep", "credential_pat
                          "httpdns_enabled", "httpdns_endpoint", "httpdns_family",
                          # 签到同根因连续失败也是整台设备的常驻作业（后台调度线程按同一份阈值判断）
                          "checkin_streak_days",
+                         # 签到积分对账的到账延迟宽限天数：后台调度线程每天按同一份口径判「延迟」还是「差异」
+                         "ledger_recon_lag_days",
                          # 凭据到期预警提前量（全局默认 + 按平台覆盖）：后台巡视、告警中心、日报 / 周报 / doctor
                          # 都按同一份判定，属设备级设置；口径见 services/cred_lead_hours.py
                          "cred_expiry_lead_hours", "cred_expiry_lead_overrides"})
@@ -167,6 +169,9 @@ RANGES = {"smtp_port": (1, 65535), "expire_warn_days": (0, 3650), "expire_critic
           # 签到同根因连续失败升级告警：同一账号同一根因连续几天就报（0 = 关掉这一步）；
           # 与根因报表同一窗口上限，见 services/checkin_failure_streak.py
           "checkin_streak_days": (0, 30),
+          # 签到积分对账：到账延迟宽限天数（0 = 不宽限，所有差异都报；默认 1 = 一天内降级为提示）。
+          # 口径见 services/ledger_recon.py 的模块头
+          "ledger_recon_lag_days": (0, 7),
           # 凭据到期预警提前量（小时）：1–720；不配 = 内置 72 小时（改造前的现值，行为不变）。
           # 平台覆盖走 cred_expiry_lead_overrides（对象键，在 update() 里单独校验）
           "cred_expiry_lead_hours": (int(cred_lead_hours.MIN_LEAD_HOURS), int(cred_lead_hours.MAX_LEAD_HOURS))}
@@ -259,6 +264,8 @@ _DEFAULTS = {
     "s3_access_key": lambda: "", "s3_secret_key": lambda: "", "s3_path_style": lambda: True,
     "proxy_group_cooldown_minutes": lambda: 30,
     "checkin_streak_days": lambda: config.CHECKIN_STREAK_DAYS,
+    # 对账的延迟宽限默认 1 天（当天签到、次日入流水是真实存在的情况）；0 = 不宽限
+    "ledger_recon_lag_days": lambda: 1,
     "notify_events": lambda: None,
     # 提前量没配过时给 None（不是 72）：这样 env AICTRL_CRED_EXPIRY_THRESHOLD_HOURS 还能生效，
     # 真正的默认值由 cred_lead_hours.global_default() 一处给出

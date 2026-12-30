@@ -198,18 +198,23 @@ const CRED_ALERT_KIND_TAG = { no_session: 'failed', expired: 'failed', renew_fai
   // 备份演练的结论也进这个台账（同一个去重口径、同一个未读出口），但它不是账号问题
   backup_drill_inconsistent: 'failed', backup_drill_failed: 'failed',
   // 签到同根因连续失败（2026-12-29）：有账号可跳、要人去看失败明细，所以是需关注而不是失败
-  checkin_failure_streak: 'orange' };
+  checkin_failure_streak: 'orange',
+  // 签到积分对账差异（2026-12-30）：账目对不上，要人去核签到记录与流水；不是凭据问题
+  ledger_recon_diff: 'orange' };
 // 系统级告警（没有对应账号）：不给「去处理」（没有账号详情可跳）
 const CRED_ALERT_SYSTEM_KINDS = { backup_drill_inconsistent: 1, backup_drill_failed: 1 };
 // 没有到期时间的类型：不显示「还剩多久」。签到连续失败说的是签到，跟 token 到期没有关系，
 // 写成「到期时间未知」会让人以为凭据出了问题
 const CRED_ALERT_NO_EXPIRY = { backup_drill_inconsistent: 1, backup_drill_failed: 1,
-  checkin_failure_streak: 1 };
+  checkin_failure_streak: 1,
+  // 对账差异说的是账目，跟 token 到期没关系：写「到期时间未知」会把人带到凭据上去
+  ledger_recon_diff: 1 };
 // 原因认不出时的兜底句按 kind 选：对着签到告警说「凭据需要处理」是错的
 const CRED_ALERT_REASON_FALLBACK = {
   backup_drill_inconsistent: 'cred_alert_reason_system_unknown',
   backup_drill_failed: 'cred_alert_reason_system_unknown',
   checkin_failure_streak: 'cred_alert_reason_checkin_failure_streak',
+  ledger_recon_diff: 'cred_alert_reason_ledger_recon_diff',
 };
 
 // 告警条的全部文案走 code（js/i18n.js 的 ALERT_TEXT 中英各一份）：标题、数量单位、列名、

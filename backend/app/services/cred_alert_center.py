@@ -36,7 +36,7 @@ KINDS = (NO_SESSION, EXPIRED, EXPIRING_SOON, RENEW_FAILED)
 #: 非凭据类的系统告警（备份演练等）：同一个未读台账、同一套去重口径（键含日期），但**存活**
 #: 由写入方自己维护——refresh() 的归档只归档凭据类 KINDS，不会把它们顺手标成已读。
 SYSTEM_KINDS = ("backup_drill_inconsistent", "backup_drill_failed", "checkin_failure_streak",
-                "cred_weekly_failed")
+                "cred_weekly_failed", "ledger_recon_diff")
 KIND_LABELS = {
     NO_SESSION: "登录失效",
     EXPIRED: "凭据已失效",
@@ -46,6 +46,8 @@ KIND_LABELS = {
     "backup_drill_failed": "备份演练失败",
     "checkin_failure_streak": "签到同根因连续失败",
     "cred_weekly_failed": "凭据健康周报生成失败",
+    # 签到积分对账差异（2026-12-30）：签到得分与当日 signin 流水对不上，账目要人来核
+    "ledger_recon_diff": "签到积分对账差异",
 }
 
 #: 英文侧的同一张映射（2026-12-29）：**键与 KIND_LABELS 必须一一对应**，认不出的 kind 走
@@ -61,6 +63,8 @@ KIND_LABELS_EN = {
     "checkin_failure_streak": "Repeated check-in failures (same root cause)",
     # 周报批次（dev 3468acd）新增的 kind：英文侧必须跟上，否则一一对应断言的英文界面会退成兜底
     "cred_weekly_failed": "Credential health weekly report failed",
+    # 对账差异：英文侧必须跟上，否则英文界面会退成「Credential alert」（说的不是凭据）
+    "ledger_recon_diff": "Check-in points reconciliation mismatch",
 }
 KIND_LABEL_UNKNOWN_EN = "Credential alert"
 

@@ -91,6 +91,12 @@ ACTION_PLANS = {
         "primary": _action(FAIL_SAMPLES, "checkins"),
         "secondary": _action(RERUN_CHECKIN, "checkins"),
     },
+    "ledger_recon_diff": {
+        # 对账差异：人工去账号详情核「签到记录 vs 积分流水」——两样数据都在那一页，
+        # 本模块只报数，不改任何一条账（补流水 / 改签到记录仍由人显式决定）
+        "primary": _action(DETAIL, "accounts", "detail"),
+        "secondary": None,
+    },
 }
 
 #: 认不出的 kind 的兜底：给「查看详情」，绝不给空白（空白 = 这一行没有出口，等于回到改之前）

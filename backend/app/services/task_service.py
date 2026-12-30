@@ -1277,6 +1277,9 @@ class Scheduler:
         # 每日巡检的最后一步也挂在这里：某个作业被关掉（汇总时间留空 / 演练时间留空）时，
         # 还有另一个在跑，这一步照样每天跑到；它自己是幂等的，同一天跑两次也只写一条。
         Scheduler._checkin_streak_step("backup_drill")
+        # 签到与积分流水对账也挂在这里（同一个错峰理由）：目标是**昨天**（T+1 结算），
+        # 03:45 这个时点昨天早已收口；它自己是幂等的，同一天跑两次只写一条。
+        Scheduler._ledger_recon_step("backup_drill")
         return out
 
     def _restore_cred_weekly(self) -> str | None:
@@ -1344,6 +1347,30 @@ class Scheduler:
                                      f"（阈值 {out.get('threshold')} 天）")
         return out
 
+    @staticmethod
+    def _ledger_recon_step(trigger: str = "scheduled"):
+        """每日巡检的最后一步：签到记录与积分流水对账（services/ledger_recon）。
+
+        挂在每日异常汇总（默认 21:00）与备份演练（默认 03:45）之后各调一次——与签到连续失败巡检
+        同一处、同一套错峰：不新增 CronTrigger，所以不与 03:30 自动备份 / 03:45 演练 / 08:00 日报
+        抢同一分钟；作业收尾时串行执行，前面那个跑多久都不会和对账并发。
+        对账目标是**昨天**（T+1 结算），两个时点看到的都是同一份已收口的账；两侧都幂等
+        （去重键含对账日），任意一个作业被用户关掉，另一个在跑的时候这一步照样每天跑到。
+        异常只记日志不外抛——它是巡检的附带一步，不能拖垮汇总 / 演练本身。
+        """
+        from . import ledger_recon
+
+        try:
+            with db.owner_scope(None):
+                out = ledger_recon.scheduled_run(trigger=str(trigger))
+        except Exception:
+            runlog.exception("checkin", "签到积分对账出错；不影响本轮汇总 / 演练")
+            return None
+        alerts = (out or {}).get("alerts") or {}
+        if alerts.get("created"):
+            runlog.warn("scheduler", f"签到积分对账：{out.get('day')} 新增 {alerts['created']} 条未读告警")
+        return out
+
     def next_run(self) -> datetime | None:
         """常驻作业里最早的一个运行时间（安卓壳据此排后台唤醒）；没有作业返回 None。
 
@@ -1403,6 +1430,7 @@ class Scheduler:
         # 每日巡检的最后一步：签到同根因连续失败 → 未读告警（默认开，阈值 0 = 关）。
         # 汇总自己出错也照跑：这两件事互不依赖，一步错不该把另一步也拖掉。
         Scheduler._checkin_streak_step("daily_digest")
+        Scheduler._ledger_recon_step("daily_digest")
         if out is None:
             return None
         status = str(out.get("status") or "")

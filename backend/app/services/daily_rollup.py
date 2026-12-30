@@ -249,6 +249,37 @@ def backup_drill(now_dt: datetime) -> dict:
 
 
 # ------------------------------------------------------------------ 签到与积分：昨日
+def _recon(day_str: str):
+    """昨日对账结论（只读）：算不出来返回 None——「没查过」不能写成「一致」。"""
+    from . import ledger_recon
+
+    return ledger_recon.summary_for(day_str)
+
+
+def _recon_sentence(report) -> tuple[str, dict]:
+    """对账那一句 + 明细数。
+
+    一致且没有延迟 → 返回空串（用户 2026-12-30 明确要求：无差异时不占位）；
+    一致但有到账延迟 → 也要写出来（降级为提示不等于藏起来）。
+    句子取自 daily_report_text 的同一张词条表（中文一条、英文一条），不在这里手写第二份。
+    """
+    if not report:
+        return "", {"state": "", "diff": 0, "late": 0, "unknown": 0}
+    diff = len(report.get("differences") or [])
+    late = len(report.get("late") or [])
+    unknown = len(report.get("unknown") or [])
+    stats = {"state": "diff" if diff else ("late" if late else "ok"),
+             "diff": diff, "late": late, "unknown": unknown}
+    if diff:
+        code, n = "daily.rollup.checkin_points.recon", diff
+    elif late:
+        code, n = "daily.rollup.checkin_points.recon_late", late
+    else:
+        return "", stats
+    from . import daily_report_text
+    return report_text.render(daily_report_text.build(code, n=n), "zh"), stats
+
+
 def checkin_points(now_dt: datetime) -> dict:
     """昨日签到三态计数 + 积分入账。
 
@@ -314,6 +345,11 @@ def checkin_points(now_dt: datetime) -> dict:
         points_problem = type(exc).__name__
     unknown = [account_id for account_id in done_ids if account_id in kept and account_id not in seen]
 
+    # 对账（2026-12-30）：签到得分与当日 signin 流水对不上就是账目漂移，必须出现在日报里。
+    # 一字不差地复用 ledger_recon 的结论，不在这里另算一套；一致且没有延迟时 recon_text 为空 = 不占位。
+    recon_report = _recon(yesterday)
+    recon_text, recon_stats = _recon_sentence(recon_report)
+
     words = [f"成功 {done}", f"失败 {failed}", f"需人工 {human}"]
     if waiting:
         words.append(f"等自动补跑 {waiting}")
@@ -326,9 +362,12 @@ def checkin_points(now_dt: datetime) -> dict:
             conclusion += f"（另消耗 {spent}）"
         if unknown:
             conclusion += f"；{len(unknown)} 个账号当日无积分流水，积分记「{UNKNOWN}」不按 0"
-    status = "unknown" if points_problem else ("attention" if (failed or human) else "ok")
+    if recon_text:
+        conclusion += "；" + recon_text
+    status = "unknown" if points_problem else ("attention" if (failed or human or recon_stats.get("diff")) else "ok")
     return _block("checkin_points", status, conclusion, day=yesterday, done=done, failed=failed,
-                  human=human, waiting=waiting, gained=gained, spent=spent, unknown=len(unknown))
+                  human=human, waiting=waiting, gained=gained, spent=spent, unknown=len(unknown),
+                  recon=recon_stats)
 
 
 # ------------------------------------------------------------------ 汇总

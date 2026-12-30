@@ -676,6 +676,18 @@
       zh: '凭据健康周报生成失败',
       en: 'Credential health weekly report failed',
     },
+    // 签到积分对账差异（2026-12-30 新增的系统级告警）：签到得分与当日 signin 流水对不上。
+    // 与后端 cred_alert_center.KIND_LABELS(_EN) 同源同义——没登记时英文会退成「Credential alert」，
+    // 而这条说的不是凭据，是账目。
+    cred_alert_kind_ledger_recon_diff: {
+      zh: '签到积分对账差异',
+      en: 'Check-in points reconciliation mismatch',
+    },
+    // 对账差异的原因兜底（系统告警写台账时只有中文原文，没有结构化原因码）
+    cred_alert_reason_ledger_recon_diff: {
+      zh: '这一账号的签到得分与当天积分流水对不上，到账号详情核对签到记录与流水',
+      en: "This account's check-in points do not match that day's points ledger — open the account to compare the record with the ledger",
+    },
     // 原因：code 与后端 credential_watch.reason_code / cred_alert_center 的结构化原因一一对应。
     // 中文只是「后端没给原文时」的兜底（正常走 reason_text），英文是这一句的唯一来源。
     cred_alert_reason_unknown: { zh: '凭据需要处理', en: 'This credential needs attention' },

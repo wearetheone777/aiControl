@@ -483,6 +483,44 @@ def cmd_doctor(args) -> int:
     return 0 if report["ok"] else 1
 
 
+def cmd_recon(args) -> int:
+    """签到与积分流水每日对账（只读）：默认对账昨天（T+1 结算）。
+
+    与 doctor 同风格：文本 / ``--json``，退出码 0 = 一致、1 = 有差异（脚本与 CI 可以直接用）。
+    ``--no-alert`` 只打印结论、不写未读告警；不传就按每日作业同一口径写台账。
+    """
+    from .services import ledger_recon
+
+    report = ledger_recon.run(getattr(args, "date", None), lag_days=getattr(args, "lag_days", None),
+                              notify=not getattr(args, "no_alert", False))
+    exit_code = 0 if report["consistent"] else 1
+    if args.json:
+        emit(report)
+        return exit_code
+    totals = report["totals"]
+    print(f"对账日 {report['day']}（默认对账昨天：等当天流水都落完再对；口径见 services/ledger_recon.py）")
+    print(f"逐账号 {totals['accounts']} 个 · 签到 {totals['record_sum']} 分 · "
+          f"signin 流水 {totals['ledger_sum']} 分 · 汇总差 {totals['diff']:+d}"
+          f"（延迟宽限 {report['lag_days']} 天）")
+    for label, rows in (("差异", report["differences"]),
+                        ("到账延迟（降级为提示）", report["late"]),
+                        ("积分未知（不参与对账）", report["unknown"])):
+        if not rows:
+            continue
+        print(f"\n{label} {len(rows)} 个账号：")
+        for item in rows:
+            print(f"  #{item['account_id']} {item['alias']}（{item['platform'] or '未知平台'}）"
+                  f"签到 {item['record_sum']} / 流水 {item['ledger_sum']}（差 {item['diff']:+d}）"
+                  f"· {item['records']} 条记录（签成 {item['signed']}）")
+    print(f"\n结论：{ledger_recon.line(report)}")
+    alerts = report.get("alerts") or {}
+    if alerts.get("created"):
+        print(f"已写入未读告警 {alerts['created']} 条（每日每账号一条，面板首页告警条可见）")
+    elif alerts.get("archived"):
+        print(f"已归档当天未读告警 {alerts['archived']} 条（结论转好，不用手动点）")
+    return exit_code
+
+
 def cmd_checkin(args) -> int:
     if args.all:
         ids = [r["id"] for r in db.all("SELECT id FROM accounts WHERE status = 'active' ORDER BY id")]
@@ -666,6 +704,14 @@ def main(argv=None) -> int:
     p = sub.add_parser("doctor", help="运行环境自检")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_doctor)
+    p = sub.add_parser("recon", help="签到与积分流水每日对账（只读；默认对账昨天，--json 可机读）")
+    p.add_argument("--date", help="对账日 YYYY-MM-DD（默认昨天：T+1 结算，等当天流水都落完再对）")
+    p.add_argument("--lag-days", type=int, dest="lag_days",
+                   help="到账延迟宽限天数（默认取设置 ledger_recon_lag_days；0 = 不宽限，所有差异都报）")
+    p.add_argument("--no-alert", action="store_true", dest="no_alert",
+                   help="只打印结论，不写未读告警")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(fn=cmd_recon)
     p = sub.add_parser("preflight-multi", help="单模式 → 多用户切换预检（只读）")
     p.add_argument("--json", action="store_true", help="输出完整 JSON")
     p.set_defaults(fn=cmd_preflight_multi)
