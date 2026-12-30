@@ -158,6 +158,53 @@ def _packages(body) -> list[dict]:
     return out
 
 
+# F31：resource-summary 的 data.CreditGroups 按 Kind 聚合，前端只展示三条腿：
+#   今日 ← benefit（平台奖励积分：签到 / 任务 / 活动，逐笔到期）
+#   长期 ← plan_base（套餐基础积分，按月周期重置）
+#   赠送包 ← plan_bonus（套餐赠送积分）+ addon（购买 / 加量包）
+# Kind 是服务端分组口径，与 data.Packages 没有逐条对应关系，不能拿来当逐包类型。
+CREDIT_LEGS = (
+    ("today", "今日", ("benefit",)),
+    ("longterm", "长期", ("plan_base",)),
+    ("gift", "赠送包", ("plan_bonus", "addon")),
+)
+
+
+def _credit_legs(groups) -> list[dict]:
+    """resource-summary 的 data.CreditGroups → 今日 / 长期 / 赠送包三腿汇总。
+
+    只认平台返回的 Kind；该腿一个分组都没有时数值留 None（未知，不填 0）。
+    没有可识别的分组时返回 []，让老响应 / 无分组账号保持原样（只有逐包表格）。
+    """
+    if not isinstance(groups, list):
+        return []
+    buckets: dict[str, dict[str, float]] = {}
+    for item in groups:
+        if not isinstance(item, dict):
+            continue
+        kind = _text(item.get("Kind") or item.get("kind")).lower()
+        total, left, used = (_num(item.get("CycleTotalCapacity")), _num(item.get("CycleRemainCapacity")),
+                             _num(item.get("CycleUsedCapacity")))
+        if total is None and left is None and used is None:
+            continue
+        for key, _name, kinds in CREDIT_LEGS:
+            if kind in kinds:
+                bucket = buckets.setdefault(key, {})
+                for field, value in (("total", total), ("left", left), ("used", used)):
+                    if value is not None and math.isfinite(value):
+                        bucket[field] = bucket.get(field, 0.0) + value
+                break
+    if not buckets:
+        return []
+    out = []
+    for key, name, kinds in CREDIT_LEGS:
+        bucket = buckets.get(key) or {}
+        out.append({"key": key, "name": name, "kinds": list(kinds),
+                    **{field: (round(bucket[field], 2) if field in bucket else None)
+                       for field in ("total", "left", "used")}})
+    return out
+
+
 def refusal_kind(reply) -> str:
     """"channel"（渠道指纹被拦）/ "restricted"（账号受限）/ ""。
 
@@ -614,11 +661,14 @@ class WorkBuddyAdapter(HttpAdapter):
                                  message=f"余额查询失败（{reply.error(100)}）")
         points = int(round(num))
         packages = _packages(reply.dig("Packages")) if reply.business_ok() else []
+        legs = _credit_legs(reply.dig("CreditGroups")) if reply.business_ok() else []
         detail = {"points": points, "is_subscribed": bool(reply.dig("IsPaidUser"))}
         if packages:
             detail.update(packages=packages,
                           total_points=round(sum(p["total"] or 0 for p in packages), 2),
                           used_points=round(sum(p["used"] or 0 for p in packages), 2))
+        if legs:
+            detail["credit_legs"] = legs
         return AdapterResult(result="ok", points_before=points, points_after=points,
                              message="余额查询成功", detail=detail)
 

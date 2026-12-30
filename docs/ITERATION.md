@@ -71,6 +71,7 @@
 
 - 补记（2026-12-30 第一百轮，把多用户隔离演练 §9.4 的 C1–C13 检查与宿主级凭据入口守卫固化成回归，工作树 `.worktrees/isolation-c-routes` / 分支 `test/isolation-c-routes`，提交 `080782d`）：新增 `backend/tests/test_isolation_c_routes.py` 14 项（C1–C13 逐组 + 本机导入 / 扫描 / 千问浏览器扫描 5 条普通用户 403），AICTRL_DATA_DIR 用 `backend/tests/.testdata`；全量 **4023 项**（`python -m pytest tests -q` → **4020 passed / 2 skipped / 1 failed**，唯一失败为已知环境项 `test_autostart::test_windows_registry_run_entry_toggle`：本机沙箱拒写 HKCU 注册表 WinError 5，单跑同样失败，与改动无关；2 skipped 仍为 `test_deploy_template` WSL bash 与 `test_path_expand` POSIX 专属项）；跨批前端子集 9 文件 96 passed；详见第 5 节第一百轮与 `docs/MULTIUSER-ISOLATION-DRILL.md` §9.6。
 - 补记（2026-12-30 第一百零一轮，FEATURE-BACKLOG 已落地条目状态与证据订正（只改文档、无代码/测试改动），工作树 `.worktrees/backlog-status-sync-20261230` / 分支 `docs/backlog-status-sync-20261230`，提交并推送 origin/dev）：核对 F02 / F08 / F31 / F45 / F51 / F104 / F105 / F143 八行——F45 改 ✅（派生 + `tests/test_gateway_session_headers.py` 10 项 + 两账号粘连路由，06f0337 已在 dev）；其余七行保留 🟡 并改为当前事实：去掉「缺 WorkBuddy 扫码、抓包」「浏览器录制没做」「未合并、未 push」「工作树 …」等过时描述，补上已合入 dev 的提交号与仍未验证的真实环境项（真实扫码 / PAT 兑换、CA 受信任根、真实站点 HAR、三腿分组、签名上游隐私头、真实 WebDAV / S3、其余 11 站点真实 Chrome、真实账号刷新切换）。测试：相关 241 passed；跨批前端子集 96 passed；全量 `python -m pytest tests -q` → **4021 passed / 2 skipped**（共 4023 项，739.33s，本轮无失败）；详见第 5 节第一百零一轮。
+- 补记（2026-12-30 第一百零二轮，F31 补 WorkBuddy 资源汇总三腿分组（今日 / 长期 / 赠送包），工作树 `.worktrees/feat-auto-20261230-6b1917c4` / 分支 `feat/auto-20261230-6b1917c4`，本地提交）：新增 3 项（`backend/tests/test_adapters.py` 2 + `backend/tests/test_frontend_ui_wiring.py` 1）；全量 `python -m pytest tests -q` → **4024 passed / 2 skipped**（共 4026 项，718.34 秒（0:11:58），退出码 0，本轮无失败；2 skipped 仍为 `test_deploy_template` WSL bash 与 `test_path_expand` POSIX 专属项）；详见第 5 节第一百零二轮。
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -175,6 +176,8 @@
 
 - [x] **F43 补 HTTPDNS（DoH）** — P2 / M — 已完成（2026-12-21，第三十四轮）：`backend/app/services/httpdns.py` 新增 DoH JSON 解析（默认阿里 `https://223.5.5.5/resolve`、A / AAAA、TTL 缓存 30 秒–1 小时、失败缓存 30 秒、失败回退系统 DNS）；`rewrite()` 把直连请求 URL 换成解析出的 IP、Host 头写回原域名、HTTPS 带 `sni_hostname`（有代理 / 已是 IP / localhost / 解析不到原样不动）；接进适配器 `JsonClient`、网关 `_attempt`、模型配额探测。设置项 `httpdns_enabled / httpdns_endpoint / httpdns_family` 进 `GLOBAL_KEYS`（默认关闭、仅管理员改、严格校验），设置页「DNS 解析（DoH）」卡片 + 15 条英文 i18n；`aicontrol-backend.spec` 登记 `app.services.httpdns`。验收：`tests/test_httpdns.py` 13 项；`tools/verify_httpdns.py` 17/17；真实 DoH 查询 + TLS 直连（`www.codebuddy.cn` / `copilot.tencent.com` 均 HTTP 200，SNI / Host 为原域名，REAL-WORLD 第 109 条）。
 
+- [x] **F31 补 WorkBuddy 资源汇总三腿分组（今日 / 长期 / 赠送包）** — P1 / M — 第一百零二轮（2026-12-30）：`workbuddy._credit_legs()` 读 `resource-summary` 的 `data.CreditGroups[].Kind` 归并成三腿：`benefit` → 今日、`plan_base` → 长期、`plan_bonus` + `addon` → 赠送包；平台未返回的腿留 `None` 不填 0，未知 Kind 不硬塞；`_balance()` detail 带 `credit_legs`，`base.points_detail()` 透传（缺省 `[]`）；积分中心 / 账号详情在逐包表格上方渲染「积分来源分组」表，逐包明细照旧；老响应无三腿不显示该块。`tests/test_adapters.py` 新增 2 项 + `tests/test_frontend_ui_wiring.py` 新增 1 项，均本地回放；F31 状态改 ✅（真实账号三腿数值对照未验证）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - ~~**F01** CodeArts 真实联调~~：2026-12-24 第七十九轮用 6 个真实账号完成只读探测 / OAuth 自动续期 / 幂等 already / 网关池候选与选号验证，遗留真实 claim 成功回执待次日补（见 REAL-WORLD 第七十九轮）。
@@ -186,6 +189,12 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+- **第一百零二轮（2026-12-30）F31 补 WorkBuddy 资源汇总三腿分组（今日 / 长期 / 赠送包）（工作树 `.worktrees/feat-auto-20261230-6b1917c4` / 分支 `feat/auto-20261230-6b1917c4`，本地提交）**
+  - 背景：第一百零一轮核对 F31 时写明剩余缺口之一是 `resource-summary` 的「今日 / 长期 / 赠送包」三腿分组展示未做；本轮从该缺口开工。WorkBuddy 的 `data.CreditGroups` 按 `Kind` 聚合（`benefit` / `plan_base` / `plan_bonus` / `addon`），与 `data.Packages` 没有逐条对应关系，不能当逐包类型（第 7 节既有坑）。
+  - 改动：`backend/app/adapters/workbuddy.py` 新增 `CREDIT_LEGS` 与 `_credit_legs()`——`benefit` → 今日、`plan_base` → 长期、`plan_bonus` + `addon` → 赠送包；总额 / 剩余 / 已用按腿累加、四舍五入 2 位；平台没返回的腿数值留 `None`（未知不填 0），无法识别的 Kind 不硬塞；没有可识别分组时返回 `[]`（老响应 / 无分组账号保持原样）。`_balance()` 的 detail 在 `packages` 之外带 `credit_legs`；`backend/app/adapters/base.py` 的 `points_detail()` 透传 `credit_legs`（缺省 `[]`）。前端 `frontend/dist/js/pages/credits.js` 在逐包表格上方渲染「积分来源分组（今日 / 长期 / 赠送包）」表（来源 / 剩余 / 总额 / 已用），无三腿时不显示；`frontend/dist/js/i18n-en.js` 补 4 条英文，`frontend/dist/index.html` 更新两个脚本哈希；逐包明细照旧，不改数据格式与既有接口。
+  - 文档：`docs/FEATURE-BACKLOG.md` 与 `docs/FEATURE-BACKLOG.en.md` 的 F31 改 ✅（写清三腿来自 `CreditGroups`、逐包与三腿互不替代）；`README.md` 积分中心一段与测试基线同步；`docs/REAL-WORLD-VERIFICATION.md` 追加一条（明确未验证项）；本文件第 3 / 4.1 / 5 节同步。
+  - 验证：新增 3 项——`tests/test_adapters.py` 2 项（四种 Kind 归并成三腿且与逐包共存、只打 resource-summary 一次；缺失腿 `None` / 未知 Kind 不塞 / 无分组返回 `[]`）与 `tests/test_frontend_ui_wiring.py` 1 项（Node 渲染三腿与逐包共存，无三腿老数据不显示该块）；相关回归先跑 138 passed；全量 `python -m pytest tests -q` → **4024 passed / 2 skipped**（共 4026 项，718.34 秒（0:11:58），退出码 0，本轮无失败；较上一轮 4023 项 +3）。
+  - 未验证：真实 WorkBuddy 账号的 `CreditGroups` 三腿数值与平台页面一致性；真实面板的无头浏览器冒烟与英文界面（本轮只做离线回放与 JS 渲染单测）。
 - **第一百零一轮（2026-12-30）FEATURE-BACKLOG 已落地条目状态与证据订正（只改文档、无代码/测试改动，工作树 `.worktrees/backlog-status-sync-20261230` / 分支 `docs/backlog-status-sync-20261230`，提交并推送 origin/dev）**
   - 背景：第一百轮核对时发现 F02、F08、F31、F45、F51、F104、F105、F143 的 BACKLOG 行仍停留在旧状态（例如 F143 写「工作树未合并、未 push」，F02 写「缺 WorkBuddy 扫码、抓包」），后续轮次会据此重复判断。本批只读核查 `git log` / `git merge-base`、代码路径、测试文件与现有验收记录后订正文档。
   - 改动（状态变化）：F45 🟡→✅（派生稳定 UUID v7 会话 id + 两账号粘连路由，06f0337 已在 dev；`tests/test_gateway_session_headers.py` 10 项 2026-12-30 复跑全绿）。F02 🟡→🟡、F08 🟡→🟡、F31 🟡→🟡、F51 🟡→🟡、F104 🟡→🟡、F105 🟡→🟡、F143 🟡→🟡：`git merge-base --is-ancestor` 核实相关提交均已在 dev（F02：ef83797 / c29705c / 642c202 / db5d143；F08：d81de3e / aa84046；F31：e58a8c7 / a9c184e / c77d0cb / 7960bcb / 8eae148 / f6243b4；F51：06f0337；F104：5c27767 / fc41fe8 / 42933d4；F105：682b421 等；F143：3132956 / cf6cf12），各行改为当前事实并注明剩余缺口：真实百度 / 微信扫码与真实 Qoder PAT 兑换、抓包 CA 受信任根（F02）；真实站点 HAR 归纳准确度（F08）；resource-summary「今日 / 长期 / 赠送包」三腿分组展示未做（F31）；X-Private-Data 官方取值约定与签名上游真实接受情况（F51）；真实 WebDAV / S3、第二台真实设备、OSS 虚拟主机风格（F104）；其余 11 站点在真实 Chrome 逐站核对、商店安装与带 AICTRL_TOKEN 的令牌填写（F105）；真实在线账号的刷新 / 切换真机验证（F143）。F143 去掉工作树 / 未合并 / 未 push / 旧全量 2059 数字，改写为已合入 dev、原工作树已清理与 17 项测试证据。英文 backlog 自 F112 起既有缺口未在本批补（沿第九十九轮遗留）。

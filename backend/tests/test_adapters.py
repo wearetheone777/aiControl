@@ -446,6 +446,53 @@ def test_workbuddy_balance_without_packages_keeps_old_detail():
     assert detail["ok"] is True and detail["packages"] == [] and detail["packages_supported"] is False
 
 
+"""F31 三腿：resource-summary 的 CreditGroups 按 Kind 归类成今日 / 长期 / 赠送包，逐包明细照旧。"""
+WB_GROUPS = {"code": 0, "data": {"TotalCredits": "900", "IsPaidUser": True, "SubscriptionPackageName": "标准版",
+    "CreditGroups": [
+        {"Kind": "plan_base", "Name": "套餐基础积分", "CycleTotalCapacity": 4000,
+         "CycleRemainCapacity": 3000, "CycleUsedCapacity": 1000},
+        {"Kind": "plan_bonus", "Name": "套餐赠送积分", "CycleTotalCapacity": 2000,
+         "CycleRemainCapacity": 1500, "CycleUsedCapacity": 500},
+        {"Kind": "addon", "Name": "购买积分", "CycleTotalCapacity": 500,
+         "CycleRemainCapacity": 300, "CycleUsedCapacity": 200},
+        {"Kind": "benefit", "Name": "平台奖励积分", "CycleTotalCapacity": 800,
+         "CycleRemainCapacity": 600, "CycleUsedCapacity": 200},
+    ],
+    "Packages": [
+        {"PackageCode": "TCACA_code_007_x", "CycleTotalCapacity": 100, "CycleRemainCapacity": 80,
+         "CycleUsedCapacity": 20, "CycleFrozenCapacity": 0, "CapacityUnit": "credits", "TotalCount": 1}]}}
+
+
+def test_workbuddy_points_detail_groups_credit_legs_and_keeps_packages():
+    fake = Fake({WB_RESOURCE: [(200, WB_GROUPS)]})
+    detail = wb_adapter(fake).points_detail(days=7)
+    assert detail["ok"] is True and detail["credit_legs"] == [
+        {"key": "today", "name": "今日", "kinds": ["benefit"], "total": 800.0, "left": 600.0, "used": 200.0},
+        {"key": "longterm", "name": "长期", "kinds": ["plan_base"], "total": 4000.0, "left": 3000.0, "used": 1000.0},
+        {"key": "gift", "name": "赠送包", "kinds": ["plan_bonus", "addon"],
+         "total": 2500.0, "left": 1800.0, "used": 700.0},
+    ]
+    # 逐包明细仍然可用（两条腿互不替代）
+    assert detail["packages_supported"] is True and detail["active_package_count"] == 1
+    assert detail["packages"][0]["product"] == "TCACA_code_007_x" and detail["packages"][0]["left"] == 80.0
+    assert detail["balance"]["points"] == 900 and fake.paths() == [WB_RESOURCE[1]]
+
+
+def test_workbuddy_credit_legs_unknown_kind_and_missing_leg_stay_unknown():
+    body = {"code": 0, "data": {"TotalCredits": 100, "CreditGroups": [
+        {"Kind": "benefit", "CycleTotalCapacity": 100, "CycleRemainCapacity": 40, "CycleUsedCapacity": 60},
+        {"Kind": "future_kind", "CycleTotalCapacity": 999, "CycleRemainCapacity": 999, "CycleUsedCapacity": 0},
+    ]}}
+    detail = wb_adapter(Fake({WB_RESOURCE: [(200, body)]})).points_detail()
+    legs = {g["key"]: g for g in detail["credit_legs"]}
+    assert (legs["today"]["total"], legs["today"]["left"], legs["today"]["used"]) == (100.0, 40.0, 60.0)
+    # 平台没返回的腿是未知（None），不填 0；无法识别的 Kind 不硬塞进三腿
+    for key in ("longterm", "gift"):
+        assert legs[key]["total"] is None and legs[key]["left"] is None and legs[key]["used"] is None
+    no_groups = wb_adapter(Fake({WB_RESOURCE: [(200, WB_TOTAL)]})).points_detail()
+    assert no_groups["credit_legs"] == []
+
+
 def test_workbuddy_accepts_nested_credential_shape():
     nested = {"auth": {"accessToken": WB_CRED["accessToken"], "refreshToken": "r2", "domain": "codebuddy.cn"},
               "account": {"uid": "u9", "enterpriseId": "e1"}}

@@ -179,7 +179,7 @@ class BaseAdapter(ABC):
                     "items": [], "total_count": 0, "consumed_points": None}
 
         common = {"supported": True, "days": days, "limit": limit, "fetched_at": fetched,
-                  "packages": [], "packages_supported": False, "active_package_count": 0, "expiries": [],
+                  "packages": [], "packages_supported": False, "active_package_count": 0, "credit_legs": [], "expiries": [],
                   "records_supported": False, "usage": missing("消耗"), "charge": {**missing("发放"), "consumed_points": None}}
         common["charge"].pop("consumed_points", None)
         if "balance" not in (self.capabilities or ()):
@@ -205,6 +205,7 @@ class BaseAdapter(ABC):
                 "balance_basis": detail.get("balance_basis") or "",
                 "expiry_note": str(detail.get("expiry_note") or ""),
                 "packages": packages, "packages_supported": bool(packages),
+                "credit_legs": detail.get("credit_legs") if isinstance(detail.get("credit_legs"), list) else [],
                 "active_package_count": len(active), "expiries": expiries,
                 "message": result.message}
 

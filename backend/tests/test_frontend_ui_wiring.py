@@ -382,6 +382,39 @@ def test_mutation_unknown_as_zero_turns_red(tmp_path):
     assert '<span class="exp-day-sum">0 积分</span>' in day31, "改坏了「未知」分支却还是没出现 0——说明用例没咬住实现"
 
 
+def test_workbuddy_credit_legs_and_package_details_render(tmp_path):
+    """F31：积分详情先显示今日 / 长期 / 赠送包三腿，下面仍保留逐包明细；老数据没三腿时不显示该块。"""
+    detail = {
+        "supported": True, "ok": True, "days": 7, "limit": 30, "fetched_at": "2026-12-30T10:00:00",
+        "balance": {"points": 900, "points_exact": 900, "total": 2500, "used": 700, "is_subscribed": True},
+        "credit_legs": [
+            {"key": "today", "name": "今日", "kinds": ["benefit"], "total": 800.0, "left": 600.0, "used": 200.0},
+            {"key": "longterm", "name": "长期", "kinds": ["plan_base"], "total": 4000.0, "left": 3000.0, "used": 1000.0},
+            {"key": "gift", "name": "赠送包", "kinds": ["plan_bonus", "addon"],
+             "total": 2500.0, "left": 1800.0, "used": 700.0},
+        ],
+        "packages": [{"total": 100.0, "left": 80.0, "used": 20.0, "frozen": 0.0, "expire_at": "",
+                      "start_at": "", "package_type": "", "source": "", "product": "TCACA_code_007_x",
+                      "unit": "credits", "status": "active"}],
+        "packages_supported": True, "active_package_count": 1, "expiries": [], "records_supported": False,
+        "usage": {"ok": False, "error": "x", "items": [], "total_count": 0, "consumed_points": None},
+        "charge": {"ok": False, "error": "x", "items": [], "total_count": 0},
+    }
+    old = {**detail, "credit_legs": []}
+    out = run_node(tmp_path, "i18n.js,labels.js,ui.js,pages/credits.js",
+                   "(() => ({ html: realPointsBody({id: 1}, fixture.detail), old: realPointsBody({id: 1}, fixture.old) }))()",
+                   {"detail": detail, "old": old})
+    html = out["html"]
+    assert "积分来源分组" in html and "今日 / 长期 / 赠送包" in html
+    for name in ("今日", "长期", "赠送包"):
+        assert name in html, name
+    assert "600" in html and "3000" in html and "1800" in html
+    # 原有逐包明细仍然渲染
+    assert "积分包" in html and "TCACA_code_007_x" in html and "80" in html
+    assert "积分来源分组" not in out["old"]
+    assert "TCACA_code_007_x" in out["old"]
+
+
 def test_backend_additive_bits_exist():
     """本批只「加」不「改」：导出加了 preview，签到历史加了 attempts_log。"""
     api_export = (ROOT / "backend" / "app" / "api" / "export.py").read_text("utf-8")

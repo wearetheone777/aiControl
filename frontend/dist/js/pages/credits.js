@@ -102,6 +102,7 @@ function realPointsBody(a, r, opts = {}) {
   const charge = r.charge || { ok: false, items: [], total_count: 0 };
   const hasPkgs = r.packages_supported === true || (r.packages_supported === undefined && packages.length > 0);
   const hasRecords = r.records_supported === true || r.records_supported === undefined;
+  const legs = Array.isArray(r.credit_legs) ? r.credit_legs : [];
   const maxRows = opts.compact ? 6 : 15;
   const showPkgs = opts.compact ? active.slice(0, 10) : active;
   const pkgRows = showPkgs.map(p => {
@@ -158,6 +159,17 @@ function realPointsBody(a, r, opts = {}) {
   const chargeMeta = charge.ok
     ? `近 ${r.days} 天共 ${charge.total_count} 笔${charge.items.length < charge.total_count ? ` · 显示最近 ${chargeItems.length} 笔` : ''}`
     : (charge.error || '查询失败');
+  const legsSection = legs.length ? `
+    <div class="section-h" style="margin-top:14px"><span>积分来源分组</span><span class="card-hint">今日 / 长期 / 赠送包</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>来源</th><th>剩余</th><th>总额</th><th>已用</th></tr></thead>
+      <tbody>${legs.map(g => `<tr>
+        <td>${esc(g.name || '—')}</td>
+        <td class="num"><b>${rpFmt(g.left)}</b></td>
+        <td class="num muted">${rpFmt(g.total)}</td>
+        <td class="num muted">${rpFmt(g.used)}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>` : '';
   const pkgsSection = hasPkgs ? `
     <div class="section-h" style="margin-top:14px"><span>积分包</span><span class="card-hint">${active.length} 个未用完${active.length > showPkgs.length ? ` · 只显示最早到期的 ${showPkgs.length} 个` : ''}</span></div>
     <div class="table-wrap"><table>
@@ -183,6 +195,7 @@ function realPointsBody(a, r, opts = {}) {
       ${hasRecords && charge.ok ? `<span>近 ${r.days} 天发放<b>${charge.total_count} 笔</b><small>平台发放记录</small></span>` : ''}
     </div>
     ${r.expiry_note ? `<p class="hint">${Icon('alert', 14)} ${esc(r.expiry_note)}</p>` : ''}
+    ${legsSection}
     ${pkgsSection}
     ${recordsSection}
     <p class="hint">数据直接来自平台接口${hasRecords ? '（quota_overview / records/usage / records/charge）' : '（余额接口）'}，只读查询、不消耗积分；抓取于 ${esc(r.fetched_at || '—')}。</p>`;
