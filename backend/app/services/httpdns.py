@@ -18,7 +18,12 @@
     httpcore 在隧道 / 转发代理模式下不认 sni_hostname 扩展，把 URL 换成 IP 会让 CONNECT 打到 IP 上、
     TLS 校验按 IP 找不到证书；SOCKS 虽然认这个扩展，为保持规则一致也一起跳过：绑了代理就交给代理解析；
   · 只改适配器 JsonClient（签到 / 余额 / 探测等）与网关上游 `_attempt` / 模型配额探测，通知、WebDAV
-    同步、代理出口检测、官方抽奖这些通用服务不改。
+    同步、代理出口检测、官方抽奖这些通用服务不改；
+  · 多 DoH 端点：httpdns_endpoint 可以用英文逗号分隔填多个地址，解析时并发向所有端点问同一个问题，
+    最先返回有效响应（连上了且是 200 JSON）的生效，其余线程不再等；全部失败才当 DoH 不可用。
+    只填一个地址时行为与以前完全一样；
+  · 多 IP 轮询：同一域名解析出多个 A / AAAA 记录时，按请求在列表里轮流选（第一个请求仍是第一个 IP）；
+    列表变了就从新列表的第一个重新开始。轮询状态只在进程内，clear_cache() 一并清掉。
 
 默认 DoH 是阿里 DNS 的 JSON 接口 https://223.5.5.5/resolve（用 IP 访问，不依赖系统 DNS 解析 DoH 服务器；
 2026-12-21 本机实测该地址返回 `{"Status":0,...,"Answer":[{"type":1,"TTL":...,"data":"..."}]}`）。
@@ -28,6 +33,7 @@
 from __future__ import annotations
 
 import ipaddress
+import queue
 import threading
 import time
 import urllib.parse
@@ -50,6 +56,8 @@ TRANSPORT: httpx.BaseTransport | None = None
 
 _CACHE: dict[tuple[str, str, str], tuple[float, list[str]]] = {}
 _CACHE_LOCK = threading.Lock()
+_RR: dict[str, tuple[tuple[str, ...], int]] = {}
+_RR_LOCK = threading.Lock()
 
 
 def enabled() -> bool:
@@ -65,9 +73,43 @@ def current_endpoint() -> str:
     return str(st.get("httpdns_endpoint") or "").strip() or DEFAULT_ENDPOINT
 
 
+def split_endpoints(raw) -> list[str]:
+    """把 httpdns_endpoint 拆成端点列表：英文逗号分隔，去空格、去重；空值回落默认端点。"""
+    text = str(raw or "").strip()
+    if not text:
+        return [DEFAULT_ENDPOINT]
+    out: list[str] = []
+    for part in text.split(","):
+        one = part.strip()
+        if one and one not in out:
+            out.append(one)
+    return out or [DEFAULT_ENDPOINT]
+
+
+def current_endpoints() -> list[str]:
+    return split_endpoints(current_endpoint())
+
+
 def clear_cache() -> None:
     with _CACHE_LOCK:
         _CACHE.clear()
+    with _RR_LOCK:
+        _RR.clear()
+
+
+def _pick_ip(host: str, ips) -> str:
+    """按请求在解析出的 IP 列表里轮流选：第一次取第一个，列表变了从新列表第一个重新开始。"""
+    pool = tuple(ips)
+    key = str(host or "").strip().lower()
+    with _RR_LOCK:
+        state = _RR.get(key)
+        if state is None or state[0] != pool:
+            index = 0
+            _RR[key] = (pool, 1 % len(pool))
+        else:
+            index = state[1] % len(pool)
+            _RR[key] = (pool, (index + 1) % len(pool))
+    return pool[index]
 
 
 def parse_answer(payload, rtype: str) -> tuple[list[str], float]:
@@ -114,6 +156,28 @@ def ask(endpoint: str, host: str, rtype: str, *, transport=None, timeout: float 
     return parse_answer(payload, rtype)
 
 
+def _ask_race(ask_fn, endpoints: list[str], host: str, rtype: str):
+    """向所有 DoH 端点并发问同一个问题：最先返回非 None 的生效；全部失败返回 None。"""
+    if len(endpoints) == 1:
+        return ask_fn(endpoints[0], host, rtype)
+    results: queue.Queue = queue.Queue()
+
+    def run(one: str) -> None:
+        try:
+            got = ask_fn(one, host, rtype)
+        except Exception:      # noqa: BLE001 —— 单个端点出错当它没答上来，等其它端点
+            got = None
+        results.put(got)
+
+    for one in endpoints:
+        threading.Thread(target=run, args=(one,), daemon=True).start()
+    for _ in endpoints:
+        got = results.get()
+        if got is not None:
+            return got
+    return None
+
+
 def resolve(host: str, *, fam: str | None = None, ep: str | None = None, now: float | None = None,
             query_fn=None) -> list[str]:
     """按地址族把主机名解析成 IP 列表（带 TTL 缓存）。解析不出来 / DoH 不可用返回空列表。"""
@@ -124,8 +188,9 @@ def resolve(host: str, *, fam: str | None = None, ep: str | None = None, now: fl
     name = str(host or "").strip().lower().rstrip(".")
     if not name:
         return []
+    endpoints = split_endpoints(ep)
     now = time.time() if now is None else now
-    key = (ep, name, fam)
+    key = (",".join(endpoints), name, fam)
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
         if cached is not None and cached[0] > now:
@@ -135,7 +200,7 @@ def resolve(host: str, *, fam: str | None = None, ep: str | None = None, now: fl
     ips: list[str] = []
     ttl = 0.0
     for rtype in types:
-        got = ask_fn(ep, name, rtype)
+        got = _ask_race(ask_fn, endpoints, name, rtype)
         if got is None:
             break          # DoH 本身不可用：不再试下一种记录，直接按空结果缓存一小会儿
         found, one_ttl = got
@@ -183,7 +248,7 @@ def rewrite(url: str, headers=None, *, use_proxy: bool = False, fam: str | None 
         ips = resolve(host, fam=fam, ep=ep, now=now, query_fn=query_fn)
         if not ips:
             return url, out_headers, {}
-        ip = ips[0]
+        ip = _pick_ip(host, ips)
         default_port = 443 if scheme == "https" else 80
         shown_port = port if port not in (None, default_port) else None
         # 原域名 + 非默认端口：和 httpx 自己生成的 Host 头一致

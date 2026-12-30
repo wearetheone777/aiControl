@@ -3,6 +3,7 @@
 全部是本地回放：DoH 端点用 httpx.MockTransport 模拟，不打真实网络、不碰用户数据目录。
 """
 import json
+import threading
 import time
 
 import httpx
@@ -139,6 +140,51 @@ def test_resolve_caches_failures_briefly_and_never_tries_second_type_after_doh_e
     assert calls == ["A", "A"]
 
 
+def test_multiple_doh_endpoints_race_and_take_the_fastest_answer():
+    slow, fast = "https://slow.example/resolve", "https://fast.example/resolve"
+    started = []
+    both = threading.Event()
+    lock = threading.Lock()
+
+    def q(one, host, rtype):
+        with lock:
+            started.append(one)
+            if len(started) == 2:
+                both.set()
+        both.wait(2.0)          # 两个线程都开始了才继续，证明是并发问的
+        if one == slow:
+            time.sleep(0.8)
+            return (["203.0.113.2"], 600)
+        return (["203.0.113.1"], 300)
+
+    t0 = time.time()
+    ips = httpdns.resolve("race.example", fam="v4", ep=f"{slow},{fast}", now=0, query_fn=q)
+    elapsed = time.time() - t0
+    assert ips == ["203.0.113.1"]
+    assert set(started) == {slow, fast}
+    assert elapsed < 0.6          # 没等慢端点：先返回的有效响应生效
+
+
+def test_multiple_doh_endpoints_fall_back_when_one_is_down_and_cache_all_fail():
+    down, ok = "https://down.example/resolve", "https://ok.example/resolve"
+    seen = []
+
+    def q(one, host, rtype):
+        seen.append(one)
+        return None if one == down else (["203.0.113.7"], 120)
+
+    ep = f"{down},{ok}"
+    assert httpdns.resolve("fb.example", fam="v4", ep=ep, now=0, query_fn=q) == ["203.0.113.7"]
+    assert set(seen) == {down, ok}     # 一个端点挂了，另一个的答案照样用上
+    # 所有端点都挂：返回空并缓存失败 30 秒，期间不再白问
+    calls = []
+    dead = lambda one, host, rtype: calls.append(one) or None  # noqa: E731
+    assert httpdns.resolve("dead.example", fam="auto", ep=ep, now=100, query_fn=dead) == []
+    assert set(calls) == {down, ok}
+    assert httpdns.resolve("dead.example", fam="auto", ep=ep, now=110, query_fn=dead) == []
+    assert len(calls) == 2
+
+
 def test_ask_reads_the_json_api_and_maps_failures_to_none(monkeypatch):
     seen = []
 
@@ -196,6 +242,22 @@ def test_rewrite_swaps_host_and_keeps_host_header_and_sni():
     url, headers, ext = httpdns.rewrite("http://plain.example/x", {"host": "custom.example"},
                                         fam="v4", ep=EP, now=0, query_fn=one)
     assert url == "http://203.0.113.9/x" and headers == {"host": "custom.example"} and ext == {}
+
+
+def test_rewrite_rotates_through_multiple_resolved_ips_and_restarts_on_change():
+    st.update({"httpdns_enabled": True, "httpdns_endpoint": EP})
+    httpdns.clear_cache()
+    multi = lambda *a: (["203.0.113.9", "203.0.113.10"], 600)  # noqa: E731
+    urls = [httpdns.rewrite("https://lb.example/x", fam="v4", ep=EP, now=0, query_fn=multi)[0] for _ in range(4)]
+    assert urls == ["https://203.0.113.9/x", "https://203.0.113.10/x"] * 2
+    assert httpdns.rewrite("https://lb.example/x", fam="v4", ep=EP, now=0, query_fn=multi)[1]["Host"] == "lb.example"
+    # 另一个主机有自己的轮询位置
+    assert httpdns.rewrite("https://other.example/x", fam="v4", ep=EP, now=0, query_fn=multi)[0] == "https://203.0.113.9/x"
+    # 解析结果变了：从新列表第一个重新开始
+    changed = lambda *a: (["203.0.113.20", "203.0.113.21"], 600)  # noqa: E731
+    httpdns.clear_cache()
+    assert httpdns.rewrite("https://lb.example/x", fam="v4", ep=EP, now=0, query_fn=changed)[0] == "https://203.0.113.20/x"
+    assert httpdns.rewrite("https://lb.example/x", fam="v4", ep=EP, now=0, query_fn=changed)[0] == "https://203.0.113.21/x"
 
 
 # ---------------------------------------------------------------- 适配器 JsonClient
@@ -369,3 +431,16 @@ def test_httpdns_settings_defaults_validation_and_device_scope(monkeypatch):
         assert st.get("daily_report_time") == "08:00"
     with db.owner_scope(None):
         assert st.get("httpdns_enabled") is True and st.get("httpdns_family") == "v6"
+
+
+def test_httpdns_settings_accept_comma_separated_endpoints_and_reject_partial():
+    raw = "https://223.5.5.5/resolve,https://223.6.6.6/resolve"
+    saved = st.update({"httpdns_endpoint": raw})
+    assert saved["httpdns_endpoint"] == raw
+    assert httpdns.current_endpoints() == ["https://223.5.5.5/resolve", "https://223.6.6.6/resolve"]
+    assert httpdns.split_endpoints(" https://a.example/r , https://b.example/r , https://a.example/r ") \
+        == ["https://a.example/r", "https://b.example/r"]
+    for bad in ("https://223.5.5.5/resolve,http://223.6.6.6/resolve", "https://223.5.5.5/resolve,",
+                ",https://223.5.5.5/resolve", "https://223.5.5.5/resolve,https://", "https://a.example/r,https://b.example/r c"):
+        with pytest.raises(ValueError):
+            st.update({"httpdns_endpoint": bad})

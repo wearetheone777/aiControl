@@ -222,7 +222,7 @@ function dnsCard(cfg) {
           </select></label>
         <label class="field" style="margin:0;min-width:320px;flex:1">DoH 地址
           <input id="httpdns-endpoint" value="${esc(cfg.httpdns_endpoint || '')}" placeholder="https://223.5.5.5/resolve">
-          <small class="hint">填返回 Status / Answer 的 JSON 接口（GET ?name=…&type=A|AAAA）；默认阿里 DNS 的 223.5.5.5，用 IP 访问不依赖系统 DNS</small></label>
+          <small class="hint">填返回 Status / Answer 的 JSON 接口（GET ?name=…&type=A|AAAA）；默认阿里 DNS 的 223.5.5.5，用 IP 访问不依赖系统 DNS。多个地址用英文逗号分隔：并发竞速，最快响应的生效；同一域名解析出多个 IP 时按请求轮流使用</small></label>
       </div>
       <div class="form-foot"><span class="hint">改完点保存；正在跑的请求不受影响。</span>
         <button class="btn sm" type="button" data-act="save-httpdns">${Icon('check', 14)}保存 DNS 设置</button></div>
@@ -234,10 +234,11 @@ async function saveHttpdns(btn) {
   const enabled = !!document.getElementById('httpdns-enabled')?.checked;
   const family = document.getElementById('httpdns-family')?.value || 'auto';
   const endpoint = (document.getElementById('httpdns-endpoint')?.value || '').trim();
-  if (!/^https:\/\/\S+$/.test(endpoint)) return toast('DoH 地址要以 https:// 开头', 'err');
+  const endpoints = [...new Set(endpoint.split(',').map(one => one.trim()).filter(Boolean))];
+  if (!endpoints.length || endpoints.some(one => !/^https:\/\/\S+$/.test(one))) return toast('DoH 地址要以 https:// 开头', 'err');
   try {
     await withLoading(btn, () => API.saveNotifyConfig({
-      httpdns_enabled: enabled, httpdns_family: family, httpdns_endpoint: endpoint }));
+      httpdns_enabled: enabled, httpdns_family: family, httpdns_endpoint: endpoints.join(',') }));
     toast('DNS 设置已保存');
   } catch (err) { toast(err.message, 'err'); }
 }
