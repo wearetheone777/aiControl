@@ -401,10 +401,20 @@ def test_closing_the_generator_finishes_the_current_item_then_stops(client, monk
 
 def test_disconnect_reported_over_asgi_stops_before_the_next_item(client, monkeypatch):
     """浏览器断开时服务端实际走到的路径：按 ASGI 协议驱动整个应用（和 uvicorn 一样报 spec 2.3），
-    小B 的 running 写出去之后 receive 报 http.disconnect。Starlette 这时只是取消流任务、随即返回，并不去关
-    生成器，所以取消标记要由响应层自己盯着 receive 来置——小B 跑完就停，小C 不执行，运行记录照常收尾。"""
+    小B 正在跑的时候 receive 报 http.disconnect。Starlette 这时只是取消流任务、随即返回，并不去关
+    生成器，所以取消标记要由响应层自己盯着 receive 来置——小B 跑完就停，小C 不执行，运行记录照常收尾。
+
+    断开的时机落在「小B 已经在跑」上，靠的是两条真实信号，不靠等待时长也不靠谁先抢到：
+      1) 小B 那条 running 分片要等 entered（run_checkin 里置的）才写出去。运行侧的顺序是「报 running →
+         错峰等待 → emit.check() 看断开」，所以「running 已经写出去」推不出「这一项会执行」；反过来，
+         进了 run_checkin 就是实打实在跑，断开只能落在它执行中间。
+      2) 这条分片写出去的同一刻报 http.disconnect：Starlette 的流任务平时堵在取下一条事件上（anyio 的
+         线程调用带 shield，这时取消要等线程回来），只有在一条分片刚写完、正要取下一条的那个检查点上
+         才收得到取消——所以断开就钉在写这一条的时刻，收场是确定的。
+    小B 之后卡在闸门上，测试放行之前没有任何东西能推进流程，于是「断开之后不再处理下一条」可复现。
+    """
     a, b, c = add("小A"), add("小B"), add("小C")
-    gate, entered, ran, finished = _gate_on(monkeypatch, b)
+    gate, entered, ran, _ = _gate_on(monkeypatch, b)
     task = make_task([checkin_all()], client=client)
     sent = []
 
@@ -420,10 +430,16 @@ def test_disconnect_reported_over_asgi_stops_before_the_next_item(client, monkey
             return {"type": "http.disconnect"}                        # 浏览器关掉了连接
 
         async def send(message):
-            sent.append(message)
             body = (message.get("body") or b"").decode()
-            if message["type"] == "http.response.body" and f'"id": {b},' in body and '"running"' in body:
-                gone.set()                                            # 小B 正要跑：这一条刚写出去就断开
+            # 小B 的「开始」：等它真的进了 run_checkin（entered 是闸门里的真实信号）再写出去，
+            # 于是「这一条到了连接上」= 「小B 正在执行」，而不是「可能还没开始」
+            starting_b = (message["type"] == "http.response.body" and f'"id": {b},' in body
+                          and '"running"' in body)
+            if starting_b:
+                assert await asyncio.to_thread(entered.wait, 15), "小B 没有进 run_checkin"
+            sent.append(message)
+            if starting_b:
+                gone.set()                                            # 写出去的同一刻断开：小B 已经在跑，还没跑完
 
         path = f"/api/tasks/{task['id']}/run-stream"
         scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
@@ -431,11 +447,9 @@ def test_disconnect_reported_over_asgi_stops_before_the_next_item(client, monkey
                  "root_path": "", "headers": [(b"host", b"testserver"), (b"content-type", b"application/json")],
                  "client": ("127.0.0.1", 50000), "server": ("testserver", 80)}
         await app(scope, receive, send)
-        assert entered.wait(timeout=15)                               # 响应已经收场，小B 还在跑
-        gate.set()                                                    # 断开已被应用读完（取消标记已置上），现在放小B
-        while not finished.is_set():
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.05)                                     # 被放弃的那次 next() 回到线程池
+        worker = next((t for t in threading.enumerate() if t.name == f"aic-task-stream-{task['id']}"), None)
+        assert worker is not None and worker.is_alive(), "响应收场时小B 应该还在跑（断开落在它执行中）"
+        gate.set()                                                    # 现在放小B：它跑完就停，小C 不执行
 
     asyncio.run(scenario())
     assert sent[0]["status"] == 200
