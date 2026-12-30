@@ -440,13 +440,17 @@ python ../tools/verify_local_accounts.py
 
 ### 当前已知红（2026-12-29 实测，不是本机环境项）
 
-**0 条。** 2026-12-30 在 dev `e348fc5`（+ 本批核心只读接口性能护栏测试）上前台全量实测（口径=本机 Windows 全量 pytest，`AICTRL_DATA_DIR=C:\code\zcode\aiControl\backend\tests\.testdata`）：3994 项 = 3992 passed / 2 skipped / 0 failed，751.35 秒（0:12:31），退出码 0；2 skipped 均为本机环境项——`test_deploy_template.py:58`（WSL bash 看不到 Windows 绝对路径，按约定跳过 `bash -n`，静态断言照常执行，Linux/CI 与原生 POSIX bash 照常执行）与 `test_path_expand.py:102`（POSIX 专属用例，Windows 不跑）。除这两项环境跳过外，没有任何固定失败项。
+**0 条。** 2026-12-30 在 `bc4415a`（dev 头，含上一批核心只读接口性能护栏）+ 本批断连用例同步改造上前台全量实测（口径=本机 Windows 全量 pytest，`AICTRL_DATA_DIR=C:\code\zcode\aiControl\.worktrees\stream-sync\backend\tests\.testdata`）：3994 项 = 3992 passed / 2 skipped / 0 failed，774.06 秒（0:12:54），退出码 0；2 skipped 均为本机环境项——`test_deploy_template.py:58`（WSL bash 看不到 Windows 绝对路径，按约定跳过 `bash -n`，静态断言照常执行，Linux/CI 与原生 POSIX bash 照常执行）与 `test_path_expand.py:102`（POSIX 专属用例，Windows 不跑）。除这两项环境跳过外，没有任何固定失败项。
 
-**一条已知偶发（不是本批引入）**：`test_task_stream.py::test_disconnect_reported_over_asgi_stops_before_the_next_item`
+**曾经的一条已知偶发，本批已修（不再需要盯着它）**：`test_task_stream.py::test_disconnect_reported_over_asgi_stops_before_the_next_item`
 曾在一次较慢的全量里红过一次（同一棵树复跑绿、单独重复 40+ 次全绿、与 dev 同法跑的基线全量也是 0 红）。机制是运行侧
 `task_service.py` 的顺序「先报 running → 错峰等待 → emit.check() 判断断开」，而用例把「running 事件已写出」当成
-「该项已在执行中」的同步点：断开若正好落在这两步之间，该项会被当成「还没开始」直接中止（日志落成「成功1 … 已中止」）。
-待单独一批把用例同步点改成「该项真的进了 run_checkin 且 running 已落到线上」，本批不动它（试改过一次，紧循环下反而更不稳）。
+「该项已在执行中」的同步点：断开若正好落在这两步之间，该项会被当成「还没开始」直接中止（日志落成「成功1 … 已中止」）——
+运行侧这样中止是它允许的语义，用例却把它记成了失败。现在用例改成确定性同步，**断言一条没动**：小B 那条 running 分片要等
+`run_checkin` 里的 `entered` 置上才写出去（于是「这一条到了连接上」= 「小B 正在执行」），并在写出去的同一刻报
+`http.disconnect`（Starlette 的流任务平时堵在取下一条事件上、anyio 的线程调用带 shield，只有刚写完一条分片、正要取下一条的
+那个检查点才收得到取消）。三类稳定性跑法全绿：单跑 30 次、8 个 CPU 烤机进程并行 12 次、与 `test_perf_guard.py` 配对跑 10 次；
+反向验证（把 `api/tasks.py` 的 `progress()` 改成无视断开继续处理）该用例必红（`ran` 多出小C、日志变成「成功3 共3」），还原后复绿。
 
 本批（`88de83a` 之上）修掉两条曾经自红的用例，都不是产品缺陷：`test_provider_dryrun.py` 的两条接口用例把现场钉在 `2026-12-28 04:30` 却让接口读真实时钟，真实时间一过 `DEFAULT_MAX_AGE_HOURS=48` 就从 `misaligned` 掉成 `billing_log_stale`（`0b1c6f9` 当天绿、两天后自红，单跑也红）——夹具现在把 `provider_dryrun.datetime` 钉在同一个 `NOW`；`test_channels.py` 的 `use_tmp_local_dirs` 只隔离了 `_env_dir`，漏了 Home 下的 `~/.workbuddy{,-ai}/auth`（`local._WB_HOME_AUTH_DIRS` 走 `Path.home()`），本机 2026-12-30 05:35 客户端刷新登录态后凭空多扫出 1 项——夹具现在同时把 `Path.home()` 指到 `tmp_path`。
 
