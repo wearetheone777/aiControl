@@ -416,9 +416,9 @@ python tools/verify_multiuser_isolation.py --git-ref 8d783b3 --backend docker   
    **第三轮已修复**（回归 `backend/tests/test_lottery_shared_delete.py`，先红后绿）：删除只清调用者自己的记录，别人还在引用时共享配置保留，
    返回体写明。它不是跨用户读写，所以审计那一轮没有修；修的是 500 和「删别人的数据」这一点。非管理员能不能增删共享配置仍是产品决策。
 2. **宿主级凭据来源**：`adapters/browser_cookies.py:241/480`、`adapters/local.py:885/1047` 直接读本机浏览器的 Cookie 库 / 本地文件。桌面多用户部署下
-   这是整台机器的登录态，不按 owner 隔离；Docker 里没有宿主浏览器。本轮只登记了位置，没有核实哪些普通用户路由能走到这里。
+   这是整台机器的登录态，不按 owner 隔离；Docker 里没有宿主浏览器。本轮只登记了位置，没有核实哪些普通用户路由能走到这里。 **2026-12-30 已核实（第一百轮）**：普通用户可达路由都直接走不到宿主凭据读取——本机导入 4 条（`/api/accounts/import`、`/api/import/scan`、`/api/import/scan-all`、`/api/accounts/import-batch`）由 `require_admin` 守卫，`/api/qwenwork/browser-scan` 声明 `admin=True`，普通用户实测 403（`backend/tests/test_isolation_c_routes.py::test_host_credential_import_routes_are_admin_only`）；其余读本机客户端文件的是管理员守卫路由，或适配器对「本人名下账号」的客户端跟随（需要凭据里的 `authFile` / 本地标记）。桌面多用户下管理员共享本机凭据来源仍是既有口径，未收紧。
 3. **网关真实转发路径**：仍是 §8 的未验证项，审计只确认了静态接线（§9.1）。
-4. **可选**：把 §9.4 的 13 组检查固化成 pytest 用例——演练脚本目前不打这 17 条路由，下次有人改坏要靠人工重放才发现。
+4. ~~可选：把 §9.4 的 13 组检查固化成 pytest 用例~~ **2026-12-30 已完成（第一百轮，提交 `080782d`）**：C1–C13 与宿主级凭据入口 403 守卫共 14 条固化为 `backend/tests/test_isolation_c_routes.py`，进程内 TestClient + 临时数据目录，不打真实平台。
 
 ### 9.7 本轮改动
 
