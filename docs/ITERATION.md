@@ -72,6 +72,7 @@
 - 补记（2026-12-30 第一百轮，把多用户隔离演练 §9.4 的 C1–C13 检查与宿主级凭据入口守卫固化成回归，工作树 `.worktrees/isolation-c-routes` / 分支 `test/isolation-c-routes`，提交 `080782d`）：新增 `backend/tests/test_isolation_c_routes.py` 14 项（C1–C13 逐组 + 本机导入 / 扫描 / 千问浏览器扫描 5 条普通用户 403），AICTRL_DATA_DIR 用 `backend/tests/.testdata`；全量 **4023 项**（`python -m pytest tests -q` → **4020 passed / 2 skipped / 1 failed**，唯一失败为已知环境项 `test_autostart::test_windows_registry_run_entry_toggle`：本机沙箱拒写 HKCU 注册表 WinError 5，单跑同样失败，与改动无关；2 skipped 仍为 `test_deploy_template` WSL bash 与 `test_path_expand` POSIX 专属项）；跨批前端子集 9 文件 96 passed；详见第 5 节第一百轮与 `docs/MULTIUSER-ISOLATION-DRILL.md` §9.6。
 - 补记（2026-12-30 第一百零一轮，FEATURE-BACKLOG 已落地条目状态与证据订正（只改文档、无代码/测试改动），工作树 `.worktrees/backlog-status-sync-20261230` / 分支 `docs/backlog-status-sync-20261230`，提交并推送 origin/dev）：核对 F02 / F08 / F31 / F45 / F51 / F104 / F105 / F143 八行——F45 改 ✅（派生 + `tests/test_gateway_session_headers.py` 10 项 + 两账号粘连路由，06f0337 已在 dev）；其余七行保留 🟡 并改为当前事实：去掉「缺 WorkBuddy 扫码、抓包」「浏览器录制没做」「未合并、未 push」「工作树 …」等过时描述，补上已合入 dev 的提交号与仍未验证的真实环境项（真实扫码 / PAT 兑换、CA 受信任根、真实站点 HAR、三腿分组、签名上游隐私头、真实 WebDAV / S3、其余 11 站点真实 Chrome、真实账号刷新切换）。测试：相关 241 passed；跨批前端子集 96 passed；全量 `python -m pytest tests -q` → **4021 passed / 2 skipped**（共 4023 项，739.33s，本轮无失败）；详见第 5 节第一百零一轮。
 - 补记（2026-12-30 第一百零二轮，F31 补 WorkBuddy 资源汇总三腿分组（今日 / 长期 / 赠送包），工作树 `.worktrees/feat-auto-20261230-6b1917c4` / 分支 `feat/auto-20261230-6b1917c4`，本地提交）：新增 3 项（`backend/tests/test_adapters.py` 2 + `backend/tests/test_frontend_ui_wiring.py` 1）；全量 `python -m pytest tests -q` → **4024 passed / 2 skipped**（共 4026 项，718.34 秒（0:11:58），退出码 0，本轮无失败；2 skipped 仍为 `test_deploy_template` WSL bash 与 `test_path_expand` POSIX 专属项）；详见第 5 节第一百零二轮。
+- 补记（2026-12-30 第一百零三轮，F42 SOCKS5 出口离线端到端 + F104 OSS 虚拟主机风格专项核对，工作树 `.worktrees/feat-auto-20261230-4d3e3f0c` / 分支 `feat/auto-20261230-4d3e3f0c`）：新增 6 项（`backend/tests/test_proxy_e2e.py` 5 + `backend/tests/test_sync_s3.py` 1）；全量 `python -m pytest tests -q` → **4030 passed / 2 skipped**（共 4032 项，526.28 秒（0:08:46），退出码 0，本轮无失败；2 skipped 仍为 `test_deploy_template` WSL bash 与 `test_path_expand` POSIX 专属项）；详见第 5 节第一百零三轮。
 
 ## 4. 候选队列（取最上面一项开工；完成 / 放弃都要改这里）
 
@@ -178,6 +179,8 @@
 
 - [x] **F31 补 WorkBuddy 资源汇总三腿分组（今日 / 长期 / 赠送包）** — P1 / M — 第一百零二轮（2026-12-30）：`workbuddy._credit_legs()` 读 `resource-summary` 的 `data.CreditGroups[].Kind` 归并成三腿：`benefit` → 今日、`plan_base` → 长期、`plan_bonus` + `addon` → 赠送包；平台未返回的腿留 `None` 不填 0，未知 Kind 不硬塞；`_balance()` detail 带 `credit_legs`，`base.points_detail()` 透传（缺省 `[]`）；积分中心 / 账号详情在逐包表格上方渲染「积分来源分组」表，逐包明细照旧；老响应无三腿不显示该块。`tests/test_adapters.py` 新增 2 项 + `tests/test_frontend_ui_wiring.py` 新增 1 项，均本地回放；F31 状态改 ✅（真实账号三腿数值对照未验证）。
 
+- [x] **F42 补 SOCKS5 出口离线端到端 + F104 补 OSS 虚拟主机风格专项核对** — P1 / P2 / M — 第一百零三轮（2026-12-30）：`tests/test_proxy_e2e.py` 13 → 18 项（本地 SOCKS5 服务端 RFC 1928 / 1929 + 5 项：CONNECT 隧道 / 用户名密码认证 / 错密码按既有网络错误形态失败 / `socks5h://` 域名交给代理解析 / `proxy_service.probe` 经 SOCKS5 拿出口 IP）；`tests/test_sync_s3.py` 19 → 20 项（OSS 虚拟主机风格上传 / 列表 / 取回 / 清理全程）；F49 / F64 只做现状核对不改代码（F49 无实现、无上游搜索接口样本，保持 🟡；F64 不新增设备号生成 / 重置）。
+
 ### 4.2 第二梯队：开工前必须先问用户
 
 - ~~**F01** CodeArts 真实联调~~：2026-12-24 第七十九轮用 6 个真实账号完成只读探测 / OAuth 自动续期 / 幂等 already / 网关池候选与选号验证，遗留真实 claim 成功回执待次日补（见 REAL-WORLD 第七十九轮）。
@@ -189,6 +192,12 @@
 - 任何涉及真实账号、真机、不可逆操作（切换中关闭真实客户端等）的验证。
 
 ## 5. 每轮记录（最近在上，保留全部）
+- **第一百零三轮（2026-12-30）F42 SOCKS5 出口离线端到端 + F104 OSS 虚拟主机风格专项核对 + F49 / F64 现状核对（工作树 `.worktrees/feat-auto-20261230-4d3e3f0c` / 分支 `feat/auto-20261230-4d3e3f0c`）**
+  - 背景：第一百零一轮订正 F42 / F104 时写明剩余缺口——SOCKS5 出口只验过校验层，没有证明请求真的经 SOCKS5 拿隧道；OSS 虚拟主机风格只在通用用例里顺带断言过，没有面向阿里云 OSS 形态的专项核对；同时核对 F49 / F64 两条待定 / 红线条目。
+  - 改动：`backend/tests/test_proxy_e2e.py` 新增本地 SOCKS5 服务端（标准库 socketserver，RFC 1928 / 1929：无认证 + 用户名密码认证、IPv4 + 域名 CONNECT、记录握手与目标、字节双向隧道）与 5 项用例：`socks5://` 经正式 `proxy_service` → `channel_service.build` 的请求真的走 CONNECT 隧道（源站看到的对端是 SOCKS5 服务端另起的出站端口）、用户名密码凭据送达并通过认证、错密码按既有网络错误形态（cooldown / network）失败且源站无请求、`socks5h://` 域名交给代理解析、`proxy_service.probe` 经 SOCKS5 拿到出口 IP（该文件 13 → 18 项）。`backend/tests/test_sync_s3.py` 新增 `test_oss_virtual_host_style_full_round_trip`（该文件 19 → 20 项）：`https://oss-cn-hangzhou.aliyuncs.com` + `s3_path_style=False` + 区域 `oss-cn-hangzhou` 走假 S3 核对上传 / 列表 / 取回 / 清理全程 Host 为 `桶.oss-cn-hangzhou.aliyuncs.com`、路径不含桶名、签名 Credential scope 含该区域、SignedHeaders 含 host。全程不联网，无产品代码改动。
+  - 文档：中英文 `FEATURE-BACKLOG` 的 F42 / F104 补离线证据并保留真实环境未验证项，F49 记「无实现、仓库无上游搜索接口形状样本，不硬造」（保持 🟡），F64 记「每账号独立设备号只读派生已有实现与回归，不新增生成 / 重置」（保持 🟡）；`docs/REAL-WORLD-VERIFICATION.md` 追加本轮条；`README.md` 测试基线与本文件第 3 / 4.1 / 5 节同步。
+  - 验证：新增 6 项（5 + 1）全部通过；代理与同步相关回归 `test_proxy_e2e.py` / `test_sync_s3.py` / `test_proxies.py` / `test_proxy_group_cooldown.py` → **64 passed**；全量 `python -m pytest tests -q` → **4030 passed / 2 skipped**（共 4032 项，526.28 秒（0:08:46），退出码 0，本轮无失败；较上一轮 4026 项 +6）。
+  - 未验证：真实 SOCKS5 代理端点与真实受限事件；真实阿里云 OSS / 真实 S3 / 真实 WebDAV 服务、还原到第二台真实设备；F49 联网搜索 / 生图需真实请求样本，F64 6 层设备号重置需人工确认。
 - **第一百零二轮（2026-12-30）F31 补 WorkBuddy 资源汇总三腿分组（今日 / 长期 / 赠送包）（工作树 `.worktrees/feat-auto-20261230-6b1917c4` / 分支 `feat/auto-20261230-6b1917c4`，本地提交）**
   - 背景：第一百零一轮核对 F31 时写明剩余缺口之一是 `resource-summary` 的「今日 / 长期 / 赠送包」三腿分组展示未做；本轮从该缺口开工。WorkBuddy 的 `data.CreditGroups` 按 `Kind` 聚合（`benefit` / `plan_base` / `plan_bonus` / `addon`），与 `data.Packages` 没有逐条对应关系，不能当逐包类型（第 7 节既有坑）。
   - 改动：`backend/app/adapters/workbuddy.py` 新增 `CREDIT_LEGS` 与 `_credit_legs()`——`benefit` → 今日、`plan_base` → 长期、`plan_bonus` + `addon` → 赠送包；总额 / 剩余 / 已用按腿累加、四舍五入 2 位；平台没返回的腿数值留 `None`（未知不填 0），无法识别的 Kind 不硬塞；没有可识别分组时返回 `[]`（老响应 / 无分组账号保持原样）。`_balance()` 的 detail 在 `packages` 之外带 `credit_legs`；`backend/app/adapters/base.py` 的 `points_detail()` 透传 `credit_legs`（缺省 `[]`）。前端 `frontend/dist/js/pages/credits.js` 在逐包表格上方渲染「积分来源分组（今日 / 长期 / 赠送包）」表（来源 / 剩余 / 总额 / 已用），无三腿时不显示；`frontend/dist/js/i18n-en.js` 补 4 条英文，`frontend/dist/index.html` 更新两个脚本哈希；逐包明细照旧，不改数据格式与既有接口。

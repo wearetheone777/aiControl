@@ -281,6 +281,46 @@ def test_virtual_host_style_puts_bucket_in_host(monkeypatch):
     assert [f["filename"] for f in sync_service.list_remote()] == ["aicontrol-sync-20261222-100000.json"]
 
 
+def test_oss_virtual_host_style_full_round_trip(monkeypatch):
+    """阿里云 OSS 形态专项核对（离线假 S3）：endpoint 不带桶、桶名作 Host 前缀、区域 oss-cn-hangzhou，
+    上传 / 列表 / 取回 / 清理全程都走虚拟主机风格，签名 scope 与 SignedHeaders 都对得上。真 OSS 仍未连过。"""
+    srv = fake(monkeypatch)
+    oss = "https://oss-cn-hangzhou.aliyuncs.com"
+    configured(s3_endpoint=oss, s3_region="oss-cn-hangzhou", s3_path_style=False)
+    assert sync_service.public_config()["endpoint"] == oss
+    assert sync_service.public_config()["path_style"] is False
+
+    assert sync_service.upload(now="2026-12-22 10:00:00")["ok"] is True
+    method, host, path, query, headers, body = [c for c in srv.calls if c[0] == "PUT"][-1]
+    assert host == f"{BUCKET}.oss-cn-hangzhou.aliyuncs.com"          # 桶名在 Host 前缀，不在路径里
+    assert path == f"/{PREFIX}aicontrol-sync-20261222-100000.json"
+    auth = headers["authorization"]
+    assert auth.startswith(f"AWS4-HMAC-SHA256 Credential={AK}/")
+    assert f"/oss-cn-hangzhou/s3/aws4_request, SignedHeaders=" in auth
+    assert "host;" in auth.split("SignedHeaders=")[1].split(",")[0] + ";"
+    assert headers["x-amz-content-sha256"] == sync_service._sha256_hex(body)
+
+    files = sync_service.list_remote()
+    assert [f["filename"] for f in files] == ["aicontrol-sync-20261222-100000.json"]
+    method, host, path, query, headers, _body = [c for c in srv.calls if c[0] == "GET" and c[3].get("list-type") == "2"][-1]
+    assert host == f"{BUCKET}.oss-cn-hangzhou.aliyuncs.com" and path == "/"
+    assert query["prefix"] == PREFIX + "aicontrol-sync-"
+    assert "host;x-amz-content-sha256;x-amz-date" == headers["authorization"].split("SignedHeaders=")[1].split(",")[0]
+
+    envelope = sync_service.download("aicontrol-sync-20261222-100000.json")
+    assert envelope["format"] == sync_service.backup_service.FORMAT
+    method, host, path, *_ = [c for c in srv.calls if c[0] == "GET" and c[3].get("list-type") != "2"][-1]
+    assert host == f"{BUCKET}.oss-cn-hangzhou.aliyuncs.com"
+    assert path == f"/{PREFIX}aicontrol-sync-20261222-100000.json"
+
+    assert sync_service.upload(now="2026-12-22 11:00:00")["ok"] is True
+    third = sync_service.upload(now="2026-12-22 12:00:00")
+    assert third["ok"] is True and third["removed"] == ["aicontrol-sync-20261222-100000.json"]
+    method, host, path, *_ = [c for c in srv.calls if c[0] == "DELETE"][-1]
+    assert host == f"{BUCKET}.oss-cn-hangzhou.aliyuncs.com"
+    assert path == f"/{PREFIX}aicontrol-sync-20261222-100000.json"
+
+
 def test_check_reports_ok_and_missing_bucket(monkeypatch):
     srv = fake(monkeypatch)
     configured(sync_enabled=False, sync_passphrase="")

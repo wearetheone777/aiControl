@@ -14,8 +14,10 @@ make_client 收到了 proxy= 参数，证明不了字节真的走了代理。这
 import base64
 import json
 import os
+import select
 import socket
 import socketserver
+import struct
 import threading
 import time
 from datetime import timedelta
@@ -47,7 +49,8 @@ _IO_TIMEOUT = 5.0            # 辅助服务器处理一个连接最多等这么�
 _HOP_BY_HOP = ("connection", "keep-alive", "proxy-connection", "proxy-authorization", "te", "trailer",
                "transfer-encoding", "upgrade")     # 只和这一跳有关的头，代理不转给源站
 # 源站对任何请求都回这一段。它同时是 Trae 状态接口认识的「今日未签到」应答，真实适配器的 probe() 才能把它解析成 ok
-ORIGIN_BODY = {"from": "origin", "code": 0, "checked_in": False, "credits": 7, "enable": True}
+ORIGIN_BODY = {"from": "origin", "code": 0, "checked_in": False, "credits": 7, "enable": True,
+               "ip": "203.0.113.7"}       # ip 键给 proxy_service.probe 的本地出口检测用（TEST-NET-3 地址）
 # 网关选号用的凭据形状（带到期时间，选号按它排）；不是真令牌
 WB_CRED = {"accessToken": "at-1", "refreshToken": "rt-1", "uid": "u-10002000", "domain": "www.codebuddy.cn",
            "expiresAt": time.time() + 3600}
@@ -227,6 +230,123 @@ class LocalOrigin(_Server):
         server = _OriginServer(("127.0.0.1", 0), _OriginHandler)
         server.origin = self
         super().__init__(server)
+
+
+class _Socks5Handler(socketserver.BaseRequestHandler):
+    """最小 SOCKS5 服务端（RFC 1928 / RFC 1929）：可选用户名密码认证，CONNECT 后把字节双向隧道到目标。
+
+    只实现测试用到的无认证 / 用户名密码两种方法与 CONNECT 命令；每条连接只服务一次连接请求。
+    记录认证结果、目标（host, port）与 atyp（1=IPv4、3=域名），以及通向目标的出站套接字端口。
+    """
+
+    def _save(self, record: dict):
+        socks = self.server.socks
+        if record not in socks.records:
+            socks.records.append(record)
+
+    def _recv_exact(self, size: int) -> bytes:
+        data = b""
+        while len(data) < size:
+            chunk = self.request.recv(size - len(data))
+            if not chunk:
+                raise ConnectionError("客户端提前断开")
+            data += chunk
+        return data
+
+    def handle(self):
+        socks = self.server.socks
+        self.request.settimeout(_IO_TIMEOUT)
+        record = {"auth": "", "user": "", "password": "", "atyp": None, "target": None, "from_port": None}
+        upstream = None
+        try:
+            version, count = self._recv_exact(2)
+            methods = self._recv_exact(count)
+            if version != 5:
+                raise ValueError(f"不是 SOCKS5 握手（version={version}）")
+            if socks.user is not None:
+                if 2 not in methods:
+                    record["auth"] = "client_no_userpass"
+                    self._save(record)
+                    self.request.sendall(b"\x05\xff")
+                    return
+                self.request.sendall(b"\x05\x02")
+                sub_version, ulen = self._recv_exact(2)
+                user = self._recv_exact(ulen).decode("utf-8", "replace")
+                plen = self._recv_exact(1)[0]
+                password = self._recv_exact(plen).decode("utf-8", "replace")
+                record.update(user=user, password=password)
+                if sub_version != 1 or user != socks.user or password != socks.password:
+                    record["auth"] = "rejected"
+                    self._save(record)
+                    self.request.sendall(b"\x01\x01")
+                    return
+                record["auth"] = "ok"
+                self.request.sendall(b"\x01\x00")
+            else:
+                if 0 not in methods:
+                    record["auth"] = "client_no_noauth"
+                    self._save(record)
+                    self.request.sendall(b"\x05\xff")
+                    return
+                record["auth"] = "no_auth"
+                self.request.sendall(b"\x05\x00")
+            version, command, _reserved, atyp = self._recv_exact(4)
+            if version != 5 or command != 1:
+                self.request.sendall(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
+                return
+            if atyp == 1:
+                host = socket.inet_ntoa(self._recv_exact(4))
+            elif atyp == 3:
+                length = self._recv_exact(1)[0]
+                host = self._recv_exact(length).decode("idna")
+            elif atyp == 4:
+                host = socket.inet_ntop(socket.AF_INET6, self._recv_exact(16))
+            else:
+                self.request.sendall(b"\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00")
+                return
+            port = struct.unpack("!H", self._recv_exact(2))[0]
+            record["atyp"], record["target"] = atyp, (host, port)
+            upstream = socket.create_connection((host, port), timeout=_IO_TIMEOUT)
+            record["from_port"] = upstream.getsockname()[1]
+            socks.records.append(record)
+            self.request.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", 0))
+            self._tunnel(upstream)
+        except Exception as e:
+            socks.errors.append(f"{type(e).__name__}: {e}")
+        finally:
+            if upstream is not None:
+                upstream.close()
+            self._save(record)
+
+    def _tunnel(self, upstream: socket.socket):
+        peers = [self.request, upstream]
+        while True:
+            readable, _, _ = select.select(peers, [], [], _IO_TIMEOUT)
+            if not readable:
+                return
+            for sock in readable:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    return
+                (upstream if sock is self.request else self.request).sendall(chunk)
+
+
+class _Socks5Server(_QuickBind, socketserver.ThreadingTCPServer):
+    pass
+
+
+class LocalSocks5(_Server):
+    """本地 SOCKS5 代理：records 记每次握手（认证方式 / 账号 / 目标 / 出站端口），errors 留辅助服务端异常。"""
+
+    def __init__(self, user: str | None = None, password: str | None = None):
+        self.records = []
+        server = _Socks5Server(("127.0.0.1", 0), _Socks5Handler)
+        server.socks = self
+        self.user, self.password = user, password
+        super().__init__(server)
+
+    def url(self, scheme: str = "socks5", auth: str = "") -> str:
+        return f"{scheme}://{auth}127.0.0.1:{self.port}"
 
 
 # ---------------------------------------------------------------- 夹具
@@ -647,3 +767,110 @@ def test_production_never_hands_json_client_a_replay_transport():
     for flow in (TraeLoginFlow(""), QoderLoginFlow("cn", machine_id="e2e-machine"), WorkBuddyLoginFlow("cn")):
         assert isinstance(flow.http, JsonClient) and flow.http._transport is None
         flow.http._client.close()
+
+# ---------------------------------------------------------------- F42 补：SOCKS5 出口
+def test_socks5_proxy_carries_the_adapters_requests(origin):
+    """socks5:// 绑定到账号后，适配器请求真的经 SOCKS5 CONNECT 隧道到源站（不是直连、也不是 HTTP 代理）。
+
+    三件事同时成立：SOCKS5 服务端记下 CONNECT 的目标；源站看到的对端是 SOCKS5 服务端另起的出站端口；
+    客户端拿到源站那段 JSON。证书 / 解析都不联网，目标始终是 127.0.0.1 上的本地源站。
+    """
+    socks = LocalSocks5()
+    try:
+        proxy_id = proxy_service.create({"label": "本地 SOCKS5", "url": socks.url()})["id"]
+        account_id = account(proxy_id)
+        assert proxy_service.for_account(row_of(account_id)) == socks.url()
+        adapter = channel_service.build(row_of(account_id))
+        assert adapter.http._proxy == socks.url()
+
+        reply = adapter.http.request("POST", origin.url + "/socks5", json_body={})
+        assert reply.status == 200 and reply.body == ORIGIN_BODY
+        seen = socks.records[-1]
+        assert seen["auth"] == "no_auth" and seen["atyp"] == 1
+        assert seen["target"] == ("127.0.0.1", origin.port)
+        got = origin.requests[-1]
+        assert got["line"] == "POST /socks5 HTTP/1.1"
+        assert got["peer"] == ("127.0.0.1", seen["from_port"])
+        assert seen["from_port"] != socks.port          # 是 SOCKS5 服务端另起的出站连接
+        assert got["headers"]["host"] == f"127.0.0.1:{origin.port}"
+        assert got["body"] == b"{}"
+        assert adapter.http.get(origin.url + "/socks5-get").status == 200
+        assert len(socks.records) == 2 and origin.requests[-1]["line"] == "GET /socks5-get HTTP/1.1"
+    finally:
+        socks.close()
+
+
+def test_socks5_username_password_reaches_the_authenticated_proxy(origin):
+    """带用户名密码的 SOCKS5：库里加密、接口只回脱敏地址；发请求时凭据真的送到服务端并通过 RFC 1929 认证。"""
+    socks = LocalSocks5(user="s5-user", password="s5-pass")
+    try:
+        url = socks.url(auth="s5-user:s5-pass@")
+        proxy_id = proxy_service.create({"label": "带密码 SOCKS5", "url": url})["id"]
+        assert proxy_service.public(proxy_service._row(proxy_id))["url"] == f"socks5://***@127.0.0.1:{socks.port}"
+        assert "s5-pass" not in json.dumps(proxy_service.public(proxy_service._row(proxy_id)))
+
+        client = JsonClient(proxy=proxy_service.for_account(row_of(account(proxy_id))))
+        try:
+            assert client.get(origin.url + "/socks5-auth").status == 200
+        finally:
+            client._client.close()
+        seen = socks.records[-1]
+        assert (seen["auth"], seen["user"], seen["password"]) == ("ok", "s5-user", "s5-pass")
+        assert seen["target"] == ("127.0.0.1", origin.port)
+        assert origin.requests[-1]["line"] == "GET /socks5-auth HTTP/1.1"
+    finally:
+        socks.close()
+
+
+def test_socks5_rejected_credentials_fail_as_the_existing_network_error(origin):
+    """SOCKS5 密码不对：按适配器既有的网络错误形态失败（cooldown / network），源站一条请求都没收到。"""
+    socks = LocalSocks5(user="s5-user", password="right-pass")
+    try:
+        url = socks.url(auth="s5-user:wrong-pass@")
+        proxy_id = proxy_service.create({"label": "密码错的 SOCKS5", "url": url})["id"]
+        account_id = account(proxy_id, cred={"token": "x", "host": origin.url})
+        adapter = channel_service.build(row_of(account_id))
+        assert adapter.http._proxy == url
+        result = adapter.probe()
+        assert (result.result, result.code, result.retry_after) == ("cooldown", "network", http_adapter.NETWORK_RETRY_AFTER)
+        assert "网络不可达" in result.message and "ProxyError" in result.message
+        assert socks.records[-1]["auth"] == "rejected" and socks.records[-1]["target"] is None
+        assert origin.requests == []
+    finally:
+        socks.close()
+
+
+def test_socks5h_resolves_the_target_hostname_at_the_proxy(origin):
+    """socks5h://：目标域名交给代理解析（SOCKS5 请求里是域名类型，不是 IP），隧道打通后请求到达源站。"""
+    socks = LocalSocks5()
+    try:
+        proxy_id = proxy_service.create({"label": "本地 SOCKS5h", "url": socks.url("socks5h")})["id"]
+        client = JsonClient(proxy=proxy_service.for_account(row_of(account(proxy_id))))
+        try:
+            assert client.get(f"http://localhost:{origin.port}/remote-dns").status == 200
+        finally:
+            client._client.close()
+        seen = socks.records[-1]
+        assert seen["atyp"] == 3 and seen["target"] == ("localhost", origin.port)
+        assert origin.requests[-1]["line"] == "GET /remote-dns HTTP/1.1"
+    finally:
+        socks.close()
+
+
+def test_socks5_probe_reaches_the_exit_check_through_the_proxy(origin, monkeypatch):
+    """面板「测试代理」同一条正式路径 proxy_service.probe 经 SOCKS5 拿到出口：PROBE_URL 指向本地源站，不联网。"""
+    socks = LocalSocks5()
+    try:
+        monkeypatch.setattr(proxy_service, "PROBE_URL", origin.url + "/ip")
+        proxy_id = proxy_service.create({"label": "本地 SOCKS5 检测", "url": socks.url()})["id"]
+        out = proxy_service.probe(proxy_id)
+        assert out["ok"] is True, out
+        assert out["data"]["last_ok"] is True and out["data"]["last_ip"] == "203.0.113.7"
+        assert "203.0.113.7" in out["message"]
+        seen = socks.records[-1]
+        assert seen["target"] == ("127.0.0.1", origin.port)
+        assert origin.requests[-1]["line"] == "GET /ip HTTP/1.1"
+        assert origin.requests[-1]["peer"] == ("127.0.0.1", seen["from_port"])
+    finally:
+        socks.close()
+
