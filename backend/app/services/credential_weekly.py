@@ -56,6 +56,12 @@ REASON_EN = {
     "recent_no_session": "a recent check-in returned login lost",
     "client_token_expired": "client-managed token has expired",
     "client_snapshot_stale": "client snapshot is stale",
+    "client_snapshot_ok": "client snapshot still valid",
+    # 客户端托管的两态（2026-12-30 补齐）：此前英文周报遇到它们印的是「reason code client_managed_ok」
+    "client_managed_ok": "renewed by the client, aiControl only reads and syncs it",
+    "client_managed_unknown": "managed by the client, whose auth file cannot be read",
+    # 巡检侧的独立原因码（外部会话快照随时会被客户端切号带走），与临期 / 失效分开
+    "external_session_expiring": "external client session; migrate it to a local sign-in",
     "access_expired_renewable": "access token expired but the refresh token can renew it",
     "access_expiring_soon_renewable": "access token expires within the threshold (auto-renewable)",
     "access_expiring_soon": "credential expires within the threshold (no auto-renew)",

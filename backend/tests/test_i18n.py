@@ -1550,11 +1550,26 @@ def test_dictionary_is_well_formed():
             assert all(isinstance(g, int) and g >= 1 for g in item[2]), item
 
 
+def _backend_enumerated():
+    """后端会显示给用户的中文（枚举见 tests/test_i18n_coverage_guard.py，不在这里抄第二份清单）。
+
+    为什么要它：凭据续期的原因句、下一步说明、人工动作提示都是后端用 f-string + 分支拼出来的，
+    源码里没有原样的一段字符串，手抄白名单既漏又跟不上分支（2026-12-30 补词条时一次加了 34 条）。
+    """
+    import importlib
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    return importlib.import_module("test_i18n_coverage_guard").backend_chinese_strings()
+
+
 def test_every_dictionary_entry_still_exists_in_the_frontend():
     """键是从界面文案抄下来的：哪条文案改了 / 删了，这里先发现，免得字典里留着翻不到的死条目。"""
     src = sources()
+    backend = _backend_enumerated()
     stale = [key for key in dictionary()["exact"]
-             if key not in RUNTIME_JOINED and key not in BACKEND_ORIGIN and key not in src]
+             if key not in RUNTIME_JOINED and key not in BACKEND_ORIGIN and key not in src
+             and key not in backend]
     assert not stale, f"字典里这些中文在前端源码里找不到了：{stale}"
 
 
