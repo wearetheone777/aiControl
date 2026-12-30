@@ -475,7 +475,7 @@
 
 ### 第五十九轮（2026-12-23，百度搭子每日免费抽奖接入每日自动任务）
 
-- 背景：用户要求「百度搭子每天签到完也要把每日免费的一次抽奖获取积分的任务完成」。核对后发现抽奖动作（F111：`badazi.lottery_status / lottery`、runner 的 `lottery` 动作、`seed.ensure_platform_lotteries`）已经存在，缺的是「每天自动跑」——默认任务只有 checkin，抽奖只能手动点面板。
+- 背景：用户要求「百度搭子每天签到完也要把每日免费的一次抽奖获取积分的任务完成」。核对后发现抽奖动作（F206：`badazi.lottery_status / lottery`、runner 的 `lottery` 动作、`seed.ensure_platform_lotteries`）已经存在，缺的是「每天自动跑」——默认任务只有 checkin，抽奖只能手动点面板。
 - 调研（GitHub 读源码，许可证见 THIRD-PARTY-NOTICES.md）：L0NE-6/DuMate-Daily（MIT，`dumate_daily.py`）draw 用 body `{}` + 头 `X-Bce-Request-Id`（uuid4）；wearetheone777/dumate2api（MIT，`src/dumate-web.js` draw()）body 带 `x-bce-request-id / request_id / source:"pc"` + 同名头；draw 保持 web 形状头（只有签到用桌面头，draw 未做 A/B 不扩）；`remaining_draws` 空串/缺字段当 null 不当 0；dsh-checkin-all 的 dumate 只做签到没抽奖。
 - 改动：
   - `adapters/badazi.py`：`lottery()` 抽奖请求对齐（`X-Bce-Request-Id` 头 + body 三字段）；`_remaining_count()` 严格解析剩余次数（空串 / 非数值 → None，不误判 0 次）；实物奖提示到客户端填联系方式、不代提交。
