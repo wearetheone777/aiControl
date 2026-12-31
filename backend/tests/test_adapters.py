@@ -813,7 +813,7 @@ def test_qoder_campaigns_lists_schedule_with_dates_and_status():
          "startAt": NOW + 3600, "endAt": NOW + 7200, "benefit": {"kind": "CREDITS", "amount": 50}}]}
     out = qoder_adapter(Fake({QD_CAMPAIGNS: [(200, payload)]})).campaigns()
     assert out["ok"] is True and out["supported"] is True and out["edition"] == "cn"
-    assert "10:00" in out["note"] and "限领" not in out["note"]
+    assert out["today"] == qoder._day(time.time()) and "10:00" in out["note"] and "限领" not in out["note"]
     rows = {r["key"]: r for r in out["campaigns"]}
     assert set(rows) == {"act-20261203-279", "daily", "future"}
     gone = rows["act-20261203-279"]
@@ -828,7 +828,7 @@ def test_qoder_campaigns_lists_schedule_with_dates_and_status():
 def test_qoder_campaigns_intl_note_and_auth_error():
     out = qoder_adapter(Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]}), edition="intl").campaigns()
     assert out["ok"] is True and out["edition"] == "intl" and "限领" in out["note"]
-    assert out["campaigns"] == []
+    assert out["campaigns"] == [] and len(out["today"]) == 10      # 没有活动也照样给 UTC+8 的今天（月历要用）
     bad = qoder_adapter(Fake({QD_CAMPAIGNS: [(401, {})]})).campaigns()
     assert bad["ok"] is False and bad["supported"] is True and "登录" in bad["error"]
 

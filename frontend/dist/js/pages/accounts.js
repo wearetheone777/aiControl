@@ -744,6 +744,99 @@ function reimportOutcome(r, fallback) {
   return { msg: aicText('relogin_import_unverified', { reason }) || fallback, type: 'err' };
 }
 
+// F06 补：活动档期月历（账号详情弹窗）——服务端 campaigns() 已把起止日期换算成 UTC+8 的 YYYY-MM-DD，
+// 这里只做纯日期网格（周一起始），不再做时区换算；today 也由服务端给（与 active / 起止日期同一口径）。
+const CAMP_WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const CAMP_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function campaignMarkClass(c) {
+  if (!c || !c.active) return 'cal-mark-off';
+  if (c.status === 'CLAIMABLE') return 'cal-mark-claim';
+  if (c.status === 'CLAIMED') return 'cal-mark-done';
+  return 'cal-mark-open';
+}
+
+function campaignCalendar(data, monthOverride) {
+  const rows = (data && Array.isArray(data.campaigns))
+    ? data.campaigns.filter(c => c && typeof c === 'object') : [];
+  const today = (data && CAMP_DATE_RE.test(String(data.today || ''))) ? String(data.today) : '';
+  let month = /^\d{4}-\d{2}$/.test(String(monthOverride || '')) ? String(monthOverride) : '';
+  if (!month && today) month = today.slice(0, 7);
+  if (!month) {
+    const first = rows.find(c => CAMP_DATE_RE.test(String(c.start_at || '')) || CAMP_DATE_RE.test(String(c.end_at || '')));
+    if (!first) return '';
+    month = String(first.start_at || first.end_at).slice(0, 7);
+  }
+  const y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7));
+  if (!(y > 0) || !(m >= 1 && m <= 12)) return '';
+  const mm = String(m).padStart(2, '0');
+  const total = new Date(Date.UTC(y, m, 0)).getUTCDate();                // m 是 1–12，UTC 的 m 月天数就是当月天数
+  const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;     // 周一为一周第一天
+  const firstDay = `${y}-${mm}-01`, lastDay = `${y}-${mm}-${String(total).padStart(2, '0')}`;
+  const rangeOf = c => ({
+    s: CAMP_DATE_RE.test(String(c.start_at || '')) ? String(c.start_at) : '',
+    e: CAMP_DATE_RE.test(String(c.end_at || '')) ? String(c.end_at) : '',
+  });
+  const covers = (c, day) => {
+    const { s, e } = rangeOf(c);
+    if (!s && !e) return false;                                         // 起止都缺：不知道覆盖哪几天，不涂色
+    return (!s || s <= day) && (!e || day <= e);
+  };
+  const inMonth = c => {
+    const { s, e } = rangeOf(c);
+    return (s || firstDay) <= lastDay && (e || lastDay) >= firstDay;
+  };
+  const cell = (cls, date, title, inner) => `<td class="${cls}"${date ? ` data-date="${date}"` : ''}${title ? ` title="${esc(title)}"` : ''}>${inner}</td>`;
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push(cell('cal-cell cal-blank', '', '', ''));
+  for (let d = 1; d <= total; d++) {
+    const day = `${month}-${String(d).padStart(2, '0')}`;
+    const hit = rows.filter(c => covers(c, day));
+    const cls = ['cal-cell'];
+    if (day === today) cls.push('cal-today');
+    if (hit.length) cls.push('cal-has-camp');
+    if (hit.some(c => c.active)) cls.push('cal-active');
+    if (hit.some(c => c.active && c.status === 'CLAIMABLE')) cls.push('cal-claimable');
+    const marks = hit.map(c => `<i class="cal-mark ${campaignMarkClass(c)}"></i>`).join('');
+    const tip = hit.length
+      ? `${day}：` + hit.map(c => `${c.key || ''} ${c.start_at || '—'} ~ ${c.end_at || '—'}`
+          + `${c.amount ? ' · +' + c.amount : ''} · ${c.active ? (c.status || '—') : '不在档期'}`).join('；')
+      : day;
+    cells.push(cell(cls.join(' '), day, tip, `<span class="cal-num">${d}</span><span class="cal-marks">${marks}</span>`));
+  }
+  while (cells.length % 7) cells.push(cell('cal-cell cal-blank', '', '', ''));
+  const weeks = [];
+  for (let i = 0; i < cells.length; i += 7) weeks.push(`<tr>${cells.slice(i, i + 7).join('')}</tr>`);
+  const legend = rows.filter(inMonth);
+  const legendHtml = legend.length
+    ? `<div class="cal-legend">${legend.map(c => `<span class="cal-legend-item"><i class="cal-mark ${campaignMarkClass(c)}"></i><b data-i18n-skip>${esc(c.key || '')}</b><span class="muted">${esc(c.start_at || '—')} ~ ${esc(c.end_at || '—')}${c.amount ? ' · ' + esc(c.amount) : ''}</span></span>`).join('')}</div>`
+    : '<p class="hint">本月没有档期活动</p>';
+  return `<div class="cal-wrap" data-role="campaign-calendar" data-month="${esc(month)}">
+    <div class="cal-title"><b>${esc(month)}</b><span class="muted">档期月历</span>${today ? `<span class="muted">今日</span><span class="muted" data-i18n-skip>${esc(today)}</span>` : ''}</div>
+    <table class="cal-grid"><thead><tr>${CAMP_WEEKDAYS.map(w => `<th>${esc(w)}</th>`).join('')}</tr></thead>
+    <tbody>${weeks.join('')}</tbody></table>
+    ${legendHtml}
+  </div>`;
+}
+
+function campaignScheduleHtml(campaigns) {
+  if (!campaigns || !campaigns.ok) return '';
+  const rows = campaigns.campaigns || [];
+  return `
+    <div class="section-h"><span>活动档期</span><span class="card-hint">${esc(campaigns.note || '')}</span></div>
+    ${rows.length ? campaignCalendar(campaigns) : ''}
+    ${rows.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>活动</th><th>类型</th><th>开始</th><th>结束</th><th>状态</th><th>奖励</th></tr></thead>
+      <tbody>${rows.map(c => `<tr>
+        <td><span data-i18n-skip>${esc(c.key)}</span></td>
+        <td>${esc(c.action)}</td>
+        <td class="num muted">${esc(c.start_at || '—')}</td>
+        <td class="num muted">${esc(c.end_at || '—')}</td>
+        <td>${c.active ? tag(c.status === 'CLAIMABLE' ? 'ok' : 'gray', c.status || '—') : tag('gray', '不在档期')}</td>
+        <td class="num">${c.amount ? c.amount : '—'}</td>
+      </tr>`).join('')}</tbody></table></div>` : `<p class="hint">现在没有活动档期</p>`}`;
+}
+
 async function openAccountDetail(id) {
   // 点开先给加载态：要串 8 个接口，慢的时候别让用户以为点了没反应；失败给错误态 + 带原因 toast
   openModal('账号详情', `<div class="empty"><span class="spinner"></span><div>正在读取账号详情…</div></div>`, true);
@@ -782,19 +875,8 @@ async function openAccountDetail(id) {
   }).join('');
   const last = (a.fail_list || [])[0];
   const validity = a.validity ? `<p class="hint">积分时效：${esc(a.validity.note || a.validity.kind)}。平台没报过期日时，过期提醒按这条规则估算。</p>` : '';
-  // F06：活动档期（目前 Qoder 有）——起止日期、状态、奖励；备注写清刷新时间 / 限领规则
-  const campaignBox = campaigns && campaigns.ok ? `
-    <div class="section-h"><span>活动档期</span><span class="card-hint">${esc(campaigns.note || '')}</span></div>
-    ${(campaigns.campaigns || []).length ? `<div class="table-wrap"><table>
-      <thead><tr><th>活动</th><th>类型</th><th>开始</th><th>结束</th><th>状态</th><th>奖励</th></tr></thead>
-      <tbody>${campaigns.campaigns.map(c => `<tr>
-        <td><span data-i18n-skip>${esc(c.key)}</span></td>
-        <td>${esc(c.action)}</td>
-        <td class="num muted">${esc(c.start_at || '—')}</td>
-        <td class="num muted">${esc(c.end_at || '—')}</td>
-        <td>${c.active ? tag(c.status === 'CLAIMABLE' ? 'ok' : 'gray', c.status || '—') : tag('gray', '不在档期')}</td>
-        <td class="num">${c.amount ? c.amount : '—'}</td>
-      </tr>`).join('')}</tbody></table></div>` : `<p class="hint">现在没有活动档期</p>`}` : '';
+  // F06：活动档期（目前 Qoder 有）——月历 + 起止日期、状态、奖励；备注写清刷新时间 / 限领规则
+  const campaignBox = campaignScheduleHtml(campaigns);
   // F06 补：Qoder 国际版多账号轮换——今天轮到谁、本账号下次轮到哪天
   const rotation = campaigns && campaigns.rotation && campaigns.rotation.applicable ? campaigns.rotation : null;
   const rotationBox = rotation ? `<p class="hint">国际版轮换：${rotation.is_today ? '今天轮到本账号' : `今天轮到「${esc(rotation.today_alias || '—')}」`}；本账号下次轮到 ${esc(rotation.next_turn_date || '—')}（每台设备每天限领一个账号，按账号顺序轮换）${rotation.message ? '；' + esc(rotation.message) : ''}</p>` : '';

@@ -422,3 +422,108 @@ def test_backend_additive_bits_exist():
     assert "X-Export-Rows" in api_export, "导出接口的响应头丢了行数"
     history = (ROOT / "backend" / "app" / "services" / "checkin_history.py").read_text("utf-8")
     assert '"attempts_log"' in history and "ATTEMPTS_LOG_LIMIT" in history
+
+
+# ---- ⑦ F06 补：Qoder 活动档期月历（月历网格 + 图例 + 原表格并存）
+CAL_CAMPS = {
+    "ok": True, "supported": True, "edition": "cn", "today": "2026-12-31",
+    "note": "每日 Credits 活动 10:00（UTC+8）刷新",
+    "campaigns": [
+        {"key": "act-20261201", "action": "VIEW_DETAILS", "status": "CLAIMED",
+         "start_at": "2026-12-01", "end_at": "2026-12-31", "amount": 0, "active": True},
+        {"key": "act-20261203", "action": "CLAIM_BENEFIT", "status": "CLAIMABLE",
+         "start_at": "2026-12-03", "end_at": "2026-12-22", "amount": 100, "active": False},
+        {"key": "daily", "action": "CLAIM_BENEFIT", "status": "CLAIMABLE",
+         "start_at": "2026-12-31", "end_at": "2027-01-02", "amount": 50, "active": True},
+    ],
+}
+
+
+def _cal_cell(html, day):
+    """取出 data-date="YYYY-MM-DD" 的那个 <td> 的 (class, title, 内部 HTML)。"""
+    m = re.search(r'<td class="([^"]*)" data-date="%s"(?: title="([^"]*)")?>(.*?)</td>' % re.escape(day), html)
+    return (m.group(1), m.group(2) or "", m.group(3)) if m else None
+
+
+def test_qoder_campaign_calendar_renders_month_grid_with_marks(tmp_path):
+    other = {**CAL_CAMPS, "today": "2027-02-10"}
+    no_today = {"ok": True, "campaigns": [
+        {"key": "only", "action": "CLAIM_BENEFIT", "status": "CLAIMED",
+         "start_at": "2026-12-05", "end_at": "2026-12-06", "amount": 0, "active": False}]}
+    evil = {"ok": True, "today": "2026-12-31", "note": "<b>x</b>", "campaigns": [
+        {"key": '"><img src=x onerror=alert(1)>', "action": "CLAIM_BENEFIT", "status": "CLAIMED",
+         "start_at": "2026-12-31", "end_at": "2026-12-31", "amount": 1, "active": True}]}
+    out = run_node(tmp_path, "i18n.js,labels.js,ui.js,pages/accounts.js", r"""
+      (() => ({
+        page: campaignScheduleHtml(fixture.page),
+        other: campaignScheduleHtml(fixture.other),
+        noToday: campaignCalendar(fixture.noToday),
+        blank: [campaignCalendar({ok: true, campaigns: []}), campaignCalendar(null),
+                campaignScheduleHtml(null), campaignScheduleHtml(fixture.empty)],
+        evil: campaignScheduleHtml(fixture.evil),
+      }))()
+    """, {"page": CAL_CAMPS, "other": other, "noToday": no_today, "empty":
+          {"ok": True, "note": "每日 Credits 活动 10:00（UTC+8）刷新", "campaigns": []},
+          "evil": evil})
+    html = out["page"]
+
+    # 月历与原有活动列表并存，标题 / 刷新备注不丢
+    assert 'data-role="campaign-calendar"' in html and 'data-month="2026-12"' in html, html[:400]
+    assert "活动档期" in html and "每日 Credits 活动 10:00（UTC+8）刷新" in html
+    assert "档期月历" in html and "今日" in html and "2026-12-31" in html
+    assert "<th>活动</th>" in html and "act-20261203" in html          # 原表还在
+
+    # 周一为一周第一天；2026-12-01 是周二 → 前面 1 个空格，31 + 1 = 32 补到 35（5 周）
+    thead = html.split("<thead>")[1].split("</thead>")[0]
+    assert [w for w in ("周一", "周二", "周三", "周四", "周五", "周六", "周日") if w in thead] == \
+        ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    tbody = html.split("<tbody>")[1].split("</tbody>")[0]
+    assert tbody.count("<tr>") == 5 and html.count("cal-blank") == 4
+    days = re.findall(r'data-date="(\d{4}-\d{2}-\d{2})"', html)
+    assert len(days) == 31 and days[0] == "2026-12-01" and days[-1] == "2026-12-31"
+
+    # 12-01：只命中 12-01~12-31 的 CLAIMED 活动 → 1 个点；不是今天、不在 CALMABLE 态
+    c1 = _cal_cell(html, "2026-12-01")
+    assert c1 and c1[2].count('<i class="cal-mark ') == 1 and "cal-has-camp" in c1[0]
+    assert "cal-today" not in c1[0] and "cal-claimable" not in c1[0] and "cal-mark-done" in c1[2]
+    # 12-02：只命中第一个活动
+    assert _cal_cell(html, "2026-12-02")[2].count('<i class="cal-mark ') == 1
+    # 12-03：两个活动重叠 → 2 个点；已结束的活动（active=False）标 off 并在 title 里写「不在档期」
+    c3 = _cal_cell(html, "2026-12-03")
+    assert c3[2].count('<i class="cal-mark ') == 2 and "cal-mark-off" in c3[2] and "cal-mark-done" in c3[2]
+    assert "act-20261203" in c3[1] and "不在档期" in c3[1] and "2026-12-22" in c3[1]
+    # 12-22 仍覆盖第二个活动；12-23 起只剩第一个活动
+    assert _cal_cell(html, "2026-12-22")[2].count('<i class="cal-mark ') == 2
+    c23 = _cal_cell(html, "2026-12-23")
+    assert c23[2].count('<i class="cal-mark ') == 1 and "act-20261203" not in c23[1]
+    # 12-31：今天 + 两个活动（daily 是可领且在档期）→ 标可领
+    c31 = _cal_cell(html, "2026-12-31")
+    assert "cal-today" in c31[0] and "cal-claimable" in c31[0] and c31[2].count('<i class="cal-mark ') == 2
+    assert "cal-mark-claim" in c31[2] and "daily" in c31[1]
+
+    # 图例：当月有交集的 3 个活动（跨月的 daily 也算），带日期与奖励
+    legend = html.split('class="cal-legend"')[1].split("</div>")[0]
+    for key in ("act-20261201", "act-20261203", "daily"):
+        assert key in legend, key
+    assert "2026-12-01 ~ 2026-12-31" in legend and "2027-01-02" in legend and "100" in legend and "50" in legend
+
+    # 2027-02：今天所在月没有任何活动 → 28 天网格、无涂色格、图例为空、给提示；仍按月历渲染
+    feb = out["other"]
+    assert 'data-month="2027-02"' in feb and len(re.findall(r'data-date="', feb)) == 28
+    assert "cal-has-camp" not in feb and "cal-today" in feb and "本月没有档期活动" in feb
+    assert 'class="cal-legend"' not in feb and "act-20261201" in feb        # 原表仍列全部活动
+
+    # 后端没给 today（老响应）：退回第一份带日期活动所在月，不瞎标今天
+    assert 'data-month="2026-12"' in out["noToday"] and "cal-today" not in out["noToday"]
+    assert _cal_cell(out["noToday"], "2026-12-05")[2].count('<i class="cal-mark ') == 1
+    assert "cal-has-camp" not in _cal_cell(out["noToday"], "2026-12-07")[0]
+
+    # 空 / 缺数据：没有活动行时只给「现在没有活动档期」，不画空月历；无任何日期时月历函数返回空串
+    blank = out["blank"]
+    assert blank[0] == "" and blank[1] == "" and blank[2] == ""
+    assert "现在没有活动档期" in blank[3] and "campaign-calendar" not in blank[3]
+
+    # 注入：key / note 里的 HTML 都被转义，不出现在属性里逃逸
+    evil_html = out["evil"]
+    assert "<img src=x" not in evil_html and "&lt;img src=x" in evil_html
+    assert "<b>x</b>" not in evil_html and "&lt;b&gt;x&lt;/b&gt;" in evil_html

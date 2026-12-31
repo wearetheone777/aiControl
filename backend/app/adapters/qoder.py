@@ -568,6 +568,7 @@ class QoderAdapter(HttpAdapter):
         """F06：活动档期（给面板账号详情看）——这次拿到的所有活动（含非 CLAIM_BENEFIT 的）的开始 / 结束 / 状态。
 
         只读：就是 checkin 用的那份活动列表（同一个 `/me/campaigns` 接口），不额外发写请求。
+        today 是服务端按 UTC+8 算的「今天」（与起止日期 / active 同一口径），面板的档期月历拿它定当月与今日格。
         """
         try:
             self.prepare()
@@ -605,7 +606,8 @@ class QoderAdapter(HttpAdapter):
         note = "每日 Credits 活动 10:00（UTC+8）刷新"
         if self.edition == "intl":
             note += "；国际版每台设备每天限领一个账号"
-        return {"ok": True, "supported": True, "edition": self.edition, "campaigns": rows, "note": note}
+        return {"ok": True, "supported": True, "edition": self.edition, "today": _day(now),
+                "campaigns": rows, "note": note}
 
     def _refresh_manual(self) -> AdapterResult:
         if self.pat:
