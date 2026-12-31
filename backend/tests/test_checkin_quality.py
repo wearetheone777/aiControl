@@ -316,6 +316,32 @@ def test_batch_checkin_counts_no_activity_separately(client, monkeypatch):
     assert results[active]["ok"] is True and results[no_act]["ok"] is False
 
 
+def test_batch_checkin_counts_free_plan_skipped_separately(client, monkeypatch):
+    """Qoder 免费套餐 skipped：批量结果单列「跳过 N」，不算成功、不算无活动、不算失败。"""
+    from app.services import checkin_service as cs
+
+    free = add("免费套餐", platform="qoder")
+    normal = add("正常账号")
+
+    def fake(account_id, **kw):
+        skipped = account_id == free
+        return {"account_id": account_id, "alias": "", "platform": "", "gained_points": 0,
+                "result": "skipped" if skipped else "ok", "code": "free_plan" if skipped else "",
+                "message": "已跳过" if skipped else "ok"}
+
+    monkeypatch.setattr(cs, "run_checkin", fake)
+    body = client.post("/api/checkins/run").json()
+    assert (body["success"], body["skipped"], body["no_activity"], body["failed"]) == (1, 1, 0, 0)
+    assert body["message"] == "签到完成：成功1/2（跳过 1）"
+
+    r = client.post("/api/checkins/run-stream", json={"ids": [free, normal]})
+    events = [json.loads(line[5:]) for line in r.text.split("\n\n") if line.startswith("data:")]
+    assert events[-1] == {"type": "done", "total": 2, "ok": 1}
+    results = {e["id"]: e for e in events if e["type"] == "result"}
+    assert results[free]["result"] == "skipped" and results[free]["ok"] is False
+    assert (results[free]["state"], results[free]["state_text"]) == ("none", "已跳过")
+
+
 def test_dashboard_today_failed_ignores_no_entry(client):
     """修复前：/api/dashboard 今日「失败」把 no_entry（平台没有这个动作）算成失败，与签到页「无活动」矛盾。"""
     a1, a2, a3 = add("真失败"), add("没这个动作"), add("没活动")

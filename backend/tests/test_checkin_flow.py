@@ -198,7 +198,8 @@ def test_relogin_after_inactive_allows_same_day_rerun(monkeypatch):
 
 def test_task_treats_no_activity_as_done_and_cooldown_as_pending(monkeypatch):
     monkeypatch.setattr(qoder, "_now_cn", lambda: datetime(2026, 12, 13, 9, 0, tzinfo=qoder.TZ_CN))
-    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})],
+    fake = Fake({("GET", "/api/v2/user/plan"): [(200, {"user_type": "personal_pro", "plan_tier_name": "Pro", "is_paid_plan": True})],
+                 QD_CAMPAIGNS: [(200, {"campaigns": []})],
                  ("GET", "/sash/api/v2/me/usage"): [(200, {"qoderUsage": {"userQuota": {
                      "total": 0, "used": 0, "remaining": 0, "unit": "credits"}}})],
                  WB_STATUS: [(200, {"code": 0, "data": {"active": False, "today_checked_in": False}})],
@@ -218,6 +219,37 @@ def test_task_treats_no_activity_as_done_and_cooldown_as_pending(monkeypatch):
     r = ts.run_task(task_id)
     assert (r["ok"], r["failed"], r["status"]) == (1, 1, "partial")
     assert "到点再领" in r["log"] and "签到活动未开启" in r["log"]
+
+
+def test_qoder_free_plan_is_skipped_settled_not_failed_and_not_retried(monkeypatch):
+    """Qoder 免费（普通）账号：先查套餐 → 直接跳过；无活动/领取请求，不算失败，不进补跑。"""
+    fake = Fake({
+        ("GET", "/api/v2/user/plan"): [(200, {"user_type": "personal_standard", "plan_tier_name": "Free",
+                                               "is_paid_plan": False})],
+        ("GET", "/sash/api/v2/me/usage"): [(200, {"qoderUsage": {"userQuota": {
+            "total": 0, "used": 0, "remaining": 0, "unit": "credits"}}})],
+    })
+    route_all(monkeypatch, fake)
+    account_id = add("qoder", {"token": "q1", "edition": "cn"})
+    task_id = db.insert("tasks", {
+        "name": "每日签到", "cron": "0 8 * * *", "enabled": 1,
+        "adapter_actions": json.dumps([{"platform": "all", "action": "checkin"}]), "created_at": db.now()})
+    r = ts.run_task(task_id)
+    assert (r["status"], r["failed"], r["pending"] if "pending" in r else 0) == ("success", 0, 0)
+    assert r["retry_at"] in (None, "")
+    assert "跳过" in r["log"]
+    # 只查了套餐与余额（签到前读数），没有触发活动列表 / 领取
+    assert QD_CAMPAIGNS[1] not in fake.paths() and "/sash/api/v1/me/campaigns/c-1/claim" not in fake.paths()
+    from app.services import checkin_board
+    row = next(i for i in checkin_board.board()["items"] if i["account_id"] == account_id)
+    assert (row["state"], row["result"], row["code"], row["state_text"]) == ("no_activity", "skipped", "free_plan", "已跳过")
+    assert row["retry_at"] is None and row["rerun"]["allowed"] is False
+    board = checkin_board.board()
+    assert board["summary"]["failed"] == 0 and board["summary"]["retrying"] == 0
+    before = len(fake.requests)
+    again = cs.run_checkin(account_id)
+    assert (again["result"], again["code"]) == ("skipped", "free_plan")
+    assert len(fake.requests) == before      # 当天已有终态结论，再跑不再发任何请求
 
 
 # ---------------------------------------------------------------- 凭据

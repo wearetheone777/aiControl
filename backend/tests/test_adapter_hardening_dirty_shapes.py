@@ -24,6 +24,8 @@ TRAE_CRED = {"token": "t1", "device_id": "1234567890123456"}
 
 QD_CAMPAIGNS = ("GET", "/sash/api/v1/me/campaigns")
 QD_CLAIM = ("POST", "/sash/api/v1/me/campaigns/c-1/claim")
+QD_PLAN = ("GET", "/api/v2/user/plan")
+QD_PLAN_PAID = {"user_type": "personal_pro", "plan_tier_name": "Pro", "is_paid_plan": True}
 QD_CRED = {"token": "q1", "edition": "cn", "machine_token": "mt"}
 
 CURRENT = ("GET", "/api/subscription/current")
@@ -43,6 +45,7 @@ def _trae(fake, **over):
 def _qoder(fake, **over):
     fake.routes.setdefault(("GET", "/sash/api/v2/me/usage"),
                            [(200, {"displayMode": "qoder", "qoderUsage": {"userQuota": {"total": 0, "used": 0, "remaining": 0}}})])
+    fake.routes.setdefault(QD_PLAN, [(200, QD_PLAN_PAID)])
     return get_adapter("qoder", credential=json.dumps({**QD_CRED, **over}), transport=fake)
 
 
@@ -112,7 +115,7 @@ def test_qoder_campaigns_non_list_returns_explicit_failure_not_type_error():
         fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": bad})]})
         probe = _qoder(fake).probe()
         assert probe.result == "failed" and probe.code == "bad_shape", bad
-        assert fake.requests and fake.paths() == [QD_CAMPAIGNS[1]]
+        assert fake.requests and fake.paths() == [QD_PLAN[1], QD_CAMPAIGNS[1]]
         fake2 = Fake({QD_CAMPAIGNS: [(200, {"campaigns": bad})]})
         res = _qoder(fake2).checkin()
         assert res.result == "failed" and res.code == "bad_shape", bad

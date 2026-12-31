@@ -39,7 +39,7 @@ function checkinStateOf(result) {
   if (!r) return 'not_run';
   if (r === 'ok') return 'success';
   if (r === 'already') return 'already';
-  if (r === 'inactive' || r === 'unsupported' || r === 'no_entry') return 'no_activity';
+  if (r === 'inactive' || r === 'unsupported' || r === 'no_entry' || r === 'skipped') return 'no_activity';
   return 'failed';
 }
 

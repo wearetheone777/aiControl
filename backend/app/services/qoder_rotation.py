@@ -191,7 +191,7 @@ def gate(account_id: int, day: date | None = None) -> dict:
             return _decision(target, day, device, group, rot, owner, "waiting")
         if result == "cooldown":
             return _decision(target, day, device, group, rot, owner, "pending")
-        # 今天明确没领成（失败 / 登录失效 / 无活动 / 受限）：按顺序顺延下一个账号
+        # 今天明确没领成（失败 / 登录失效 / 无活动 / 不适合签到 / 受限）：按顺序顺延下一个账号
         nxt = _advance(rot, group, visited)
         if nxt is None:
             break
@@ -216,7 +216,8 @@ def record(account_id: int, result: dict, day: date | None = None) -> None:
     if rot is None or int(rot["account_id"]) != int(account_id):
         return
     outcome = str(result.get("result") or "")
-    status = "claimed" if outcome in CLAIMED_RESULTS else "pending" if outcome == "cooldown" else "failed"
+    status = "claimed" if outcome in CLAIMED_RESULTS else "pending" if outcome == "cooldown" else (
+        "skipped" if outcome == "skipped" else "failed")
     db.update("qoder_rotations", rot["id"], {
         "status": status, "result": outcome, "code": str(result.get("code") or "")[:40],
         "message": str(result.get("message") or "")[:300], "updated_at": db.now()})

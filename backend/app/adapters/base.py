@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 # ---- 结果状态 ----
 # 当日终态：再跑结果也不会变，runner 据此做每日幂等（失败、冷却、登录失效都不是终态，补跑会重试）
-TERMINAL_RESULTS = ("ok", "already", "inactive", "device_rejected", "restricted", "channel_blocked")
+TERMINAL_RESULTS = ("ok", "already", "inactive", "device_rejected", "restricted", "channel_blocked", "skipped")
 # 计入"成功"的终态：ok / already 是签上了，inactive 是平台本来就没有活动
 OK_RESULTS = ("ok", "already", "inactive")
 # 账号所在的平台没有这个动作（Trae 没有成长中心之类）：不是失败，当天也不用再试
@@ -37,7 +37,7 @@ WRITE_UNKNOWN_CODE = "write_result_unknown"
 # 与三段式对齐时补进来——它原来走 cooldown 分支，被补跑阶梯一路排到截止时间，每轮空打一次 gate）
 NO_RETRY_CODES = ("no_credential", "unimplemented", "intl", "client_missing", "unsupported_host", "channel_disabled",
                   "channel_unsupported", "client_account_mismatch", "client_account_menu", "client_account_missing",
-                  "client_switch_failed", "710010702", "rotation", WRITE_UNKNOWN_CODE)
+                  "client_switch_failed", "710010702", "rotation", "free_plan", WRITE_UNKNOWN_CODE)
 
 
 def retryable(result: str, code: str = "") -> bool:

@@ -15,7 +15,7 @@ import io
 import json
 import os
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 os.environ["AICTRL_DATA_DIR"] = os.path.join(os.path.dirname(__file__), ".testdata")
 os.environ["AICTRL_SEED"] = "0"
@@ -148,6 +148,10 @@ def test_unknown_values_export_empty_and_known_false(tmp_path, monkeypatch):
 
 # ─────────────────────────────────────────── ③ 时间范围 / 账号过滤 / 结果里的范围与行数
 def test_time_range_account_filter_and_meta(client, tmp_path, monkeypatch):
+    # 默认近 30 天窗口跟着「今天」走：把时钟钉在 2026-12-30，三条告警（12-01 / 12-15 / 12-20）
+    # 才都落在窗口内。不钉的话用例只在 12-30 当天绿，12-31 起 12-01 那条会滑出窗口（日期敏感误红）。
+    monkeypatch.setattr(config, "today", lambda: date(2026, 12, 30))
+    monkeypatch.setattr(config, "now", lambda: datetime(2026, 12, 30, 12, 0))
     monkeypatch.setattr(backup_service, "backups_dir", lambda: tmp_path)
     a1 = _account("doubao", "甲号")
     a2 = _account("trae", "乙号")

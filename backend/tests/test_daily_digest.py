@@ -305,3 +305,15 @@ def test_fit_drops_the_least_important_bullets_and_says_where_to_look():
     assert truncated is True and lines[-1] == daily_digest.TRUNCATE_NOTE
     assert sum(len(line) + 1 for line in lines) + len(title) + 1 <= daily_digest.MAX_BODY_CHARS
     assert lines[0].startswith("凭据：99 项")        # 计数那一行永远留着，先撤的是明细
+
+
+def test_checkin_section_keeps_free_plan_skipped_out_of_failures(clock):
+    """Qoder 免费套餐 skipped 不是失败：不进失败计数、不列待办，也不污染平台分布。"""
+    aid = add_account("免费号", platform="qoder")
+    db.insert("checkin_records", {
+        "account_id": aid, "checkin_date": DAY, "result": "skipped", "code": "free_plan",
+        "detail_json": json.dumps({"message": "Qoder 免费套餐（Free）不适用每日签到，已跳过"}, ensure_ascii=False),
+        "started_at": db.now(), "finished_at": db.now()})
+    sec = daily_digest._checkin_section(NOW, DAY)
+    assert (sec["count"], sec["failed"], sec["needs_you"], sec["waiting"]) == (0, 0, 0, 0)
+    assert sec["items"] == [] and sec["platforms"] == {} and sec["detail"] == ""

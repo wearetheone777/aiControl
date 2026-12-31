@@ -27,6 +27,7 @@ from .http import HttpAdapter, NetworkError
 BASE_URLS = {"cn": "https://openapi.qoder.com.cn", "intl": "https://openapi.qoder.sh"}
 CAMPAIGNS_PATH = "/sash/api/v1/me/campaigns"
 USAGE_PATH = "/sash/api/v2/me/usage"
+PLAN_PATH = "/api/v2/user/plan"
 REFRESH_PATH = "/api/v1/deviceToken/refresh"
 PAT_PREFIX = "pt-"
 PAT_EXCHANGE_PATH = "/api/v1/jobToken/exchange"
@@ -103,6 +104,42 @@ def _quota_packages(usage: dict) -> list[dict]:
     return out
 
 
+def plan_fields(payload) -> dict:
+    """从 /api/v2/user/plan 响应里抽取套餐判断字段（落 detail 用，不含账号隐私）。"""
+    if not isinstance(payload, dict):
+        return {}
+    out = {}
+    for key, label in (("user_type", "user_type"), ("userType", "user_type"),
+                       ("plan_tier_name", "plan_tier_name"), ("planTierName", "plan_tier_name"),
+                       ("is_paid_plan", "is_paid_plan"), ("isPaidPlan", "is_paid_plan")):
+        if label not in out and payload.get(key) is not None:
+            out[label] = payload[key]
+    return out
+
+
+def plan_is_free(payload) -> bool | None:
+    """Qoder 账号是否普通（免费）用户：True / 付费或试用 False / 判断不了 None。
+
+    依据（2026-12-31 对国内版 Qoder 账号只读实测 GET /api/v2/user/plan，HTTP 200）：
+      {"user_type": "personal_standard", "plan_tier_name": "Free", "is_paid_plan": false, ...}
+    官方 2026-11-19 起每日 Credits 只给 Pro 试用与个人付费订阅用户，Free 套餐不再有领取资格。
+    只对明确 Free / personal_standard 返回 True；响应缺字段时返回 None，交回原有活动流程判断，
+    避免把付费或试用账号误跳过。
+    """
+    if not isinstance(payload, dict):
+        return None
+    paid = payload.get("is_paid_plan", payload.get("isPaidPlan"))
+    tier = str(payload.get("plan_tier_name") or payload.get("planTierName") or "").strip().lower()
+    user_type = str(payload.get("user_type") or payload.get("userType") or "").strip().lower()
+    if paid is True:
+        return False
+    if tier == "free" or user_type == "personal_standard":
+        return True
+    if tier or user_type:
+        return False
+    return None
+
+
 def _now_cn() -> datetime:
     return datetime.fromtimestamp(time.time(), TZ_CN)
 
@@ -166,6 +203,8 @@ class QoderAdapter(HttpAdapter):
         self.auth_token = self.token
         self.job_token = ""
         self.job_expires_at = 0.0
+        self._plan_payload = None
+        self._plan_loaded = False
         self._refresh_key = refresh_guard.key_for(self.platform_key, getattr(self, "account_id", None),
                                                   self.credential)
 
@@ -287,7 +326,63 @@ class QoderAdapter(HttpAdapter):
                 reply = self._campaigns()
         return reply, None
 
+    def _load_plan(self):
+        """读账号套餐（只读 GET /api/v2/user/plan），返回 (payload | None, failure | None)。
+
+        必须在任何签到请求（活动列表 / 领取）之前调用：免费用户据此直接跳过。
+        同一实例内复用结果，probe → balance → checkin 不会重复请求套餐接口。
+        """
+        if self._plan_loaded:
+            return self._plan_payload, None
+        failure = self._exchange_pat()
+        if failure is not None:
+            return None, failure
+        failure = self._ensure_token()
+        if failure is not None:
+            return None, failure
+        reply = self.send("GET", self.base + PLAN_PATH, self._headers())
+        if reply.status == 401:
+            if self.pat:
+                self.job_token = ""
+                failure = self._exchange_pat()
+                if failure is not None:
+                    return None, failure
+                reply = self.send("GET", self.base + PLAN_PATH, self._headers())
+            elif self.refresh_token and self.allow_refresh and self._refresh():
+                reply = self.send("GET", self.base + PLAN_PATH, self._headers())
+        if reply.status == 401:
+            return None, self._auth_error(reply)
+        if reply.status == 403:
+            return None, AdapterResult(result="no_session", session_valid=False, code="403",
+                                       message="Qoder 套餐接口拒绝访问（HTTP 403），请重新登录后更新凭据")
+        if reply.status == 429 or reply.status >= 500:
+            return None, self._rate_limited(reply)
+        if reply.ok and isinstance(reply.body, dict):
+            self._plan_payload = reply.body
+            self._plan_loaded = True
+            return self._plan_payload, None
+        # 接口结构变化 / 4xx：判断不了套餐时不拦截，交回原有活动流程（宁可查活动也不误跳过付费账号）
+        self._plan_loaded = True
+        return None, None
+
+    def _skip_free_plan(self, plan: dict) -> AdapterResult:
+        """普通（免费）用户不触发签到：零写请求、非失败、不进补跑/重试队列。"""
+        fields = plan_fields(plan)
+        tier = str(fields.get("plan_tier_name") or "").strip()
+        label = f"（{tier}）" if tier else ""
+        return AdapterResult(result="skipped", code="free_plan",
+                             message=f"Qoder 免费套餐{label}不适用每日签到，已跳过（未发起签到请求）",
+                             detail={"plan": fields, "skipped": True})
+
     def _probe(self) -> AdapterResult:
+        plan, failure = self._load_plan()
+        if failure is not None:
+            return failure
+        if plan is not None and plan_is_free(plan):
+            return AdapterResult(result="ok",
+                                 message=f"登录态正常（{self.platform_name}，免费套餐，不参与每日签到）",
+                                 detail={**expiry_detail(self.expires_at), "edition": self.edition,
+                                         "plan": plan_fields(plan), "checkin_eligible": False})
         reply, failure = self._fetch()
         if failure is not None:
             return failure
@@ -394,6 +489,11 @@ class QoderAdapter(HttpAdapter):
         return AdapterResult(result="ok", gained_points=gained, message=message, detail=detail)
 
     def _checkin(self) -> AdapterResult:
+        plan, failure = self._load_plan()
+        if failure is not None:
+            return failure
+        if plan is not None and plan_is_free(plan):
+            return self._skip_free_plan(plan)
         reply, failure = self._fetch()
         if failure is not None:
             return failure

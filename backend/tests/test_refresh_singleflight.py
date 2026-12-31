@@ -19,6 +19,8 @@ MINIMAX_TOKEN = "/oauth2/token"
 WB_STATUS = "/v2/billing/meter/checkin-activity-status"
 WB_REFRESH = "/v2/plugin/auth/token/refresh"
 QD_CAMPAIGNS = "/sash/api/v1/me/campaigns"
+QD_PLAN = "/api/v2/user/plan"
+QD_PLAN_PAID = {"user_type": "personal_pro", "plan_tier_name": "Pro", "is_paid_plan": True}
 QD_REFRESH = "/api/v1/deviceToken/refresh"
 TRAE_STATUS = "/trae/api/v2/ug/checkin_credits/status"
 TRAE_EXCHANGE = "/trae/api/v3/oauth/ExchangeToken"
@@ -272,12 +274,12 @@ def test_qoder_concurrent_401_refreshes_once_and_both_get_new_token():
     def handler(request):
         path = request.url.path
         auth = request.headers.get("authorization", "")
-        if path == QD_CAMPAIGNS:
+        if path in (QD_CAMPAIGNS, QD_PLAN):
             if auth == "Bearer q-old":
                 status_barrier.wait(timeout=5)
                 return httpx.Response(401, json={})
             if auth == "Bearer q-new":
-                return httpx.Response(200, json={"campaigns": []})
+                return httpx.Response(200, json=QD_PLAN_PAID if path == QD_PLAN else {"campaigns": []})
             return httpx.Response(401, json={})
         if path == QD_REFRESH:
             refresh_calls.append(1)

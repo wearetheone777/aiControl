@@ -19,6 +19,8 @@ from app.adapters.factory import get_adapter  # noqa: E402
 
 QD_CAMPAIGNS = ("GET", "/sash/api/v1/me/campaigns")
 QD_USAGE = ("GET", "/sash/api/v2/me/usage")
+QD_PLAN = ("GET", "/api/v2/user/plan")
+QD_PLAN_PAID = {"user_type": "personal_pro", "plan_tier_name": "Pro", "is_paid_plan": True}
 QD_REFRESH = ("POST", qoder.REFRESH_PATH)
 QD_USAGE_BODY = {"displayMode": "qoder", "qoderUsage": {"userQuota": {"total": 0, "used": 0, "remaining": 0}}}
 
@@ -39,7 +41,8 @@ def _expired_token():
 
 
 def _qoder_fake():
-    return Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})], QD_USAGE: [(200, QD_USAGE_BODY)]})
+    return Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})], QD_USAGE: [(200, QD_USAGE_BODY)],
+                 QD_PLAN: [(200, QD_PLAN_PAID)]})
 
 
 def _trae_fake():
@@ -73,23 +76,25 @@ def test_qoder_expired_token_with_refresh_refreshes_before_campaign_request():
     token = _expired_token()
     fresh = jwt(data={"id": "u1"}, exp=int(time.time()) + 3600)
     fake = Fake({QD_REFRESH: [(200, {"token": fresh, "refreshToken": "r2"})],
+                 QD_PLAN: [(200, QD_PLAN_PAID)],
                  QD_CAMPAIGNS: [(200, {"campaigns": []})]})
     adapter = get_adapter("qoder", credential=json.dumps({"token": token, "edition": "cn", "refresh_token": "r1"}),
                           transport=fake)
     res = adapter.probe()
     assert res.result == "ok"
-    assert fake.paths() == [QD_REFRESH[1], QD_CAMPAIGNS[1]]
+    assert fake.paths() == [QD_REFRESH[1], QD_PLAN[1], QD_CAMPAIGNS[1]]
     assert res.detail["credential_update"]["token"] == fresh
 
 
 def test_qoder_missing_token_with_refresh_refreshes_before_request():
     fresh = jwt(data={"id": "u1"}, exp=int(time.time()) + 3600)
     fake = Fake({QD_REFRESH: [(200, {"token": fresh, "refreshToken": "r2"})],
+                 QD_PLAN: [(200, QD_PLAN_PAID)],
                  QD_CAMPAIGNS: [(200, {"campaigns": []})]})
     adapter = get_adapter("qoder", credential=json.dumps({"edition": "cn", "refresh_token": "r1"}), transport=fake)
     res = adapter.probe()
     assert res.result == "ok"
-    assert fake.paths() == [QD_REFRESH[1], QD_CAMPAIGNS[1]]
+    assert fake.paths() == [QD_REFRESH[1], QD_PLAN[1], QD_CAMPAIGNS[1]]
 
 
 # ---------------------------------------------------------------- trae

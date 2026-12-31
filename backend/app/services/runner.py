@@ -48,7 +48,7 @@ ACTION_HINTS = {
     "expire_check": "扫描即将过期的积分并按阈值去重通知（对全部账号生效，不看账号范围）",
 }
 # 当天算"了结"的结果：成功的终态，加上平台根本没有这个动作
-DONE_RESULTS = (*OK_RESULTS, UNSUPPORTED)
+DONE_RESULTS = (*OK_RESULTS, UNSUPPORTED, "skipped")
 # 落库 detail 的白名单：适配器往 detail 里放了别的东西（比如整段响应）也不会进库
 _DETAIL_KEYS = ("points", "actionable", "notes", "failures", "earlier", "prize", "campaigns", "today_checked_in",
                 "today_credits", "edition", "expires_at", "expires_in_days", "gained_source",
@@ -59,7 +59,9 @@ _DETAIL_KEYS = ("points", "actionable", "notes", "failures", "earlier", "prize",
                 # 千问任务中心：模型档位 / 消耗积分 / 会话（任务中心明细在 qwen_task_records 表）
                 "model", "consumed_points", "session_id", "task_id", "reward_points",
                 # 小浣熊每日任务：每日积分额度 / 今日是否已社区打卡（明细在 xhx_task_records 表）
-                "daily_points", "today_checked_in")
+                "daily_points", "today_checked_in",
+                # Qoder 套餐判断（免费套餐不适用每日签到：已跳过时落 detail 供看板/日志核对）
+                "plan", "checkin_eligible")
 _LEDGER_SQL = ("INSERT INTO point_ledgers (account_id, ts, change, balance_after, reason, ref_id, note) "
                "VALUES (?,?,?,?,?,?,?)")
 # 幂等写入 action_records：同一天同一 (账号, 动作, 目标) 只留一行。

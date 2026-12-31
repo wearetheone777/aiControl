@@ -88,7 +88,7 @@ DEFINITION = ("近 N 天「没签成」的签到记录按根因归类：凭据�
               "上游异常 / 平台无接口 / 未识别；占比合计 100%，未识别的记录单列、不并入任何已知类")
 
 #: 不进统计的结论码：签上了、还没定论、不算失败、平台本期没活动、演练
-EXCLUDED_RESULTS = frozenset((*result_state.DONE_RESULTS, "cooldown", "partial", "dry_run", "inactive", "no_entry"))
+EXCLUDED_RESULTS = frozenset((*result_state.DONE_RESULTS, "cooldown", "partial", "dry_run", "inactive", "no_entry", "skipped"))
 
 # ──────────────────────────────────────────────────────────── 判据表（唯一的分类实现）
 #: 鉴权 / 凭据失效的 code（凭据类 code 出现在「需重新登录」这条链路上，见 checkin_history.RELOGIN_*）

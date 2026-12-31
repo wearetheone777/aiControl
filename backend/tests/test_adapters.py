@@ -563,6 +563,9 @@ def test_workbuddy_without_client_pointer_never_reads_local_files(monkeypatch):
 # ---------------------------------------------------------------- Qoder
 QD_CAMPAIGNS = ("GET", "/sash/api/v1/me/campaigns")
 QD_CLAIM = ("POST", "/sash/api/v1/me/campaigns/c-1/claim")
+QD_PLAN = ("GET", "/api/v2/user/plan")
+QD_PLAN_PAID = {"user_type": "personal_pro", "plan_tier_name": "Pro", "is_paid_plan": True}
+QD_PLAN_FREE = {"user_type": "personal_standard", "plan_tier_name": "Free", "is_paid_plan": False}
 QD_CRED = {"token": "q1", "edition": "cn", "machine_token": "mt"}
 QD_CLAIMED = {"data": {"status": "CLAIMED", "benefit": {"amount": 100}}}
 
@@ -575,6 +578,7 @@ def campaign(status):
 def qoder_adapter(fake, **cred):
     # 签到成功 / 已签后会调一次 /sash/api/v2/me/usage 补真实余额；没单独预设的用例给零额度默认回放
     fake.routes.setdefault(("GET", "/sash/api/v2/me/usage"), [(200, QD_USAGE_ZERO)])
+    fake.routes.setdefault(QD_PLAN, [(200, QD_PLAN_PAID)])
     return get_adapter("qoder", credential=json.dumps({**QD_CRED, **cred}), transport=fake)
 
 
@@ -596,7 +600,7 @@ def test_qoder_claims_claimable_campaigns():
 def test_qoder_already_claimed_sends_no_claim():
     fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMED")]})]})
     res = qoder_adapter(fake).checkin()
-    assert res.result == "already" and fake.paths() == [QD_CAMPAIGNS[1], "/sash/api/v2/me/usage"]
+    assert res.result == "already" and fake.paths() == [QD_PLAN[1], QD_CAMPAIGNS[1], "/sash/api/v2/me/usage"]
 
 
 def test_qoder_checkin_refreshes_balance_after_claim():
@@ -660,10 +664,97 @@ def test_qoder_international_edition_uses_its_own_host(monkeypatch):
     assert res.result == "cooldown" and fake.requests[0][1] == "openapi.qoder.sh"
 
 
+def test_qoder_free_plan_skips_without_any_checkin_request():
+    """普通（免费）用户：只看套餐接口就直接跳过，不查活动、不发领取，不算失败。"""
+    fake = Fake({QD_PLAN: [(200, QD_PLAN_FREE)]})
+    res = qoder_adapter(fake).checkin()
+    assert (res.result, res.code, res.writes) == ("skipped", "free_plan", 0)
+    assert fake.paths() == [QD_PLAN[1]]
+    assert "跳过" in res.message and "Free" in res.message
+    probe_fake = Fake({QD_PLAN: [(200, QD_PLAN_FREE)]})
+    probe = qoder_adapter(probe_fake).probe()
+    assert probe.result == "ok" and probe.detail.get("checkin_eligible") is False
+    assert probe_fake.paths() == [QD_PLAN[1]]
+
+
+def test_qoder_paid_plan_still_checks_campaigns():
+    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMABLE")]})], QD_CLAIM: [(200, QD_CLAIMED)]})
+    res = qoder_adapter(fake).checkin()
+    assert res.result == "ok" and fake.paths()[:2] == [QD_PLAN[1], QD_CAMPAIGNS[1]]
+
+
+@pytest.mark.parametrize("payload,expected", [
+    (QD_PLAN_FREE, True),
+    (QD_PLAN_PAID, False),
+    ({"plan_tier_name": "Free"}, True),
+    ({"user_type": "personal_standard"}, True),
+    ({"user_type": "personal_standard", "is_paid_plan": True}, False),   # is_paid_plan 优先于类型名
+    ({"plan_tier_name": "Pro"}, False),
+    ({"is_paid_plan": False}, None),                                        # 只有付费标记否定，看不出套餐
+    ({}, None),
+    ([], None),
+    ("Free", None),
+])
+def test_qoder_plan_is_free_judgment(payload, expected):
+    """只有明确免费才跳过；付费 / 判断不了都不拦（返回 False / None）。"""
+    assert qoder.plan_is_free(payload) is expected
+
+
+def test_qoder_plan_401_refreshes_token_once_and_continues(monkeypatch):
+    at(monkeypatch, 12, 0)
+    fresh = jwt(exp=int(NOW) + 3600)
+    fake = Fake({
+        QD_PLAN: [(401, {}), (200, QD_PLAN_PAID)],
+        ("POST", qoder.REFRESH_PATH): [(200, {"token": fresh, "refreshToken": "r2"})],
+        QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMABLE")]})],
+        QD_CLAIM: [(200, QD_CLAIMED)],
+    })
+    adapter = qoder_adapter(fake, token=jwt(exp=int(NOW) + 3600), refresh_token="r1")
+    res = adapter.checkin()
+    assert res.result == "ok"
+    assert fake.paths()[:4] == [QD_PLAN[1], qoder.REFRESH_PATH, QD_PLAN[1], QD_CAMPAIGNS[1]]
+    assert adapter.credential_update["token"] == fresh
+
+
+def test_qoder_plan_401_without_refresh_is_no_session_and_sends_nothing_else():
+    fake = Fake({QD_PLAN: [(401, {})]})
+    res = qoder_adapter(fake).checkin()
+    assert (res.result, res.code, res.session_valid) == ("no_session", "401", False)
+    assert fake.paths() == [QD_PLAN[1]]
+
+
+def test_qoder_plan_403_is_explicit_no_session_not_silent_skip():
+    fake = Fake({QD_PLAN: [(403, {})]})
+    res = qoder_adapter(fake).checkin()
+    assert (res.result, res.code) == ("no_session", "403")
+    assert "套餐接口" in res.message
+    assert fake.paths() == [QD_PLAN[1]]
+
+
+@pytest.mark.parametrize("status,retry_after", [(429, 60), (502, 300)])
+def test_qoder_plan_rate_limited_or_5xx_cools_down_without_campaign_request(status, retry_after):
+    fake = Fake({QD_PLAN: [(status, {})]})
+    res = qoder_adapter(fake).checkin()
+    assert (res.result, res.code, res.retry_after) == ("cooldown", str(status), retry_after)
+    assert fake.paths() == [QD_PLAN[1]]
+
+
+@pytest.mark.parametrize("plan_reply", [(404, {}), (200, ["Free"]), (200, "not-json"), (200, {})])
+def test_qoder_plan_unknown_shape_falls_back_to_campaigns(monkeypatch, plan_reply):
+    """套餐接口变形 / 旧版没有该接口：判断不了就不拦截，照常查活动（避免把付费账号误跳过）。"""
+    at(monkeypatch, 12, 0)
+    fake = Fake({QD_PLAN: [plan_reply], QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMABLE")]})],
+                 QD_CLAIM: [(200, QD_CLAIMED)]})
+    res = qoder_adapter(fake).checkin()
+    assert res.result == "ok" and fake.paths()[:2] == [QD_PLAN[1], QD_CAMPAIGNS[1]]
+    assert "skipped" not in (res.result, res.code)
+
+
 def test_qoder_dry_run_never_claims():
     fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": [campaign("CLAIMABLE")]})]})
+    fake.routes.setdefault(QD_PLAN, [(200, QD_PLAN_PAID)])
     res = get_adapter("qoder", credential=json.dumps(QD_CRED), dry_run=True, transport=fake).checkin()
-    assert res.result == "dry_run" and fake.paths() == [QD_CAMPAIGNS[1]]
+    assert res.result == "dry_run" and fake.paths() == [QD_PLAN[1], QD_CAMPAIGNS[1]]
 
 
 QD_USAGE = ("GET", "/sash/api/v2/me/usage")
@@ -754,7 +845,7 @@ def test_qoder_pat_exchanges_job_token_for_checkin():
                  QD_USAGE: [(200, QD_USAGE_ZERO)]})
     res = qoder_adapter(fake, token="pt-secret").checkin()
     assert res.result == "ok" and res.gained_points == 100
-    assert fake.paths() == [QD_PAT_EXCHANGE[1], QD_CAMPAIGNS[1], QD_CLAIM[1], QD_USAGE[1]]
+    assert fake.paths() == [QD_PAT_EXCHANGE[1], QD_PLAN[1], QD_CAMPAIGNS[1], QD_CLAIM[1], QD_USAGE[1]]
     exchange = fake.requests[0]
     assert json.loads(exchange[4]) == {"personal_token": "pt-secret"}
     assert exchange[3]["user-agent"] == "qodercli/1.0.0"

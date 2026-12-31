@@ -63,6 +63,8 @@ class FakeQoder:
                                  message="签到成功 +100 Credits", detail={"points": 0})
         if self.outcome == "cooldown":
             return AdapterResult(result="cooldown", code="not_open", retry_after=60, message="活动还没下发")
+        if self.outcome == "skipped":
+            return AdapterResult(result="skipped", code="free_plan", message="Qoder 免费套餐（Free）不适用每日签到，已跳过")
         return AdapterResult(result="failed", code="boom", message="平台拒绝")
 
 
@@ -160,6 +162,26 @@ def test_failed_owner_advances_in_order_until_one_claims(monkeypatch):
     day["d"] = DAY + timedelta(days=1)
     plan = qoder_rotation.plan(day["d"])[0]
     assert plan["today_account_id"] == ids[(idx + 1) % 3]
+
+
+def test_free_plan_owner_is_marked_skipped_and_advances_to_next_account(monkeypatch):
+    """轮到免费套餐账号：记 skipped（不是失败），顺延下一个账号照常领。"""
+    day = {"d": DAY}
+    monkeypatch.setattr(config, "today", lambda: day["d"])
+    ids = [add_qoder(x) for x in ("A", "B", "C")]
+    idx = DAY.toordinal() % 3
+    first, second = ids[idx], ids[(idx + 1) % 3]
+    adapters = {first: FakeQoder("skipped"), second: FakeQoder("ok")}
+    wire(monkeypatch, adapters)
+    r1 = cs.run_checkin(first)
+    assert (r1["result"], r1["code"]) == ("skipped", "free_plan")
+    row = db.one("SELECT * FROM qoder_rotations WHERE run_date = ?", (DAY.isoformat(),))
+    assert (row["status"], row["result"], row["code"], row["account_id"]) == ("skipped", "skipped", "free_plan", first)
+    assert qoder_rotation.gate(second)["allowed"] is True     # 免费账号跳过，不顺带挡住下一个
+    r2 = cs.run_checkin(second)
+    assert r2["result"] == "ok"
+    row = db.one("SELECT * FROM qoder_rotations WHERE run_date = ?", (DAY.isoformat(),))
+    assert (row["account_id"], row["status"], row["attempts"]) == (second, "claimed", 2)
 
 
 def test_cooldown_keeps_the_owner_and_cn_accounts_are_unaffected(monkeypatch):

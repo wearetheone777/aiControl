@@ -27,6 +27,8 @@ from app.services import task_service as ts
 
 QD_CAMPAIGNS = ("GET", "/sash/api/v1/me/campaigns")
 QD_CLAIM = ("POST", "/sash/api/v1/me/campaigns/c-1/claim")
+QD_PLAN = ("GET", "/api/v2/user/plan")
+QD_PLAN_PAID = {"user_type": "personal_pro", "plan_tier_name": "Pro", "is_paid_plan": True}
 QD_CRED = {"token": "q1", "edition": "cn", "machine_token": "mt"}
 
 
@@ -71,6 +73,7 @@ def route(monkeypatch, fake):
     fake.routes.setdefault(("GET", "/sash/api/v2/me/usage"),
                            [(200, {"qoderUsage": {"userQuota": {"total": 0, "used": 0, "remaining": 0,
                                                                 "unit": "credits"}}})])
+    fake.routes.setdefault(QD_PLAN, [(200, QD_PLAN_PAID)])
     monkeypatch.setattr(channel_service, "get_adapter",
                         lambda platform, credential, dry_run: get_adapter(platform, credential, dry_run, transport=fake))
 
@@ -78,7 +81,7 @@ def route(monkeypatch, fake):
 # ---- 适配器回报的开窗时刻 ----
 
 def test_adapter_result_carries_an_absolute_window_time(clock):
-    fake = Fake({QD_CAMPAIGNS: [(200, {"campaigns": []})]})
+    fake = Fake({QD_PLAN: [(200, QD_PLAN_PAID)], QD_CAMPAIGNS: [(200, {"campaigns": []})]})
     res = get_adapter("qoder", credential=json.dumps(QD_CRED), transport=fake).checkin()
     assert (res.result, res.code) == ("cooldown", "not_open")
     assert res.checkin_after == "2026-12-19T10:05:00"      # 绝对时间，不是"还剩 N 秒"

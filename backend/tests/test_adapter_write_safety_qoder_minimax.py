@@ -16,6 +16,8 @@ NOW = int(time.time())
 QD_CAMPAIGNS = ("GET", "/sash/api/v1/me/campaigns")
 QD_CLAIM = ("POST", "/sash/api/v1/me/campaigns/c-1/claim")
 QD_USAGE = ("GET", "/sash/api/v2/me/usage")
+QD_PLAN = ("GET", "/api/v2/user/plan")
+QD_PLAN_PAID = {"user_type": "personal_pro", "plan_tier_name": "Pro", "is_paid_plan": True}
 QD_PAT_EXCHANGE = ("POST", "/api/v1/jobToken/exchange")
 QD_REFRESH = ("POST", "/api/v1/deviceToken/refresh")
 QD_USAGE_ZERO = {"displayMode": "qoder", "qoderUsage": {"userQuota": {"total": 0, "used": 0, "remaining": 0}}}
@@ -34,6 +36,7 @@ def campaign(status):
 
 def qoder(fake, **cred):
     fake.routes.setdefault(QD_USAGE, [(200, QD_USAGE_ZERO)])
+    fake.routes.setdefault(QD_PLAN, [(200, QD_PLAN_PAID)])
     return get_adapter("qoder", credential=json.dumps({"edition": "cn", "machine_token": "mt", **cred}), transport=fake)
 
 

@@ -107,6 +107,9 @@ function ckSortRows(rows) {
 
 // ---- 小部件
 function ckStateTag(x) {
+  if (x.result === 'skipped' || x.code === 'free_plan') {
+    return '<span class="tag gray">已跳过</span>';
+  }
   const tone = CHECKIN_STATE_TONE[x.state] || 'gray';
   return `<span class="tag ${tone}">${esc(CHECKIN_STATE_NAME[x.state] || x.state)}</span>`;
 }

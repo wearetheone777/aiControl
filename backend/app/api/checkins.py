@@ -102,13 +102,15 @@ def _batch_counts(results: list[dict]) -> dict:
     把没有签到活动的账号算成签上了，与签到页「成功 / 已签 / 无活动 / 未成功」的五态互相矛盾。
     无活动既不是成功也不是失败，按签到页同口径单列，别让统计口径漂移。
     """
-    counts = {"success": 0, "already": 0, "no_activity": 0, "failed": 0}
+    counts = {"success": 0, "already": 0, "skipped": 0, "no_activity": 0, "failed": 0}
     for item in results:
         result = str(item.get("result") or "")
         if result == "ok":
             counts["success"] += 1
         elif result == "already":
             counts["already"] += 1
+        elif result == "skipped":
+            counts["skipped"] += 1
         elif result in checkin_board.NO_ACTIVITY_RESULTS:
             counts["no_activity"] += 1
         else:
@@ -121,6 +123,7 @@ def _batch_message(counts: dict, total: int) -> str:
     message = f"签到完成：成功{counts['success']}/{total}"
     extra = [piece for piece, value in ((f"已签 {counts['already']}", counts["already"]),
                                         (f"无活动 {counts['no_activity']}", counts["no_activity"]),
+                                        (f"跳过 {counts.get('skipped', 0)}", counts.get("skipped", 0)),
                                         (f"失败 {counts['failed']}", counts["failed"])) if value]
     return f"{message}（{' · '.join(extra)}）" if extra else message
 

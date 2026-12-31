@@ -45,7 +45,7 @@ SECTION_LABELS = {"credential": "凭据", "provider": "provider 对齐", "ledger
 
 # 签到结果里不算「失败」的：没签到动作 / 已经成功 / 换凭据前的旧结论。
 # no_session（以及凭据类码）不在这里：它是「需你处理」（三态 partial），单列一类，不和失败混算。
-_CHECKIN_SKIP = ("ok", "already", "inactive", "unsupported", "no_entry")
+_CHECKIN_SKIP = ("ok", "already", "inactive", "unsupported", "no_entry", "skipped")
 # 三态 partial 里「要本人动手」的那类，写清要做什么（别让人以为这是自动化没干成）
 _CHECKIN_HUMAN = {"no_session": "登录态失效"}
 _CHECKIN_HUMAN_ADVICE = "到「账号」页给这个账号重新登录 / 更新凭据；这一项不占补跑阶梯"

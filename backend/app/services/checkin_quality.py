@@ -325,7 +325,7 @@ def report(days=None, platform=None, group_by=None, today=None) -> dict:
         notes.append(f"{total_now.unknown_result} 条记录的结果码不在已知集合里，按未成功计入分母"
                      "（与签到页七态一致），并单独计数 unknown_result")
     if total_now.no_activity:
-        notes.append(f"{total_now.no_activity} 条无活动记录（inactive / unsupported / no_entry）不进成功率分母")
+        notes.append(f"{total_now.no_activity} 条无活动记录（inactive / unsupported / no_entry / skipped）不进成功率分母")
     if total_now.retrying:
         notes.append(f"{total_now.retrying} 条等自动补跑（cooldown）单列在 retrying：不算失败，"
                      "仍在成功率分母里（当场没签成）")

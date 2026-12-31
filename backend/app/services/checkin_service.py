@@ -415,7 +415,7 @@ def _stale_terminal(a, existing) -> bool:
     return bool(issued and finished and issued > finished)
 
 
-NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry")
+NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry", "skipped")
 
 
 def stale_failure(a, existing) -> bool:

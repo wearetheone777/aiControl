@@ -28,10 +28,10 @@ from . import account_identity, rerun_policy, result_state
 from . import checkin_service as cs
 from . import credit_service as credits
 
-NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry")
+NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry", "skipped")
 SUMMARY_STATES = ("success", "already", "failed", "no_activity", "not_run")
 # 明确不可能发出签到写请求、且结果码不属于「写请求已发出但结果未知」的结果：余额不会因本次动作改变
-NO_WRITE_RESULTS = ("unsupported", "inactive", "no_entry", "cooldown", "device_rejected",
+NO_WRITE_RESULTS = ("unsupported", "inactive", "no_entry", "skipped", "cooldown", "device_rejected",
                     "restricted", "channel_blocked")
 
 

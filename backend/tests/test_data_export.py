@@ -309,3 +309,21 @@ def test_legacy_csv_export_has_bom_crlf_and_escaping():
     # 公式前缀被前置单引号（CWE-1236），逗号 / 引号 / 换行原样反解回来
     assert rows[1][7] == "'=公式, 带\"引号\"\n换行"
 
+
+
+def test_task_runs_csv_counts_skipped_as_done_not_unfinished():
+    """任务运行导出：Qoder 免费套餐 skipped 算已完成、不进未完成数，也不再被当成失败。"""
+    from app.services import export_service
+    tid = db.insert("tasks", {"name": "每日签到", "cron": "0 8 * * *", "enabled": 1,
+                              "adapter_actions": json.dumps([{"platform": "all", "action": "checkin"}]),
+                              "created_at": db.now()})
+    db.insert("task_runs", {
+        "task_id": tid, "status": "success", "kind": "manual", "step": 0, "log": "",
+        "results_json": json.dumps([
+            {"result": "skipped", "code": "free_plan", "gained_points": 0, "message": "已跳过"},
+            {"result": "failed", "code": "boom", "gained_points": 0, "message": "平台拒绝"},
+            {"result": "ok", "gained_points": 100, "message": "成功"}], ensure_ascii=False),
+        "started_at": db.now(), "finished_at": db.now()})
+    rows = _csv_rows(export_service.task_runs_csv())
+    row = next(r for r in rows[1:] if r[1] == str(tid))
+    assert row[9:12] == ["3", "1", "100"]      # 结果数 / 未完成数 / 积分合计

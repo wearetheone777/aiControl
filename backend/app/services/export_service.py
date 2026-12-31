@@ -18,7 +18,7 @@ ACCOUNT_COLUMNS = ("ID", "别名", "平台", "状态", "分组", "标签", "签�
                    "今日结果", "今日获得积分", "今日到期积分")
 TASK_RUN_COLUMNS = ("运行ID", "任务ID", "任务名称", "类型", "状态", "补跑次数", "开始时间", "结束时间",
                     "计划补跑", "结果数", "未完成数", "积分合计", "日志")
-_DONE_RESULTS = ("ok", "already", "inactive", "unsupported")
+_DONE_RESULTS = ("ok", "already", "inactive", "unsupported", "skipped")
 
 
 def _platform_name(platform: str) -> str:

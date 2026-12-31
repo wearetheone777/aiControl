@@ -34,7 +34,7 @@ STATES = {
 }
 
 DONE_RESULTS = ("ok", "already")
-NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry")
+NO_ACTIVITY_RESULTS = ("inactive", "unsupported", "no_entry", "skipped")
 SESSION_RESULTS = ("no_session",)
 # "还没到平台开窗时间"的结果码：同属限流态，但文案要跟"被平台限流"分开
 WINDOW_CODES = ("window_closed", "not_open")
@@ -143,6 +143,8 @@ def label(state: str, seconds: int = 0, code: str = "", *, done_text: str = "已
     """
     if str(code or "") == "rotation":
         return "轮换待命（明天再领）" if seconds > 0 else "轮换待命（可再试）"
+    if str(code or "") == "free_plan":
+        return "已跳过"
     text = done_text if state == "ok" else STATES.get(state, state)
     if state == "limited":
         if str(code or "") in WINDOW_CODES:          # 平台活动还没到开放时间，和"被限流"分开说

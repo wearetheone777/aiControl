@@ -55,6 +55,7 @@ def stream(client, body=None):
     ("inactive", "", "none"),
     ("unsupported", "unsupported", "none"),
     ("no_entry", "", "none"),
+    ("skipped", "free_plan", "none"),
     ("cooldown", "429", "limited"),
     ("cooldown", "network", "limited"),
     ("cooldown", "", "limited"),
@@ -73,7 +74,7 @@ def test_state_of_maps_every_adapter_result(result, code, state):
 def test_state_of_covers_the_result_codes_adapters_can_produce():
     """适配器注释里列的结果码都要有明确归属，别让新码悄悄落进"失败"。"""
     known = ("ok", "already", "inactive", "failed", "cooldown", "device_rejected", "restricted",
-             "channel_blocked", "no_session", "no_entry", "unsupported", "dry_run")
+             "channel_blocked", "no_session", "no_entry", "unsupported", "dry_run", "skipped")
     # 今日未签来自"今天没有记录"，待确认来自 cooldown + code=unconfirmed，都不在结果码清单里
     states = {rs.state_of(code_) for code_ in known} | {rs.state_of(None), rs.state_of("cooldown", "unconfirmed")}
     assert states == set(rs.STATES), "七态没有全部被用到"
@@ -113,6 +114,9 @@ def test_label_shows_minutes_for_limited_and_recheck_for_unconfirmed():
     assert rs.label("ok") == "已签"
     assert rs.label("todo") == "今日未签"
     assert rs.label("none") == "无可领"
+    assert rs.label("none", 0, "free_plan") == "已跳过"       # Qoder 免费套餐：无活动态但文案单独说「已跳过」
+    assert rs.describe("skipped", "free_plan")["state"] == "none"
+    assert rs.describe("skipped", "free_plan")["text"] == "已跳过"
     assert rs.label("failed") == "失败"
     assert rs.label("no_session") == "令牌失效"
 
@@ -145,6 +149,7 @@ def test_account_overview_reports_seven_states(client):
     cases = [
         ("ok", "", 0, "ok", "已签"),
         ("inactive", "", 0, "none", "无可领"),
+        ("skipped", "free_plan", 0, "none", "已跳过"),
         ("failed", "", 0, "failed", "失败"),
         ("no_session", "401", 0, "no_session", "令牌失效"),
     ]

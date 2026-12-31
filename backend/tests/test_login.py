@@ -615,6 +615,8 @@ def test_login_api_pasted_callback_and_cancel(client, monkeypatch):
 Q_POLL = ("GET", "/api/v1/deviceToken/poll")
 Q_USER = ("GET", "/api/v1/userinfo")
 Q_CAMPAIGNS = ("GET", "/sash/api/v1/me/campaigns")
+Q_PLAN = ("GET", "/api/v2/user/plan")
+Q_PLAN_PAID = {"user_type": "personal_pro", "plan_tier_name": "Pro", "is_paid_plan": True}
 
 
 def qoder_flow(fake, edition="cn", **kwargs):
@@ -789,7 +791,7 @@ def test_workbuddy_login_stops_when_authorization_fails():
 # ---------------------------------------------------------------- 登录凭据 ↔ 适配器
 def test_login_credentials_work_with_the_checkin_adapters():
     """登录流程写出的凭据原样交给适配器：能查到登录态，过期天数也对得上。"""
-    fake = Fake({Q_CAMPAIGNS: [(200, {"campaigns": []})]})
+    fake = Fake({Q_PLAN: [(200, Q_PLAN_PAID)], Q_CAMPAIGNS: [(200, {"campaigns": []})]})
     device_token = {"token": "dt-1", "edition": "cn", "refresh_token": "r1", "expires_at": int(time.time()) + 20 * 86400}
     res = get_adapter("qoder", credential=json.dumps(device_token), transport=fake).probe()
     assert (res.result, res.detail["expires_in_days"]) == ("ok", 20)
