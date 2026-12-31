@@ -321,6 +321,16 @@ function gatewayUsage(state) {
   const currency = state.currency || 'USD';
   const latency = (r, key) => (r[key] ? r[key] + ' ms' : '—');
   const unpriced = r => r.unpriced_calls ? ` <small class="muted" title="未定价模型的调用次数">未定价 ${r.unpriced_calls}</small>` : '';
+  // F33 补：积分倍率（cost = 定价表基准 base_cost × multiplier）；倍率非 1 或分组已按倍率调整时给角标
+  const multBadge = r => {
+    if (r.multiplier !== undefined && r.multiplier !== null && Number(r.multiplier) !== 1) {
+      return ` <small class="muted" title="积分倍率">×${Number(r.multiplier)}</small>`;
+    }
+    if (r.base_cost !== undefined && Number(r.base_cost) !== Number(r.cost)) {
+      return ' <small class="muted" title="已按积分倍率调整">倍率已计</small>';
+    }
+    return '';
+  };
   const reasonCell = r => {
     const tokens = Number(r.reasoning_tokens || 0);
     if (!tokens) return '—';
@@ -334,7 +344,7 @@ function gatewayUsage(state) {
         <td class="num muted">${r.calls}</td><td class="num muted">${r.input_tokens || 0}</td>
         <td class="num muted">${r.output_tokens}</td><td class="num muted">${reasonCell(r)}</td>
         <td class="num muted">${latency(r, 'p50_ms')}</td><td class="num muted">${latency(r, 'p95_ms')}</td>
-        <td class="num muted" title="${esc(currency)}">${fmtCost(r.cost, currency)}${unpriced(r)}</td>
+        <td class="num muted" title="${esc(currency)}">${fmtCost(r.cost, currency)}${multBadge(r)}${unpriced(r)}</td>
         <td class="${r.failed ? 'neg' : 'muted'}">${r.failed}</td></tr>`).join('') : emptyRow(9, '还没有请求')}</tbody></table></div></div>`;
   const pz = state.pricing || { overrides: {} };
   return `<div class="card">
@@ -348,7 +358,7 @@ function gatewayUsage(state) {
         <span>入词<b>${t.input_tokens}</b><small>缓存命中 ${t.cached_tokens}</small></span>
         <span>出词<b>${t.output_tokens}</b><small>credits ${t.credits}</small></span>
         <span>推理<b>${t.reasoning_tokens || 0}</b><small>占出词 ${pct(t.reasoning_share)}${t.reasoning_estimated_calls ? ` · 估算 ${t.reasoning_estimated_calls} 次` : ''}</small></span>
-        <span>估算成本<b>${fmtCost(t.cost, currency)}</b><small>${esc(currency)} · 按价格目录${t.unpriced_calls ? ` · 未定价 ${t.unpriced_calls} 次` : ''}</small></span>
+        <span>估算成本<b>${fmtCost(t.cost, currency)}</b><small>${esc(currency)} · 按价格目录${t.unpriced_calls ? ` · 未定价 ${t.unpriced_calls} 次` : ''}${t.base_cost !== undefined && Number(t.base_cost) !== Number(t.cost) ? ' · 含积分倍率' : ''}</small></span>
         <span>P50 / P95<b>${t.p50_ms} / ${t.p95_ms} ms</b><small>首字 ${t.p50_ttft_ms} / ${t.p95_ttft_ms} ms</small></span>
       </div>
       <div class="grid-2" style="margin-top:14px">${table('按池', state.by_pool, 'pool')}${table('按模型', state.by_model, 'model')}</div>
@@ -362,6 +372,8 @@ function gatewayUsage(state) {
         <summary class="hint">价格目录（内置 ${pz.builtin_count || 0} 个模型，本地覆盖 ${pz.override_count || 0} 个）— 点击编辑本地覆盖</summary>
         <label class="field">本地覆盖（JSON 对象：模型名 → {input, output, cached, reasoning}，单位 ${esc(currency)} / 百万 tokens；键支持 * 通配，带「池/」前缀的模型名也能匹配）
           <textarea id="gw-price-json" rows="6" spellcheck="false">${esc(JSON.stringify(pz.overrides || {}, null, 2))}</textarea></label>
+        <label class="field">积分倍率（JSON 对象：模型名 → 倍率数字，基准为上方模型定价表算出的成本；不写默认 1，0 表示免积分期；支持 * 通配，带「池/」前缀也能匹配）
+          <textarea id="gw-mult-json" rows="4" spellcheck="false">${esc(JSON.stringify(pz.multipliers || {}, null, 2))}</textarea></label>
         <div class="form-foot"><span class="hint">${esc(pz.note || '')}</span>
           <button class="btn" type="button" data-act="gw-price-save">${Icon('check', 14)}保存价格覆盖</button></div>
       </details>
@@ -539,14 +551,22 @@ async function restoreClientConfig(btn) {
   });
 }
 
-// P0-1 价格目录：保存本地覆盖（数据目录 gateway_pricing.json）
+// P0-1 价格目录：保存本地覆盖（数据目录 gateway_pricing.json）；F33 补同时保存积分倍率 multipliers
 async function savePriceOverrides(btn) {
   const raw = (document.getElementById('gw-price-json')?.value || '').trim();
-  let prices;
+  const multEl = document.getElementById('gw-mult-json');
+  const mRaw = multEl ? (multEl.value || '').trim() : '';
+  let prices, multipliers;
   try { prices = raw ? JSON.parse(raw) : {}; } catch (err) { return toast('价格覆盖不是合法 JSON：' + err.message, 'err'); }
   if (!prices || typeof prices !== 'object' || Array.isArray(prices)) return toast('价格覆盖要是一个 JSON 对象（模型名 → 单价）', 'err');
+  const payload = { prices };
+  if (multEl) {
+    try { multipliers = mRaw ? JSON.parse(mRaw) : {}; } catch (err) { return toast('积分倍率不是合法 JSON：' + err.message, 'err'); }
+    if (!multipliers || typeof multipliers !== 'object' || Array.isArray(multipliers)) return toast('积分倍率要是一个 JSON 对象（模型名 → 倍率数字）', 'err');
+    payload.multipliers = multipliers;
+  }
   await withLoading(btn, async () => {
-    try { await API.saveGatewayPricing({ prices }); toast('价格目录已保存'); await render(current); }
+    try { await API.saveGatewayPricing(payload); toast('价格目录已保存'); await render(current); }
     catch (err) { toast(err.message, 'err'); }
   });
 }

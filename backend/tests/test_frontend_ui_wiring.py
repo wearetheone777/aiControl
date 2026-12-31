@@ -527,3 +527,67 @@ def test_qoder_campaign_calendar_renders_month_grid_with_marks(tmp_path):
     evil_html = out["evil"]
     assert "<img src=x" not in evil_html and "&lt;img src=x" in evil_html
     assert "<b>x</b>" not in evil_html and "&lt;b&gt;x&lt;/b&gt;" in evil_html
+
+
+# ---- F33 补（第一百零七轮）：网关用量面板积分倍率角标与保存载荷 ----
+
+def test_gateway_usage_panel_multiplier_badge_and_save_payload(tmp_path):
+    out = run_node(tmp_path, "i18n.js,icons.js,ui.js,pages/gateway.js", r'''
+      (async () => {
+        const mk = (over) => Object.assign({ name: 'claude-sonnet-4-5', calls: 1, input_tokens: 1000000,
+          output_tokens: 100000, cached_tokens: 0, reasoning_tokens: 0, reasoning_share: 0,
+          reasoning_estimated_calls: 0, credits: 0, avg_ms: 10, p50_ms: 10, p95_ms: 20, failed: 0,
+          cost: 6, base_cost: 3, unpriced_calls: 0, multiplier: 2 }, over);
+        const mkState = (active) => ({
+          days: 7, currency: 'USD',
+          totals: { calls: 2, failed: 0, input_tokens: 100, cached_tokens: 0, output_tokens: 10,
+            credits: 0, reasoning_tokens: 0, reasoning_share: 0, reasoning_estimated_calls: 0,
+            cost: active ? 6 : 3, base_cost: 3, unpriced_calls: 0, p50_ms: 10, p95_ms: 20,
+            p50_ttft_ms: 0, p95_ttft_ms: 0 },
+          by_pool: active ? [mk({ name: 'workbuddy', cost: 6, base_cost: 9, multiplier: undefined })] : [],
+          by_model: active ? [mk({}), mk({ name: 'gpt-5', cost: 3, base_cost: 3, multiplier: 1 })] : [],
+          by_account: [], by_key: [], daily: [],
+          pricing: { builtin_count: 14, override_count: 0, overrides: {},
+            multipliers: active ? { 'claude-sonnet-4-5': 2 } : {} },
+        });
+        const withMult = gatewayUsage(mkState(true));
+        const plain = gatewayUsage(mkState(false));
+        const plainModelOnly = gatewayUsage(Object.assign(mkState(false), {
+          by_model: [mk({ cost: 3, base_cost: 3, multiplier: 1 })],
+        }));
+        const count = (s, sub) => s.split(sub).length - 1;
+
+        const saved = [], toasts = [];
+        globalThis.API = { saveGatewayPricing: async (body) => { saved.push(body); } };
+        globalThis.withLoading = async (_btn, fn) => { await fn(); };
+        globalThis.toast = (msg) => { toasts.push(msg); };
+        globalThis.render = async () => {};
+        globalThis.current = 'gateway';
+        let fields = {};
+        document.getElementById = id => (id in fields ? { value: fields[id] } : null);
+
+        fields = { 'gw-price-json': '{"local": {"input": 2}}', 'gw-mult-json': '{"local": 0}' };
+        await savePriceOverrides(null);
+        fields = { 'gw-price-json': '{"local": {"input": 2}}', 'gw-mult-json': '{bad json' };
+        await savePriceOverrides(null);
+        fields = { 'gw-price-json': '{"local": {"input": 2}}', 'gw-mult-json': '[0.5]' };
+        await savePriceOverrides(null);
+        fields = { 'gw-price-json': '{"local": {"input": 2}}' };
+        await savePriceOverrides(null);
+
+        return { withMult, plain, plainModelOnly, saved, toasts,
+          multCount: count(withMult, 'title="积分倍率">×2</small>'),
+          appliedCount: count(withMult, '>倍率已计</small>') };
+      })()
+    ''')
+    assert out["multCount"] == 1, out["multCount"]
+    assert out["appliedCount"] == 1, out["appliedCount"]
+    assert "含积分倍率" in out["withMult"] and 'id="gw-mult-json"' in out["withMult"]
+    assert '&quot;claude-sonnet-4-5&quot;: 2' in out["withMult"]
+    assert 'title="积分倍率">' not in out["plainModelOnly"]
+    assert "倍率已计" not in out["plainModelOnly"] and "含积分倍率" not in out["plain"]
+    assert len(out["saved"]) == 2, out["saved"]
+    assert out["saved"][0] == {"prices": {"local": {"input": 2}}, "multipliers": {"local": 0}}
+    assert out["saved"][1] == {"prices": {"local": {"input": 2}}}
+    assert sum("积分倍率不是合法 JSON" in m for m in out["toasts"]) == 1
+    assert sum("积分倍率要是一个 JSON 对象" in m for m in out["toasts"]) == 1

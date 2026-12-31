@@ -77,7 +77,7 @@ def totals(days: int = 7) -> dict:
     spans = db.all("SELECT ms, ttft_ms FROM gateway_usage WHERE ts >= ? AND status = 'ok' AND ms > 0", (since,))
     lat = [r["ms"] for r in spans]
     ttft = [r["ttft_ms"] for r in spans]
-    cost, unpriced = _summary_cost("FROM gateway_usage WHERE ts >= ?", (since,))
+    cost, base_cost, unpriced = _summary_cost("FROM gateway_usage WHERE ts >= ?", (since,))
     reasoning = int(row.get("reasoning_tokens") or 0)
     return {"calls": int(row.get("calls") or 0), "input_tokens": int(row["input_tokens"] or 0),
             "output_tokens": int(row["output_tokens"] or 0), "cached_tokens": int(row["cached_tokens"] or 0),
@@ -88,7 +88,7 @@ def totals(days: int = 7) -> dict:
             "p95_ms": percentile(lat, 95), "p50_ttft_ms": percentile(ttft, 50),
             "p95_ttft_ms": percentile(ttft, 95),
             "ok": int(row["ok"] or 0), "failed": int(row["failed"] or 0),
-            "cost": cost, "unpriced_calls": unpriced}
+            "cost": cost, "base_cost": base_cost, "unpriced_calls": unpriced}
 
 
 def by(days: int = 7, dimension: str = "pool") -> list[dict]:
@@ -105,47 +105,63 @@ def by(days: int = 7, dimension: str = "pool") -> list[dict]:
                   "FROM gateway_usage WHERE ts >= ? GROUP BY name ORDER BY calls DESC LIMIT 50", (_since(days),))
     spans = _spans_by(column, days)
     costs = _costs_by(column, days)
-    return [{"name": r["name"], "calls": int(r["calls"]), "input_tokens": int(r["input_tokens"] or 0),
-             "output_tokens": int(r["output_tokens"] or 0), "cached_tokens": int(r["cached_tokens"] or 0),
-             "reasoning_tokens": int(r["reasoning_tokens"] or 0),
-             "reasoning_share": _share(r["reasoning_tokens"], r["output_tokens"]),
-             "reasoning_estimated_calls": int(r["reasoning_estimated_calls"] or 0),
-             "credits": round(float(r["credits"] or 0), 2),
-             "avg_ms": int(r["avg_ms"] or 0), "p50_ms": percentile(spans.get(r["name"], []), 50),
-             "p95_ms": percentile(spans.get(r["name"], []), 95),
-             "failed": int(r["failed"] or 0),
-             **(costs.get(r["name"]) or {"cost": 0.0, "unpriced_calls": 0})} for r in rows]
+    m_table = pricing.multipliers()
+    out = []
+    for r in rows:
+        item = {"name": r["name"], "calls": int(r["calls"]), "input_tokens": int(r["input_tokens"] or 0),
+                "output_tokens": int(r["output_tokens"] or 0), "cached_tokens": int(r["cached_tokens"] or 0),
+                "reasoning_tokens": int(r["reasoning_tokens"] or 0),
+                "reasoning_share": _share(r["reasoning_tokens"], r["output_tokens"]),
+                "reasoning_estimated_calls": int(r["reasoning_estimated_calls"] or 0),
+                "credits": round(float(r["credits"] or 0), 2),
+                "avg_ms": int(r["avg_ms"] or 0), "p50_ms": percentile(spans.get(r["name"], []), 50),
+                "p95_ms": percentile(spans.get(r["name"], []), 95),
+                "failed": int(r["failed"] or 0),
+                **(costs.get(r["name"]) or {"cost": 0.0, "base_cost": 0.0, "unpriced_calls": 0})}
+        if dimension == "model":
+            item["multiplier"] = pricing.lookup_multiplier(r["name"], table=m_table)
+        out.append(item)
+    return out
 
 
-def _summary_cost(where_sql: str, params: tuple) -> tuple[float, int]:
-    """按模型分组算总费用与「未定价模型的调用次数」；模型名是公开模型名（路由改写前的那个）。"""
+def _summary_cost(where_sql: str, params: tuple) -> tuple[float, float, int]:
+    """按模型分组算倍率后总费用、倍率前基准费用与「未定价模型的调用次数」；模型名是公开模型名（路由改写前的那个）。"""
     table = pricing.catalog()["prices"]
-    total, unpriced = 0.0, 0
+    m_table = pricing.multipliers()
+    total, base_total, unpriced = 0.0, 0.0, 0
     for r in db.all(f"SELECT model, COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS input_tokens, "
                     f"COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cached_tokens),0) AS cached_tokens "
                     f"{where_sql} GROUP BY model", params):
-        one = pricing.cost(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"], table=table)
+        args = (r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"])
+        one = pricing.cost(*args, table=table, multiplier_table=m_table)
+        base = pricing.cost(*args, table=table, multiplier_table={})
         total += one["cost"]
+        base_total += base["cost"]
         if not one["priced"]:
             unpriced += int(r["calls"] or 0)
-    return round(total, 6), unpriced
+    return round(total, 6), round(base_total, 6), unpriced
 
 
 def _costs_by(key_expr: str, days: int) -> dict:
-    """每个分组（池 / 模型 / 账号 / Key / 日期）的估算费用，调用方 SQL 的表达式走白名单。"""
+    """每个分组（池 / 模型 / 账号 / Key / 日期）的估算费用（cost 含倍率、base_cost 为倍率前基准），SQL 表达式走白名单。"""
     table = pricing.catalog()["prices"]
+    m_table = pricing.multipliers()
     out: dict = {}
     for r in db.all(f"SELECT {key_expr} AS name, model, COUNT(*) AS calls, "
                     "COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, "
                     "COALESCE(SUM(cached_tokens),0) AS cached_tokens "
                     "FROM gateway_usage WHERE ts >= ? GROUP BY name, model", (_since(days),)):
-        bucket = out.setdefault(r["name"], {"cost": 0.0, "unpriced_calls": 0})
-        one = pricing.cost(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"], table=table)
+        bucket = out.setdefault(r["name"], {"cost": 0.0, "base_cost": 0.0, "unpriced_calls": 0})
+        args = (r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"])
+        one = pricing.cost(*args, table=table, multiplier_table=m_table)
+        base = pricing.cost(*args, table=table, multiplier_table={})
         bucket["cost"] += one["cost"]
+        bucket["base_cost"] += base["cost"]
         if not one["priced"]:
             bucket["unpriced_calls"] += int(r["calls"] or 0)
     for bucket in out.values():
         bucket["cost"] = round(bucket["cost"], 6)
+        bucket["base_cost"] = round(bucket["base_cost"], 6)
     return out
 
 
@@ -201,7 +217,7 @@ def daily(days: int = 14) -> list[dict]:
              "reasoning_share": _share(r["reasoning_tokens"], r["output_tokens"]),
              "credits": round(float(r["credits"] or 0), 2),
              "failed": int(r["failed"] or 0),
-             **(costs.get(r["day"]) or {"cost": 0.0, "unpriced_calls": 0})} for r in rows]
+             **(costs.get(r["day"]) or {"cost": 0.0, "base_cost": 0.0, "unpriced_calls": 0})} for r in rows]
 
 
 def token_speed(output_tokens, ms, ttft_ms: int = 0) -> float:
@@ -238,7 +254,11 @@ def _labels(rows) -> tuple[dict, dict]:
 def _log_item(r, accounts: dict, keys: dict) -> dict:
     account_id = r["account_id"]
     key_id = r["key_id"]
-    one = pricing.cost(r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"])
+    table = pricing.catalog()["prices"]
+    m_table = pricing.multipliers()
+    args = (r["model"], r["input_tokens"], r["output_tokens"], r["cached_tokens"])
+    one = pricing.cost(*args, table=table, multiplier_table=m_table)
+    base = pricing.cost(*args, table=table, multiplier_table={})
     trace = r["trace_id"] if "trace_id" in r.keys() else ""
     keys_of_row = r.keys()
     reasoning = int(r["reasoning_tokens"] or 0) if "reasoning_tokens" in keys_of_row else 0
@@ -262,7 +282,8 @@ def _log_item(r, accounts: dict, keys: dict) -> dict:
             "cached_tokens": int(r["cached_tokens"] or 0), "credits": round(float(r["credits"] or 0), 2),
             "ms": int(r["ms"] or 0), "ttft_ms": int(r["ttft_ms"] or 0),
             "tps": token_speed(r["output_tokens"], r["ms"], r["ttft_ms"]),
-            "cost": one["cost"], "priced": one["priced"]}
+            "cost": one["cost"], "base_cost": base["cost"], "priced": one["priced"],
+            "multiplier": pricing.lookup_multiplier(r["model"], table=m_table) if one["priced"] else 1.0}
 
 
 def recent(limit: int = 50, status: str = "") -> list[dict]:

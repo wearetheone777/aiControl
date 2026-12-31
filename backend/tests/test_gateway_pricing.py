@@ -195,3 +195,114 @@ def test_trace_column_is_in_schema_and_migration():
     assert "trace_id" in columns
     assert any(t == "gateway_usage" and c == "trace_id" for t, c, _ddl in db._MIGRATIONS)
     assert "gateway_usage.trace_id" not in db.pending_columns()
+
+
+# ---- F33 补（第一百零七轮）：平台积分倍率（multipliers）口径 --------------------
+
+def test_multiplier_lookup_rules_and_default():
+    assert pricing.multipliers() == {}
+    assert pricing.lookup_multiplier("claude-sonnet-4-5") == 1.0
+    cat = pricing.save_overrides({"multipliers": {
+        "claude-sonnet-4-5": 2, "gpt-*": 0.5, "gpt-5-codex": 0, "deepseek-*": 3}})
+    assert cat["multiplier_count"] == 4 and cat["multipliers"]["gpt-5-codex"] == 0.0
+    assert cat["prices"]["claude-sonnet-4-5"]["input"] == 3   # 内置单价不受倍率覆盖影响
+    assert pricing.lookup_multiplier("Claude-Sonnet-4-5") == 2.0
+    assert pricing.lookup_multiplier("workbuddy/claude-sonnet-4-5") == 2.0
+    # 精确键优先于通配；倍率 0 是有效值，不回退成 1
+    assert pricing.lookup_multiplier("gpt-5-codex") == 0.0
+    assert pricing.lookup_multiplier("gpt-4o") == 0.5
+    assert pricing.lookup_multiplier("deepseek-chat") == 3.0
+    assert pricing.lookup_multiplier("unpriced-model") == 1.0
+
+
+@pytest.mark.parametrize("bad", [
+    -0.1, 1000.1, True, "2", None, float("nan"), float("inf"), [1],
+])
+def test_multiplier_invalid_values_rejected(bad):
+    with pytest.raises(ValueError):
+        pricing.save_overrides({"multipliers": {"m": bad}})
+
+
+def test_multiplier_key_and_container_validation():
+    for bad_body in ({"multipliers": []}, {"multipliers": {"": 1}},
+                     {"multipliers": {"x" * 81: 1}}):
+        with pytest.raises(ValueError):
+            pricing.save_overrides(bad_body)
+    # 合法边界 0 与 1000 都接受
+    ok = pricing.save_overrides({"multipliers": {"free-model": 0, "peak-model": 1000}})
+    assert ok["multipliers"] == {"free-model": 0.0, "peak-model": 1000.0}
+
+
+def test_multiplier_save_preserves_other_sections_and_skips_broken_file_entries(tmp_path):
+    pricing.save_overrides({"prices": {"local-x": {"input": 4, "output": 8}},
+                            "multipliers": {"local-x": 1.5}})
+    # 只传 prices：倍率保留；只传 multipliers：单价覆盖保留
+    pricing.save_overrides({"prices": {"local-y": {"input": 1, "output": 2}}})
+    cat = pricing.catalog()
+    assert "local-x" not in cat["overrides"] and "local-y" in cat["overrides"]
+    assert cat["multipliers"] == {"local-x": 1.5}
+    pricing.save_overrides({"multipliers": {"local-y": 0}})
+    cat = pricing.catalog()
+    assert cat["overrides"] == {"local-y": {"input": 1.0, "output": 2.0}}
+    assert cat["multipliers"] == {"local-y": 0.0}
+    raw = (tmp_path / "gateway_pricing.json").read_text("utf-8")
+    assert '"multipliers"' in raw and '"prices"' in raw
+    # 传空 multipliers 清空倍率
+    assert pricing.save_overrides({"multipliers": {}})["multipliers"] == {}
+    # 手改文件混入坏值：坏的跳过，好的照用
+    (tmp_path / "gateway_pricing.json").write_text(
+        '{"prices": {}, "multipliers": {"good": 0.5, "neg": -1, "s": "x"}}', "utf-8")
+    assert pricing.multipliers() == {"good": 0.5}
+
+
+def test_multiplier_cost_formula_zero_free_period_and_unpriced(monkeypatch):
+    pricing.save_overrides({"multipliers": {"claude-sonnet-4-5": 2, "gpt-5": 0, "no-such-*": 9}})
+    # 基准 3.0 × 2 = 6.0；键集合保持 {"cost", "priced"} 不膨胀
+    one = pricing.cost("claude-sonnet-4-5", 1_000_000, 0)
+    assert one == {"cost": 6.0, "priced": True}
+    # 倍率 0：费用为 0 但已定价（免积分期），不算未定价
+    free = pricing.cost("gpt-5", 1_000_000, 1_000_000)
+    assert free == {"cost": 0.0, "priced": True}
+    # 倍率不作用于未定价模型
+    assert pricing.cost("no-such-model", 1_000_000, 1_000_000) == {"cost": 0.0, "priced": False}
+    # 显式给 table 而不给 multiplier_table：不混本地倍率
+    plain = pricing.cost("claude-sonnet-4-5", 1_000_000, 0, table={"claude-sonnet-4-5": {"input": 3}})
+    assert plain["cost"] == 3.0
+    # 显式 multiplier_table 可覆盖本地
+    assert pricing.cost("claude-sonnet-4-5", 1_000_000, 0,
+                        multiplier_table={"claude-sonnet-4-5": 0.5})["cost"] == 1.5
+
+
+def test_usage_derives_cost_with_multiplier_and_base_cost(client):
+    pricing.save_overrides({"multipliers": {"claude-sonnet-4-5": 2, "gpt-5": 0}})
+    entry("claude-sonnet-4-5", "workbuddy", 1_000_000, 100_000, 200_000)
+    entry("gpt-5", "workbuddy", 1_000_000, 100_000, 0)
+    entry("unpriced-model", "qoder", 50, 10)
+    # claude 基准 3.96 × 2 = 7.92；gpt-5 倍率 0 计 0；合计基准 = 3.96 + (1.25 + 1.0) = 6.21
+    t = usage.totals(7)
+    assert t["cost"] == 7.92 and t["base_cost"] == 6.21 and t["unpriced_calls"] == 1
+    by_model = {r["name"]: r for r in usage.by(7, "model")}
+    assert (by_model["claude-sonnet-4-5"]["cost"], by_model["claude-sonnet-4-5"]["base_cost"],
+            by_model["claude-sonnet-4-5"]["multiplier"]) == (7.92, 3.96, 2.0)
+    assert (by_model["gpt-5"]["cost"], by_model["gpt-5"]["base_cost"],
+            by_model["gpt-5"]["multiplier"]) == (0.0, 2.25, 0.0)
+    assert by_model["unpriced-model"]["multiplier"] == 1.0
+    by_pool = {r["name"]: r for r in usage.by(7, "pool")}
+    assert by_pool["workbuddy"]["cost"] == 7.92 and by_pool["workbuddy"]["base_cost"] == 6.21
+    assert "multiplier" not in by_pool["workbuddy"]
+    assert by_pool["qoder"]["cost"] == 0.0
+    assert by_pool["qoder"]["base_cost"] == 0.0 and by_pool["qoder"]["unpriced_calls"] == 1
+    day = usage.daily(7)[0]
+    assert day["cost"] == 7.92 and day["base_cost"] == 6.21
+    logs = {x["model"]: x for x in usage.logs()["items"]}
+    assert logs["claude-sonnet-4-5"]["multiplier"] == 2.0 and logs["claude-sonnet-4-5"]["base_cost"] == 3.96
+    assert logs["gpt-5"]["cost"] == 0.0 and logs["gpt-5"]["priced"] is True and logs["gpt-5"]["multiplier"] == 0.0
+    # API 层：usage 带新键，pricing PUT 非法倍率回 422
+    data = client.get("/api/gateway/usage?days=7").json()
+    api_models = {r["name"]: r for r in data["by_model"]}
+    assert data["totals"]["base_cost"] == 6.21 and api_models["claude-sonnet-4-5"]["multiplier"] == 2.0
+    assert client.get("/api/gateway/pricing").json()["multipliers"] == {"claude-sonnet-4-5": 2.0, "gpt-5": 0.0}
+    bad = client.put("/api/gateway/pricing", json={"multipliers": {"m": -1}})
+    assert bad.status_code == 422
+    bad2 = client.put("/api/gateway/pricing", json={"multipliers": [1]})
+    assert bad2.status_code == 422
