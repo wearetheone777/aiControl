@@ -321,7 +321,7 @@ _PATTERNS = {
     "s3_prefix": (r"^[A-Za-z0-9._/-]*$", "S3 前缀只能含字母、数字、点、下划线、斜杠和短横线"),
     "s3_access_key": (r"^\S+$", "S3 Access Key 不能带空格"),
     "s3_secret_key": (r"^\S+$", "S3 Secret Key 不能带空格"),
-    "httpdns_endpoint": (r"^https://\S+$", "DoH 地址要以 https:// 开头"),
+    "httpdns_endpoint": (r"^https://[^\s,]+(,https://[^\s,]+)*$", "DoH 地址要以 https:// 开头"),
     "httpdns_family": (r"^(auto|v4|v6)$", "地址族只能是 auto / v4 / v6"),
 }
 

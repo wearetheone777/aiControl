@@ -1777,7 +1777,7 @@ window.AIC_I18N_EN = {
     "v4：只用 IPv4": "v4: IPv4 only",
     "v6：只用 IPv6": "v6: IPv6 only",
     "DoH 地址": "DoH endpoint",
-    "填返回 Status / Answer 的 JSON 接口（GET ?name=…&type=A|AAAA）；默认阿里 DNS 的 223.5.5.5，用 IP 访问不依赖系统 DNS": "A JSON endpoint returning Status / Answer (GET ?name=…&type=A|AAAA); defaults to AliDNS at 223.5.5.5, reached by IP so it does not depend on system DNS",
+    "填返回 Status / Answer 的 JSON 接口（GET ?name=…&type=A|AAAA）；默认阿里 DNS 的 223.5.5.5，用 IP 访问不依赖系统 DNS。多个地址用英文逗号分隔：并发竞速，最快响应的生效；同一域名解析出多个 IP 时按请求轮流使用": "A JSON endpoint returning Status / Answer (GET ?name=…&type=A|AAAA); defaults to AliDNS at 223.5.5.5, reached by IP so it does not depend on system DNS. Separate multiple endpoints with commas: they race in parallel and the fastest answer wins; when a host resolves to several IPs, requests rotate through them",
     "改完点保存；正在跑的请求不受影响。": "Click save after editing; requests already in flight are not affected.",
     "保存 DNS 设置": "Save DNS settings",
     "DoH 地址要以 https:// 开头": "The DoH endpoint must start with https://",

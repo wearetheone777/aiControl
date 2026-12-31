@@ -153,18 +153,22 @@ def test_time_range_account_filter_and_meta(client, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "today", lambda: date(2026, 12, 30))
     monkeypatch.setattr(config, "now", lambda: datetime(2026, 12, 30, 12, 0))
     monkeypatch.setattr(backup_service, "backups_dir", lambda: tmp_path)
+    today = date.fromisoformat(_today())
+    day1 = (today - timedelta(days=23)).isoformat()   # 三条约都在默认近 30 天窗口内
+    day2 = (today - timedelta(days=9)).isoformat()
+    day3 = (today - timedelta(days=4)).isoformat()
     a1 = _account("doubao", "甲号")
     a2 = _account("trae", "乙号")
-    _alert(a1, day="2026-12-01")
-    _alert(a1, day="2026-12-15", kind="no_session")
-    _alert(a2, day="2026-12-20")
-    rows = json.loads(data_export.build("cred_alerts", "json", start="2026-12-10",
-                                       end="2026-12-16")["text"])["rows"]
-    assert [r["event_date"] for r in rows] == ["2026-12-15"]
+    _alert(a1, day=day1)
+    _alert(a1, day=day2, kind="no_session")
+    _alert(a2, day=day3)
+    rows = json.loads(data_export.build("cred_alerts", "json",
+                                       start=(today - timedelta(days=14)).isoformat(),
+                                       end=(today - timedelta(days=6)).isoformat())["text"])["rows"]
+    assert [r["event_date"] for r in rows] == [day2]
     rows = json.loads(data_export.build("cred_alerts", "json", account_id=a2)["text"])["rows"]
     assert {r["account_id"] for r in rows} == {a2}
     # 默认近 30 天：不给范围时 start = 今天 - 29 / end = 今天，notes 里说明这是默认来的
-    today = date.fromisoformat(_today())
     out = data_export.build("cred_alerts", "json")
     assert out["meta"]["range_defaulted"] is True
     assert out["meta"]["end"] == today.isoformat()
