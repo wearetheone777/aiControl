@@ -1166,11 +1166,41 @@ class WorkBuddyAdapter(HttpAdapter):
                                             message="礼包领取完成" if self._done else "没有可领的礼包或补偿"))
 
     # ---- 领养 Buddy ----
+    def _first_buddy_state(self) -> tuple[bool | None, dict]:
+        """只读预检：任务列表里的 first_buddy（首只 Buddy）是否已完成。
+
+        参考实现（misakano7545/workbuddy2api-panel）给 travelAdopt 补的前置是行为上报 /v2/report；
+        aiControl 不伪造任务进度（AGENTS.md 红线），所以这里只「先查再做」：任务列表明确说首只 Buddy
+        还没完成时，后面的 agreement / first 两个写请求注定 400，直接不发。读不到列表（400/403/404、
+        429、5xx、业务失败）、形状不认识、或者列表里根本没有这一项时返回 (None, {})，按老路直接尝试，不猜。
+        """
+        reply = self._g_call("GET", GROWTH_BASE + "/tasks", None, benign=(400, 403, 404))
+        if reply.status in (400, 403, 404) or reply.status == 429 or reply.status >= 500 \
+                or not reply.business_ok():
+            return None, {}
+        tasks = [t for t in (dig(reply.body, "tasks") or []) if isinstance(t, dict)]
+        task = next((t for t in tasks if _task_code(t) == "first_buddy"), None)
+        if task is None:
+            return None, {}
+        status = self._status_of(task)
+        detail = {"task": "first_buddy", "status": status or "unknown"}
+        progress = task.get("progress") if isinstance(task.get("progress"), dict) else {}
+        current, target = _int(progress.get("current")), _int(progress.get("target"))
+        if current or target:
+            detail.update(current=current, target=target)
+        if task.get("locked"):
+            return False, detail
+        # claimed 也算完成（奖励领过说明任务早做完了），只看 _claimable 会把已领误判成没完成
+        if status == "claimed" or self._claimable(task):
+            return True, detail
+        return False, detail
+
     def _buddy_adopt(self, mode: str) -> AdapterResult:
-        """还没有 Buddy 时同意协议并领养第一只（buddy/info → agreement → first）。
+        """还没有 Buddy 时同意协议并领养第一只（buddy/info → 首只 Buddy 任务预检 → agreement → first）。
 
         门槛：需要服务端认可 first_buddy 任务完成（参考实现靠对话活跃上报解锁，这里**不伪造上报**）；
-        门槛未达标时上游回 HTTP 400「first_buddy task not completed yet」，记为 already 并说明原因，当天不再重试。
+        任务列表明确说首只 Buddy 还没完成时，记 already/threshold、不发领养写请求；预检判断不了时照旧
+        发 agreement / first，上游回 HTTP 400「first_buddy task not completed yet」也同样记 already/threshold。
         """
         self._begin()
         info = self._g_call("GET", GROWTH_BASE + "/buddy/info")
@@ -1181,8 +1211,18 @@ class WorkBuddyAdapter(HttpAdapter):
             name = buddy.get("name") if isinstance(buddy, dict) else str(buddy)
             return self._outcome(AdapterResult(result="already",
                                                message=f"已经有 Buddy 了（{name or '已领养'}）"))
+        ready, threshold = self._first_buddy_state()
+        if ready is False:
+            return self._outcome(AdapterResult(
+                result="already", code="threshold",
+                message="领养门槛未达标（首只 Buddy 任务还没完成：先在官方客户端完成一次真实对话，"
+                        "让服务端计分后才会开放），本轮跳过，不发起领养写请求",
+                detail={"threshold": threshold, "source": "task_list"}))
         if mode != "auto":
-            return self._inspect("还没有 Buddy，可以同意协议并领养第一只")
+            res = self._inspect("还没有 Buddy，可以同意协议并领养第一只")
+            if ready:
+                res.detail.update({"threshold": threshold, "source": "task_list"})
+            return res
         agree = self._g_write(GROWTH_BASE + "/buddy/agreement", {"agree": True})
         if agree is None:
             return self._outcome(self._capped())
@@ -1196,8 +1236,11 @@ class WorkBuddyAdapter(HttpAdapter):
         message = _text(first.dig("msg") or first.dig("message"))
         low = message.lower()
         if first.status == 400 and ("first_buddy" in low or "task not completed" in low):
-            return self._outcome(AdapterResult(result="already", code="threshold",
-                                                message="领养门槛未达标（需完成一次真实对话后才会开放），本轮跳过"))
+            return self._outcome(AdapterResult(
+                result="already", code="threshold",
+                message="领养门槛未达标（需完成一次真实对话后才会开放），本轮跳过",
+                detail={"threshold": {"task": "first_buddy", "status": str(first.business_code() or first.status)},
+                        "source": "server"}))
         if not first.business_ok():
             return self._outcome(AdapterResult(
                 result="failed", code=str(first.business_code() or first.status),
